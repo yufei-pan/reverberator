@@ -385,7 +385,7 @@ Kept so they are not lost; none is planned until the user picks it.
 - Q3 and Q4 became rows P17 and P18 (2026-11-14): work for round 0.55.6, not questions for the user.
 
 Releases, newest first (the spec and plan of each are in `docs/superpowers/`):
-- 0.55.6, 2026-11-26 (e166baa; main f055908 at the roll-out): the fixes round, fifteen deferred entries and P4 to P6, P10 to
+- 0.55.6, 2026-11-26 (e166baa; main f055908 at the roll-out, pushed at 3a32c0b): the fixes round, fifteen deferred entries and P4 to P6, P10 to
   P18.
 - 0.55.5, 2026-11-14 (9fcbcfa; main 720e518): four deferred fixes and the lightness round.
 - 0.55.4, 2026-11-11 (60baf6a): round 22's step back, the watcher's always-probed move.
