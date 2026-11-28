@@ -67,8 +67,8 @@ entries for the round after 0.55.6: its spec (`specs/2026-11-22-r0557-design.md`
 fresh agents four times and revised after each (a step back redesigned two parts that drew findings in every round);
 its questions Q20 to Q23 are decided, each on its recommended option (chief's decisions, 2026-11-22; Closed); its plan
 is written (`plans/2026-11-22-r0557.md`, 20 tasks, on those options: a table at its top and a [Q<n>] mark on each task
-say what another answer would change). It is built on its own branch from main, when chief's word on the shared usage
-limits allows it. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+say what another answer would change). Building since 2026-11-28 on branch `r0557` (worktree `.worktrees/r0557`, from main 446f4a5) by
+subagent-driven development; its ledger is the git-ignored `.superpowers/sdd/2026-11-22-r0557/progress.md` there. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
