@@ -1131,12 +1131,12 @@ def test_a_mass_deletion_while_the_walk_passes_lists_the_parent_at_most_twice(tm
 	assert all(len(_gone_lines(lines, os.path.join(parent, name))) == 1 for name in names) and _scan_errors(lines) == []
 
 
-def test_a_folder_the_kept_listing_still_names_is_asked_again_by_a_new_listing(tmp_path, monkeypatch):
-	# the Opus review of Task 7, Minor 1 (D14): p/a and p/b are each removed just before their own open. Whichever the walk opens
-	# first is gone by a listing of p, kept; that listing still names the other, which is removed after it, so the kept names cannot
-	# tell it gone, and a new listing does. Both are a FolderGone with their INFO line and no ERROR line, and p is listed three
-	# times: by its own handle, then once for each folder gone. Fails on a walk that answers from the kept names: the second is
-	# taken for an unreadable folder (an ERROR line), and p is listed twice
+def test_two_folders_gone_at_their_opens_are_judged_by_one_listing(tmp_path, monkeypatch):
+	# round 0.55.7, spec 10 (was the Opus review of Task 7's Minor 1, D14): p/a and p/b are each removed just before their own open.
+	# p holds nothing else, so both are set aside, one run of failed opens, and judged together at the end of p's listing by one
+	# listing of p, made after both opens: it names neither. Both are a FolderGone with their INFO line and no ERROR line, and p is
+	# listed twice: by its own handle, then once for the run. A listing made at the first failure would still name the second, which
+	# is removed after it, and could not tell it gone. Fails on 446f4a5: p is listed three times, once for each folder gone
 	root = str(tmp_path / 'm')
 	parent = os.path.join(root, 'p')
 	for name in ('a', 'b'):
@@ -1149,7 +1149,7 @@ def test_a_folder_the_kept_listing_still_names_is_asked_again_by_a_new_listing(t
 	assert walked == ['p/', 'p/a/', 'p/b/']
 	assert sorted((rel, type(error)) for rel, error in errors) == [('p/a/', rv.FolderGone), ('p/b/', rv.FolderGone)]
 	assert [len(_gone_lines(lines, os.path.join(parent, name))) for name in ('a', 'b')] == [1, 1] and _scan_errors(lines) == []
-	assert len(listings) == 3, listings
+	assert len(listings) == 2, listings
 
 
 def test_a_parent_that_cannot_be_listed_leaves_the_folders_error_and_unreadable_lines(job, poll_fast, monkeypatch, capsys):
@@ -1174,6 +1174,219 @@ def test_a_parent_that_cannot_be_listed_leaves_the_folders_error_and_unreadable_
 	assert len(scan_errors) == 1 and scan_errors[0].startswith(f'Error scanning {folder}: [Errno {errno.ENOENT}] ') and _gone_lines(lines, folder) == []
 	assert _lines(capsys, 'UNREADABLE', folder) == 1
 	assert _row(job, 'p/d/x.txt') is not None
+
+
+# ---- round 0.55.7, spec 10: the walk judges a run of failed opens with one listing of their parent
+
+class _SortedListing:
+	'''A listing of a folder by handle whose entries come sorted by name: an order the test sets, where a filesystem's own is its hash's.'''
+	def __init__(self, listing):
+		self._listing, self._entries = listing, iter(sorted(listing, key=lambda entry: entry.name))
+
+	def __iter__(self):
+		return self._entries
+
+	def close(self):
+		self._listing.close()
+
+
+def _listed_by_name(monkeypatch, folder):
+	'''The walk's listings of folder (an absolute path) by its handle come sorted by name from now on (_SortedListing).'''
+	from tests.harness import listed_folder
+	real_scandir = os.scandir
+	def scandir(name='.'):
+		listing = real_scandir(name)
+		return _SortedListing(listing) if isinstance(name, int) and listed_folder(name) == folder else listing
+	monkeypatch.setattr(os, 'scandir', scandir)
+
+
+class _Verdicts(list):
+	'''A walk's errors list that also notes each verdict, in order: ('gone', rel) for a FolderGone, ('error', rel) for another.'''
+	def __init__(self, order):
+		super().__init__()
+		self._order = order
+
+	def append(self, item):
+		self._order.append(('gone' if isinstance(item[1], rv.FolderGone) else 'error', item[0]))
+		super().append(item)
+
+
+def test_a_walk_inside_a_folder_whose_subfolders_go_lists_it_once_for_the_wave(tmp_path, monkeypatch):
+	# spec 10, the entry "A deletion running in a folder a walk is inside slows the walk": an rm -rf of p's 2,000 subfolders runs just
+	# ahead of the walk inside p. From the walk's first yield inside p on, each is removed just before the walk opens it, so each is
+	# there at p's listing and gone at its open: one run of failed opens, judged by one listing of p at the end of its listing. p is
+	# listed twice, by its own handle and once for the wave; each name is yielded and a FolderGone with its INFO line, no ERROR line.
+	# Fails on 446f4a5: p is listed about 2,001 times, as the names kept from each listing still hold the next folder
+	root = str(tmp_path / 'm')
+	parent = os.path.join(root, 'p')
+	names = [f'd{i:04}' for i in range(2000)]
+	for name in names:
+		os.makedirs(os.path.join(parent, name))
+	deleting = []
+	real_open = os.open
+	def opening(name, flags, *args, **kwargs):
+		# the deletion, one folder ahead of the walk's open of it
+		if deleting and flags & os.O_DIRECTORY and kwargs.get('dir_fd') is None and os.path.dirname(os.path.abspath(os.fsdecode(name))) == parent:
+			shutil.rmtree(name, ignore_errors=True)
+		return real_open(name, flags, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', opening)
+	listings = _listings_of(monkeypatch, parent)
+	lines = _walk_lines(monkeypatch)
+	errors = []
+	walked = []
+	for _, rel, _ in rv.iter_tree_entries(root, errors=errors):
+		walked.append(rel)
+		if rel.startswith('p/'):
+			deleting.append(rel)
+	assert walked[0] == 'p/' and sorted(walked[1:]) == [f'p/{name}/' for name in names]
+	assert len(listings) == 2, len(listings)
+	assert sorted((rel, type(error)) for rel, error in errors) == [(f'p/{name}/', rv.FolderGone) for name in names]
+	gone = sorted(message.partition(' was gone when the walk reached it: ')[0] for message, error in lines if not error and ' was gone when the walk reached it: ' in message)
+	assert gone == [os.path.join(parent, name) for name in names] and _scan_errors(lines) == []
+
+
+def test_a_name_the_parent_still_lists_that_cannot_be_opened_keeps_its_error(tmp_path, monkeypatch):
+	# pin: spec 10: p/d, which p lists, cannot be opened (ENOENT every time, as name trouble on a FUSE mount gives it; a stand-in
+	# here). It is set aside, and the listing of p that judges it still names it: it keeps its error as its open gave it (no
+	# FolderGone) and its 'Error scanning' line, with no INFO line
+	from tests.harness import write_tree
+	root = str(tmp_path / 'm')
+	write_tree(root, {'p/d/x.txt': 'x', 'p/e.txt': 'e'})
+	folder = os.path.join(root, 'p', 'd')
+	_fail_open(monkeypatch, folder, errno.ENOENT)
+	lines = _walk_lines(monkeypatch)
+	errors = []
+	walked = sorted(rel for _, rel, _ in rv.iter_tree_entries(root, errors=errors))
+	assert walked == ['p/', 'p/d/', 'p/e.txt']
+	# OSError(ENOENT, ...) is a FileNotFoundError
+	assert [(rel, type(error), error.errno) for rel, error in errors] == [('p/d/', FileNotFoundError, errno.ENOENT)]
+	scan_errors = _scan_errors(lines)
+	assert len(scan_errors) == 1 and scan_errors[0].startswith(f'Error scanning {folder}: [Errno {errno.ENOENT}] ') and _gone_lines(lines, folder) == []
+
+
+def test_a_folder_replaced_by_a_file_is_gone_at_once_with_no_listing(tmp_path, monkeypatch):
+	# pin: spec 10: p/d replaced by a file before the walk opens it (ENOTDIR from an open that follows no link) is gone at once, a
+	# FolderGone with its INFO line, and p is not listed for it: its one listing is by its own handle
+	from tests.harness import write_tree
+	root = str(tmp_path / 'm')
+	write_tree(root, {'p/d/x.txt': 'x', 'p/e.txt': 'e'})
+	parent, folder = os.path.join(root, 'p'), os.path.join(root, 'p', 'd')
+	on_folder_open(monkeypatch, folder, _swap(folder, str(tmp_path / 'd.old'), 'file'))
+	listings = _listings_of(monkeypatch, parent)
+	lines = _walk_lines(monkeypatch)
+	errors = []
+	walked = sorted(rel for _, rel, _ in rv.iter_tree_entries(root, errors=errors))
+	assert walked == ['p/', 'p/d/', 'p/e.txt']
+	assert [(rel, type(error), error.errno) for rel, error in errors] == [('p/d/', rv.FolderGone, errno.ENOTDIR)]
+	assert len(_gone_lines(lines, folder)) == 1 and _scan_errors(lines) == []
+	assert len(listings) == 1, listings
+
+
+def test_a_set_aside_name_is_judged_before_the_next_file_is_yielded(tmp_path, monkeypatch):
+	# pin: spec 10: p lists folder a, then file f (its listing sorted by name here). a is removed at its open and set aside; the
+	# listing of p that judges it is made at f, before f is yielded: a single failure is judged at its next sibling, within moments,
+	# as 0.55.6 judges it at once. Fails on a walk that judges only at the end of p's listing
+	from tests.harness import write_tree
+	root = str(tmp_path / 'm')
+	write_tree(root, {'p/a/x.txt': 'x', 'p/f': 'f'})
+	parent = os.path.join(root, 'p')
+	_removed_at_its_listing(monkeypatch, os.path.join(parent, 'a'))
+	_listed_by_name(monkeypatch, parent)
+	order = []
+	errors = _Verdicts(order)
+	for _, rel, _ in rv.iter_tree_entries(root, errors=errors):
+		order.append(('yield', rel))
+	assert order.index(('gone', 'p/a/')) < order.index(('yield', 'p/f'))
+	assert [(rel, type(error)) for rel, error in errors] == [('p/a/', rv.FolderGone)]
+
+
+def test_a_set_aside_name_is_judged_right_after_the_next_folder_opens(tmp_path, monkeypatch):
+	# pin: spec 10: p lists folder a, then folder b (sorted by name here). a is removed at its open and set aside; the listing of p
+	# that judges it is made right after b's open, before anything in b is yielded, not after b's whole subtree. Fails on a walk that
+	# judges only at p's next file or the end of its listing
+	from tests.harness import write_tree
+	root = str(tmp_path / 'm')
+	write_tree(root, {'p/a/x.txt': 'x', 'p/b/c/y.txt': 'y', 'p/b/z.txt': 'z'})
+	parent = os.path.join(root, 'p')
+	_removed_at_its_listing(monkeypatch, os.path.join(parent, 'a'))
+	_listed_by_name(monkeypatch, parent)
+	order = []
+	errors = _Verdicts(order)
+	for _, rel, _ in rv.iter_tree_entries(root, errors=errors):
+		order.append(('yield', rel))
+	below_b = [index for index, (kind, rel) in enumerate(order) if kind == 'yield' and rel.startswith('p/b/') and rel != 'p/b/']
+	assert len(below_b) == 3 and order.index(('gone', 'p/a/')) < min(below_b)
+	assert [(rel, type(error)) for rel, error in errors] == [('p/a/', rv.FolderGone)]
+
+
+def test_a_parent_gone_with_its_set_aside_folders_takes_every_one_for_gone(tmp_path, monkeypatch):
+	# pin: spec 10: p is removed whole (rm -rf p) at the walk's open of the first of its folders: the open of each answers ENOENT, and
+	# the listing of p that judges them fails with ENOENT too, which takes every one for gone: each a FolderGone with its INFO line,
+	# no ERROR line
+	root = str(tmp_path / 'm')
+	parent = os.path.join(root, 'p')
+	names = ['a', 'b', 'c']
+	for name in names:
+		os.makedirs(os.path.join(parent, name, 'sub'))
+	def remove_parent():
+		if os.path.isdir(parent):
+			shutil.rmtree(parent)
+	for name in names:
+		on_folder_open(monkeypatch, os.path.join(parent, name), remove_parent, by_path=False)
+	lines = _walk_lines(monkeypatch)
+	errors = []
+	walked = sorted(rel for _, rel, _ in rv.iter_tree_entries(root, errors=errors))
+	assert walked == ['p/'] + [f'p/{name}/' for name in names]
+	assert sorted((rel, type(error)) for rel, error in errors) == [(f'p/{name}/', rv.FolderGone) for name in names]
+	assert [len(_gone_lines(lines, os.path.join(parent, name))) for name in names] == [1, 1, 1] and _scan_errors(lines) == []
+
+
+# the listings of p that 0.55.6 (446f4a5) makes in each deletion below, counted by running this test there: its own handle,
+# then one listing per failed open that its kept names could not tell gone
+_LISTINGS_ON_0556 = {'every_other': 2, 'shuffled': 34}
+
+
+@pytest.mark.parametrize('order', ['every_other', 'shuffled'])
+def test_a_deletion_in_another_order_than_the_walks_lists_the_parent_no_more_than_0556(tmp_path, monkeypatch, order):
+	# spec 10, the build's change to it: a deletion inside p that does not follow the walk's order, as rm -rf p/* does where the
+	# filesystem lists in hash order, or a deletion of some of p's folders. every_other: every other one of p's 2,000 folders (in
+	# the walk's order, sorted by name here) is removed at the walk's first open in p, before the walk reaches them. shuffled: at
+	# each open of one of p's folders, one more, the next of a seeded shuffle, is removed first, a deletion at the walk's pace. A
+	# failed open whose name the last listing of p already lacks is gone at once, as 0.55.6 tells it, so p is listed no more often
+	# than 0.55.6 lists it, and each folder removed before its open is a FolderGone with its INFO line, no ERROR line. Fails on the
+	# spec's design, which lists p once per run of failed opens and lost the names: about 1,001 listings for every_other
+	import random
+	root = str(tmp_path / 'm')
+	parent = os.path.join(root, 'p')
+	names = [f'd{i:04}' for i in range(2000)]
+	for name in names:
+		os.makedirs(os.path.join(parent, name))
+	if order == 'every_other':
+		pending = [os.path.join(parent, name) for name in names[1::2]]
+	else:
+		pending = [os.path.join(parent, name) for name in names]
+		random.Random(1).shuffle(pending)
+		pending.reverse()
+	gone_at_open = set()
+	real_open = os.open
+	def opening(name, flags, *args, **kwargs):
+		if flags & os.O_DIRECTORY and kwargs.get('dir_fd') is None and os.path.dirname(os.path.abspath(os.fsdecode(name))) == parent:
+			for _ in range(len(pending) if order == 'every_other' else min(1, len(pending))):
+				os.rmdir(pending.pop())
+			if not os.path.lexists(name):
+				gone_at_open.add(os.path.basename(name))
+		return real_open(name, flags, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', opening)
+	_listed_by_name(monkeypatch, parent)
+	listings = _listings_of(monkeypatch, parent)
+	lines = _walk_lines(monkeypatch)
+	errors = []
+	walked = [rel for _, rel, _ in rv.iter_tree_entries(root, errors=errors)]
+	assert walked == ['p/'] + [f'p/{name}/' for name in names]
+	assert len(listings) <= _LISTINGS_ON_0556[order], len(listings)
+	assert sorted((rel, type(error)) for rel, error in errors) == [(f'p/{name}/', rv.FolderGone) for name in sorted(gone_at_open)]
+	gone_lines = [message for message, error in lines if not error and ' was gone when the walk reached it: ' in message]
+	assert len(gone_at_open) > 100 and len(gone_lines) == len(gone_at_open) and _scan_errors(lines) == []
 
 
 def test_a_walk_raises_what_its_skip_raises(tmp_path):

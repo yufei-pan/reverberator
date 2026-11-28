@@ -1036,17 +1036,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the list is written from the backup's entries, not from what the replay applied.
 - **Revisit when:** the round after 0.55.6: write the list from what the replay applied.
 
-### A deletion running in a folder a walk is inside slows the walk
-
-- **Kind:** deferred.
-- **What the operator sees:** when a walk of the tree (the watcher's, a comparison's or a folder copy's) is inside a
-  folder while another program deletes the folders in it, the walk lists that folder again for each folder it finds
-  gone, where it should once for each such wave: about the square of their number in names read (tens of seconds for
-  10,000 folders), during which the watcher reads no events (they wait in the kernel's queue, which can overflow into a
-  full comparison). Found by round 0.55.6's final review, reasoned from the code, not run.
-- **Why:** the walk asks the folder's listing again for each name it kept that fails to open (child_gone()).
-- **Revisit when:** the round after 0.55.6: list the folder again once for each wave of names that fail to open.
-
 ### A vault pool that answers a cross-disk link or rename with a symlink breaks the pool
 
 - **Kind:** deferred.

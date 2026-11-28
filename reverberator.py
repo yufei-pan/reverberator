@@ -3858,16 +3858,20 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 	link or a file) is a race its delete event or the next full comparison covers, so it gets one info line, at every
 	level, the walk root's too, and is appended as a FolderGone. Its open tells it: ENOTDIR or ELOOP from an open that does
 	not follow a link (a link or a file took its place; its parent is not asked), or ENOENT (or ENOTDIR at a root opened
-	following a link) with its parent no longer listing it (folder_gone() for the walk root). Below the root the parent's
-	names are listed once, when the open of a folder in it first answers ENOENT, and kept: a name they lack is gone at once,
-	so a mass deletion of siblings while the walk passes lists their parent once, not once a folder; a name they hold is
-	asked again, by a new listing, as one made before that folder's open cannot tell. Any other error, one its parent's
-	listing does not confirm (a folder listed that cannot be opened or looked up, as a FUSE mount's name trouble gives every
-	time), or one met while listing, keeps its error line.
+	following a link) with its parent no longer listing it (folder_gone() for the walk root). Below the root a folder whose
+	open answers ENOENT is gone at once when the names kept from its parent's last such listing lack it, and is set aside
+	when they still hold it or the parent has had no such listing yet. The folders set aside in one parent are judged
+	together by one listing of it, whose names are kept, at the first of: its next entry that is no folder (before that
+	entry's yield), its next folder whose open works, and the end of its listing. So a deletion of siblings running while
+	the walk passes, in the walk's order or in another, lists their parent once per run of failed opens that its last
+	listing cannot tell, not once a folder, and a single failure is judged at its next sibling. Any other error, one its
+	parent's listing does not confirm (a folder listed that cannot be opened or looked up, as a FUSE mount's name trouble
+	gives every time), or one met while listing, keeps its error line.
 	Only an OSError of the walk's own reads is caught: a folder's open and listing, an entry's type. Anything else, an error
 	of skip() included, an OSError too, is raised to the caller with its traceback, so a bug is never taken for an unreadable
 	folder; an error the caller throws in at a yield is not a read's either.
-	A walk the caller stops early (a break, close(), an exception) closes every listing it holds.
+	A walk the caller stops early (a break, close(), an exception) closes every listing it holds, and judges no folder it set
+	aside.
 
 	Examples:
 		>>> import tempfile
@@ -3885,11 +3889,13 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 		['e/', 'e/f']
 		>>> import shutil; shutil.rmtree(root)
 	'''
-	# the folders the walk is in, the deepest last, each [its path, its rel, its listing, the entries left of it, its handle, its
-	# names]: the listing is None until the folder is opened, which is when the caller asks for what comes after its yield. the
-	# handle stays open until the listing is closed, as each entry stats through it (DirEntry.is_dir() where the filesystem gives
-	# no type). its names are None until the open of a folder in it answers ENOENT ( child_gone() )
-	root = [path, rel_prefix, None, None, None, None]
+	# the folders the walk is in, the deepest last, each [its path, its rel, its listing, the entries left of it, its handle, the
+	# folders set aside in it, its names]: the listing is None until the folder is opened, which is when the caller asks for what
+	# comes after its yield. the handle stays open until the listing is closed, as each entry stats through it (DirEntry.is_dir()
+	# where the filesystem gives no type). the folders set aside are None, or a list of (path, rel, error) while some wait for
+	# their judgement; its names are None until the first judgement lists it, then the names that listing found
+	# ( judge_set_aside() )
+	root = [path, rel_prefix, None, None, None, None, None]
 	stack = [root]
 	# a name with a trailing / makes the kernel follow a link there whatever the flags: the root's is opened without it
 	root_name = path.rstrip('/') or path[:1]
@@ -3902,23 +3908,34 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 			listing.close()
 		if fd is not None:
 			os.close(fd)
-	def child_gone(frame, name:str) -> bool:
-		# whether the folder name in frame's folder is gone, as that folder's listing says (folder_gone()'s rule): at once when
-		# the names kept from a listing made after an earlier open in it failed lack it, else by a listing made now, by path,
-		# which is kept. a name the kept names hold is asked again: they were listed before this folder's open failed
-		names = frame[5]
-		if names is not None and name not in names:
-			return True
+	def give_verdict(folder_path:str, rel:str, error:OSError, gone:bool):
+		# a folder that could not be read: gone (a FolderGone and an info line) or not (its error and an error line)
+		if gone:
+			if errors is not None:
+				errors.append((rel, FolderGone(error.errno, error.strerror, folder_path)))
+			watcherTeeLogToTl(folder_path,f'{folder_path} was gone when the walk reached it: {error}')
+			return
+		if errors is not None:
+			errors.append((rel, error))
+		watcherTeeLogToTl(folder_path,f'Error scanning {folder_path}: {error}',error=True)
+	def judge_set_aside(frame):
+		# the folders set aside in frame's folder, judged together by one listing of it made now, by path (folder_gone()'s rule):
+		# each is gone when the listing lacks it, and keeps its error when it names it. its names are kept, so a later failure
+		# they lack is gone with no listing. a listing made at each failure would still name the folders a deletion running ahead
+		# of the walk removes next, and list again for each
+		set_aside, frame[5] = frame[5], None
 		try:
 			with os.scandir(frame[0]) as listing:
-				names = frame[5] = {entry.name for entry in listing}
+				names = frame[6] = {entry.name for entry in listing}
 		except OSError as e:
-			return e.errno in (errno.ENOENT, errno.ENOTDIR)
-		return name not in names
+			# the folder gone too, or no longer one: every one is gone with it. another error tells none gone
+			names = set() if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
+		for folder_path, rel, error in set_aside:
+			give_verdict(folder_path, rel, error, names is not None and os.path.basename(folder_path) not in names)
 	try:
 		while stack:
 			frame = stack[-1]
-			folder_path, rel, listing, entries, fd, _ = frame
+			folder_path, rel, listing, entries, fd, _, _ = frame
 			# the folder's open and listing are in a try of their own; the entries' reads below are in another, which marks the body
 			# (skip(), the yields) so that what it raises goes on up with its traceback
 			error = None
@@ -3929,6 +3946,10 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 					entries = frame[3] = iter(list(listing) if list_folders_first else listing)
 				except OSError as e:
 					error = e
+				else:
+					# a folder whose open works ends its parent's run of failed opens: they are judged now
+					if frame is not root and stack[-2][5] is not None:
+						judge_set_aside(stack[-2])
 			if error is None:
 				# a listing of a handle names its entries only: each path is the folder's joined with the name, as os.path.join()
 				# joins them
@@ -3947,10 +3968,13 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 									continue
 								entry_path = prefix + entry.name
 								yield entry_path + '/', rel_path + '/', True
-								stack.append([entry_path, rel_path + '/', None, None, None, None])
+								stack.append([entry_path, rel_path + '/', None, None, None, None, None])
 								break
 							if skip is not None and skip(rel_path):
 								continue
+							if frame[5] is not None:
+								# an entry that is no folder ends the run of failed opens before it: judged before its yield
+								judge_set_aside(frame)
 							yield prefix + entry.name, rel_path, False
 						except BaseException:
 							in_body = True
@@ -3965,18 +3989,25 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 			stack.pop()
 			opened = frame[4] is not None
 			close(frame)
+			if frame[5] is not None:
+				# the end of its listing ends the run: judged now
+				judge_set_aside(frame)
 			if error is None:
 				continue
-			if not opened and ((error.errno in (errno.ENOTDIR, errno.ELOOP) and (frame is not root or not follow_root))
-					or (error.errno in (errno.ENOENT, errno.ENOTDIR)
-						and (folder_gone(folder_path) if frame is root else child_gone(stack[-1], os.path.basename(folder_path))))):
-				if errors is not None:
-					errors.append((rel, FolderGone(error.errno, error.strerror, folder_path)))
-				watcherTeeLogToTl(folder_path,f'{folder_path} was gone when the walk reached it: {error}')
+			if not opened and frame is not root and error.errno == errno.ENOENT:
+				parent = stack[-1]
+				if parent[6] is not None and os.path.basename(folder_path) not in parent[6]:
+					# its parent's last listing lacks it: gone, with no listing
+					give_verdict(folder_path, rel, error, True)
+					continue
+				# set aside, with no listing: judged with the folders of its parent whose opens fail after it
+				if parent[5] is None:
+					parent[5] = []
+				parent[5].append((folder_path, rel, error))
 				continue
-			if errors is not None:
-				errors.append((rel, error))
-			watcherTeeLogToTl(folder_path,f'Error scanning {folder_path}: {error}',error=True)
+			gone = not opened and ((error.errno in (errno.ENOTDIR, errno.ELOOP) and (frame is not root or not follow_root))
+				or (frame is root and error.errno in (errno.ENOENT, errno.ENOTDIR) and folder_gone(folder_path)))
+			give_verdict(folder_path, rel, error, gone)
 	finally:
 		for frame in stack:
 			close(frame)
@@ -3990,7 +4021,7 @@ def folder_gone(path:str) -> bool:
 	gone, or no longer a folder). A name the parent still lists is not gone, whatever an open or an lstat of it answers: a FUSE, CIFS or
 	NTFS mount can list a name it cannot look up, and fails an lstat of it with ENOENT too, every time. False when the parent cannot
 	be listed for another reason. One listing of the parent, on the error path only: iter_tree_entries() asks it of its root, and
-	below that keeps each parent's names by the same rule.
+	below that judges by the same rule, with one listing of a parent for each run of failed opens in it, whose names it keeps.
 	'''
 	parent, name = os.path.split(os.path.abspath(path))
 	try:
