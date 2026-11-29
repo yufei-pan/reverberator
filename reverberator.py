@@ -8571,7 +8571,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	would leave the version as it holds it, so the batch is compared as one with none (do_backup()). In three passes,
 	cheapest first, stopping at the first entry that would change the version (False):
 	1. the replay's length rule (vault_path_too_long(), in the version after the one the batch writes, two numbers after
-	   newest_path, and a pool's surplus: length_rule_bytes()), with no syscall for an entry (on a pool one realpath of the vault, once; a move asks the manifest
+	   newest_path, and for a delete, a move's source's among them, in the one it writes, one number after, where its removal
+	   reaches the entry now; and a pool's surplus: length_rule_bytes()), with no syscall for an entry (on a pool one realpath of
+	   the vault for each of the two counts; a move asks the manifest
 	   once, tracks(), and a source past the limit whose target is gone one lstat), on the entries the replay takes: what a folder create above an entry copies
 	   is pruned as the replay prunes it (prune_entries_covered_by_dir_creates()), so a folder left out is one line, not one
 	   for each entry below it. An entry the rule leaves out whole drops out, as nothing is written for it: a create, a modify
@@ -8615,7 +8617,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	'''
 	# the lines the drop-outs get, written once every entry is known to drop out
 	lines = []
+	# what is written is measured in the version after the one the batch writes, and a delete in the one it writes, as the replay
+	# measures them ( do_reverb_backup()'s version_bytes and kept_bytes )
 	version_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=2)
+	kept_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=1)
 	rest = []
 	for key, values in prune_entries_covered_by_dir_creates(backup_entries).items():
 		path = key.rstrip('/')
@@ -8625,8 +8630,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			source = values.source_path.rstrip('/')
 			source_rel = os.path.relpath(source, monitor_path)
 			if manifest.tracks(source_rel):
-				if vault_path_too_long(version_bytes, source_rel, False):
-					# the replay keeps the source ( its removal by path would fail ) and copies the target, unless that is left out or gone
+				if vault_path_too_long(kept_bytes, source_rel, False):
+					# the replay keeps the source ( its removal by path would fail ) and copies the target, unless that is left out or gone.
+					# a source it can remove changes the version, renamed or not
 					if vault_path_too_long(version_bytes, rel, copied):
 						lines += [('kept', source, None), ('too long', path, None)]
 						continue
@@ -8644,7 +8650,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			# nothing of the source is in the version to rename: the replay copies the target
 			values = BackupEntryValues(values.iso_time, 'create', None)
 		if values.event == 'delete':
-			if not vault_path_too_long(version_bytes, rel, False):
+			if not vault_path_too_long(kept_bytes, rel, False):
 				return False
 			lines.append(('kept', path, None))
 			continue

@@ -836,3 +836,32 @@ def test_each_version_commit_records_its_number_and_the_next_paths_bytes(job):
 	write(os.path.join(job.monitor, 'a'), 'a2')
 	versions = backup(job, ('a', 'modify'))
 	assert len(versions) == 3 and rule_bytes(job) == (2, len(os.fsencode(next_folder(versions[2]))))
+
+
+def test_at_v8_a_lone_delete_of_an_entry_at_4095_bytes_in_v9_commits_v9_without_it(job, capsys):
+	# pin: a delete is measured where the version written holds the entry (V9, where 4,095 bytes fit), not one number on, by the check
+	# before the hand-over as by the replay's delete: a lone delete makes V9, which lacks the entry, and V8 keeps it. Counting V10 in the
+	# check would drop the batch, with a false "this version keeps it" line, and make no version
+	folder, file = nine_versions(job, with_file=True)
+	os.remove(file)
+	capsys.readouterr()
+	versions = backup(job, (rel_of(job, file), 'delete'))
+	assert not_backed_up(capsys) == {}
+	assert len(versions) == 10 and listed(versions[-1], job, folder) == [] and not tracked(job, rel_of(job, file))
+	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+
+
+def test_at_v8_a_move_to_a_name_as_long_takes_its_source_out_of_v9_and_leaves_its_target_out(job, capsys):
+	# fails on 0.55.6, where V9 holds the target at 4,095 bytes (4,096 in V10). A move whose two paths are 4,095 bytes in V9 and 4,096 in
+	# V10 is not renamed: it is the delete of its source, which V9 can reach, and the copy to its target, which the rule leaves out with
+	# its line; V8 keeps the source. The check before the hand-over measures the source's delete as the replay does: counting V10 there
+	# would drop the batch with a false "this version keeps it" line for the source, and make no version
+	folder, file = nine_versions(job, with_file=True)
+	moved = os.path.join(folder, 'g' * 100)
+	os.rename(file, moved)
+	capsys.readouterr()
+	versions = backup(job, (rel_of(job, moved), 'move', rel_of(job, file)))
+	assert not_backed_up(capsys) == {moved: [LEFT_OUT]}
+	assert len(versions) == 10 and listed(versions[-1], job, folder) == []
+	assert not tracked(job, rel_of(job, file)) and not tracked(job, rel_of(job, moved))
+	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
