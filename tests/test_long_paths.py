@@ -800,15 +800,24 @@ def nine_versions(job, with_file):
 	return folder, file
 
 
-def test_a_file_created_at_4095_bytes_in_v9s_batch_is_left_out(job, capsys):
+def test_a_file_created_at_4095_bytes_in_v9s_batch_is_left_out(job, capsys, monkeypatch):
 	# fails on 0.55.6: V9 backs the file up at 4,095 bytes, which V10 holds at 4,096, past the limit, where every record or read of it by
 	# path fails. The rule counts the version after the one written: V9's batch leaves it out, with its line, and commits its other
-	# change; V9's commit records V10's path, a byte longer than its own
+	# change; V9's commit records V10's path, a byte longer than its own. The size estimate counts the same version (two numbers after V8,
+	# the newest committed): it charges the batch's other change and not the 1 MiB file the replay leaves out (fails with one number
+	# there, which counts V9, where the file fits)
 	folder, file = nine_versions(job, with_file=False)
-	write(file, 'f')
+	with open(file, 'wb') as f:
+		f.write(b'f' * (1 << 20))
 	write(os.path.join(job.monitor, 'a'), 'a9')
+	block = os.statvfs(job.job_vault).f_frsize
+	expected = (rv.vault_charge(os.lstat(os.path.join(job.monitor, 'a')), block), 1)
+	estimates = []
+	real = rv.get_backup_size_inode
+	monkeypatch.setattr(rv, 'get_backup_size_inode', lambda *args, **kwargs: estimates.append(real(*args, **kwargs)) or estimates[-1])
 	capsys.readouterr()
 	versions = backup(job, ('a', 'modify'), (rel_of(job, file), 'create'))
+	assert estimates == [expected]
 	assert not_backed_up(capsys) == {file: [LEFT_OUT]} and not tracked(job, rel_of(job, file))
 	assert len(versions) == 10 and read(os.path.join(versions[-1], 'a')) == 'a9' and listed(versions[-1], job, folder) == []
 	assert rule_bytes(job) == (9, len(os.fsencode(versions[-1])) + 1)

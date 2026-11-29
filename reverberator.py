@@ -11908,8 +11908,9 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 		monitor_path (str): The path of the monitored path
 		skip_list (SkipList): The job's skip list; with patterns, folders are measured without their skipped contents
 		copied (set): The attrib entries the replay copies under only_sync_attributes ( attribs_to_copy() )
-		version_bytes (int): The length of the new version folder's path ( length_rule_bytes() ): what the replay leaves out because its
-			path in the version passes the limit ( vault_path_too_long() ) is not counted, a folder with all under it
+		version_bytes (int): The bytes of the path of the version after the new one ( length_rule_bytes(): one number on from a
+			roll-forward's tree, two from the newest committed version ), plus a pool's surplus: what the replay leaves out because
+			its path in that version passes the limit ( vault_path_too_long() ) is not counted, a folder with all under it
 
 	Returns:
 		tuple: The bytes and the inodes the batch adds to the vault
@@ -14663,8 +14664,11 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 	below it may be replaced. A move records its source and its target. A folder's attributes want its folder real. A file's attributes
 	under Only Sync Attributes record nothing, and without it they are a copy. Paths the version did not hold find nothing there.
 	With version_bytes, the length the replay's rule counts (length_rule_bytes(), in the version after the one written), what the replay's
-	length rule leaves out (vault_path_too_long(), as do_reverb_backup() asks it) is never written, so it records nothing: a move with a path past the limit is the delete of its source and
-	the copy to its target, each under the rule.
+	length rule leaves out (vault_path_too_long(), as do_reverb_backup() asks it for what it writes) is never written, so it records nothing: a
+	move with a path past the limit is the delete of its source and the copy to its target, each under the rule. A delete is the exception: the
+	replay's own delete measures the version written (kept_bytes), one number before version_bytes, so a delete at the byte edge (its path fits
+	the version written and not the next) is left out here, and TreeWriter.remove_queued() records it inline, with its own flush (one more on two
+	renames, at those versions only).
 
 	Examples:
 		>>> entries = OrderedDict([('/m/d/', BackupEntryValues('t', 'attrib', None)), ('/m/f', BackupEntryValues('t', 'attrib', None)),
@@ -14695,8 +14699,9 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 			if renamed or not left_out(source_rel, False):
 				ops.append((ENTRY_OP, source_rel))
 			continue
-		# a delete and a folder by their own paths, as the replay measures them, and an attrib under Only Sync Attributes too, which may
-		# be synced in place (a copy it then makes is measured by the replay itself, and records nothing here either way)
+		# a folder and an attrib under Only Sync Attributes by their own paths, as the replay measures them (the attrib may be synced in
+		# place; a copy it then makes is measured by the replay itself, and records nothing here either way), and a delete by its own path in
+		# the version after the one written, one number on from where the replay's own delete measures it (kept_bytes): see the docstring
 		if left_out(rel, values.event != 'delete' and not is_dir and not (values.event == 'attrib' and only_sync_attributes)):
 			continue
 		if values.event == 'attrib' and is_dir:
