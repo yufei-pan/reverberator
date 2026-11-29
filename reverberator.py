@@ -6265,8 +6265,8 @@ def do_backup(backup_entries:dict,
 				# moves its folder's times
 				folders = []
 				# the rels the length rule leaves out ( vault_path_too_long() ), before anything is written for them: a folder with all
-				# under it, as the walk does not go into it
-				version_bytes = length_rule_bytes(backup_folder,pool_guard,job_vault)
+				# under it, as the walk does not go into it. counted in V1, the version after this one, as every write is
+				version_bytes = length_rule_bytes(backup_folder,pool_guard,job_vault,after=1)
 				too_long = []
 				def first_skip(rel):
 					if walk_skip is not None and walk_skip(rel):
@@ -6433,8 +6433,8 @@ def do_backup(backup_entries:dict,
 			attrib_copies = attribs_to_copy(backup_entries,manifest,monitor_path,tree_now) if only_sync_attributes else frozenset()
 			# vault_inodes already holds the tree, and only what the batch adds is new: a delete frees nothing on design R
 			# the new version's folder is the tree's when it is handed over already, else the next number after the newest's, and what the replay
-			# leaves out for its path's length ( vault_path_too_long() ) is not counted
-			estimate_bytes = length_rule_bytes(tree,pool_guard,job_vault) if tree is not None else length_rule_bytes(latest_version_info.path,pool_guard,job_vault,after=True)
+			# leaves out for its path's length ( vault_path_too_long(), in the version after the new one ) is not counted
+			estimate_bytes = length_rule_bytes(tree,pool_guard,job_vault,after=1) if tree is not None else length_rule_bytes(latest_version_info.path,pool_guard,job_vault,after=2)
 			estimated_backup_size, estimated_backup_inode = get_backup_size_inode(backup_entries=backup_entries,only_sync_attributes=only_sync_attributes,last_vault_version_path = tree_now,monitor_path = monitor_path,skip_list = skip_list,copied = attrib_copies,version_bytes = estimate_bytes)
 			backuperTeeLogToTl(job_name,f'Estimated backup size {estimated_backup_size} and estimated backup inodes {estimated_backup_inode}')
 			this_version_number = latest_version_info.version_number + 1
@@ -6572,6 +6572,9 @@ def do_backup(backup_entries:dict,
 		if writer is not None:
 			# named in the commit, so the scan can finish the rename of a commit cut off before it
 			manifest.set_previous_list(os.path.basename(previous_list),os.path.basename(previous_new_list))
+		# the version committed and the length of the next one's path as spelled, which the length rule counts this batch's writes in: a
+		# later batch tells from it whether its version's path grew since ( spec section 1 )
+		manifest.set_rule_bytes(this_version_number,next_version_bytes(backup_folder))
 		manifest.commit(backup_folder)
 		swap_current_version(job_vault,os.path.basename(backup_folder))
 		# the link and the list may sit on different disks of a pool: the link is on its disk before the list is placed.
@@ -8290,17 +8293,22 @@ def vault_path_too_long(version_bytes:int, rel:str, copied:bool) -> bool:
 	folder = rel.rstrip('/').rpartition('/')[0]
 	return version_bytes + (1 + len(os.fsencode(folder)) if folder else 0) + PARTIAL_COPY_EXTRA > PATH_LIMIT
 
-def next_version_bytes(newest_path:str) -> int:
+def next_version_bytes(newest_path:str, count:int = 1) -> int:
 	'''
-	The length in bytes of the path of the version folder after newest_path, the newest version's folder: newest_path's,
-	plus the digits its number gains (V9 to V10), as the timestamp after it has a fixed width.
+	The length in bytes of the path of the version folder count numbers after newest_path, a version's folder: newest_path's,
+	plus the digits its number gains (V9 to V10), as the timestamp after it has a fixed width. count 0 is newest_path's own.
 
 	Examples:
 		>>> [next_version_bytes(f'/v/job/V{number}--2026-11-06_04-58-06_-0800') - len(f'/v/job/V{number}--2026-11-06_04-58-06_-0800') for number in (0, 9, 10, 99)]
 		[0, 1, 0, 1]
+		>>> # two numbers on: V8 to V10 and V98 to V100 gain a digit, V7 to V9 none; and no number on
+		>>> [next_version_bytes(f'/v/job/V{number}--2026-11-06_04-58-06_-0800', 2) - len(f'/v/job/V{number}--2026-11-06_04-58-06_-0800') for number in (7, 8, 9, 98)]
+		[0, 1, 1, 1]
+		>>> next_version_bytes('/v/job/V9--2026-11-06_04-58-06_-0800', 0) == len('/v/job/V9--2026-11-06_04-58-06_-0800')
+		True
 	'''
 	number = vault_version_number(os.path.basename(newest_path))
-	return len(os.fsencode(newest_path)) + len(str(number + 1)) - len(str(number))
+	return len(os.fsencode(newest_path)) + len(str(number + count)) - len(str(number))
 
 def pool_surplus(pool_guard:'PoolGuard', job_vault:str) -> int:
 	'''
@@ -8339,17 +8347,23 @@ def pool_surplus(pool_guard:'PoolGuard', job_vault:str) -> int:
 	longer = len(os.fsencode(os.path.realpath(job_vault))) - spelled
 	return max([0] + [len(os.fsencode(branch)) - len(os.fsencode(state.pool)) + longer for branch, _ in state.ids])
 
-def length_rule_bytes(version_path:str, pool_guard:'PoolGuard', job_vault:str, after:bool = False) -> int:
+def length_rule_bytes(version_path:str, pool_guard:'PoolGuard', job_vault:str, after:int = 0) -> int:
 	'''
-	The version_bytes vault_path_too_long() takes for the version folder at version_path (or with after, the one after it,
-	next_version_bytes()): its length in bytes, and a pool's surplus over it (pool_surplus()). One place for the four sites
-	that ask the rule: the first version's walk, the estimate, the check before the hand-over and the replay.
+	The version_bytes vault_path_too_long() takes for the version folder `after` numbers past the one at version_path
+	(next_version_bytes()): its length in bytes, and a pool's surplus over it (pool_surplus()). Every write counts the
+	version after the one it writes, so an entry the rule takes still fits when the next hand-over moves the tree to that
+	version's folder (V9's 4,095 bytes are V10's 4,096); a delete counts the version it writes, where it reaches the entry
+	now. One place for the sites that ask the rule: the first version's walk, the estimate, the check before the hand-over
+	and the replay.
 
 	Examples:
-		>>> length_rule_bytes('/v/job/V9--2026-11-06_04-58-06_-0800', None, '/v/job'), length_rule_bytes('/v/job/V9--2026-11-06_04-58-06_-0800', None, '/v/job', after=True)
-		(36, 37)
+		>>> [length_rule_bytes('/v/job/V9--2026-11-06_04-58-06_-0800', None, '/v/job', after) for after in (0, 1)]
+		[36, 37]
+		>>> # from V8, the newest committed version: V9, the one written, then V10, the one after it
+		>>> [length_rule_bytes('/v/job/V8--2026-11-06_04-58-06_-0800', None, '/v/job', after) for after in (1, 2)]
+		[36, 37]
 	'''
-	return (next_version_bytes(version_path) if after else len(os.fsencode(version_path))) + pool_surplus(pool_guard, job_vault)
+	return next_version_bytes(version_path, after) + pool_surplus(pool_guard, job_vault)
 
 def report_path_too_long(job_name:str, path:str, reported:set, kept:bool) -> None:
 	'''
@@ -8556,8 +8570,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	Whether every entry of backup_entries, a batch with no tree to roll forward, would drop out of its version: the replay
 	would leave the version as it holds it, so the batch is compared as one with none (do_backup()). In three passes,
 	cheapest first, stopping at the first entry that would change the version (False):
-	1. the replay's length rule (vault_path_too_long(), in the version after newest_path, and a pool's surplus:
-	   length_rule_bytes()), with no syscall for an entry (on a pool one realpath of the vault, once; a move asks the manifest
+	1. the replay's length rule (vault_path_too_long(), in the version after the one the batch writes, two numbers after
+	   newest_path, and a pool's surplus: length_rule_bytes()), with no syscall for an entry (on a pool one realpath of the vault, once; a move asks the manifest
 	   once, tracks(), and a source past the limit whose target is gone one lstat), on the entries the replay takes: what a folder create above an entry copies
 	   is pruned as the replay prunes it (prune_entries_covered_by_dir_creates()), so a folder left out is one line, not one
 	   for each entry below it. An entry the rule leaves out whole drops out, as nothing is written for it: a create, a modify
@@ -8601,7 +8615,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	'''
 	# the lines the drop-outs get, written once every entry is known to drop out
 	lines = []
-	version_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=True)
+	version_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=2)
 	rest = []
 	for key, values in prune_entries_covered_by_dir_creates(backup_entries).items():
 		path = key.rstrip('/')
@@ -9739,6 +9753,45 @@ class VaultManifest:
 				return
 			since = recorded[1]
 		self._set_meta('matched', json.dumps([os.path.basename(os.path.normpath(version_path)), since]))
+
+	# rule_bytes, JSON [version number, bytes]: the number of the version the last version commit committed, and the length in bytes
+	# of the path of the version after it as spelled ( next_version_bytes(), without a pool's surplus ), which the length rule counts
+	# when the next batch writes ( length_rule_bytes() ). written only in the transaction of do_backup()'s version commits, a first
+	# version's, a later one's and a roll-forward's; a comparison that finds nothing to back up writes none ( spec section 1 )
+	def rule_bytes(self) -> 'tuple | None':
+		'''
+		(version number, bytes) the rule_bytes key records, or None when it is absent or not two whole numbers.
+
+		Examples:
+			>>> with tempfile.TemporaryDirectory() as job_vault:
+			...     manifest = VaultManifest(job_vault)
+			...     before = manifest.rule_bytes()
+			...     manifest.begin()
+			...     manifest.set_rule_bytes(9, 4040)
+			...     manifest.commit()
+			...     after = manifest.rule_bytes()
+			...     broken = []
+			...     for value in ('[9, true]', '[9, -1]', '[9, 4040.0]', '[9]', '9', 'x'):
+			...         _ = manifest.conn.execute("UPDATE meta SET value = ? WHERE key = 'rule_bytes'", (value,))
+			...         broken.append(manifest.rule_bytes())
+			...     manifest.close()
+			>>> before, after, broken
+			(None, (9, 4040), [None, None, None, None, None, None])
+		'''
+		row = self.conn.execute("SELECT value FROM meta WHERE key = 'rule_bytes'").fetchone()
+		if row is None:
+			return None
+		try:
+			number, path_bytes = json.loads(row[0])
+		except (TypeError, ValueError):
+			return None
+		if not all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in (number, path_bytes)):
+			return None
+		return number, path_bytes
+
+	def set_rule_bytes(self, number:int, path_bytes:int):
+		'''Record rule_bytes: number, the version committed, and path_bytes, the bytes of the next version's path as spelled; the caller holds the transaction.'''
+		self._set_meta('rule_bytes', json.dumps([number, path_bytes]))
 
 	# goes with the 0.54 reader
 	@property
@@ -14603,8 +14656,8 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 	(FOLDER_OP or ENTRY_OP, rel). A create, a modify or a delete records its entry, a folder copied over a folder with all it holds, as each file
 	below it may be replaced. A move records its source and its target. A folder's attributes want its folder real. A file's attributes
 	under Only Sync Attributes record nothing, and without it they are a copy. Paths the version did not hold find nothing there.
-	With version_bytes, the length of the version folder's path, what the replay's length rule leaves out (vault_path_too_long(), as
-	do_reverb_backup() asks it) is never written, so it records nothing: a move with a path past the limit is the delete of its source and
+	With version_bytes, the length the replay's rule counts (length_rule_bytes(), in the version after the one written), what the replay's
+	length rule leaves out (vault_path_too_long(), as do_reverb_backup() asks it) is never written, so it records nothing: a move with a path past the limit is the delete of its source and
 	the copy to its target, each under the rule.
 
 	Examples:
@@ -14649,9 +14702,9 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 def settle_ops(folders, sweep = (), version_bytes:int = None) -> list:
 	'''
 	What the end of a batch records first, for TreeWriter.pre_record(): each of folders, rels that get the monitored folders' metadata, made real;
-	each rel of sweep, what the sweep removes, recorded. With version_bytes, the length of the version folder's path, a folder whose path in the
-	version Linux would refuse (vault_path_too_long()) is none there, so it records nothing: the new version writes nothing at that path, whether or not the version before holds an
-	entry there (it can reach one by its own shorter path at a digit growth: V9's 4,095 bytes are V10's 4,096).
+	each rel of sweep, what the sweep removes, recorded. With version_bytes, the length the replay's rule counts (length_rule_bytes(), in the
+	version after the one written), a folder whose path there Linux would refuse (vault_path_too_long()) is left out, so it records nothing: the
+	new version writes nothing at that path, whether or not the version before holds an entry there.
 
 	Examples:
 		>>> settle_ops(['a/b/', '.', ''], ['c/', 'd'])
@@ -14668,13 +14721,14 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	Replay backup_entries onto backup_folder, which already holds the tree, the rows describing it, through writer, the one of
 	the batch (hand_over()): each change records first.
 
-	An entry whose path in backup_folder Linux would refuse, or its copy's temporary path (vault_path_too_long()), is left out
-	before anything is recorded or written for it, with its NOT BACKED UP line once per batch through reported, and the rest goes
-	on: a create, a modify or an attrib leaves the version as the tree holds it there, with its row; a folder takes all under it;
-	a file's attrib under Only Sync Attributes, which may be synced in place, is measured by its copy's temporary path only once
-	the replay copies it;
-	a delete leaves the entry and its row in the version, as its removal by path would fail; and a move with a path past the
-	limit is the delete of its source and the copy to its target, each under the rule (spec section 5).
+	An entry whose path Linux would refuse, or its copy's temporary path (vault_path_too_long()), in the version after backup_folder's,
+	where the next hand-over moves the tree, is left out before anything is recorded or written for it, with its NOT BACKED UP line
+	once per batch through reported, and the rest goes on: a create, a modify or an attrib leaves the version as the tree holds it
+	there, with its row; a folder takes all under it; a file's attrib under Only Sync Attributes, which may be synced in place, is
+	measured by its copy's temporary path only once the replay copies it;
+	a delete whose path in backup_folder itself Linux would refuse leaves the entry and its row in the version, as its removal by path
+	would fail; and a move with a path past the limit is the delete of its source and the copy to its target, each under the rule
+	(spec section 5).
 
 	With touched (touched_scopes() of the batch's raw events), the replay is verified once its copies are in place: the
 	touched scopes are compared with the monitored tree (compare_scopes(), its paused inner mounts keeping their
@@ -14716,15 +14770,18 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		walk_skip = (lambda rel: rel in move_targets) if skip_list is None else (lambda rel: rel in move_targets or skip_list.skips(rel))
 	backuperTeeLogToTl(path=monitor_path,message=f'Running reverb backup with {len(backup_entries)} entires to {backup_folder}',ok=True)
 	# the length rule ( vault_path_too_long() ) adds each entry's path to the version folder's, in bytes, and on a pool the longest
-	# branch's surplus over the mount point ( pool_surplus() )
-	version_bytes = length_rule_bytes(backup_folder,pool_guard,os.path.dirname(backup_folder))
+	# branch's surplus over the mount point ( pool_surplus() ). what is written is measured in the version after this one, which the
+	# next hand-over moves the tree to ( V9's 4,095 bytes are V10's 4,096 ), so no version holds an entry past the limit; a delete in
+	# this one, where its removal reaches the entry now ( kept_bytes )
+	version_bytes = length_rule_bytes(backup_folder,pool_guard,os.path.dirname(backup_folder),after=1)
+	kept_bytes = length_rule_bytes(backup_folder,pool_guard,os.path.dirname(backup_folder),after=0)
 	def left_out(rel,in_place,kept=False):
 		# whether the length rule leaves the entry at rel out, before anything is written for it, with its line once per batch. one the
-		# version keeps ( a delete: its removal by path would fail ) is measured by its own path, as nothing is copied to it, and so is
-		# one written in place ( in_place: a folder, made where it stands, or a file whose attributes may be synced onto the version's
-		# own entry ); any other by its copy's temporary path too. a delete says the version keeps what it holds only when it holds
-		# something there: a move's source the version never held has nothing to keep
-		if not vault_path_too_long(version_bytes,rel,not (in_place or kept)):
+		# version keeps ( a delete: its removal by path would fail ) is measured by its own path in this version, as nothing is copied
+		# to it, and so is one written in place ( in_place: a folder, made where it stands, or a file whose attributes may be synced onto
+		# the version's own entry ); any other by its copy's temporary path too. a delete says the version keeps what it holds only when
+		# it holds something there: a move's source the version never held has nothing to keep
+		if not vault_path_too_long(kept_bytes if kept else version_bytes,rel,not (in_place or kept)):
 			return False
 		if not (kept and not manifest.tracks(rel)):
 			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,kept)

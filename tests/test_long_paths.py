@@ -761,3 +761,78 @@ def test_a_move_whose_target_cannot_be_looked_at_gets_its_unreadable_line(job, m
 	unreadable = [line for line in text.splitlines() if f'UNREADABLE: {target}: ' in line]
 	assert len(unreadable) == 1 and unreadable[0].endswith('; left out of this version'), text
 	assert 'source no longer exists' not in text
+
+
+# ---- round 0.55.7 Task 2 (spec section 1, its first part): the rule counts the version after the one written, and each version commit
+# records rule_bytes
+
+
+def rule_bytes(job):
+	'''The job vault's recorded rule_bytes: (the number of the version committed, the bytes of the next version's path), or None.'''
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		return manifest.rule_bytes()
+	finally:
+		manifest.close()
+
+
+def next_folder(version):
+	'''The path of the version folder after the one at version, as spelled: the next number, then a timestamp of the same width.'''
+	job_vault, name = os.path.split(version)
+	return os.path.join(job_vault, f'V{rv.vault_version_number(name) + 1}--{name.partition("--")[2]}')
+
+
+def nine_versions(job, with_file):
+	'''
+	V0 to V8, made by changes elsewhere, beside a folder in which a file of a 100-byte name is 4,095 bytes in V0 to V9 and 4,096 in V10
+	(its copy's temporary path fits): (the folder, the file's monitored path), the file made before V0 when with_file.
+	'''
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	file = os.path.join(folder, 'f' * 100)
+	if with_file:
+		write(file, 'kept')
+	versions = run_backup(job)
+	for number in range(1, 9):
+		write(os.path.join(job.monitor, 'a'), f'a{number}')
+		versions = backup(job, ('a', 'modify'))
+	assert len(versions) == 9 and len(os.fsencode(os.path.join(versions[-1], rel_of(job, file)))) == 4095
+	return folder, file
+
+
+def test_a_file_created_at_4095_bytes_in_v9s_batch_is_left_out(job, capsys):
+	# fails on 0.55.6: V9 backs the file up at 4,095 bytes, which V10 holds at 4,096, past the limit, where every record or read of it by
+	# path fails. The rule counts the version after the one written: V9's batch leaves it out, with its line, and commits its other
+	# change; V9's commit records V10's path, a byte longer than its own
+	folder, file = nine_versions(job, with_file=False)
+	write(file, 'f')
+	write(os.path.join(job.monitor, 'a'), 'a9')
+	capsys.readouterr()
+	versions = backup(job, ('a', 'modify'), (rel_of(job, file), 'create'))
+	assert not_backed_up(capsys) == {file: [LEFT_OUT]} and not tracked(job, rel_of(job, file))
+	assert len(versions) == 10 and read(os.path.join(versions[-1], 'a')) == 'a9' and listed(versions[-1], job, folder) == []
+	assert rule_bytes(job) == (9, len(os.fsencode(versions[-1])) + 1)
+
+
+def test_each_version_commit_records_its_number_and_the_next_paths_bytes(job):
+	# fails on 0.55.6: the manifest keeps no rule_bytes. A first version's commit and a later one's record the version's number and the
+	# bytes of the next version's path as spelled; a full comparison with nothing changed writes none (no_differences()), so a vault whose
+	# key is gone, as an older release leaves it, keeps none until the next commit writes it
+	seed_monitor(job, {'a': 'a'})
+	versions = run_backup(job)
+	assert rule_bytes(job) == (0, len(os.fsencode(next_folder(versions[0]))))
+	write(os.path.join(job.monitor, 'a'), 'a1')
+	versions = backup(job, ('a', 'modify'))
+	assert len(versions) == 2 and rule_bytes(job) == (1, len(os.fsencode(next_folder(versions[1]))))
+	assert run_backup(job) == versions and rule_bytes(job) == (1, len(os.fsencode(next_folder(versions[1]))))
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		manifest.begin()
+		manifest.conn.execute("DELETE FROM meta WHERE key = 'rule_bytes'")
+		manifest.commit()
+	finally:
+		manifest.close()
+	assert run_backup(job) == versions and rule_bytes(job) is None
+	write(os.path.join(job.monitor, 'a'), 'a2')
+	versions = backup(job, ('a', 'modify'))
+	assert len(versions) == 3 and rule_bytes(job) == (2, len(os.fsencode(next_folder(versions[2]))))
