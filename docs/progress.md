@@ -68,7 +68,9 @@ fresh agents four times and revised after each (a step back redesigned two parts
 its questions Q20 to Q23 are decided, each on its recommended option (chief's decisions, 2026-11-22; Closed); its plan
 is written (`plans/2026-11-22-r0557.md`, 20 tasks, on those options: a table at its top and a [Q<n>] mark on each task
 say what another answer would change). Building since 2026-11-28 on branch `r0557` (worktree `.worktrees/r0557`, from main 446f4a5) by
-subagent-driven development; its ledger is the git-ignored `.superpowers/sdd/2026-11-22-r0557/progress.md` there. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+subagent-driven development; its ledger is the git-ignored `.superpowers/sdd/2026-11-22-r0557/progress.md` there. Done:
+Tasks 1 and 2 (the walk; the length rule counts the next version), each reviewed and fixed; Task 3 (the growth scan) built
+(5d936d2) and reviewed, its fix round next (a docs clause, small items), then Tasks 4 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -249,7 +251,9 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   writes, the failure is loud, and the scan's line already names the entry to remove; (b) keep a leave-out candidate whole when
   it shares a top-level folder with an entry already past (about 6 lines): those entries then pass the limit at the next
   version with no line of their own, in a part of the tree that already fails at a change, so it spreads the state the round
-  removes. Nothing waits on it; Task 3 is built as (a). The user's words it touches: "Accept: leave it out, warn
+  removes; and (b) holds only until a batch is cut or fails after its hand-over, whose roll-forward then measures the
+  whole tree by path and fails on the entry already past at every attempt (Task 3's reviewer, who also supports (a)).
+  Nothing waits on it; Task 3 is built as (a). The user's words it touches: "Accept: leave it out, warn
   (Recommended)" (2026-11-09).
 - **Q28.** A folder deleted and made again while a walk passes a run of failed opens in its parent (round 0.55.7, Task 1,
   spec 10: the walk now judges a run of failed opens with one listing, taken when the run ends). Since the walk yields each
