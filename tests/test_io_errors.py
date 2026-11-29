@@ -1085,7 +1085,7 @@ def test_a_folder_whose_path_passes_4095_bytes_keeps_its_error_and_unreadable_li
 	assert _lines(capsys, 'UNREADABLE', folder) == 1
 
 
-# ---- D14 and P12: a listing kept per parent, and only the reads' OSError caught (spec section 2, items 4 and 5)
+# ---- D14: a listing kept per parent (spec section 2, item 4)
 
 def _listings_of(monkeypatch, folder):
 	'''The listings of folder (an absolute path) from now on, each by its path or by a handle of it, as a list that grows as os.scandir() is called.'''
@@ -1348,7 +1348,7 @@ _LISTINGS_ON_0556 = {'every_other': 2, 'shuffled': 34}
 
 @pytest.mark.parametrize('order', ['every_other', 'shuffled'])
 def test_a_deletion_in_another_order_than_the_walks_lists_the_parent_no_more_than_0556(tmp_path, monkeypatch, order):
-	# spec 10, the build's change to it: a deletion inside p that does not follow the walk's order, as rm -rf p/* does where the
+	# pin: spec 10, the build's change to it: a deletion inside p that does not follow the walk's order, as rm -rf p/* does where the
 	# filesystem lists in hash order, or a deletion of some of p's folders. every_other: every other one of p's 2,000 folders (in
 	# the walk's order, sorted by name here) is removed at the walk's first open in p, before the walk reaches them. shuffled: at
 	# each open of one of p's folders, one more, the next of a seeded shuffle, is removed first, a deletion at the walk's pace. A
@@ -1388,6 +1388,8 @@ def test_a_deletion_in_another_order_than_the_walks_lists_the_parent_no_more_tha
 	gone_lines = [message for message, error in lines if not error and ' was gone when the walk reached it: ' in message]
 	assert len(gone_at_open) > 100 and len(gone_lines) == len(gone_at_open) and _scan_errors(lines) == []
 
+
+# ---- P12: only the reads' OSError caught (spec section 2, item 5)
 
 def test_a_walk_raises_what_its_skip_raises(tmp_path):
 	# spec section 2, test 8 (P12): a bug in what the walk calls between its reads (here its skip, at the bottom of a deep tree) is

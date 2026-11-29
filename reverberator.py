@@ -3862,11 +3862,11 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 	open answers ENOENT is gone at once when the names kept from its parent's last such listing lack it, and is set aside
 	when they still hold it or the parent has had no such listing yet. The folders set aside in one parent are judged
 	together by one listing of it, whose names are kept, at the first of: its next entry that is no folder (before that
-	entry's yield), its next folder whose open works, and the end of its listing. So a deletion of siblings running while
-	the walk passes, in the walk's order or in another, lists their parent once per run of failed opens that its last
-	listing cannot tell, not once a folder, and a single failure is judged at its next sibling. Any other error, one its
-	parent's listing does not confirm (a folder listed that cannot be opened or looked up, as a FUSE mount's name trouble
-	gives every time), or one met while listing, keeps its error line.
+	entry's yield), its next folder whose open works (right after that open), and the end of its listing. So a run of failed
+	opens, a deletion running just ahead of the walk, costs one listing of their parent, not one a folder. A deletion in
+	another order, or keeping pace with the walk (gone folders between live ones), can still cost a listing a folder, no
+	more than in 0.55.6. Any other error, one its parent's listing does not confirm (a folder listed that cannot be opened or
+	looked up, as a FUSE mount's name trouble gives every time), or one met while listing, keeps its error line.
 	Only an OSError of the walk's own reads is caught: a folder's open and listing, an entry's type. Anything else, an error
 	of skip() included, an OSError too, is raised to the caller with its traceback, so a bug is never taken for an unreadable
 	folder; an error the caller throws in at a yield is not a read's either.
