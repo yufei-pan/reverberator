@@ -238,6 +238,19 @@ it backed up).
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
+- **Q29.** A growth scan leave-out beside an entry already past the path limit (round 0.55.7, Task 3, spec 1; run in the
+  test container on 5d936d2). At a growth of the version's path (V99, V999, or a vault moved or spelled longer at a digit),
+  when an entry already past the 4,095-byte limit (one an older release wrote at a digit, or a vault moved longer) shares
+  folders with an entry the scan leaves out, every attempt of that job then fails (`recording ... failed: [Errno 36] File
+  name too long`) after the scan's line naming the entry already past, until that entry is removed by hand; 0.55.6 made that
+  version and failed only at a change in that folder. Options: (a) a known limitation, recommended: widen the approved entry
+  "A symlink or a path the vault can't hold is left out" (its sentence that a change in such an entry's folder fails every
+  backup) to "and so does a growth that leaves out an entry beside it"; it needs an entry already past, which 0.55.7 no longer
+  writes, the failure is loud, and the scan's line already names the entry to remove; (b) keep a leave-out candidate whole when
+  it shares a top-level folder with an entry already past (about 6 lines): those entries then pass the limit at the next
+  version with no line of their own, in a part of the tree that already fails at a change, so it spreads the state the round
+  removes. Nothing waits on it; Task 3 is built as (a). The user's words it touches: "Accept: leave it out, warn
+  (Recommended)" (2026-11-09).
 - **Q28.** A folder deleted and made again while a walk passes a run of failed opens in its parent (round 0.55.7, Task 1,
   spec 10: the walk now judges a run of failed opens with one listing, taken when the run ends). Since the walk yields each
   folder before it opens it, the run can last as long as its consumer's work on those folders (the watcher's watches, a
