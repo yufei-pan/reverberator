@@ -9,6 +9,7 @@ of the roll-forward is there for. tests/test_crash_power_loss.py holds the power
 REVERB_CRASH_FULL=1 runs every kill point; by default a stride of them, keeping the test under a minute. REVERB_CRASH_ROOT
 places the job on a given mount.
 '''
+import datetime
 import fcntl
 import json
 import os
@@ -26,7 +27,7 @@ import pytest
 
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
-from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, UNREADABLE
+from tests.crash_batches import after_retries, apply_batch3, backup_events, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, UNREADABLE
 from tests.crash_child import failing_copy_command, in_child, kill_run, retry, run_do_backup
 from tests.harness import create_job
 from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, version_number
@@ -1080,3 +1081,91 @@ def test_no_folder_times_from_rows_fails_the_oracle(plain_r_vault):
 		rv.give_back_folder_times = give_back
 	found = first_wrong(vault, no_times)
 	assert found is not None and any('mtime_ns' in line for line in found[1]), found
+
+
+# ---- round 0.55.7 Task 3 (spec section 1): a batch at V9 whose growth scan leaves out what V10 could not hold, cut at each kill point
+
+
+# every batch of the growth vault: all its versions kept, so each one still holding the deep file is read
+GROWTH_OPTIONS = {'keep_n_versions': 0}
+
+
+def deep_file(job, path_bytes):
+	'''A monitored file, made, in folders of 200-byte names, whose path in each version of one digit of the job is path_bytes long; its rel.'''
+	stamp = datetime.datetime.now().astimezone().strftime(rv.VAULT_TIMESTAMP_FORMAT)
+	room = path_bytes - len(os.fsencode(os.path.join(job.job_vault, f'V0--{stamp}'))) - 1 - 101
+	parts = []
+	while room > 201:
+		parts.append('d' * 200)
+		room -= 201
+	parts.append('d' * room)
+	rel = os.path.join(*parts, 'f' * 100)
+	put_text(job.monitor, rel, 'kept')
+	return rel
+
+
+def growth_vault(root):
+	'''
+	Versions 0 to 8, each made by a change of a.txt, beside a file whose path is 4,095 bytes in V8 and V9 and 4,096 in V10; then a.txt
+	changed for batch 9, whose growth scan leaves the file out of V9. (job, the deep file's rel, the vault's template as V8 left it,
+	batch 9's raw events, {version number: what it must hold}).
+	'''
+	job = create_job(root)
+	os.makedirs(job.job_vault, exist_ok=True)
+	put_text(job.monitor, 'a.txt', 'a0')
+	rel = deep_file(job, 4095)
+	expected = {0: snapshot_tree(job.monitor)}
+	assert run_do_backup(job, OrderedDict(), GROWTH_OPTIONS, matched_since=time.time_ns())
+	for number in range(1, 9):
+		put_text(job.monitor, 'a.txt', f'a{number}')
+		expected[number] = snapshot_tree(job.monitor)
+		backup_events(job, [(False, 'modify', 'a.txt', None)], **GROWTH_OPTIONS)
+	# a name no longer than the vault's, as a path in it is as long as the deep file's in the vault
+	template = os.path.join(root, 'tmpl')
+	subprocess.run(['cp', '-a', job.vault, template], check=True)
+	put_text(job.monitor, 'a.txt', 'a9')
+	raw = list(raw_events(job.monitor, [(False, 'modify', 'a.txt', None)]))
+	expected[9] = {key: view for key, view in snapshot_tree(job.monitor).items() if key != rel}
+	return job, rel, template, raw, expected
+
+
+def test_a_cut_at_each_step_of_the_growth_scans_leave_out_rolls_forward(tmp_path):
+	# VM, as root (the root record): a batch at V9 whose growth scan leaves out a file that V10 could not hold, cut before each of its
+	# mutating calls (the leave-out's record into V8, its removal from the tree, the replay's, the commit's) and retried as a restart
+	# does: the retry commits, V9 lacks the file and its row, V8 and every version before it read it, and each list and row is right
+	job, rel, template, raw, expected = growth_vault(str(tmp_path))
+	def work():
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), GROWTH_OPTIONS, touched=rv.touched_scopes(deque(raw), job.monitor),
+			matched_since=time.time_ns())
+	def restore_vault():
+		shutil.rmtree(job.vault)
+		subprocess.run(['cp', '-a', template, job.vault], check=True)
+	uncut = in_child(job, None, work)
+	assert uncut.error is None and uncut.committed is True, uncut
+	assert check_vault(job.job_vault, expected, set()) == []
+	total = uncut.steps
+	assert total > 0
+	wrong = []
+	points = kill_points(total)
+	for point in points:
+		restore_vault()
+		cut = in_child(job, point, work)
+		if cut.error is not None or (point <= total and not cut.killed):
+			wrong.append((point, 'the cut run', cut))
+			continue
+		again = retry(job, options=GROWTH_OPTIONS)
+		if again.error is not None or again.committed is not True:
+			wrong.append((point, 'the retry', again))
+			continue
+		manifest = rv.VaultManifest(job.job_vault)
+		try:
+			tracked = manifest.lookup(rel) is not None
+		finally:
+			manifest.close()
+		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+		if tracked:
+			problems.append(f'{rel[-20:]} is still tracked')
+		if problems:
+			wrong.append((point, problems[:8]))
+	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
+	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'

@@ -669,23 +669,41 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     a folder whose path in the vault reaches 4,041 bytes is left out, whatever its own name. On a mergerfs pool the path
     is counted as mergerfs writes it: the longest disk's path in place of the pool's mount point, and the vault's path as
     the pool has it, not as a link into the pool spells it (reasoned from how mergerfs writes a path, not run on a real
-    pool). An entry a version already holds past the limit (a version number's growth, V99 to V100, or a folder renamed
-    to a longer name can put one there) stays as it is; its delete leaves it in the newest version, with its line ending
-    `this version keeps it`, and makes no version of its own; but a change in its folder, or a rename of a folder above
-    it, fails every backup of the job until it is gone (deferred: "An entry past the path limit inside a version fails the
-    job's backups when its folder changes").
+    pool). An entry whose path would grow past the limit is left out from that growth on, with the same line, and the
+    versions before keep it until they are pruned: from the version before the one that gains a digit (V9 leaves out what
+    V10 could not hold, V99 what V100 could not), and from the first backup after the vault is moved to a longer path or
+    its Vault Path spelled longer; every other backup only compares two numbers for it. An entry a version already holds
+    past the limit (left by a release before 0.55.7 that crossed a digit with it, or by a vault moved or spelled longer,
+    which lengthens every version at once) stays: the backup that next looks for growth names it once, a folder covering
+    all below it, with `reverberator job <name> NOT BACKED UP: <path>: its path in the vault would be longer than Linux
+    takes (4,095 bytes); this version keeps it, past the limit (left by an older release, or by a vault moved to a longer
+    path): a change in its folder fails the job's backups until it is removed from the vault by hand`; its delete leaves
+    it in the newest version, with its line ending `this version keeps it`, and makes no version of its own; and a
+    change in its folder fails every backup of the job until it is removed from the vault by hand. So does an entry that
+    no row of the vault database tracks when a digit puts it past the limit, which the scan cannot see: a move's copy
+    fallback leaves one only where its batch's sweep could not list its folder (with its error line), and the sweep that
+    next meets it fails every attempt (`removing <path> from the version failed: File name too long`).
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
   another way (its text in a file with a marker) would add code, and browsing would show a file where the link was.
   Linux refuses a path past 4,095 bytes on every filesystem, so no version can hold such an entry by its path. A shorter
   temporary name (about 20 bytes) would let entries into folders of 4,041 to about 4,075 bytes, at the price of a second
   name form that the restore's clean-up of its leftovers and the 0.54 prune reader would read from then on. Before 0.55.2
-  such a link stopped every backup of the job until it was gone, and before 0.55.6 such a path did.
+  such a link stopped every backup of the job until it was gone, and before 0.55.6 such a path did. An entry is left out
+  before its path grows, while every path still fits, so that no version holds one past the limit: keeping it would mean
+  reaching it through folder handles at every place that reads a version by path (the writer, its size counts, the
+  start's repair walks, the restore and history among them), and on a mergerfs pool not at all, as mergerfs makes each
+  call with the whole path on its disk (reasoned, not run). One a version already holds past the limit can be neither
+  recorded nor removed by path, so it is named and left for a removal by hand.
 - **Revisit when:** someone needs such links kept on an XFS vault, or a NOT BACKED UP alert names a path too long for the
   vault.
 - **Approved:** 2026-11-09, "Accept: leave it out, warn (Recommended)", for a symlink; widened to every entry whose path
   in the vault passes 4,095 bytes, the copy's temporary name kept as it is (which drops the shorter name the deferred fix
   had planned, which "Fixes round (Recommended)", 2026-11-14, had put in this round): chief's decision, 2026-11-15, on the
-  user's pick of 2026-11-09 for the same case in a symlink.
+  user's pick of 2026-11-09 for the same case in a symlink. Widened to an entry whose path grows past the limit after it
+  was backed up, left out before it grows, with the two cases a version already holds past it named and left (Q22, option
+  (a), "Leave it out before it grows", in place of the handle fix the deferred entry "An entry past the path limit inside
+  a version fails the job's backups when its folder changes" had planned): chief's decision, 2026-11-22, under the user's
+  pick of 2026-11-09.
 
 ### A killed restore copies everything again
 
@@ -898,22 +916,19 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the round after 0.55.6: keep those disks in the job's state across a restart, with another way to
   let a disk taken out for good go.
 
-### An entry past the path limit inside a version fails the job's backups when its folder changes
+### A pruned version's staged name keeps an entry near the limit on a pool vault
 
 - **Kind:** deferred.
-- **What the operator sees:** an entry a version already holds past Linux's 4,095-byte path limit (it fit when it was
-  written and passed the limit later: the version number gained a digit, V9's 4,095 bytes being V10's 4,096, or a folder
-  above it was renamed to a longer name) makes every backup of the job fail, retried with the growing delay, once a
-  change reaches its folder (a file beside it made, changed or removed while the version before still shares the folder
-  with the newest) or a folder above it is renamed: each attempt fails with `recording ... failed: [Errno 36] File name
-  too long`, until the entry is removed from the monitored tree or a folder above it is renamed shorter. Its own delete
-  is handled (the newest version keeps it, with its NOT BACKED UP line). Only a monitored tree some 4,000 bytes deep can
-  reach it. Found by round 0.55.6's final review and run in a test container; older than 0.55.6, which failed at such an
-  entry's own create.
-- **Why:** the writer of a version reaches its entries by their full paths, which Linux refuses past 4,095 bytes; the
-  length rule refuses an entry before anything is written for it, not one that grows past the limit afterwards.
-- **Revisit when:** the round after 0.55.6: the writer works on a version's entries through a handle of the folder that
-  holds them (dir_fd), so no path it passes is longer than one name.
+- **What the operator sees:** on a vault on a mergerfs pool, a version the prune removes keeps an entry whose path is
+  within 22 bytes of Linux's 4,095-byte limit: the prune first renames the version's folder into the job vault's staging
+  folder under its own name, 22 bytes longer than the version's own path, and mergerfs makes each call with the whole path
+  on its disk, so `rm -rf` cannot reach such an entry there. It stays in staging, its space never freed, with an error
+  line at each try (`Cannot remove ... for now`). Off a pool `rm -rf` removes it at any depth, through folder handles.
+  Only a monitored tree some 4,000 bytes deep can reach it. Found by round 0.55.7's design, reasoned from how mergerfs
+  writes a path, not run.
+- **Why:** the prune stages the version's folder under the staging folder (`.reverberator_staging/`, 22 bytes) with the
+  version's own name, and the length rule measures every path in a version's folder, not in staging.
+- **Revisit when:** the next round: a prune's staged name no longer than a version folder's path.
 
 ### An inner disk under one disk of a pool is not paused when another disk shows its folder
 

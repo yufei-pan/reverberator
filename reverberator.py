@@ -8365,11 +8365,133 @@ def length_rule_bytes(version_path:str, pool_guard:'PoolGuard', job_vault:str, a
 	'''
 	return next_version_bytes(version_path, after) + pool_surplus(pool_guard, job_vault)
 
-def report_path_too_long(job_name:str, path:str, reported:set, kept:bool) -> None:
+def growth_due(manifest:'VaultManifest', version_path:str) -> bool:
+	'''
+	Whether the batch writing version_path, a version's folder, runs the growth scan (growth_selection()): when the path of the
+	version after it, as spelled (next_version_bytes()), is longer in bytes than the one the last version commit recorded
+	(VaultManifest.rule_bytes(): the next number gains a digit, at V9, V99, ..., or the vault was moved or spelled longer), when
+	none is recorded (a vault an older release wrote), or when the number recorded is not the version before version_path's (an
+	older release committed since). A pool's surplus is out of it: a disk with a longer path joining the pool puts no entry already
+	there out of reach, as mergerfs looks an entry up disk by disk, and every write already counts the longest disk. Every other
+	batch compares two numbers.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as job_vault:
+		...     manifest = VaultManifest(job_vault)
+		...     due = [growth_due(manifest, os.path.join(job_vault, 'V9--2026-11-06_04-58-06_-0800'))]
+		...     manifest.begin()
+		...     for number in (8, 9, 98, 99):
+		...         path = os.path.join(job_vault, f'V{number + 1}--2026-11-06_04-58-06_-0800')
+		...         manifest.set_rule_bytes(number, next_version_bytes(os.path.join(job_vault, f'V{number}--2026-11-06_04-58-06_-0800')))
+		...         due.append(growth_due(manifest, path))
+		...     manifest.set_rule_bytes(8, next_version_bytes(os.path.join(job_vault, 'V8--2026-11-06_04-58-06_-0800')))
+		...     due += [growth_due(manifest, os.path.join(job_vault, 'V10--2026-11-06_04-58-06_-0800')), growth_due(manifest, os.path.join(job_vault + 'x', 'V9--2026-11-06_04-58-06_-0800'))]
+		...     manifest.close()
+		>>> # none recorded; V9 and V99 gain a digit, V10 and V100 none; a newer number than the one after the recorded; a vault spelled longer
+		>>> due
+		[True, True, False, True, False, True, True]
+	'''
+	recorded = manifest.rule_bytes()
+	if recorded is None:
+		return True
+	number, path_bytes = recorded
+	return number != vault_version_number(os.path.basename(os.path.normpath(version_path))) - 1 or next_version_bytes(version_path) > path_bytes
+
+def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int, gone:set = frozenset(), moved:set = frozenset()) -> tuple:
+	'''
+	(leave, past), two lists of rels (a folder's ending with /) in stored path order: what the growth scan of a batch (growth_due())
+	does with the rows whose own path passes the limit at version_bytes, the replay's length rule (the version after the one written,
+	a pool's surplus included). The candidates come from one query, with the stored path's length in bytes as a prefilter
+	(VaultManifest.paths_longer_than()), then vault_path_too_long(version_bytes, rel, False) on each, which counts a name's bytes and
+	not its stored form.
+	- past: each topmost candidate already past the limit at kept_bytes, the version written itself (a folder's covering all below it):
+	  it can be neither recorded nor removed by path, so it stays, named.
+	- leave: each other topmost candidate with no row of past at or under it, to be left out of the version written before the
+	  replay. A candidate subtree holding a row of past stays whole, as its record would walk that row (hard_link_tree() on two
+	  renames).
+	gone and moved are the rels (no trailing /) the batch deletes and moves away: their entries take them out of their place, so a
+	row at or under one of gone, or at one of moved, is left out by nothing here (its line would name what is gone, and a moved
+	source left out would lose its rename); the rows under a folder moved away stay candidates, as the move takes them to a place
+	its own target's measure does not cover.
+
+	Examples:
+		>>> a, b, c, g, n, p = 'a' * 95, 'b' * 95 + '/', 'c/', 'g/', 'n/', 'p' * 96 + '/'
+		>>> rows = ['short', a, b, b + 'x', c, c + 'e' * 93, c + 'q' * 94, g, g + 'h' * 93, n, n + 'k' * 93, p, p + 'y']
+		>>> with tempfile.TemporaryDirectory() as job_vault:
+		...     manifest = VaultManifest(job_vault)
+		...     manifest.begin()
+		...     for rel in rows:
+		...         manifest.add(rel)
+		...     # a rel passes the limit at version_bytes 4,000 past 94 bytes, and at kept_bytes 3,999 past 95
+		...     plain = growth_selection(manifest, 4000, 3999)
+		...     batch = growth_selection(manifest, 4000, 3999, gone={'g'}, moved={a.rstrip('/'), 'n'})
+		...     manifest.close()
+		>>> # b holds a row already past, so it stays whole; p is past, and covers p/y; a file beside a past one is left out
+		>>> plain == ([a, c + 'e' * 93, g + 'h' * 93, n + 'k' * 93], [b + 'x', c + 'q' * 94, p])
+		True
+		>>> # a moved away and g/h under a folder deleted are not left out; n/k, under a folder moved away, still is
+		>>> batch == ([c + 'e' * 93, n + 'k' * 93], plain[1])
+		True
+	'''
+	candidates = [rel for rel in manifest.paths_longer_than(PATH_LIMIT - 1 - version_bytes) if vault_path_too_long(version_bytes, rel, False)]
+	def under(rel, folder):
+		return folder is not None and folder.endswith('/') and rel.startswith(folder)
+	past = []
+	for rel in candidates:
+		if past and under(rel, past[-1]):
+			continue
+		if vault_path_too_long(kept_bytes, rel, False):
+			past.append(rel)
+	if not candidates:
+		return [], past
+	# the candidate folders whose subtree holds a row of past: a folder's rows follow it in stored path order, so the folders still open
+	# when a row of past comes up are those above it
+	past_rows = set(past)
+	holding = set()
+	open_folders = []
+	for rel in candidates:
+		while open_folders and not rel.startswith(open_folders[-1]):
+			open_folders.pop()
+		if rel in past_rows:
+			holding.update(open_folders)
+		if rel.endswith('/'):
+			open_folders.append(rel)
+	def taken(rel):
+		# the batch's own entry takes rel out of its place: a delete of it or of a folder above it, or a move of it
+		rel = rel.rstrip('/')
+		if rel in moved:
+			return True
+		while gone and rel:
+			if rel in gone:
+				return True
+			rel = rel.rpartition('/')[0]
+		return False
+	leave = []
+	# the last topmost candidate, whose subtree is passed over: left out, staying whole, or deleted with it
+	whole = None
+	for rel in candidates:
+		if under(rel, whole):
+			continue
+		if rel in past_rows or rel in holding:
+			whole = rel
+			continue
+		if taken(rel):
+			# its own entry takes it; a folder deleted takes all under it too, a folder moved away leaves the rows under it candidates
+			if rel.rstrip('/') not in moved:
+				whole = rel
+			continue
+		leave.append(rel)
+		whole = rel
+	return leave, past
+
+def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:bool = False) -> None:
 	'''
 	The NOT BACKED UP line of path, a monitored entry the length rule leaves out (vault_path_too_long()), once per batch
-	through reported: kept when the version keeps what it holds there (a delete), else left out of it. Its key in reported is
-	('too long', path), not the plain path an unreadable file has (unreadable_reported()): a left-out entry is no file the
+	through reported: kept when the version keeps what it holds there (a delete), else left out of it; past (with kept) for an
+	entry the version written already holds past the limit, which the growth scan names (growth_selection()): left by an older
+	release that crossed a digit with it, or by a vault moved or spelled longer, it stays, and a change in its folder fails the
+	job's backups until it is removed from the vault by hand. Its key in reported is ('too long', path), so a batch logs one line
+	for a path, the first; not the plain path an unreadable file has (unreadable_reported()): a left-out entry is no file the
 	comparison could not read, so it does not hold the matched time.
 
 	Examples:
@@ -8378,13 +8500,20 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool) -> Non
 		[ERROR] ... NOT BACKED UP: /m/f: ...
 		>>> reported, unreadable_reported(reported)
 		({('too long', '/m/f')}, False)
+		>>> report_path_too_long('job', '/m/g', reported, True, past=True)  # doctest: +ELLIPSIS
+		[ERROR] ... NOT BACKED UP: /m/g: ...; this version keeps it, past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder fails the job's backups until it is removed from the vault by hand
 	'''
 	key = ('too long', path)
 	if key in reported:
 		return
 	reported.add(key)
-	job_log(job_name, f'NOT BACKED UP: {path}: its path in the vault would be longer than Linux takes ({PATH_LIMIT:,} bytes); ' +
-		('this version keeps it' if kept else 'left out of this version'))
+	ending = 'left out of this version'
+	if past:
+		ending = ("this version keeps it, past the limit (left by an older release, or by a vault moved to a longer path): a change in its "
+			"folder fails the job's backups until it is removed from the vault by hand")
+	elif kept:
+		ending = 'this version keeps it'
+	job_log(job_name, f'NOT BACKED UP: {path}: its path in the vault would be longer than Linux takes ({PATH_LIMIT:,} bytes); ' + ending)
 
 def unreadable_reported(reported:set) -> bool:
 	'''
@@ -9953,6 +10082,15 @@ class VaultManifest:
 		'''Whether a row is at rel, at rel + '/' ( a folder ), or under rel + '/' ( rel has no trailing slash ).'''
 		folder = storable_name(rel) + '/'
 		return self.conn.execute('SELECT 1 FROM entries WHERE path = ? OR path >= ? AND path < ? LIMIT 1', (folder[:-1], folder, folder_range_end(folder))).fetchone() is not None
+
+	def paths_longer_than(self, min_bytes:int) -> list:
+		'''
+		The rels of the rows whose stored path is more than min_bytes bytes long in UTF-8, sorted by stored path, so a folder comes
+		right before what is under it: one scan of the table, for the growth scan's prefilter (growth_selection()). A stored path is
+		never shorter than the bytes of the path it stands for, as storable_name() only lengthens a name, so every row whose path is
+		longer than min_bytes is among them; a folder's counts its trailing /.
+		'''
+		return [stored_name(path) for (path,) in self.conn.execute('SELECT path FROM entries WHERE length(CAST(path AS BLOB)) > ? ORDER BY path', (min_bytes,))]
 
 	def iter_under(self, folder:str):
 		'''Tracked paths strictly under folder (which ends with /), sorted.'''
@@ -14657,7 +14795,7 @@ def convert_at_start(job_vault:str, info:VaultInfo, job_name:str, monitor_path:s
 # what TreeWriter.pre_record() does with a rel: makes the previous version's folder there real, or records the entry there
 FOLDER_OP, ENTRY_OP = 'folder', 'entry'
 
-def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, version_bytes:int = None) -> list:
+def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, version_bytes:int = None, kept_bytes:int = None) -> list:
 	'''
 	What a replay of entries, or the verification's fixes, records first (spec section 2.2's table), for TreeWriter.pre_record(), as a list of
 	(FOLDER_OP or ENTRY_OP, rel). A create, a modify or a delete records its entry, a folder copied over a folder with all it holds, as each file
@@ -14665,10 +14803,9 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 	under Only Sync Attributes record nothing, and without it they are a copy. Paths the version did not hold find nothing there.
 	With version_bytes, the length the replay's rule counts (length_rule_bytes(), in the version after the one written), what the replay's
 	length rule leaves out (vault_path_too_long(), as do_reverb_backup() asks it for what it writes) is never written, so it records nothing: a
-	move with a path past the limit is the delete of its source and the copy to its target, each under the rule. A delete is the exception: the
-	replay's own delete measures the version written (kept_bytes), one number before version_bytes, so a delete at the byte edge (its path fits
-	the version written and not the next) is left out here, and TreeWriter.remove_queued() records it inline, with its own flush (one more on two
-	renames, at those versions only).
+	move that cannot be renamed is the delete of its source and the copy to its target, each under the rule. A delete, a move's source among
+	them, is measured at kept_bytes (version_bytes when not given), the length of the version written, where the replay's delete and rename
+	reach the entry now ( do_reverb_backup()'s kept_bytes ).
 
 	Examples:
 		>>> entries = OrderedDict([('/m/d/', BackupEntryValues('t', 'attrib', None)), ('/m/f', BackupEntryValues('t', 'attrib', None)),
@@ -14680,9 +14817,14 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 		>>> # in a version folder of 4,000 bytes: a create at 4,096, and a move from 4,096 to a place that fits
 		>>> replay_ops(OrderedDict([('/m/' + 'f' * 95, BackupEntryValues('t', 'create', None)), ('/m/g', BackupEntryValues('t', 'move', '/m/' + 'e' * 95))]), '/m', True, 4000)
 		[('entry', 'g')]
+		>>> # the next version's folder of 4,000 bytes, the one written of 3,999: a move whose source and a delete at 4,095 there are reached
+		>>> replay_ops(OrderedDict([('/m/g', BackupEntryValues('t', 'move', '/m/' + 'e' * 95)), ('/m/' + 'h' * 95, BackupEntryValues('t', 'delete', None))]), '/m', True, 4000, 3999)
+		[('entry', 'g'), ('entry', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'), ('entry', 'hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh')]
 	'''
-	def left_out(rel, copied):
-		return version_bytes is not None and vault_path_too_long(version_bytes, rel, copied)
+	if kept_bytes is None:
+		kept_bytes = version_bytes
+	def left_out(rel, copied, kept=False):
+		return version_bytes is not None and vault_path_too_long(kept_bytes if kept else version_bytes, rel, copied)
 	ops = []
 	for path, values in entries.items():
 		rel = os.path.relpath(path, monitor_path)
@@ -14692,17 +14834,18 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 		is_dir = path.endswith('/')
 		if values.event == 'move':
 			source_rel = os.path.relpath(values.source_path, monitor_path)
-			# renamed when neither path passes the limit by itself, as a rename writes no temporary name
-			renamed = not (left_out(source_rel, False) or left_out(rel, False))
+			# renamed when neither path passes the limit by itself, as a rename writes no temporary name: its source where the rename
+			# reaches it now, its target where the next hand-over moves it ( do_reverb_backup()'s renamed_in_place() )
+			renamed = not (left_out(source_rel, False, kept=True) or left_out(rel, False))
 			if renamed or not left_out(rel, not is_dir):
 				ops.append((ENTRY_OP, rel))
-			if renamed or not left_out(source_rel, False):
+			if renamed or not left_out(source_rel, False, kept=True):
 				ops.append((ENTRY_OP, source_rel))
 			continue
 		# a folder and an attrib under Only Sync Attributes by their own paths, as the replay measures them (the attrib may be synced in
 		# place; a copy it then makes is measured by the replay itself, and records nothing here either way), and a delete by its own path in
-		# the version after the one written, one number on from where the replay's own delete measures it (kept_bytes): see the docstring
-		if left_out(rel, values.event != 'delete' and not is_dir and not (values.event == 'attrib' and only_sync_attributes)):
+		# the version written, as the replay's delete measures it
+		if left_out(rel, values.event != 'delete' and not is_dir and not (values.event == 'attrib' and only_sync_attributes), kept=values.event == 'delete'):
 			continue
 		if values.event == 'attrib' and is_dir:
 			ops.append((FOLDER_OP, rel))
@@ -14738,8 +14881,14 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	there, with its row; a folder takes all under it; a file's attrib under Only Sync Attributes, which may be synced in place, is
 	measured by its copy's temporary path only once the replay copies it;
 	a delete whose path in backup_folder itself Linux would refuse leaves the entry and its row in the version, as its removal by path
-	would fail; and a move with a path past the limit is the delete of its source and the copy to its target, each under the rule
-	(spec section 5).
+	would fail; and a move with a path past the limit, its source's in backup_folder, its target's in the version after it, is the
+	delete of its source and the copy to its target, each under the rule (spec section 5).
+	When the version's path grows (growth_due(): the next number gains a digit, the vault is moved or spelled longer, or no count or an
+	older release's is recorded), the growth scan runs first, in the manifest's transaction (growth_selection()): each topmost row the
+	version after backup_folder's could not hold is left out of backup_folder as a delete removes it, its record joining the replay's
+	first ones, with its NOT BACKED UP line (left out of this version), unless the batch deletes it or moves it away; each topmost row
+	backup_folder already holds past the limit stays, with its own line (this version keeps it, past the limit), and so does all of a
+	subtree holding one (spec section 1).
 
 	With touched (touched_scopes() of the batch's raw events), the replay is verified once its copies are in place: the
 	touched scopes are compared with the monitored tree (compare_scopes(), its paused inner mounts keeping their
@@ -14799,8 +14948,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		return True
 	def renamed_in_place(source_rel,target_rel):
 		# whether a move can be renamed in the version: a rename writes no temporary name, so its own two paths are all the rule
-		# measures. one of them past the limit is replayed as the delete of its source and the copy to its target, each under the rule
-		return not (vault_path_too_long(version_bytes,source_rel,False) or vault_path_too_long(version_bytes,target_rel,False))
+		# measures, its source in this version, where the rename reaches it now ( kept_bytes ), its target in the next. one of them past
+		# the limit is replayed as the delete of its source and the copy to its target, each under the rule
+		return not (vault_path_too_long(kept_bytes,source_rel,False) or vault_path_too_long(version_bytes,target_rel,False))
 	# the folders a file now stands in place of, each logged once
 	replaced_folders = set()
 	# the version's folders the replay writes into or gives metadata, which get the monitored folders' once it is done
@@ -15266,7 +15416,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		applied = {}
 		if fixes:
 			backuperTeeLogToTl(path=monitor_path,message=f'Fixing {len(fixes)} differences between {backup_folder} and the touched places of the monitored tree')
-			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes))
+			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes,kept_bytes))
 			applied = replay(prepare_backup_entries_for_replay(fixes))
 			wait_for_async_commands(mcae)
 			if not GREEN_LIGHT.is_set():
@@ -15286,16 +15436,47 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			verified.extend(applied_fixes(fixes, applied))
 			verified.extend((os.path.join(monitor_path, rel), BackupEntryValues(fix_time, 'delete', None)) for rel in removed)
 			verified.extend(applied_fixes(missing_entries, copied))
+	def growth_scan():
+		# the rows the growth of the version's path puts past the limit: what this version can still reach is left out before the replay,
+		# what it already holds past it is named and stays ( growth_selection() ). the rows the batch deletes or moves away are its own
+		# entries' to take out
+		if not growth_due(manifest,backup_folder):
+			return []
+		gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete'}
+		moved = {os.path.relpath(values.source_path,monitor_path) for values in backup_entries.values() if values.event == 'move'}
+		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone,moved)
+		for rel in past:
+			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,True,past=True)
+		return leave
+	def leave_out_grown(leave,mcae):
+		# each left out as the replay's delete removes it ( delete_path() ), recorded first with the replay's own records, and waited
+		# for before the replay, which may write at its place. the rels go to growth_left
+		for rel in leave:
+			is_dir = rel.endswith('/')
+			written.wrote_in(rel)
+			writer.remove_queued(rel.rstrip('/'),is_dir,mcae,removals)
+			if is_dir:
+				manifest.remove_tree(rel)
+			else:
+				manifest.discard(rel)
+			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False)
+			growth_left.append(rel)
+		if leave:
+			wait_for_async_commands(mcae)
 	mcae = None
 	# copies queued on mcae, put in place by each wait for it
 	pending = []
 	# the removals ( task, path ) queued on mcae, checked by each wait for it
 	removals = []
+	# the rels the growth scan left out of the version, a folder's ending with /
+	growth_left = []
 	try:
 		manifest.begin()
 		backuperTeeLogToTl(path=monitor_path,message='Tracking {} files and {} folders'.format(*manifest.counts()))
 		mcae = multiCMD.AsyncExecutor(semaphore=BACKUP_SEMAPHORE,quiet=True)
-		pre_record(lambda: replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes))
+		leave = growth_scan()
+		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes))
+		leave_out_grown(leave,mcae)
 		replay(backup_entries)
 		wait_for_async_commands(mcae)
 		# the moves are made: whatever they left out, the verification's copies take whole
