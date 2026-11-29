@@ -238,6 +238,19 @@ it backed up).
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
+- **Q28.** A folder deleted and made again while a walk passes a run of failed opens in its parent (round 0.55.7, Task 1,
+  spec 10: the walk now judges a run of failed opens with one listing, taken when the run ends). Since the walk yields each
+  folder before it opens it, the run can last as long as its consumer's work on those folders (the watcher's watches, a
+  comparison's reads), not the moments 0.55.6's at-once listing took. What the operator sees, from the code (not run): with
+  `rm -rf out/*; mkdir out/obj` while a walk inside `out` lags behind the deletion, `obj` is judged present: an ERROR
+  `Error scanning ...: [Errno 2]` (an alert), and in the watcher `Not watching unreadable folder` until `obj`'s own create
+  event watches it again; in a comparison an UNREADABLE line and the matched time held until the next comparison. No row is
+  lost and no version is wrong. Options: (a) a known limitation, recommended: it needs a delete and a create of one name in
+  the same moments as a run of deletions, it heals by itself, and the fix below can make a version wrong; (b) open such a
+  name once more at the judgement and take a folder that opens for gone (0.55.6's verdict for a folder made again): a
+  folder whose open fails once and then works (FUSE name trouble) would then be taken for gone, and a comparison would
+  record its files deleted. Revisit when an `Error scanning ... [Errno 2]` line names a folder that exists. Nothing waits on
+  it; the user did not ask for it. Three reviewers raised it (2026-11-28).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
