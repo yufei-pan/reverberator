@@ -1148,3 +1148,54 @@ def test_a_vault_spelled_longer_runs_the_scan_once_and_names_what_it_put_past(jo
 	write(os.path.join(job.monitor, 'a'), 'a3')
 	versions = backup(longer, ('a', 'modify'))
 	assert len(versions) == 4 and len(calls) == 1 and not_backed_up(capsys) == {}
+
+
+def test_a_folder_renamed_longer_so_one_file_passes_leaves_that_file_out(job, capsys):
+	# fails on 5794ead: the rename put the file at 4,096 bytes in the version, and the next batch in that folder fails "recording ...
+	# failed". A folder renamed one byte longer, holding a file of a 100-byte name at 4,095 bytes and a short one: the rename is made,
+	# the file left out first with its line naming its monitored path at the target, the version before keeps it at the old place, and
+	# the next batch in that folder commits
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	write(os.path.join(folder, 'f' * 100), 'kept')
+	write(os.path.join(folder, 'g'), 'g')
+	run_backup(job)
+	target = folder + 'x'
+	os.rename(folder, target)
+	capsys.readouterr()
+	versions = backup(job, (rel_of(job, target) + '/', 'move', rel_of(job, folder) + '/'))
+	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
+	assert len(versions) == 2 and listed(versions[-1], job, target) == ['g'] and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+	assert not tracked(job, rel_of(job, os.path.join(folder, 'f' * 100))) and not tracked(job, rel_of(job, os.path.join(target, 'f' * 100)))
+	write(os.path.join(target, 'g'), 'g2')
+	versions = backup(job, (rel_of(job, os.path.join(target, 'g')), 'modify'))
+	assert len(versions) == 3 and read_in(versions[-1], job, target, 'g') == 'g2'
+
+
+def test_a_move_to_a_longer_place_whose_bound_fits_lists_no_rows(job, monkeypatch):
+	# pin of the cost: a folder renamed one byte longer far from the limit costs the bound's one range query, and lists no rows
+	seed_monitor(job, {'a': 'a', 'd/e/f': 'f', 'd/g': 'g'})
+	run_backup(job)
+	calls = []
+	real = rv.VaultManifest.iter_under
+	def counted(self, folder):
+		calls.append(folder)
+		return real(self, folder)
+	monkeypatch.setattr(rv.VaultManifest, 'iter_under', counted)
+	os.rename(os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'dx'))
+	versions = backup(job, ('dx/', 'move', 'd/'))
+	assert len(versions) == 2 and read(os.path.join(versions[-1], 'dx', 'e', 'f')) == 'f' and calls == []
+
+
+def test_at_v8_a_move_of_a_folder_holding_an_entry_at_4095_bytes_in_v9_to_a_name_as_long_leaves_it_out(job, capsys):
+	# fails on 5794ead (R11): the growth scan of V9's batch takes the rows under a folder moved away out of its lists, and nothing measured
+	# them at the target, so the file was renamed into V9 at 4,095 bytes, 4,096 in V10, with no line. The bound runs when the scan is due:
+	# the file is left out of V9 at its source place first, its line naming its target, and V8 keeps it
+	folder, file = nine_versions(job, with_file=True)
+	target = folder[:-1] + 'e'
+	os.rename(folder, target)
+	capsys.readouterr()
+	versions = backup(job, (rel_of(job, target) + '/', 'move', rel_of(job, folder) + '/'))
+	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
+	assert len(versions) == 10 and listed(versions[-1], job, target) == [] and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+

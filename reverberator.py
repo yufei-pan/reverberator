@@ -10203,6 +10203,15 @@ class VaultManifest:
 		folder = storable_name(folder.rstrip('/') + '/')
 		return self.conn.execute(f'SELECT {self.ROW_BYTES}, count(*) FROM entries WHERE path > ? AND path < ?', (folder, folder_range_end(folder))).fetchone()
 
+	def longest_under(self, folder:str) -> int:
+		'''
+		The length in UTF-8 bytes of the longest stored path of the rows strictly under folder, as size_under() takes them, 0 when none: one
+		range query, for the bound of a folder's move to a longer place (do_reverb_backup()). A stored path is never shorter than the bytes
+		of the path it stands for (paths_longer_than()), so it bounds them; a folder's counts its trailing /.
+		'''
+		folder = storable_name(folder.rstrip('/') + '/')
+		return self.conn.execute('SELECT coalesce(max(length(CAST(path AS BLOB))), 0) FROM entries WHERE path > ? AND path < ?', (folder, folder_range_end(folder))).fetchone()[0]
+
 	def unrecorded_files(self) -> list:
 		'''The rels of the rows of entries with no record yet, which totals() counts no bytes for; a folder's costs what its row says whatever it holds.'''
 		return [stored_name(rel) for (rel,) in self.conn.execute("SELECT path FROM entries WHERE kind IS NULL AND substr(path, -1) != '/'")]
@@ -15308,6 +15317,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						'its new place is inside its old one in the version; copying it instead')
 					copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
 					continue
+				if isDir:
+					leave_out_moved(link_source_relative_path,link_target_relative_path,mcae)
 				try:
 					if not real_folders_to(backup_folder,link_source_relative_path,missing_ok=True) or not real_folders_to(backup_folder,link_target_relative_path,missing_ok=True):
 						# renaming would reach through the link, out of the version
@@ -15443,7 +15454,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# the rows the growth of the version's path puts past the limit: what this version can still reach is left out before the replay,
 		# what it already holds past it is named and stays ( growth_selection() ). the rows the batch deletes or moves away are its own
 		# entries' to take out
-		if not growth_due(manifest,backup_folder):
+		nonlocal scan_due
+		scan_due = growth_due(manifest,backup_folder)
+		if not scan_due:
 			return []
 		gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete'}
 		moved = {os.path.relpath(values.source_path,monitor_path) for values in backup_entries.values() if values.event == 'move'}
@@ -15451,9 +15464,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		for rel in past:
 			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,True,past=True)
 		return leave
-	def leave_out_grown(leave,mcae):
+	def leave_out_grown(leave,mcae,landed=lambda rel: rel):
 		# each left out as the replay's delete removes it ( delete_path() ), recorded first with the replay's own records, and waited
-		# for before the replay, which may write at its place. the rels go to growth_left
+		# for before the replay, which may write at its place; its line names the monitored path at landed( rel ), where it would be.
+		# the rels go to growth_left
 		for rel in leave:
 			is_dir = rel.endswith('/')
 			written.wrote_in(rel)
@@ -15462,17 +15476,48 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				manifest.remove_tree(rel)
 			else:
 				manifest.discard(rel)
-			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False)
+			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,landed(rel).rstrip('/')),reported,False)
 			growth_left.append(rel)
 		if leave:
 			wait_for_async_commands(mcae)
+	def leave_out_moved(source_rel,target_rel,mcae):
+		# a folder renamed to a longer place, or in a batch whose growth scan was due ( which takes the rows under a folder moved away
+		# out of its lists ): each topmost row the rename would put past the limit at its target, in the next version, is left out at
+		# its source place first, as the growth scan leaves out, with no record of its own ( replay_ops() recorded the move's source
+		# whole ); one already past at its source cannot be removed by path, and is named at its target as the scan names one. a rename
+		# with room costs one range query: the bound, the longest row under the source at the target
+		source, target = as_folder_entry(source_rel), as_folder_entry(target_rel)
+		grows = len(storable_name(target).encode()) - len(storable_name(source).encode())
+		if grows <= 0 and not scan_due:
+			return
+		if version_bytes + 1 + grows + manifest.longest_under(source) <= PATH_LIMIT:
+			return
+		def at_target(rel):
+			return target + rel[len(source):]
+		leave = []
+		# the last topmost folder selected, whose subtree goes or stays with it
+		whole = None
+		for rel in list(manifest.iter_under(source)):
+			if whole is not None and rel.startswith(whole):
+				continue
+			if not vault_path_too_long(version_bytes,at_target(rel),False):
+				continue
+			if rel.endswith('/'):
+				whole = rel
+			if vault_path_too_long(kept_bytes,rel,False):
+				report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,at_target(rel).rstrip('/')),reported,True,past=True)
+			else:
+				leave.append(rel)
+		leave_out_grown(leave,mcae,at_target)
 	mcae = None
 	# copies queued on mcae, put in place by each wait for it
 	pending = []
 	# the removals ( task, path ) queued on mcae, checked by each wait for it
 	removals = []
-	# the rels the growth scan left out of the version, a folder's ending with /
+	# the rels the growth scan and the bound of a move left out of the version, a folder's ending with /
 	growth_left = []
+	# whether the growth scan ran for this batch ( growth_due(), asked once by growth_scan() )
+	scan_due = False
 	try:
 		manifest.begin()
 		backuperTeeLogToTl(path=monitor_path,message='Tracking {} files and {} folders'.format(*manifest.counts()))
