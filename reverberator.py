@@ -7651,7 +7651,7 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 	twin there is neither a real folder nor a forward link: it holds no real folder to list beside, and all under it is new. What a
 	file or a link of the tree took the place of is a name the batch recorded (prepare_roll_forward()), not found here. A folder gone
 	from the tree, or not a real folder there (a link, as a cut exchange leaves one in a folder's place, is not followed), holds none.
-	Raises OSError when a folder cannot be read, and VersionLookError when a folder above one cannot be looked at (spec 7).
+	Raises OSError when a folder cannot be read, and VersionLookError when an entry or a folder above one cannot be looked at (spec 7).
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -7671,7 +7671,7 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 	number = vault_version_number(os.path.basename(os.path.normpath(previous)))
 	for folder in folders:
 		# a real folder of the tree only: a link there (a cut exchange leaves one, a user's may stand where a real folder was) leads out of it
-		if folder and (not real_folders_to(tree, folder + '/', strict=True) or kind_at(os.path.join(tree, folder)) != 'd'):
+		if folder and (not real_folders_to(tree, folder + '/', strict=True) or kind_in_version(os.path.join(tree, folder)) != 'd'):
 			continue
 		with os.scandir(os.path.join(tree, folder)) as entries:
 			held = list(entries)
@@ -7681,10 +7681,10 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 			if entry.name in listed:
 				twin = os.path.join(previous, rel)
 				# a name the batch recorded, or a folder that was a real folder or is unchanged: not new
-				if not entry.is_dir(follow_symlinks=False) or kind_at(twin) == 'd' or forwards_to_version(twin, rel, number + 1):
+				if not entry.is_dir(follow_symlinks=False) or kind_in_version(twin) == 'd' or forwards_to_version(twin, rel, number + 1):
 					continue
 			if entry.is_dir(follow_symlinks=False):
-				made.extend(below for path, below, is_dir in iter_tree_entries(entry.path, rel + '/', errors=errors) if not is_dir and is_regular_file(path))
+				made.extend(below for path, below, is_dir in iter_tree_entries(entry.path, rel + '/', errors=errors) if not is_dir and kind_in_version(path) == 'f')
 			elif entry.is_file(follow_symlinks=False):
 				made.append(rel)
 	if errors:
@@ -8601,6 +8601,23 @@ def kind_in_version(path:str, follow:bool = False) -> 'str | None':
 		return entry_kind((os.stat if follow else os.lstat)(path).st_mode)
 	except (FileNotFoundError, NotADirectoryError):
 		return None
+	except OSError as e:
+		raise VersionLookError(path, e) from e
+
+def lstat_in_version(path:str) -> os.stat_result:
+	'''
+	os.lstat() of path in a version a backup writes, which must be there: any error, an absence too, is a VersionLookError (spec 7).
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     lstat_in_version(folder).st_mode == os.lstat(folder).st_mode
+		...     try: lstat_in_version(os.path.join(folder, 'gone'))
+		...     except VersionLookError as e: e.error.errno == errno.ENOENT
+		True
+		True
+	'''
+	try:
+		return os.lstat(path)
 	except OSError as e:
 		raise VersionLookError(path, e) from e
 
@@ -14186,7 +14203,7 @@ class TreeWriter:
 		except OSError as e:
 			if e.errno in (errno.EINVAL, errno.ENOENT, errno.ENOTDIR):
 				return False
-			raise
+			raise VersionLookError(self.kept_path(rel), e) from e
 
 	def give_back_times(self, folder:str) -> None:
 		'''The real folder of the previous version, in which something just changed, as its version had it.'''
@@ -14239,7 +14256,7 @@ class TreeWriter:
 		with a warning, or a later copy at rel would show through it in the older versions. On a mergerfs pool a missing
 		disk may be hiding it: JobFailure, and the next attempt looks again.
 		'''
-		kind = kind_at(self.path(rel))
+		kind = kind_in_version(self.path(rel))
 		if kind is None:
 			if pool_state(self.job_vault) is not None:
 				raise JobFailure(f'{self.kept_path(rel)} forwards to {self.path(rel)}, which is not there. If a disk is missing, it comes back at the next attempt; if the entry was removed by hand, removing that link lets backups go on')
@@ -14259,7 +14276,7 @@ class TreeWriter:
 			return False
 		folder = folder.rstrip('/')
 		if '' not in self.saved:
-			st = os.lstat(self.previous)
+			st = lstat_in_version(self.previous)
 			self.saved[''] = (st.st_atime_ns, st.st_mtime_ns)
 		# a real folder of the previous version stays one
 		if folder in self.saved:
@@ -14273,8 +14290,8 @@ class TreeWriter:
 				if self.held_in_tree(here) != 'd':
 					return False
 				self.unfold(here)
-			elif kind_at(self.kept_path(here)) == 'd':
-				st = os.lstat(self.kept_path(here))
+			elif kind_in_version(self.kept_path(here)) == 'd':
+				st = lstat_in_version(self.kept_path(here))
 				self.saved[here] = (st.st_atime_ns, st.st_mtime_ns)
 			else:
 				return False
@@ -14479,7 +14496,7 @@ class TreeWriter:
 	def make_folder(self, rel:str) -> bool:
 		'''make_real_folder() at rel, whose parent is a real folder: False, with an error line, when that cannot be done. A folder already there stays, and its entries are recorded one by one as they are written.'''
 		if self.previous is not None:
-			if kind_at(self.path(rel)) == 'd':
+			if kind_in_version(self.path(rel)) == 'd':
 				self.ensure_real(rel)
 				self.flush_if_needed()
 				return True
