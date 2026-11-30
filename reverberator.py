@@ -8858,8 +8858,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   only_sync_attributes by its own path alone, as the replay may sync it in place: one it copies instead and leaves out for
 	   its temporary path makes a version that changes nothing, with its line); a delete whose own path does, which the
 	   version keeps; and a move whose source's own path does and whose target's copy would, or whose target is gone (an lstat
-	   that fails otherwise is its UNREADABLE line), replayed as the delete of its source and the copy to its target. A delete
-	   or a move the rule leaves in changes the version (an untracked
+	   that fails otherwise is its UNREADABLE line, but for a target under a folder newest_path lacks: a change, as below),
+	   replayed as the delete of its source and the copy to its target. A delete or a move the rule leaves in changes the version (an untracked
 	   delete has gone already, drop_untracked_deletes()), but for a move whose source the manifest does not track: the replay
 	   renames nothing then, and copies the target, so it is the create of its target, taken as one below;
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
@@ -8871,8 +8871,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   file that does not open, or whose read fails (a bad sector under its tail, an EIO of a network filesystem), drops out, as its copy keeps
 	   the last copy (an attrib too, under Only Sync Attributes: its record cannot vouch, as its tail cannot be read, so the
 	   replay copies it); so does a path that cannot be looked at, and a path gone, which the replay passes over. Two things
-	   keep an entry in the batch though its file does not open, or before its link is probed: an open that fails at once with
-	   EWOULDBLOCK (BlockingIOError), as when another process holds a write lease on the file (an NFS server's delegation,
+	   keep an entry in the batch though its file does not open or its path cannot be looked at, or before its link is probed:
+	   an open that fails at once with EWOULDBLOCK (BlockingIOError), as when another process holds a write lease on the file (an NFS server's delegation,
 	   Samba's oplocks), which the O_NONBLOCK open of the check cannot wait for but the blocking cp of the copy does, and
 	   the copy then backs it up; and a parent folder that newest_path does not hold as a real folder (one lstat of it,
 	   once per parent): the replay's rows are the newest tree's (the attempt's first batch listed a manifest that does not
@@ -8899,6 +8899,22 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	# measures them ( do_reverb_backup()'s version_bytes and kept_bytes )
 	version_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=2)
 	kept_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=1)
+	# whether copy_path() would copy a folder whole for the entry at path: its parent is no real folder in newest_path, so the replay
+	# has no row of it ( untracked_folder_above() ). the parents found real are kept, as an entry's siblings share the lstat
+	real_parents = set()
+	def under_untracked_folder(path):
+		parts = os.path.relpath(path, monitor_path).split('/')[:-1]
+		if not parts:
+			return False
+		parent = os.path.join(newest_path, *parts)
+		if parent in real_parents:
+			return False
+		# nothing there (ENOENT, ENOTDIR): the tree shows no folder there, so no row of one, and the copy makes the folder. A look that
+		# fails otherwise is no absence: it fails the attempt ( kind_in_version() )
+		real = kind_in_version(parent) == 'd'
+		if real:
+			real_parents.add(parent)
+		return not real
 	rest = []
 	for key, values in prune_entries_covered_by_dir_creates(backup_entries).items():
 		path = key.rstrip('/')
@@ -8921,7 +8937,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 						lines.append(('kept', source, None))
 						continue
 					except OSError as e:
-						# no absence: the target cannot be looked at, so its copy fails and leaves it out of the version, with its line
+						# no absence: the target cannot be looked at, so its copy fails and leaves it out of the version, with its line, unless
+						# a folder above it is one the version lacks, which the copy makes whole first: a change
+						if under_untracked_folder(path):
+							return False
 						lines += [('kept', source, None), ('unreadable', path, e)]
 						continue
 				return False
@@ -8936,22 +8955,6 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			lines.append(('too long', path, None))
 			continue
 		rest.append((key, values))
-	# whether copy_path() would copy a folder whole for the entry at path: its parent is no real folder in newest_path, so the replay
-	# has no row of it ( untracked_folder_above() ). the parents found real are kept, as an entry's siblings share the lstat
-	real_parents = set()
-	def under_untracked_folder(path):
-		parts = os.path.relpath(path, monitor_path).split('/')[:-1]
-		if not parts:
-			return False
-		parent = os.path.join(newest_path, *parts)
-		if parent in real_parents:
-			return False
-		# nothing there (ENOENT, ENOTDIR): the tree shows no folder there, so no row of one, and the copy makes the folder. A look that
-		# fails otherwise is no absence: it fails the attempt ( kind_in_version() )
-		real = kind_in_version(parent) == 'd'
-		if real:
-			real_parents.add(parent)
-		return not real
 	links = []
 	for key, values in rest:
 		path = key.rstrip('/')
@@ -8963,6 +8966,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			lines.append(('gone', path, None))
 			continue
 		except OSError as e:
+			if under_untracked_folder(path):
+				return False
 			lines.append(('unreadable', path, e))
 			continue
 		if stat.S_ISLNK(mode):

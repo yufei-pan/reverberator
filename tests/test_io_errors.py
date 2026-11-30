@@ -2059,6 +2059,49 @@ def test_a_path_gone_under_a_folder_the_version_has_no_row_of_commits_the_folder
 		assert versions == before
 
 
+@pytest.mark.parametrize('how', [pytest.param('eio', id='eio'), pytest.param('eacces', marks=needs_unreadable, id='eacces')])
+@pytest.mark.parametrize('event', ['create', 'modify'])
+def test_a_create_whose_lstat_fails_under_a_folder_the_version_has_no_row_of_is_a_change(job, poll_fast, monkeypatch, how, event):
+	# fix round 1 of Task 6 (C2): the check's own lstat of an entry fails (EIO through a stand-in, or a real EACCES: its folder made mode 000), under a
+	# folder the newest version does not hold as a real folder (_a_version_lacking_the_folder_with_the_files()). The replay tries such an entry's
+	# copy (monitored_there()), and copy_path()'s untracked_folder_above() copies that folder whole first: a change. Before, the check took the
+	# entry for an unreadable file and dropped it, as the batch's one entry, without the under_untracked_folder() question its open errors ask:
+	# True, "nothing changes", and the folder's readable file stayed out of the newest version
+	from tests.harness import event_entry
+	before = _a_version_lacking_the_folder_with_the_files(job, monkeypatch)
+	path = os.path.join(job.monitor, 'p', 's', 't', 'u.txt')
+	if how == 'eio':
+		_fail_lstat(monkeypatch, path, errno.EIO)
+	else:
+		os.chmod(os.path.dirname(path), 0)
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'p/s/t/u.txt', event)]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True)
+	finally:
+		manifest.close()
+		if how == 'eacces':
+			os.chmod(os.path.dirname(path), 0o755)
+	assert dropped is False
+
+
+def test_a_create_whose_lstat_fails_under_a_folder_the_version_has_a_row_of_still_drops_out(job, poll_fast, monkeypatch, capsys):
+	# pin (fix round 1 of Task 6, C2): the same lstat failure under a folder the newest version holds as a real folder: the copy keeps the last
+	# copy and the entry drops out, with its one UNREADABLE line
+	from tests.harness import event_entry
+	seed_monitor(job, {'a.txt': 'a', 'd/r.txt': 'r', 'd/u.txt': 'u'})
+	before = _settled(job)
+	path = os.path.join(job.monitor, 'd', 'u.txt')
+	_fail_lstat(monkeypatch, path, errno.EIO)
+	capsys.readouterr()
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/u.txt', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True)
+	finally:
+		manifest.close()
+	assert dropped is True
+	assert _lines(capsys, 'UNREADABLE', path) == 1
+
+
 @needs_unreadable
 def test_an_unreadable_file_under_a_folder_the_version_has_a_row_of_still_makes_no_version(job, poll_fast, capsys):
 	# pin: the folder is a real folder in the newest version (it has its row), so the check's one lstat of it says so and the entry drops out as before

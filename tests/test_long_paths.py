@@ -797,6 +797,32 @@ def test_a_move_whose_target_cannot_be_looked_at_gets_its_unreadable_line(job, m
 	assert 'source no longer exists' not in text
 
 
+def test_a_move_whose_target_cannot_be_looked_at_under_a_folder_the_version_lacks_is_a_change(job, monkeypatch, capsys):
+	# fix round 1 of Task 6 (C2): the check's pass 1, as the test above, but the target is in a folder n that the newest version does not hold
+	# as a real folder (made after V10, with no row): the replay tries the target's copy, and copy_path()'s untracked_folder_above() copies n
+	# whole first, which changes the version. Before, the check took the lstat's failure (EIO) for a copy that leaves the target out, with its
+	# UNREADABLE line, and dropped the batch (True) without asking for n, as the open errors of its pass 2 do
+	folder, file = held_at_4096_in_v10(job, monkeypatch)
+	versions = committed_versions(job)
+	os.mkdir(os.path.join(job.monitor, 'n'))
+	target = os.path.join(job.monitor, 'n', 'g')
+	os.rename(file, target)
+	real_lstat = os.lstat
+	def lstat(path, *args, **kwargs):
+		if os.fspath(path) == target:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_lstat(path, *args, **kwargs)
+	capsys.readouterr()
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		with monkeypatch.context() as patch:
+			patch.setattr(os, 'lstat', lstat)
+			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'n/g', 'move', rel_of(job, file))]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True)
+	finally:
+		manifest.close()
+	assert dropped is False
+
+
 # ---- round 0.55.7 Task 2 (spec section 1, its first part): the rule counts the version after the one written, and each version commit
 # records rule_bytes
 
