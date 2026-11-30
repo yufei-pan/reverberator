@@ -2783,13 +2783,16 @@ def test_a_strict_look_meeting_a_file_in_a_folders_place_answers_no_folder(tmp_p
 	assert [rv.real_folders_to(str(place), 'd/f', strict=True, missing_ok=missing_ok) for missing_ok in (False, True)] == [False, False]
 
 
+@pytest.mark.parametrize('where', ['V1--x', 'restore_target'], ids=['version', 'restore_target'])
 @pytest.mark.parametrize('on_its_way_up', [True, False], ids=['an_error_on_its_way_up', 'none'])
-def test_a_failed_look_in_a_clean_up_is_logged_not_raised_over_the_first_error(job, monkeypatch, capsys, on_its_way_up):
+def test_a_failed_look_in_a_clean_up_is_logged_not_raised_over_the_first_error(job, monkeypatch, capsys, on_its_way_up, where):
 	# stop_copies() in a finally discards the partial files of the copies that will not be finished (discard_copies()): one whose folder
 	# cannot be looked at (EIO) is left, the others go, and the look's failure does not replace an exception already on its way up, which
 	# arrives as it was, with one error line naming the look; with none on its way up the look's failure is raised once every copy is dealt
-	# with. Before, the look's failure was taken for a folder no longer real: its partial file was left with no line, and nothing raised
-	version = os.path.join(job.job_vault, 'V1--x')
+	# with. Before, the look's failure was taken for a folder no longer real: its partial file was left with no line, and nothing raised.
+	# stop_copies() is a restore's too, for its target, which is no version and has no next attempt (fix round 1 of Task 5, M3): the line
+	# says neither
+	version = os.path.join(job.job_vault, where)
 	temps = []
 	pending = []
 	for folder in ('d', 'e'):
@@ -2814,7 +2817,8 @@ def test_a_failed_look_in_a_clean_up_is_logged_not_raised_over_the_first_error(j
 		assert failed.value.reason == 'the first error'
 	else:
 		assert failed.value.reason.startswith(look) and os.strerror(errno.EIO) in failed.value.reason, failed.value.reason
-	assert sum(look in line for line in (out.out + out.err).splitlines()) == (1 if on_its_way_up else 0), out
+	lines = [line for line in (out.out + out.err).splitlines() if f'Leaving a partial copy: cannot look at {os.path.join(version, "d")}: ' in line]
+	assert len(lines) == (1 if on_its_way_up else 0) and all(os.strerror(errno.EIO) in line and 'in the version' not in line and 'next attempt' not in line for line in lines), out
 	assert pending == [] and os.path.exists(temps[0]) and not os.path.lexists(temps[1])
 
 

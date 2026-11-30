@@ -8814,8 +8814,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   describe it, as a lost one, from the tree), so a parent with no row is one the tree lacks, and copy_path()'s untracked_folder_above() then copies that
 	   folder whole. It comes from a folder's copy walk that cannot list a subfolder (EIO, say), which leaves that
 	   subfolder's own folders out of the version, with no rows. An attrib entry asks it before its own lstat, as the
-	   replay's attrib branch copies the folder before it looks at the entry: one that is gone or cannot be looked at counts
-	   as a change there, where a create or a modify of a gone path drops out (copy_path() returns at its lexists check first);
+	   replay's attrib branch copies the folder before it looks at the entry: a parent that is gone counts as a change there, and
+	   one that cannot be looked at fails the attempt (a VersionLookError, spec 7), where a create or a modify of a gone path drops
+	   out (copy_path() returns at its lexists check first);
 	3. only when every entry is still in doubt, each symlink: it changes the version when newest_path, the newest version
 	   (the tree before the hand-over), holds an entry at its place, as leaving the link out removes that entry, and otherwise
 	   unless the vault refuses its text (link_refused_by_vault()). On a pool (pool_guard.covers(job_vault)) a symlink always
@@ -9069,7 +9070,8 @@ def discard_copies(pending:list, version_path:str = None, writer:'TreeWriter' = 
 	it was made in, and removing it would reach through a link (real_folders_to()). So is one whose folder cannot be looked
 	at (spec 7): every other copy is dealt with first, then the first such look's VersionLookError is raised, or, when an
 	exception is already on its way up (a clean-up in a finally, stop_copies()), logged as an error line, so that exception
-	arrives as it was. writer is the version's TreeWriter, by default one on version_path.
+	arrives as it was. The line says only what holds for a restore's target too, which is no version and has no next attempt.
+	writer is the version's TreeWriter, by default one on version_path.
 	'''
 	if writer is None:
 		writer = TreeWriter(version_path)
@@ -9089,7 +9091,7 @@ def discard_copies(pending:list, version_path:str = None, writer:'TreeWriter' = 
 	if failed is not None:
 		if sys.exc_info()[1] is None:
 			raise failed
-		backuperTeeLogToTl(path=version_path,error=True,message=f'Leaving a partial copy in the version: {failed.reason}')
+		backuperTeeLogToTl(path=version_path,error=True,message=f'Leaving a partial copy: cannot look at {failed.path}: {failed.error}')
 
 def cp_message(line:str) -> str:
 	'''
@@ -14190,10 +14192,12 @@ class TreeWriter:
 		# 6 hex characters: a path built under this name (28 bytes with staging's own) must never be longer than the same path in a
 		# version, whose folder name is at least 29. a full uuid is 32, and a path of 4073 bytes or more in a version would not fit here.
 		# random, not a counter: a leftover that empty_staging() could not clear must not collide; and a name taken is passed over, as a link kept
-		# there (a cut's, empty_staging()) would be replaced by the rename that comes to it (1 in 16.7 million a call, with one kept)
+		# there (a cut's, empty_staging()) would be replaced by the rename that comes to it (1 in 16.7 million a call, with one kept).
+		# staging is no version, so a look that fails otherwise than as an absence raises its OSError, not a VersionLookError, whose
+		# words ( in the version ) would be wrong: record() names it with the rel and the previous version it was recording
 		while True:
 			name = os.path.join(self.staging, uuid.uuid4().hex[:6])
-			if kind_in_version(name) is None:
+			if kind_at(name) is None:
 				return name
 
 	def forwards(self, rel:str) -> bool:
@@ -14528,8 +14532,9 @@ class TreeWriter:
 		'''
 		Remove the partial copy at temp, as a copy that will not be finished leaves it. One whose path the vault's filesystem
 		refuses as too long (ENAMETOOLONG: in a folder whose path in the vault reaches 4,041 bytes, as the temporary name takes
-		54 bytes after its slash) was never made, and its copy failed for it: nothing is there to remove, and the copy's own
-		failure decides (finish_copies()).
+		54 bytes after its slash) was never made: nothing is there to remove, and the removal's error is passed over. The look at
+		the name in cp_af_copy_path() meets such a path first (a VersionLookError for a backup, spec 7), so no copy is queued for
+		it and none comes here.
 		'''
 		try:
 			remove_entry(temp)
