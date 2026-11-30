@@ -672,19 +672,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     pool). An entry whose path would grow past the limit is left out from that growth on, with the same line, and the
     versions before keep it until they are pruned: from the version before the one that gains a digit (V9 leaves out what
     V10 could not hold, V99 what V100 could not); every other backup only compares two numbers for it, but at a folder's
-    move to a longer place (a longer name, or another parent: longer in bytes) and at any folder move in a backup that
-    looks for growth: what the new place would put past the limit is left out at its old place before the rename, which
-    costs one range query when the stored paths under it fit. A vault moved to a longer path, or its Vault Path
-    spelled longer, lengthens every version at once, so nothing is left out first, unless the same backup gains a digit:
+    move to a longer place (a longer name, or another parent: longer in bytes) that the version makes by a rename (a move
+    it copies never reaches this): what the new place would put past the limit is left out at its old place before the
+    rename, which costs one range query when the stored paths under it fit, and its line is the one the backup's check of
+    the moved folder logs, from the tree (when that folder cannot be listed, its UNREADABLE line comes instead, and the next
+    check that can list it logs the entry's). An entry that a digit's backup leaves out and the same backup also moves
+    (itself, or a folder above it) is copied at its new place where that fits, not renamed. A vault moved to a longer
+    path, or its Vault Path spelled longer, lengthens every version at once, so nothing is left out first, unless the same
+    backup gains a digit:
     the first backup after it names what it put past, below. An entry a version already holds past the limit (left by a
     release before 0.55.7 that crossed a digit with it, or by a vault moved or spelled longer, which lengthens every
-    version at once) stays, and a folder holding one is kept whole, not left out at a digit or at a folder's move: the
-    backup that next looks for growth names it once, a folder covering all below it, with `reverberator job <name> NOT
-    BACKED UP: <path>: its path in the vault would be longer than Linux takes (4,095 bytes); this version keeps it, past
-    the limit (left by an older release, or by a vault moved to a longer path): a change in its folder fails the job's
-    backups until it is removed from the vault by hand` (on a vault with two renames, a backup that also moves a folder
-    holding it fails at its first record before it names it, the failure naming the path); its delete leaves it in the
-    newest version, with its line ending `this version keeps it`, and makes no version of its own; and a change reaching
+    version at once) stays, and a folder holding one is kept whole, not left out at a digit: the backup that next looks
+    for growth names it once, at its place in the version, a folder covering all below it, with `reverberator job <name>
+    NOT BACKED UP: <path>: its path in the vault would be longer than Linux takes (4,095 bytes); this version keeps it,
+    past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder fails the
+    job's backups until it is removed from the vault by hand`; its delete leaves it in the newest version, with its line
+    ending `this version keeps it`, and makes no version of its own; and a change reaching
     its folder (a folder above it renamed, or one deleted whose record reaches it by path: on a vault with two renames
     any folder above it, on another the folders near it, such as the one holding it), or the roll-forward of a batch cut
     after its hand-over, fails every backup of the job until it is removed from the vault by hand. So does
