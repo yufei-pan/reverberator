@@ -1232,6 +1232,46 @@ def test_a_cut_batchs_file_the_roll_forward_cannot_copy_again_holds_version_ns_e
 	assert read_bytes(held) == data, 'the newest version holds the file ' + ('all NUL' if not any(read_bytes(held)) else 'wrong')
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize('error', [errno.EIO, errno.EACCES], ids=['eio', 'eacces'])
+def test_a_cut_batchs_file_whose_second_look_fails_is_forced_to_a_modify(r_job, monkeypatch, error):
+	# fix round 1 of Task 6 (C4): roll_forward_entries() looks at each file the cut batch wrote twice: before the comparison, which then
+	# trusts it as a regular file, and after it, where a file the comparison did not find is replayed as a modify (a rewrite at its size with
+	# its mtime set back is one no comparison sees: here small.txt, s0 to s1). The lstat of the file fails once, right after the comparison (a
+	# stand-in; the first look, before, answers): the second look took the file for gone (False), and the roll-forward returned no entry for
+	# it. A look that fails is no "not there" (spec 7, the monitored side): the modify is forced, so its copy is tried. What the function
+	# returns is what is asserted: the verification that follows compares the whole tree, whose own looks answer, and may copy the file
+	# whatever the roll-forward returned
+	base(r_job)
+	source = os.path.join(r_job.monitor, 'small.txt')
+	st = os.lstat(source)
+	put_text(r_job.monitor, 'small.txt', 's1')
+	os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns))
+	cut_before_the_commit(r_job, [(False, 'modify', 'small.txt', None)], monkeypatch)
+	real_lstat, real_compare, real_roll = os.lstat, rv.compare_scopes, rv.roll_forward_entries
+	armed, failed, returned = [], [], []
+	def compare_scopes(*args, **kwargs):
+		found = real_compare(*args, **kwargs)
+		armed.append(True)
+		return found
+	def lstat(target, *args, **kwargs):
+		if armed and not failed and isinstance(target, (str, bytes)) and os.fsdecode(target) == source:
+			failed.append(True)
+			raise OSError(error, os.strerror(error), target)
+		return real_lstat(target, *args, **kwargs)
+	def roll_forward_entries(*args, **kwargs):
+		returned.append(real_roll(*args, **kwargs))
+		return returned[-1]
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'compare_scopes', compare_scopes)
+		patched.setattr(rv, 'roll_forward_entries', roll_forward_entries)
+		patched.setattr(os, 'lstat', lstat)
+		roll_forward(r_job)
+	assert armed and failed, 'the roll-forward never took a look at the file after its comparison'
+	assert [(os.path.relpath(path, r_job.monitor), values.event) for path, values in returned[-1].items()] == [('small.txt', 'modify')]
+	assert read_bytes(os.path.join(committed_versions(r_job)[-1], 'small.txt')) == b's1'
+
+
 # a name of another kind on the inner disk, the cut batch's change there, and the file it wrote
 OTHER_KINDS = {
 	# a user's link replaced by a file

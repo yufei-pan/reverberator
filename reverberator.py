@@ -7643,16 +7643,28 @@ def roll_forward_entries(info:VaultInfo, manifest:'VaultManifest', monitor_path:
 	for path in again:
 		if path in found or path + '/' in found:
 			continue
-		if is_regular_file(path):
+		# a look that fails is no "not there" ( monitored_there(), spec 7 ): the copy is tried, and keeps the last copy with its line
+		if is_regular_file(path, unreadable=True):
 			found[path] = BackupEntryValues(datetime.datetime.now().isoformat(), 'modify', None)
 	return found
 
-def is_regular_file(path:str) -> bool:
-	'''Whether path is a regular file now, not following a link; False when it cannot be looked at.'''
+def is_regular_file(path:str, unreadable:bool = False) -> bool:
+	'''
+	Whether path is a regular file now, not following a link; nothing there (ENOENT, ENOTDIR) is False, and so is a look that fails
+	otherwise (EACCES, EIO), unless unreadable says what that is: True, for the look that must not take an error for an absence.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     open(os.path.join(folder, 'f'), 'w').close()
+		...     [is_regular_file(os.path.join(folder, name)) for name in ('f', '.', 'gone', 'f/x')]
+		[True, False, False, False]
+	'''
 	try:
 		return stat.S_ISREG(os.lstat(path).st_mode)
-	except OSError:
+	except (FileNotFoundError, NotADirectoryError):
 		return False
+	except OSError:
+		return unreadable
 
 def skipped_rel(skip, rel:str) -> bool:
 	'''Whether skip (a walk's skip predicate, or None) leaves out the entry rel, a file\'s, or a folder it is in.'''
