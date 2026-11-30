@@ -15503,7 +15503,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	def leave_out_grown(leave,mcae):
 		# each left out as the replay's delete removes it ( delete_path() ), recorded first with the replay's own records, and waited
 		# for before the replay, which may write at its place; its rel goes to growth_left, as no entry of the batch records its fate.
-		# its line is its caller's ( growth_scan() ), or the verification's ( leave_out_moved() )
+		# its line is the scan's ( growth_scan() ), or the verification's ( leave_out_moved() )
 		for rel in leave:
 			is_dir = rel.endswith('/')
 			written.wrote_in(rel)

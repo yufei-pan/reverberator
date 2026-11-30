@@ -13,6 +13,8 @@ import datetime
 import errno
 import os
 import shutil
+import sys
+import time
 from collections import OrderedDict, deque
 
 import pytest
@@ -64,8 +66,13 @@ def backup(job, *entries, **options):
 
 
 def as_daemon(job, *events, **options):
-	'''One batch as the daemon runs it, of the moves (path, source) and the deletes (path, None) given, in order: its entries from the raw events, verified at the places they touched.'''
-	raw = [rv.ChangeEvent(float(i), os.path.isdir(path), 'delete' if source is None else 'move', path, source) for i, (path, source) in enumerate(events)]
+	'''
+	One batch as the daemon runs it, of the moves (path, source) and the deletes (path, None) given, in order, a folder's path ending with /
+	(the caller says what the entry is: the tree may not hold it any more, as a delete's): its entries from the raw events, as the watcher
+	gives them (no trailing / in the paths, the events' times from now on, a thousandth of a second apart), verified at the places they touched.
+	'''
+	now = time.monotonic()
+	raw = [rv.ChangeEvent(now + i * 0.001, path.endswith('/'), 'delete' if source is None else 'move', path.rstrip('/'), source) for i, (path, source) in enumerate(events)]
 	return run_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor), **options)
 
 
@@ -917,6 +924,22 @@ def scans(monkeypatch):
 	return calls
 
 
+def bound_lines(monkeypatch):
+	'''The paths whose NOT BACKED UP line report_path_too_long() was asked for from inside leave_out_moved(), a folder's move bound, from here on: the bound logs none, the batch's verification (or its own copy) does.'''
+	seen = []
+	real = rv.report_path_too_long
+	def spy(job_name, path, *rest, **options):
+		frame = sys._getframe(1)
+		while frame is not None:
+			if frame.f_code.co_name == 'leave_out_moved':
+				seen.append(path)
+				break
+			frame = frame.f_back
+		return real(job_name, path, *rest, **options)
+	monkeypatch.setattr(rv, 'report_path_too_long', spy)
+	return seen
+
+
 def spelled_longer(job, extra):
 	'''job, its vault reached through a link whose path is extra bytes longer, as a vault moved to a longer path or its Vault Path spelled longer.'''
 	link = job.vault + 'x' * extra
@@ -960,6 +983,27 @@ def test_a_file_at_4095_bytes_up_to_v8_leaves_v9_with_its_line_and_v8_keeps_it(j
 	assert run_backup(job) == versions
 	assert not_backed_up(capsys) == {file: [LEFT_OUT]}
 	assert read_in(versions[8], job, folder, 'f' * 100) == 'kept'
+
+
+@pytest.mark.parametrize('error, line', [(errno.EIO, True), (errno.ENOENT, False), (errno.ENOTDIR, False)])
+def test_the_scans_look_at_a_left_out_row_logs_its_line_unless_the_tree_holds_nothing_there(job, monkeypatch, capsys, error, line):
+	# fails with `except OSError: continue` in the place of the strict look ( growth_scan() ), at EIO: a look that cannot tell is no proof
+	# that nothing is there, so the row the scan leaves out has its line, as one the tree holds does; only ENOENT and ENOTDIR ( the
+	# batch moved or deleted it, or a folder above it is now a file ) mean nothing is there, and log none. Either way the file is left out
+	# of V9 and V8 keeps it. The look is the monitored path's lstat, stood in for by one that raises error on that one path
+	folder, file = nine_versions(job, with_file=True)
+	real_lstat = os.lstat
+	def looking(path, *args, **options):
+		if os.fspath(path) == file:
+			raise OSError(error, os.strerror(error), file)
+		return real_lstat(path, *args, **options)
+	monkeypatch.setattr(os, 'lstat', looking)
+	write(os.path.join(job.monitor, 'a'), 'a9')
+	capsys.readouterr()
+	versions = backup(job, ('a', 'modify'))
+	assert not_backed_up(capsys) == ({file: [LEFT_OUT]} if line else {})
+	assert len(versions) == 10 and listed(versions[-1], job, folder) == [] and not tracked(job, rel_of(job, file))
+	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
 
 
 def test_a_vault_with_no_recorded_count_runs_the_scan_once(job, monkeypatch):
@@ -1082,11 +1126,12 @@ def test_the_growth_scan_measures_a_names_bytes_not_its_stored_form(job, monkeyp
 
 
 def test_at_v8_a_move_of_an_entry_at_4095_bytes_in_v9_to_a_short_name_is_left_out_at_its_source_and_copied_to_its_target(job, capsys):
-	# pin: the growth scan of V9's batch takes every row at its place in the version, whatever the batch moves (spec 1; R16): the file, 4,095
-	# bytes in V9 and 4,096 in V10, is left out of V9 at its source place, with no line, as the tree holds nothing there any more, and its
-	# move, which finds no source in the version, copies it to its target, where it fits. V9 holds g as a new copy, not the inode (a rename
-	# would have kept it: that is given up, in the one batch a digit, for the scan to be a function of the rows alone), V8 keeps the file at
-	# its old place, and there is no line. ( 4496f29 measured a move's source one number on, V10, and deleted and copied it too )
+	# fails on 4e5750b (its last assert: it renamed the file, so V9's g was V8's inode): the growth scan of V9's batch takes every row at its
+	# place in the version, whatever the batch moves (spec 1; R16): the file, 4,095 bytes in V9 and 4,096 in V10, is left out of V9 at its
+	# source place, with no line, as the tree holds nothing there any more, and its move, which finds no source in the version, copies it
+	# to its target, where it fits. V9 holds g as a new copy, not the inode (a rename would have kept it: that is given up, in the one batch
+	# a digit, for the scan to be a function of the rows alone), V8 keeps the file at its old place, and there is no line. ( 4496f29
+	# measured a move's source one number on, V10, and deleted and copied it too )
 	folder, file = nine_versions(job, with_file=True)
 	target = os.path.join(job.monitor, 'g')
 	os.rename(file, target)
@@ -1095,6 +1140,7 @@ def test_at_v8_a_move_of_an_entry_at_4095_bytes_in_v9_to_a_short_name_is_left_ou
 	assert not_backed_up(capsys) == {}
 	assert len(versions) == 10 and read(os.path.join(versions[-1], 'g')) == 'kept' and listed(versions[-1], job, folder) == []
 	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+	assert os.lstat(os.path.join(versions[-1], 'g')).st_ino != inode_in(versions[-2], job, folder, 'f' * 100)
 	assert tracked(job, 'g') and not tracked(job, rel_of(job, file))
 
 
@@ -1105,15 +1151,17 @@ def test_at_v8_a_move_of_a_folder_holding_an_entry_at_4095_bytes_in_v9_to_a_shor
 	# the file, 4,095 bytes in V9 and 4,096 in V10, is left out at its source place with no line, as the folder moved; the folder is
 	# renamed with no row under it, and the verification of the target, which a folder's move touches, copies the file there, where it
 	# fits: V9 holds it as a new copy, not the source's inode (a rename would have kept it: given up, in the one batch a digit, for the
-	# scan to be a function of the rows alone), V8 keeps it at the old place, there is no line, and the batch commits
+	# scan to be a function of the rows alone), V8 keeps it at the old place, there is no line, and the batch commits. ( It fails on
+	# 4e5750b too, at its inode assert: that code renamed the folder with the file in it )
 	folder, file = nine_versions(job, with_file=True)
 	target = os.path.join(os.path.dirname(folder), 'e')
 	os.rename(folder, target)
 	capsys.readouterr()
-	versions = as_daemon(job, (target, folder))
+	versions = as_daemon(job, (target + '/', folder))
 	assert not_backed_up(capsys) == {}
 	assert len(versions) == 10 and listed(versions[-1], job, target) == ['f' * 100] and read_in(versions[-1], job, target, 'f' * 100) == 'kept'
 	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+	assert inode_in(versions[-1], job, target, 'f' * 100) != inode_in(versions[-2], job, folder, 'f' * 100)
 	assert tracked(job, rel_of(job, os.path.join(target, 'f' * 100))) and not tracked(job, rel_of(job, file))
 
 
@@ -1158,11 +1206,12 @@ def test_a_vault_spelled_longer_runs_the_scan_once_and_names_what_it_put_past(jo
 	assert len(versions) == 4 and len(calls) == 1 and not_backed_up(capsys) == {}
 
 
-def test_a_folder_renamed_longer_so_one_file_passes_leaves_that_file_out(job, capsys):
+def test_a_folder_renamed_longer_so_one_file_passes_leaves_that_file_out(job, monkeypatch, capsys):
 	# fails on 5794ead: the rename put the file at 4,096 bytes in the version, and the next batch in that folder fails "recording ...
-	# failed". A folder renamed one byte longer, holding a file of a 100-byte name at 4,095 bytes and a short one: the rename is made,
-	# the file left out first at its old place, the version before keeps it, the line naming its monitored path at the target is the
-	# batch's verification's ( the bound logs none ), and the next batch in that folder commits
+	# failed". It fails on 84a0935 too, at the bound_lines() assert: the bound logged the line itself there. A folder renamed one byte
+	# longer, holding a file of a 100-byte name at 4,095 bytes and a short one: the rename is made, the file left out first at its old
+	# place, the version before keeps it, the line naming its monitored path at the target is the batch's verification's ( the bound
+	# logs none ), and the next batch in that folder commits
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	write(os.path.join(folder, 'f' * 100), 'kept')
@@ -1171,7 +1220,9 @@ def test_a_folder_renamed_longer_so_one_file_passes_leaves_that_file_out(job, ca
 	target = folder + 'x'
 	os.rename(folder, target)
 	capsys.readouterr()
-	versions = as_daemon(job, (target, folder))
+	from_bound = bound_lines(monkeypatch)
+	versions = as_daemon(job, (target + '/', folder))
+	assert from_bound == []
 	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
 	assert len(versions) == 2 and listed(versions[-1], job, target) == ['g'] and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
 	assert not tracked(job, rel_of(job, os.path.join(folder, 'f' * 100))) and not tracked(job, rel_of(job, os.path.join(target, 'f' * 100)))
@@ -1201,17 +1252,20 @@ def test_a_move_to_a_longer_place_whose_bound_fits_lists_no_rows(job, monkeypatc
 	assert len(versions) == 2 and read(os.path.join(versions[-1], 'dx', 'e', 'f')) == 'f' and listings == [] and bounds == ['d/']
 
 
-def test_at_v8_a_move_of_a_folder_holding_an_entry_at_4095_bytes_in_v9_to_a_name_as_long_leaves_it_out(job, capsys):
+def test_at_v8_a_move_of_a_folder_holding_an_entry_at_4095_bytes_in_v9_to_a_name_as_long_leaves_it_out(job, monkeypatch, capsys):
 	# fails on 5794ead (R11): the growth scan of V9's batch took the rows under a folder moved away out of its lists, and nothing measured
 	# them at the target, so the file was renamed into V9 at 4,095 bytes, 4,096 in V10, with no line. The scan takes every row at its place
 	# in the version: the file is left out of V9 at its source place first ( no line from the scan, as the tree holds nothing there now ),
 	# the folder is renamed with no row under it, the verification of the target finds the file lacking and, as the target could not hold
-	# it, logs its line naming the target, and V8 keeps it
+	# it, logs its line naming the target, and V8 keeps it. It fails on 84a0935 too, at the bound_lines() assert: the bound logged the
+	# line itself there, and logs none now
 	folder, file = nine_versions(job, with_file=True)
 	target = folder[:-1] + 'e'
 	os.rename(folder, target)
 	capsys.readouterr()
-	versions = as_daemon(job, (target, folder))
+	from_bound = bound_lines(monkeypatch)
+	versions = as_daemon(job, (target + '/', folder))
+	assert from_bound == []
 	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
 	assert len(versions) == 10 and listed(versions[-1], job, target) == [] and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
 
@@ -1251,12 +1305,12 @@ def test_a_move_of_a_folder_holding_an_entry_already_past_names_it_at_its_place_
 # ---- round 0.55.7 Task 4, fix round 1
 
 
-def test_a_folder_renamed_one_byte_longer_whose_stored_name_is_shorter_leaves_its_file_out(job, capsys):
+def test_a_folder_renamed_one_byte_longer_whose_stored_name_is_shorter_leaves_its_file_out(job, monkeypatch, capsys):
 	# fails on 541656a: the bound's gate compared the stored names, where a byte that is not UTF-8 is 8 bytes ( review focus 2 ), so a
 	# folder `ddd\xff` renamed `dddzz` is one byte longer and 6 shorter stored; the bound was skipped, the rename put the file at 4,096 bytes
 	# in the version, and the batch fails "File name too long", as does the next one in that folder. The gate counts the paths' bytes: the
-	# file is left out first, the version before keeps it, its line naming its monitored path at the target is the verification's, and
-	# the batch commits
+	# file is left out first, the version before keeps it, its line naming its monitored path at the target is the verification's ( the
+	# bound logs none: the bound_lines() assert fails on 84a0935, where the bound logged it ), and the batch commits
 	seed_monitor(job, {'a': 'a'})
 	parent = deep_folder(job, 4095 - 101 - 5)
 	folder = os.path.join(parent, 'ddd' + os.fsdecode(b'\xff'))
@@ -1268,7 +1322,9 @@ def test_a_folder_renamed_one_byte_longer_whose_stored_name_is_shorter_leaves_it
 	target = os.path.join(parent, 'dddzz')
 	os.rename(folder, target)
 	capsys.readouterr()
-	versions = as_daemon(job, (target, folder))
+	from_bound = bound_lines(monkeypatch)
+	versions = as_daemon(job, (target + '/', folder))
+	assert from_bound == []
 	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
 	assert len(versions) == 2 and listed(versions[-1], job, target) == ['g'] and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
 	assert not tracked(job, rel_of(job, os.path.join(folder, 'f' * 100))) and not tracked(job, rel_of(job, os.path.join(target, 'f' * 100)))
@@ -1291,7 +1347,7 @@ def test_a_row_the_bound_leaves_out_whose_place_at_the_target_the_batch_deletes_
 	target = folder + 'x'
 	os.rename(folder, target)
 	moved = os.path.join(target, 'f' * 100)
-	events = [(target, folder)]
+	events = [(target + '/', folder)]
 	if then == 'delete':
 		os.remove(moved)
 		events.append((moved, None))
@@ -1379,7 +1435,7 @@ def test_a_move_to_a_longer_place_leaves_the_rows_of_a_sibling_whose_name_extend
 	target = os.path.join(job.monitor, 'mmm', *os.path.relpath(moved, os.path.join(job.monitor, 'm')).split('/'))
 	os.rename(os.path.join(job.monitor, 'm'), os.path.join(job.monitor, 'mmm'))
 	capsys.readouterr()
-	versions = as_daemon(job, (os.path.join(job.monitor, 'mmm'), os.path.join(job.monitor, 'm')))
+	versions = as_daemon(job, (os.path.join(job.monitor, 'mmm') + '/', os.path.join(job.monitor, 'm')))
 	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
 	assert len(versions) == 2 and listed(versions[-1], job, target) == [] and read_in(versions[-2], job, moved, 'f' * 100) == 'moved'
 	assert listed(versions[-1], job, sibling) == ['f' * 100] and read_in(versions[-1], job, sibling, 'f' * 100) == 'sibling'
@@ -1396,7 +1452,7 @@ def test_a_move_into_a_folder_whose_subfolder_would_pass_the_limit_leaves_out_th
 	target = os.path.join(deep, 'D')
 	os.rename(os.path.join(job.monitor, 'D'), target)
 	capsys.readouterr()
-	versions = as_daemon(job, (target, os.path.join(job.monitor, 'D')))
+	versions = as_daemon(job, (target + '/', os.path.join(job.monitor, 'D')))
 	assert not_backed_up(capsys) == {os.path.join(target, 'ss'): [LEFT_OUT]}
 	assert len(versions) == 2 and listed(versions[-1], job, target) == ['h'] and read_in(versions[-2], job, os.path.join(job.monitor, 'D', 'ss'), 'f1') == 'f1'
 	assert not any(tracked(job, rel_of(job, os.path.join(base, 'ss', name))) for base in (target, os.path.join(job.monitor, 'D')) for name in ('f1', 'f2'))
@@ -1435,7 +1491,7 @@ def test_a_move_of_a_folder_holding_an_entry_already_past_under_a_subfolder_the_
 	# record of it walked the file by its path: the batch failed "recording ...", before any line, with none for the file. The scan names
 	# the file PAST at its place in the version before anything is recorded ( R16: the bound has no past rule of its own, and keeps no
 	# folder whole ), the bound leaves the subfolder out like any other, and on a vault with rename exchange the leave-out's record fails on
-	# the file, the failure naming the path ( the rename's record of the folder's source fails on it as well, so nothing is lost )
+	# the file, the failure naming the path ( the batch stops there: the rename's record of the folder is never reached )
 	seed_monitor(job, {'a': 'a'})
 	subfolder = deep_under(job, 'F', 4095 - 101)
 	write(os.path.join(subfolder, 'f' * 100), 'kept')
@@ -1473,7 +1529,7 @@ def test_a_folder_at_the_edge_whose_only_row_is_one_already_past_that_the_batch_
 	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
 	os.rename(m, os.path.join(job.monitor, 'q'))
 	capsys.readouterr()
-	versions = as_daemon(longer, (os.path.join(job.monitor, 'q'), m))
+	versions = as_daemon(longer, (os.path.join(job.monitor, 'q') + '/', m))
 	assert not_backed_up(capsys) == {m: [PAST]}
 	assert len(versions) == 10 and tracked(longer, rel_of(job, f) + '/') and tracked(longer, rel_of(job, m) + '/') and tracked(longer, 'q/')
 
@@ -1491,28 +1547,31 @@ def test_on_a_vault_with_two_renames_a_row_already_past_under_a_folder_the_batch
 	os.rename(os.path.join(job.monitor, top), os.path.join(job.monitor, target))
 	capsys.readouterr()
 	with pytest.raises(rv.JobFailure, match='recording'):
-		as_daemon(job, (os.path.join(job.monitor, target), os.path.join(job.monitor, top)))
+		as_daemon(job, (os.path.join(job.monitor, target) + '/', os.path.join(job.monitor, top)))
 	assert not_backed_up(capsys) == {file: [PAST]}
 	assert committed_versions(job) == versions
 
 
 def test_a_folder_move_to_a_place_no_longer_in_a_batch_that_runs_the_scan_asks_no_bound(job, monkeypatch):
-	# pin: the scan takes every row at its place, so a move to a place no longer in bytes needs no bound, whether or not the scan is due
+	# fails on 4e5750b: its bound ran for every folder move of a batch whose scan was due ( the V9 batch here ), asking longest_under() once
+	# ( `bounds == ['d...d/']` ). The scan takes every row at its place, so a move to a place no longer in bytes needs no bound, whether or
+	# not the scan is due
 	folder, file = nine_versions(job, with_file=False)
 	bounds = []
 	real_bound = rv.VaultManifest.longest_under
 	monkeypatch.setattr(rv.VaultManifest, 'longest_under', lambda self, at: bounds.append(at) or real_bound(self, at))
 	target = folder[:-1] + 'e'
 	os.rename(folder, target)
-	versions = as_daemon(job, (target, folder))
+	versions = as_daemon(job, (target + '/', folder))
 	assert len(versions) == 10 and bounds == []
 
 
 def test_a_folder_holding_an_entry_already_past_renamed_longer_when_no_scan_is_due_logs_no_second_line_and_the_failure_names_the_path(job, monkeypatch, capsys):
 	# fails on 4e5750b ( HC1, on a vault with rename exchange ): the scan of an earlier batch named the file already past the limit ( a vault
 	# spelled one byte longer ), at its place; a later batch, whose scan is not due, renames its folder one byte longer. The bound of 4e5750b
-	# named the file a second time, at the target. Only the scan names a row already past, once: this batch logs no line, and fails at the
-	# record of the folder, whose rows include the file, the failure naming the path, as a change in that folder always does
+	# named the file a second time, at the target. Only the scan names a row already past, once: this batch logs no line, the bound passes
+	# over the file, and the batch fails at the rename's record of the folder's target ( its unfold of the folders above reaches the file
+	# by its path ), the failure naming the file's path in the version, as a change in that folder always does
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	file = os.path.join(folder, 'f' * 100)
@@ -1528,7 +1587,7 @@ def test_a_folder_holding_an_entry_already_past_renamed_longer_when_no_scan_is_d
 	target = folder + 'x'
 	os.rename(folder, target)
 	with pytest.raises(rv.JobFailure, match='recording .*File name too long'):
-		as_daemon(longer, (target, folder))
+		as_daemon(longer, (target + '/', folder))
 	assert not_backed_up(capsys) == {} and committed_versions(longer) == versions
 
 
@@ -1538,7 +1597,8 @@ def test_a_row_already_past_under_a_folder_renamed_longer_is_passed_over_by_the_
 	# so the batch failed at the leave-out's own record of the file ( "recording <the file>", the removal never queued ), where it would
 	# have dropped a row the vault still holds had that record not failed. A row already past is the scan's alone: it is named PAST at its
 	# place, there is no left out line for it, the bound passes over it, its row stays, and the batch fails at the rename's record of the
-	# folder ( "recording <the folder's target>" ), the failure naming the file's path in the version, as a change in its folder always does
+	# folder's target ( "recording <the target>": its unfold of the folders above reaches the file by its path ), the failure naming the
+	# file's path in the version, as a change in its folder always does
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	file = os.path.join(folder, 'f' * 100)
@@ -1552,7 +1612,7 @@ def test_a_row_already_past_under_a_folder_renamed_longer_is_passed_over_by_the_
 	versions = committed_versions(longer)
 	capsys.readouterr()
 	with pytest.raises(rv.JobFailure, match='recording') as failure:
-		as_daemon(longer, (target, folder))
+		as_daemon(longer, (target + '/', folder))
 	assert not_backed_up(capsys) == {file: [PAST]}
 	assert str(failure.value).startswith(f'recording {rel_of(job, target)} ') and 'f' * 100 in str(failure.value)
 	assert tracked(longer, rel_of(job, file)) and committed_versions(longer) == versions
@@ -1574,7 +1634,7 @@ def test_a_folder_moved_longer_whose_target_cannot_be_listed_has_its_unreadable_
 		raise OSError(errno.EIO, os.strerror(errno.EIO), target)
 	on_folder_open(monkeypatch, target, unlistable)
 	capsys.readouterr()
-	versions = as_daemon(job, (target, folder))
+	versions = as_daemon(job, (target + '/', folder))
 	out = capsys.readouterr()
 	text = out.out + out.err
 	assert not_backed_up_in(text) == {}
