@@ -673,7 +673,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     versions before keep it until they are pruned: from the version before the one that gains a digit (V9 leaves out what
     V10 could not hold, V99 what V100 could not); every other backup only compares two numbers for it, but at a folder's
     move to a longer place (a longer name, or another parent: longer in bytes) that the version makes by a rename (a move
-    it copies never reaches this): what the new place would put past the limit is left out at its old place before the
+    it copies from the start never reaches this): what the new place would put past the limit is left out at its old place before the
     rename, which costs one range query when the stored paths under it fit, and its line is the one the backup's own copy of
     the moved folder logs when the rename falls back to a copy (the same words), or else the backup's check of it logs, from
     the tree (when that folder cannot be listed, its UNREADABLE line comes instead, and the next check that can list it
@@ -689,8 +689,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder fails the
     job's backups until it is removed from the vault by hand`; its delete leaves it in the newest version, with its line
     ending `this version keeps it`, and makes no version of its own; and a change reaching
-    its folder (a folder above it renamed, or one deleted whose record reaches it by path: on a vault with two renames
-    any folder above it, on another the folders near it, such as the one holding it), or the roll-forward of a batch cut
+    its folder (a folder above it renamed, any of them on every vault, as the move's record of its source walks the row by
+    its path; or one above it deleted or changed in, whose record reaches it by path: on a vault with two renames any folder
+    above it; on another, a folder whose record unfolds the folders above the row into links longer than the vault's
+    filesystem takes, their text being the row's path plus three bytes a level: on XFS, which refuses link text of 1,024
+    bytes and up, a folder some 800 bytes deep or more, and on ext4 or f2fs, which take up to 4,095, only the folders near
+    the row, such as the one holding it), or the roll-forward of a batch cut
     after its hand-over, fails every backup of the job until it is removed from the vault by hand. So does
     an entry that no row of the vault database tracks when a digit puts it past the limit, which the scan cannot see: a
     move's copy fallback leaves one only where its batch's sweep could not list its folder (with its error line), or
