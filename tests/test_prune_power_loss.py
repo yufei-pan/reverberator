@@ -285,6 +285,43 @@ def test_unusable_rows_link_back_at_the_files_own_path_with_an_error_line(tmp_pa
 
 
 @pytest.mark.unit
+def test_a_folder_of_the_next_version_that_cannot_be_looked_at_keeps_the_oldest_version_after_a_cut(tmp_path, monkeypatch):
+	# fix round 3 of Task 5 (link_back()'s strict look, whose VersionLookError the except clause takes beside an OSError): a file the next
+	# version lost whose folder there cannot be looked at (EIO at the lstat of V1/D, an error a test user cannot make for real, once the
+	# link back has looked at the missing place) was skipped with no line, and the prune went on and removed V0 with the copy in it
+	# (red on cc28113). Now the line names the link that cannot be made, the oldest version stays with its FAILED marker, and the next
+	# prune, with the folder readable again, links the copy back and removes V0
+	job = three_versions(tmp_path)
+	as_pool(monkeypatch)
+	v0, v1 = (version.path for version in rv.list_versions(job.job_vault)[:2])
+	copy = os.path.join(v0, 'D', 'b')
+	rv.write_prune_marker(job.job_vault, os.path.basename(v0))
+	os.remove(os.path.join(v1, 'D', 'b'))
+	place, folder = os.path.join(v1, 'D', 'b'), os.path.join(v1, 'D')
+	failing, looked = [True], []
+	real_lstat = os.lstat
+	def lstat(path, *args, **kwargs):
+		if failing and isinstance(path, (str, bytes)):
+			path = os.fsdecode(path)
+			if path == folder and looked:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+			if path == place:
+				looked.append(path)
+		return real_lstat(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	lines = logged(monkeypatch)
+	info, _ = prune(job)
+	failing.clear()
+	assert looked and list(info) == [0, 1, 2] and os.path.exists(v0) and open(copy).read() == 'b'
+	assert not os.path.lexists(place)
+	assert any(kwargs.get('error') and message.startswith(f'Error linking {copy} back to {place}: cannot look at {folder} in the version: ') for message, kwargs in lines), lines
+	assert any(kwargs.get('error') and message == f'Aborting removal of {v0} because linking its copies back into {v1} after a cut failed' for message, kwargs in lines)
+	assert marker(job) == json.dumps({'walking': os.path.basename(v0)}) + '\n'
+	info, _ = prune(job)
+	assert list(info) == [1, 2] and not os.path.exists(v0) and open(place).read() == 'b'
+
+
+@pytest.mark.unit
 def test_a_stray_temp_beside_its_copy_goes_after_a_cut(tmp_path, monkeypatch):
 	job = three_versions(tmp_path)
 	as_pool(monkeypatch)
