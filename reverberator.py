@@ -9117,19 +9117,20 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	(TreeWriter.copy()): a look that fails is never taken for nothing there.
 
 	Without mcae the copy runs now, takes dest_path's place (TreeWriter.place(), on dest_path's folder) when it succeeded, and its exit code is returned. On mcae it is queued, appended to pending as a
-	PendingCopy and its task returned; finish_copies() puts it in place. Returns False when nothing is copied, its source gone
-	(monitored_there(): a look at it that fails otherwise tries the copy, whose own failure says what it was). A version's
-	replay comes through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore can find them missing.
+	PendingCopy and its task returned; finish_copies() puts it in place. Returns False when nothing is copied: its source is gone (ENOENT
+	or ENOTDIR, monitored_there(): a look at it that fails otherwise tries the copy, whose own failure says what it was), or dest_path is
+	'/' or a subpath of it. A version's replay comes through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore
+	can find them missing.
 	'''
 	global DEBUG
 	if mcae is not ... and pending is None:
 		raise ValueError(f'copying {source_path} on an executor needs a pending list to finish the copy from')
+	# a source that cannot be looked at ( EACCES, EIO ) is tried: its failure is the copy's to say
 	if not monitored_there(source_path):
 		# the source vanished between its event and this copy, which short lived
 		# files such as git's index.stash.<pid> do routinely. dest is left alone:
 		# an inherited link there still references the previous version's copy,
-		# and dropping it would lose that reference for nothing. a look that fails
-		# otherwise is no answer: the copy is tried, and its failure is the copy's
+		# and dropping it would lose that reference for nothing
 		backuperTeeLogToTl(path=source_path,error=True,message=f'Not copying {source_path} to {dest_path}: source no longer exists')
 		return False
 	held = look(dest_path)
