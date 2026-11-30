@@ -1044,20 +1044,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the round after 0.55.6: the mount points in an attribute of their own, written so a failed write
   keeps the newest set.
 
-### An I/O or permission error reads as "not there" in parts of a backup's replay
-
-- **Kind:** deferred.
-- **What the operator sees:** where a backup's replay cannot look at a folder above an entry in the version, or at the
-  monitored entry (an lstat that fails with EIO or EACCES), some of its steps take it for missing: a delete drops the
-  entry's row and leaves the entry in the version, with no line; a finished copy's row is dropped and its partial file
-  left in the version, with a false `a folder above it in the version is not a real folder` line; a copy whose source
-  cannot be looked at is passed over with `source no longer exists`; a folder may be left unmade the same way. A later
-  comparison, once the error is gone, puts each right. Found by round 0.55.6's review, reasoned from the code, not run;
-  older than 0.55.6, whose new places read such an error as the error it is.
-- **Why:** those steps ask a look that answers "no" for any error (real_folders_to() without strict, os.path.lexists()).
-- **Revisit when:** the round after 0.55.6: the strict look, which raises an error rather than answering "no", at each
-  step that acts on "not there".
-
 ### History names a change a version left out
 
 - **Kind:** deferred.

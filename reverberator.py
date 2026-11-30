@@ -8579,6 +8579,29 @@ def kind_at(path:str, follow:bool = False) -> 'str | None':
 	except (FileNotFoundError, NotADirectoryError):
 		return None
 
+def monitored_there(path:str) -> bool:
+	'''
+	Whether something is at path in the monitored tree, by os.lstat() of path as given (a folder's trailing / kept: a link to a folder is
+	followed by it, a file or a link to one is no folder, as os.path.lexists() answers): False only when nothing is there (ENOENT, ENOTDIR).
+	A look that fails otherwise (EACCES, EIO) answers True, so the copy is tried, and its own failure keeps the last copy with its UNREADABLE
+	line (finish_copies(), copy_failure_side()), never a row left as if the entry were gone (spec 7). A copy's source in the vault, a
+	restore's, is looked at the same way: an error there is the copy's to report.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     open(os.path.join(folder, 'f'), 'w').close()
+		...     [monitored_there(os.path.join(folder, name)) for name in ('f', 'f/', 'gone', 'f/x', '')]
+		[True, False, False, False, True]
+	'''
+	try:
+		os.lstat(path)
+	except (FileNotFoundError, NotADirectoryError):
+		return False
+	except OSError:
+		# no answer: the copy is tried
+		pass
+	return True
+
 class VersionLookError(JobFailure):
 	'''
 	A look at the version a backup writes (or at the previous one it records into) that failed otherwise than as an absence: EACCES,
@@ -8858,7 +8881,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   subfolder's own folders out of the version, with no rows. An attrib entry asks it before its own lstat, as the
 	   replay's attrib branch copies the folder before it looks at the entry: a parent that is gone counts as a change there, and
 	   one that cannot be looked at fails the attempt (a VersionLookError, spec 7), where a create or a modify of a gone path drops
-	   out (copy_path() returns at its lexists check first);
+	   out (copy_path() returns at its monitored_there() check first);
 	3. only when every entry is still in doubt, each symlink: it changes the version when newest_path, the newest version
 	   (the tree before the hand-over), holds an entry at its place, as leaving the link out removes that entry, and otherwise
 	   unless the vault refuses its text (link_refused_by_vault()). On a pool (pool_guard.covers(job_vault)) a symlink always
@@ -9059,17 +9082,19 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	(TreeWriter.copy()): a look that fails is never taken for nothing there.
 
 	Without mcae the copy runs now, takes dest_path's place (TreeWriter.place(), on dest_path's folder) when it succeeded, and its exit code is returned. On mcae it is queued, appended to pending as a
-	PendingCopy and its task returned; finish_copies() puts it in place. Returns False when nothing is copied. A version's
+	PendingCopy and its task returned; finish_copies() puts it in place. Returns False when nothing is copied, its source gone
+	(monitored_there(): a look at it that fails otherwise tries the copy, whose own failure says what it was). A version's
 	replay comes through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore can find them missing.
 	'''
 	global DEBUG
 	if mcae is not ... and pending is None:
 		raise ValueError(f'copying {source_path} on an executor needs a pending list to finish the copy from')
-	if not os.path.lexists(source_path):
+	if not monitored_there(source_path):
 		# the source vanished between its event and this copy, which short lived
 		# files such as git's index.stash.<pid> do routinely. dest is left alone:
 		# an inherited link there still references the previous version's copy,
-		# and dropping it would lose that reference for nothing.
+		# and dropping it would lose that reference for nothing. a look that fails
+		# otherwise is no answer: the copy is tried, and its failure is the copy's
 		backuperTeeLogToTl(path=source_path,error=True,message=f'Not copying {source_path} to {dest_path}: source no longer exists')
 		return False
 	held = look(dest_path)
@@ -9190,7 +9215,8 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
 	cp names the path it failed on, and only what no file name can forge counts: a line naming this copy's own partial
 	file is the vault's, whether or not the source is still there; any other naming the source (or what is under it, as
 	far as cp prints it unescaped) is the source's, and gone when cp's error after the path says so. Without such a line
-	the source is tried, and what cannot be told apart is the vault's.
+	the source is tried, and what cannot be told apart is the vault's. A source that cannot be looked at (EACCES, EIO:
+	monitored_there()) is never taken for gone: its failure is the source's, unless cp's own line said it was gone (spec 7).
 
 	Examples:
 		>>> temp = '/v/.0f.reverberator-partial'
@@ -9219,7 +9245,8 @@ def copy_failure_side(source_path:str, temp_path:str, lines:list) -> str:
 				source = True
 	if vault:
 		return 'vault'
-	if not os.path.lexists(source_path):
+	# a source that cannot be looked at ( EACCES, EIO ) is no source gone: it is the source's failure ( monitored_there() )
+	if not monitored_there(source_path):
 		return 'vanished'
 	if source:
 		return 'source'
@@ -14558,8 +14585,8 @@ class TreeWriter:
 		return make_real_folder(self.path(rel))
 
 	def _folders_for_copy(self, source:str, rel:str) -> None:
-		# a copy of a source already gone makes nothing
-		if kind_in_version(os.path.dirname(self.path(rel)), follow=True) != 'd' and os.path.lexists(source) and not self.make_folders(rel):
+		# a copy of a source already gone makes nothing; one that cannot be looked at is tried ( monitored_there() )
+		if kind_in_version(os.path.dirname(self.path(rel)), follow=True) != 'd' and monitored_there(source) and not self.make_folders(rel):
 			raise NotARealFolder(f'the folders above {self.path(rel)} cannot be made in the version')
 
 	def copy(self, source:str, rel:str, mcae:multiCMD.AsyncExecutor, pending:list):
@@ -15157,8 +15184,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		return copy_path(isDir=True,monitor_path=monitor_path,source_real_path=os.path.join(monitor_path,folder_rel),source_relative_path=folder_rel,mcae=mcae)
 	def copy_path(isDir,monitor_path,source_real_path,source_relative_path,mcae):
 		# returns whether the entry is tracked and copied ( or queued ), as every write into the version goes through real
-		# folders of it only
-		if not os.path.lexists(source_real_path):
+		# folders of it only. a source that cannot be looked at ( EACCES, EIO ) is tried: its copy's failure keeps the last copy
+		# with its UNREADABLE line ( monitored_there(), spec 7 )
+		if not monitored_there(source_real_path):
 			# recording a path we cannot copy makes the tracked list lie about this version: skip it instead.
 			backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not tracking {source_relative_path}: source no longer exists')
 			return False
@@ -15205,7 +15233,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					manifest.add(subRelativePath,dirty=True)
 					written.add(subRelativePath,whole=True)
 					continue
-				if not os.path.lexists(subRealPath):
+				if not monitored_there(subRealPath):
 					backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not tracking {subRelativePath}: source no longer exists')
 					continue
 				manifest.add(subRelativePath,dirty=True)
@@ -15291,7 +15319,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# entry moved on again in the batch ( mv d/a d/b; mv d e ), only what its source holds goes, and a later entry or the
 		# verification copies it where it ends. whether the entry was copied ( not when it went before its copy ran )
 		move_targets.discard(relative_path + ('/' if isDir else ''))
-		if os.path.lexists(source_real_path):
+		# one that cannot be looked at is copied, as copy_path() tries it ( monitored_there() )
+		if monitored_there(source_real_path):
 			return delete_and_copy(isDir,source_real_path,relative_path,vault_real_path,moved_from_vault_path,moved_from_relative_path,mcae)
 		delete_path(isDir=isDir,vault_real_path=moved_from_vault_path,relative_path=moved_from_relative_path,mcae=mcae)
 		# waited for, as delete_and_copy() does: a folder made again at the source in this batch is copied into the place,
@@ -15516,8 +15545,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						written.add(link_target_relative_path)
 					backuperTeeLogToTl(path=monitor_path,message=f'Moved {link_source_backup_real_path} to {link_target_backup_real_path}')
 					# sync the current attrs from the source onto the moved vault entry, but never through a symlink: a user's
-					# symlink gets its own owner and times only ( copy_file_meta() )
-					if not os.path.lexists(event_source_real_path):
+					# symlink gets its own owner and times only ( copy_file_meta() ). one that cannot be looked at goes on below
+					# ( monitored_there() ): a folder's metadata copy fails with its own line, and a file that cannot be compared takes nothing
+					if not monitored_there(event_source_real_path):
 						# moved on again in the batch ( mv d/a d/b; mv d e ): the later move, or the verification, takes it
 						pass
 					elif isDir:
@@ -15631,12 +15661,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# its line, unless the tree holds nothing there any more ( the batch moved it away: its place there is measured by the move, or
 			# by the verification )
 			path = os.path.join(monitor_path,rel.rstrip('/'))
-			try:
-				os.lstat(path)
-			except (FileNotFoundError, NotADirectoryError):
+			if not monitored_there(path):
 				continue
-			except OSError:
-				pass
 			report_path_too_long(monitor_path if job_name is None else job_name,path,reported,False)
 		return leave
 	def leave_out_grown(leave,mcae):

@@ -3113,3 +3113,110 @@ def test_a_tree_folder_that_is_gone_or_past_the_limit_at_the_unfold_of_the_settl
 		out = capsys.readouterr()
 		assert f'Failed to copy the times of {os.path.join(monitor, "d")} onto {os.path.join(tree, "d")}: ' in out.out + out.err
 	assert folders.settled == []
+
+
+# ---- round 0.55.7, spec 7 (the monitored side): a look at the monitored tree that fails otherwise than as an absence (EACCES, EIO) is no
+# "not there" (monitored_there()): the copy is tried, and its own failure keeps the last copy with its UNREADABLE line, as an unreadable
+# file's does; never "source no longer exists" and a row left as if the entry were gone
+
+@needs_unreadable
+def test_a_monitored_file_in_a_folder_made_unreadable_after_its_event_keeps_its_copy(job, poll_fast, capsys):
+	# its folder made mode 000 by the test user after the file's modify (a real EACCES at every look at the file): before, the replay's
+	# lexists() took it for gone ("Not tracking d/f.txt: source no longer exists"), and its copy was never tried. Now the copy is tried, fails
+	# reading it (cp: Permission denied), and keeps the last copy with its UNREADABLE line; a readable change beside it keeps the batch from
+	# dropping out whole (entries_all_drop_out())
+	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f'})
+	before = _settled(job)
+	folder, path = os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'd', 'f.txt')
+	open(path, 'w').write('f, changed')
+	open(os.path.join(job.monitor, 'a.txt'), 'w').write('a changed')
+	os.chmod(folder, 0)
+	capsys.readouterr()
+	try:
+		_events(job, [(False, 'modify', 'd/f.txt', None), (False, 'modify', 'a.txt', None)])
+	finally:
+		os.chmod(folder, 0o755)
+	out = capsys.readouterr()
+	text = out.out + out.err
+	assert 'source no longer exists' not in text, 'a look that failed was taken for a file gone'
+	# one line, the copy's own ( cp: cannot stat ...: Permission denied ), which copy_failure_side() takes for the source's failure, not a
+	# source gone ( the comparison after the replay meets the file too, and its line would stand in for a copy taken for gone )
+	assert text.count(f'reverberator job {job.job_name} UNREADABLE: {path}: ') == 1, text
+	assert f'reverberator job {job.job_name} UNREADABLE: {path}: cp: ' in text, text
+	versions = committed_versions(job)
+	assert len(versions) == len(before) + 1
+	# the settle gave the version's folder the monitored one's mode, 000: given back to read the copy
+	os.chmod(os.path.join(versions[-1], 'd'), 0o755)
+	assert open(os.path.join(versions[-1], 'a.txt')).read() == 'a changed'
+	# the last copy, kept, and its row
+	assert open(os.path.join(versions[-1], 'd', 'f.txt')).read() == 'f'
+	assert 'd/f.txt' in _rows(job)
+
+
+@pytest.mark.parametrize('site', ['modify', 'walk', 'move'])
+def test_eio_at_a_monitored_look_tries_the_copy(job, poll_fast, monkeypatch, capsys, site):
+	# EIO at the lstat of one monitored path (a stand-in for os.lstat on that path: an error a test user cannot make for real), where the
+	# replay asks whether the source is there: a modify's copy (copy_path()), an entry of a new folder's copy walk, and a move the version
+	# cannot rename (its source is not in the version: copy_instead_of_move()). Before, each took the error for the entry gone: "Not tracking
+	# ...: source no longer exists", or, for the move, nothing copied and no line. Now the copy is tried; cp, which the stand-in does not
+	# reach, copies it, and the version holds it with its row
+	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f'})
+	_backup(job)[1].close()
+	open(os.path.join(job.monitor, 'a.txt'), 'w').write('a changed')
+	entries = OrderedDict()
+	if site == 'modify':
+		rel, text = 'd/f.txt', 'f, changed'
+		open(os.path.join(job.monitor, rel), 'w').write(text)
+		entries[os.path.join(job.monitor, rel)] = rv.BackupEntryValues('t', 'modify', None)
+	elif site == 'walk':
+		rel, text = 'n/g.txt', 'g'
+		seed_monitor(job, {rel: text})
+		entries[os.path.join(job.monitor, 'n') + '/'] = rv.BackupEntryValues('t', 'create', None)
+	else:
+		# moved from a name the version never held ( a file made and moved within the batch's time ): nothing there to rename
+		rel, text = 'd/moved.txt', 'm'
+		seed_monitor(job, {rel: text})
+		entries[os.path.join(job.monitor, rel)] = rv.BackupEntryValues('t', 'move', os.path.join(job.monitor, 'd', 'tmp'))
+	entries[os.path.join(job.monitor, 'a.txt')] = rv.BackupEntryValues('t', 'modify', None)
+	path = os.path.join(job.monitor, rel)
+	_fail_lstat(monkeypatch, path, errno.EIO)
+	capsys.readouterr()
+	_, manifest, committed = _backup(job, entries)
+	manifest.close()
+	out = capsys.readouterr()
+	assert committed is True
+	assert 'source no longer exists' not in out.out + out.err, 'a look that failed was taken for a file gone'
+	monkeypatch.undo()
+	versions = committed_versions(job)
+	assert len(versions) == 2
+	assert open(os.path.join(versions[-1], rel)).read() == text
+	assert rel in _rows(job)
+
+
+@pytest.mark.parametrize('stderr', [["cp: cannot stat '{src}': Input/output error"], []], ids=['named_by_cp', 'no_line'])
+def test_eio_at_the_look_at_a_failed_copys_source_is_the_sources_failure(job, monkeypatch, capsys, stderr):
+	# copy_failure_side(): EIO at the lstat of the source of a copy that failed (a stand-in for os.lstat on that path), cp's line naming it
+	# with that error, or no line at all. Before, the look's failure was taken for the source gone ('vanished'): the last copy kept with no
+	# line. Now it is the source's failure: the last copy kept with its UNREADABLE line
+	src = os.path.join(job.monitor, 'a.txt')
+	open(src, 'w').write('a')
+	_fail_lstat(monkeypatch, src, errno.EIO)
+	dest = _finish_one(job, src, stderr, temp_content='part')
+	assert os.readlink(dest) == '../V0--x/a.txt' and not _partial_files(job.vault)
+	assert f'reverberator job {job.job_name} UNREADABLE: {src}: ' in ''.join(capsys.readouterr())
+
+
+def test_monitored_there_answers_as_lexists_for_a_folder_path_with_its_slash(tmp_path):
+	# Review Focus 5: a folder's monitored path keeps its trailing /, as the replay hands it over, and monitored_there() answers for it as
+	# os.path.lexists() did at those places (the lstat of the path as given: a link to a folder followed by the /, a link to a file or a file
+	# not a folder, ENOTDIR), so a folder replaced by such an entry stays what it was. Fails on the base: there is no monitored_there()
+	os.mkdir(tmp_path / 'folder')
+	(tmp_path / 'file').write_text('f')
+	os.symlink('folder', tmp_path / 'link_to_folder')
+	os.symlink('file', tmp_path / 'link_to_file')
+	os.symlink('nowhere', tmp_path / 'dangling')
+	names = ['folder', 'link_to_folder', 'link_to_file', 'file', 'dangling', 'nothing']
+	for name in names:
+		for path in (os.path.join(tmp_path, name) + '/', os.path.join(tmp_path, name)):
+			assert rv.monitored_there(path) == os.path.lexists(path), path
+	assert [rv.monitored_there(os.path.join(tmp_path, name) + '/') for name in names] == [True, True, False, False, False, False]
