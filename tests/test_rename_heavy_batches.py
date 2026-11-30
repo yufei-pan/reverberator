@@ -600,12 +600,14 @@ def test_a_copy_for_a_rename_whose_entry_went_before_it_ran_leaves_no_row(job, l
 		return recorder(*args, **kwargs)
 	monkeypatch.setattr(rv, 'backuperTeeLogToTl', arm)
 	real_lexists = os.path.lexists
-	def lexists(path):
-		there = real_lexists(path)
+	# the replay's look at the monitored entry ( monitored_there(), round 0.55.7 Task 6; os.path.lexists() before )
+	real_there = rv.monitored_there
+	def there_then_gone(path):
+		there = real_there(path)
 		if armed and there and os.fspath(path) == live:
 			os.remove(live)
 		return there
-	monkeypatch.setattr(rv.os.path, 'lexists', lexists)
+	monkeypatch.setattr(rv, 'monitored_there', there_then_gone)
 	del logged[:]
 	v = verified(job, *events) if with_verification else run_backup(job, batch(job, *events))[-1]
 	assert armed and not real_lexists(live)
