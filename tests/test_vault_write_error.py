@@ -8,9 +8,11 @@ Why ext4 and not f2fs: f2fs writes out of place, so no fixed range of the device
 VFS (mapping_set_error() sets the superblock's error, which syncfs reports), and f2fs records a data write error the same way.
 '''
 import ctypes
+from collections import OrderedDict
 import errno
 import os
 import random
+import subprocess
 import tempfile
 
 import pytest
@@ -18,7 +20,7 @@ import pytest
 import reverberator as rv
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_batches import backup_events
-from tests.harness import committed_versions, create_job
+from tests.harness import committed_versions, create_job, seed_monitor
 from tests.scratch_images import extents_of, FailingDisk, needs_dm, SCRATCH
 from tests.test_vault_units import at_the_commit_flush, base, disk_of, KEPT, lists_of, manifest_version, modify_big, tree_of, vault_write_errors
 
@@ -92,3 +94,50 @@ def test_a_batchs_commit_flush_hears_a_real_write_error_another_sync_met_first(m
 		assert 'no version of this job is' in failed.value.reason
 		# nothing commits: the manifest names the version before, and no list is placed
 		assert manifest_version(job) == os.path.basename(before[-1]) and lists_of(job) == lists and committed_versions(job) == before
+
+
+def mounted_again(disk):
+	'''The disk unmounted and mounted again as FailingDisk mounts it, so nothing of it is cached: no entry looked up, no folder's block.'''
+	disk.check(disk.mount_point)
+	subprocess.run(['umount', disk.mount_point], check=True)
+	disk.mounted = False
+	subprocess.run(['mount', '-t', 'ext4', '-o', 'nodelalloc,data=writeback', disk.device, disk.mount_point], check=True)
+	disk.mounted = True
+	disk.check(disk.mount_point)
+
+
+def test_a_delete_under_a_version_folder_the_disk_cannot_read_fails_the_attempt_and_drops_no_row(monkeypatch):
+	# spec 7's VM gate: the delete of tests/test_io_errors.py's test_a_version_folder_that_cannot_be_looked_at_fails_the_attempt_and_drops_no_row
+	# on a real read error. The folder d of the version holds x; its block is on dm's error target, and nothing of the disk is cached (mounted
+	# again), so the delete of d/x/f.txt, whose look at d/x (real_folders_to( strict=True )) is the batch's first read of that block, meets
+	# the kernel's EIO: the attempt fails with the look's line, commits nothing and drops no row. Healed, the next attempt (a full comparison,
+	# rolling the tree forward) commits the delete, and the version before still holds the file. Before spec 7 the look's error read as "no
+	# real folder": the row was dropped, the file left in the version, and the batch committed
+	from tests import version_view_ground_truth as view_truth
+	from tests.test_io_errors import _backup, _full, _rows, _texts
+	with FailingDisk(os.path.join(SCRATCH, 'version-look'), DISK_MIB) as disk:
+		job = create_job(tempfile.mkdtemp(prefix='reverb-', dir=disk.mount_point))
+		seed_monitor(job, {'a.txt': 'a', 'd/x/f.txt': 'f', 'd/x/g.txt': 'g'})
+		_backup(job)[1].close()
+		v0 = committed_versions(job)[-1]
+		rows, before = _rows(job), _texts(v0)
+		f = os.path.join(job.monitor, 'd', 'x', 'f.txt')
+		os.remove(f)
+		mounted_again(disk)
+		# FIEMAP reads d's extent map from its inode, not its block; the view oracle, whose read of every version before the batch would
+		# cache the block, is left out of this attempt
+		folder_blocks = extents_of(os.path.join(v0, 'd'))
+		monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+		disk.fail(folder_blocks)
+		try:
+			with pytest.raises(rv.JobFailure) as failed:
+				_backup(job, OrderedDict({f: rv.BackupEntryValues('t', 'delete', None)}))
+		finally:
+			disk.heal()
+		reason = failed.value.reason
+		assert reason.startswith(f'cannot look at {job.job_vault}/V') and '/d/x in the version: ' in reason and os.strerror(errno.EIO) in reason, reason
+		assert committed_versions(job) == [v0] and _rows(job) == rows
+		monkeypatch.undo()
+		assert _full(job) is True
+		versions = committed_versions(job)
+		assert len(versions) == 2 and _texts(versions[-1]) == _texts(job.monitor) and _texts(v0) == before

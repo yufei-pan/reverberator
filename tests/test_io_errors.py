@@ -2646,8 +2646,9 @@ def _texts(root):
 
 def _a_version_look_fails(job, monkeypatch, capsys, site, how):
 	'''
-	The site's batch while every look at the folder d/x of the version being written fails, from before the batch (a delete; a folder to
-	make below it), or from the moment the batch's copies are put in place (a finished copy; a copy that failed, its source unreadable):
+	The site's batch while every look at the folder d/x of the version being written fails, from before the batch (a delete; a move out
+	of it; a folder to make below it), or from the moment the batch's copies are put in place (a finished copy; a copy that failed, its
+	source unreadable):
 	with how 'eacces' for real, its parent d made mode 000 by the test user (in the newest version, whose folder the hand-over makes the
 	tree's, or in the tree); with 'eio' through an os.lstat stand-in for that path in the version being written alone (an error a test
 	user cannot make). The attempt fails with the look's line, naming the path, and commits nothing, every row as it was. Once the looks
@@ -2662,6 +2663,9 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how):
 	if site == 'delete':
 		os.remove(f)
 		entries[f] = rv.BackupEntryValues('t', 'delete', None)
+	elif site == 'move':
+		os.rename(f, os.path.join(job.monitor, 'moved.txt'))
+		entries[os.path.join(job.monitor, 'moved.txt')] = rv.BackupEntryValues('t', 'move', f)
 	elif site == 'folder_to_make':
 		seed_monitor(job, {'d/x/new/h.txt': 'h'})
 		entries[os.path.join(job.monitor, 'd', 'x', 'new') + '/'] = rv.BackupEntryValues('t', 'create', None)
@@ -2688,7 +2692,7 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how):
 				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 		return real_lstat(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'lstat', lstat)
-	if site in ('delete', 'folder_to_make'):
+	if site in ('delete', 'move', 'folder_to_make'):
 		fail(v0)
 	else:
 		real_finish = rv.finish_copies
@@ -2727,19 +2731,20 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how):
 
 
 @needs_unreadable
-@pytest.mark.parametrize('site', ['delete', 'finished_copy', 'failed_copy', 'folder_to_make'])
+@pytest.mark.parametrize('site', ['delete', 'move', 'finished_copy', 'failed_copy', 'folder_to_make'])
 def test_a_version_folder_that_cannot_be_looked_at_fails_the_attempt_and_drops_no_row(job, poll_fast, monkeypatch, capsys, site):
-	# a folder of the version made mode 000 by the test user, a real EACCES, at four places of the replay that act on "not there": a delete
-	# (delete_path()'s real_folders_to() dropped the row and left the file in the version, with no line), a finished copy (finish_copies()
-	# dropped its row with a false "a folder above it in the version is not a real folder" line, its partial file left in the version), a
-	# copy that failed, its source unreadable (its row dropped, as its destination looked gone), and a folder to be made under it
-	# (TreeWriter.make_folders(), whose look raised a bare PermissionError, a traceback)
+	# a folder of the version made mode 000 by the test user, a real EACCES, at the places of the replay that act on "not there": a delete
+	# (delete_path()'s real_folders_to() dropped the row and left the file in the version, with no line), a move out of it (the move branch
+	# took the look's failure for a folder that is no real one, with that false line, and fell back to a delete & copy, whose delete
+	# dropped the row and left the file), a finished copy (finish_copies() dropped its row with the same false line, its partial file left
+	# in the version), a copy that failed, its source unreadable (its row dropped, as its destination looked gone), and a folder to be made
+	# under it (TreeWriter.make_folders(), whose look raised a bare PermissionError, a traceback)
 	_a_version_look_fails(job, monkeypatch, capsys, site, 'eacces')
 
 
-@pytest.mark.parametrize('site', ['delete', 'finished_copy', pytest.param('failed_copy', marks=needs_unreadable), 'folder_to_make'])
+@pytest.mark.parametrize('site', ['delete', 'move', 'finished_copy', pytest.param('failed_copy', marks=needs_unreadable), 'folder_to_make'])
 def test_eio_at_a_strict_look_fails_the_attempt(job, poll_fast, monkeypatch, capsys, site):
-	# the same four places, the look failing with EIO, as a failing disk answers (an os.lstat stand-in for that one path: an error a test
+	# the same places, the look failing with EIO, as a failing disk answers (an os.lstat stand-in for that one path: an error a test
 	# user cannot make for real)
 	_a_version_look_fails(job, monkeypatch, capsys, site, 'eio')
 
