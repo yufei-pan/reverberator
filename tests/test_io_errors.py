@@ -2790,3 +2790,48 @@ def test_a_failed_look_in_a_clean_up_is_logged_not_raised_over_the_first_error(j
 		assert failed.value.reason.startswith(look) and os.strerror(errno.EIO) in failed.value.reason, failed.value.reason
 	assert sum(look in line for line in (out.out + out.err).splitlines()) == (1 if on_its_way_up else 0), out
 	assert pending == [] and os.path.exists(temps[0]) and not os.path.lexists(temps[1])
+
+
+@needs_unreadable
+def test_a_folder_that_cannot_be_made_in_the_version_fails_the_attempt_and_drops_no_row(job, poll_fast, monkeypatch, capsys):
+	# fix round 1 of Task 5 (M1): the mkdir of real_folders_to( make=True, strict=True ), for a folder a row tracks that the version lacks (cut
+	# away by hand) in a folder that can be looked at but not written (mode 0o555 by the test user, a real EACCES at the mkdir; made so
+	# just before the mkdir, as a folder of that mode cannot be unfolded into the previous version, which comes first), answered "no real
+	# folder": the entry's rows were dropped with a false "a folder above it in the version is not a real folder" line and the batch
+	# committed without it. The attempt fails naming the path and the error, no row dropped, nothing committed
+	seed_monitor(job, {'a.txt': 'a', 'd/x/new/h.txt': 'h'})
+	_backup(job)[1].close()
+	v0 = committed_versions(job)[-1]
+	held = os.path.join(v0, 'd', 'x')
+	st = os.lstat(held)
+	shutil.rmtree(os.path.join(held, 'new'))
+	# its times as they were, as the view of the version before is checked to read the same after the batches
+	os.utime(held, ns=(st.st_atime_ns, st.st_mtime_ns))
+	rows, mode = _rows(job), stat.S_IMODE(st.st_mode)
+	f = os.path.join(job.monitor, 'd', 'x', 'new', 'h.txt')
+	open(f, 'w').write('h2')
+	entries = OrderedDict({f: rv.BackupEntryValues('t', 'modify', None)})
+	made_read_only = []
+	real_folders_to = rv.real_folders_to
+	def folders_to(version_path, rel, make=False, *args, **kwargs):
+		if make:
+			made_read_only.append(os.path.join(version_path, 'd', 'x'))
+			os.chmod(made_read_only[-1], 0o555)
+		return real_folders_to(version_path, rel, make, *args, **kwargs)
+	monkeypatch.setattr(rv, 'real_folders_to', folders_to)
+	capsys.readouterr()
+	try:
+		with pytest.raises(rv.JobFailure) as failed:
+			_backup(job, entries)
+	finally:
+		for read_only in made_read_only:
+			os.chmod(read_only, mode)
+	out = capsys.readouterr()
+	monkeypatch.undo()
+	reason = failed.value.reason
+	assert '/d/x/new in the version failed: ' in reason and os.strerror(errno.EACCES) in reason and not failed.value.permanent, reason
+	assert committed_versions(job) == [v0] and _rows(job) == rows
+	assert 'is not a real folder' not in out.out + out.err, 'a failed mkdir was taken for a link or a file in a folder\'s place'
+	assert _full(job) is True
+	versions = committed_versions(job)
+	assert len(versions) == 2 and _texts(versions[-1]) == _texts(job.monitor)

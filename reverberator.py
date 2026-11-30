@@ -8629,8 +8629,9 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 	one is no obstacle (nothing below it exists to follow), and nothing is made. A rel that is no entry below the
 	version (is_entry_rel(): absolute, the version itself, or with a . or .. part) is never one. A file on the way (ENOTDIR, as
 	when a folder became a file between two looks) is no real folder, with missing_ok or without. A look at a folder that fails
-	otherwise (EIO, EACCES) answers False, as no real folder; with strict it raises VersionLookError, for a caller that acts on the
-	answer "no" and may not read a failure as one (spec 7).
+	otherwise (EIO, EACCES), or a mkdir with make that fails otherwise than as EEXIST (ENOSPC, EROFS, EACCES), answers False, as no real
+	folder; with strict the look raises VersionLookError and the mkdir a JobFailure naming the folder and the error, for a caller that acts
+	on the answer "no" and may not read a failure as one (spec 7).
 
 	Examples:
 		>>> import tempfile
@@ -8669,7 +8670,10 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 			except FileExistsError:
 				if not os.path.isdir(path) or os.path.islink(path):
 					return False
-			except OSError:
+			except OSError as e:
+				if strict:
+					# a folder that cannot be made is no folder that is not real: the entry's rows stay, the attempt fails and the next one makes it
+					raise JobFailure(f'making the folder {path} in the version failed: {e}; the next attempt goes on with it') from e
 				return False
 		except NotADirectoryError:
 			# a file where a folder on the way is: no real folder
@@ -14457,7 +14461,8 @@ class TreeWriter:
 	def make_folders(self, rel:str, made:list = None) -> bool:
 		'''
 		real_folders_to( make=True ): the folders above rel are real folders, the missing ones made and appended to made. A look that
-		fails otherwise than as an absence raises VersionLookError (spec 7), never taken for a folder that is no real one.
+		fails otherwise than as an absence raises VersionLookError, and a folder that cannot be made a JobFailure (spec 7), never taken for a folder
+		that is no real one.
 		'''
 		if self.previous is not None and is_entry_rel(rel) and not real_folders_to(self.tree, rel, strict=True):
 			# something will be made in the deepest folder there is
