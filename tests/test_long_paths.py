@@ -1325,7 +1325,7 @@ def test_a_move_to_a_shorter_place_of_a_folder_holding_an_entry_already_past_nam
 	write(os.path.join(folder, 'f' * 100), 'kept')
 	run_backup(job)
 	longer = spelled_longer(job, 1)
-	# the version view oracle reads each version by path, and the longer spelling's V1 holds an entry no path names
+	# the version view oracle reads each version by path, and V0 holds an entry no path names under the longer spelling ( the batch fails, so V1 is never committed )
 	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
 	target = folder[:-1]
 	assert len(os.path.basename(folder)) > 1
@@ -1385,7 +1385,7 @@ def test_a_move_into_a_folder_whose_subfolder_would_pass_the_limit_leaves_out_th
 	assert not_backed_up(capsys) == {os.path.join(target, 'ss'): [LEFT_OUT]}
 	assert len(versions) == 2 and listed(versions[-1], job, target) == ['h'] and read_in(versions[-2], job, os.path.join(job.monitor, 'D', 'ss'), 'f1') == 'f1'
 	assert not any(tracked(job, rel_of(job, os.path.join(base, 'ss', name))) for base in (target, os.path.join(job.monitor, 'D')) for name in ('f1', 'f2'))
-	assert not tracked(job, rel_of(job, os.path.join(target, 'ss'))) and tracked(job, rel_of(job, os.path.join(target, 'h')))
+	assert not tracked(job, rel_of(job, os.path.join(target, 'ss')) + '/') and tracked(job, rel_of(job, os.path.join(target, 'h')))
 
 
 def test_a_deleted_folder_past_the_limit_itself_keeps_its_own_line_and_the_row_under_it_has_none(job, monkeypatch, capsys):
@@ -1408,3 +1408,30 @@ def test_a_deleted_folder_past_the_limit_itself_keeps_its_own_line_and_the_row_u
 	versions = backup(longer, (rel_of(job, file), 'delete'), (rel_of(job, folder) + '/', 'delete'), ('a', 'modify'))
 	assert not_backed_up(capsys) == {folder: [KEPT]}
 	assert len(versions) == 3 and tracked(longer, rel_of(job, file)) and tracked(longer, rel_of(job, folder) + '/')
+
+
+# ---- round 0.55.7 Task 4, fix round 2
+
+
+def test_a_move_of_a_folder_holding_an_entry_already_past_under_a_subfolder_the_bound_would_leave_out_keeps_it_whole_and_names_the_entry(job, monkeypatch, capsys):
+	# fails on eebc1fb (R15): the file is past the limit at its source ( a vault spelled one byte longer, so 4,096 bytes ) in a subfolder that
+	# fits there ( 3,995 ), and the folder at the top of its path is renamed 101 bytes longer, so that the subfolder, at 4,096 at the target,
+	# is the row the bound selects: the loop skipped the file under it before the past check, left the subfolder out, and the leave-out's
+	# record of it walked the file by its path: the batch failed "recording ...", before any line, with none for the file. As the growth scan
+	# keeps a folder holding a past row whole, the bound keeps the subfolder: the file is named PAST at its monitored path at the target,
+	# no line for the subfolder, and the batch fails at the rename's record of its source, which walks the file by its path
+	seed_monitor(job, {'a': 'a'})
+	subfolder = deep_under(job, 'F', 4095 - 101)
+	write(os.path.join(subfolder, 'f' * 100), 'kept')
+	run_backup(job)
+	longer = spelled_longer(job, 1)
+	# the version view oracle reads each version by path, and the longer spelling's V0 holds an entry no path names
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	target = os.path.join(job.monitor, 'F' * 102)
+	os.rename(os.path.join(job.monitor, 'F'), target)
+	versions = committed_versions(longer)
+	capsys.readouterr()
+	with pytest.raises(rv.JobFailure, match='recording') as failure:
+		backup(longer, ('F' * 102 + '/', 'move', 'F/'))
+	assert not_backed_up(capsys) == {os.path.join(target, os.path.relpath(os.path.join(subfolder, 'f' * 100), os.path.join(job.monitor, 'F'))): [PAST]}
+	assert str(failure.value).startswith('recording F in ') and committed_versions(longer) == versions

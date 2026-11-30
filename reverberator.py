@@ -8449,6 +8449,22 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 				if rel in gone or rel in moved:
 					return True
 		candidates = [rel for rel in candidates if not below_taken(rel)]
+	return leave_or_stay(candidates, kept_bytes, gone)
+
+def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset()) -> tuple:
+	'''
+	(leave, past) of candidates, the rels (a folder's ending with /) of a length rule's rows, in stored path order: growth_selection()'s
+	rule, which leave_out_moved() applies to the rows of a folder moved to a longer place. past is each topmost candidate already past the
+	limit at kept_bytes (the version written), named and staying; leave is each other topmost candidate with no row of past at or under
+	it, a folder holding one staying whole. A topmost candidate of gone, which is not itself past, is in neither list.
+
+	Examples:
+		>>> # at 4,090 bytes a name of 5 is past the limit, one of 4 is not: a/ holds a past row, so it stays whole
+		>>> leave_or_stay(['a/', 'a/bcde', 'f/', 'f/g', 'hhhh'], 4090)
+		(['f/', 'hhhh'], ['a/bcde'])
+		>>> leave_or_stay(['a/', 'a/bcde', 'f/', 'f/g', 'hhhh'], 4090, {'hhhh'})
+		(['f/'], ['a/bcde'])
+	'''
 	def under(rel, folder):
 		return folder is not None and folder.endswith('/') and rel.startswith(folder)
 	past = []
@@ -15475,9 +15491,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		return leave
 	def leave_out_grown(leave,mcae,landed=lambda rel: rel):
 		# each left out as the replay's delete removes it ( delete_path() ), recorded first with the replay's own records, and waited
-		# for before the replay, which may write at its place; its line names the monitored path at landed( rel ), where it would be,
-		# and its rel goes to growth_left. landed( rel ) None is a row with no place in the tree to name ( leave_out_moved() ): it is left
-		# out all the same, with no line and no mention in growth_left
+		# for before the replay, which may write at its place; its rel goes to growth_left, no entry of the batch recording its fate
+		# ( a delete of its place is dropped as untracked before the replay ), and its line names the monitored path at landed( rel ),
+		# where it would be. landed( rel ) None is a row with no place in the tree to name ( leave_out_moved() ): no line
 		for rel in leave:
 			is_dir = rel.endswith('/')
 			written.wrote_in(rel)
@@ -15486,21 +15502,23 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				manifest.remove_tree(rel)
 			else:
 				manifest.discard(rel)
+			growth_left.append(rel)
 			at = landed(rel)
 			if at is not None:
 				report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,at.rstrip('/')),reported,False)
-				growth_left.append(rel)
 		if leave:
 			wait_for_async_commands(mcae)
 	def leave_out_moved(source_rel,target_rel,mcae):
 		# a folder moved to a longer place ( in bytes ), or in a batch whose growth scan was due ( which takes the rows under a folder
 		# moved away out of its lists ): each topmost row the rename would put past the limit at its target, in the next version, is left
 		# out at its source place first, as the growth scan leaves out, with no record of its own ( replay_ops() recorded the move's
-		# source whole ), and named at its target, unless the tree has nothing there now ( the batch deleted the entry, or moved it away
-		# again: its own entry records its fate, and a line would name a path that is gone ). each topmost row already past at its source,
-		# as the version written holds it, cannot be removed by path: it is named at its target, where it fits or not, as the scan names
-		# one, and stays. a rename with room costs one range query: the bound, the longest row under the source at the target and at
-		# the source ( a stored path is never shorter than its bytes, so it bounds them )
+		# source whole ), and named at its target. the rows are chosen as the scan chooses ( leave_or_stay() ): each topmost row already past
+		# at its source, as the version written holds it, cannot be removed by path, so it is named at its target, where it fits or not, and
+		# stays, and a folder holding one stays whole, not left out ( its record would walk that row ). a row left out always goes to
+		# growth_left; its line, which names the monitored path at its target, comes only when the tree holds something there now ( the
+		# batch may have deleted the entry, or moved it away again: a line would name a path that is gone ). a rename with room costs one
+		# range query: the bound, the longest row under the source at the target and at the source ( a stored path is never shorter than
+		# its bytes, so it bounds them )
 		source, target = as_folder_entry(source_rel), as_folder_entry(target_rel)
 		if len(os.fsencode(target)) <= len(os.fsencode(source)) and not scan_due:
 			return
@@ -15513,21 +15531,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# its monitored path at the target, None when the tree holds nothing there
 			at = at_target(rel)
 			return at if os.path.lexists(os.path.join(monitor_path,at.rstrip('/'))) else None
-		leave = []
-		# the last topmost folder selected, whose subtree goes or stays with it
-		whole = None
-		for rel in list(manifest.iter_under(source)):
-			if whole is not None and rel.startswith(whole):
-				continue
-			past = vault_path_too_long(kept_bytes,rel,False)
-			if not (past or vault_path_too_long(version_bytes,at_target(rel),False)):
-				continue
-			if rel.endswith('/'):
-				whole = rel
-			if past:
-				report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,at_target(rel).rstrip('/')),reported,True,past=True)
-			else:
-				leave.append(rel)
+		leave, past = leave_or_stay([rel for rel in manifest.iter_under(source) if vault_path_too_long(kept_bytes,rel,False) or vault_path_too_long(version_bytes,at_target(rel),False)],kept_bytes)
+		for rel in past:
+			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,at_target(rel).rstrip('/')),reported,True,past=True)
 		leave_out_grown(leave,mcae,landed)
 	mcae = None
 	# copies queued on mcae, put in place by each wait for it
