@@ -3096,14 +3096,18 @@ def test_a_look_at_the_tree_that_an_unfold_at_the_settle_makes_and_that_fails_ra
 
 @pytest.mark.parametrize('whole', [False, True], ids=['times', 'whole'])
 @pytest.mark.parametrize('look', ['lstat', 'scandir'])
-def test_a_tree_folder_that_is_gone_at_the_unfold_of_the_settle_is_a_plain_error_as_before(tmp_path, monkeypatch, capsys, look, whole):
+@pytest.mark.parametrize('err', [errno.ENOENT, errno.ENAMETOOLONG], ids=['gone', 'too_long'])
+def test_a_tree_folder_that_is_gone_or_past_the_limit_at_the_unfold_of_the_settle_is_a_plain_error_as_before(tmp_path, monkeypatch, capsys, err, look, whole):
 	# pin: fix round 3 of Task 5: ENOENT at unfold()'s two reads of the tree's folder (a race: held_in_tree() has just seen it) keeps what it
-	# meant: an OSError, which the settle logs for a folder's times and lets through from folder_meta(); no VersionLookError
-	folders, writer, tree, monitor = _unfold_at_the_settle(tmp_path, monkeypatch, look, errno.ENOENT, whole)
+	# meant, and so does ENAMETOOLONG (a folder below an entry already past the path limit, which no attempt can list: the batch commits, as
+	# test_long_paths.py's folder at the edge needs; a VersionLookError would fail it at every attempt): an OSError, which the settle logs for a
+	# folder's times and lets through from folder_meta(); no VersionLookError
+	folders, writer, tree, monitor = _unfold_at_the_settle(tmp_path, monkeypatch, look, err, whole)
 	capsys.readouterr()
 	if whole:
-		with pytest.raises(FileNotFoundError):
+		with pytest.raises(OSError) as failed:
 			folders.settle(tree, monitor, [], writer=writer)
+		assert not isinstance(failed.value, rv.JobFailure) and failed.value.errno == err
 	else:
 		assert folders.settle(tree, monitor, [], writer=writer) == []
 		out = capsys.readouterr()

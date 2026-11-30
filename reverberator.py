@@ -8629,9 +8629,10 @@ def lstat_in_version(path:str) -> os.stat_result:
 def look_in_version(call, path:str):
 	'''
 	call(path) (os.lstat or os.scandir) at the tree of a version a backup writes, an entry the step has just seen there (unfold()'s read of
-	the tree's folder, reached outside record() from the settle): an absence (ENOENT, ENOTDIR: a hand removed it since, the OSError it was)
-	stays as it is, any other error is a VersionLookError (spec 7), so the settle neither logs it as a folder's times that failed nor lets it
-	through as a traceback.
+	the tree's folder, reached outside record() from the settle): an absence (ENOENT, ENOTDIR: a hand removed it since) and a path past the
+	limit (ENAMETOOLONG: a folder below an entry that is already past it, which no attempt can read, spec 1) stay the OSError they were, which
+	the settle logs and goes on from (the batch commits), and record() names; any other error is a VersionLookError (spec 7), so the settle
+	neither logs it as a folder's times that failed nor lets it through as a traceback.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -8644,12 +8645,17 @@ def look_in_version(call, path:str):
 		>>> try: look_in_version(eio, '/tree/d')
 		... except VersionLookError as e: e.error.errno == errno.EIO
 		True
+		>>> def long(path): raise OSError(errno.ENAMETOOLONG, 'File name too long', path)
+		>>> try: look_in_version(long, '/tree/d')
+		... except VersionLookError: print('a look that failed')
+		... except OSError as e: e.errno == errno.ENAMETOOLONG
+		True
 	'''
 	try:
 		return call(path)
-	except (FileNotFoundError, NotADirectoryError):
-		raise
 	except OSError as e:
+		if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG):
+			raise
 		raise VersionLookError(path, e) from e
 
 class NotARealFolder(OSError):
@@ -14392,7 +14398,7 @@ class TreeWriter:
 		the previous version holds the link or the whole folder and nothing between. An entry whose forward text is too long
 		for a link (ENAMETOOLONG; about 800 levels down on f2fs, a fifth of that on xfs) is held real: a file or a link by a
 		hard link, a folder made real and unfolded in turn. The tree's folder is looked at and listed through look_in_version(): a look that
-		fails otherwise than as an absence is a VersionLookError, which record() lets through as itself (spec 7).
+		fails otherwise than as an absence or a path past the limit is a VersionLookError, which record() lets through as itself (spec 7).
 		'''
 		rel = rel.rstrip('/')
 		st = look_in_version(os.lstat, self.path(rel))
