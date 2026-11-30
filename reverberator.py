@@ -7466,10 +7466,11 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	while the tree stands, so a cut anywhere, or a judgement a disk gone made wrong, which a later check of the scan fails, leaves it for the
 	next scan. On a pool "holds nothing" is an absence, which a disk that is gone makes true of what it holds: so the links due are judged
 	first, and guard.require() runs before the first is written: PoolNotReady, with nothing written. A look that fails otherwise than as
-	an absence (EIO) raises: a link judged not due on it would let the scan roll the tree forward and commit it without the link. A link
+	an absence (EIO) raises, at a folder above rel VersionLookError (real_folders_to( strict=True )), at the entry its OSError (kind_at()):
+	a link judged not due on it would let the scan roll the tree forward and commit it without the link. A link
 	there is no longer due, so a cut repeats it. A link with no text (readlink says ENOENT: f2fs can keep one whose text missed the checkpoint, as
 	is_skeleton() reads it) names nothing, and is passed over. One listing of staging, and a readlink per link in it. Whether a link was
-	written, as put_back_forward_links() says. Raises OSError or PoolNotReady.
+	written, as put_back_forward_links() says. Raises OSError, VersionLookError or PoolNotReady.
 	'''
 	try:
 		entries = os.scandir(staging_path(job_vault))
@@ -7650,7 +7651,7 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 	twin there is neither a real folder nor a forward link: it holds no real folder to list beside, and all under it is new. What a
 	file or a link of the tree took the place of is a name the batch recorded (prepare_roll_forward()), not found here. A folder gone
 	from the tree, or not a real folder there (a link, as a cut exchange leaves one in a folder's place, is not followed), holds none.
-	Raises OSError when a folder cannot be read.
+	Raises OSError when a folder cannot be read, and VersionLookError when a folder above one cannot be looked at (spec 7).
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -7670,7 +7671,7 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 	number = vault_version_number(os.path.basename(os.path.normpath(previous)))
 	for folder in folders:
 		# a real folder of the tree only: a link there (a cut exchange leaves one, a user's may stand where a real folder was) leads out of it
-		if folder and (not real_folders_to(tree, folder + '/') or kind_at(os.path.join(tree, folder)) != 'd'):
+		if folder and (not real_folders_to(tree, folder + '/', strict=True) or kind_at(os.path.join(tree, folder)) != 'd'):
 			continue
 		with os.scandir(os.path.join(tree, folder)) as entries:
 			held = list(entries)
@@ -7946,7 +7947,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	if tree is not None:
 		try:
 			info = info._replace(recorded=prepare_roll_forward(info, manifest, guard))
-		except (OSError, sqlite3.Error) as e:
+		except (OSError, sqlite3.Error, VersionLookError) as e:
 			raise VaultScanError(f'cannot make the tree {tree} ready for its roll-forward: {e}')
 	return info
 
@@ -8557,20 +8558,51 @@ def remove_entry(path:str):
 	except FileNotFoundError:
 		pass
 
-def kind_at(path:str) -> 'str | None':
+def kind_at(path:str, follow:bool = False) -> 'str | None':
 	'''
-	entry_kind() of what is at path, not followed; None for nothing there. Other errors are raised.
+	entry_kind() of what is at path, not followed, or with follow of what a link there leads to; None for nothing there (ENOENT,
+	ENOTDIR: a folder on the way is gone, or a file). Other errors are raised.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
 		...     os.symlink(folder, os.path.join(folder, 'link'))
-		...     [kind_at(os.path.join(folder, name)) for name in ('.', 'link', 'gone', 'link/gone/x')]
-		['d', 'l', None, None]
+		...     [kind_at(os.path.join(folder, name)) for name in ('.', 'link', 'gone', 'link/gone/x')], kind_at(os.path.join(folder, 'link'), follow=True)
+		(['d', 'l', None, None], 'd')
 	'''
 	try:
-		return entry_kind(os.lstat(path).st_mode)
+		return entry_kind((os.stat if follow else os.lstat)(path).st_mode)
 	except (FileNotFoundError, NotADirectoryError):
 		return None
+
+class VersionLookError(JobFailure):
+	'''
+	A look at the version a backup writes (or at the previous one it records into) that failed otherwise than as an absence: EACCES,
+	EIO, or a path the kernel refuses as too long. The version cannot be trusted there, so the step that asked never takes it for
+	"not there" (a row dropped, a delete passed over): the attempt fails, and the next attempt redoes the batch (spec 7). A
+	JobFailure, so a step that turns another error into a fallback (the move's delete & copy) lets it through.
+	'''
+	def __init__(self, path:str, error:OSError):
+		super().__init__(f'cannot look at {path} in the version: {error}; the next attempt goes on with it')
+		self.path = path
+		self.error = error
+
+def kind_in_version(path:str, follow:bool = False) -> 'str | None':
+	'''
+	kind_at() of path in a version a backup writes: None only when nothing is there (ENOENT, ENOTDIR); VersionLookError for any other
+	error. With follow, of what a link there leads to, for a step that asks whether a folder is there to write in.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     open(os.path.join(folder, 'f'), 'w').close()
+		...     [kind_in_version(os.path.join(folder, name)) for name in ('f', 'gone', 'f/x')]
+		['f', None, None]
+	'''
+	try:
+		return entry_kind((os.stat if follow else os.lstat)(path).st_mode)
+	except (FileNotFoundError, NotADirectoryError):
+		return None
+	except OSError as e:
+		raise VersionLookError(path, e) from e
 
 class NotARealFolder(OSError):
 	'''What a backup would write or remove in a version lies behind a link there (see real_folders_to()).'''
@@ -8595,9 +8627,10 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 	the path to it follows no link. With make, the missing ones are made, as real folders, the rel of each (no trailing
 	/) appended to made when it is given, outermost first; with missing_ok, a missing
 	one is no obstacle (nothing below it exists to follow), and nothing is made. A rel that is no entry below the
-	version (is_entry_rel(): absolute, the version itself, or with a . or .. part) is never one. A look at a folder that
-	fails otherwise (EIO, EACCES) answers False, as no real folder; with strict it raises its OSError, for a caller that acts
-	on the answer "no" and may not read a failure as one.
+	version (is_entry_rel(): absolute, the version itself, or with a . or .. part) is never one. A file on the way (ENOTDIR, as
+	when a folder became a file between two looks) is no real folder, with missing_ok or without. A look at a folder that fails
+	otherwise (EIO, EACCES) answers False, as no real folder; with strict it raises VersionLookError, for a caller that acts on the
+	answer "no" and may not read a failure as one (spec 7).
 
 	Examples:
 		>>> import tempfile
@@ -8638,9 +8671,12 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 					return False
 			except OSError:
 				return False
-		except OSError:
+		except NotADirectoryError:
+			# a file where a folder on the way is: no real folder
+			return False
+		except OSError as e:
 			if strict:
-				raise
+				raise VersionLookError(path, e) from e
 			return False
 	return True
 
@@ -8690,11 +8726,16 @@ def make_real_folder(path:str) -> bool:
 		backuperTeeLogToTl(path=path,error=True,message=f'Cannot make the folder {path}: {e}')
 		return False
 
-def replace_entry(temp_path:str, dest_path:str):
-	'''Put temp_path in dest_path's place. A real folder there is removed first, as is anything a folder cannot be renamed over.'''
-	if os.path.isdir(dest_path) and not os.path.islink(dest_path):
+def replace_entry(temp_path:str, dest_path:str, look = kind_at):
+	'''
+	Put temp_path in dest_path's place. A real folder there is removed first, as is anything a folder cannot be renamed over. look
+	is kind_at(), whose error a restore takes as that entry's failure, or kind_in_version() for the version a backup writes
+	(TreeWriter.place()): a look that fails is never taken for nothing there.
+	'''
+	kind = look(dest_path)
+	if kind == 'd':
 		shutil.rmtree(dest_path)
-	elif os.path.isdir(temp_path) and not os.path.islink(temp_path) and os.path.lexists(dest_path):
+	elif kind is not None and look(temp_path) == 'd':
 		os.remove(dest_path)
 	os.replace(temp_path, dest_path)
 
@@ -8818,11 +8859,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		parent = os.path.join(newest_path, *parts)
 		if parent in real_parents:
 			return False
-		try:
-			real = stat.S_ISDIR(os.lstat(parent).st_mode)
-		except OSError:
-			# the tree shows no folder there, so no row of one: the copy makes the folder
-			return True
+		# nothing there (ENOENT, ENOTDIR): the tree shows no folder there, so no row of one, and the copy makes the folder. A look that
+		# fails otherwise is no absence: it fails the attempt ( kind_in_version() )
+		real = kind_in_version(parent) == 'd'
 		if real:
 			real_parents.add(parent)
 		return not real
@@ -8882,7 +8921,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		return False
 	for path in links:
 		rel = os.path.relpath(path, monitor_path)
-		if os.path.lexists(os.path.join(newest_path, rel)):
+		if kind_in_version(os.path.join(newest_path, rel)) is not None:
 			return False
 		try:
 			text = os.readlink(path)
@@ -8948,10 +8987,12 @@ def copy_command(source_path:str, dest_path:str) -> list:
 	'''
 	return ['env', 'LC_ALL=C', 'cp', '-af', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
-def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None):
+def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at):
 	'''
 	Copy source_path to dest_path with cp -a, written under partial_copy_path(dest_path): dest_path stays as it is until
-	the copy succeeded, so a failed copy never loses what the version held there.
+	the copy succeeded, so a failed copy never loses what the version held there. look is how the destination's side is looked at:
+	kind_at(), whose error a restore takes as that entry's failure, or kind_in_version() for the version a backup writes
+	(TreeWriter.copy()): a look that fails is never taken for nothing there.
 
 	Without mcae the copy runs now, takes dest_path's place (TreeWriter.place(), on dest_path's folder) when it succeeded, and its exit code is returned. On mcae it is queued, appended to pending as a
 	PendingCopy and its task returned; finish_copies() puts it in place. Returns False when nothing is copied. A version's
@@ -8967,21 +9008,22 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 		# and dropping it would lose that reference for nothing.
 		backuperTeeLogToTl(path=source_path,error=True,message=f'Not copying {source_path} to {dest_path}: source no longer exists')
 		return False
-	if os.path.lexists(dest_path):
+	held = look(dest_path)
+	if held is not None:
 		if dest_path == '/':
 			backuperTeeLogToTl(path=source_path,error=True,message='Cannot copy as root directory')
 			return False
 		# a symlink there is replaced, never followed: realpath follows the link (e.g.
 		# .venv/bin/python3.13 -> python3 -> /usr/bin/python3), so dest and source
 		# can resolve to the same path and falsely trip the subpath guard.
-		if not os.path.islink(dest_path) and is_subpath(dest_path,source_path):
+		if held != 'l' and is_subpath(dest_path,source_path):
 			backuperTeeLogToTl(path=source_path,error=True,message=f'Cannot copy {source_path} to {dest_path} as it is a subpath of the source')
 			return False
 	dest_parent = os.path.dirname(dest_path)
-	if dest_parent and not os.path.isdir(dest_parent):
+	if dest_parent and look(dest_parent, follow=True) != 'd':
 		os.makedirs(dest_parent, exist_ok=True)
 	temp_path = partial_copy_path(dest_path)
-	while os.path.lexists(temp_path):
+	while look(temp_path) is not None:
 		# only this copy ever removes or renames its partial file, so it never takes over a path already there
 		temp_path = partial_copy_path(dest_path)
 	command = copy_command(source_path,temp_path)
@@ -9003,19 +9045,30 @@ def discard_copies(pending:list, version_path:str = None, writer:'TreeWriter' = 
 	'''
 	Remove the partial files of the copies in pending, which will not be finished, and empty it. With version_path, the
 	version they were made in, one whose folder there is no longer a real folder is left alone: it went with the folder
-	it was made in, and removing it would reach through a link (real_folders_to()). writer is the version's TreeWriter,
-	by default one on version_path.
+	it was made in, and removing it would reach through a link (real_folders_to()). So is one whose folder cannot be looked
+	at (spec 7): every other copy is dealt with first, then the first such look's VersionLookError is raised, or, when an
+	exception is already on its way up (a clean-up in a finally, stop_copies()), logged as an error line, so that exception
+	arrives as it was. writer is the version's TreeWriter, by default one on version_path.
 	'''
 	if writer is None:
 		writer = TreeWriter(version_path)
+	failed = None
 	for copy in pending:
-		if version_path is not None and not real_folders_to(version_path, os.path.relpath(copy.temp_path, version_path), missing_ok=True):
+		try:
+			if version_path is not None and not real_folders_to(version_path, os.path.relpath(copy.temp_path, version_path), missing_ok=True, strict=True):
+				continue
+		except VersionLookError as e:
+			failed = failed or e
 			continue
 		try:
 			writer.discard_temp(copy.temp_path)
 		except OSError as e:
 			backuperTeeLogToTl(path=copy.temp_path,error=True,message=f'Failed to remove the partial copy {copy.temp_path}: {e}')
 	pending.clear()
+	if failed is not None:
+		if sys.exc_info()[1] is None:
+			raise failed
+		backuperTeeLogToTl(path=version_path,error=True,message=f'Leaving a partial copy in the version: {failed.reason}')
 
 def cp_message(line:str) -> str:
 	'''
@@ -9158,7 +9211,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	vault is what failed, JobFailure is raised once every copy is dealt with, except for a symlink whose text or path the
 	vault's filesystem refuses as too long (link_too_long()): it is left out of the version, as a delete leaves an entry
 	out (TreeWriter.remove_now(), so the previous version keeps what it held there), its row goes, and a line says so
-	(once per backup, with reported). writer is the version's TreeWriter, by default one on version_path.
+	(once per backup, with reported). A look at the version that fails otherwise than as an absence raises VersionLookError at once
+	(spec 7), the copies not reached discarded as below. writer is the version's TreeWriter, by default one on version_path.
 	'''
 	if writer is None:
 		writer = TreeWriter(version_path)
@@ -9171,12 +9225,13 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 			error = '; '.join(lines)
 			succeeded = copy.task.returncode == 0
 			temp_name = os.path.basename(copy.temp_path)
-			if not succeeded and lines and all(copy_metadata_failure(line, temp_name) for line in lines) and os.path.lexists(copy.temp_path):
+			if not succeeded and lines and all(copy_metadata_failure(line, temp_name) for line in lines) and kind_in_version(copy.temp_path) is not None:
 				backuperTeeLogToTl(path=copy.source_path,warning=True,message=f'Copied {copy.source_path} to {copy.dest_path} without all of its metadata: {error}')
 				succeeded = True
 				if unsynced is not None:
 					unsynced.append(copy.source_path)
-			if succeeded and not real_folders_to(version_path, os.path.relpath(copy.dest_path, version_path), missing_ok=True):
+			# a look at the version that fails is no answer: it fails the attempt ( VersionLookError, spec 7 ), never takes a row out
+			if succeeded and not real_folders_to(version_path, os.path.relpath(copy.dest_path, version_path), missing_ok=True, strict=True):
 				# a folder above it is now a link or a file in the version: the copy is not put in place through it, and its
 				# partial file is left alone, as removing it would reach through the link too. it went with the folder it was
 				# made in ( a missing one took it along, and fails the copy as before )
@@ -9186,7 +9241,9 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				writer.place(copy.temp_path, os.path.relpath(copy.dest_path, version_path))
 				copied.append(os.path.relpath(copy.dest_path, version_path))
 			else:
-				if real_folders_to(version_path, os.path.relpath(copy.temp_path, version_path), missing_ok=True):
+				# the folders of its partial file are its destination's
+				real = real_folders_to(version_path, os.path.relpath(copy.temp_path, version_path), missing_ok=True, strict=True)
+				if real:
 					# a partial file that cannot be removed would be committed with the version
 					writer.discard_temp(copy.temp_path)
 				else:
@@ -9195,7 +9252,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				if link_too_long(copy.source_path, copy.temp_path, lines):
 					rel = os.path.relpath(copy.dest_path, version_path)
 					try:
-						if os.path.lexists(copy.dest_path) and real_folders_to(version_path, rel, missing_ok=True):
+						if real and kind_in_version(copy.dest_path) is not None:
 							# what the tree held there is the version before's: recorded there, and gone from this one
 							writer.remove_now(rel)
 					except OSError as e:
@@ -9221,7 +9278,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 							reported.add(copy.source_path)
 						rel = os.path.relpath(copy.dest_path, version_path)
 						job_log(job_name, f'UNREADABLE: {copy.source_path}: {error or "copy failed"}; {unreadable_end(copy.dest_path, None if writer.previous is None else writer.kept_path(rel))}')
-					if not os.path.lexists(copy.dest_path):
+					# nothing there, or only through a link or a file in a folder's place: the version holds none of it
+					if not real or kind_in_version(copy.dest_path) is None:
 						manifest.discard(os.path.relpath(copy.dest_path, version_path))
 			done += 1
 		if copied:
@@ -9248,11 +9306,12 @@ def rm_cause(task) -> str:
 def failed_removal(removals:list) -> 'str | None':
 	'''
 	The reason of the first rm of removals, a list of (task, path) pairs of finished tasks, that failed while something
-	is still at its path; None when there is none. A failed rm whose entry is gone is no failure. Empties removals.
+	is still at its path; None when there is none. A failed rm whose entry is gone is no failure; one whose path cannot be
+	looked at raises VersionLookError (spec 7). Empties removals.
 	'''
 	reason = None
 	for task, path in removals:
-		if reason is None and task.returncode != 0 and os.path.lexists(path):
+		if reason is None and task.returncode != 0 and kind_in_version(path) is not None:
 			reason = f'removing {path} from the version failed: {rm_cause(task)}'
 	removals.clear()
 	return reason
@@ -11724,7 +11783,8 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 	entry, is not a real folder) cannot be held there: its row is dropped and it is counted as removed, never as missing,
 	as copying it would write through the link.
 	Only what lies in version_path through real folders is looked at or removed, and never version_path itself.
-	An entry that cannot be removed raises JobFailure, as the version would be committed holding what no row names.
+	An entry that cannot be removed raises JobFailure, as the version would be committed holding what no row names, and so does a
+	look at a tracked rel's place that fails otherwise than as an absence (VersionLookError, spec 7).
 	writer is the version's TreeWriter, by default one on version_path. before_removal, when given, is told the rels about to be removed,
 	once the walk ended and before anything is: a pool records them all and flushes once (TreeWriter.pre_record()).
 	'''
@@ -11810,7 +11870,8 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 			if rel in found or any(rel.startswith(folder) or rel + '/' == folder for folder in unlisted):
 				continue
 			entry = os.path.join(version_path, rel.rstrip('/'))
-			if not real_folders_to(version_path, rel, missing_ok=True) or (rel.endswith('/') and os.path.lexists(entry) and (os.path.islink(entry) or not os.path.isdir(entry))):
+			# a look that fails is neither "behind a link" nor "missing": it fails the attempt ( VersionLookError, spec 7 )
+			if not real_folders_to(version_path, rel, missing_ok=True, strict=True) or (rel.endswith('/') and kind_in_version(entry) not in (None, 'd')):
 				backuperTeeLogToTl(path=version_path,message=f'Not tracking {rel}: its place in the version is behind a link or a file')
 				manifest.discard(rel)
 				removed.append(rel)
@@ -11832,7 +11893,8 @@ def sweep_entry(manifest:VaultManifest, version_path:str, path:str, rel:str, is_
 	if rel.strip('/') in ('', '.') or not os.path.normpath(path).startswith(os.path.normpath(version_path) + '/'):
 		# never the version itself, nor anything outside it
 		return []
-	if not real_folders_to(version_path, rel):
+	# a look that fails is no folder that is not real: it fails the attempt ( VersionLookError, spec 7 ), as the entry would stay untracked
+	if not real_folders_to(version_path, rel, strict=True):
 		# a folder above it is not a real folder of the version ( the walk only goes through real ones ): removing it
 		# would reach through a link
 		backuperTeeLogToTl(path=version_path,error=True,message=f'Not removing {path}: a folder above it in the version is not a real folder')
@@ -14110,7 +14172,7 @@ class TreeWriter:
 		# there (a cut's, empty_staging()) would be replaced by the rename that comes to it (1 in 16.7 million a call, with one kept)
 		while True:
 			name = os.path.join(self.staging, uuid.uuid4().hex[:6])
-			if not os.path.lexists(name):
+			if kind_in_version(name) is None:
 				return name
 
 	def forwards(self, rel:str) -> bool:
@@ -14393,18 +14455,21 @@ class TreeWriter:
 		self.record(rel, True)
 
 	def make_folders(self, rel:str, made:list = None) -> bool:
-		'''real_folders_to( make=True ): the folders above rel are real folders, the missing ones made and appended to made.'''
-		if self.previous is not None and is_entry_rel(rel) and not real_folders_to(self.tree, rel):
+		'''
+		real_folders_to( make=True ): the folders above rel are real folders, the missing ones made and appended to made. A look that
+		fails otherwise than as an absence raises VersionLookError (spec 7), never taken for a folder that is no real one.
+		'''
+		if self.previous is not None and is_entry_rel(rel) and not real_folders_to(self.tree, rel, strict=True):
 			# something will be made in the deepest folder there is
 			there = ''
 			for part in rel.strip('/').split('/')[:-1]:
 				below = f'{there}/{part}' if there else part
-				if kind_at(self.path(below)) != 'd':
+				if kind_in_version(self.path(below)) != 'd':
 					break
 				there = below
 			self.ensure_real(there)
 			self.flush_if_needed()
-		return real_folders_to(self.tree, rel, make=True, made=made)
+		return real_folders_to(self.tree, rel, make=True, made=made, strict=True)
 
 	def make_folder(self, rel:str) -> bool:
 		'''make_real_folder() at rel, whose parent is a real folder: False, with an error line, when that cannot be done. A folder already there stays, and its entries are recorded one by one as they are written.'''
@@ -14423,7 +14488,7 @@ class TreeWriter:
 
 	def _folders_for_copy(self, source:str, rel:str) -> None:
 		# a copy of a source already gone makes nothing
-		if not os.path.isdir(os.path.dirname(self.path(rel))) and os.path.lexists(source) and not self.make_folders(rel):
+		if kind_in_version(os.path.dirname(self.path(rel)), follow=True) != 'd' and os.path.lexists(source) and not self.make_folders(rel):
 			raise NotARealFolder(f'the folders above {self.path(rel)} cannot be made in the version')
 
 	def copy(self, source:str, rel:str, mcae:multiCMD.AsyncExecutor, pending:list):
@@ -14431,11 +14496,11 @@ class TreeWriter:
 		self.record(rel, True)
 		self.flush_if_needed()
 		self._folders_for_copy(source, rel)
-		return cp_af_copy_path(source_path=source,dest_path=self.path(rel),mcae=mcae,pending=pending)
+		return cp_af_copy_path(source_path=source,dest_path=self.path(rel),mcae=mcae,pending=pending,look=kind_in_version)
 
 	def place(self, temp:str, dest_rel:str) -> None:
 		'''Put the finished copy at temp in the place of dest_rel (replace_entry()).'''
-		replace_entry(temp, self.path(dest_rel))
+		replace_entry(temp, self.path(dest_rel), kind_in_version)
 
 	def discard_temp(self, temp:str) -> None:
 		'''
@@ -14457,11 +14522,14 @@ class TreeWriter:
 		remove_entry(self.path(rel))
 
 	def remove_queued(self, rel:str, is_dir:bool, mcae:multiCMD.AsyncExecutor, removals:list) -> None:
-		'''Queue the rm of rel on mcae, its (task, path) appended to removals for failed_removal(): a real folder with all it holds, or else one entry. No rm runs for an entry its record took out of the tree.'''
+		'''
+		Queue the rm of rel on mcae, its (task, path) appended to removals for failed_removal(): a real folder with all it holds, or else one
+		entry. No rm runs for an entry its record took out of the tree; a look there that fails raises VersionLookError (spec 7).
+		'''
 		self.record(rel, False)
 		self.flush_if_needed()
 		path = self.path(rel)
-		if self.previous is None or os.path.lexists(path):
+		if self.previous is None or kind_in_version(path) is not None:
 			removals.append((mcae.run_command(['rm','-rf' if is_dir else '-f',path]),path))
 			if is_dir:
 				self.removing.add(rel.rstrip('/'))
@@ -14470,8 +14538,9 @@ class TreeWriter:
 		'''
 		Move the entry at src to dst, in the place of what is there, a real folder with everything in it. False, and the
 		entry stays, when its source or the folder it goes into is not in the version, or dst lies under src: delete &
-		copy instead. Any other error is raised. What dst held is recorded and goes first, then src is recorded by hard
-		links, as the old inodes must stay in the previous version when a later copy replaces them at dst.
+		copy instead. Any other error is raised, a look that fails as VersionLookError (spec 7). What dst held is recorded and
+		goes first, then src is recorded by hard links, as the old inodes must stay in the previous version when a later copy
+		replaces them at dst.
 		'''
 		src, dst = src.rstrip('/'), dst.rstrip('/')
 		if dst.startswith(src + '/'):
@@ -14479,14 +14548,15 @@ class TreeWriter:
 		source, target = self.path(src), self.path(dst)
 		if self.previous is not None:
 			# looked at first, so a move that will not happen records nothing
-			if not os.path.lexists(source) or not real_folders_to(self.tree, dst):
+			if kind_in_version(source) is None or not real_folders_to(self.tree, dst, strict=True):
 				return False
 			# dst's own rows, sized from: the move's rows go there only once the rename is made
 			self.record(dst, False)
 			self.flush_if_needed()
-		if os.path.isdir(target) and not os.path.islink(target):
+		held = kind_in_version(target)
+		if held == 'd':
 			remove_entry(target)
-		elif os.path.lexists(target):
+		elif held is not None:
 			os.remove(target)
 		self.hl_record(src)
 		self.flush_if_needed()
@@ -15101,7 +15171,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# its removal by path would fail: the tree keeps the entry, and its row. under a folder the batch deletes it has no line, as that
 			# folder's removal takes it, or, past the limit itself, keeps it with its own line, which covers all under it
 			return
-		if not real_folders_to(backup_folder,relative_path,missing_ok=True):
+		# a look that fails is no "not there": it fails the attempt ( VersionLookError, spec 7 ), and the next attempt redoes the batch
+		if not real_folders_to(backup_folder,relative_path,missing_ok=True,strict=True):
 			in_place = file_in_place_of_folder(backup_folder,relative_path)
 			if in_place is not None:
 				# a file made where a folder above it was ( rm -rf L; echo > L ): nothing of it is in the version, its rows go
@@ -15114,22 +15185,23 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				manifest.discard(relative_path)
 			return
 		written.wrote_in(relative_path)
+		# one lstat, never followed ( a link is one, not its chain )
+		held = kind_in_version(vault_real_path)
 		if isDir:
 			# we just remove the folder
 			if os.path.abspath(vault_real_path) == '/':
 				# we cannot remove root
 				backuperTeeLogToTl(path=vault_real_path,error=True,message='Attempting to remove root, skipping')
-			elif not os.path.islink(vault_real_path) and os.path.isdir(vault_real_path):
+			elif held == 'd':
 				# an entry of another kind in its place is another row's ( a link that replaced the folder ), and stays
 				writer.remove_queued(relative_path,True,mcae,removals)
-			elif os.path.lexists(vault_real_path) and not os.path.islink(vault_real_path):
+			elif held not in (None, 'l'):
 				replaced_folder(as_folder_entry(relative_path))
 			# also stops tracking all the files and subfolders in the folder
 			manifest.remove_tree(as_folder_entry(relative_path))
 		else:
-			if not os.path.islink(vault_real_path) and os.path.isdir(vault_real_path):
-				# a folder in its place is another row's entry, which rm -f would refuse: only this row goes ( a link is
-				# one lstat, never followed down its chain )
+			if held == 'd':
+				# a folder in its place is another row's entry, which rm -f would refuse: only this row goes
 				backuperTeeLogToTl(path=monitor_path,message=f'Leaving {vault_real_path}: a folder, another row\'s entry, is in its place in the version')
 			else:
 				# we just remove the file
@@ -15269,7 +15341,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					applied[event_source_real_path] = False
 					continue
 				if isDir:
-					if os.path.lexists(file_vault_target_path) and (os.path.islink(file_vault_target_path) or not os.path.isdir(file_vault_target_path)):
+					if kind_in_version(file_vault_target_path) not in (None, 'd'):
 						# the folder's metadata would go through the link, or onto another row's entry. Nothing is copied, so its row is not
 						# marked: a mark would bring the attrib back at every comparison, refused again each time, each a version that changes
 						# nothing; the matched time holds, as the version does not match the monitored folder
@@ -15349,16 +15421,18 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				if isDir:
 					leave_out_moved(link_source_relative_path,link_target_relative_path,mcae)
 				try:
-					if not real_folders_to(backup_folder,link_source_relative_path,missing_ok=True) or not real_folders_to(backup_folder,link_target_relative_path,missing_ok=True):
+					# a look that fails here is a VersionLookError, a JobFailure, which the except below lets through: never a failed rename
+					if not real_folders_to(backup_folder,link_source_relative_path,missing_ok=True,strict=True) or not real_folders_to(backup_folder,link_target_relative_path,missing_ok=True,strict=True):
 						# renaming would reach through the link, out of the version
 						raise NotARealFolder(f'a folder above {link_source_backup_real_path} or {link_target_backup_real_path} in the version is not a real folder')
-					if os.path.lexists(link_source_backup_real_path) and (os.path.isdir(link_source_backup_real_path.rstrip('/')) and not os.path.islink(link_source_backup_real_path.rstrip('/'))) != isDir:
+					held = kind_in_version(link_source_backup_real_path.rstrip('/'))
+					if held is not None and (held == 'd') != isDir:
 						# an earlier move of the batch left the other kind there ( a file and a folder swapped, which the
 						# collapse cannot order ): renamed, a link would stand where the rows say a folder is
 						raise NotARealFolder(f'{link_source_backup_real_path} is {"not " if isDir else ""}a folder in the version, as an earlier move of the batch left it')
 					# the live rename found nothing there, or an empty folder ( rm -rf e; mv d e ): what the version still holds
 					# there goes with the rename, and its rows after it
-					replaces_folder = os.path.isdir(link_target_backup_real_path.rstrip('/')) and not os.path.islink(link_target_backup_real_path.rstrip('/'))
+					replaces_folder = kind_in_version(link_target_backup_real_path.rstrip('/')) == 'd'
 					if replaces_folder:
 						backuperTeeLogToTl(path=monitor_path,message=f'Removing {link_target_backup_real_path}, which the move of {link_source_backup_real_path} replaces')
 					if not writer.rename(link_source_relative_path,link_target_relative_path):
@@ -15404,7 +15478,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					move_targets.discard(event_relative_path + ('/' if isDir else ''))
 					delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
 				except JobFailure:
-					# a record that failed, or a disk that dropped: no copy instead, as the next attempt finishes it
+					# a record that failed, a disk that dropped, or a look at the version that failed: no copy instead, as the next attempt
+					# finishes it
 					raise
 				except NotRenamed:
 					# its source or the folder it goes into is not in the version, as the batch's collapse cannot tell ( a copy

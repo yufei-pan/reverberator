@@ -223,7 +223,7 @@ def test_failed_backup_leaves_no_copy_running(job, poll_fast, monkeypatch, first
 	monkeypatch.setattr(rv.multiCMD, 'AsyncExecutor', RecordingExecutor)
 	tasks = []
 	started = []
-	def slow_copy(source_path, dest_path, mcae=..., pending=None):
+	def slow_copy(source_path, dest_path, mcae=..., pending=None, look=None):
 		# the first copy is still running when the second one fails to reach the vault
 		if tasks:
 			deadline = time.monotonic() + 10
@@ -398,7 +398,7 @@ def test_stuck_copy_bounds_the_wait(job, poll_fast, monkeypatch, capsys):
 			return self.tasks
 	monkeypatch.setattr(rv.multiCMD, 'AsyncExecutor', StubbornExecutor)
 	tasks = []
-	def slow_copy(source_path, dest_path, mcae=..., pending=None):
+	def slow_copy(source_path, dest_path, mcae=..., pending=None, look=None):
 		if tasks:
 			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest_path)
 		tasks.append(mcae.run_command(['sleep', '30']))
@@ -2615,3 +2615,174 @@ def test_a_folder_attrib_refused_where_the_version_holds_no_folder_is_not_marked
 	from tests import version_view_ground_truth as view_truth
 	assert all('its list should be' in line for line in view_truth.WRONG), view_truth.WRONG
 	view_truth.WRONG.clear()
+
+
+# ---- round 0.55.7, spec 7 (the version side): a look at the version a backup writes that fails otherwise than as an absence (EACCES, EIO)
+# is no "not there". The step that asked fails the attempt with its line (VersionLookError: cannot look at <path> in the version: <error>;
+# the next attempt goes on with it): no row is dropped, no delete passed over, nothing committed, and the next attempt, whose looks work,
+# commits the version right
+
+def _rows(job):
+	'''Every row of the job's manifest, as committed.'''
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		return sorted([*manifest.iter_folders(), *manifest.iter_files()])
+	finally:
+		manifest.close()
+
+
+def _texts(root):
+	'''{rel: text} of each regular file a version reads as holding, links followed (a version's forward links lead to the next one).'''
+	found = {}
+	for folder, _, files in os.walk(root, followlinks=True):
+		for name in files:
+			path = os.path.join(folder, name)
+			rel = os.path.relpath(path, root)
+			if not rel.startswith('.reverberator'):
+				with open(path) as f:
+					found[rel] = f.read()
+	return found
+
+
+def _a_version_look_fails(job, monkeypatch, capsys, site, how):
+	'''
+	The site's batch while every look at the folder d/x of the version being written fails, from before the batch (a delete; a folder to
+	make below it), or from the moment the batch's copies are put in place (a finished copy; a copy that failed, its source unreadable):
+	with how 'eacces' for real, its parent d made mode 000 by the test user (in the newest version, whose folder the hand-over makes the
+	tree's, or in the tree); with 'eio' through an os.lstat stand-in for that path in the version being written alone (an error a test
+	user cannot make). The attempt fails with the look's line, naming the path, and commits nothing, every row as it was. Once the looks
+	work again the next attempt (a full comparison, rolling the tree forward) commits it right, and the version before reads as it did.
+	'''
+	seed_monitor(job, {'a.txt': 'a', 'd/x/f.txt': 'f', 'd/x/g.txt': 'g'})
+	_backup(job)[1].close()
+	v0 = committed_versions(job)[-1]
+	rows, before, mode = _rows(job), _texts(v0), stat.S_IMODE(os.lstat(os.path.join(v0, 'd')).st_mode)
+	f = os.path.join(job.monitor, 'd', 'x', 'f.txt')
+	entries = OrderedDict()
+	if site == 'delete':
+		os.remove(f)
+		entries[f] = rv.BackupEntryValues('t', 'delete', None)
+	elif site == 'folder_to_make':
+		seed_monitor(job, {'d/x/new/h.txt': 'h'})
+		entries[os.path.join(job.monitor, 'd', 'x', 'new') + '/'] = rv.BackupEntryValues('t', 'create', None)
+	else:
+		open(f, 'w').write('f2')
+		entries[f] = rv.BackupEntryValues('t', 'modify', None)
+		if site == 'failed_copy':
+			# its copy fails reading it (cp: Permission denied), the source's failure, which keeps the last copy; a readable change
+			# beside it keeps the batch from dropping out whole (entries_all_drop_out())
+			os.chmod(f, 0)
+			seed_monitor(job, {'b.txt': 'b'})
+			entries[os.path.join(job.monitor, 'b.txt')] = rv.BackupEntryValues('t', 'create', None)
+	failing = []
+	def fail(version):
+		failing.append(version)
+		if how == 'eacces':
+			os.chmod(os.path.join(version, 'd'), 0)
+	real_lstat = os.lstat
+	def lstat(path, *args, **kwargs):
+		if failing and how == 'eio' and isinstance(path, (str, bytes)) and os.path.isabs(path):
+			parts = os.path.relpath(os.path.normpath(os.fsdecode(path)), job.job_vault).split(os.sep)
+			# d/x of the version being written: a version's folder of the job vault, but not v0's (its forward links once handed over)
+			if parts[1:] == ['d', 'x'] and parts[0] != os.path.basename(v0) and version_number(parts[0]) is not None:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_lstat(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	if site in ('delete', 'folder_to_make'):
+		fail(v0)
+	else:
+		real_finish = rv.finish_copies
+		def finish(pending, manifest, version_path, *args, **kwargs):
+			if not failing and any(copy.source_path == f for copy in pending):
+				fail(version_path)
+			return real_finish(pending, manifest, version_path, *args, **kwargs)
+		monkeypatch.setattr(rv, 'finish_copies', finish)
+	# the attempt is run without the version view oracle, whose reads before and after it would meet the failing looks themselves; the
+	# next attempt's run checks that the version before reads as it did
+	from tests import version_view_ground_truth as view_truth
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	capsys.readouterr()
+	try:
+		with pytest.raises(rv.JobFailure) as failed:
+			_backup(job, entries)
+	finally:
+		failing.clear()
+		for name in os.listdir(job.job_vault):
+			held = os.path.join(job.job_vault, name, 'd')
+			if version_number(name) is not None and os.path.isdir(held) and not os.path.islink(held) and stat.S_IMODE(os.lstat(held).st_mode) == 0:
+				os.chmod(held, mode)
+		if site == 'failed_copy':
+			os.chmod(f, 0o644)
+	out = capsys.readouterr()
+	reason = failed.value.reason
+	error = os.strerror(errno.EACCES if how == 'eacces' else errno.EIO)
+	assert reason.startswith(f'cannot look at {job.job_vault}/V') and f'/d/x in the version: ' in reason and error in reason, reason
+	assert reason.endswith('; the next attempt goes on with it') and not failed.value.permanent, reason
+	assert committed_versions(job) == [v0] and _rows(job) == rows
+	assert 'is not a real folder' not in out.out + out.err, 'a failed look was taken for a link or a file in a folder\'s place'
+	monkeypatch.undo()
+	assert _full(job) is True
+	versions = committed_versions(job)
+	assert len(versions) == 2 and _texts(versions[-1]) == _texts(job.monitor) and _texts(v0) == before
+
+
+@needs_unreadable
+@pytest.mark.parametrize('site', ['delete', 'finished_copy', 'failed_copy', 'folder_to_make'])
+def test_a_version_folder_that_cannot_be_looked_at_fails_the_attempt_and_drops_no_row(job, poll_fast, monkeypatch, capsys, site):
+	# a folder of the version made mode 000 by the test user, a real EACCES, at four places of the replay that act on "not there": a delete
+	# (delete_path()'s real_folders_to() dropped the row and left the file in the version, with no line), a finished copy (finish_copies()
+	# dropped its row with a false "a folder above it in the version is not a real folder" line, its partial file left in the version), a
+	# copy that failed, its source unreadable (its row dropped, as its destination looked gone), and a folder to be made under it
+	# (TreeWriter.make_folders(), whose look raised a bare PermissionError, a traceback)
+	_a_version_look_fails(job, monkeypatch, capsys, site, 'eacces')
+
+
+@pytest.mark.parametrize('site', ['delete', 'finished_copy', pytest.param('failed_copy', marks=needs_unreadable), 'folder_to_make'])
+def test_eio_at_a_strict_look_fails_the_attempt(job, poll_fast, monkeypatch, capsys, site):
+	# the same four places, the look failing with EIO, as a failing disk answers (an os.lstat stand-in for that one path: an error a test
+	# user cannot make for real)
+	_a_version_look_fails(job, monkeypatch, capsys, site, 'eio')
+
+
+def test_a_strict_look_meeting_a_file_in_a_folders_place_answers_no_folder(tmp_path):
+	# ENOTDIR at a strict look (real_folders_to( strict=True )), a file where a folder on the way is, as a race between two looks leaves it,
+	# is no real folder, with missing_ok or without, and no failure. Before, only ENOENT was taken, and NotADirectoryError was raised. The
+	# version's own place a file is the one way to meet it at the first look, so a real ENOTDIR
+	place = tmp_path / 'version'
+	place.write_text('a file')
+	assert [rv.real_folders_to(str(place), 'd/f', strict=True, missing_ok=missing_ok) for missing_ok in (False, True)] == [False, False]
+
+
+@pytest.mark.parametrize('on_its_way_up', [True, False], ids=['an_error_on_its_way_up', 'none'])
+def test_a_failed_look_in_a_clean_up_is_logged_not_raised_over_the_first_error(job, monkeypatch, capsys, on_its_way_up):
+	# stop_copies() in a finally discards the partial files of the copies that will not be finished (discard_copies()): one whose folder
+	# cannot be looked at (EIO) is left, the others go, and the look's failure does not replace an exception already on its way up, which
+	# arrives as it was, with one error line naming the look; with none on its way up the look's failure is raised once every copy is dealt
+	# with. Before, the look's failure was taken for a folder no longer real: its partial file was left with no line, and nothing raised
+	version = os.path.join(job.job_vault, 'V1--x')
+	temps = []
+	pending = []
+	for folder in ('d', 'e'):
+		os.makedirs(os.path.join(version, folder))
+		temp = os.path.join(version, folder, rv.PARTIAL_COPY_SUFFIX)
+		open(temp, 'w').write('part')
+		temps.append(temp)
+		pending.append(rv.PendingCopy(_DoneTask(), os.path.join(job.monitor, 'f.txt'), temp, os.path.join(version, folder, 'f.txt')))
+	_fail_lstat(monkeypatch, os.path.join(version, 'd'), errno.EIO)
+	mcae = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
+	capsys.readouterr()
+	with pytest.raises(rv.JobFailure) as failed:
+		try:
+			if on_its_way_up:
+				raise rv.JobFailure('the first error')
+		finally:
+			rv.stop_copies(mcae, pending, version)
+	out = capsys.readouterr()
+	monkeypatch.undo()
+	look = f'cannot look at {os.path.join(version, "d")} in the version: '
+	if on_its_way_up:
+		assert failed.value.reason == 'the first error'
+	else:
+		assert failed.value.reason.startswith(look) and os.strerror(errno.EIO) in failed.value.reason, failed.value.reason
+	assert sum(look in line for line in (out.out + out.err).splitlines()) == (1 if on_its_way_up else 0), out
+	assert pending == [] and os.path.exists(temps[0]) and not os.path.lexists(temps[1])
