@@ -8414,8 +8414,9 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	folder removes a row already past under it by its short path). A row of gone that is itself past keeps its line (delete_path()
 	keeps it, under the same key), and one that is not is left out by nothing here. What the batch moves is not looked at: a row it
 	moves away, or one under a folder it moves, is taken at its place in the version like any other. Left out there, it is measured
-	again where it lands, by its move, which copies it, or by the batch's verification; already past, it stays there, as the rename
-	that would move it fails at its record.
+	again where it lands, by its own move, which copies it, or by the batch's verification. Already past, it stays there: a file the
+	batch moves itself is not renamed (its source is past: renamed_in_place() refuses), its delete keeps it with its line and its
+	target is copied where that fits; a folder holding one fails at its rename's record, naming the path.
 
 	Examples:
 		>>> a, b, c, g, n, p = 'a' * 95, 'b' * 95 + '/', 'c/', 'g/', 'n/', 'p' * 96 + '/'
@@ -14909,7 +14910,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	measured by its copy's temporary path only once the replay copies it;
 	a delete whose path in backup_folder itself Linux would refuse leaves the entry and its row in the version, as its removal by path
 	would fail; and a move with a path past the limit, its source's in backup_folder, its target's in the version after it, is the
-	delete of its source and the copy to its target, each under the rule (spec section 5).
+	delete of its source and the copy to its target, each under the rule (spec section 1).
 	When the version's path grows (growth_due(): the next number gains a digit, the vault is moved or spelled longer, or no count or an
 	older release's is recorded), the growth scan runs first, in the manifest's transaction (growth_selection()): each topmost row the
 	version after backup_folder's could not hold is left out of backup_folder as a delete removes it, its record joining the replay's
@@ -15528,6 +15529,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			return
 		leave = []
 		for rel in manifest.iter_under(source):
+			# a row already past the limit where it stands ( and all under it ) is the growth scan's alone: it can be neither recorded nor
+			# removed by path, so it is passed over, and the rename's record of the folder fails on it, naming the path
+			if vault_path_too_long(kept_bytes,rel,False):
+				continue
 			if not (leave and leave[-1].endswith('/') and rel.startswith(leave[-1])) and vault_path_too_long(version_bytes,target + rel[len(source):],False):
 				leave.append(rel)
 		leave_out_grown(leave,mcae)

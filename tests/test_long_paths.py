@@ -1532,6 +1532,32 @@ def test_a_folder_holding_an_entry_already_past_renamed_longer_when_no_scan_is_d
 	assert not_backed_up(capsys) == {} and committed_versions(longer) == versions
 
 
+def test_a_row_already_past_under_a_folder_renamed_longer_is_passed_over_by_the_bound_and_the_failure_names_the_path(job, monkeypatch, capsys):
+	# fails on 9d6567e ( HC3-1 ): the file is past the limit where it stands ( a vault spelled one byte longer, so 4,096 bytes ) in a folder
+	# renamed one byte longer, which fits at its target; the bound's loop took the file as a row the target could not hold and left it out,
+	# so the batch failed at the leave-out's own record of the file ( "recording <the file>", the removal never queued ), where it would
+	# have dropped a row the vault still holds had that record not failed. A row already past is the scan's alone: it is named PAST at its
+	# place, there is no left out line for it, the bound passes over it, its row stays, and the batch fails at the rename's record of the
+	# folder ( "recording <the folder's target>" ), the failure naming the file's path in the version, as a change in its folder always does
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	file = os.path.join(folder, 'f' * 100)
+	write(file, 'kept')
+	run_backup(job)
+	longer = spelled_longer(job, 1)
+	# the version view oracle reads each version by path, and the longer spelling's V0 holds an entry no path names
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	target = folder + 'x'
+	os.rename(folder, target)
+	versions = committed_versions(longer)
+	capsys.readouterr()
+	with pytest.raises(rv.JobFailure, match='recording') as failure:
+		as_daemon(longer, (target, folder))
+	assert not_backed_up(capsys) == {file: [PAST]}
+	assert str(failure.value).startswith(f'recording {rel_of(job, target)} ') and 'f' * 100 in str(failure.value)
+	assert tracked(longer, rel_of(job, file)) and committed_versions(longer) == versions
+
+
 def test_a_folder_moved_longer_whose_target_cannot_be_listed_has_its_unreadable_line_and_not_the_rows_and_the_batch_commits(job, monkeypatch, capsys):
 	# fails on 4e5750b: the bound logged the file's left out line from a look at the tree, and the verification the folder's UNREADABLE
 	# line. The line of what a move leaves out is the verification's, from the tree it could list: when it cannot list the moved folder
