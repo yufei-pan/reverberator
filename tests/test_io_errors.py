@@ -2657,10 +2657,13 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how, exchange=True):
 	(a finished copy; a copy that failed, its source unreadable): with how 'eacces' for real, its parent d (d/x for the deeper folder) made
 	mode 000 by the test user (in the newest version, whose folder the hand-over makes the tree's, or in the tree); with 'eio' through an
 	os.lstat stand-in for that path in the version being written alone (an error a test user cannot make). The vault is of the kind with
-	the rename exchange, or, with exchange False, one whose filesystem has none, and goes by two renames. The attempt fails with the
-	look's line, naming the path (on two renames, where a record that cannot list the unreadable folder comes first, with record()'s
-	line, naming it too), and commits nothing, every row as it was. Once the looks work again the next attempt (a full comparison,
-	rolling the tree forward) commits it right, and the version before reads as it did.
+	the rename exchange, or, with exchange False, one whose filesystem has none: its hand-over finds that out at its own exchange, and the
+	batch's writer goes by two renames from the start (asserted). The attempt fails with the line below, and commits nothing, every row
+	as it was: the spec's, naming the look's path (d/x, or d/x/new for the deeper folder) and the error, wherever the look is the first
+	step to meet the folder; on two renames with a real EACCES, a delete, a move or a folder to make records first, and record() lists
+	the unreadable folder (unfold(), a read, not a look), so its line is the one: "recording <rel> in <previous> failed: <error>", naming
+	the folder the listing met. Once the looks work again the next attempt (a full comparison, rolling the tree forward) commits it
+	right, and the version before reads as it did.
 	'''
 	seed_monitor(job, {'a.txt': 'a', 'd/x/f.txt': 'f', 'd/x/g.txt': 'g'})
 	_backup(job)[1].close()
@@ -2719,6 +2722,13 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how, exchange=True):
 	# next attempt's run checks that the version before reads as it did
 	from tests import version_view_ground_truth as view_truth
 	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	# the batch's writer, made by the hand-over: its filesystem's answer to the exchange decides how it goes
+	writers = []
+	real_hand_over = rv.hand_over
+	def hand_over(*args, **kwargs):
+		writers.append(real_hand_over(*args, **kwargs))
+		return writers[-1]
+	monkeypatch.setattr(rv, 'hand_over', hand_over)
 	capsys.readouterr()
 	try:
 		with pytest.raises(rv.JobFailure) as failed:
@@ -2732,17 +2742,22 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how, exchange=True):
 		if site == 'failed_copy':
 			os.chmod(f, 0o644)
 	out = capsys.readouterr()
+	assert [writer.two_renames for writer in writers] == [not exchange]
 	reason = failed.value.reason
-	error = os.strerror(errno.EACCES if how == 'eacces' else errno.EIO)
-	assert error in reason and not failed.value.permanent, reason
-	if exchange or how == 'eio':
-		assert reason.startswith(f'cannot look at {job.job_vault}/V') and f'/{"/".join(looked)} in the version: ' in reason, reason
-		assert reason.endswith('; the next attempt goes on with it'), reason
-	else:
+	code = errno.EACCES if how == 'eacces' else errno.EIO
+	error = f'[Errno {code}] {os.strerror(code)}'
+	assert not failed.value.permanent
+	trees = [name for name in os.listdir(job.job_vault) if version_number(name) is not None and os.path.join(job.job_vault, name) != v0]
+	assert len(trees) == 1
+	tree = os.path.join(job.job_vault, trees[0])
+	if not exchange and how == 'eacces' and site in ('delete', 'move', 'folder_to_make', 'deeper_folder'):
 		# on two renames the batch's records come first, and one that cannot list the unreadable folder (unfold(): d, or d/x) fails as
-		# record() says it, "recording <rel> in <previous> failed: <error>", naming that folder and the error: its line, where on a vault
-		# with the exchange the replay's own look came first. Where a look still comes first, it is the look's line
-		assert reason.startswith(('cannot look at ', 'recording ')) and re.search(rf"{re.escape(job.job_vault)}/V\d+--[^/']*/d\b", reason), reason
+		# record() says it, naming that folder and the error, where on a vault with the exchange the replay's own look came first
+		rel = 'd/x/new' if site in ('folder_to_make', 'deeper_folder') else 'd/x/f.txt'
+		assert reason == f"recording {rel} in {v0} failed: {error}: '{tree}/{'/'.join(held_rel)}'", reason
+	else:
+		path = os.path.join(tree, *looked)
+		assert reason == f"cannot look at {path} in the version: {error}: '{path}'; the next attempt goes on with it", reason
 	assert committed_versions(job) == [v0] and _rows(job) == rows
 	assert 'is not a real folder' not in out.out + out.err, 'a failed look was taken for a link or a file in a folder\'s place'
 	monkeypatch.undo()
@@ -2753,24 +2768,55 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how, exchange=True):
 	assert len(versions) == 2 and _texts(versions[-1]) == _texts(job.monitor) and _texts(v0) == before
 
 
+_LOOK_SITES = ['delete', 'move', 'finished_copy', 'failed_copy', 'folder_to_make', 'deeper_folder']
+# the (site, exchange) cases that fail on f42e9c6 (fix round 2 of Task 5 ran them there): the deeper folder's look was a bare OSError (kind_at()),
+# and on two renames the records' looks too (record()'s and held_in_tree()'s kind_at() raised a plain OSError, which record() wrapped as
+# "recording ... failed", where the spec's line is the look's); with a real EACCES on two renames that wrap is the line (unfold() lists the
+# folder first), as it was
+_RED_ON_EACCES = {('deeper_folder', True)}
+_RED_ON_EIO = {('delete', False), ('move', False), ('folder_to_make', False), ('deeper_folder', False), ('deeper_folder', True)}
+
+
+def _look_cases(red, wanted, copy_needs_unreadable=False):
+	"""The (site, exchange) cases of a version look test as pytest params: those in red when wanted, else the others."""
+	return [pytest.param(site, exchange, id=f'{site}-{"exchange" if exchange else "two_renames"}',
+		marks=[needs_unreadable] if copy_needs_unreadable and site == 'failed_copy' else [])
+		for site in _LOOK_SITES for exchange in (True, False) if ((site, exchange) in red) == wanted]
+
+
 @needs_unreadable
-@pytest.mark.parametrize('exchange', [True, False], ids=['exchange', 'two_renames'])
-@pytest.mark.parametrize('site', ['delete', 'move', 'finished_copy', 'failed_copy', 'folder_to_make', 'deeper_folder'])
+@pytest.mark.parametrize('site, exchange', _look_cases(_RED_ON_EACCES, True))
 def test_a_version_folder_that_cannot_be_looked_at_fails_the_attempt_and_drops_no_row(job, poll_fast, monkeypatch, capsys, site, exchange):
 	# a folder of the version made mode 000 by the test user, a real EACCES, at the places of the replay that act on "not there": a delete
 	# (delete_path()'s real_folders_to() dropped the row and left the file in the version, with no line), a move out of it (the move branch
 	# took the look's failure for a folder that is no real one, with that false line, and fell back to a delete & copy, whose delete
 	# dropped the row and left the file), a finished copy (finish_copies() dropped its row with the same false line, its partial file left
 	# in the version), a copy that failed, its source unreadable (its row dropped, as its destination looked gone), and a folder to be made
-	# under it (TreeWriter.make_folders(), whose look raised a bare PermissionError, a traceback)
+	# under it (TreeWriter.make_folders(), whose look raised a bare PermissionError, a traceback). The cases here fail on f42e9c6: the
+	# deeper folder's look (make_folder()) raised a bare PermissionError
 	_a_version_look_fails(job, monkeypatch, capsys, site, 'eacces', exchange)
 
 
-@pytest.mark.parametrize('exchange', [True, False], ids=['exchange', 'two_renames'])
-@pytest.mark.parametrize('site', ['delete', 'move', 'finished_copy', pytest.param('failed_copy', marks=needs_unreadable), 'folder_to_make', 'deeper_folder'])
+@needs_unreadable
+@pytest.mark.parametrize('site, exchange', _look_cases(_RED_ON_EACCES, False))
+def test_a_version_folder_that_cannot_be_looked_at_fails_the_attempt_on_the_sites_that_held_before(job, poll_fast, monkeypatch, capsys, site, exchange):
+	# pin: the same sites, which pass on f42e9c6 as well: the strict looks of Tasks 4 and 5 (delete_path(), the move branch, make_folders(), finish_copies())
+	# and, on two renames, record()'s own line for the folder it cannot list (unfold()), stay as guards of the two kinds of vault, each case's line exact
+	_a_version_look_fails(job, monkeypatch, capsys, site, 'eacces', exchange)
+
+
+@pytest.mark.parametrize('site, exchange', _look_cases(_RED_ON_EIO, True))
 def test_eio_at_a_strict_look_fails_the_attempt(job, poll_fast, monkeypatch, capsys, site, exchange):
 	# the same places, the look failing with EIO, as a failing disk answers (an os.lstat stand-in for that one path: an error a test
-	# user cannot make for real)
+	# user cannot make for real). The cases here fail on f42e9c6: on two renames the records' looks (held_in_tree(), record()) raised a plain
+	# OSError, which record() wrapped as "recording ... failed: <error>", and the deeper folder's look (make_folder()) a bare OSError
+	_a_version_look_fails(job, monkeypatch, capsys, site, 'eio', exchange)
+
+
+@pytest.mark.parametrize('site, exchange', _look_cases(_RED_ON_EIO, False, copy_needs_unreadable=True))
+def test_eio_at_a_strict_look_fails_the_attempt_on_the_sites_that_held_before(job, poll_fast, monkeypatch, capsys, site, exchange):
+	# pin: the same sites, which pass on f42e9c6 as well (the strict looks of Tasks 4 and 5 on a vault with the exchange, and of
+	# finish_copies() on both kinds), as guards of the spec's line
 	_a_version_look_fails(job, monkeypatch, capsys, site, 'eio', exchange)
 
 
@@ -2783,16 +2829,87 @@ def test_a_strict_look_meeting_a_file_in_a_folders_place_answers_no_folder(tmp_p
 	assert [rv.real_folders_to(str(place), 'd/f', strict=True, missing_ok=missing_ok) for missing_ok in (False, True)] == [False, False]
 
 
-@pytest.mark.parametrize('where', ['V1--x', 'restore_target'], ids=['version', 'restore_target'])
-@pytest.mark.parametrize('on_its_way_up', [True, False], ids=['an_error_on_its_way_up', 'none'])
-def test_a_failed_look_in_a_clean_up_is_logged_not_raised_over_the_first_error(job, monkeypatch, capsys, on_its_way_up, where):
+def _race_at_the_mkdir(monkeypatch, path, how):
+	"""os.mkdir of path answering as it does when another process got there between the look and the mkdir, or the folder above it went; the list is appended to when it did."""
+	raced = []
+	real_mkdir = os.mkdir
+	def mkdir(target, *args, **kwargs):
+		if os.fspath(target) == path:
+			raced.append(path)
+			if how in ('dir', 'eio_after'):
+				real_mkdir(path)
+			elif how == 'file':
+				open(path, 'w').close()
+			elif how == 'link':
+				os.symlink('d', path)
+			elif how in ('gone', 'a_file_above'):
+				raise (FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path) if how == 'gone' else NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path))
+			elif how == 'no_space':
+				raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
+		return real_mkdir(target, *args, **kwargs)
+	monkeypatch.setattr(os, 'mkdir', mkdir)
+	return raced
+
+
+@pytest.mark.parametrize('how, answer', [('dir', True), ('file', False), ('link', False), ('gone', False), ('a_file_above', False)],
+	ids=['made_by_another_process', 'a_file_made_there', 'a_link_made_there', 'the_folder_above_went', 'the_folder_above_became_a_file'])
+def test_a_mkdir_that_loses_a_race_answers_by_what_is_there(tmp_path, monkeypatch, how, answer):
+	# fix round 2 of Task 5 (HR2, and HR1 for the real look below): a mkdir answering EEXIST (another process made the entry since the
+	# look) keeps a real folder and takes any other entry for no real folder; one answering ENOENT or ENOTDIR (the folder above it went,
+	# or became a file, since the look) is no real folder either, as the look says: none of them fails the attempt. Before, ENOENT and
+	# ENOTDIR under strict raised the mkdir's JobFailure (the two cases red on cc28113; the three of EEXIST pass there and stay as guards
+	# of that branch, whose look the next test fails)
+	version = tmp_path / 'version'
+	(version / 'd').mkdir(parents=True)
+	_race_at_the_mkdir(monkeypatch, str(version / 'd' / 'e'), how)
+	assert rv.real_folders_to(str(version), 'd/e/f', make=True, strict=True) is answer
+
+
+def test_a_mkdir_that_loses_a_race_and_a_look_that_then_fails_raises_the_line(tmp_path, monkeypatch):
+	# fix round 2 of Task 5 (HR1): the entry another process made is looked at, and a look that fails (EIO) is no "not a real folder",
+	# whose rows would be dropped with a false line: VersionLookError, naming the entry. Before, os.path.isdir() took the failure for "no"
+	version = tmp_path / 'version'
+	(version / 'd').mkdir(parents=True)
+	made = str(version / 'd' / 'e')
+	raced = _race_at_the_mkdir(monkeypatch, made, 'eio_after')
+	real_lstat, real_stat = os.lstat, os.stat
+	def failing(real):
+		# the look before the mkdir finds nothing there; the one after it, at the entry the other process made, fails
+		def look(path, *args, **kwargs):
+			if raced and os.fspath(path) == made:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+			return real(path, *args, **kwargs)
+		return look
+	monkeypatch.setattr(os, 'lstat', failing(real_lstat))
+	monkeypatch.setattr(os, 'stat', failing(real_stat))
+	with pytest.raises(rv.VersionLookError) as failed:
+		rv.real_folders_to(str(version), 'd/e/f', make=True, strict=True)
+	assert failed.value.path == made and failed.value.error.errno == errno.EIO
+
+
+def test_a_mkdir_that_fails_otherwise_fails_the_attempt_with_or_without_strict(tmp_path, monkeypatch):
+	# fix round 2 of Task 5 (RF2): a make has no mode that reads a mkdir's failure (ENOSPC, EROFS, EIO, EACCES) as "no real folder": the
+	# rows of the entry stay and the attempt fails
+	version = tmp_path / 'version'
+	(version / 'd').mkdir(parents=True)
+	_race_at_the_mkdir(monkeypatch, str(version / 'd' / 'e'), 'no_space')
+	for strict in (True, False):
+		with pytest.raises(rv.JobFailure) as failed:
+			rv.real_folders_to(str(version), 'd/e/f', make=True, strict=strict)
+		assert failed.value.reason.startswith(f'making the folder {version}/d/e in the version failed: ') and os.strerror(errno.ENOSPC) in failed.value.reason and not failed.value.permanent
+
+
+@pytest.mark.parametrize('where, on_its_way_up', [('V1--x', True), ('V1--x', False), ('restore_target', True)], ids=['version-an_error_on_its_way_up', 'version-none', 'restore_target'])
+def test_a_failed_look_in_a_clean_up_is_logged_not_raised_over_the_first_error(job, tmp_path, monkeypatch, capsys, on_its_way_up, where):
 	# stop_copies() in a finally discards the partial files of the copies that will not be finished (discard_copies()): one whose folder
 	# cannot be looked at (EIO) is left, the others go, and the look's failure does not replace an exception already on its way up, which
 	# arrives as it was, with one error line naming the look; with none on its way up the look's failure is raised once every copy is dealt
 	# with. Before, the look's failure was taken for a folder no longer real: its partial file was left with no line, and nothing raised.
 	# stop_copies() is a restore's too, for its target, which is no version and has no next attempt (fix round 1 of Task 5, M3): the line
-	# says neither
-	version = os.path.join(job.job_vault, where)
+	# says neither "in the version" nor "next attempt". The target is a folder outside the vault, and only what a restore can meet is
+	# run for it: a restore finishes its copies before any normal exit, so its clean-up has pending copies only with an exception on its way
+	# up (a stop, an error), and the raise of the look's failure is a version's alone
+	version = os.path.join(job.job_vault, where) if where == 'V1--x' else str(tmp_path / 'restore_target')
 	temps = []
 	pending = []
 	for folder in ('d', 'e'):
@@ -2867,22 +2984,29 @@ def test_a_folder_that_cannot_be_made_in_the_version_fails_the_attempt_and_drops
 	assert len(versions) == 2 and _texts(versions[-1]) == _texts(job.monitor)
 
 
-@pytest.mark.parametrize('site', ['forwards', 'ensure_real', 'held_in_tree', 'new_in_tree'])
+@pytest.mark.parametrize('site', ['forwards', 'ensure_real', 'held_in_tree', 'new_in_tree', 'new_in_tree_link', 'record_tree_folder', 'record_kept_folder'])
 def test_a_look_of_the_writer_at_the_version_that_fails_raises_the_line(tmp_path, monkeypatch, site):
-	# fix round 1 of Task 5 (M2, K1, H1): the looks of TreeWriter and of the roll-forward's new_in_tree() that Task 5 left on kind_at(), a
-	# bare lstat or a re-raise raised a plain OSError (a traceback, and in the move branch a fallback to delete & copy), and new_in_tree()'s
-	# nested look (is_regular_file()) took a failure for "not a regular file", leaving the file out of the batch's new ones, with no line.
-	# EIO at each (an error a test user cannot make for real): the spec's line, naming the path
+	# fix rounds 1 and 2 of Task 5 (M2, K1, H1, HR3, HT4): the looks of TreeWriter and of the roll-forward's new_in_tree() that Task 5 left on
+	# kind_at(), a bare lstat or a re-raise raised a plain OSError (a traceback, and in the move branch a fallback to delete & copy; for
+	# record() on two renames, "recording ... failed", the wrap of an OSError), and new_in_tree()'s nested look (is_regular_file()) took a
+	# failure for "not a regular file", leaving the file out of the batch's new ones, with no line; the text of a forward link there
+	# (readlink) was a plain OSError. EIO at each (an error a test user cannot make for real): the spec's line, naming the path
 	job_vault = tmp_path / 'vault' / 'job'
 	previous, tree = job_vault / 'V1--old', job_vault / 'V2--new'
-	for folder in (previous, tree / 'd', tree / 'made'):
+	for folder in (previous, tree / 'd' / 'e', tree / 'made'):
 		folder.mkdir(parents=True)
 	(tree / 'd' / 'f').write_text('f')
 	(tree / 'made' / 'g').write_text('g')
-	os.symlink(rv.forward_text('d', 'V2--new'), previous / 'd')
-	writer = rv.TreeWriter(str(tree), previous=str(previous), job_vault=str(job_vault), pooled=False)
-	looked = {'forwards': previous / 'd', 'ensure_real': previous, 'held_in_tree': tree / 'd', 'new_in_tree': tree / 'made' / 'g'}[site]
-	if site == 'forwards':
+	if site.startswith('record'):
+		# d and d/e are real folders in both versions, as the batch's earlier records made them: a delete of d meets both
+		(previous / 'd' / 'e').mkdir(parents=True)
+	else:
+		os.symlink(rv.forward_text('d', 'V2--new'), previous / 'd')
+	# record() on the two-renames route (a pool's writer, the same code as on one with the exchange, but the line its error took there)
+	writer = rv.TreeWriter(str(tree), previous=str(previous), job_vault=str(job_vault), pooled=site.startswith('record'))
+	looked = {'forwards': previous / 'd', 'ensure_real': previous, 'held_in_tree': tree / 'd', 'new_in_tree': tree / 'made' / 'g', 'new_in_tree_link': previous / 'd',
+		'record_tree_folder': tree / 'd' / 'e', 'record_kept_folder': previous / 'd' / 'e'}[site]
+	if site in ('forwards', 'new_in_tree_link'):
 		real_readlink = os.readlink
 		def readlink(path, *args, **kwargs):
 			if os.fspath(path) == str(looked):
@@ -2892,8 +3016,24 @@ def test_a_look_of_the_writer_at_the_version_that_fails_raises_the_line(tmp_path
 	else:
 		_fail_lstat(monkeypatch, str(looked), errno.EIO)
 	calls = {'forwards': lambda: writer.forwards('d'), 'ensure_real': lambda: writer.ensure_real('d'), 'held_in_tree': lambda: writer.held_in_tree('d'),
-		'new_in_tree': lambda: rv.new_in_tree(str(previous), str(tree), [''])}
+		'new_in_tree': lambda: rv.new_in_tree(str(previous), str(tree), ['']), 'new_in_tree_link': lambda: rv.new_in_tree(str(previous), str(tree), ['']),
+		'record_tree_folder': lambda: writer.record('d', True), 'record_kept_folder': lambda: writer.record('d', True)}
 	with pytest.raises(rv.VersionLookError) as failed:
 		calls[site]()
 	assert failed.value.path == str(looked) and failed.value.error.errno == errno.EIO
 	assert failed.value.reason == f'cannot look at {looked} in the version: {failed.value.error}; the next attempt goes on with it'
+
+
+def test_a_look_at_the_new_version_of_a_pooled_hand_over_that_fails_raises_the_line(tmp_path, monkeypatch):
+	# fix round 2 of Task 5 (HT7): the pooled hand-over's guard against a new version folder already there (os.path.lexists(), which answers
+	# "not there" for any error) is a look at the version a backup writes: a look that fails (EIO) is no "not there", and nothing is built
+	job_vault = tmp_path / 'vault' / 'job'
+	newest, new = job_vault / 'V1--old', job_vault / 'V2--new'
+	newest.mkdir(parents=True)
+	(newest / 'f').write_text('f')
+	_fail_lstat(monkeypatch, str(new), errno.EIO)
+	with pytest.raises(rv.VersionLookError) as failed:
+		rv.hand_over(str(job_vault), str(newest), str(new), pooled=True)
+	assert failed.value.path == str(new) and failed.value.error.errno == errno.EIO
+	monkeypatch.undo()
+	assert os.listdir(newest) == ['f'] and not os.path.lexists(new) and os.listdir(rv.staging_path(str(job_vault))) == []

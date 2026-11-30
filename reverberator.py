@@ -7651,7 +7651,7 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 	twin there is neither a real folder nor a forward link: it holds no real folder to list beside, and all under it is new. What a
 	file or a link of the tree took the place of is a name the batch recorded (prepare_roll_forward()), not found here. A folder gone
 	from the tree, or not a real folder there (a link, as a cut exchange leaves one in a folder's place, is not followed), holds none.
-	Raises OSError when a folder cannot be read, and VersionLookError when an entry or a folder above one cannot be looked at (spec 7).
+	Raises OSError when a folder cannot be read, and VersionLookError when an entry, the text of a link or a folder above one cannot be looked at (spec 7).
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -7681,8 +7681,13 @@ def new_in_tree(previous:str, tree:str, folders:list) -> list:
 			if entry.name in listed:
 				twin = os.path.join(previous, rel)
 				# a name the batch recorded, or a folder that was a real folder or is unchanged: not new
-				if not entry.is_dir(follow_symlinks=False) or kind_in_version(twin) == 'd' or forwards_to_version(twin, rel, number + 1):
+				if not entry.is_dir(follow_symlinks=False) or kind_in_version(twin) == 'd':
 					continue
+				try:
+					if forwards_to_version(twin, rel, number + 1):
+						continue
+				except OSError as e:
+					raise VersionLookError(twin, e) from e
 			if entry.is_dir(follow_symlinks=False):
 				made.extend(below for path, below, is_dir in iter_tree_entries(entry.path, rel + '/', errors=errors) if not is_dir and kind_in_version(path) == 'f')
 			elif entry.is_file(follow_symlinks=False):
@@ -8646,9 +8651,11 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 	one is no obstacle (nothing below it exists to follow), and nothing is made. A rel that is no entry below the
 	version (is_entry_rel(): absolute, the version itself, or with a . or .. part) is never one. A file on the way (ENOTDIR, as
 	when a folder became a file between two looks) is no real folder, with missing_ok or without. A look at a folder that fails
-	otherwise (EIO, EACCES), or a mkdir with make that fails otherwise than as EEXIST (ENOSPC, EROFS, EACCES), answers False, as no real
-	folder; with strict the look raises VersionLookError and the mkdir a JobFailure naming the folder and the error, for a caller that acts
-	on the answer "no" and may not read a failure as one (spec 7).
+	otherwise (EIO, EACCES) answers False, as no real folder; with strict, or with make (a caller that writes there is one that acts on
+	the answer "no"), it raises VersionLookError, and a mkdir that fails otherwise than as EEXIST (ENOSPC, EROFS, EACCES, EIO) a JobFailure
+	naming the folder and the error, as a caller that acts on the answer "no" may not read a failure as one (spec 7). A mkdir that meets ENOENT
+	or ENOTDIR (the folder above it went, or became a file, since the look: a race) answers False, as the look does; one that meets EEXIST
+	(another process made the entry since the look) looks at it: a real folder is one, whatever else is there is none, and a look that fails raises.
 
 	Examples:
 		>>> import tempfile
@@ -8667,6 +8674,7 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 	'''
 	if not is_entry_rel(rel):
 		return False
+	strict = strict or make
 	path = version_path
 	parts = rel.strip('/').split('/')[:-1]
 	for depth, part in enumerate(parts, 1):
@@ -8685,13 +8693,15 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 				if made is not None:
 					made.append('/'.join(parts[:depth]))
 			except FileExistsError:
-				if not os.path.isdir(path) or os.path.islink(path):
+				# made since the look: a real folder stays, any other entry is no real folder, a look that fails raises
+				if kind_in_version(path) != 'd':
 					return False
-			except OSError as e:
-				if strict:
-					# a folder that cannot be made is no folder that is not real: the entry's rows stay, the attempt fails and the next one makes it
-					raise JobFailure(f'making the folder {path} in the version failed: {e}; the next attempt goes on with it') from e
+			except (FileNotFoundError, NotADirectoryError):
+				# the folder above it went, or became a file, since the look: no real folder, as the look says
 				return False
+			except OSError as e:
+				# a folder that cannot be made is no folder that is not real: the entry's rows stay, the attempt fails and the next one makes it
+				raise JobFailure(f'making the folder {path} in the version failed: {e}; the next attempt goes on with it') from e
 		except NotADirectoryError:
 			# a file where a folder on the way is: no real folder
 			return False
@@ -13381,7 +13391,7 @@ def decrement_stepper(vault_info_dict:OrderedDict, job_name:str, monitor_path:st
 					held = None
 				if held is None:
 					# missing: linked only inside the next version, never through a link of the user's in a folder's place
-					if not real_folders_to(applyingVaultEntry.path, place):
+					if not real_folders_to(applyingVaultEntry.path, place, strict=True):
 						continue
 					writing_in(os.path.dirname(dest))
 					os.link(path, dest, follow_symlinks=False)
@@ -13390,7 +13400,8 @@ def decrement_stepper(vault_info_dict:OrderedDict, job_name:str, monitor_path:st
 			except (FileExistsError, FileNotFoundError, NotADirectoryError):
 				# held there already, or its folder is not in the next version
 				continue
-			except OSError as e:
+			except (OSError, VersionLookError) as e:
+				# a folder of the next version that cannot be looked at keeps the oldest version, as every other link that cannot be made does
 				failed(f'Error linking {path} back to {dest}: {e}')
 				continue
 			# the copy is in place, linked now or by the walk's rename on one disk: its temp, which a cut left on another,
@@ -14194,7 +14205,7 @@ class TreeWriter:
 		# random, not a counter: a leftover that empty_staging() could not clear must not collide; and a name taken is passed over, as a link kept
 		# there (a cut's, empty_staging()) would be replaced by the rename that comes to it (1 in 16.7 million a call, with one kept).
 		# staging is no version, so a look that fails otherwise than as an absence raises its OSError, not a VersionLookError, whose
-		# words ( in the version ) would be wrong: record() names it with the rel and the previous version it was recording
+		# words ( in the version ) would be wrong, as the writes in staging around it do (mkdir, symlink, rename in unfold() and exchange_in())
 		while True:
 			name = os.path.join(self.staging, uuid.uuid4().hex[:6])
 			if kind_at(name) is None:
@@ -14465,7 +14476,7 @@ class TreeWriter:
 						size, inodes = self.folder_usage(here)
 						self.exchange_in(here, os.lstat(tree_path), tree_path)
 						self.sizes.record_dropped(size + FOLDER_BYTES, inodes)
-				elif kind_at(self.kept_path(here)) == 'd' and kind_at(self.path(here)) == 'd':
+				elif kind_in_version(self.kept_path(here)) == 'd' and kind_in_version(self.path(here)) == 'd':
 					try:
 						pending.extend(f'{here}/{name}' for name in os.listdir(self.path(here)))
 					except (FileNotFoundError, NotADirectoryError):
@@ -14529,18 +14540,8 @@ class TreeWriter:
 		replace_entry(temp, self.path(dest_rel), kind_in_version)
 
 	def discard_temp(self, temp:str) -> None:
-		'''
-		Remove the partial copy at temp, as a copy that will not be finished leaves it. One whose path the vault's filesystem
-		refuses as too long (ENAMETOOLONG: in a folder whose path in the vault reaches 4,041 bytes, as the temporary name takes
-		54 bytes after its slash) was never made: nothing is there to remove, and the removal's error is passed over. The look at
-		the name in cp_af_copy_path() meets such a path first (a VersionLookError for a backup, spec 7), so no copy is queued for
-		it and none comes here.
-		'''
-		try:
-			remove_entry(temp)
-		except OSError as e:
-			if e.errno != errno.ENAMETOOLONG:
-				raise
+		'''Remove the partial copy at temp, as a copy that will not be finished leaves it. Raises OSError.'''
+		remove_entry(temp)
 
 	def remove_now(self, rel:str) -> None:
 		'''Remove what is at rel, a folder with everything in it, now. A link is unlinked, never followed.'''
@@ -14597,7 +14598,7 @@ class TreeWriter:
 		return True
 
 	def folder_times(self, rel:str, st:os.stat_result) -> None:
-		'''Give the folder at rel st's times. Raises OSError.'''
+		'''Give the folder at rel st's times. Raises OSError, or VersionLookError when a look at the previous version fails (spec 7).'''
 		self.ensure_real(rel)
 		self.flush_if_needed()
 		os.utime(self.path(rel), ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
@@ -14627,8 +14628,8 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	renamed in, a flush. Between the two renames newest_path is not there: a reader waits (read_walked()), and a cut leaves the scan to
 	finish it (repair_pool_vault()). The rename from staging can move the folder's mtime, so its times are set again.
 
-	new_path must not be there: FileExistsError otherwise, with nothing changed. Any other OSError also leaves the
-	versions as they were, up to the first rename; from there it is a cut, and so is a JobFailure from a flush. Staging is made first, as a vault
+	new_path must not be there: FileExistsError otherwise, with nothing changed. Any other OSError, or a VersionLookError for a look at new_path
+	that fails (spec 7), also leaves the versions as they were, up to the first rename; from there it is a cut, and so is a JobFailure from a flush. Staging is made first, as a vault
 	whose manifest is lost reads as design R by it (vault_layout()), and the 0.54 rules would remove a cut batch's tree as an orphan.
 	manifest, the tree's rows, is what the writer sums a removed folder's size from. pooled, when given, is whether the vault is on a pool, which the batch has asked already.
 	'''
@@ -14636,7 +14637,7 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	if pooled is None:
 		pooled = pool_state(job_vault) is not None
 	skeleton = os.path.join(staging_path(job_vault), SKELETON_PREFIX + os.path.basename(os.path.normpath(newest_path)))
-	if pooled and os.path.lexists(new_path):
+	if pooled and kind_in_version(new_path) is not None:
 		raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), new_path)
 	built = skeleton if pooled else new_path
 	os.mkdir(built)
