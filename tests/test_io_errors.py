@@ -3218,3 +3218,51 @@ def test_monitored_there_answers_as_lexists_for_a_folder_path_with_its_slash(tmp
 		for path in (os.path.join(tmp_path, name) + '/', os.path.join(tmp_path, name)):
 			assert rv.monitored_there(path) == os.path.lexists(path), path
 	assert [rv.monitored_there(os.path.join(tmp_path, name) + '/') for name in names] == [True, True, False, False, False, False]
+
+
+def test_eio_at_the_look_at_a_moved_folders_place_after_the_rename_syncs_its_metadata(job, poll_fast, monkeypatch, capsys):
+	# fix round 1 of Task 6 (M1): the move branch's look at its source after the version's rename (monitored_there()). EIO at the lstat of
+	# the moved folder e (a stand-in for os.lstat on that path): before, os.path.lexists() took it for gone and the branch passed over the
+	# folder's metadata ( "the later move, or the verification, takes it" ), so the version's e kept d's mode; now the look says it may be
+	# there, and the folder's own metadata copy is tried (copy_file_meta() reads with os.stat, which the stand-in does not reach) and gives
+	# e its mode. The rename itself is made, and the move needs no copy
+	from tests.harness import event_entry
+	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f'})
+	_backup(job)[1].close()
+	old, new = os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'e')
+	mode = stat.S_IMODE(os.lstat(old).st_mode)
+	os.rename(old, new)
+	os.chmod(new, 0o700)
+	assert mode != 0o700
+	entries = OrderedDict([event_entry(job, 'e/', 'move', 'd/')])
+	_fail_lstat(monkeypatch, new, errno.EIO)
+	capsys.readouterr()
+	_, manifest, committed = _backup(job, entries)
+	manifest.close()
+	monkeypatch.undo()
+	text = ''.join(capsys.readouterr())
+	assert committed is True
+	assert 'source no longer exists' not in text
+	versions = committed_versions(job)
+	assert len(versions) == 2
+	assert os.path.isdir(os.path.join(versions[-1], 'e')) and not os.path.lexists(os.path.join(versions[-1], 'd'))
+	assert stat.S_IMODE(os.lstat(os.path.join(versions[-1], 'e')).st_mode) == 0o700, text
+	assert 'e/f.txt' in _rows(job)
+
+
+@pytest.mark.parametrize('source, made', [('eio', True), ('gone', False)])
+def test_a_copys_folders_are_made_for_a_source_that_cannot_be_looked_at_and_not_for_one_gone(tmp_path, monkeypatch, source, made):
+	# fix round 1 of Task 6 (M1): TreeWriter._folders_for_copy()'s look at the source (monitored_there()). The folder above a copy's place is
+	# missing from the tree: for a source whose lstat fails with EIO (a stand-in) the folders are made, as copy_path() tries such a copy;
+	# before, os.path.lexists() took the error for the source gone and made nothing. A source really gone makes nothing (a pin, as before)
+	tree, monitor = tmp_path / 'tree', tmp_path / 'monitor'
+	tree.mkdir()
+	(monitor / 'd').mkdir(parents=True)
+	file = monitor / 'd' / 'f.txt'
+	if source == 'eio':
+		file.write_text('f')
+		_fail_lstat(monkeypatch, str(file), errno.EIO)
+	writer = rv.TreeWriter(str(tree))
+	writer._folders_for_copy(str(file), 'd/f.txt')
+	monkeypatch.undo()
+	assert (tree / 'd').is_dir() is made
