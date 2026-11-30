@@ -3309,3 +3309,48 @@ def test_a_copys_folders_are_made_for_a_source_that_cannot_be_looked_at_and_not_
 	writer._folders_for_copy(str(file), 'd/f.txt')
 	monkeypatch.undo()
 	assert (tree / 'd').is_dir() is made
+
+
+@needs_unreadable
+def test_a_new_folder_whose_parent_cannot_be_searched_says_what_stays_of_it(job, poll_fast, capsys):
+	# fix round 1 of Task 6 (C3): a folder n new to the version, in a folder p made mode 000 after its event (the lstat of n fails EACCES, which
+	# the replay now tries as copy_path()'s look: monitored_there()). Its walk makes n in the version, with its row, and then cannot open it: the
+	# UNREADABLE line said "keeping its last backed-up copy", though the version before never held n and nothing of it is kept. It says what
+	# stays: n is left out of this version, but for the empty folder the walk made (a folder the version held keeps its words: the test below)
+	seed_monitor(job, {'a.txt': 'a', 'p/q.txt': 'q'})
+	before = _settled(job)
+	folder, path = os.path.join(job.monitor, 'p'), os.path.join(job.monitor, 'p', 'n')
+	seed_monitor(job, {'p/n/f.txt': 'f'})
+	open(os.path.join(job.monitor, 'a.txt'), 'w').write('a changed')
+	os.chmod(folder, 0)
+	capsys.readouterr()
+	try:
+		_events(job, [(True, 'create', 'p/n', None), (False, 'modify', 'a.txt', None)])
+	finally:
+		os.chmod(folder, 0o755)
+	text = ''.join(capsys.readouterr())
+	versions = committed_versions(job)
+	assert len(versions) == len(before) + 1
+	lines = [line for line in text.splitlines() if f'UNREADABLE: {path}: ' in line]
+	assert len(lines) == 1 and lines[0].endswith('; left out of this version, but for its empty folder'), lines
+	assert os.listdir(os.path.join(versions[-1], 'p', 'n')) == []
+	assert 'p/n/' in _rows(job)
+
+
+def test_a_folder_the_version_held_that_a_copys_walk_cannot_read_keeps_its_last_copy(job, poll_fast, monkeypatch, capsys):
+	# pin (fix round 1 of Task 6, C3): the walk of a folder's create meets d/s, which the version before holds, unreadable (EIO at its listing, as
+	# the mode 000 of a real folder would be copied onto the version's own and shut the vault's oracle out): its line still says its last
+	# backed-up copy is kept, and the version keeps d/s with what it held
+	seed_monitor(job, {'a.txt': 'a', 'd/s/x.txt': 'x'})
+	before = _settled(job)
+	path = os.path.join(job.monitor, 'd', 's')
+	open(os.path.join(job.monitor, 'a.txt'), 'w').write('a changed')
+	_fail_open(monkeypatch, path, errno.EIO)
+	capsys.readouterr()
+	_events(job, [(True, 'create', 'd', None), (False, 'modify', 'a.txt', None)])
+	text = ''.join(capsys.readouterr())
+	versions = committed_versions(job)
+	assert len(versions) == len(before) + 1
+	lines = [line for line in text.splitlines() if f'UNREADABLE: {path}: ' in line]
+	assert len(lines) == 1 and lines[0].endswith('; keeping its last backed-up copy'), lines
+	assert open(os.path.join(versions[-1], 'd', 's', 'x.txt')).read() == 'x'

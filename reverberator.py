@@ -4034,10 +4034,11 @@ def unreadable_path(root:str, rel:str) -> str:
 	'''The absolute path of the folder rel (relative to root, '' for root itself).'''
 	return os.path.join(root, rel).rstrip('/') or '/'
 
-def log_unreadable(job_name:str, root:str, errors:list, reported:set = None):
+def log_unreadable(job_name:str, root:str, errors:list, reported:set = None, end = None):
 	'''Log one UNREADABLE line for each unreadable folder in errors, as collected by a walk of root, but a folder gone when the walk
 	reached it (FolderGone), which is no unreadable folder. reported holds the paths already logged by this backup, so a folder
-	walked twice is logged once.'''
+	walked twice is logged once. A line ends with what stays of the folder: its last backed-up copy, or, with end, the words end gives
+	for its rel (ending with /; unreadable_folder_end(): a folder new to the version has no copy to keep).'''
 	for rel, error in errors:
 		if isinstance(error, FolderGone):
 			continue
@@ -4046,8 +4047,25 @@ def log_unreadable(job_name:str, root:str, errors:list, reported:set = None):
 			if path in reported:
 				continue
 			reported.add(path)
-		job_log(job_name, f'UNREADABLE: {path}: {error}; keeping its last backed-up copy')
+		job_log(job_name, f'UNREADABLE: {path}: {error}; {"keeping its last backed-up copy" if end is None else end(rel)}')
 
+
+def unreadable_folder_end(previous_path:'str | None') -> str:
+	'''
+	How the UNREADABLE line of a folder that a copy's walk cannot read ends, by what the version before holds at previous_path (None: no
+	version before). The walk made the folder in this version, with its row, before it met the error. A folder the version before held
+	keeps its last backed-up copy. One it did not hold is new to the version: nothing of it is kept, and only the empty folder the walk
+	made stays. A look at the version before that fails is said as unreadable_end() says it.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     old = os.path.join(folder, 'old')
+		...     os.mkdir(old)
+		...     [unreadable_folder_end(None), unreadable_folder_end(os.path.join(folder, 'new')), unreadable_folder_end(old)]
+		['left out of this version, but for its empty folder', 'left out of this version, but for its empty folder', 'keeping its last backed-up copy']
+	'''
+	end = 'left out of this version' if previous_path is None else unreadable_end(previous_path, previous_path)
+	return f'{end}, but for its empty folder' if end == 'left out of this version' else end
 
 def unreadable_end(dest_path:str, previous_path:'str | None') -> str:
 	'''
@@ -15243,7 +15261,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					continue
 				manifest.add(subRelativePath,dirty=True)
 				writer.copy(subRealPath,subRelativePath,mcae,pending)
-			log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
+			# a folder met here that the version before did not hold is new to the version: only the empty folder made for it stays
+			log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported,
+				end=lambda rel: unreadable_folder_end(None if writer.previous is None else writer.kept_path(rel.rstrip('/'))))
 		else:
 			manifest.add(source_relative_path,dirty=True)
 			written.wrote_in(source_relative_path)
