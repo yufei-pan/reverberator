@@ -1212,3 +1212,20 @@ def test_a_delete_of_an_entry_past_the_limit_beside_its_top_folders_delete_has_n
 	versions = backup(job, (rel_of(job, file), 'delete'), (rel_of(job, top) + '/', 'delete'))
 	assert not_backed_up(capsys) == {}
 	assert len(versions) == 12 and not os.path.lexists(os.path.join(versions[-1], rel_of(job, top))) and not tracked(job, rel_of(job, file))
+
+
+def test_a_move_of_a_folder_holding_an_entry_already_past_names_it_at_its_target_and_fails_the_batch(job, monkeypatch, capsys):
+	# fails on 5794ead (R11): the growth scan takes the rows under a folder moved away out of its lists, and nothing named the file. The
+	# folder at the top of its path, moved to a name as long in the batch that runs the scan, holds the file already past the limit in
+	# V10: the bound names it PAST at its monitored path at the target, and leaves it; the rename's record of its source, by hard links,
+	# walks the file by its path and fails, as a change in its folder does (the line says so), and no version is made
+	folder, file = held_at_4096_in_v10(job, monkeypatch)
+	versions = committed_versions(job)
+	top = rel_of(job, folder).split('/')[0]
+	target = 'e' * len(top)
+	os.rename(os.path.join(job.monitor, top), os.path.join(job.monitor, target))
+	capsys.readouterr()
+	with pytest.raises(rv.JobFailure, match='recording'):
+		backup(job, (target + '/', 'move', top + '/'))
+	assert not_backed_up(capsys) == {os.path.join(job.monitor, target, rel_of(job, file)[len(top) + 1:]): [PAST]}
+	assert committed_versions(job) == versions
