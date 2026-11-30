@@ -2648,10 +2648,9 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how):
 	'''
 	The site's batch while every look at the folder d/x of the version being written fails, from before the batch (a delete; a move out
 	of it; a folder to make below it), or from the moment the batch's copies are put in place (a finished copy; a copy that failed, its
-	source unreadable):
-	with how 'eacces' for real, its parent d made mode 000 by the test user (in the newest version, whose folder the hand-over makes the
-	tree's, or in the tree); with 'eio' through an os.lstat stand-in for that path in the version being written alone (an error a test
-	user cannot make). The attempt fails with the look's line, naming the path, and commits nothing, every row as it was. Once the looks
+	source unreadable): with how 'eacces' for real, its parent d made mode 000 by the test user (in the newest version, whose folder the
+	hand-over makes the tree's, or in the tree); with 'eio' through an os.lstat stand-in for that path in the version being written alone
+	(an error a test user cannot make). The attempt fails with the look's line, naming the path, and commits nothing, every row as it was. Once the looks
 	work again the next attempt (a full comparison, rolling the tree forward) commits it right, and the version before reads as it did.
 	'''
 	seed_monitor(job, {'a.txt': 'a', 'd/x/f.txt': 'f', 'd/x/g.txt': 'g'})
@@ -2720,7 +2719,7 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how):
 	out = capsys.readouterr()
 	reason = failed.value.reason
 	error = os.strerror(errno.EACCES if how == 'eacces' else errno.EIO)
-	assert reason.startswith(f'cannot look at {job.job_vault}/V') and f'/d/x in the version: ' in reason and error in reason, reason
+	assert reason.startswith(f'cannot look at {job.job_vault}/V') and '/d/x in the version: ' in reason and error in reason, reason
 	assert reason.endswith('; the next attempt goes on with it') and not failed.value.permanent, reason
 	assert committed_versions(job) == [v0] and _rows(job) == rows
 	assert 'is not a real folder' not in out.out + out.err, 'a failed look was taken for a link or a file in a folder\'s place'
