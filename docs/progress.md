@@ -70,8 +70,9 @@ is written (`plans/2026-11-22-r0557.md`, 20 tasks, on those options: a table at 
 say what another answer would change). Building since 2026-11-28 on branch `r0557` (worktree `.worktrees/r0557`, from main 446f4a5) by
 subagent-driven development; its ledger is the git-ignored `.superpowers/sdd/2026-11-22-r0557/progress.md` there. Done:
 Tasks 1 to 3 (the walk; the length rule counts the next version; the growth scan, 5d936d2 and its fix 4b2cc5d), each
-reviewed and fixed; Task 4 (the bound at a folder move) built (af2f337..541656a, the whole suite as the base's), its review
-next, then Tasks 5 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+reviewed and fixed; Task 4 (the bound at a folder move, 5794ead..5031646), reviewed, redesigned after a step back (the growth
+scan takes every row at its place whatever the batch moves; the bound only leaves out, its lines the batch's check's) and
+fixed. Next: Tasks 5 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
