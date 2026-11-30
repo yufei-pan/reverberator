@@ -1120,7 +1120,7 @@ def growth_vault(root):
 		put_text(job.monitor, 'a.txt', f'a{number}')
 		expected[number] = snapshot_tree(job.monitor)
 		backup_events(job, [(False, 'modify', 'a.txt', None)], **GROWTH_OPTIONS)
-	# a name no longer than the vault's, as a path in it is as long as the deep file's in the vault
+	# the vault as V8 left it (before batch 9): restored from here before each cut
 	template = os.path.join(root, 'tmpl')
 	subprocess.run(['cp', '-a', job.vault, template], check=True)
 	put_text(job.monitor, 'a.txt', 'a9')
@@ -1133,7 +1133,12 @@ def test_a_cut_at_each_step_of_the_growth_scans_leave_out_rolls_forward(tmp_path
 	# VM, as root (the root record): a batch at V9 whose growth scan leaves out a file that V10 could not hold, cut before each of its
 	# mutating calls (the leave-out's record into V8, its removal from the tree, the replay's, the commit's) and retried as a restart
 	# does: the retry commits, V9 lacks the file and its row, V8 and every version before it read it, and each list and row is right
-	job, rel, template, raw, expected = growth_vault(str(tmp_path))
+	# on the mount REVERB_CRASH_ROOT names, as prepared() does, when one is set
+	place = os.environ.get('REVERB_CRASH_ROOT')
+	root = tempfile.mkdtemp(prefix='reverb-crash-', dir=place) if place else str(tmp_path)
+	if place:
+		ROOTS.append(root)
+	job, rel, template, raw, expected = growth_vault(root)
 	def work():
 		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), GROWTH_OPTIONS, touched=rv.touched_scopes(deque(raw), job.monitor),
 			matched_since=time.time_ns())

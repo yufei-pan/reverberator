@@ -671,25 +671,30 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     the pool has it, not as a link into the pool spells it (reasoned from how mergerfs writes a path, not run on a real
     pool). An entry whose path would grow past the limit is left out from that growth on, with the same line, and the
     versions before keep it until they are pruned: from the version before the one that gains a digit (V9 leaves out what
-    V10 could not hold, V99 what V100 could not), and from the first backup after the vault is moved to a longer path or
-    its Vault Path spelled longer; every other backup only compares two numbers for it. An entry a version already holds
+    V10 could not hold, V99 what V100 could not); every other backup only compares two numbers for it. A vault moved to
+    a longer path, or its Vault Path spelled longer, lengthens every version at once, so nothing is left out first: the
+    first backup after it names what it put past, below. An entry a version already holds
     past the limit (left by a release before 0.55.7 that crossed a digit with it, or by a vault moved or spelled longer,
     which lengthens every version at once) stays: the backup that next looks for growth names it once, a folder covering
     all below it, with `reverberator job <name> NOT BACKED UP: <path>: its path in the vault would be longer than Linux
     takes (4,095 bytes); this version keeps it, past the limit (left by an older release, or by a vault moved to a longer
     path): a change in its folder fails the job's backups until it is removed from the vault by hand`; its delete leaves
     it in the newest version, with its line ending `this version keeps it`, and makes no version of its own; and a
-    change in its folder fails every backup of the job until it is removed from the vault by hand. So does an entry that
-    no row of the vault database tracks when a digit puts it past the limit, which the scan cannot see: a move's copy
-    fallback leaves one only where its batch's sweep could not list its folder (with its error line), and the sweep that
-    next meets it fails every attempt (`removing <path> from the version failed: File name too long`).
+    change reaching its folder (a folder above it renamed, or deleted on a vault with two renames, too), or the
+    roll-forward of a batch cut after its hand-over, fails every backup of the job until it is removed from the vault by
+    hand. So does an entry that no row of the vault database tracks when a digit puts it past the limit, which the scan
+    cannot see: a move's copy fallback leaves one only where its batch's sweep could not list its folder (with its error
+    line), or where a folder above it in the version is not a real folder (with its `Not removing <path>: a folder above
+    it in the version is not a real folder` line), and the sweep that next meets it fails every attempt (`removing <path>
+    from the version failed: <the error>`, here File name too long). A full comparison runs no sweep, so such an entry
+    waits for the next batch that touches its folder.
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
   another way (its text in a file with a marker) would add code, and browsing would show a file where the link was.
   Linux refuses a path past 4,095 bytes on every filesystem, so no version can hold such an entry by its path. A shorter
   temporary name (about 20 bytes) would let entries into folders of 4,041 to about 4,075 bytes, at the price of a second
   name form that the restore's clean-up of its leftovers and the 0.54 prune reader would read from then on. Before 0.55.2
   such a link stopped every backup of the job until it was gone, and before 0.55.6 such a path did. An entry is left out
-  before its path grows, while every path still fits, so that no version holds one past the limit: keeping it would mean
+  before its path grows, while every path still fits, so that no version this release writes holds one past the limit: keeping it would mean
   reaching it through folder handles at every place that reads a version by path (the writer, its size counts, the
   start's repair walks, the restore and history among them), and on a mergerfs pool not at all, as mergerfs makes each
   call with the whole path on its disk (reasoned, not run). One a version already holds past the limit can be neither

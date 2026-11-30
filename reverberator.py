@@ -8409,14 +8409,16 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	- leave: each other topmost candidate with no row of past at or under it, to be left out of the version written before the
 	  replay. A candidate subtree holding a row of past stays whole, as its record would walk that row (hard_link_tree() on two
 	  renames).
-	gone and moved are the rels (no trailing /) the batch deletes and moves away: their entries take them out of their place, so a
-	row at or under one of gone, or at one of moved, is left out by nothing here (its line would name what is gone, and a moved
-	source left out would lose its rename); the rows under a folder moved away stay candidates, as the move takes them to a place
-	its own target's measure does not cover.
+	gone and moved are the rels (no trailing /) the batch deletes and moves away: their entries take them out of their place, so
+	every row at one of moved, and every row strictly under a folder of gone or of moved, is in neither list (a line would name a
+	path that is gone from the tree, a source left out would lose its rename, and the replay's rm -rf of a deleted folder removes a
+	row already past under it by its short path). The rows under a folder moved away are Task 4's: its bound measures them at the
+	target. A row of gone that is itself past keeps its line (delete_path() keeps it, under the same key), and one that is not is
+	left out by nothing here.
 
 	Examples:
 		>>> a, b, c, g, n, p = 'a' * 95, 'b' * 95 + '/', 'c/', 'g/', 'n/', 'p' * 96 + '/'
-		>>> rows = ['short', a, b, b + 'x', c, c + 'e' * 93, c + 'q' * 94, g, g + 'h' * 93, n, n + 'k' * 93, p, p + 'y']
+		>>> rows = ['short', a, b, b + 'x', c, c + 'e' * 93, c + 'q' * 94, g, g + 'h' * 93, g + 'z' * 94, n, n + 'k' * 93, p, p + 'y']
 		>>> with tempfile.TemporaryDirectory() as job_vault:
 		...     manifest = VaultManifest(job_vault)
 		...     manifest.begin()
@@ -8427,13 +8429,26 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 		...     batch = growth_selection(manifest, 4000, 3999, gone={'g'}, moved={a.rstrip('/'), 'n'})
 		...     manifest.close()
 		>>> # b holds a row already past, so it stays whole; p is past, and covers p/y; a file beside a past one is left out
-		>>> plain == ([a, c + 'e' * 93, g + 'h' * 93, n + 'k' * 93], [b + 'x', c + 'q' * 94, p])
+		>>> plain == ([a, c + 'e' * 93, g + 'h' * 93, n + 'k' * 93], [b + 'x', c + 'q' * 94, g + 'z' * 94, p])
 		True
-		>>> # a moved away and g/h under a folder deleted are not left out; n/k, under a folder moved away, still is
-		>>> batch == ([c + 'e' * 93, n + 'k' * 93], plain[1])
+		>>> # a moved away, n/k under a folder moved away, and g/h and the past g/z under a folder deleted are in neither list
+		>>> batch == ([c + 'e' * 93], [b + 'x', c + 'q' * 94, p])
 		True
 	'''
 	candidates = [rel for rel in manifest.paths_longer_than(PATH_LIMIT - 1 - version_bytes) if vault_path_too_long(version_bytes, rel, False)]
+	if gone or moved:
+		def below_taken(rel):
+			# rel is strictly under a folder the batch deletes or moves away, or is itself a row it moves away
+			rel = rel.rstrip('/')
+			if rel in moved:
+				return True
+			while True:
+				rel = rel.rpartition('/')[0]
+				if not rel:
+					return False
+				if rel in gone or rel in moved:
+					return True
+		candidates = [rel for rel in candidates if not below_taken(rel)]
 	def under(rel, folder):
 		return folder is not None and folder.endswith('/') and rel.startswith(folder)
 	past = []
@@ -8456,18 +8471,8 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 			holding.update(open_folders)
 		if rel.endswith('/'):
 			open_folders.append(rel)
-	def taken(rel):
-		# the batch's own entry takes rel out of its place: a delete of it or of a folder above it, or a move of it
-		rel = rel.rstrip('/')
-		if rel in moved:
-			return True
-		while gone and rel:
-			if rel in gone:
-				return True
-			rel = rel.rpartition('/')[0]
-		return False
 	leave = []
-	# the last topmost candidate, whose subtree is passed over: left out, staying whole, or deleted with it
+	# the last topmost candidate, whose subtree is passed over: left out or staying whole
 	whole = None
 	for rel in candidates:
 		if under(rel, whole):
@@ -8475,10 +8480,8 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 		if rel in past_rows or rel in holding:
 			whole = rel
 			continue
-		if taken(rel):
-			# its own entry takes it; a folder deleted takes all under it too, a folder moved away leaves the rows under it candidates
-			if rel.rstrip('/') not in moved:
-				whole = rel
+		if rel.rstrip('/') in gone:
+			# the batch deletes it: its own entry takes it, and a line would name what is gone
 			continue
 		leave.append(rel)
 		whole = rel

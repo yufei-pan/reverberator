@@ -41,13 +41,13 @@ def version_bytes(job, number=0):
 	return len(os.fsencode(os.path.join(job.job_vault, f'V{number}--{stamp}')))
 
 
-def deep_folder(job, length, number=0, name='d', part=200):
-	'''A monitored folder, made, of names of part bytes (200) and a last one of up to part + 1, whose path in the job's version number is length bytes.'''
+def deep_folder(job, length, number=0, name='d'):
+	'''A monitored folder, made, of names of 200 bytes and a last one of up to 201, whose path in the job's version number is length bytes.'''
 	room = length - version_bytes(job, number) - 1
 	parts = []
-	while room > part + 1:
-		parts.append(name * part)
-		room -= part + 1
+	while room > 201:
+		parts.append(name * 200)
+		room -= 201
 	parts.append(name * room)
 	folder = os.path.join(job.monitor, *parts)
 	os.makedirs(folder)
@@ -1021,7 +1021,8 @@ def test_held_at_4096_the_scan_names_the_entry_and_leaves_its_folder_whole(job, 
 
 
 def test_on_a_pool_a_longer_branch_added_between_batches_runs_no_scan(job, fake_pool, tmp_path, monkeypatch, capsys):
-	# fails on 4496f29 (no scan to count): the pool's surplus is out of the scan's trigger. A disk with a longer path joining the pool puts
+	# a regression guard (on 4496f29 it fails only at scans(), whose paths_longer_than is missing there: what it asserts, no line and the
+	# file kept, is the base's behaviour): the pool's surplus is out of the scan's trigger. A disk with a longer path joining the pool puts
 	# no entry already there out of reach, as mergerfs looks an entry up disk by disk, so the next batch scans nothing, and the file that
 	# the longer disk's path would put past the limit stays, with no line
 	branches = fake_pool.add(job.vault, ['a', 'b'])
@@ -1050,7 +1051,8 @@ def test_on_a_pool_a_longer_branch_added_between_batches_runs_no_scan(job, fake_
 
 
 def test_the_growth_scan_measures_a_names_bytes_not_its_stored_form(job, monkeypatch, capsys):
-	# review focus 2 (fails on 4496f29, which has no scan): a file whose name ends in ten bytes that are not UTF-8, each stored as 8 bytes
+	# review focus 2, a regression guard (on 4496f29 it fails only at scans(), whose paths_longer_than is missing there: what it asserts, no
+	# line and the file kept, is the base's behaviour): a file whose name ends in ten bytes that are not UTF-8, each stored as 8 bytes
 	# (storable_name()), so its stored path passes the scan's prefilter while its path in V10 is 4,095 bytes, which fits: V9's batch keeps
 	# it, with no line. A scan that measured the stored form would leave it out
 	seed_monitor(job, {'a': 'a'})
@@ -1088,6 +1090,23 @@ def test_at_v8_a_move_of_an_entry_at_4095_bytes_in_v9_to_a_short_name_is_renamed
 	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
 	assert os.lstat(os.path.join(versions[-1], 'g')).st_ino == inode_in(versions[-2], job, folder, 'f' * 100)
 	assert tracked(job, 'g') and not tracked(job, rel_of(job, file))
+
+
+def test_at_v8_a_move_of_a_folder_holding_an_entry_at_4095_bytes_in_v9_to_a_shorter_name_is_renamed(job, capsys):
+	# fails on 5d936d2 (R11): the scan of V9's batch measured the rows under a folder moved away at their source path, where they no
+	# longer are, so it left the file out before the replay (a NOT BACKED UP line naming a path gone from the tree) and the verification
+	# copied it back. The rows under a moved folder are in neither list: the folder is renamed to a shorter name, V9 holds the file at the
+	# target with the source's inode (renamed, not copied), V8 keeps it at the old place, there is no line, and the batch commits
+	folder, file = nine_versions(job, with_file=True)
+	target = os.path.join(os.path.dirname(folder), 'e')
+	os.rename(folder, target)
+	capsys.readouterr()
+	versions = backup(job, (rel_of(job, target) + '/', 'move', rel_of(job, folder) + '/'))
+	assert not_backed_up(capsys) == {}
+	assert len(versions) == 10 and listed(versions[-1], job, target) == ['f' * 100] and read_in(versions[-1], job, target, 'f' * 100) == 'kept'
+	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+	assert inode_in(versions[-1], job, target, 'f' * 100) == inode_in(versions[-2], job, folder, 'f' * 100)
+	assert tracked(job, rel_of(job, os.path.join(target, 'f' * 100))) and not tracked(job, rel_of(job, file))
 
 
 def test_at_v8_a_delete_of_the_folder_holding_an_entry_at_4095_bytes_in_v9_has_no_line(job, capsys):
