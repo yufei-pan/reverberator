@@ -3145,8 +3145,6 @@ def test_a_monitored_file_in_a_folder_made_unreadable_after_its_event_keeps_its_
 	assert f'reverberator job {job.job_name} UNREADABLE: {path}: cp: ' in text, text
 	versions = committed_versions(job)
 	assert len(versions) == len(before) + 1
-	# the settle gave the version's folder the monitored one's mode, 000: given back to read the copy
-	os.chmod(os.path.join(versions[-1], 'd'), 0o755)
 	assert open(os.path.join(versions[-1], 'a.txt')).read() == 'a changed'
 	# the last copy, kept, and its row
 	assert open(os.path.join(versions[-1], 'd', 'f.txt')).read() == 'f'
