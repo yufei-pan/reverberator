@@ -8416,7 +8416,9 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	moves away, or one under a folder it moves, is taken at its place in the version like any other. Left out there, it is measured
 	again where it lands, by its own move, which copies it, or by the batch's verification. Already past, it stays there: a file the
 	batch moves itself is not renamed (its source is past: renamed_in_place() refuses), its delete keeps it with its line and its
-	target is copied where that fits; a folder holding one fails at its rename's record, naming the path.
+	target is copied where that fits; a folder holding one fails at a record that walks it (its rename's, or a leave-out's), naming the
+	path, unless a record takes the folder whole into the version before, which depends on the vault filesystem's link limit. The bound
+	has no rule of its own for a row already past: no byte count tells a row a pool's disk still reaches from one it does not.
 
 	Examples:
 		>>> a, b, c, g, n, p = 'a' * 95, 'b' * 95 + '/', 'c/', 'g/', 'n/', 'p' * 96 + '/'
@@ -15529,10 +15531,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			return
 		leave = []
 		for rel in manifest.iter_under(source):
-			# a row already past the limit where it stands ( and all under it ) is the growth scan's alone: it can be neither recorded nor
-			# removed by path, so it is passed over, and the rename's record of the folder fails on it, naming the path
-			if vault_path_too_long(kept_bytes,rel,False):
-				continue
 			if not (leave and leave[-1].endswith('/') and rel.startswith(leave[-1])) and vault_path_too_long(version_bytes,target + rel[len(source):],False):
 				leave.append(rel)
 		leave_out_grown(leave,mcae)
