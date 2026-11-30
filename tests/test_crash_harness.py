@@ -1174,3 +1174,65 @@ def test_a_cut_at_each_step_of_the_growth_scans_leave_out_rolls_forward(tmp_path
 			wrong.append((point, problems[:8]))
 	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
 	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'
+
+
+# ---- round 0.55.7 Task 4 (spec section 1): a folder renamed one byte longer, whose bound leaves out the file it would put past, cut at each kill point
+
+
+def renamed_longer_vault(root):
+	'''
+	V0, beside a file whose path is 4,095 bytes in each version of one digit; then its folder renamed one byte longer in the monitored
+	tree, for batch 1, whose bound leaves the file out of V1 at its old place before the rename. (job, the vault's template as V0 left it,
+	batch 1's raw events, {version number: what it must hold}).
+	'''
+	job = create_job(root)
+	os.makedirs(job.job_vault, exist_ok=True)
+	put_text(job.monitor, 'a.txt', 'a0')
+	rel = deep_file(job, 4095)
+	folder = os.path.dirname(rel)
+	put_text(job.monitor, os.path.join(folder, 'g'), 'g0')
+	expected = {0: snapshot_tree(job.monitor)}
+	assert run_do_backup(job, OrderedDict(), GROWTH_OPTIONS, matched_since=time.time_ns())
+	template = os.path.join(root, 'tmpl')
+	subprocess.run(['cp', '-a', job.vault, template], check=True)
+	target = folder + 'x'
+	os.rename(os.path.join(job.monitor, folder), os.path.join(job.monitor, target))
+	raw = list(raw_events(job.monitor, [(True, 'move', target, folder)]))
+	expected[1] = {key: view for key, view in snapshot_tree(job.monitor).items() if key != os.path.join(target, os.path.basename(rel))}
+	return job, template, raw, expected
+
+
+def test_a_cut_at_each_step_of_a_longer_renames_leave_out_rolls_forward(tmp_path):
+	# VM, as root (the root record): a batch whose folder rename one byte longer would put a file at 4,096 bytes, cut before each of its
+	# mutating calls (the move's records into V0, the bound's removal of the file at its old place, the rename, the commit's) and retried as
+	# a restart does: the retry commits, V1 holds the renamed folder without the file and no row for it, V0 reads it at its old place, and
+	# each list and row is right
+	job, template, raw, expected = renamed_longer_vault(str(tmp_path))
+	def work():
+		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), GROWTH_OPTIONS, touched=rv.touched_scopes(deque(raw), job.monitor),
+			matched_since=time.time_ns())
+	def restore_vault():
+		shutil.rmtree(job.vault)
+		subprocess.run(['cp', '-a', template, job.vault], check=True)
+	uncut = in_child(job, None, work)
+	assert uncut.error is None and uncut.committed is True, uncut
+	assert check_vault(job.job_vault, expected, set()) == []
+	total = uncut.steps
+	assert total > 0
+	wrong = []
+	points = kill_points(total)
+	for point in points:
+		restore_vault()
+		cut = in_child(job, point, work)
+		if cut.error is not None or (point <= total and not cut.killed):
+			wrong.append((point, 'the cut run', cut))
+			continue
+		again = retry(job, options=GROWTH_OPTIONS)
+		if again.error is not None or again.committed is not True:
+			wrong.append((point, 'the retry', again))
+			continue
+		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+		if problems:
+			wrong.append((point, problems[:8]))
+	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
+	assert not wrong, f'{len(wrong)} of {len(points)} kill points wrong: {wrong[:4]}'
