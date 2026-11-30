@@ -28,7 +28,7 @@ pytestmark = pytest.mark.unit
 TOO_LONG = 'its path in the vault would be longer than Linux takes (4,095 bytes); '
 LEFT_OUT = TOO_LONG + 'left out of this version'
 KEPT = TOO_LONG + 'this version keeps it'
-PAST = KEPT + (', past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder fails the '
+PAST = KEPT + (', past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the '
 	"job's backups until it is removed from the vault by hand")
 
 
@@ -1119,6 +1119,41 @@ def test_on_a_pool_a_longer_branch_added_between_batches_runs_no_scan(job, fake_
 	assert len(versions) == 3 and read(os.path.join(versions[-1], 'a')) == 'a2' and listed(versions[-1], job, folder) == ['f' * 100]
 
 
+def test_on_a_pool_a_row_past_only_by_the_pools_surplus_under_a_folder_renamed_longer_is_left_out_at_its_source_with_its_line_at_the_target(job, fake_pool, tmp_path, monkeypatch, capsys):
+	# fails with fix round 4's skip in leave_out_moved()'s loop ( 698b69e: a row past the limit at kept_bytes is passed over ): kept_bytes
+	# holds the pool's surplus, so the row, past only because a disk with a longer path joined the pool ( the vault still reaches it, as
+	# mergerfs looks an entry up disk by disk, and growth_due() leaves it out: no scan, no line ), counted as already past, the rename took
+	# it to a path 4,096 bytes and more in the next version, and the batch committed it there with no line. The bound has no rule of its own
+	# for a row already past: it is left out at its source place like any row the target could not hold, the version holds nothing of it at
+	# the folder's source or its target, the version before keeps it, and the batch's verification logs its line at the target
+	branches = fake_pool.add(job.vault, ['a', 'b'])
+	surplus = max(len(os.fsencode(branch)) for branch in branches) - len(os.fsencode(os.path.realpath(job.vault)))
+	assert surplus > 0
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - surplus - 101)
+	file = os.path.join(folder, 'f' * 100)
+	write(file, 'kept')
+	run_backup(job)
+	write(os.path.join(job.monitor, 'a'), 'a1')
+	versions = backup(job, ('a', 'modify'))
+	assert len(versions) == 2 and listed(versions[-1], job, folder) == ['f' * 100]
+	disk = fake_pool.add_mount(os.path.join(str(tmp_path), 'mnt', 'l' * 40))
+	fake_pool.pools[os.path.realpath(job.vault)].append(disk)
+	fake_pool.write()
+	longer = len(os.fsencode(disk)) - len(os.fsencode(os.path.realpath(job.vault)))
+	assert longer > surplus and len(os.fsencode(os.path.join(next_folder(versions[-1]), rel_of(job, file)))) + longer > 4095
+	target = folder + 'x'
+	os.rename(folder, target)
+	capsys.readouterr()
+	from_bound = bound_lines(monkeypatch)
+	versions = as_daemon(job, (target + '/', folder))
+	assert from_bound == []
+	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
+	assert len(versions) == 3 and listed(versions[-1], job, target) == [] and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+	assert not os.path.lexists(os.path.join(versions[-1], rel_of(job, folder)))
+	assert not tracked(job, rel_of(job, os.path.join(folder, 'f' * 100))) and not tracked(job, rel_of(job, os.path.join(target, 'f' * 100)))
+
+
 def test_the_growth_scan_measures_a_names_bytes_not_its_stored_form(job, monkeypatch, capsys):
 	# review focus 2, a regression guard (on 4496f29 it fails only at scans(), whose paths_longer_than is missing there: what it asserts, no
 	# line and the file kept, is the base's behaviour): a file whose name ends in ten bytes that are not UTF-8, each stored as 8 bytes
@@ -1652,7 +1687,8 @@ def test_a_row_already_past_under_a_folder_renamed_longer_is_named_once_by_the_s
 	with pytest.raises(rv.JobFailure, match='recording') as failure:
 		as_daemon(longer, (target + '/', folder))
 	assert not_backed_up(capsys) == {file: [PAST]}
-	assert str(failure.value).startswith('recording ') and 'f' * 100 in str(failure.value)
+	# the leave-out's own record of the file, the same on XFS and tmpfs
+	assert str(failure.value).startswith(f'recording {rel_of(job, file)} in ')
 	assert tracked(longer, rel_of(job, file)) and committed_versions(longer) == versions
 
 

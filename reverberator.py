@@ -8417,7 +8417,7 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	again where it lands, by its own move, which copies it, or by the batch's verification. Already past, it stays there: a file the
 	batch moves itself is not renamed (its source is past: renamed_in_place() refuses), its delete keeps it with its line and its
 	target is copied where that fits; a change reaching a folder holding one can fail the batch at a record that reaches it, naming the
-	path (which changes do depends on the change, the vault and the longest link its filesystem takes). The bound
+	path (whether a given change does so depends on the change, the vault and the longest link its filesystem takes). The bound
 	has no rule of its own for a row already past: no byte count tells a row a pool's disk still reaches from one it does not.
 
 	Examples:
@@ -8510,7 +8510,7 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	The NOT BACKED UP line of path, a monitored entry the length rule leaves out (vault_path_too_long()), once per batch
 	through reported: kept when the version keeps what it holds there (a delete), else left out of it; past (with kept) for an
 	entry the version written already holds past the limit, which the growth scan names (growth_selection()): left by an older
-	release that crossed a digit with it, or by a vault moved or spelled longer, it stays, and a change in its folder fails the
+	release that crossed a digit with it, or by a vault moved or spelled longer, it stays, and a change in its folder can fail the
 	job's backups until it is removed from the vault by hand. Its key in reported is ('too long', path), so a batch logs one line
 	for a path, the first; not the plain path an unreadable file has (unreadable_reported()): a left-out entry is no file the
 	comparison could not read, so it does not hold the matched time.
@@ -8522,7 +8522,7 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 		>>> reported, unreadable_reported(reported)
 		({('too long', '/m/f')}, False)
 		>>> report_path_too_long('job', '/m/g', reported, True, past=True)  # doctest: +ELLIPSIS
-		[ERROR] ... NOT BACKED UP: /m/g: ...; this version keeps it, past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder fails the job's backups until it is removed from the vault by hand
+		[ERROR] ... NOT BACKED UP: /m/g: ...; this version keeps it, past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the job's backups until it is removed from the vault by hand
 	'''
 	key = ('too long', path)
 	if key in reported:
@@ -8531,7 +8531,7 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	ending = 'left out of this version'
 	if past:
 		ending = ("this version keeps it, past the limit (left by an older release, or by a vault moved to a longer path): a change in its "
-			"folder fails the job's backups until it is removed from the vault by hand")
+			"folder can fail the job's backups until it is removed from the vault by hand")
 	elif kept:
 		ending = 'this version keeps it'
 	job_log(job_name, f'NOT BACKED UP: {path}: its path in the vault would be longer than Linux takes ({PATH_LIMIT:,} bytes); ' + ending)
@@ -15519,10 +15519,12 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			wait_for_async_commands(mcae)
 	def leave_out_moved(source_rel,target_rel,mcae):
 		# a folder moved to a longer place ( in bytes ): each topmost row the rename would put past the limit at its target, in the next
-		# version, is left out at its source place first, as the growth scan leaves out, with no record of its own ( replay_ops() recorded
-		# the move's source whole ). it logs no line: the batch's verification walks both ends of a folder's move ( touched_scopes() ) and
-		# logs the line of each entry the version lacks at the target, from the tree as it stands. a rename with room costs one range
-		# query: the bound, the longest row under the source at the target ( a stored path is never shorter than its bytes, so it bounds them )
+		# version, is left out at its source place first, as the growth scan leaves out. on two renames it has no record of its own
+		# ( replay_ops() recorded the move's source whole ); on one rename remove_queued() records each row it leaves out, and
+		# TreeWriter.rename() records the move's source after the bound. it logs no line: the batch's verification walks both ends of
+		# a folder's move ( touched_scopes() ) and logs the line of each entry the version lacks at the target, from the tree as it
+		# stands. a rename with room costs one range query: the bound, the longest row under the source at the target ( a stored path
+		# is never shorter than its bytes, so it bounds them )
 		source, target = as_folder_entry(source_rel), as_folder_entry(target_rel)
 		if len(os.fsencode(target)) <= len(os.fsencode(source)):
 			return
