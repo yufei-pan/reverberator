@@ -255,7 +255,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   removes; and (b) holds only until a batch is cut or fails after its hand-over, whose roll-forward then measures the
   whole tree by path and fails on the entry already past at every attempt (Task 3's reviewer, who also supports (a)).
   The same shape, from a second opinion: a folder the scan would leave out is kept whole when a row under it is already
-  past, so its other entries pass the limit at the next version with no line of their own (the PAST line names only the
+  past, so the folder (when it sits at the limit's edge itself) and its other entries pass the limit at the next version with no
+  line of their own (the PAST line names only the
   entry already past); either option leaves that as built, and naming them would need a third line ending.
   Nothing waits on it; Task 3 is built as (a). The user's words it touches: "Accept: leave it out, warn
   (Recommended)" (2026-11-09).
