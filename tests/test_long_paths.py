@@ -1607,9 +1607,8 @@ def test_a_folder_holding_an_entry_already_past_renamed_longer_when_no_scan_is_d
 	# fails on 4e5750b ( HC1, on a vault with rename exchange ): the scan of an earlier batch named the file already past the limit ( a vault
 	# spelled one byte longer ), at its place; a later batch, whose scan is not due, renames its folder one byte longer. The bound of 4e5750b
 	# named the file a second time, at the target. Only the scan names a row already past, once: this batch logs no line, and the batch
-	# fails at the leave-out's record of the file ( the bound selects it like any row the target could not hold, and its record holds it by
-	# a hard link from its path in the version, past the limit: Linux refuses it on every filesystem ), the failure naming the file's path,
-	# as a change in that folder always does
+	# fails at a record that reaches the file by its path in the version, past the limit ( which record depends on the vault filesystem's
+	# link limit ), the failure naming the file's path
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	file = os.path.join(folder, 'f' * 100)
@@ -1634,8 +1633,8 @@ def test_a_row_already_past_under_a_folder_renamed_longer_is_named_once_by_the_s
 	# the skip passed over a row a pool's disk still reaches and the rename then put it past the limit, with no line ): the file is past the
 	# limit where it stands ( a vault spelled one byte longer, so 4,096 bytes ) in a folder renamed one byte longer, which fits at its target,
 	# in the batch whose scan is due. The bound has no rule of its own for a row already past: it selects the file like any row the target
-	# could not hold, and its leave-out's record of the file fails on every vault filesystem ( the unfold of the folders above it holds the
-	# file by a hard link from its path in the version, which is past the limit: Linux refuses it, whatever the filesystem ). The scan names
+	# could not hold, and a record reaches the file by its path in the version, past the limit, and fails ( which record depends on the
+	# vault filesystem's link limit ). The scan names
 	# the file PAST once, at its place; the bound logs nothing ( its line is the verification's, never reached ), the row stays tracked, no
 	# version is made, and the failure names the file
 	seed_monitor(job, {'a': 'a'})

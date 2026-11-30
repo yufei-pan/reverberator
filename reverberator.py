@@ -8410,14 +8410,14 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	  replay. A candidate subtree holding a row of past stays whole, as its record would walk that row (hard_link_tree() on two
 	  renames).
 	gone is the rels (no trailing /) the batch deletes: their entries take them out of their place, so every row strictly under a
-	folder of gone is in neither list (a line would name a path that is gone from the tree, and the replay's rm -rf of a deleted
-	folder removes a row already past under it by its short path). A row of gone that is itself past keeps its line (delete_path()
+	folder of gone is in neither list (a line would name a path that is gone from the tree, and the replay's removal of a deleted
+	folder takes a row already past under it, or its record fails on that row, naming the path). A row of gone that is itself past keeps its line (delete_path()
 	keeps it, under the same key), and one that is not is left out by nothing here. What the batch moves is not looked at: a row it
 	moves away, or one under a folder it moves, is taken at its place in the version like any other. Left out there, it is measured
 	again where it lands, by its own move, which copies it, or by the batch's verification. Already past, it stays there: a file the
 	batch moves itself is not renamed (its source is past: renamed_in_place() refuses), its delete keeps it with its line and its
-	target is copied where that fits; a folder holding one fails at a record that walks it (its rename's, or a leave-out's), naming the
-	path, unless a record takes the folder whole into the version before, which depends on the vault filesystem's link limit. The bound
+	target is copied where that fits; a change reaching a folder holding one can fail the batch at a record that reaches it, naming the
+	path (which changes do depends on the change, the vault and the longest link its filesystem takes). The bound
 	has no rule of its own for a row already past: no byte count tells a row a pool's disk still reaches from one it does not.
 
 	Examples:
