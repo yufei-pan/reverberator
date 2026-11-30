@@ -14230,8 +14230,8 @@ class TreeWriter:
 		# version, whose folder name is at least 29. a full uuid is 32, and a path of 4073 bytes or more in a version would not fit here.
 		# random, not a counter: a leftover that empty_staging() could not clear must not collide; and a name taken is passed over, as a link kept
 		# there (a cut's, empty_staging()) would be replaced by the rename that comes to it (1 in 16.7 million a call, with one kept).
-		# staging is no version, so a look that fails otherwise than as an absence raises its OSError, not a VersionLookError, whose
-		# words ( in the version ) would be wrong, as the writes in staging around it do (mkdir, symlink, rename in unfold() and exchange_in())
+		# staging is no version, so a look that fails otherwise than as an absence raises its OSError, as the writes in staging around it
+		# do (mkdir, symlink, rename in unfold() and exchange_in()), and not a VersionLookError, whose words ( in the version ) would be wrong
 		while True:
 			name = os.path.join(self.staging, uuid.uuid4().hex[:6])
 			if kind_at(name) is None:
@@ -14520,8 +14520,9 @@ class TreeWriter:
 	def make_folders(self, rel:str, made:list = None) -> bool:
 		'''
 		real_folders_to( make=True ): the folders above rel are real folders, the missing ones made and appended to made. A look that
-		fails otherwise than as an absence raises VersionLookError, and a folder that cannot be made a JobFailure (spec 7), never taken for a folder
-		that is no real one.
+		fails otherwise than as an absence raises VersionLookError, and a folder that cannot be made a JobFailure (spec 7): neither is
+		taken for "no real folder". A mkdir that loses a race to ENOENT or ENOTDIR (the folder above it went, or became a file, since the
+		look) is the one that answers False, "no real folder", as real_folders_to() does.
 		'''
 		if self.previous is not None and is_entry_rel(rel) and not real_folders_to(self.tree, rel, strict=True):
 			# something will be made in the deepest folder there is
