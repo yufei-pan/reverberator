@@ -15438,6 +15438,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		applied = {}
 		if fixes:
 			backuperTeeLogToTl(path=monitor_path,message=f'Fixing {len(fixes)} differences between {backup_folder} and the touched places of the monitored tree')
+			# its deletes are the batch's too, for delete_path()'s lines: a row past the limit under a folder it deletes has none
+			gone.update(os.path.relpath(path,monitor_path) for path, values in fixes.items() if values.event == 'delete')
 			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes,kept_bytes))
 			applied = replay(prepare_backup_entries_for_replay(fixes))
 			wait_for_async_commands(mcae)
@@ -15473,8 +15475,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		return leave
 	def leave_out_grown(leave,mcae,landed=lambda rel: rel):
 		# each left out as the replay's delete removes it ( delete_path() ), recorded first with the replay's own records, and waited
-		# for before the replay, which may write at its place; its line names the monitored path at landed( rel ), where it would be.
-		# the rels go to growth_left
+		# for before the replay, which may write at its place; its line names the monitored path at landed( rel ), where it would be,
+		# and its rel goes to growth_left. landed( rel ) None is a row with no place in the tree to name ( leave_out_moved() ): it is left
+		# out all the same, with no line and no mention in growth_left
 		for rel in leave:
 			is_dir = rel.endswith('/')
 			written.wrote_in(rel)
@@ -15483,39 +15486,49 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				manifest.remove_tree(rel)
 			else:
 				manifest.discard(rel)
-			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,landed(rel).rstrip('/')),reported,False)
-			growth_left.append(rel)
+			at = landed(rel)
+			if at is not None:
+				report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,at.rstrip('/')),reported,False)
+				growth_left.append(rel)
 		if leave:
 			wait_for_async_commands(mcae)
 	def leave_out_moved(source_rel,target_rel,mcae):
-		# a folder renamed to a longer place, or in a batch whose growth scan was due ( which takes the rows under a folder moved away
-		# out of its lists ): each topmost row the rename would put past the limit at its target, in the next version, is left out at
-		# its source place first, as the growth scan leaves out, with no record of its own ( replay_ops() recorded the move's source
-		# whole ); one already past at its source cannot be removed by path, and is named at its target as the scan names one. a rename
-		# with room costs one range query: the bound, the longest row under the source at the target
+		# a folder moved to a longer place ( in bytes ), or in a batch whose growth scan was due ( which takes the rows under a folder
+		# moved away out of its lists ): each topmost row the rename would put past the limit at its target, in the next version, is left
+		# out at its source place first, as the growth scan leaves out, with no record of its own ( replay_ops() recorded the move's
+		# source whole ), and named at its target, unless the tree has nothing there now ( the batch deleted the entry, or moved it away
+		# again: its own entry records its fate, and a line would name a path that is gone ). each topmost row already past at its source,
+		# as the version written holds it, cannot be removed by path: it is named at its target, where it fits or not, as the scan names
+		# one, and stays. a rename with room costs one range query: the bound, the longest row under the source at the target and at
+		# the source ( a stored path is never shorter than its bytes, so it bounds them )
 		source, target = as_folder_entry(source_rel), as_folder_entry(target_rel)
-		grows = len(storable_name(target).encode()) - len(storable_name(source).encode())
-		if grows <= 0 and not scan_due:
+		if len(os.fsencode(target)) <= len(os.fsencode(source)) and not scan_due:
 			return
-		if version_bytes + 1 + grows + manifest.longest_under(source) <= PATH_LIMIT:
+		grows = len(storable_name(target).encode()) - len(storable_name(source).encode())
+		if max(version_bytes + 1 + grows,kept_bytes + 1) + manifest.longest_under(source) <= PATH_LIMIT:
 			return
 		def at_target(rel):
 			return target + rel[len(source):]
+		def landed(rel):
+			# its monitored path at the target, None when the tree holds nothing there
+			at = at_target(rel)
+			return at if os.path.lexists(os.path.join(monitor_path,at.rstrip('/'))) else None
 		leave = []
 		# the last topmost folder selected, whose subtree goes or stays with it
 		whole = None
 		for rel in list(manifest.iter_under(source)):
 			if whole is not None and rel.startswith(whole):
 				continue
-			if not vault_path_too_long(version_bytes,at_target(rel),False):
+			past = vault_path_too_long(kept_bytes,rel,False)
+			if not (past or vault_path_too_long(version_bytes,at_target(rel),False)):
 				continue
 			if rel.endswith('/'):
 				whole = rel
-			if vault_path_too_long(kept_bytes,rel,False):
+			if past:
 				report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,at_target(rel).rstrip('/')),reported,True,past=True)
 			else:
 				leave.append(rel)
-		leave_out_grown(leave,mcae,at_target)
+		leave_out_grown(leave,mcae,landed)
 	mcae = None
 	# copies queued on mcae, put in place by each wait for it
 	pending = []
@@ -15525,7 +15538,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	growth_left = []
 	# whether the growth scan ran for this batch ( growth_due(), asked once by growth_scan() )
 	scan_due = False
-	# the rels ( no trailing / ) the batch deletes: the growth scan's, and delete_path()'s for its lines
+	# the rels ( no trailing / ) the batch deletes: the growth scan's, and delete_path()'s for its lines, with the verification's deletes
+	# once it finds them ( verify() )
 	gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete'}
 	try:
 		manifest.begin()

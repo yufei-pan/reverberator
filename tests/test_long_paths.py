@@ -1173,18 +1173,23 @@ def test_a_folder_renamed_longer_so_one_file_passes_leaves_that_file_out(job, ca
 
 
 def test_a_move_to_a_longer_place_whose_bound_fits_lists_no_rows(job, monkeypatch):
-	# pin of the cost: a folder renamed one byte longer far from the limit costs the bound's one range query, and lists no rows
+	# pin: a folder renamed one byte longer far from the limit costs the bound's one range query (longest_under(), counted: it is a
+	# regression guard, failing on 5794ead, which has none, and with leave_out_moved() removed) and lists no rows (iter_under())
 	seed_monitor(job, {'a': 'a', 'd/e/f': 'f', 'd/g': 'g'})
 	run_backup(job)
-	calls = []
-	real = rv.VaultManifest.iter_under
-	def counted(self, folder):
-		calls.append(folder)
-		return real(self, folder)
-	monkeypatch.setattr(rv.VaultManifest, 'iter_under', counted)
+	listings, bounds = [], []
+	real_iter, real_bound = rv.VaultManifest.iter_under, rv.VaultManifest.longest_under
+	def counted_iter(self, folder):
+		listings.append(folder)
+		return real_iter(self, folder)
+	def counted_bound(self, folder):
+		bounds.append(folder)
+		return real_bound(self, folder)
+	monkeypatch.setattr(rv.VaultManifest, 'iter_under', counted_iter)
+	monkeypatch.setattr(rv.VaultManifest, 'longest_under', counted_bound)
 	os.rename(os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'dx'))
 	versions = backup(job, ('dx/', 'move', 'd/'))
-	assert len(versions) == 2 and read(os.path.join(versions[-1], 'dx', 'e', 'f')) == 'f' and calls == []
+	assert len(versions) == 2 and read(os.path.join(versions[-1], 'dx', 'e', 'f')) == 'f' and listings == [] and bounds == ['d/']
 
 
 def test_at_v8_a_move_of_a_folder_holding_an_entry_at_4095_bytes_in_v9_to_a_name_as_long_leaves_it_out(job, capsys):
@@ -1229,3 +1234,177 @@ def test_a_move_of_a_folder_holding_an_entry_already_past_names_it_at_its_target
 		backup(job, (target + '/', 'move', top + '/'))
 	assert not_backed_up(capsys) == {os.path.join(job.monitor, target, rel_of(job, file)[len(top) + 1:]): [PAST]}
 	assert committed_versions(job) == versions
+
+
+# ---- round 0.55.7 Task 4, fix round 1
+
+
+def test_a_folder_renamed_one_byte_longer_whose_stored_name_is_shorter_leaves_its_file_out(job, capsys):
+	# fails on 541656a: the bound's gate compared the stored names, where a byte that is not UTF-8 is 8 bytes ( review focus 2 ), so a
+	# folder `ddd\xff` renamed `dddzz` is one byte longer and 6 shorter stored; the bound was skipped, the rename put the file at 4,096 bytes
+	# in the version, and the batch fails "File name too long", as does the next one in that folder. The gate counts the paths' bytes: the
+	# file is left out first, with its line naming its monitored path at the target, the version before keeps it, and the batch commits
+	seed_monitor(job, {'a': 'a'})
+	parent = deep_folder(job, 4095 - 101 - 5)
+	folder = os.path.join(parent, 'ddd' + os.fsdecode(b'\xff'))
+	os.mkdir(folder)
+	assert version_bytes(job) + len(os.fsencode(folder)) - len(os.fsencode(job.monitor)) == 4095 - 101
+	write(os.path.join(folder, 'f' * 100), 'kept')
+	write(os.path.join(folder, 'g'), 'g')
+	run_backup(job)
+	target = os.path.join(parent, 'dddzz')
+	os.rename(folder, target)
+	capsys.readouterr()
+	versions = backup(job, (rel_of(job, target) + '/', 'move', rel_of(job, folder) + '/'))
+	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
+	assert len(versions) == 2 and listed(versions[-1], job, target) == ['g'] and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+	assert not tracked(job, rel_of(job, os.path.join(folder, 'f' * 100))) and not tracked(job, rel_of(job, os.path.join(target, 'f' * 100)))
+	write(os.path.join(target, 'g'), 'g2')
+	versions = backup(job, (rel_of(job, os.path.join(target, 'g')), 'modify'))
+	assert len(versions) == 3 and read_in(versions[-1], job, target, 'g') == 'g2'
+
+
+@pytest.mark.parametrize('then', ['delete', 'move'])
+def test_a_row_the_bound_leaves_out_whose_place_at_the_target_the_batch_deletes_or_moves_away_has_no_line(job, capsys, then):
+	# fails on 541656a (R13): the file is left out of the version before the rename ( at its old place, so that no later delete or move by
+	# path meets it past the limit ), with a NOT BACKED UP line naming a path the batch took out of the tree. A row whose place at the
+	# target another entry of the batch takes has no line: the version holds it neither at the old place nor at the target, a move to a
+	# short place copies it, and the batch commits
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	write(os.path.join(folder, 'f' * 100), 'kept')
+	write(os.path.join(folder, 'g'), 'g')
+	run_backup(job)
+	target = folder + 'x'
+	os.rename(folder, target)
+	moved = os.path.join(target, 'f' * 100)
+	entries = [(rel_of(job, target) + '/', 'move', rel_of(job, folder) + '/')]
+	if then == 'delete':
+		os.remove(moved)
+		entries.append((rel_of(job, moved), 'delete'))
+	else:
+		os.rename(moved, os.path.join(job.monitor, 'y'))
+		entries.append(('y', 'move', rel_of(job, moved)))
+	capsys.readouterr()
+	versions = backup(job, *entries)
+	assert not_backed_up(capsys) == {}
+	assert len(versions) == 2 and listed(versions[-1], job, target) == ['g'] and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+	assert not tracked(job, rel_of(job, os.path.join(folder, 'f' * 100))) and not tracked(job, rel_of(job, moved))
+	assert tracked(job, 'y') == (then == 'move') and (then == 'delete' or read(os.path.join(versions[-1], 'y')) == 'kept')
+
+
+def test_a_past_row_under_a_folder_the_verification_deletes_has_no_keeps_it_line(job, monkeypatch, capsys):
+	# fails on 541656a (R12, the verification's share): a folder gone from the tree whose delete event the batch lost, found by the
+	# comparison of its touched scope, is deleted by the verification, row by row, the deepest first: the file past the limit in it was
+	# refused with a "this version keeps it" line, which the removal of its folders then made false ( the batch still fails, at the delete
+	# of the folder holding it, whose record walks the file by its path, the documented failure of a change in its folder ). The folder's
+	# rels the verification deletes count as the batch's: no line. A first batch records the vault's count, so that the growth scan, which
+	# would name the file itself, is not due
+	folder, file = held_at_4096_in_v10(job, monkeypatch)
+	write(os.path.join(job.monitor, 'a'), 'a11')
+	backup(job, ('a', 'modify'))
+	top = rel_of(job, folder).split('/')[0]
+	shutil.rmtree(os.path.join(job.monitor, top))
+	write(os.path.join(job.monitor, 'a'), 'a12')
+	capsys.readouterr()
+	events = [rv.ChangeEvent(0.0, False, 'modify', os.path.join(job.monitor, 'a'), None), rv.ChangeEvent(1.0, True, 'delete', os.path.join(job.monitor, top), None)]
+	with pytest.raises(rv.JobFailure, match='recording'):
+		backup(job, ('a', 'modify'), touched=rv.touched_scopes(events, job.monitor))
+	assert not_backed_up(capsys) == {}
+	assert len(committed_versions(job)) == 12
+
+
+def test_a_move_to_a_shorter_place_of_a_folder_holding_an_entry_already_past_names_it_and_fails_the_batch(job, monkeypatch, capsys):
+	# fails on 541656a (R14): the file is past the limit at its source ( a vault spelled one byte longer ), and the folder holding it is
+	# renamed one byte shorter, where it would fit; the growth scan takes the rows under a folder moved away out of its lists, and the
+	# bound looked only at the target, which fits, so nothing named the file: no line, and the batch fails at the rename's record of its
+	# source, which walks the file by its path, at every attempt. The bound names it PAST at its monitored path at the target, as the
+	# README promises, and the batch still fails there: the line says what to remove by hand
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	write(os.path.join(folder, 'f' * 100), 'kept')
+	run_backup(job)
+	longer = spelled_longer(job, 1)
+	# the version view oracle reads each version by path, and the longer spelling's V1 holds an entry no path names
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	target = folder[:-1]
+	assert len(os.path.basename(folder)) > 1
+	os.rename(folder, target)
+	versions = committed_versions(longer)
+	capsys.readouterr()
+	with pytest.raises(rv.JobFailure, match='recording'):
+		backup(longer, (rel_of(job, target) + '/', 'move', rel_of(job, folder) + '/'))
+	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [PAST]}
+	assert committed_versions(longer) == versions
+
+
+def deep_under(job, top, length):
+	'''A monitored folder, made, below the monitor's folder top, in names of 200 bytes and a last one of up to 201, whose path in the job's version 0 is length bytes.'''
+	room = length - version_bytes(job) - 2 - len(top)
+	parts = [top]
+	while room > 201:
+		parts.append('d' * 200)
+		room -= 201
+	parts.append('d' * room)
+	folder = os.path.join(job.monitor, *parts)
+	os.makedirs(folder)
+	assert version_bytes(job) + len(os.fsencode(folder)) - len(os.fsencode(job.monitor)) == length
+	return folder
+
+
+def test_a_move_to_a_longer_place_leaves_the_rows_of_a_sibling_whose_name_extends_the_folders_alone(job, capsys):
+	# pin: the bound lists the rows under the moved folder's own range ( m/ to m0 ), not those of mx/, which sorts after it: both hold a
+	# file at 4,095 bytes, m renamed mmm leaves its file out, and mx's stays, in the tree's version, with no line
+	seed_monitor(job, {'a': 'a'})
+	moved = deep_under(job, 'm', 4095 - 101)
+	sibling = deep_under(job, 'mx', 4095 - 101)
+	write(os.path.join(moved, 'f' * 100), 'moved')
+	write(os.path.join(sibling, 'f' * 100), 'sibling')
+	run_backup(job)
+	target = os.path.join(job.monitor, 'mmm', *os.path.relpath(moved, os.path.join(job.monitor, 'm')).split('/'))
+	os.rename(os.path.join(job.monitor, 'm'), os.path.join(job.monitor, 'mmm'))
+	capsys.readouterr()
+	versions = backup(job, ('mmm/', 'move', 'm/'))
+	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
+	assert len(versions) == 2 and listed(versions[-1], job, target) == [] and read_in(versions[-2], job, moved, 'f' * 100) == 'moved'
+	assert listed(versions[-1], job, sibling) == ['f' * 100] and read_in(versions[-1], job, sibling, 'f' * 100) == 'sibling'
+	assert tracked(job, rel_of(job, os.path.join(sibling, 'f' * 100))) and not tracked(job, rel_of(job, os.path.join(target, 'f' * 100)))
+
+
+def test_a_move_into_a_folder_whose_subfolder_would_pass_the_limit_leaves_out_the_subfolder_with_one_line(job, capsys):
+	# pin: a folder's move to another parent, deep in the tree, puts its subfolder ss at 4,096 bytes ( the folder itself at 4,093, a file
+	# h in it at 4,095 ): the bound leaves ss out whole with one line naming it, none for the files under it, the version holds none of
+	# them, and the folder is renamed there with h
+	seed_monitor(job, {'a': 'a', 'D/ss/f1': 'f1', 'D/ss/f2': 'f2', 'D/h': 'h'})
+	deep = deep_folder(job, 4091)
+	run_backup(job)
+	target = os.path.join(deep, 'D')
+	os.rename(os.path.join(job.monitor, 'D'), target)
+	capsys.readouterr()
+	versions = backup(job, (rel_of(job, target) + '/', 'move', 'D/'))
+	assert not_backed_up(capsys) == {os.path.join(target, 'ss'): [LEFT_OUT]}
+	assert len(versions) == 2 and listed(versions[-1], job, target) == ['h'] and read_in(versions[-2], job, os.path.join(job.monitor, 'D', 'ss'), 'f1') == 'f1'
+	assert not any(tracked(job, rel_of(job, os.path.join(base, 'ss', name))) for base in (target, os.path.join(job.monitor, 'D')) for name in ('f1', 'f2'))
+	assert not tracked(job, rel_of(job, os.path.join(target, 'ss'))) and tracked(job, rel_of(job, os.path.join(target, 'h')))
+
+
+def test_a_deleted_folder_past_the_limit_itself_keeps_its_own_line_and_the_row_under_it_has_none(job, monkeypatch, capsys):
+	# pin ( R12 ): a vault spelled 102 bytes longer puts the folder at 4,096 bytes, and the file in it at 4,197, both past the limit. Their
+	# deletes in one batch are refused, as the version keeps them, with one line, the folder's, which covers all under it. A first batch
+	# records the vault's count, so that the growth scan, which would name the folder itself, is not due
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	file = os.path.join(folder, 'f' * 100)
+	write(file, 'kept')
+	run_backup(job)
+	longer = spelled_longer(job, 102)
+	# the version view oracle reads each version by path, and the longer spelling's V1 holds entries no path names
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	write(os.path.join(job.monitor, 'a'), 'a1')
+	backup(longer, ('a', 'modify'))
+	shutil.rmtree(folder)
+	write(os.path.join(job.monitor, 'a'), 'a2')
+	capsys.readouterr()
+	versions = backup(longer, (rel_of(job, file), 'delete'), (rel_of(job, folder) + '/', 'delete'), ('a', 'modify'))
+	assert not_backed_up(capsys) == {folder: [KEPT]}
+	assert len(versions) == 3 and tracked(longer, rel_of(job, file)) and tracked(longer, rel_of(job, folder) + '/')
