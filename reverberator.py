@@ -8626,6 +8626,32 @@ def lstat_in_version(path:str) -> os.stat_result:
 	except OSError as e:
 		raise VersionLookError(path, e) from e
 
+def look_in_version(call, path:str):
+	'''
+	call(path) (os.lstat or os.scandir) at the tree of a version a backup writes, an entry the step has just seen there (unfold()'s read of
+	the tree's folder, reached outside record() from the settle): an absence (ENOENT, ENOTDIR: a hand removed it since, the OSError it was)
+	stays as it is, any other error is a VersionLookError (spec 7), so the settle neither logs it as a folder's times that failed nor lets it
+	through as a traceback.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     look_in_version(os.lstat, folder).st_mode == os.lstat(folder).st_mode
+		...     try: look_in_version(os.scandir, os.path.join(folder, 'gone'))
+		...     except FileNotFoundError: print('gone')
+		True
+		gone
+		>>> def eio(path): raise OSError(errno.EIO, 'Input/output error', path)
+		>>> try: look_in_version(eio, '/tree/d')
+		... except VersionLookError as e: e.error.errno == errno.EIO
+		True
+	'''
+	try:
+		return call(path)
+	except (FileNotFoundError, NotADirectoryError):
+		raise
+	except OSError as e:
+		raise VersionLookError(path, e) from e
+
 class NotARealFolder(OSError):
 	'''What a backup would write or remove in a version lies behind a link there (see real_folders_to()).'''
 
@@ -14365,10 +14391,11 @@ class TreeWriter:
 		a forward link for each entry: nothing in that folder has changed, as the link still stood. It is built in staging, so
 		the previous version holds the link or the whole folder and nothing between. An entry whose forward text is too long
 		for a link (ENAMETOOLONG; about 800 levels down on f2fs, a fifth of that on xfs) is held real: a file or a link by a
-		hard link, a folder made real and unfolded in turn.
+		hard link, a folder made real and unfolded in turn. The tree's folder is looked at and listed through look_in_version(): a look that
+		fails otherwise than as an absence is a VersionLookError, which record() lets through as itself (spec 7).
 		'''
 		rel = rel.rstrip('/')
-		st = os.lstat(self.path(rel))
+		st = look_in_version(os.lstat, self.path(rel))
 		built = self.staged()
 		folders = []
 		# a list, as a tree may be deeper than the interpreter's stack
@@ -14378,7 +14405,7 @@ class TreeWriter:
 			os.mkdir(dest)
 			folders.append((self.path(here), dest))
 			links = 0
-			with os.scandir(self.path(here)) as entries:
+			with look_in_version(os.scandir, self.path(here)) as entries:
 				for entry in entries:
 					entry_rel, entry_dest = f'{here}/{entry.name}', os.path.join(dest, entry.name)
 					try:

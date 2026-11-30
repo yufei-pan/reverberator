@@ -2661,8 +2661,8 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how, exchange=True):
 	batch's writer goes by two renames from the start (asserted). The attempt fails with the line below, and commits nothing, every row
 	as it was: the spec's, naming the look's path (d/x, or d/x/new for the deeper folder) and the error, wherever the look is the first
 	step to meet the folder; on two renames with a real EACCES, a delete, a move or a folder to make records first, and record() lists
-	the unreadable folder (unfold(), a read, not a look), so its line is the one: "recording <rel> in <previous> failed: <error>", naming
-	the folder the listing met. Once the looks work again the next attempt (a full comparison, rolling the tree forward) commits it
+	the unreadable folder (unfold(), whose listing of the tree's folder is a look, fix round 3), so the spec's line names the folder the
+	listing met (d, or d/x for the deeper folder). Once the looks work again the next attempt (a full comparison, rolling the tree forward) commits it
 	right, and the version before reads as it did.
 	'''
 	seed_monitor(job, {'a.txt': 'a', 'd/x/f.txt': 'f', 'd/x/g.txt': 'g'})
@@ -2751,13 +2751,13 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how, exchange=True):
 	assert len(trees) == 1
 	tree = os.path.join(job.job_vault, trees[0])
 	if not exchange and how == 'eacces' and site in ('delete', 'move', 'folder_to_make', 'deeper_folder'):
-		# on two renames the batch's records come first, and one that cannot list the unreadable folder (unfold(): d, or d/x) fails as
-		# record() says it, naming that folder and the error, where on a vault with the exchange the replay's own look came first
-		rel = 'd/x/new' if site in ('folder_to_make', 'deeper_folder') else 'd/x/f.txt'
-		assert reason == f"recording {rel} in {v0} failed: {error}: '{tree}/{'/'.join(held_rel)}'", reason
+		# on two renames the batch's records come first, and one that cannot list the unreadable folder (unfold(): d, or d/x) fails with the
+		# spec's line, record() letting it through as itself (fix round 3), naming that folder, where on a vault with the exchange the
+		# replay's own look came first
+		path = os.path.join(tree, *held_rel)
 	else:
 		path = os.path.join(tree, *looked)
-		assert reason == f"cannot look at {path} in the version: {error}: '{path}'; the next attempt goes on with it", reason
+	assert reason == f"cannot look at {path} in the version: {error}: '{path}'; the next attempt goes on with it", reason
 	assert committed_versions(job) == [v0] and _rows(job) == rows
 	assert 'is not a real folder' not in out.out + out.err, 'a failed look was taken for a link or a file in a folder\'s place'
 	monkeypatch.undo()
@@ -2771,9 +2771,9 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how, exchange=True):
 _LOOK_SITES = ['delete', 'move', 'finished_copy', 'failed_copy', 'folder_to_make', 'deeper_folder']
 # the (site, exchange) cases that fail on f42e9c6 (fix round 2 of Task 5 ran them there): the deeper folder's look was a bare OSError (kind_at()),
 # and on two renames the records' looks too (record()'s and held_in_tree()'s kind_at() raised a plain OSError, which record() wrapped as
-# "recording ... failed", where the spec's line is the look's); with a real EACCES on two renames that wrap is the line (unfold() lists the
-# folder first), as it was
-_RED_ON_EACCES = {('deeper_folder', True)}
+# "recording ... failed", where the spec's line is the look's); with a real EACCES on two renames it was unfold()'s listing of the tree's
+# folder, a plain OSError that record() wrapped the same way (red on ca211d8 too: fix round 3 made it a look)
+_RED_ON_EACCES = {('deeper_folder', True), ('delete', False), ('move', False), ('folder_to_make', False), ('deeper_folder', False)}
 _RED_ON_EIO = {('delete', False), ('move', False), ('folder_to_make', False), ('deeper_folder', False), ('deeper_folder', True)}
 
 
@@ -2793,15 +2793,16 @@ def test_a_version_folder_that_cannot_be_looked_at_fails_the_attempt_and_drops_n
 	# dropped the row and left the file), a finished copy (finish_copies() dropped its row with the same false line, its partial file left
 	# in the version), a copy that failed, its source unreadable (its row dropped, as its destination looked gone), and a folder to be made
 	# under it (TreeWriter.make_folders(), whose look raised a bare PermissionError, a traceback). The cases here fail on f42e9c6: the
-	# deeper folder's look (make_folder()) raised a bare PermissionError
+	# deeper folder's look (make_folder()) raised a bare PermissionError, and, on two renames, unfold()'s listing of the unreadable folder
+	# was a plain OSError that record() wrapped ("recording ... failed"; red on ca211d8 too, as fix round 3 made that listing a look)
 	_a_version_look_fails(job, monkeypatch, capsys, site, 'eacces', exchange)
 
 
 @needs_unreadable
 @pytest.mark.parametrize('site, exchange', _look_cases(_RED_ON_EACCES, False))
 def test_a_version_folder_that_cannot_be_looked_at_fails_the_attempt_on_the_sites_that_held_before(job, poll_fast, monkeypatch, capsys, site, exchange):
-	# pin: the same sites, which pass on f42e9c6 as well: the strict looks of Tasks 4 and 5 (delete_path(), the move branch, make_folders(), finish_copies())
-	# and, on two renames, record()'s own line for the folder it cannot list (unfold()), stay as guards of the two kinds of vault, each case's line exact
+	# pin: the same sites, which pass on f42e9c6 as well: the strict looks of Tasks 4 and 5 (delete_path(), the move branch, make_folders(),
+	# finish_copies()) stay as guards of the two kinds of vault, each case's line exact
 	_a_version_look_fails(job, monkeypatch, capsys, site, 'eacces', exchange)
 
 
@@ -3037,3 +3038,74 @@ def test_a_look_at_the_new_version_of_a_pooled_hand_over_that_fails_raises_the_l
 	assert failed.value.path == str(new) and failed.value.error.errno == errno.EIO
 	monkeypatch.undo()
 	assert os.listdir(newest) == ['f'] and not os.path.lexists(new) and os.listdir(rv.staging_path(str(job_vault))) == []
+
+
+def _unfold_at_the_settle(tmp_path, monkeypatch, look, err, whole):
+	'''
+	WrittenFolders.settle() of the folder d, whose entry in the previous version is a forward link, so the writer unfolds it (ensure_real()
+	from folder_times(), or from folder_meta() when whole) and the tree's own lstat or listing of d (unfold(), look) fails with err. The
+	lstat fails only once held_in_tree() has looked at d (the settle's own look and that one pass), and a listing only of d. Returns the
+	folders and the tree's d.
+	'''
+	job_vault = tmp_path / 'vault' / 'job'
+	previous, tree, monitor = job_vault / 'V1--old', job_vault / 'V2--new', tmp_path / 'monitor'
+	for folder in (previous, tree / 'd', monitor / 'd'):
+		folder.mkdir(parents=True)
+	(tree / 'd' / 'f').write_text('f')
+	os.symlink(rv.forward_text('d', 'V2--new'), previous / 'd')
+	writer = rv.TreeWriter(str(tree), previous=str(previous), job_vault=str(job_vault))
+	folders = rv.WrittenFolders()
+	folders.add('d', whole=whole)
+	armed = []
+	if look == 'lstat':
+		real_held, real_lstat = rv.TreeWriter.held_in_tree, os.lstat
+		def held_in_tree(self, rel):
+			kind = real_held(self, rel)
+			armed.append(rel)
+			return kind
+		def lstat(path, *args, **kwargs):
+			if armed and isinstance(path, (str, bytes)) and os.fsdecode(path) == str(tree / 'd'):
+				raise OSError(err, os.strerror(err), path)
+			return real_lstat(path, *args, **kwargs)
+		monkeypatch.setattr(rv.TreeWriter, 'held_in_tree', held_in_tree)
+		monkeypatch.setattr(os, 'lstat', lstat)
+	else:
+		real_scandir = os.scandir
+		def scandir(path=None, *args, **kwargs):
+			if path is not None and os.fsdecode(path) == str(tree / 'd'):
+				raise OSError(err, os.strerror(err), path)
+			return real_scandir(path, *args, **kwargs)
+		monkeypatch.setattr(os, 'scandir', scandir)
+	return folders, writer, str(tree), str(monitor)
+
+
+@pytest.mark.parametrize('whole', [False, True], ids=['times', 'whole'])
+@pytest.mark.parametrize('look', ['lstat', 'scandir'])
+def test_a_look_at_the_tree_that_an_unfold_at_the_settle_makes_and_that_fails_raises_the_line(tmp_path, monkeypatch, look, whole):
+	# fix round 3 of Task 5 (Haiku re-review 2, 7): unfold() reads the tree's folder (an lstat, then a listing) and is reached by ensure_real()
+	# outside record(), from folder_times() and folder_meta() at the settle: an OSError there was logged by the settle as "Failed to copy the
+	# times" and the version committed with those times unset, or, from folder_meta(), a traceback. EIO (an error a test user cannot make for
+	# real): the spec's line, naming the tree's folder, and the attempt fails
+	folders, writer, tree, monitor = _unfold_at_the_settle(tmp_path, monkeypatch, look, errno.EIO, whole)
+	with pytest.raises(rv.VersionLookError) as failed:
+		folders.settle(tree, monitor, [], writer=writer)
+	assert failed.value.path == os.path.join(tree, 'd') and failed.value.error.errno == errno.EIO
+	assert failed.value.reason == f'cannot look at {failed.value.path} in the version: {failed.value.error}; the next attempt goes on with it'
+	assert folders.settled == []
+
+
+@pytest.mark.parametrize('whole', [False, True], ids=['times', 'whole'])
+@pytest.mark.parametrize('look', ['lstat', 'scandir'])
+def test_a_tree_folder_that_is_gone_at_the_unfold_of_the_settle_is_a_plain_error_as_before(tmp_path, monkeypatch, capsys, look, whole):
+	# pin: fix round 3 of Task 5: ENOENT at unfold()'s two reads of the tree's folder (a race: held_in_tree() has just seen it) keeps what it
+	# meant: an OSError, which the settle logs for a folder's times and lets through from folder_meta(); no VersionLookError
+	folders, writer, tree, monitor = _unfold_at_the_settle(tmp_path, monkeypatch, look, errno.ENOENT, whole)
+	capsys.readouterr()
+	if whole:
+		with pytest.raises(FileNotFoundError):
+			folders.settle(tree, monitor, [], writer=writer)
+	else:
+		assert folders.settle(tree, monitor, [], writer=writer) == []
+		out = capsys.readouterr()
+		assert f'Failed to copy the times of {os.path.join(monitor, "d")} onto {os.path.join(tree, "d")}: ' in out.out + out.err
+	assert folders.settled == []
