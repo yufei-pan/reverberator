@@ -674,9 +674,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     V10 could not hold, V99 what V100 could not); every other backup only compares two numbers for it, but at a folder's
     move to a longer place (a longer name, or another parent: longer in bytes) that the version makes by a rename (a move
     it copies never reaches this): what the new place would put past the limit is left out at its old place before the
-    rename, which costs one range query when the stored paths under it fit, and its line is the one the backup's check of
-    the moved folder logs, from the tree (when that folder cannot be listed, its UNREADABLE line comes instead, and the next
-    check that can list it logs the entry's). An entry that a digit's backup leaves out and the same backup also moves
+    rename, which costs one range query when the stored paths under it fit, and its line is the one the backup's own copy of
+    the moved folder logs when the rename falls back to a copy (the same words), or else the backup's check of it logs, from
+    the tree (when that folder cannot be listed, its UNREADABLE line comes instead, and the next check that can list it
+    logs the entry's). An entry that a digit's backup leaves out and the same backup also moves
     (itself, or a folder above it) is copied at its new place where that fits, not renamed. A vault moved to a longer
     path, or its Vault Path spelled longer, lengthens every version at once, so nothing is left out first, unless the same
     backup gains a digit:
