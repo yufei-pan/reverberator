@@ -8397,7 +8397,7 @@ def growth_due(manifest:'VaultManifest', version_path:str) -> bool:
 	number, path_bytes = recorded
 	return number != vault_version_number(os.path.basename(os.path.normpath(version_path))) - 1 or next_version_bytes(version_path) > path_bytes
 
-def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int, gone:set = frozenset(), moved:set = frozenset()) -> tuple:
+def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int, gone:set = frozenset()) -> tuple:
 	'''
 	(leave, past), two lists of rels (a folder's ending with /) in stored path order: what the growth scan of a batch (growth_due())
 	does with the rows whose own path passes the limit at version_bytes, the replay's length rule (the version after the one written,
@@ -8409,12 +8409,13 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	- leave: each other topmost candidate with no row of past at or under it, to be left out of the version written before the
 	  replay. A candidate subtree holding a row of past stays whole, as its record would walk that row (hard_link_tree() on two
 	  renames).
-	gone and moved are the rels (no trailing /) the batch deletes and moves away: their entries take them out of their place, so
-	every row at one of moved, and every row strictly under a folder of gone or of moved, is in neither list (a line would name a
-	path that is gone from the tree, a source left out would lose its rename, and the replay's rm -rf of a deleted folder removes a
-	row already past under it by its short path). The rows under a folder moved away are Task 4's: its bound measures them at the
-	target. A row of gone that is itself past keeps its line (delete_path() keeps it, under the same key), and one that is not is
-	left out by nothing here.
+	gone is the rels (no trailing /) the batch deletes: their entries take them out of their place, so every row strictly under a
+	folder of gone is in neither list (a line would name a path that is gone from the tree, and the replay's rm -rf of a deleted
+	folder removes a row already past under it by its short path). A row of gone that is itself past keeps its line (delete_path()
+	keeps it, under the same key), and one that is not is left out by nothing here. What the batch moves is not looked at: a row it
+	moves away, or one under a folder it moves, is taken at its place in the version like any other. Left out there, it is measured
+	again where it lands, by its move, which copies it, or by the batch's verification; already past, it stays there, as the rename
+	that would move it fails at its record.
 
 	Examples:
 		>>> a, b, c, g, n, p = 'a' * 95, 'b' * 95 + '/', 'c/', 'g/', 'n/', 'p' * 96 + '/'
@@ -8426,37 +8427,35 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 		...         manifest.add(rel)
 		...     # a rel passes the limit at version_bytes 4,000 past 94 bytes, and at kept_bytes 3,999 past 95
 		...     plain = growth_selection(manifest, 4000, 3999)
-		...     batch = growth_selection(manifest, 4000, 3999, gone={'g'}, moved={a.rstrip('/'), 'n'})
+		...     batch = growth_selection(manifest, 4000, 3999, gone={'g'})
 		...     manifest.close()
 		>>> # b holds a row already past, so it stays whole; p is past, and covers p/y; a file beside a past one is left out
 		>>> plain == ([a, c + 'e' * 93, g + 'h' * 93, n + 'k' * 93], [b + 'x', c + 'q' * 94, g + 'z' * 94, p])
 		True
-		>>> # a moved away, n/k under a folder moved away, and g/h and the past g/z under a folder deleted are in neither list
-		>>> batch == ([c + 'e' * 93], [b + 'x', c + 'q' * 94, p])
+		>>> # g/h and the past g/z, under a folder deleted, are in neither list
+		>>> batch == ([a, c + 'e' * 93, n + 'k' * 93], [b + 'x', c + 'q' * 94, p])
 		True
 	'''
 	candidates = [rel for rel in manifest.paths_longer_than(PATH_LIMIT - 1 - version_bytes) if vault_path_too_long(version_bytes, rel, False)]
-	if gone or moved:
-		def below_taken(rel):
-			# rel is strictly under a folder the batch deletes or moves away, or is itself a row it moves away
+	if gone:
+		def below_gone(rel):
+			# rel is strictly under a folder the batch deletes
 			rel = rel.rstrip('/')
-			if rel in moved:
-				return True
 			while True:
 				rel = rel.rpartition('/')[0]
 				if not rel:
 					return False
-				if rel in gone or rel in moved:
+				if rel in gone:
 					return True
-		candidates = [rel for rel in candidates if not below_taken(rel)]
+		candidates = [rel for rel in candidates if not below_gone(rel)]
 	return leave_or_stay(candidates, kept_bytes, gone)
 
 def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset()) -> tuple:
 	'''
 	(leave, past) of candidates, the rels (a folder's ending with /) of a length rule's rows, in stored path order: growth_selection()'s
-	rule, which leave_out_moved() applies to the rows of a folder moved to a longer place. past is each topmost candidate already past the
-	limit at kept_bytes (the version written), named and staying; leave is each other topmost candidate with no row of past at or under
-	it, a folder holding one staying whole. A topmost candidate of gone, which is not itself past, is in neither list.
+	rule. past is each topmost candidate already past the limit at kept_bytes (the version written), named and staying; leave is each
+	other topmost candidate with no row of past at or under it, a folder holding one staying whole. A topmost candidate of gone, which
+	is not itself past, is in neither list.
 
 	Examples:
 		>>> # at 4,090 bytes a name of 5 is past the limit, one of 4 is not: a/ holds a past row, so it stays whole
@@ -14914,9 +14913,12 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	When the version's path grows (growth_due(): the next number gains a digit, the vault is moved or spelled longer, or no count or an
 	older release's is recorded), the growth scan runs first, in the manifest's transaction (growth_selection()): each topmost row the
 	version after backup_folder's could not hold is left out of backup_folder as a delete removes it, its record joining the replay's
-	first ones, with its NOT BACKED UP line (left out of this version), unless the batch deletes it or moves it away; each topmost row
-	backup_folder already holds past the limit stays, with its own line (this version keeps it, past the limit), and so does all of a
-	subtree holding one (spec section 1).
+	first ones, with its NOT BACKED UP line (left out of this version) while the monitored tree holds something there, unless the batch
+	deletes it; each topmost row backup_folder already holds past the limit stays, with its own line (this version keeps it, past the
+	limit), and so does all of a subtree holding one (spec section 1). The scan takes every row at its place in the version, whatever the
+	batch moves: a row it leaves out there, that the batch also moves, is measured again where it lands, by its move or by the
+	verification. A folder's move to a longer place in bytes, which the version makes by a rename, is bounded first (leave_out_moved()):
+	each topmost row the target could not hold is left out at its old place, and its line is the verification's.
 
 	With touched (touched_scopes() of the batch's raw events), the replay is verified once its copies are in place: the
 	touched scopes are compared with the monitored tree (compare_scopes(), its paused inner mounts keeping their
@@ -15478,22 +15480,29 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			verified.extend(applied_fixes(missing_entries, copied))
 	def growth_scan():
 		# the rows the growth of the version's path puts past the limit: what this version can still reach is left out before the replay,
-		# what it already holds past it is named and stays ( growth_selection() ). the rows the batch deletes or moves away are its own
-		# entries' to take out
-		nonlocal scan_due
-		scan_due = growth_due(manifest,backup_folder)
-		if not scan_due:
+		# what it already holds past it is named, at its place in the version, and stays ( growth_selection() ). the rows the batch deletes
+		# are its own entries' to take out
+		if not growth_due(manifest,backup_folder):
 			return []
-		moved = {os.path.relpath(values.source_path,monitor_path) for values in backup_entries.values() if values.event == 'move'}
-		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone,moved)
+		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone)
 		for rel in past:
 			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,True,past=True)
+		for rel in leave:
+			# its line, unless the tree holds nothing there any more ( the batch moved it away: its place there is measured by the move, or
+			# by the verification )
+			path = os.path.join(monitor_path,rel.rstrip('/'))
+			try:
+				os.lstat(path)
+			except (FileNotFoundError, NotADirectoryError):
+				continue
+			except OSError:
+				pass
+			report_path_too_long(monitor_path if job_name is None else job_name,path,reported,False)
 		return leave
-	def leave_out_grown(leave,mcae,landed=lambda rel: rel):
+	def leave_out_grown(leave,mcae):
 		# each left out as the replay's delete removes it ( delete_path() ), recorded first with the replay's own records, and waited
-		# for before the replay, which may write at its place; its rel goes to growth_left, no entry of the batch recording its fate
-		# ( a delete of its place is dropped as untracked before the replay ), and its line names the monitored path at landed( rel ),
-		# where it would be. landed( rel ) None is a row with no place in the tree to name ( leave_out_moved() ): no line
+		# for before the replay, which may write at its place; its rel goes to growth_left, as no entry of the batch records its fate.
+		# its line is its caller's ( growth_scan() ), or the verification's ( leave_out_moved() )
 		for rel in leave:
 			is_dir = rel.endswith('/')
 			written.wrote_in(rel)
@@ -15503,38 +15512,25 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			else:
 				manifest.discard(rel)
 			growth_left.append(rel)
-			at = landed(rel)
-			if at is not None:
-				report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,at.rstrip('/')),reported,False)
 		if leave:
 			wait_for_async_commands(mcae)
 	def leave_out_moved(source_rel,target_rel,mcae):
-		# a folder moved to a longer place ( in bytes ), or in a batch whose growth scan was due ( which takes the rows under a folder
-		# moved away out of its lists ): each topmost row the rename would put past the limit at its target, in the next version, is left
-		# out at its source place first, as the growth scan leaves out, with no record of its own ( replay_ops() recorded the move's
-		# source whole ), and named at its target. the rows are chosen as the scan chooses ( leave_or_stay() ): each topmost row already past
-		# at its source, as the version written holds it, cannot be removed by path, so it is named at its target, where it fits or not, and
-		# stays, and a folder holding one stays whole, not left out ( its record would walk that row ). a row left out always goes to
-		# growth_left; its line, which names the monitored path at its target, comes only when the tree holds something there now ( the
-		# batch may have deleted the entry, or moved it away again: a line would name a path that is gone ). a rename with room costs one
-		# range query: the bound, the longest row under the source at the target and at the source ( a stored path is never shorter than
-		# its bytes, so it bounds them )
+		# a folder moved to a longer place ( in bytes ): each topmost row the rename would put past the limit at its target, in the next
+		# version, is left out at its source place first, as the growth scan leaves out, with no record of its own ( replay_ops() recorded
+		# the move's source whole ). it logs no line: the batch's verification walks both ends of a folder's move ( touched_scopes() ) and
+		# logs the line of each entry the version lacks at the target, from the tree as it stands. a rename with room costs one range
+		# query: the bound, the longest row under the source at the target ( a stored path is never shorter than its bytes, so it bounds them )
 		source, target = as_folder_entry(source_rel), as_folder_entry(target_rel)
-		if len(os.fsencode(target)) <= len(os.fsencode(source)) and not scan_due:
+		if len(os.fsencode(target)) <= len(os.fsencode(source)):
 			return
 		grows = len(storable_name(target).encode()) - len(storable_name(source).encode())
-		if max(version_bytes + 1 + grows,kept_bytes + 1) + manifest.longest_under(source) <= PATH_LIMIT:
+		if version_bytes + 1 + grows + manifest.longest_under(source) <= PATH_LIMIT:
 			return
-		def at_target(rel):
-			return target + rel[len(source):]
-		def landed(rel):
-			# its monitored path at the target, None when the tree holds nothing there
-			at = at_target(rel)
-			return at if os.path.lexists(os.path.join(monitor_path,at.rstrip('/'))) else None
-		leave, past = leave_or_stay([rel for rel in manifest.iter_under(source) if vault_path_too_long(kept_bytes,rel,False) or vault_path_too_long(version_bytes,at_target(rel),False)],kept_bytes)
-		for rel in past:
-			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,at_target(rel).rstrip('/')),reported,True,past=True)
-		leave_out_grown(leave,mcae,landed)
+		leave = []
+		for rel in manifest.iter_under(source):
+			if not (leave and leave[-1].endswith('/') and rel.startswith(leave[-1])) and vault_path_too_long(version_bytes,target + rel[len(source):],False):
+				leave.append(rel)
+		leave_out_grown(leave,mcae)
 	mcae = None
 	# copies queued on mcae, put in place by each wait for it
 	pending = []
@@ -15542,8 +15538,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	removals = []
 	# the rels the growth scan and the bound of a move left out of the version, a folder's ending with /
 	growth_left = []
-	# whether the growth scan ran for this batch ( growth_due(), asked once by growth_scan() )
-	scan_due = False
 	# the rels ( no trailing / ) the batch deletes: the growth scan's, and delete_path()'s for its lines, with the verification's deletes
 	# once it finds them ( verify() )
 	gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete'}
