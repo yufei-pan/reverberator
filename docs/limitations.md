@@ -686,13 +686,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     version at once) stays, and a folder holding one is kept whole, not left out at a digit: the backup that next looks
     for growth names it once, at its place in the version, a folder covering all below it, with `reverberator job <name>
     NOT BACKED UP: <path>: its path in the vault would be longer than Linux takes (4,095 bytes); this version keeps it,
-    past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder fails the
+    past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the
     job's backups until it is removed from the vault by hand`; its delete leaves it in the newest version, with its line
     ending `this version keeps it`, and makes no version of its own; and a change reaching
     its folder, or the roll-forward of a batch cut after its hand-over, can fail every backup of the job until it is
-    removed from the vault by hand: which changes do depends on the change (a rename of a folder above it, a delete or a
-    change inside one), on the vault (two renames, or one) and on the longest link its filesystem takes (XFS refuses link
-    text of 1,024 bytes and up; ext4 and f2fs take up to 4,095). So can
+    removed from the vault by hand: whether a given change does so depends on the change (a rename or a delete of a folder
+    above it, a delete or a change inside one), on the vault (two renames, or one) and on the longest link its filesystem
+    takes. So can
     an entry that no row of the vault database tracks when a digit puts it past the limit, which the scan cannot see: a
     move's copy fallback leaves one only where its batch's sweep could not list its folder (with its error line), or
     where a folder above it in the version is not a real folder (with its `Not removing <path>: a folder above it in the
