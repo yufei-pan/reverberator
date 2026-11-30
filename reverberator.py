@@ -8630,7 +8630,7 @@ def look_in_version(call, path:str):
 	'''
 	call(path) (os.lstat or os.scandir) at the tree of a version a backup writes, an entry the step has just seen there (unfold()'s read of
 	the tree's folder, reached outside record() from the settle): an absence (ENOENT, ENOTDIR: a hand removed it since) and a path past the
-	limit (ENAMETOOLONG: a folder below an entry that is already past it, which no attempt can read, spec 1) stay the OSError they were, which
+	limit (ENAMETOOLONG: an entry already past it, or a folder below one, which no attempt can read, spec 1) stay the OSError they were, which
 	the settle logs and goes on from (the batch commits), and record() names; any other error is a VersionLookError (spec 7), so the settle
 	neither logs it as a folder's times that failed nor lets it through as a traceback.
 
