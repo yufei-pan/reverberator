@@ -69,8 +69,8 @@ its questions Q20 to Q23 are decided, each on its recommended option (chief's de
 is written (`plans/2026-11-22-r0557.md`, 20 tasks, on those options: a table at its top and a [Q<n>] mark on each task
 say what another answer would change). Building since 2026-11-28 on branch `r0557` (worktree `.worktrees/r0557`, from main 446f4a5) by
 subagent-driven development; its ledger is the git-ignored `.superpowers/sdd/2026-11-22-r0557/progress.md` there. Done:
-Tasks 1 and 2 (the walk; the length rule counts the next version), each reviewed and fixed; Task 3 (the growth scan) built
-(5d936d2) and reviewed, its fix round next (a docs clause, small items), then Tasks 4 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+Tasks 1 to 3 (the walk; the length rule counts the next version; the growth scan, 5d936d2 and its fix 4b2cc5d), each
+reviewed and fixed; Task 4 (the bound at a folder move) next, then Tasks 5 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
