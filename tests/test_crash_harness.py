@@ -1182,8 +1182,8 @@ def test_a_cut_at_each_step_of_the_growth_scans_leave_out_rolls_forward(tmp_path
 def renamed_longer_vault(root):
 	'''
 	V0, beside a file whose path is 4,095 bytes in each version of one digit; then its folder renamed one byte longer in the monitored
-	tree, for batch 1, whose bound leaves the file out of V1 at its old place before the rename. (job, the vault's template as V0 left it,
-	batch 1's raw events, {version number: what it must hold}).
+	tree, for batch 1, whose bound leaves the file out of V1 at its old place before the rename. (job, the file's rel at its old place and
+	at the target, the vault's template as V0 left it, batch 1's raw events, {version number: what it must hold}).
 	'''
 	job = create_job(root)
 	os.makedirs(job.job_vault, exist_ok=True)
@@ -1198,16 +1198,21 @@ def renamed_longer_vault(root):
 	target = folder + 'x'
 	os.rename(os.path.join(job.monitor, folder), os.path.join(job.monitor, target))
 	raw = list(raw_events(job.monitor, [(True, 'move', target, folder)]))
-	expected[1] = {key: view for key, view in snapshot_tree(job.monitor).items() if key != os.path.join(target, os.path.basename(rel))}
-	return job, template, raw, expected
+	moved = os.path.join(target, os.path.basename(rel))
+	expected[1] = {key: view for key, view in snapshot_tree(job.monitor).items() if key != moved}
+	return job, (rel, moved), template, raw, expected
 
 
 def test_a_cut_at_each_step_of_a_longer_renames_leave_out_rolls_forward(tmp_path):
 	# VM, as root (the root record): a batch whose folder rename one byte longer would put a file at 4,096 bytes, cut before each of its
 	# mutating calls (the move's records into V0, the bound's removal of the file at its old place, the rename, the commit's) and retried as
 	# a restart does: the retry commits, V1 holds the renamed folder without the file and no row for it, V0 reads it at its old place, and
-	# each list and row is right
-	job, template, raw, expected = renamed_longer_vault(str(tmp_path))
+	# each list and row is right, on the mount REVERB_CRASH_ROOT names, as prepared() does, when one is set
+	place = os.environ.get('REVERB_CRASH_ROOT')
+	root = tempfile.mkdtemp(prefix='reverb-crash-', dir=place) if place else str(tmp_path)
+	if place:
+		ROOTS.append(root)
+	job, rels, template, raw, expected = renamed_longer_vault(root)
 	def work():
 		return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), GROWTH_OPTIONS, touched=rv.touched_scopes(deque(raw), job.monitor),
 			matched_since=time.time_ns())
@@ -1231,7 +1236,15 @@ def test_a_cut_at_each_step_of_a_longer_renames_leave_out_rolls_forward(tmp_path
 		if again.error is not None or again.committed is not True:
 			wrong.append((point, 'the retry', again))
 			continue
+		manifest = rv.VaultManifest(job.job_vault)
+		try:
+			# rows_match_vault() reads only the rows that have a kind: no row for the file, at its old place or at the target
+			tracked = [rel for rel in rels if manifest.lookup(rel) is not None]
+		finally:
+			manifest.close()
 		problems = check_vault(job.job_vault, expected, set()) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+		if tracked:
+			problems.append(f'{[rel[-20:] for rel in tracked]} still tracked')
 		if problems:
 			wrong.append((point, problems[:8]))
 	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
