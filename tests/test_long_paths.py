@@ -1199,3 +1199,16 @@ def test_at_v8_a_move_of_a_folder_holding_an_entry_at_4095_bytes_in_v9_to_a_name
 	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
 	assert len(versions) == 10 and listed(versions[-1], job, target) == [] and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
 
+
+
+def test_a_delete_of_an_entry_past_the_limit_beside_its_top_folders_delete_has_no_line(job, monkeypatch, capsys):
+	# fails on af2f337 (R12): the file's own delete is refused, as it is past the limit in V10, and logged "this version keeps it", then
+	# the delete of the folder at the top of its path, recorded by one exchange, removes it with all under it. Under a folder the batch
+	# deletes, a row's refused delete has no line, and the version lacks the folder
+	folder, file = held_at_4096_in_v10(job, monkeypatch)
+	top = os.path.join(job.monitor, rel_of(job, folder).split('/')[0])
+	shutil.rmtree(top)
+	capsys.readouterr()
+	versions = backup(job, (rel_of(job, file), 'delete'), (rel_of(job, top) + '/', 'delete'))
+	assert not_backed_up(capsys) == {}
+	assert len(versions) == 12 and not os.path.lexists(os.path.join(versions[-1], rel_of(job, top))) and not tracked(job, rel_of(job, file))

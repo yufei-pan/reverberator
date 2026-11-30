@@ -14947,15 +14947,15 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# this one, where its removal reaches the entry now ( kept_bytes )
 	version_bytes = length_rule_bytes(backup_folder,pool_guard,os.path.dirname(backup_folder),after=1)
 	kept_bytes = length_rule_bytes(backup_folder,pool_guard,os.path.dirname(backup_folder),after=0)
-	def left_out(rel,in_place,kept=False):
+	def left_out(rel,in_place,kept=False,line=True):
 		# whether the length rule leaves the entry at rel out, before anything is written for it, with its line once per batch. one the
 		# version keeps ( a delete: its removal by path would fail ) is measured by its own path in this version, as nothing is copied
 		# to it, and so is one written in place ( in_place: a folder, made where it stands, or a file whose attributes may be synced onto
 		# the version's own entry ); any other by its copy's temporary path too. a delete says the version keeps what it holds only when
-		# it holds something there: a move's source the version never held has nothing to keep
+		# it holds something there: a move's source the version never held has nothing to keep. line False leaves it with none
 		if not vault_path_too_long(kept_bytes if kept else version_bytes,rel,not (in_place or kept)):
 			return False
-		if not (kept and not manifest.tracks(rel)):
+		if line and not (kept and not manifest.tracks(rel)):
 			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,kept)
 		return True
 	def renamed_in_place(source_rel,target_rel):
@@ -15076,8 +15076,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		if relative_path in ('', '.'):
 			backuperTeeLogToTl(path=vault_real_path,error=True,message='Attempting to remove the version itself, skipping')
 			return
-		if left_out(relative_path,isDir,kept=True):
-			# its removal by path would fail: the tree keeps the entry, and its row
+		if left_out(relative_path,isDir,kept=True,line=not under_gone(relative_path)):
+			# its removal by path would fail: the tree keeps the entry, and its row. under a folder the batch deletes it has no line, as that
+			# folder's removal takes it, or, past the limit itself, keeps it with its own line, which covers all under it
 			return
 		if not real_folders_to(backup_folder,relative_path,missing_ok=True):
 			in_place = file_in_place_of_folder(backup_folder,relative_path)
@@ -15113,6 +15114,13 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				# we just remove the file
 				writer.remove_queued(relative_path,False,mcae,removals)
 			manifest.discard(relative_path)
+	def under_gone(rel):
+		# whether a folder above rel is among the batch's deletes
+		while '/' in rel:
+			rel = rel.rpartition('/')[0]
+			if rel in gone:
+				return True
+		return False
 	def delete_and_copy(isDir,source_real_path,relative_path,vault_real_path,moved_from_vault_path,moved_from_relative_path,mcae):
 		# a move that cannot be renamed in the version: what its source holds there goes, then the monitored entry is
 		# copied to its place. the delete is waited for first, as the place can lie under the source ( mv P x/Q; mv x/Q
@@ -15458,7 +15466,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		scan_due = growth_due(manifest,backup_folder)
 		if not scan_due:
 			return []
-		gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete'}
 		moved = {os.path.relpath(values.source_path,monitor_path) for values in backup_entries.values() if values.event == 'move'}
 		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone,moved)
 		for rel in past:
@@ -15518,6 +15525,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	growth_left = []
 	# whether the growth scan ran for this batch ( growth_due(), asked once by growth_scan() )
 	scan_due = False
+	# the rels ( no trailing / ) the batch deletes: the growth scan's, and delete_path()'s for its lines
+	gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete'}
 	try:
 		manifest.begin()
 		backuperTeeLogToTl(path=monitor_path,message='Tracking {} files and {} folders'.format(*manifest.counts()))
