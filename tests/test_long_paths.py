@@ -1122,8 +1122,8 @@ def test_on_a_pool_a_longer_branch_added_between_batches_runs_no_scan(job, fake_
 def test_on_a_pool_a_row_past_only_by_the_pools_surplus_under_a_folder_renamed_longer_is_left_out_at_its_source_with_its_line_at_the_target(job, fake_pool, tmp_path, monkeypatch, capsys):
 	# fails with fix round 4's skip in leave_out_moved()'s loop ( 698b69e: a row past the limit at kept_bytes is passed over ): kept_bytes
 	# holds the pool's surplus, so the row, past only because a disk with a longer path joined the pool ( the vault still reaches it, as
-	# mergerfs looks an entry up disk by disk, and growth_due() leaves it out: no scan, no line ), counted as already past, the rename took
-	# it to a path 4,096 bytes and more in the next version, and the batch committed it there with no line. The bound has no rule of its own
+	# mergerfs looks an entry up disk by disk, and growth_due() leaves it out: no scan, no line ), was counted as already past; the rename
+	# took it to a path 4,096 bytes and more in the next version, and the batch committed it there with no line. The bound has no rule of its own
 	# for a row already past: it is left out at its source place like any row the target could not hold, the version holds nothing of it at
 	# the folder's source or its target, the version before keeps it, and the batch's verification logs its line at the target
 	branches = fake_pool.add(job.vault, ['a', 'b'])
@@ -1642,9 +1642,9 @@ def test_a_folder_holding_an_entry_already_past_renamed_longer_when_no_scan_is_d
 	# fails on 4e5750b ( HC1, on a vault with rename exchange ): the scan of an earlier batch named the file already past the limit ( a vault
 	# spelled one byte longer ), at its place; a later batch, whose scan is not due, renames its folder one byte longer. The bound of 4e5750b
 	# named the file a second time, at the target. Only the scan names a row already past, once: this batch logs no line, and the batch
-	# fails at the bound's leave-out's own record of the file, which reaches it by its path in the version, past the limit ( on every
-	# vault; the call in it that meets the path, and so the path its error names, depends on the vault filesystem's link limit ), the
-	# failure naming the file
+	# fails at the bound's leave-out's own record of the file, which reaches it by its path in the version, past the limit ( on a vault
+	# with one rename, the test's; on two renames the batch's first record of the moved folder fails first, on the same path; the call
+	# that meets the path depends on the vault filesystem's link limit ), the failure naming the file
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	file = os.path.join(folder, 'f' * 100)
@@ -1669,9 +1669,9 @@ def test_a_row_already_past_under_a_folder_renamed_longer_is_named_once_by_the_s
 	# the skip passed over a row a pool's disk still reaches and the rename then put it past the limit, with no line ): the file is past the
 	# limit where it stands ( a vault spelled one byte longer, so 4,096 bytes ) in a folder renamed one byte longer, which fits at its target,
 	# in the batch whose scan is due. The bound has no rule of its own for a row already past: it selects the file like any row the target
-	# could not hold, and its leave-out's own record of the file reaches it by its path in the version, past the limit, and fails ( on
-	# every vault; the call in it that meets the path, and so the path its error names, depends on the vault filesystem's link
-	# limit ). The scan names
+	# could not hold, and its leave-out's own record of the file reaches it by its path in the version, past the limit, and fails ( on a
+	# vault with one rename, the test's; on two renames the batch's first record of the moved folder fails first, on the same path; the
+	# call that meets the path depends on the vault filesystem's link limit ). The scan names
 	# the file PAST once, at its place; the bound logs nothing ( its line is the verification's, never reached ), the row stays tracked, no
 	# version is made, and the failure names the file
 	seed_monitor(job, {'a': 'a'})
@@ -1689,7 +1689,7 @@ def test_a_row_already_past_under_a_folder_renamed_longer_is_named_once_by_the_s
 	with pytest.raises(rv.JobFailure, match='recording') as failure:
 		as_daemon(longer, (target + '/', folder))
 	assert not_backed_up(capsys) == {file: [PAST]}
-	# the leave-out's own record of the file, the same on XFS and tmpfs
+	# the failing record is the leave-out's own record of the file, the same on XFS and tmpfs
 	assert str(failure.value).startswith(f'recording {rel_of(job, file)} in ')
 	assert tracked(longer, rel_of(job, file)) and committed_versions(longer) == versions
 
