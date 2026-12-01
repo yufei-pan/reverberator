@@ -1,13 +1,15 @@
 import fcntl
 import os
 import shutil
+import time
 from collections import OrderedDict, deque
 import pytest
 import TSVZ
 import reverberator as rv
 from tests.crash_batches import backup_events
 from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version
-from tests.test_long_paths import deep_folder, rel_of
+from tests import version_view_ground_truth as view_truth
+from tests.test_long_paths import deep_folder, rel_of, spelled_longer
 
 pytestmark = pytest.mark.unit
 
@@ -1047,6 +1049,31 @@ def test_a_move_not_applied_from_a_source_the_version_never_held_lists_no_delete
 	assert len(backup(job, ('a', 'modify'), (rel_of(job, target), 'move', 'x'))) == 2
 	assert listed_rows(job) == [('modify', os.path.join(job.monitor, 'a'))]
 	assert hist(job, 'x') == [] and listed_changes(job, 'x').row is None
+
+
+def test_a_move_applied_by_the_fallback_from_a_source_the_rule_keeps_reads_as_a_create(job, monkeypatch):
+	# fails on 88228ae: x ( a file the version holds at 4,095 bytes, put there by a rename: a copy's temporary name would pass the limit ) is
+	# moved to y in a version whose path is 2 bytes longer, so its row is past the limit at the version written: renamed_in_place() refuses
+	# it and the fallback's delete keeps its row and file. y's copy lands, so the move was judged applied and listed as x -> y, while the
+	# version still holds x. The fallback removed no row at the source, so the list names the create of y: history of y says created
+	seed_monitor(job, {'a': 'a', 'x': 'x'})
+	folder = deep_folder(job, 4093)
+	run_backup(job)
+	held = os.path.join(folder, 'x')
+	os.rename(os.path.join(job.monitor, 'x'), held)
+	assert len(backup(job, (rel_of(job, held), 'move', 'x'))) == 2
+	assert row_there(job, rel_of(job, held))
+	longer = spelled_longer(job, 2)
+	target = os.path.join(job.monitor, 'y')
+	os.rename(held, target)
+	# the version view oracle reads the longer version's paths, past what the system takes: it stands aside for this batch
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	assert len(backup(longer, ('y', 'move', rel_of(job, held)))) == 3
+	# x is where it was, in the version's real folder ( 4,095 bytes ), which the link's spelling cannot name
+	assert os.path.lexists(os.path.join(versions(job)[-1].path, rel_of(job, held))) and os.path.lexists(os.path.join(versions(job)[-1].path, 'y'))
+	assert row_there(longer, rel_of(job, held)) and row_there(longer, 'y')
+	assert listed_rows(longer) == [('create', target)]
+	assert labels(hist(longer, 'y')) == [(2, 'created')]
 
 
 @needs_unreadable
