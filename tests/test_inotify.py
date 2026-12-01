@@ -1250,8 +1250,8 @@ def test_a_change_of_the_roots_own_metadata_alone_makes_a_version_holding_it(job
 def test_a_chmod_of_the_root_and_a_file_written_in_one_batch_make_one_version_naming_both(job, poll_fast, monkeypatch):
 	# fails on f9a54df: the root was checked only where the batch had no entries, so the version of the file's write held the root's new mode
 	# in its record but no line of the change and no root row (the top folder's history read "1 created", not "attributes changed"). Now
-	# the check comes wherever the batch holds the root's event, with entries or not: one version, one INFO line, the file's row, then the
-	# root's
+	# the batch's reading of the root is compared wherever it makes a version, with entries or not: one version, one INFO line, the file's
+	# row, then the root's
 	from tests.test_restore_in_place import root_meta_store
 	from tests.test_restore_lock import _logged_lines
 	root_meta_store(monkeypatch)

@@ -1268,7 +1268,7 @@ def test_a_record_of_a_root_dated_before_1970_encodes_and_decodes(tmp_path):
 	version.mkdir()
 	os.utime(root, ns=(meta.atime_ns, meta.mtime_ns))
 	if ROOT:
-		assert rv.record_root_meta(str(root), str(version))[0]
+		assert rv.record_root_meta(str(root), str(version))
 		got = rv.load_root_meta(str(version))
 		assert got is not None and got.mtime_ns == meta.mtime_ns
 		dest = tmp_path / 'made'
@@ -1320,16 +1320,16 @@ def test_a_record_that_cannot_be_written_logs_once_per_job_and_says_when_it_work
 	version = os.path.join(job.root, 'V')
 	os.mkdir(version)
 	for _ in range(3):
-		assert not rv.record_root_meta(job.monitor, version)[0]
+		assert not rv.record_root_meta(job.monitor, version)
 	assert len(text()) == 1 and 'Cannot keep the metadata' in text()[0]
 	assert [kwargs.get('error') for args, kwargs in lines][-1] is True
 	failing[0] = False
-	assert rv.record_root_meta(job.monitor, version)[0] and rv.record_root_meta(job.monitor, version)[0]
+	assert rv.record_root_meta(job.monitor, version) and rv.record_root_meta(job.monitor, version)
 	assert len(text()) == 2 and 'again' in text()[1] and not lines[-1][1].get('error')
 	# failing again is news again; the root changes first, as an equal record is not written again
 	os.chmod(job.monitor, 0o750)
 	failing[0] = True
-	assert not rv.record_root_meta(job.monitor, version)[0]
+	assert not rv.record_root_meta(job.monitor, version)
 	assert len(text()) == 3 and 'Cannot keep the metadata' in text()[2]
 	rv.ROOT_META_TROUBLE.clear()
 
@@ -1350,7 +1350,7 @@ def test_a_root_whose_attributes_do_not_fit_gets_a_record_without_them_and_one_l
 	os.mkdir(version)
 	assert len(rv.encode_root_meta(rv.RootMeta(0, 0, 0, 0, 0, {'user.big': b'x' * 3000}))) > 3500
 	for _ in range(3):
-		assert rv.record_root_meta(job.monitor, version)[0]
+		assert rv.record_root_meta(job.monitor, version)
 	got = rv.load_root_meta(version)
 	assert got.xattrs == {} and got.mode == 0o750
 	said = [kwargs for args, kwargs in lines if 'do not fit' in kwargs.get('message', '')]
@@ -1372,7 +1372,7 @@ def test_a_trimmed_record_that_cannot_be_written_either_logs_one_error_and_no_fa
 	for i in range(3):
 		version = os.path.join(job.root, f'V{i}')
 		os.mkdir(version)
-		assert not rv.record_root_meta(job.monitor, version)[0]
+		assert not rv.record_root_meta(job.monitor, version)
 	messages = [kwargs for args, kwargs in lines]
 	assert len(messages) == 1 and messages[0].get('error') and 'Cannot keep the metadata' in messages[0]['message']
 	assert not [m for m in messages if 'do not fit' in m['message']]
@@ -1396,7 +1396,7 @@ def test_two_vaults_backing_up_one_root_are_told_apart_when_one_cannot_keep_the_
 		for vault, ok in ((bad, False), (good, True)):
 			version = os.path.join(vault, f'V{i}')
 			os.mkdir(version)
-			assert rv.record_root_meta(job.monitor, version)[0] is ok
+			assert rv.record_root_meta(job.monitor, version) is ok
 	messages = [kwargs for args, kwargs in lines]
 	assert len(messages) == 1 and messages[0].get('error') and 'Cannot keep the metadata' in messages[0]['message']
 	assert not [m for m in messages if 'again' in m['message']]
@@ -1538,14 +1538,14 @@ def test_a_root_whose_attributes_do_not_fit_gets_a_record_that_says_it_left_them
 	os.setxattr(job.monitor, 'user.big', b'x' * 3000)
 	for i in range(2):
 		version = a_version_folder(job, f'V{i}')
-		assert rv.record_root_meta(job.monitor, version)[0]
+		assert rv.record_root_meta(job.monitor, version)
 		got = rv.load_root_meta(version)
 		assert got.xattrs == {} and got.xattrs_left_out is True and got.inner_mounts is None
 		assert 'inner_mounts' not in json.loads(store[os.path.realpath(version)])
 	assert len(trimmed_lines(lines)) == 1 and 'without them' in trimmed_lines(lines)[0]['message']
 	os.removexattr(job.monitor, 'user.big')
 	version = a_version_folder(job, 'V2')
-	assert rv.record_root_meta(job.monitor, version)[0]
+	assert rv.record_root_meta(job.monitor, version)
 	assert rv.load_root_meta(version).xattrs_left_out is False
 
 
@@ -1560,7 +1560,7 @@ def test_a_record_holds_no_set_and_no_marker_and_keeps_the_roots_attributes(job,
 	os.setxattr(job.monitor, 'user.small', b'1')
 	version = a_version_folder(job)
 	for _ in range(3):
-		assert rv.record_root_meta(job.monitor, version)[0]
+		assert rv.record_root_meta(job.monitor, version)
 	got = rv.load_root_meta(version)
 	assert got.xattrs == {'user.small': b'1'} and got.inner_mounts is None and got.xattrs_left_out is False and got.mode == 0o750
 	assert 'inner_mounts' not in json.loads(store[os.path.realpath(version)])
@@ -1573,7 +1573,7 @@ def test_a_record_that_does_not_fit_with_nothing_left_out_is_an_error(job, monke
 	store, writes = root_meta_store(monkeypatch, limit=10)
 	lines = logged(monkeypatch)
 	seed_monitor(job, {'a.txt': 'a'})
-	assert not rv.record_root_meta(job.monitor, a_version_folder(job))[0]
+	assert not rv.record_root_meta(job.monitor, a_version_folder(job))
 	messages = [kwargs for args, kwargs in lines]
 	assert len(messages) == 1 and messages[0].get('error') and 'Cannot keep the metadata' in messages[0]['message']
 
@@ -2295,7 +2295,7 @@ def test_the_check_compares_the_roots_owner_mode_mtime_and_attributes_with_the_r
 	version = a_version_folder(job)
 	changed = lambda monitor=job.monitor: rv.root_meta_changed(monitor, version, job.root)
 	assert not changed()
-	assert rv.record_root_meta(job.monitor, version)[0]
+	assert rv.record_root_meta(job.monitor, version)
 	kept = rv.load_root_meta(version)
 	other = a_mode_other_than(job.monitor)
 	assert not changed()
@@ -2346,7 +2346,7 @@ def test_the_check_sees_a_changed_owner_a_lost_attribute_and_a_changed_value(job
 	os.setxattr(job.monitor, 'user.top', b'1')
 	version = a_version_folder(job)
 	changed = lambda: rv.root_meta_changed(job.monitor, version, job.root)
-	assert rv.record_root_meta(job.monitor, version)[0]
+	assert rv.record_root_meta(job.monitor, version)
 	kept = rv.load_root_meta(version)
 	assert kept.xattrs == {'user.top': b'1'} and not changed()
 	for field in ('uid', 'gid'):
@@ -2374,7 +2374,7 @@ def test_the_checks_reading_of_the_root_leaves_out_the_records_own_names_and_a_n
 	store, writes = root_meta_store(monkeypatch)
 	version = a_version_folder(job)
 	changed = lambda: rv.root_meta_changed(job.monitor, version, job.root)
-	assert rv.record_root_meta(job.monitor, version)[0]
+	assert rv.record_root_meta(job.monitor, version)
 	kept = rv.load_root_meta(version)
 	root = os.path.realpath(job.monitor)
 	listed, got = os.listxattr, os.getxattr
@@ -2452,9 +2452,9 @@ def test_a_chmod_and_a_new_file_while_the_daemon_is_down_make_one_version_naming
 def test_a_batch_naming_the_root_whose_other_entries_the_look_dropped_makes_a_version_of_the_root_or_none(job, monkeypatch, poll_fast, changed):
 	# pin: a batch of a file's change whose events also named the root (TouchedScopes.root), and whose entry the look under the locks drops
 	# (a disk that went during the wait, stood in for by clearing the entries at that look; the scopes name no file, as the verification
-	# would compare a.txt and add its own row). The root, asked before the locks, decides: a chmod of it makes one version, whose only row
-	# is the root's, and the file's change is left to the next comparison; a root as its record holds it makes none, and the locks are
-	# let go before the line that says so
+	# would compare a.txt and add its own row). The root, as the batch's reading after that look finds it, decides: a chmod of it makes one
+	# version, whose only row is the root's, and the file's change is left to the next comparison; a root as its record holds it makes
+	# none, and the locks are let go before the line that says so
 	from tests.test_restore_lock import _logged_lines
 	store, writes = root_meta_store(monkeypatch)
 	seed_monitor(job, {'a.txt': 'a'})
@@ -2519,8 +2519,8 @@ def test_a_root_whose_record_cannot_be_written_makes_one_version_a_run(job, monk
 	# it) for a root whose mode changed: the start makes one version, which keeps the record the version before had (the hand-over copied it),
 	# and while the job's last write failed nothing of the root is checked: the next full comparison makes none. After a restart
 	# (ROOT_META_TROUBLE empty) one more, then none again. A version whose record could not be written names no root row and tells no
-	# line of the change (fix round 2: they come from the commit's read of the record, which records nothing new then); its own error line
-	# does (the write is stood in to fail every time)
+	# line of the change (the version names the root only when it keeps the record that holds the change); its own error line does (the
+	# write is stood in to fail every time)
 	from tests.test_restore_lock import _logged_lines
 	store, writes = root_meta_store(monkeypatch)
 	v0 = a_root_with_v0(job)
@@ -2575,96 +2575,122 @@ def test_a_version_for_the_root_pushes_the_oldest_out_under_keep_n_versions(job,
 	assert open(os.path.join(kept[0].path, 'a.txt')).read() == open(os.path.join(kept[1].path, 'a.txt')).read() == 'a1'
 
 
-# ---- fix round 2 (R26): the root's row is decided where its record is written, from the same read ----------------------------------------
+# ---- fix rounds 2 and 3 (R26, R27): the root's row and line come with the version that keeps the batch's one reading of the root ------------
 
 
-def test_record_root_meta_says_whether_the_root_differs_from_the_record_it_replaces(job, monkeypatch):
-	# fails on 63dacbf (it returned a bool, no second answer): (held, changed), changed by the rule of the check before the locks
-	# (root_meta_differs()): owner, mode, the attributes unless either record left them out, the mtime only where the caller says the batch
-	# compares it, never the atime; false with no record before, one that is not a record, or a write that failed. A record's own owner is
-	# stood in by the record, as uid 65534 cannot chown
-	from tests.test_moves_then_changes import user_xattrs_or_skip
-	user_xattrs_or_skip(job.monitor)
+def test_the_check_takes_the_batchs_reading_and_the_record_keeps_it(job, monkeypatch):
+	# design check: root_meta_changed() given the batch's reading of the root compares that reading and reads nothing again; the mtime
+	# counts only where the caller says the batch compares it; and record_root_meta() keeps the reading it is given, not the root as it is
+	# by then, so the record and the answer are of one reading
 	store, writes = root_meta_store(monkeypatch)
 	version = a_version_folder(job)
-	record = lambda mtime=False: rv.record_root_meta(job.monitor, version, mtime)
-	assert record() == (True, False)
-	assert record(True) == (True, False)
-	st = os.lstat(job.monitor)
-	os.utime(job.monitor, ns=(st.st_atime_ns + 10 ** 10, st.st_mtime_ns))
-	assert record(True) == (True, False)
+	assert rv.record_root_meta(job.monitor, version) is True
+	reading = rv.root_meta_now(job.monitor)
+	asked = lambda now, mtime=True: rv.root_meta_changed(job.monitor, version, job.root, now, mtime)
+	assert not asked(reading)
 	os.chmod(job.monitor, a_mode_other_than(job.monitor))
-	assert record() == (True, True)
-	assert record() == (True, False)
-	os.utime(job.monitor, ns=(st.st_atime_ns, st.st_mtime_ns + 10 ** 9))
-	assert record() == (True, False)
-	os.utime(job.monitor, ns=(st.st_atime_ns, st.st_mtime_ns + 2 * 10 ** 9))
-	assert record(True) == (True, True)
-	assert record(True) == (True, False)
-	os.setxattr(job.monitor, 'user.top', b'1')
-	assert record() == (True, True)
-	kept = rv.load_root_meta(version)
-	for field in ('uid', 'gid'):
-		store[os.path.realpath(version)] = rv.encode_root_meta(kept._replace(**{field: getattr(kept, field) + 1}))
-		assert record() == (True, True), field
-	# a record that left the attributes out has none to differ in; one that is not a record has nothing to differ from
-	store[os.path.realpath(version)] = rv.encode_root_meta(kept._replace(xattrs={}, xattrs_left_out=True))
-	assert record() == (True, False)
-	store[os.path.realpath(version)] = b'{"v": 1,'
-	assert record() == (True, False)
-	del store[os.path.realpath(version)]
-	assert record() == (True, False)
-	os.chmod(job.monitor, a_mode_other_than(job.monitor))
-	before = store[os.path.realpath(version)]
-	real = os.setxattr
-	def failing(path, name, *args, **kwargs):
-		if name == rv.ROOT_META_XATTR:
-			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-		return real(path, name, *args, **kwargs)
-	monkeypatch.setattr(os, 'setxattr', failing)
-	assert record() == (False, False)
-	assert store[os.path.realpath(version)] == before
+	assert not asked(reading) and asked(rv.root_meta_now(job.monitor), False)
+	later = reading._replace(mtime_ns=reading.mtime_ns + 1)
+	assert asked(later) and not asked(later, False)
+	rv.ROOT_META_TROUBLE[(job.monitor, job.root)] = 'failed'
+	assert asked(rv.root_meta_now(job.monitor)) and not rv.root_meta_changed(job.monitor, version, job.root)
+	del rv.ROOT_META_TROUBLE[(job.monitor, job.root)]
+	assert rv.root_meta_changed(job.monitor, version, job.root)
+	assert rv.record_root_meta(job.monitor, version, later) is True
+	assert rv.load_root_meta(version) == later != rv.root_meta_now(job.monitor)
 
 
-def test_record_root_meta_compares_a_trimmed_record_by_what_it_kept(job, monkeypatch):
-	# fails on 63dacbf (a bool, no second answer): a root whose user.big of 3000 bytes does not fit (a limit of 3,500 bytes) gets the record
-	# without its attributes, and the record it replaces, one that kept a small attribute, differs from it only in what was left out: no
-	# difference, as nothing is kept of them to name a change of; against a record that left them out, as against the trimmed one it writes
-	# again, an attribute is none either, and a chmod is
+def test_attributes_that_grow_past_the_room_make_a_version_that_names_the_root(job, monkeypatch, poll_fast):
+	# design check, F1 of fix round 2 (fails on c169d14: an empty change list and no line): a root whose record kept a small attribute gets
+	# a user.big of 3000 bytes, which does not fit (a limit of 3,500 bytes). The batch's reading differs from the record, so it makes a
+	# version; its record leaves the attributes out, and the version names the root, as the reading, not the trimmed record, is compared.
+	# The next batch and the next start make none: the record now says it left them out
 	from tests.test_moves_then_changes import user_xattrs_or_skip
+	from tests.test_restore_lock import _logged_lines
 	user_xattrs_or_skip(job.monitor)
 	store, writes = root_meta_store(monkeypatch, limit=3500)
-	os.setxattr(job.monitor, 'user.small', b'1')
-	version = a_version_folder(job)
-	assert rv.record_root_meta(job.monitor, version) == (True, False)
-	assert rv.load_root_meta(version).xattrs == {'user.small': b'1'}
+	a_root_with_v0(job, **{'user.small': b'1'})
+	assert rv.load_root_meta(versions(job)[0].path).xattrs == {'user.small': b'1'}
 	os.setxattr(job.monitor, 'user.big', b'x' * 3000)
-	assert rv.record_root_meta(job.monitor, version) == (True, False)
-	assert rv.load_root_meta(version).xattrs_left_out is True
-	os.setxattr(job.monitor, 'user.big', b'y' * 3000)
-	assert rv.record_root_meta(job.monitor, version) == (True, False)
-	os.chmod(job.monitor, a_mode_other_than(job.monitor))
-	assert rv.record_root_meta(job.monitor, version) == (True, True)
+	lines = _logged_lines(monkeypatch)
+	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2
+	newest = versions(job)[-1]
+	assert rv.load_root_meta(newest.path).xattrs_left_out is True
+	assert change_rows(newest) == [('attrib', job.monitor + '/')] and lines.count(ROOT_CHANGED) == 1
+	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2 and len(the_start(job)) == 2
+	assert lines.count(ROOT_CHANGED) == 1
 
 
-@pytest.mark.parametrize('change,event,named', [('chmod', False, True), ('chmod', True, True), ('touch', True, True), ('touch', False, False)],
-	ids=['a chmod, no root event', "a chmod, the root's event in the batch", "a touch, the root's event in the batch", 'a touch, no root event'])
-def test_a_change_of_the_root_that_lands_while_a_batch_copies_is_named_by_the_version_that_records_it(job, monkeypatch, poll_fast, change, event, named):
-	# fails on 63dacbf for the three named: the root was checked only before the locks, so a chmod (or a touch) that landed after it was
-	# recorded by the commit's read of the root and named by no version: the next batch, holding the change's own event, found the root as
-	# its record held it and made none. Now the commit says whether the root differs from the record it replaces, from the read that
-	# writes the new one: the version names the root, once, with its line; the next batch with the root's event makes none. The root's
-	# mtime is compared where the batch's events named the root, as the check does, and not otherwise (a create in the root moves it): a
-	# touch in a batch with no root event is the one change the version records and names nowhere (a pin)
+def test_a_cut_after_the_roots_record_was_written_leaves_the_roll_forward_to_name_the_root_once(job, monkeypatch, poll_fast):
+	# design check, F2 of fix round 2 (fails on c169d14: the cut attempt logs the line, and the roll-forward's version has no root row): a
+	# chmod of the root and a write of a file in one batch, cut at the flush, after the tree's record was written. The roll-forward
+	# compares its reading of the root with the version before's record, which no cut batch writes over, so its version names the root,
+	# and the line comes once, with it
 	from tests.test_restore_lock import _logged_lines
 	store, writes = root_meta_store(monkeypatch)
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
+	write(job, 'a.txt', 'a1')
+	lines = _logged_lines(monkeypatch)
+	def cut(*args, **kwargs):
+		raise rv.JobFailure("cut for the test, after the root's record was written and before the commit")
+	since = len(writes)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'flush_copies', cut)
+		with pytest.raises(rv.JobFailure):
+			run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]), touched=rv.TouchedScopes([], [], root=True))
+	assert len(root_meta_writes(writes, since)) == 1 and ROOT_CHANGED not in lines
+	assert len(run_backup(job)) == 2
+	assert any(line.startswith('Rolling forward ') for line in lines)
+	newest = versions(job)[-1]
+	assert rv.load_root_meta(newest.path).mode == mode
+	assert lines.count(ROOT_CHANGED) == 1
+	assert change_rows(newest) == [('modify', job.monitor + '/a.txt'), ('attrib', job.monitor + '/')]
+	assert len(run_backup(job)) == 2 and lines.count(ROOT_CHANGED) == 1
+
+
+def test_a_root_put_back_while_the_locks_are_waited_for_makes_no_version(job, monkeypatch, poll_fast):
+	# design check (fails on c169d14: a version with no rows): a chmod of the root alone, put back while the batch waits for the locks
+	# (behind a restore, say). The check before the locks saw the change; the batch's reading under them sees the root as its record holds
+	# it, so no version is made, where the commit's own second read made one that changed and named nothing
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	was = stat.S_IMODE(os.lstat(job.monitor).st_mode)
+	os.chmod(job.monitor, a_mode_other_than(job.monitor))
+	lines = _logged_lines(monkeypatch)
+	real_take, takes = rv.BackupLocks.take, []
+	def take(self, running=None):
+		# the first wait is the vault scan's; the second is the batch's, after the check before the locks
+		takes.append(1)
+		if len(takes) == 2:
+			os.chmod(job.monitor, was)
+		return real_take(self, running)
+	monkeypatch.setattr(rv.BackupLocks, 'take', take)
+	assert len(run_backup(job)) == 1 and len(takes) == 2
+	assert ROOT_CHANGED not in lines and 'No differences after delta; skipping new version' in lines
+
+
+@pytest.mark.parametrize('change,event', [('chmod', False), ('chmod', True), ('touch', True), ('touch', False)],
+	ids=['a chmod, no root event', "a chmod, the root's event in the batch", "a touch, the root's event in the batch", 'a touch, no root event'])
+def test_a_change_of_the_root_that_lands_while_a_batch_copies_is_left_to_the_batch_its_event_brings(job, monkeypatch, poll_fast, change, event):
+	# design check (on c169d14 the commit read the root again: the version whose copies the change landed in recorded it, and named it
+	# but for the touch with no root event, which no version named). The batch reads the root once, at its look: a chmod or a touch that
+	# lands after it is in neither that version's record nor its list, as with any folder, and the change's own event brings the batch
+	# that reads it: one more version, which records and names it, the touch too; the batch after that makes none
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	before = rv.load_root_meta(versions(job)[0].path)
 	write(job, 'a.txt', 'a1')
 	mode = a_mode_other_than(job.monitor)
 	real = rv.record_root_meta
 	def late(*args):
-		# after the check before the locks, before the commit's read
+		# after the batch's reading of the root, before its commit
 		if change == 'chmod':
 			os.chmod(job.monitor, mode)
 		else:
@@ -2675,21 +2701,75 @@ def test_a_change_of_the_root_that_lands_while_a_batch_copies_is_named_by_the_ve
 	touched = rv.TouchedScopes([], [], root=True) if event else None
 	assert len(run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]), touched=touched)) == 2
 	monkeypatch.setattr(rv, 'record_root_meta', real)
+	middle = versions(job)[-1]
+	record = rv.load_root_meta(middle.path)
+	assert record.mode == before.mode and record.mtime_ns != 10 ** 18
+	assert ROOT_CHANGED not in lines and change_rows(middle) == [('modify', job.monitor + '/a.txt')]
+	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 3
 	newest = versions(job)[-1]
 	record = rv.load_root_meta(newest.path)
 	assert record.mode == mode if change == 'chmod' else record.mtime_ns == 10 ** 18
-	assert lines.count(ROOT_CHANGED) == (1 if named else 0)
-	assert change_rows(newest) == [('modify', job.monitor + '/a.txt')] + ([('attrib', job.monitor + '/')] if named else [])
+	assert lines.count(ROOT_CHANGED) == 1 and change_rows(newest) == [('attrib', job.monitor + '/')]
+	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 3 and lines.count(ROOT_CHANGED) == 1
+
+
+def test_a_batch_whose_look_finds_the_root_changed_names_it_though_no_event_of_its_own_named_the_root(job, monkeypatch, poll_fast):
+	# pin (passes on c169d14, where the commit's read named it): a chmod of the root made before the look of a batch of a file's write whose
+	# events did not name the root (the chmod's own event came after the batch was taken). The batch's reading differs from the record in
+	# the mode, so its version records and names the root, the mtime left out as for any batch of named events; the batch the chmod's own
+	# event then brings finds the root as its record holds it, and makes none
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
+	write(job, 'a.txt', 'a1')
+	lines = _logged_lines(monkeypatch)
+	assert len(run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))) == 2
+	newest = versions(job)[-1]
+	assert rv.load_root_meta(newest.path).mode == mode
+	assert change_rows(newest) == [('modify', job.monitor + '/a.txt'), ('attrib', job.monitor + '/')] and lines.count(ROOT_CHANGED) == 1
+	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2 and lines.count(ROOT_CHANGED) == 1
+
+
+def test_the_version_whose_record_write_works_again_names_the_root(job, monkeypatch, poll_fast):
+	# pin (passes on c169d14, where the commit's read named it): the record's write fails (EIO) for a version made for a chmod of the root: that
+	# version keeps the old record and names nothing, and while the last write failed a batch with nothing else makes none. A batch of a
+	# file's write then makes a version whose record write works: its reading differs from the version before's record, so it is the
+	# version that records the chmod, and it names the root
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
+	lines = _logged_lines(monkeypatch)
+	stored = os.setxattr
+	def failing(path, name, *args, **kwargs):
+		# the commit's write only: the hand-over's copy of the record onto the new version works
+		if name == rv.ROOT_META_XATTR and sys._getframe(1).f_code.co_name == 'record_root_meta':
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return stored(path, name, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'setxattr', failing)
+		assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2
+	assert change_rows(versions(job)[-1]) == [] and ROOT_CHANGED not in lines
 	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2
-	assert lines.count(ROOT_CHANGED) == (1 if named else 0)
+	write(job, 'a.txt', 'a1')
+	assert len(run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))) == 3
+	newest = versions(job)[-1]
+	assert rv.load_root_meta(newest.path).mode == mode
+	assert change_rows(newest) == [('modify', job.monitor + '/a.txt'), ('attrib', job.monitor + '/')] and lines.count(ROOT_CHANGED) == 1
+	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 3
 
 
 @pytest.mark.parametrize('change', ['chmod', 'touch'])
 def test_a_roll_forward_names_the_root_that_changed_after_the_cut(job, monkeypatch, poll_fast, change):
 	# fails on 63dacbf: the roll-forward, the start's full comparison of a cut batch's tree, never asked the root, so its version held the
-	# chmod (or touch) made while the daemon was down in its record and named it nowhere. Now its commit's read says the root differs from
-	# the record the tree carries (the version before's, copied at the hand-over), and the version names the root with one line. Its mtime
-	# is compared, as the roll-forward compares every other folder's
+	# chmod (or touch) made while the daemon was down in its record and named it nowhere. Now its reading of the root, taken at its look,
+	# is compared with the newest committed version's record (the version before the tree: its record is the one the hand-over copied),
+	# and the version names the root with one line. Its mtime is compared, as the roll-forward compares every other folder's
 	from tests.test_restore_lock import _logged_lines
 	store, writes = root_meta_store(monkeypatch)
 	seed_monitor(job, {'a.txt': 'a'})
@@ -2721,7 +2801,7 @@ def test_a_roll_forward_names_the_root_that_changed_after_the_cut(job, monkeypat
 @pytest.mark.parametrize('stop', ['the locks are not taken', 'the look under the locks fails'])
 def test_an_attempt_that_ends_with_no_version_logs_no_line_of_a_changed_root(job, monkeypatch, poll_fast, stop):
 	# fails on 63dacbf: the check before the locks logged "making a version of it" itself, so a stop while the locks were waited for, or a
-	# disk lost at the look under them (JobFailure), left a line for a version never made. Now the line comes with the version, from the
+	# disk lost at the look under them (JobFailure), left a line for a version never made. Now the line comes with the version, after its
 	# commit: none from the attempt that stops, one from the next that makes it
 	from tests.test_restore_lock import _logged_lines
 	store, writes = root_meta_store(monkeypatch)

@@ -253,8 +253,8 @@ def test_a_full_comparison_reads_xattrs_only_of_entries_changed_since_the_matche
 	real = os.listxattr
 	monkeypatch.setattr(os, 'listxattr', lambda path, *a, **kw: calls.append(path) or real(path, *a, **kw))
 	run_backup(job)
-	# the entries under the root are read for the one whose ctime is new; the root's own names once, by its check against the newest
-	# version's record (spec 8), and by no comparison
+	# the entries under the root are read for the one whose ctime is new; the root's own names once, by the batch's reading of the root at
+	# its look, compared with the newest version's record (spec 8), and by no comparison
 	assert [path for path in calls if path.startswith(job.monitor + '/')] == [files[2]]
 	assert calls.count(os.path.realpath(job.monitor)) == 1
 

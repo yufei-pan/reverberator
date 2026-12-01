@@ -6030,8 +6030,8 @@ def change_events_to_backup_entries(change_events:deque, monitor_path:str = None
 	watcher queues from the root folder's own watch, gives no entry: the version folder is no entry of itself. That attrib
 	reaches the batch through its scopes instead (touched_scopes() sets TouchedScopes.root), and the backup checks the
 	root's own metadata against the newest version's record (root_meta_changed()): a difference makes a version, with no
-	entry when the batch has none, and any version whose commit finds the root changed names it in its change list
-	(record_root_meta()). Nor does a move onto itself give an entry, as a folder
+	entry when the batch has none, and the version whose record holds the batch's reading of a root that differs names it in its
+	change list (do_backup()). Nor does a move onto itself give an entry, as a folder
 	moved away and back in one batch collapses to; the comparison after the replay checks it.
 
 	Examples use fixed ``/tmp/reverb_doctest/...`` paths so results are stable across cwd.
@@ -6531,9 +6531,12 @@ def do_backup(backup_entries:dict,
 	# touched: touched_scopes() of the batch's raw events, verified after the replay ( see do_reverb_backup ); a full
 	# comparison has none. with no backup_entries, only the touched scopes are compared with the latest version: a new
 	# version, its replay verified with touched, is made only when they differ, or when the monitored root's own metadata
-	# differs from the newest version's record, which is checked at a full comparison and when touched.root is set
-	# ( root_meta_changed() ): the version made for it has no entries when the batch has none. Any version whose commit finds the root
-	# differing from the record it replaces ( record_root_meta() ) ends its change list with the root's row, as the record is written
+	# differs from the newest version's record ( root_meta_changed() ): the version made for it has no entries when the batch has none.
+	# A batch with no entries asks that before the locks, at a full comparison and when touched.root is set, to decide whether it takes
+	# them at all. Every batch that takes them reads the root once, at its look under them, and compares that reading once: the answer
+	# decides a batch with nothing else, the reading is the record the version keeps ( record_root_meta() ), and a version whose
+	# reading differs ends its change list with the root's row and logs the line that says so after its commit. A change of the
+	# root made after the reading is the next batch's, which its own event brings
 	# move events sync attrs from source where the vault entry is a real file/dir ( see do_reverb_backup )
 	# pool_guard: the mergerfs pools holding the job's own folder and monitor_path as they were when the batch began ( the
 	# backuper builds it per batch, and it is taken here when None ). its poll stops the copies once a disk of one drops or
@@ -6676,12 +6679,14 @@ def do_backup(backup_entries:dict,
 		applied = None
 		# design R's writer of this batch, once the tree is handed over
 		writer = None
-		# whether the check before the locks found the monitored root's own metadata changed ( root_meta_changed() ): it decides only
-		# whether a batch with no entries goes on as a version, and whether one whose entries the look under the locks dropped does. The
-		# root's row and the line that says so come from the commit's own read of the record, below the call that writes it
+		# the batch's one reading of the monitored root's own metadata ( root_meta_now() ), taken at the look under the locks, and whether
+		# it differs from the newest committed version's record ( root_meta_changed() ): the answer makes a batch with no entries a
+		# version, the reading is the record the version keeps, and the answer is the root's row in its change list. None and False for
+		# a first version, which has no record to differ from and reads the root at its commit
+		root_now = None
 		root_changed = False
-		# whether that read compares the root's mtime with the record it replaces: at a full comparison and at a batch whose events named the
-		# root, which compare it, and at a roll-forward, which compares every other folder's mtime ( folder_times, roll_forward_entries() )
+		# whether that comparison counts the root's mtime: at a full comparison and at a batch whose events named the root, and at a
+		# roll-forward, which compares every other folder's mtime ( folder_times, roll_forward_entries() )
 		root_mtime = False
 		# asked once for the batch, of the guard built when it began, before the first version's path splits off, as both reach
 		# the commit: it stops the batch on a pool going or a disk dropping, but does not see a pool that appears meanwhile (the
@@ -6859,15 +6864,13 @@ def do_backup(backup_entries:dict,
 				# the scan's own, as a later version has one
 				return vaultInfo, manifest, True
 			# the monitored root's own metadata, which no scope compares (a change of its owner, mode or attributes raises an event on its
-			# own watch alone, which names no entry), is checked against the newest version's record, once a batch, with entries or without:
-			# at a full comparison, which compares its mtime as it compares every folder's, and at a batch whose events named the root
-			# ( TouchedScopes.root ). A difference makes a version, with no entries when the batch has none. Asked before the locks, which a
-			# batch with nothing else to back up never takes, and it logs nothing: the line and the root's row come with the version, from
-			# the read where the commit writes the record anew ( record_root_meta() ), so they are never told of a version that is not made
+			# own watch alone, which names no entry), is compared with the newest version's record ( root_meta_changed() ). A batch with
+			# nothing else to back up asks here, before the locks, which it then never takes: at a full comparison, which compares the
+			# root's mtime as it compares every folder's, and when its events named the root ( TouchedScopes.root ). The answer here
+			# only lets the batch go on to the locks: what the batch does for the root is decided by its one reading under them
 			check_root = (came_empty and touched is None) or (touched is not None and touched.root)
 			root_mtime = check_root or tree is not None
-			root_changed = check_root and root_meta_changed(monitor_path,latest_version_info.path,job_vault)
-			if not backup_entries and tree is None and not root_changed:
+			if not backup_entries and tree is None and not (check_root and root_meta_changed(monitor_path,latest_version_info.path,job_vault)):
 				return no_differences()
 			# from the estimate on, under the locks: the vault changes from the prunes on, and the estimate, the limits and the prunes
 			# count what the batch copies once the look below has dropped what a disk that went during the wait took along
@@ -6891,8 +6894,18 @@ def do_backup(backup_entries:dict,
 				# into the disk's folder deleted its source), or entries that all drop out (a gone create), which would make a version that
 				# changes nothing, and prune the oldest under Keep N or a size limit. Checked as before the wait, under the locks now
 				drop_what_changes_nothing()
+			# the batch's one reading of the root, after the look (the monitored disk is there) and the wait: it is compared once, with
+			# the newest committed version's record (for a roll-forward the version before the tree, whose record the hand-over copied
+			# and no cut batch wrote over), and the commit keeps this reading, not a later one. So the version names the root exactly
+			# when its record differs from the one before, and a change made from here on is left whole to the batch its own event brings
+			try:
+				root_now = root_meta_now(monitor_path)
+			except OSError:
+				# the commit's record_root_meta() reads it again, and says the error if it lasts
+				root_now = None
+			root_changed = root_now is not None and root_meta_changed(monitor_path,latest_version_info.path,job_vault,root_now,root_mtime)
 			if tree is None and not backup_entries and not root_changed:
-				# the look dropped what was left, and the root is as its record holds it
+				# nothing is left of the batch, and the root is as its record holds it
 				locks.release()
 				return no_differences()
 			# an attribute change copies its file where the vault's copy holds other contents ( do_reverb_backup() )
@@ -7001,7 +7014,7 @@ def do_backup(backup_entries:dict,
 		# copy phase ( a full comparison's verification does not run, so no read since the last walk would show it )
 		remember = to_remember(mount_table,current_mount_table())
 		# the inner mounts it remembers go into the job vault's file, which a manifest lost later is read with
-		# ( remembered_inner_mounts() ), and the version's folder keeps the monitored root's metadata as of this batch, in a record
+		# ( remembered_inner_mounts() ), and the version's folder keeps the monitored root's metadata as the batch's look read it, in a record
 		# that leaves the set to that file, so the file is written first. both are written before the commit, as the version's
 		# copies are; the file syncs its own folder when it is written ( keep_inner_mounts_file() ), as the commit's flush runs only
 		# when the batch placed a copy, rolls a cut batch forward or makes two renames
@@ -7010,11 +7023,10 @@ def do_backup(backup_entries:dict,
 		except JobFailure:
 			manifest.rollback()
 			raise
-		# the record is written from this read of the root, and the same read says whether it differs from the record it replaces, which
-		# the tree carries from the last batch: the version names a change of the root's own metadata when it is the one that records it,
-		# whenever the change was made, and with no record to differ from ( a first version ) or none written, it names nothing
-		if record_root_meta(monitor_path,backup_folder,root_mtime)[1]:
-			backuperTeeLogToTl(job_name,"The monitored folder's own metadata changed: making a version of it")
+		# the record is the batch's reading of the root, and the version names the root when that reading differed from the version
+		# before's record and is kept: with no record to differ from ( a first version ) or none written, it names nothing
+		root_named = record_root_meta(monitor_path,backup_folder,root_now) and root_changed
+		if root_named:
 			# the monitored root's own row, as entry_row() writes a folder: history takes it as the top folder's own ( path_changes() )
 			content_file_content.append(entry_row(os.path.join(monitor_path,''),BackupEntryValues(datetime.datetime.now().isoformat(),'attrib',None)))
 		manifest.set_inner_mounts(remember)
@@ -7061,6 +7073,9 @@ def do_backup(backup_entries:dict,
 		# later batch tells from it whether its version's path grew since ( spec section 1 )
 		manifest.set_rule_bytes(this_version_number,next_version_bytes(backup_folder))
 		manifest.commit(backup_folder)
+		if root_named:
+			# said from the commit point on, so never of an attempt that made no version
+			backuperTeeLogToTl(job_name,"The monitored folder's own metadata changed: making a version of it")
 		swap_current_version(job_vault,os.path.basename(backup_folder))
 		# the link and the list may sit on different disks of a pool: the link is on its disk before the list is placed.
 		# a flush that fails fails the attempt, with the list still in its private folder: the next scan settles the commit.
@@ -14451,11 +14466,11 @@ def root_meta_now(monitor_path:str, xattrs:bool = True) -> RootMeta:
 
 def root_meta_differs(kept:RootMeta, now:RootMeta, mtime:bool = True) -> bool:
 	'''
-	Whether the monitored root's metadata now differs from the record kept, by the rule the check before the locks and the commit's
-	read share: owner, mode, the mtime when mtime says the batch compares it (a full comparison does, as it does every folder's; a
-	batch that names changes by their events leaves every folder's mtime out, a create in a folder moving it), and the extended
-	attributes unless either record left them out for room (xattrs_left_out: a 0.55.6 record says nothing, so it counts them).
-	Never the atime, which relatime moves.
+	Whether the monitored root as read now (root_meta_now()) differs from the record kept, the one rule a batch judges its root by:
+	owner, mode, the mtime when mtime says the batch compares it (a full comparison does, as it does every folder's; a batch that
+	names changes by their events leaves every folder's mtime out, a create in a folder moving it), and the extended attributes
+	unless the record left them out for room (xattrs_left_out: a 0.55.6 record says nothing, so it counts them). Never the atime,
+	which relatime moves.
 
 	Examples:
 		>>> kept = RootMeta(1, 2, 0o750, 3, 4, {'user.a': b'1'}, None, False)
@@ -14468,39 +14483,45 @@ def root_meta_differs(kept:RootMeta, now:RootMeta, mtime:bool = True) -> bool:
 	'''
 	if (now.uid, now.gid, now.mode) != (kept.uid, kept.gid, kept.mode) or (mtime and now.mtime_ns != kept.mtime_ns):
 		return True
-	return not (kept.xattrs_left_out or now.xattrs_left_out) and now.xattrs != kept.xattrs
+	return not kept.xattrs_left_out and now.xattrs != kept.xattrs
 
-def root_meta_changed(monitor_path:str, version_path:str, job_vault:str) -> bool:
+def root_meta_changed(monitor_path:str, version_path:str, job_vault:str, now:RootMeta = None, mtime:bool = True) -> bool:
 	'''
-	Whether the monitored root's own owner, mode, mtime or extended attributes differ from the record version_path, the newest version's
-	folder, keeps (record_root_meta(), root_meta_now(), root_meta_differs()): the attributes are left out when the record says it left
-	them out (a 0.55.6 record says nothing, and one 0.55.6 trimmed for room reads as a root without attributes), and the atime always,
-	as relatime moves it. do_backup() asks it once a batch, with entries or without, at a full comparison and at a batch whose events
-	named the root (TouchedScopes.root), before the locks: it decides only whether a batch with no entries goes on as a version, with
-	none, and whether entries the look under the locks drops leave one. The root's row and the line that says so are not its: they
-	come from the commit's own read of the record (record_root_meta()), so each version that records a change names it, whenever the
-	change was made. False when the record is not there or cannot be read or decoded (a vault filesystem without extended attributes),
-	when the root's own cannot be read (an error other than ENODATA for a name removed since its listing: the next commit's
-	record_root_meta() says it), and while the job's last record write failed (ROOT_META_TROUBLE, keyed by monitor_path and job_vault
-	as record_root_meta() keys it): the record then says nothing of what was kept, so a vault that cannot keep it makes at most one such
-	version per daemon run. Costs one getxattr of the record, then one lstat and the root's attribute names and values.
+	Whether the monitored root's own owner, mode, mtime or extended attributes differ from the record version_path, the newest
+	committed version's folder, keeps (root_meta_differs()): now is the root as the batch read it (root_meta_now()), read here when
+	None; the mtime counts when mtime says so. do_backup() asks it in two places, of the same record. Before the locks, of a batch
+	with no entries, at a full comparison or when its events named the root (TouchedScopes.root): only to decide whether the batch
+	takes the locks at all. And at the look under the locks, of the batch's one reading of the root: that answer is the batch's, as an
+	entry is. It makes a batch with no entries a version, the reading is the record the version keeps (record_root_meta()), and the
+	answer is the root's row in its change list, so a version names the root exactly when its record differs from the version
+	before's, by this rule. A change made after the reading is in no record yet: its own event brings the batch that reads it.
+	False when the record is not there or cannot be read or decoded (a vault filesystem without extended attributes), and when the
+	root's own cannot be read (an error other than ENODATA for a name removed since its listing: the commit's record_root_meta()
+	says it). The question before the locks (no reading given) is also False while the job's last record write failed
+	(ROOT_META_TROUBLE, keyed by monitor_path and job_vault as record_root_meta() keys it): the newest record is then older than the
+	root for that reason alone, so a batch with nothing else does not go for the locks, and a vault that cannot keep the record makes
+	at most one such version per daemon run. A batch that has a reading is past that: the version whose write works again names the
+	root. Costs one getxattr of the record and its decoding, and with no reading given one lstat and the root's attribute names and
+	values.
 	'''
-	if ROOT_META_TROUBLE.get((monitor_path, job_vault)) == 'failed':
+	if now is None and ROOT_META_TROUBLE.get((monitor_path, job_vault)) == 'failed':
 		return False
 	try:
 		kept = load_root_meta(version_path)
 	except (OSError, ValueError):
 		return False
-	try:
-		now = root_meta_now(monitor_path, xattrs=not kept.xattrs_left_out)
-	except OSError:
-		return False
-	return root_meta_differs(kept, now)
+	if now is None:
+		try:
+			now = root_meta_now(monitor_path, xattrs=not kept.xattrs_left_out)
+		except OSError:
+			return False
+	return root_meta_differs(kept, now, mtime)
 
-def record_root_meta(monitor_path:str, version_path:str, mtime:bool = False) -> tuple:
+def record_root_meta(monitor_path:str, version_path:str, meta:RootMeta = None) -> bool:
 	'''
 	Keep on version_path, the folder of a version being written, the monitored root's owner, mode, times and extended attributes
-	as of now (ROOT_META_XATTR, encode_root_meta()), read from the folder monitor_path names (a link to it is followed), so a whole
+	as the batch read them (meta, its one reading of the root at the look under the locks, root_meta_now(); read now when None: a
+	first version, or a reading that failed), from the folder monitor_path names (a link to it is followed), so a whole
 	job restored gets its top folder's own back (restore_folder_meta()). No inner mount points: the set the version's commit
 	remembers is in the vault database and the job vault's file (keep_inner_mounts_file()), whatever its size, and a record of
 	0.55.7 says nothing of it over a lost database (remembered_inner_mounts()). Every record says whether it left the root's
@@ -14518,13 +14539,8 @@ def record_root_meta(monitor_path:str, version_path:str, mtime:bool = False) -> 
 	it lasts, and an info line says when it works again. A record equal byte for byte to the one version_path holds is not written
 	again (on relatime the root's atime moves at the first read after its mtime or ctime moved, and otherwise once a day).
 
-	Returns (held, changed): whether version_path holds a record, written now or equal already; and whether the root differs from
-	the record version_path held before this call, which a tree carries from the last batch and a hand-over copied from the version
-	before (root_meta_differs(): owner, mode, the attributes unless either record left them out, and the mtime only when mtime says
-	the batch compares it), so the version that records a change is the one that names it: do_backup() adds the root's row to the
-	change list from this answer, read where the record is written, and not from the check before the locks (root_meta_changed()),
-	which a change made after it escapes. False when there was no record before (a first version, a vault that keeps none) or it is
-	not one, and when the write failed: the version then keeps the old record, which names nothing new.
+	Returns whether version_path holds a record of this reading, written now or equal already. False when the write failed: the
+	version then keeps the old record, and names nothing of the root (do_backup()).
 	'''
 	job = (monitor_path, os.path.dirname(version_path))
 	def tell(state:str, message:str, **kind):
@@ -14532,7 +14548,8 @@ def record_root_meta(monitor_path:str, version_path:str, mtime:bool = False) -> 
 			backuperTeeLogToTl(path=monitor_path,message=message,**kind)
 	state = None
 	try:
-		meta = written = root_meta_now(monitor_path)
+		if meta is None:
+			meta = root_meta_now(monitor_path)
 		record = encode_root_meta(meta)
 		try:
 			# the tree keeps the last batch's record: one equal byte for byte, the full one, needs no write. A trimmed one never
@@ -14548,27 +14565,19 @@ def record_root_meta(monitor_path:str, version_path:str, mtime:bool = False) -> 
 			# has nothing to leave out: its owner, mode and times alone do not fit
 			if not meta.xattrs or e.errno not in (errno.ENOSPC, errno.E2BIG, errno.ERANGE):
 				raise
-			written = meta._replace(xattrs={}, xattrs_left_out=True)
-			os.setxattr(version_path, ROOT_META_XATTR, encode_root_meta(written), follow_symlinks=False)
+			os.setxattr(version_path, ROOT_META_XATTR, encode_root_meta(meta._replace(xattrs={}, xattrs_left_out=True)), follow_symlinks=False)
 			# said only now: a trimmed write that fails too is the 'failed' error below, not this
 			state = 'trimmed'
 			tell(state, f'The extended attributes of {monitor_path} do not fit in one attribute of {version_path} ({e}): its record there has the owner, mode and times without them, so a whole-job restore gives the top folder none of its extended attributes')
 	except OSError as e:
 		tell('failed', f'Cannot keep the metadata of {monitor_path} on {version_path}: {e}; the version keeps the record the version before had, or with none a whole-job restore of it gives the top folder the version folder\'s own', error=True)
 		ROOT_META_TROUBLE[job] = 'failed'
-		return False, False
+		return False
 	if state is not None:
 		ROOT_META_TROUBLE[job] = state
 	elif ROOT_META_TROUBLE.pop(job, None) is not None:
 		backuperTeeLogToTl(path=monitor_path,message=f'The metadata of {monitor_path} is kept on {version_path} again')
-	changed = False
-	if kept is not None and kept != record:
-		try:
-			changed = root_meta_differs(decode_root_meta(kept),written,mtime)
-		except ValueError:
-			# not a record: nothing it says to differ from
-			pass
-	return True, changed
+	return True
 
 class NotRenamed(Exception):
 	'''TreeWriter.rename() left the move to a copy: its source or the folder it goes into is not in the version.'''
