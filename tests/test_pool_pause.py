@@ -237,8 +237,11 @@ def test_an_idle_job_reports_a_missing_pool_disk(job, fake_pool, grace, output, 
 
 
 def _left_reason(pool, branch):
-	'''The pool's problem while branch, which the pool's mount listed, is out of its list (spec 3.1, PoolBranches.left_text()).'''
-	return (f'disk {branch} left pool {pool}: waiting for it to be listed again '
+	'''
+	The pool's problem while branch, which the pool's mount listed, is out of its list (spec 3.1, PoolBranches.left_text()): the pool by
+	its real path, as the code prints it.
+	'''
+	return (f'disk {branch} left pool {os.path.realpath(pool)}: waiting for it to be listed again '
 		'(mount the pool again if it was taken out for good)')
 
 
@@ -441,6 +444,68 @@ def test_a_pool_mounted_again_lets_its_disk_go_with_one_info_line(job, fake_pool
 	fake_pool.mount(job.vault)
 	assert rv.vault_disk_problem(job.vault) is None
 	assert [line for line in logger.lines if line.startswith('Pool ')] == mounted_again
+
+
+@pytest.mark.unit
+def test_a_disk_still_out_while_another_joins_the_pool_is_still_waited_for(job, fake_pool, poll_fast, tmp_path):
+	# Task 8's test gap (its second opinion's item 3): a disk taken out of the pool's list, and while it is out another disk joins the
+	# list (mergerfs's control file). The record adds what a list of the same mount shows (PoolBranches.look(), held | listed), so the
+	# look that reads the new list keeps the disk still out: the job's wait goes on until it is listed again, and the disk that joined
+	# is held from then on. A record that took each list in place of what it held would forget the disk at that look, and the wait end
+	_, b = fake_pool.add(job.vault, ['a', 'b'])
+	pool = os.path.realpath(job.vault)
+	assert rv.vault_disk_problem(job.vault) is None
+	fake_pool.leave(job.vault, b)
+	flag = threading.Event()
+	flag.set()
+	controls, threads, results = _waiting_jobs(flag, job.vault, ['job'])
+	try:
+		wait_until(lambda: results or _waits_with(controls, _left_reason(pool, b)), timeout=5, message='the wait neither waited nor ended')
+		assert not results and _waits_with(controls, _left_reason(pool, b)), f'the job does not wait with the record\'s text: {results}'
+		# a new disk, mounted, appended to the pool's list as mergerfs's control file does (come_back() appends any branch)
+		c = fake_pool.add_mount(str(tmp_path / 'disk_c'))
+		fake_pool.come_back(job.vault, c)
+		assert [branch for branch, _ in rv.pool_state(job.vault).ids] == [os.path.realpath(fake_pool.named('a')), c]
+		assert rv.vault_disk_problem(job.vault) == _left_reason(pool, b)
+		time.sleep(3 * rv.POLL_WAIT_SECONDS)
+		assert not results and _waits_with(controls, _left_reason(pool, b))
+		fake_pool.come_back(job.vault, b)
+		threads[0].join(timeout=5)
+		assert results == {'job': True}
+	finally:
+		_stop(controls[0], threads[0])
+	fake_pool.leave(job.vault, c)
+	assert rv.vault_disk_problem(job.vault) == _left_reason(pool, c)
+
+
+@pytest.mark.unit
+def test_a_guard_on_two_pools_stops_at_the_first_and_the_second_pools_wait_still_waits(job, fake_pool, poll_fast):
+	# Task 8's test gap (its second opinion's item 3), in place of the removed test_the_guard_collects_the_disks_that_left_every_pool_it_holds:
+	# the vault and the monitored path on two pools, a disk of each taken out of its list during a step. The guard's check stops at the
+	# first problem, the vault pool's, and never looks at the monitored pool again; its start fed the record with both pools' lists, so
+	# the next wait for the monitored path, which no check of the step named, waits for its own disk until it is listed again
+	_, vault_b = fake_pool.add(job.vault, ['a', 'b'])
+	_, monitor_d = fake_pool.add(job.monitor, ['c', 'd'])
+	guard = rv.PoolGuard([job.job_vault, job.monitor])
+	fake_pool.leave(job.vault, vault_b)
+	fake_pool.leave(job.monitor, monitor_d)
+	assert guard.problem() == _left_reason(job.vault, vault_b)
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	flag = threading.Event()
+	flag.set()
+	results = []
+	thread = _wait_in_thread(control, flag, job.monitor, results)
+	try:
+		reason = _left_reason(job.monitor, monitor_d)
+		wait_until(lambda: results or (control._waits and control._waits[0][2] == reason), timeout=5, message='the wait neither waited nor ended')
+		assert not results and control._waits[0][2] == reason, f'the monitored path\'s wait does not wait for its disk: {results}'
+		fake_pool.come_back(job.monitor, monitor_d)
+		thread.join(timeout=5)
+		assert results == [True]
+	finally:
+		_stop(control, thread)
+	assert rv.vault_disk_problem(job.vault) == _left_reason(job.vault, vault_b)
 
 
 def _wait_in_thread(control, flag, path, results):

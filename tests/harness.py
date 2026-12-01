@@ -621,10 +621,12 @@ class FakePool:
 	def mount(self, branch:str, same_id:bool = False):
 		'''
 		The branch (or a pool) is mounted again: a new unique mount id, and a new mountinfo id unless same_id, as the
-		kernel reuses them.
+		kernel reuses them. Its line, if it still has one, goes and the new one comes last, as an unmount and a mount show
+		in the kernel's table.
 		'''
 		real = self.branch_path(branch)
 		fstype, source, mount_id = self.mounted_as[real]
+		self.lines = [line for line in self.lines if line[0] != real]
 		self.lines.append(self.line(real, fstype, source, mount_id if same_id else None))
 		self.write()
 

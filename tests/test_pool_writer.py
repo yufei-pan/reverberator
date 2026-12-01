@@ -947,7 +947,9 @@ def test_a_branch_removed_through_the_control_file_during_a_batch_fails_it(monke
 				# V0 as the oracle read it after the batch: through the pool, the branch out
 				hidden = read_view(job.job_vault, v0)
 				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + branch))
-		assert removed and failure.value.reason == rv.POOL_BRANCHES.left_text(rv.pool_state(job.vault).pool, [os.path.realpath(branch)])
+		# the record's text, written out: built by left_text(), the code under test, it would agree with any text
+		assert removed and failure.value.reason == (f'disk {os.path.realpath(branch)} left pool {os.path.realpath(job.vault)}: waiting for it '
+			'to be listed again (mount the pool again if it was taken out for good)')
 		assert len(committed_versions(job)) == 1
 		# the oracle's lines on V0 are its entries that read otherwise with the branch out: those only that branch holds read as nothing
 		# (each is on the branch's disk), and a forward link whose target only that branch holds reads as leading nowhere (the create
