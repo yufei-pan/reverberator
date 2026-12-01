@@ -15159,7 +15159,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	applied, when given, is extended with a (monitored path, BackupEntryValues) pair for each entry the replay applied, for the change
 	list (spec section 9): first the delete of each row the growth scan left out, at its old place, then the batch's entries as the caller
 	gave them, judged as the verification's fixes are ( applied_fixes() ), each folder's move preceded by the delete of each row its bound
-	left out at the old place; a move not applied whose copy fallback removed a row at its source is the delete of its source.
+	left out at the old place; a move not applied whose copy fallback removed a row at its source is the delete of its source, and a move
+	the fallback applied while the version still holds its source ( the length rule keeps it ) is the create of its target.
 	manifest is updated to describe backup_folder inside a transaction the caller commits once the version is complete.
 	'''
 	global BACKUP_SEMAPHORE
@@ -15825,9 +15826,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# for each folder's move ( its entry's path ) the rels its bound left out at its old place: the change list names each as a delete, as it
 	# names each of the growth scan's ( leave ), a folder's ending with /
 	bound_left = {}
-	# for each move ( its entry's path ) whose copy fallback ran ( delete_moved_source() ) with a row of the version's at the source: True when the
-	# fallback removed it, False when it is still there ( the length rule keeps it ). a move not applied is listed as the delete of its source
-	# for True, one applied as the create of its target for False
+	# for each move ( its entry's path ) whose copy fallback ran ( delete_moved_source() ): True when the fallback removed a row of the version's at
+	# the source, False when the row is still there after it ( the length rule keeps it ), None when the version held no row there at the move. a move
+	# applied is listed as the move, but for False, the create of its target ( the version holds its source still ); one not applied is the delete of
+	# its source for True, and names nothing for False or None
 	fallen_back = {}
 	# the rels ( no trailing / ) the batch deletes: the growth scan's, and delete_path()'s for its lines, with the verification's deletes
 	# once it finds them ( verify() )
