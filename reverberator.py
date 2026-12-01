@@ -15267,8 +15267,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		return copy_path(isDir=True,monitor_path=monitor_path,source_real_path=os.path.join(monitor_path,folder_rel),source_relative_path=folder_rel,mcae=mcae)
 	def copy_path(isDir,monitor_path,source_real_path,source_relative_path,mcae):
 		# returns whether the entry is tracked and copied ( or queued ), as every write into the version goes through real
-		# folders of it only; for a file under a folder no row tracks it is the folder's walk's answer, and the file's own copy lands
-		# or not as the walk copies it ( queued ). a source that cannot be looked at ( EACCES, EIO ) is tried: its copy's failure keeps the last copy
+		# folders of it only; for an entry under a folder no row tracks it is the folder's walk's answer, and the entry's own copy ( a file's ) lands
+		# or its own making ( a folder's ) is done, or not, as the walk copies or makes it ( queued ). a source that cannot be looked at ( EACCES, EIO ) is tried: its copy's failure keeps the last copy
 		# with its UNREADABLE line ( monitored_there(), spec 7 )
 		if not monitored_there(source_real_path):
 			# recording a path we cannot copy makes the tracked list lie about this version: skip it instead.
@@ -15280,9 +15280,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		source_relative_path = source_relative_path.rstrip('/')
 		untracked = untracked_folder_above(source_relative_path)
 		if untracked is not None:
-			if not isDir:
-				# the walk of the folder copies the file: its copy is the entry's own, and its landing says whether it is applied, not the folder's True
-				queued.add(source_relative_path)
+			# the walk of the folder copies a file, which a wait removes from queued once it put it in place, or makes a folder, which the walk removes
+			# once it made it: the entry's own copy or its own making says whether it is applied, not the folder's True
+			queued.add(as_folder_entry(source_relative_path) if isDir else source_relative_path)
 			return copy_untracked_folder(untracked,mcae)
 		if not make_folders_to(source_relative_path):
 			not_through_link(source_relative_path,isDir,'copying to')
@@ -15534,9 +15534,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					continue
 				untracked = untracked_folder_above(event_relative_path)
 				if untracked is not None:
-					if not isDir:
-						# the walk copies the file: its landing says whether the entry is applied ( copy_path() )
-						queued.add(event_relative_path)
+					# the walk copies the file or makes the folder: its landing or its making says whether the entry is applied ( copy_path() )
+					queued.add(as_folder_entry(event_relative_path) if isDir else event_relative_path)
 					applied[event_source_real_path] = copy_untracked_folder(untracked,mcae)
 					continue
 				# the parents a prior version lacked are made, as real folders

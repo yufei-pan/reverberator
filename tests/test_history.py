@@ -1418,3 +1418,94 @@ def test_a_folder_made_again_in_a_folder_made_again_that_the_walk_makes_reads_as
 	for rel in ('d/', 'd/e/', 'd/e/g/', 'd/h/'):
 		assert ('create', os.path.join(job.monitor, rel)) in rows
 	assert ('delete', os.path.join(job.monitor, 'd/e/')) not in rows and os.path.isdir(os.path.join(versions(job)[-1].path, 'd/e/g'))
+
+
+def versions_with_a_folder_no_row_tracks(job, monkeypatch, tree):
+	'''
+	V0 of tree ( which holds a ), then V1, which makes X/Y/Z with X/Y unreadable ( mode 000 ): the walk of X makes X/Y and cannot list it, so
+	X/Y/Z is in no version and has no row ( a folder no row tracks ). X/Y is readable again in the tree. The version view oracle cannot read
+	what the walk gives a version's X/Y, the folder's mode 000: it stands aside from here on, and the versions' own folders are readable for
+	the test's reads and its cleanup by make_readable().
+	'''
+	seed_monitor(job, tree)
+	run_backup(job)
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	os.makedirs(os.path.join(job.monitor, 'X/Y/Z'))
+	folder = os.path.join(job.monitor, 'X/Y')
+	os.chmod(folder, 0)
+	write(job, 'a', 'a2')
+	try:
+		assert len(backup_as_the_daemon(job, ('create', 'X', True), ('create', 'X/Y', True), ('create', 'X/Y/Z', True), ('modify', 'a', False))) == 2
+	finally:
+		os.chmod(folder, 0o755)
+	make_readable(job)
+	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'X/Y/Z'))
+
+
+def make_readable(job):
+	'''The folders X/Y and X/Y/Z of the newest version readable, as far as it holds them: the walk gave them the monitored folders' mode 000.'''
+	for rel in ('X/Y', 'X/Y/Z'):
+		path = os.path.join(versions(job)[-1].path, rel)
+		if os.path.isdir(path):
+			os.chmod(path, 0o755)
+
+
+@needs_unreadable
+@pytest.mark.parametrize('event', ['create', 'attrib'])
+def test_a_folder_under_a_folder_no_row_tracks_that_the_walk_cannot_list_reads_as_no_change(job, monkeypatch, event):
+	# fails on ab92c78: X/Y/Z has no row, so the entry for the new X/Y/Z/W/ is replayed through copy_untracked_folder(), whose True is the walk of
+	# X/Y/Z/'s, and only a file's rel was queued as the entry's own: the walk makes Z and cannot list it ( mode 000 ), so W is never made, and V2's
+	# list said "create"/"attrib" of a folder V2 does not hold. A folder entry is queued with its trailing /, as a file's rel is, and judged by its
+	# own making, as a pruned folder is ( the walk's make_folder() removes it )
+	versions_with_a_folder_no_row_tracks(job, monkeypatch, {'a': 'a'})
+	os.makedirs(os.path.join(job.monitor, 'X/Y/Z/W'))
+	folder = os.path.join(job.monitor, 'X/Y/Z')
+	os.chmod(folder, 0)
+	write(job, 'a', 'a3')
+	try:
+		assert len(backup_as_the_daemon(job, (event, 'X/Y/Z/W', True), ('modify', 'a', False))) == 3
+	finally:
+		os.chmod(folder, 0o755)
+	make_readable(job)
+	assert listed_rows(job) == [('modify', os.path.join(job.monitor, 'a'))]
+	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'X/Y/Z/W'))
+
+
+@needs_unreadable
+def test_a_folder_move_not_applied_into_a_folder_no_row_tracks_reads_as_the_delete_of_its_source(job, monkeypatch):
+	# fails on ab92c78: the rename of m/ fails, so the fallback deletes m's rows and copies X/Y/Z/W/, which lies under a folder no row tracks: the
+	# copy is the walk of X/Y/Z/'s, which makes Z and cannot list it ( mode 000 ), and copy_path() answered the folder's True, so V2's list said m/
+	# moved to a place V2 lacks. W's own rel is in queued, which the walk never removes, so the move is not applied and the delete of m/ ( the
+	# fallback removed its rows ) is listed, as for any move not applied
+	versions_with_a_folder_no_row_tracks(job, monkeypatch, {'a': 'a', 'm/f': 'f'})
+	source, target = os.path.join(job.monitor, 'm/'), os.path.join(job.monitor, 'X/Y/Z/W')
+	os.rename(source, target)
+	folder = os.path.join(job.monitor, 'X/Y/Z')
+	os.chmod(folder, 0)
+	real_rename = rv.TreeWriter.rename
+	def failing(self, s, t):
+		if s.rstrip('/') == 'm':
+			raise OSError(5, 'rename fails')
+		return real_rename(self, s, t)
+	monkeypatch.setattr(rv.TreeWriter, 'rename', failing)
+	try:
+		assert len(backup(job, ('X/Y/Z/W/', 'move', 'm/'))) == 3
+	finally:
+		os.chmod(folder, 0o755)
+	make_readable(job)
+	assert listed_rows(job) == [('delete', source)]
+	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'm')) and not os.path.lexists(os.path.join(versions(job)[-1].path, 'X/Y/Z/W'))
+
+
+def test_a_folder_under_a_folder_no_row_tracks_that_the_walk_makes_reads_as_a_create(job):
+	# pin: the walk of the folder no row tracks lists W ( no folder is unreadable ) and makes it, which removes its own rel from queued, so the
+	# entry is applied: V1's list names the create of X/Y/Z/W/ ( the rule that makes the unreached one read as no create must not make a made folder read as none )
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	write(job, 'X/Y/Z/W/f', 'f')
+	assert not row_there(job, 'X/')
+	write(job, 'a', 'a2')
+	assert len(backup_as_the_daemon(job, ('create', 'X/Y/Z/W', True), ('modify', 'a', False))) == 2
+	rows = listed_rows(job)
+	assert ('create', os.path.join(job.monitor, 'X/Y/Z/W/')) in rows and ('modify', os.path.join(job.monitor, 'a')) in rows
+	assert os.path.isfile(os.path.join(versions(job)[-1].path, 'X/Y/Z/W/f'))
