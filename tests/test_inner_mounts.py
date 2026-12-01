@@ -1402,18 +1402,27 @@ def test_a_mount_met_by_a_comparisons_walk_and_gone_by_its_look_has_what_it_foun
 	# case of the second VM test below ([vm] and [stand_in]) with no mount monitor at all: the test puts the mount into the set itself.
 	# disk/, an empty folder in V0, gets a disk as a full comparison's walk opens it (its file shows, and the
 	# set gets disk/ from the monitor's table), which goes before the look after the walk (the file goes). The look pauses disk/ and drops
-	# what the walk found under it; the version holds no row under it, and the commit does not remember it
+	# what the walk found under it; the version holds no row under it, and the commit does not remember it.
+	# The disk is the-disk, a folder holding f.txt with disk/'s times (and its mode and owner, made as disk/ was), renamed over disk/ as the walk
+	# opens it. A write of f.txt into disk/ moved disk/'s mtime: the walk hands disk/ to the compare pool and then opens it, so a compare the
+	# pool ran after the write found disk/ changed, an attrib the look dropped too ("dropped 2", about one run in ten under load). The rename
+	# is atomic: every lstat of disk/ finds the old folder or the-disk, both as V0's record holds it, so whenever the pool compares disk/ it
+	# finds no change, and the look drops f.txt alone
 	seed_monitor(job, {'a.txt': 'a', 'disk/': None})
 	run_backup(job)
 	control = rv.JobControl(job.job_name)
 	control.start_attempt()
-	disk = os.path.join(job.monitor, 'disk')
+	disk, the_disk = os.path.join(job.monitor, 'disk'), os.path.join(job.root, 'the-disk')
+	os.mkdir(the_disk)
+	with open(os.path.join(the_disk, 'f.txt'), 'w', encoding='utf-8') as f:
+		f.write('f')
+	held = os.lstat(disk)
+	os.utime(the_disk, ns=(held.st_atime_ns, held.st_mtime_ns))
 	mounted = []
 	def mount():
 		if not mounted:
 			mounted.append(True)
-			with open(os.path.join(disk, 'f.txt'), 'w', encoding='utf-8') as f:
-				f.write('f')
+			os.rename(the_disk, disk)
 			control.note_inner_mounts({'disk/'})
 	real_look = rv.drop_unmounted_entries
 	def look(*args, **kwargs):
