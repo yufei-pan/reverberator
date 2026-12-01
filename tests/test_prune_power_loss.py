@@ -21,6 +21,7 @@ import pytest
 import reverberator as rv
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.harness import create_job, daemon, event_entry, run_backup, seed_monitor, vault_unit
+from tests.test_pool_guards import record_text
 
 V = ['V0--2021-01-01_00-00-00_-0800', 'V1--2021-01-02_00-00-00_-0800', 'V2--2021-01-03_00-00-00_-0800']
 
@@ -445,6 +446,64 @@ def test_the_filesystems_of_a_vault_sync_side_by_side(tmp_path, fake_pool, errse
 	assert sorted(code for _, code in errseq.synced()) == [0, errno.EIO] and len(errseq.synced()) == 2
 
 
+# --- round 0.55.7, spec 3.2: a disk out of the pool's list at one of the prune's flushes, and listed again right after it ---
+
+@pytest.mark.unit
+@pytest.mark.on_054
+@pytest.mark.parametrize('path', ['before_the_removal', 'after_the_folder_went'])
+def test_the_054_prune_keeps_its_oldest_and_fails_the_attempt(request, tmp_path, errseq, monkeypatch, path):
+	# fails on 8310b8d (prunes V0): the 0.54 prune on a pool, a disk taken out of the pool's list through mergerfs's control file, still
+	# mounted, just before one of its two flushes and listed again right after it, before the prune's next check. The flush synced the
+	# disks listed then, and the prune went on. The flush now asks the pool's own check first, whose record names the disk: the prune
+	# keeps V0 (keep_oldest()): one error line and one FAILED line with the record's text, the records written, V0 back at the front,
+	# and raises PoolNotReady. At the first flush (after the walk's links and the records) V0's folder is whole and the marker still
+	# names it: the next attempt's scan and prune remove it. At the second (in remove_lists(), once the folder went) only V0's lists are
+	# left, and V0 is kept as a record: the next prune finds its folder gone and removes them
+	job = three_versions(tmp_path)
+	# the pool only once the 0.54 module has built the vault: that module keeps the pool seam its last build was given
+	# (tests/legacy054.py, isolate()), and a later test that uses it without a build would read this test's fake mount table
+	fake_pool = request.getfixturevalue('fake_pool')
+	branches = fake_pool.add(job.vault, ['a', 'b'])
+	for branch in branches:
+		os.makedirs(os.path.join(branch, job.job_name))
+	at = 1 if path == 'before_the_removal' else 2
+	real, flushes = rv.flush_vault_disks, []
+	def flush(job_vault, job_name):
+		flushes.append(job_vault)
+		if len(flushes) != at:
+			return real(job_vault, job_name)
+		fake_pool.leave(job.vault, branches[1])
+		try:
+			return real(job_vault, job_name)
+		finally:
+			fake_pool.come_back(job.vault, branches[1])
+	monkeypatch.setattr(rv, 'flush_vault_disks', flush)
+	said = []
+	monkeypatch.setattr(rv, 'job_log', lambda job_name, text: said.append(text))
+	lines = logged(monkeypatch)
+	info = rv.get_vault_info(job.job_vault).vault_info_dict
+	v0 = os.path.abspath(info[0].path)
+	lists = lambda: [name for name in os.listdir(job.job_vault) if name.startswith(os.path.basename(v0) + '--')]
+	listed = lists()
+	with vault_unit(job.job_vault):
+		with pytest.raises(rv.PoolNotReady) as failure:
+			rv.decrement_stepper(info, job.job_name, job.monitor, prune_salt=b's' * 16)
+	reason = record_text(job.vault, branches[1])
+	assert len(flushes) == at and failure.value.reason == reason
+	assert list(info) == [0, 1, 2]
+	assert [message for message, _ in lines if message.startswith('Aborting removal of ')] == [f'Aborting removal of {v0} because {reason}']
+	assert [text for text in said if text.startswith('FAILED')] == [f'FAILED: cannot remove {v0}, as {reason}; it is kept, and the vault keeps growing']
+	if path == 'before_the_removal':
+		assert os.path.isdir(v0) and json.loads(marker(job))['walking'] == os.path.basename(v0)
+		info = rv.get_vault_info(job.job_vault).vault_info_dict
+	else:
+		# renamed for the records written
+		assert not os.path.lexists(v0) and listed and len(lists()) == len(listed)
+	with vault_unit(job.job_vault):
+		rv.decrement_stepper(info, job.job_name, job.monitor, prune_salt=b's' * 16)
+	assert list(info) == [1, 2] and not os.path.lexists(v0) and lists() == []
+
+
 # --- the rule, against the real replay: every chain link of V1 into V0 removed ---
 
 PATTERNS = {
@@ -810,9 +869,11 @@ def test_every_cut_state_on_a_pool_loses_nothing_after_the_rerun(monkeypatch):
 	monkeypatch.setattr(rv, 'sync_vault_filesystems', REAL_SYNC_VAULT_FILESYSTEMS)
 	# the scratch folders are folders of one filesystem: each is its own disk to the prune, as a pool's SSDs are
 	monkeypatch.setattr(rv, 'mount_holding', lambda table, path: None)
-	# and folders, not mounts: the pool's check would take them for disks not mounted, in the daemon that builds the vault too
+	# and folders, not mounts: the pool's check would take them for disks not mounted, in the daemon that builds the vault too, and
+	# so would the check each flush asks first (VaultUnit.holding(), round 0.55.7)
 	for module in (rv, daemon()):
 		monkeypatch.setattr(module.PoolGuard, 'problem', lambda self: None)
+	monkeypatch.setattr(rv, 'pool_problem', lambda path, since=None, mount_table=None, fstab=None: None)
 	pool.mount()
 	try:
 		# the monitored tree off the pool, the vault on it

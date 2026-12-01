@@ -943,21 +943,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** restores into an NFS folder are run side by side.
 - **Approved:** 2026-11-15, "Known limitation (Recommended)", the user's pick (through chief).
 
-### A disk out of the pool at the flush's one listing and back before the commit's check leaves its copies unsynced
-
-- **Kind:** deferred.
-- **What the operator sees:** on a vault on a mergerfs pool, a disk taken out of the pool's list (through mergerfs's
-  control file) just as a backup flushes the vault's disks before its commit, and listed again before the commit checks
-  the pool, is flushed by nothing: the backup commits, with no line, while its copies on that disk are not known to be
-  on it. A power cut soon after can then leave them wrong in the committed version (a filesystem's journal can keep a
-  new file's size without its bytes), and a write error on that disk is not heard by that backup. A disk still out at
-  the commit's check fails the backup, as any disk that leaves the pool during a step does. Reasoned from the code, not
-  run.
-- **Why:** the flush lists the pool's disks once and syncs the job vault on each disk listed then; the part that
-  flushes keeps neither the backup's check of the pool nor the disks the backup began with.
-- **Revisit when:** the round after 0.55.6: the disk that left raised through the flush, and the prune's flush, as the
-  pool check raises it, so the backup fails.
-
 ### A pruned version's staged name keeps an entry near the limit on a pool vault
 
 - **Kind:** deferred.

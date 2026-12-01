@@ -2016,7 +2016,8 @@ class VaultUnit:
 	the unit began, whoever's sync met it first, another program's, a restore's or another job's.
 
 	Whether the job vault is on a mergerfs pool, and its branches, are what guard, the step's PoolGuard, found when the step
-	began: no mount table is read. Off a pool the handle is one fd of the job vault. On a pool it is an fd of each branch
+	began: no mount table is read to open them. On a pool each sync asks the pool's own check first, with that state and the
+	guard's fstab points (holding()). Off a pool the handle is one fd of the job vault. On a pool it is an fd of each branch
 	the pool listed, at the job vault's folder on it, or its nearest existing parent (nearest_existing_folder()), as a
 	restore opens them (open_restore_disks()): so a job vault on a filesystem of its own on a branch (a mount nested under
 	it, a btrfs subvolume) is heard through a handle of that filesystem, and a copy that lands on a disk where the job vault
@@ -2043,6 +2044,10 @@ class VaultUnit:
 		# (path, OSError) of each handle that could not be opened
 		self.failed = []
 		state = guard.state_of(job_vault)
+		# what holding() asks the pool's own check with, as the guard's check does: the job vault's state as the unit began, and the
+		# guard's fstab points
+		self.since = state
+		self.fstab = guard.fstab
 		try:
 			if state is None:
 				try:
@@ -2082,11 +2087,15 @@ class VaultUnit:
 	def holding(self) -> list:
 		'''
 		[(path, fd)]: the handle of each filesystem holding the job vault now, once each, picked by the st_dev of the job
-		vault on each branch that holds it (off a pool, of the job vault itself). Raises OSError when one cannot be told
-		(the branch list, or a branch's job vault, cannot be read; off a pool, the job vault is gone), when a handle it
-		needs could not be opened, or when one holding it is on a filesystem no handle of this unit is on: a disk that
-		joined the pool, or one mounted at a mount point since the unit began. That fd would miss an error another sync of
-		it saw, so what was written there is not known to be on disk.
+		vault on each branch that holds it (off a pool, of the job vault itself). On a pool the pool's own check comes
+		first (pool_problem(), with the state the step's guard held when the unit began and its fstab points), as a branch
+		list read here alone would pass over a disk out of it now: raises PoolNotReady with its text when it answers (a
+		disk the pool's mount listed and lists no more, one not mounted, a disk that joined the pool or one mounted again,
+		or the pool mounted again, since the unit began). Raises OSError when one cannot be told (the branch list, or a
+		branch's job vault, cannot be read; off a pool, the job vault is gone), when a handle it needs could not be opened,
+		or when one holding it is on a filesystem no handle of this unit is on: one mounted at the job vault's place on a
+		branch, or off a pool at a mount point, since the unit began. That fd would miss an error another sync of it saw,
+		so what was written there is not known to be on disk.
 		'''
 		if self.pool is None:
 			if self.fd is None:
@@ -2096,6 +2105,9 @@ class VaultUnit:
 			if os.stat(self.job_vault).st_dev != self.dev:
 				raise self.not_opened(self.job_vault)
 			return [(self.job_vault, self.fd)]
+		problem = pool_problem(self.job_vault, self.since, fstab=self.fstab)
+		if problem:
+			raise PoolNotReady(problem)
 		picked = {}
 		for branch in read_pool_branches(self.pool):
 			folder = os.path.join(branch, self.rel)
@@ -2147,8 +2159,9 @@ def sync_vault_filesystems(job_vault:str, job_name:str) -> dict:
 	(sync_each_disk()), never through a path opened now. A sync that fails names its disk, as the mount point holding its
 	handle (disk_name()), and is alerted with the VAULT WRITE ERROR line; the caller commits nothing past it and fails the
 	attempt, so a handle's error is heard once. Returns {disk: the OSError its sync raised}, of the disks that failed only.
-	Raises OSError as VaultUnit.holding() does, with no alert, as that is no write error; RuntimeError when no unit is open
-	for the job vault on this thread, a bug, as every sync must go through handles opened before the writes it vouches for.
+	Raises PoolNotReady and OSError as VaultUnit.holding() does, before any sync and with no alert, as neither is a write
+	error; RuntimeError when no unit is open for the job vault on this thread, a bug, as every sync must go through handles
+	opened before the writes it vouches for.
 	'''
 	unit = VAULT_UNITS.get((threading.get_ident(), vault_unit_key(job_vault)))
 	if unit is None:
@@ -2172,7 +2185,8 @@ def flush_vault_disks(job_vault:str, job_name:str) -> list:
 	'''
 	Every filesystem holding the job vault written out (sync_vault_filesystems()), as a prune needs before it destroys the
 	old state, and a commit before it says its copies are there: the sorted disks whose sync failed, each alerted. Raises
-	OSError and RuntimeError as sync_vault_filesystems() does.
+	PoolNotReady, OSError and RuntimeError as sync_vault_filesystems() does: PoolNotReady is no OSError, so a caller that
+	turns an OSError into a failure of its own lets the pool's text through, and the step fails with it.
 	'''
 	return sorted(sync_vault_filesystems(job_vault, job_name))
 
@@ -6775,7 +6789,7 @@ def flush_copies(job_vault:str, job_name:str, version_path:str) -> None:
 	flush_or_fail(job_vault,job_name,f'{version_path} is not committed, and no version of this job is until a sync of the disk works; look at the disk')
 
 def flush_or_fail(job_vault:str, job_name:str, stopped:str) -> None:
-	'''flush_vault_disks(), for a step that must not go on past a disk not written out: JobFailure, the disk first as status cuts a reason short, ending in stopped, when a sync failed.'''
+	'''flush_vault_disks(), for a step that must not go on past a disk not written out: JobFailure, the disk first as status cuts a reason short, ending in stopped, when a sync failed. The pool's own check (PoolNotReady) goes through as it is.'''
 	try:
 		failed_disks = flush_vault_disks(job_vault,job_name)
 	except OSError as e:
@@ -12814,7 +12828,8 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 	says what is left, which the scan removes (staging, and a list whose folder is gone).
 
 	guard holds the pools as the step began, by default the vault's now: PoolNotReady, with the list kept, when a disk is missing or was
-	mounted again, before the rename or by the end of the removal. JobFailure, with the staged folder and the list kept, when a flush fails.
+	mounted again, before the rename or by the end of the removal. JobFailure, with the staged folder and the list kept, when a flush fails,
+	PoolNotReady among them when the pool's own check the flush asks first names a disk (VaultUnit.holding()).
 	'''
 	if guard is None:
 		guard = PoolGuard([job_vault])
@@ -13191,8 +13206,9 @@ def decrement_stepper(vault_info_dict:OrderedDict, job_name:str, monitor_path:st
 	On a mergerfs pool, where one request can change two disks and each comes back from a power loss at its own last
 	checkpoint, PRUNE_MARKER_FILE_NAME names the oldest version, fsynced, before the walk changes anything; after the walk
 	and the records every disk of the job vault is flushed (flush_vault_disks(); a disk whose sync fails is alerted and keeps the
-	oldest version, its marker naming it) and the pools required whole, then the marker names none, and the change lists go
-	only after a second flush, once the folder is gone. A prune that finds the marker naming its oldest version, or
+	oldest version, its marker naming it; a disk the pool's own check names at a flush keeps it too, and raises PoolNotReady)
+	and the pools required whole, then the marker names none, and the change lists go only after a second flush, once the
+	folder is gone. A prune that finds the marker naming its oldest version, or
 	cannot read it, follows one cut off before its first flush: after the walk it links back each file of the oldest
 	version that the next one should hold but lacks (rows_dropping()'s rule, its place by VersionMoves.place(); at its own
 	path, with an error line, when the next version's rows cannot be used), and a temp whose rename found the copy in
@@ -13389,14 +13405,20 @@ def decrement_stepper(vault_info_dict:OrderedDict, job_name:str, monitor_path:st
 	pooled = guard.covers(job_vault)
 	def flush_disks() -> 'str | None':
 		# every disk of the job vault's pool written out (flush_vault_disks()), then the pools required whole: None, or why
-		# the reference vault is kept (a disk whose sync failed now is alerted)
+		# the reference vault is kept (a disk whose sync failed now is alerted). the pool's own check, which the flush asks
+		# first (VaultUnit.holding()), keeps it and fails the attempt, as require_pools() does: the caller's keep_oldest() is
+		# not reached, so it is said once
 		flush_started = time.monotonic()
 		try:
-			failed_disks = flush_vault_disks(job_vault, job_name)
+			try:
+				failed_disks = flush_vault_disks(job_vault, job_name)
+			finally:
+				timing['flush'] = (timing['flush'] or 0) + time.monotonic() - flush_started
 		except OSError as e:
 			return f'the disks of {job_vault} cannot be flushed: {e}'
-		finally:
-			timing['flush'] = (timing['flush'] or 0) + time.monotonic() - flush_started
+		except PoolNotReady as e:
+			keep_oldest(e.reason)
+			raise
 		if failed_disks:
 			return f'{"disks" if len(failed_disks) > 1 else "disk"} {", ".join(failed_disks)} of {job_vault} failed a sync'
 		require_pools()

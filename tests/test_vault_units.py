@@ -25,6 +25,7 @@ from tests.crash_batches import backup_events, put_text
 from tests.errseq import open_folders
 from tests.harness import committed_versions, create_job, mark_unchecked_by_hand, on_folder_open, run_backup, vault_unit, wait_for_committed_count, wait_until, write_fstab, write_rule
 from tests.scratch_images import needs_mount, ScratchTmpfs
+from tests.test_pool_guards import record_text
 from tests import version_view_ground_truth as view_truth
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, snapshot_tree, version_number
 
@@ -414,47 +415,136 @@ def test_a_054_prunes_flush_on_a_pool_hears_it(tmp_path, v054, fake_pool, heard_
 # ---- 5. a disk that joins a pool
 
 @pytest.mark.unit
-def test_a_disk_that_joins_the_pool_holding_the_job_vault_fails_the_sync(r_job, fake_pool, errseq, monkeypatch, capsys, other_filesystem, tmp_path):
+def test_a_disk_that_joins_the_pool_holding_the_job_vault_fails_the_sync(r_job, fake_pool, errseq, monkeypatch, capsys, other_filesystem):
+	# a disk that joins the pool during a step can hold what the step wrote, through no handle the step opened. The pool's own check,
+	# which the sync asks first from round 0.55.7 (spec 3.2), names it before any sync, as a disk mounted during the step, and alerts
+	# nothing: it is no write error (0.55.6's sync refused it itself: "<its folder> is not on a filesystem this step opened"). The
+	# next attempt begins with it: its unit opens a handle there too
 	pool_vault(r_job, fake_pool)
 	base(r_job)
 	pool = os.path.realpath(r_job.vault)
 	joined = []
 	def a_disk_joins():
-		# a disk of another filesystem, holding the job vault
-		branch = fake_pool.join(r_job.vault, os.path.join(other_filesystem, 'e'), 'e')
+		# a disk of another filesystem, mounted at its branch, holding the job vault
+		branch = fake_pool.add_mount(os.path.join(other_filesystem, 'e'))
 		os.makedirs(os.path.join(branch, r_job.job_name))
+		fake_pool.pools[pool].append(branch)
+		fake_pool.write()
 		joined.append((branch, len(errseq.events)))
 	ran = at_the_commit_flush(monkeypatch, a_disk_joins)
 	capsys.readouterr()
-	with pytest.raises(rv.JobFailure) as failed:
+	with pytest.raises(rv.PoolNotReady) as failed:
 		backup_events(r_job, modify_big(r_job), **KEPT)
 	assert ran
-	# the sync itself refuses it, naming it, and alerts nothing: it is no write error
 	branch, at = joined[0]
-	assert f'{os.path.join(branch, r_job.job_name)} is not on a filesystem this step opened' in failed.value.reason
+	assert failed.value.reason == f'disk {branch} of pool {pool} was mounted again during this step'
 	assert vault_write_errors(capsys.readouterr().out) == []
 	assert [event for event in errseq.events[at:] if event[0] == 'syncfs'] == []
-	# it leaves the pool. at the next attempt, which rolls the cut batch's tree forward, a disk of another filesystem joins
-	# without the job vault, and a folder of the first disks' filesystem joins holding it
-	fake_pool.pools[pool].remove(branch)
-	fake_pool.write()
-	marks = []
-	def two_join():
-		fake_pool.join(r_job.vault, os.path.join(other_filesystem, 'f'), 'f')
-		other = fake_pool.join(r_job.vault, str(tmp_path / 'disks' / 'g'), 'g')
-		os.makedirs(os.path.join(other, r_job.job_name))
-		marks.append(len(errseq.events))
-	at_the_commit_flush(monkeypatch, two_join)
+	# the next attempt rolls the cut batch's tree forward, and its flushes sync each filesystem holding the job vault, the one that
+	# joined among them
 	errseq.events.clear()
-	with pytest.raises(rv.PoolNotReady):
-		backup_events(r_job, [], **KEPT)
-	# the flush synced the one filesystem holding the job vault once, through a handle the unit opened at the job vault's folder
-	# on a branch before the batch wrote, and passed the disk without it over; then the pool's guard fails the batch, as disks
-	# joined
-	synced = [event for event in errseq.events[marks[0]:] if event[0] == 'syncfs']
-	assert len(synced) == 1 and synced[0][4] == 0
-	places = {os.path.join(os.path.realpath(path), r_job.job_name) for path in fake_pool.pools[pool][:2]}
-	assert [path for kind, path, fd in (event for event in errseq.events[:marks[0]] if event[0] == 'open') if fd == synced[0][1] and path in places]
+	roll_forward(r_job)
+	synced = {event[3] for event in errseq.events if event[0] == 'syncfs'}
+	assert synced == {os.stat(r_job.job_vault).st_dev, os.stat(os.path.join(branch, r_job.job_name)).st_dev}
+
+
+# ---- round 0.55.7, spec 3.2: the flush asks the pool's own check. A disk taken out of the pool's list just as a flush listed the
+# pool's disks, and listed again before the step's next check, was flushed by nothing; the flush now asks the pool's check first
+# (VaultUnit.holding()), whose record (spec 3.1) names a disk the pool's mount listed and lists no more
+
+def out_during(monkeypatch, fake_pool, pool, branch, name, when=lambda *args: True):
+	'''
+	branch taken out of the list of the pool at pool (FakePool.leave(), its disk still mounted) as rv.<name> is first called with
+	arguments when() takes, and listed again as that call ends, however it ends: the arguments of the call it was out for.
+	'''
+	real = getattr(rv, name)
+	out = []
+	def calling(*args, **kwargs):
+		if out or not when(*args, **kwargs):
+			return real(*args, **kwargs)
+		out.append(args)
+		fake_pool.leave(pool, branch)
+		try:
+			return real(*args, **kwargs)
+		finally:
+			fake_pool.come_back(pool, branch)
+	monkeypatch.setattr(rv, name, calling)
+	return out
+
+
+@pytest.mark.unit
+def test_a_branch_out_at_the_commits_flush_and_back_by_its_check_fails_the_step(r_job, fake_pool, errseq, monkeypatch):
+	# fails on 8310b8d (commits): a disk taken out of the vault pool's list through mergerfs's control file, still mounted, just before a
+	# batch's commit flush, and listed again right after it, before the commit's check. The flush listed the pool once and synced the job
+	# vault on each disk listed then, so what the batch wrote on that disk was flushed by nothing, and the check found the pool whole. The
+	# flush now asks the pool's own check first: PoolNotReady with the record's text, nothing committed, no handle left open; the next
+	# attempt, with the disk listed, rolls the batch forward and commits
+	branches = pool_vault(r_job, fake_pool)
+	base(r_job)
+	before, lists = committed_versions(r_job), lists_of(r_job)
+	out = out_during(monkeypatch, fake_pool, r_job.vault, branches[1], 'flush_copies')
+	with pytest.raises(rv.PoolNotReady) as failure:
+		backup_events(r_job, modify_big(r_job), **KEPT)
+	assert out and failure.value.reason == record_text(r_job.vault, branches[1])
+	assert manifest_version(r_job) == os.path.basename(before[-1]) and lists_of(r_job) == lists and committed_versions(r_job) == before
+	assert not [name for name in os.listdir(r_job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
+	assert open_folders(r_job.job_vault) == []
+	roll_forward(r_job)
+	versions = committed_versions(r_job)
+	assert versions[:-1] == before and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
+
+
+@pytest.mark.unit
+def test_the_same_for_a_prunes_flush(r_job, fake_pool, errseq, monkeypatch):
+	# fails on 8310b8d (prunes, and the batch commits): the same disk out at a prune's flush, after the oldest version's rename into
+	# staging, and listed again before the prune's check after its removal. PoolNotReady with the record's text: the oldest version is
+	# no version (its rename is done), its list stays, nothing is committed; the next attempt's scan removes what is left of it, and the
+	# batch commits
+	base(r_job)
+	put_text(r_job.monitor, 'small.txt', 's1')
+	run_backup(r_job, **KEPT)
+	branches = pool_vault(r_job, fake_pool)
+	before = committed_versions(r_job)
+	oldest = lambda: [name for name in lists_of(r_job) if name.startswith(os.path.basename(before[0]) + '--')]
+	listed = oldest()
+	out = out_during(monkeypatch, fake_pool, r_job.vault, branches[1], 'flush_or_fail',
+		lambda job_vault, job_name, stopped: stopped.endswith(' is not removed yet; the next scan does it'))
+	with pytest.raises(rv.PoolNotReady) as failure:
+		backup_events(r_job, modify_big(r_job), keep_n_versions=2)
+	assert out and failure.value.reason == record_text(r_job.vault, branches[1])
+	assert committed_versions(r_job) == before[1:] and manifest_version(r_job) == os.path.basename(before[-1])
+	assert listed and oldest() == listed
+	roll_forward(r_job)
+	versions = committed_versions(r_job)
+	assert versions[:-1] == before[1:] and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
+	assert oldest() == [] and not os.path.lexists(os.path.join(rv.staging_path(r_job.job_vault), os.path.basename(before[0])))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('spelled', ['through_a_link', 'with_a_trailing_slash'])
+def test_a_branch_listed_through_a_link_or_with_a_trailing_slash_does_not_fail_the_flush(r_job, fake_pool, errseq, monkeypatch, tmp_path, spelled):
+	# pin: mergerfs lists a branch as it was given, so a disk taken out and listed again can come back through a link to its folder,
+	# or with a trailing slash. The flush's look at the pool, as every look, takes the resolved path (pool_state()): the same disk, the
+	# flush syncs, and the batch commits
+	branches = pool_vault(r_job, fake_pool)
+	base(r_job)
+	before = committed_versions(r_job)
+	if spelled == 'through_a_link':
+		again = str(tmp_path / 'link_to_b')
+		os.symlink(branches[1], again)
+	else:
+		again = branches[1] + '/'
+	marks = []
+	def spelled_again():
+		fake_pool.leave(r_job.vault, branches[1])
+		fake_pool.come_back(r_job.vault, again)
+		marks.append(len(errseq.events))
+	ran = at_the_commit_flush(monkeypatch, spelled_again)
+	backup_events(r_job, modify_big(r_job), **KEPT)
+	assert ran and fake_pool.pools[os.path.realpath(r_job.vault)][-1] == again
+	assert [event for event in errseq.events[marks[0]:] if event[0] == 'syncfs']
+	versions = committed_versions(r_job)
+	assert versions[:-1] == before and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
 
 
 # ---- F2: a pool vault's handles open where the job vault is, so a job vault on a filesystem of its own on a branch (a mount

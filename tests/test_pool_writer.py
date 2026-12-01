@@ -972,6 +972,50 @@ def test_a_branch_removed_through_the_control_file_during_a_batch_fails_it(monke
 		assert check_vault(job.job_vault, expected, set()) == []
 
 
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_branch_out_at_the_commits_flush_and_back_by_its_check_fails_the_batch(monkeypatch):
+	# spec 3.2 (round 0.55.7), the test VM: test_vault_units.py's test_a_branch_out_at_the_commits_flush_and_back_by_its_check_fails_the_step
+	# on a real mergerfs pool (real_pool()'s, the job vault on it). A branch is taken out of the pool through mergerfs's control file just
+	# before the batch's commit flush, its disk still mounted, and put back as the flush ends, before the commit's check. The flush asks
+	# the pool's own check first, whose record names it: the attempt fails, nothing commits; the next attempt, a full comparison, rolls
+	# forward. Every version reads as the tree it was taken from (the oracle). On 8310b8d the flush synced only the branch the pool listed
+	# then, the check found the pool whole again, and the batch committed
+	# conftest stubs the helper that opens and uses the handles for every test; this one runs it, over conftest's syncfs stand-in
+	monkeypatch.setattr(rv, 'sync_vault_filesystems', REAL_SYNC_VAULT_FILESYSTEMS)
+	with real_pool() as root:
+		job = create_job(root)
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		branch = rv.read_pool_branches(job.vault)[1]
+		files = {f'f{i}.txt': past_inline(f'F{i}') for i in range(8)}
+		seed_monitor(job, {**files, 'd/a.txt': 'a0'})
+		run_backup(job, only_sync_attributes=False)
+		expected = {0: snapshot_tree(job.monitor)}
+		for name in files:
+			put_text(job.monitor, name, past_inline(f'G{name}'))
+		real, out = rv.flush_copies, []
+		def flushing(*args, **kwargs):
+			if out:
+				return real(*args, **kwargs)
+			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + branch))
+			out.append(True)
+			try:
+				return real(*args, **kwargs)
+			finally:
+				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + branch))
+		monkeypatch.setattr(rv, 'flush_copies', flushing)
+		with pytest.raises(rv.PoolNotReady) as failure:
+			backup_events(job, [(False, 'modify', name, None) for name in files])
+		# the record's text, written out: built by left_text(), the code under test, it would agree with any text
+		assert out and failure.value.reason == (f'disk {os.path.realpath(branch)} left pool {os.path.realpath(job.vault)}: waiting for it '
+			'to be listed again (mount the pool again if it was taken out for good)')
+		assert len(committed_versions(job)) == 1 and rv.read_pool_branches(job.vault)[-1] == branch
+		expected[1] = snapshot_tree(job.monitor)
+		run_backup(job, only_sync_attributes=False, matched_since=time.time_ns())
+		assert len(committed_versions(job)) == 2
+		assert check_vault(job.job_vault, expected, set()) == []
+
+
 @contextlib.contextmanager
 def surplus_pool(root, branch):
 	'''A mergerfs at root/p over the one branch given (a folder, or a link to one), with the options the pool tests run with: its mount point while the block runs.'''
