@@ -79,8 +79,9 @@ last rounds removed every look at the version's rows after the replay as evidenc
 no attempt can look at it (16deada). A probe then found that removing an entry already past the limit by hand, the remedy the docs and Q29
 gave, does not reliably let the job go on; a fresh agent checked that part's design (the agent rules' step back): the way out is the vault's
 path made short enough again (run), so its lines, docs and Q29 changed to it (5e44932 to 94e5392), with no code beyond the two lines; a last
-wording pass followed (6cab34b). Task 8 (one record of each pool mount's disks, in the daemon, daadc89) built and reviewed;
-Task 9 (that record kept across a restart) building. Then Tasks 10 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+wording pass followed (6cab34b). Task 8 (one record of each pool mount's disks, in the daemon, daadc89) and
+Task 9 (that record kept across a restart, 8d3f2ed..8310b8d) built, reviewed and fixed. Task 10 (the flush asks the pool's own check) building.
+Then Tasks 11 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
