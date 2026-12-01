@@ -73,14 +73,13 @@ Tasks 1 to 3 (the walk; the length rule counts the next version; the growth scan
 reviewed and fixed; Task 4 (the bound at a folder move, 5794ead..5031646), reviewed, redesigned after a step back (the growth
 scan takes every row at its place whatever the batch moves; the bound only leaves out, its lines the batch's check's) and
 fixed; Task 5 (a failed look at the version is no "not there", the version side, 4f33e35..96b985c) reviewed and fixed; Task 6 (a failed look at the monitored tree is taken as there, and one UNREADABLE ending for every folder
-line, 6c6296d..dbcb244) reviewed, redesigned after a step back and fixed. Task 7 (history from what the replay applied,
-2172c36..d24d79c) built, reviewed and fixed four times (the review after the second round found the part settled); the re-read
-of the fourth round approved it and found one more case. Task 5's version look on a path past the limit says no attempt can look at it (16deada,
-reviewed). A probe then found that removing an entry already past the limit by hand, the remedy the docs and Q29 gave, does not
-let the job go on (its row stays, and the kernel refuses every look by its path); a fresh agent checked that part's design (the
-agent rules' step back): the way out is the vault's path made short enough again (run), so its lines, docs and Q29 change to it,
-with no code beyond the two lines; a small round builds that. A fifth fix round of Task 7 (a file under a folder made again judged
-by its copy) runs first. Then Tasks 8 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+line, 6c6296d..dbcb244) reviewed, redesigned after a step back and fixed. Task 7 (history from what the replay applied, 2172c36..cbbaf5d)
+built, reviewed and fixed seven times (every round's findings landed in how the replay's evidence says what a version holds; the
+last rounds removed every look at the version's rows after the replay as evidence of it). Task 5's version look on a path past the limit says
+no attempt can look at it (16deada). A probe then found that removing an entry already past the limit by hand, the remedy the docs and Q29
+gave, does not reliably let the job go on; a fresh agent checked that part's design (the agent rules' step back): the way out is the vault's
+path made short enough again (run), so its lines, docs and Q29 changed to it (5e44932 to 94e5392), with no code beyond the two lines; a last
+wording pass runs. Then Tasks 8 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
