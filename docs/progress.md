@@ -81,7 +81,8 @@ gave, does not reliably let the job go on; a fresh agent checked that part's des
 path made short enough again (run), so its lines, docs and Q29 changed to it (5e44932 to 94e5392), with no code beyond the two lines; a last
 wording pass followed (6cab34b). Task 8 (one record of each pool mount's disks, in the daemon, daadc89) and
 Task 9 (that record kept across a restart, 8d3f2ed..8310b8d) built, reviewed and fixed. Task 10 (the flush asks the pool's own check, 2b9d00b..dc4dc2a)
-built, reviewed and fixed. Task 11 (a paused inner disk looked for on each disk of a pool) building. Then Tasks 12 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+built, reviewed and fixed. Task 11 (a paused inner disk looked for on each disk of a pool, 74aac91..744c7e9) built,
+reviewed and fixed. Task 12 (the inner mount set out of the root's record) building. Then Tasks 13 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
