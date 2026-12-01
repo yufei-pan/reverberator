@@ -15853,12 +15853,14 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	pending = []
 	# the removals ( task, path ) queued on mcae, checked by each wait for it
 	removals = []
-	# the rels of the copies queued as an entry's own and not yet put in place ( a file's, with no trailing / ): each wait removes the ones it put in
-	# place, so what is left of a batch's is the copies not put in place ( a failed one, and a file's the walk of a folder never copied: left
-	# out, unreadable, skipped, gone ), and an entry whose own copy is in it is not applied ( applied_fixes() ). an entry the prune left to a folder
-	# create is there from before its replay ( pruned_entries() ): the walk of the folder copies a file, which a wait removes, and makes a folder (
-	# its rel ending with / ), which copy_path() removes once make_folder() made it. no wait meets a folder's rel, nor copy_path() a file's
-	# cleared before the verification, whose fixes are judged by their own copies only
+	# the rels in flight for the batch, one set: an entry's own copy queued and not yet put in place ( a file's, with no trailing / ), or its own
+	# making by a folder's walk not yet done ( a folder's, ending with / ). each wait removes the copies it put in place, and copy_path() the
+	# folders it made ( make_folder() ), so what is left of a batch's is a copy not put in place ( a failed one, and a file's the walk of a folder
+	# never copied: left out, unreadable, skipped, gone ) and a folder the walk never made ( left out, under a folder it could not make or list,
+	# skipped, gone ), and an entry whose rel is in it is not applied ( applied_fixes() ). a rel is there from its entry's own queueing ( a file's
+	# copy: copy_path(), the attrib branch ), from before the walk for an entry under a folder no row tracks ( the walk of that folder copies it or
+	# makes it as its own: a file's or a folder's rel ), and from before the replay for an entry the prune left to a folder create ( pruned_entries() ).
+	# no wait meets a folder's rel, nor copy_path() a file's. cleared before the verification, whose fixes are judged by their own rels only
 	queued = set()
 	# for each folder's move ( its entry's path ) the rels its bound left out at its old place: the change list names each as a delete, as it
 	# names each of the growth scan's ( leave ), a folder's ending with /
@@ -15888,7 +15890,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			left_time = datetime.datetime.now().isoformat()
 			applied.extend((os.path.join(monitor_path,rel),BackupEntryValues(left_time,'delete',None)) for rel in leave)
 			applied.extend(applied_fixes(given,results))
-		# the moves are made: whatever they left out, the verification's copies take whole, and its fixes are judged by their own copies
+		# the moves are made: whatever they left out, the verification's copies take whole, and its fixes are judged by their own copies and makings
 		move_targets.clear()
 		queued.clear()
 		if touched is not None and GREEN_LIGHT.is_set():
