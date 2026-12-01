@@ -280,6 +280,17 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   entry already past); either option leaves that as built, and naming them would need a third line ending.
   Nothing waits on it; Task 3 is built as (a). The user's words it touches: "Accept: leave it out, warn
   (Recommended)" (2026-11-09).
+- **Q30.** A long Vault Path stops every backup at the vault database's open (found by round 0.55.7's Task 14 builder; measured
+  2026-12-01 with SQLite 3.46.1, the version Python 3.13 ships). SQLite's unix layer refuses a database path past about 504 bytes
+  (its 512-byte path limit, less room for the `-journal` name), and the database is `.reverberator_manifest.sqlite` in the job vault,
+  so a job vault path past about 474 bytes (the Vault Path and the job's folder together) fails every backup with `unable to open
+  database file`, which does not say why. As old as the database (0.55; 0.55.6 the same). Options: (a) a known limitation,
+  recommended: one README line and a limitations entry, and the round after 0.55.7 names the limit in that failure line (a deferral);
+  vault paths that long are rare (the live ones are tens of bytes), and the limit is SQLite's, fixed when it is built: Python's
+  `sqlite3` cannot pick another file layer, and a link to the folder, a relative path after `chdir` and a `/proc/self/fd/<n>/` path
+  each failed the same (run); (b) move the
+  database out of the job vault to a short path: a stored-format change (the database travels with the vault today) for a rare
+  case. Nothing waits on it; the user did not ask for it.
 - **Q28.** A folder deleted and made again while a walk passes a run of failed opens in its parent (round 0.55.7, Task 1,
   spec 10: the walk now judges a run of failed opens with one listing, taken when the run ends). Since the walk yields each
   folder before it opens it, the run can last as long as its consumer's work on those folders (the watcher's watches, a
