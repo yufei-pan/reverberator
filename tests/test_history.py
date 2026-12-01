@@ -1076,6 +1076,30 @@ def test_a_move_applied_by_the_fallback_from_a_source_the_rule_keeps_reads_as_a_
 	assert labels(hist(longer, 'y')) == [(2, 'created')]
 
 
+def test_a_move_not_applied_whose_folder_source_the_rule_keeps_lists_no_delete_of_it(job, monkeypatch):
+	# pin, probe D of the re-read of 88228ae: m ( a folder the version holds at 4,095 bytes ) is moved to q, which is removed before the batch,
+	# in a version whose path is 2 bytes longer: the fallback's delete keeps m ( past the limit ), the move is not applied ( q is gone ), and
+	# the list names the modify of a only: the fallback removed no row at m, asked at the move. It fails if the row is asked after the delete
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4093)
+	m = os.path.join(folder, 'm')
+	os.mkdir(m)
+	run_backup(job)
+	longer = spelled_longer(job, 2)
+	q = os.path.join(job.monitor, 'q')
+	os.rename(m, q)
+	os.rmdir(q)
+	write(job, 'a', 'a2')
+	# the version view oracle reads the longer version's paths, past what the system takes: it stands aside for this batch
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	now = time.monotonic()
+	raw = [rv.ChangeEvent(now, False, 'modify', os.path.join(job.monitor, 'a'), None), rv.ChangeEvent(now + 0.001, True, 'move', q, m)]
+	entries = rv.change_events_to_backup_entries(deque(raw), job.monitor)
+	assert len(run_backup(longer, entries, touched=rv.touched_scopes(raw, job.monitor))) == 2
+	assert row_there(longer, rel_of(job, m) + '/')
+	assert listed_rows(longer) == [('modify', os.path.join(job.monitor, 'a'))]
+
+
 @needs_unreadable
 def test_a_move_not_applied_into_a_folder_no_row_tracks_reads_as_the_delete_of_its_source(job, monkeypatch):
 	# fails on 3df0f66: the rename of x fails, so the fallback deletes x's row and copies y, which lies under a folder no row tracks: the
