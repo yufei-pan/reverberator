@@ -300,7 +300,7 @@ def test_a_commands_look_writes_no_file(job, fake_pool, monkeypatch, tmp_path):
 	# pin: passes on 14aa707 too, but for the missing name POOL_DISKS_FILE_NAME (an AttributeError, not a behaviour). It pins what a look
 	# does with no record, as in a command's process, where POOL_BRANCHES is None (this test sets it itself, and no STATUS_BOARD, so it
 	# says nothing of what a command's start does: the process test below does). The look neither feeds nor asks a record and writes
-	# no file. Its second line pins today's behaviour, a deferred entry of docs/limitations.md ("Commands do not see a disk taken out
+	# no file. Its second look pins today's behaviour, a deferred entry of docs/limitations.md ("Commands do not see a disk taken out
 	# of a pool's list"): a command's pool warning stays silent after a disk was taken out of the pool's list, as 0.55.6's did
 	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
 	os.makedirs(rv.state_dir_path())
@@ -318,8 +318,9 @@ def test_a_command_in_a_process_of_its_own_leaves_the_daemons_file_alone(job, tm
 	# start_pool_record(); main() sends a command to run_command() before it): status and history, as processes over a state folder
 	# whose pool-disks.json cannot be decoded, print no "Cannot read" line (the daemon's start prints one, see the test below) and leave
 	# the file as it was. Teeth, by mutation on a copy: main() giving a command a status board and start_pool_record() before it
-	# runs makes the line appear. A command's process has no pool in the Docker run, so the file staying unchanged is the pin of the
-	# rest: no feed, so no write
+	# runs makes the line appear. A start placed inside run_command() would not be caught: that function swaps tl for a logger that
+	# prints nothing, so no line would appear. A command's process has no pool in the Docker run, so the file staying unchanged is the
+	# pin of the rest: no feed, so no write
 	state = tmp_path / 'state'
 	state.mkdir()
 	path = state / 'pool-disks.json'

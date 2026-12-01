@@ -1566,8 +1566,8 @@ def test_a_daemon_restarted_while_a_disk_is_out_of_its_pool_waits_until_the_pool
 	# the daemon is stopped, and the daemon started after it, so the restarted daemon's first look finds the pool with another mount id than
 	# the file's (a loaded entry replaced, across a real restart). Not under a running daemon: write_rule()'s Vault File System Signature is
 	# N/A and the pool is in no fstab line, so while the pool is unmounted a waiting job sees the bare mount point (on no pool, on the
-	# root filesystem), goes on into it at its next 50 ms poll, and backs up under the pool, where the mount hides it (the approved entry
-	# "Vault disks mounted outside fstab"; the README says to stop reverberator first there). The INFO line of the replaced entry ("Pool
+	# filesystem holding REVERB_SCRATCH), goes on into it at its next 50 ms poll, and backs up under the pool, where the mount hides it (the
+	# approved entry "Vault disks mounted outside fstab"; the README says to stop reverberator first there). The INFO line of the replaced entry ("Pool
 	# <pool> was mounted again: reverberator no longer waits for disk <disk>") goes to the log file, which the fixture's --no_log turns
 	# off, so it is the unit tests' (tests/test_pool_record.py); here the job going on and the file's new list show the entry replaced.
 	# On 0.55.6 the restarted daemon forgot the disk and went on at once. The other way out, the disk listed again, is the unit tests' (tests/test_pool_record.py)
