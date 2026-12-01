@@ -2165,7 +2165,8 @@ def test_a_0556_record_with_the_set_pauses_the_disk_and_the_next_commit_writes_t
 
 
 def test_a_lost_manifest_and_file_stop_a_vault_with_no_inner_mount_too_until_the_empty_set_is_written(job, monkeypatch, poll_fast):
-	# fails on 1fdbdd6, whose record holds "inner_mounts": [] for an empty set and goes on (DID NOT RAISE): V0 of a job with no inner mount;
+	# fails on 1fdbdd6 at its own check that V0's record holds no "inner_mounts" (1fdbdd6 wrote [] there for an empty set, and went on
+	# over a double loss): V0 of a job with no inner mount;
 	# the vault database and the file lost: no record says the set was empty (a commit with no differences moves the set and writes none,
 	# so a marker could be stale), so the attempt fails with the spec's text, naming the file, and commits nothing; the empty set written
 	# by hand, as the line says, goes on (the file holds that set still, as its set is the commit's)

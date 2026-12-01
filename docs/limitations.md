@@ -954,9 +954,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   version's staging folder is made, the one after current_version moves at a backup's commit, the one after its change
   list is placed, the two of a scan's repair of a commit cut off (current_version moved back, or forward), the vault
   database's open (its journal's name), the 0.54 prune's marker and pruning secret, and the conversion's (its staging
-  folder, and the change lists its sizes pass renames). The names the step wrote into the job vault's folder on that disk
+  folder, and the change lists its sizes pass renames), and the one after the job vault's file of inner mount points is written
+  anew (a commit that changes the set, a commit with no differences among them, which no check of the pool follows). The names the step wrote into the job vault's folder on that disk
   (the current_version link, the placed change list, the staging folder, the journal's name, the 0.54 marker and the
-  pruning secret, the renamed change lists) are not known to be on it, so a power cut soon after can leave them there as
+  pruning secret, the renamed change lists, the file of inner mount points) are not known to be on it, so a power cut soon after can leave them there as
   they were before the step, a state the order of those flushes (the link on its disk before the change list is placed)
   is there to rule out. A disk still out is found by the next check of the pool, which fails the step, as any disk that
   leaves the pool during a step does, and the next attempt waits for it; but the flush after the change list is placed is
@@ -966,9 +967,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   this: each is followed by a flush through the pool's check.) Reasoned from the code, not run; the sync's own window of
   0.55.6, in the part of the code 0.55.7's fix of that window does not reach.
 - **Why:** `fsync_vault_folder()` lists the pool's disks itself (`vault_disks()`: the mount table and the branch list),
-  with no check and no record, and has ten callers in the job vault's work. (The two more, in `write_restore_marker()`,
+  with no check and no record, and has eleven callers in the job vault's work. (The two more, in `write_restore_marker()`,
   flush a restore's target, which is no job vault and has no open unit: they are outside this entry.) Giving it the open
-  unit's check (`pool_look()` of the unit's state, as `holding()` has it) is a few lines, but each of the ten then meets a
+  unit's check (`pool_look()` of the unit's state, as `holding()` has it) is a few lines, but each of the eleven then meets a
   `PoolNotReady`, and four handle an OSError of it in ways it does not reach: `place_change_list()` logs it, the version
   being committed by then; `write_prune_marker()` removes the marker it made, and both its callers in
   `decrement_stepper()` keep the oldest on it; `vault_prune_salt()` logs it and goes on. Three of those are the 0.54
