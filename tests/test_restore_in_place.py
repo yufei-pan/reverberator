@@ -1285,6 +1285,19 @@ def test_a_record_with_a_number_out_of_range_is_not_one(field, value):
 		rv.decode_root_meta(json.dumps(record).encode())
 
 
+@pytest.mark.parametrize('value', [None, 'yes', 1, 0, [], 'true'], ids=['null', 'yes', 'the number 1', 'the number 0', 'a list', 'the string true'])
+def test_a_record_whose_xattrs_left_out_is_not_true_or_false_is_not_one(value):
+	# fails on 1fdbdd6 for null only, which it read as the field's absence (a 0.55.6 record, with no "xattrs_left_out"): a damaged 0.55.7
+	# record would then read as an older one, whose set lives in its own field, and a lost vault database and file go on from it. A record
+	# that has the field says true or false (spec section 4.1); one without it is an older record's, and reads as such
+	record = {'v': 1, 'uid': 0, 'gid': 0, 'mode': 0o755, 'atime_ns': 1, 'mtime_ns': 1, 'xattrs': {}}
+	for left_out in (True, False):
+		assert rv.decode_root_meta(json.dumps(dict(record, xattrs_left_out=left_out)).encode()).xattrs_left_out is left_out
+	assert rv.decode_root_meta(json.dumps(record).encode()).xattrs_left_out is None
+	with pytest.raises(ValueError):
+		rv.decode_root_meta(json.dumps(dict(record, xattrs_left_out=value)).encode())
+
+
 def logged(monkeypatch):
 	lines = []
 	logger = rv.backuperTeeLogToTl

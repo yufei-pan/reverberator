@@ -14266,7 +14266,8 @@ def encode_root_meta(meta:RootMeta) -> bytes:
 def decode_root_meta(data:bytes) -> RootMeta:
 	'''
 	The RootMeta a ROOT_META_XATTR value holds (encode_root_meta()); ValueError when it is not one of version 1, or its
-	xattrs_left_out is there and neither true nor false. Its inner mounts are None unless the field is a list of names: one that
+	xattrs_left_out is there (null included) and neither true nor false: a record that says it is 0.55.7's must not read as one
+	from before, which says nothing of what it left out. Its inner mounts are None unless the field is a list of names: one that
 	is damaged costs only itself, not the root's metadata. Its xattrs_left_out is None when the field is not there (a record
 	from before 0.55.7).
 	'''
@@ -14284,7 +14285,7 @@ def decode_root_meta(data:bytes) -> RootMeta:
 	if not isinstance(xattrs, dict) or not all(isinstance(value, str) for value in xattrs.values()):
 		raise ValueError('its extended attributes are not names and values')
 	left_out = record.get('xattrs_left_out')
-	if left_out is not None and not isinstance(left_out, bool):
+	if 'xattrs_left_out' in record and not isinstance(left_out, bool):
 		raise ValueError('its xattrs_left_out is neither true nor false')
 	mounts = record.get('inner_mounts')
 	if isinstance(mounts, list) and all(isinstance(rel, str) for rel in mounts):
