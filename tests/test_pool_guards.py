@@ -411,26 +411,11 @@ def test_the_change_list_is_not_placed_when_a_disk_drops_after_the_commit_check(
 	assert committed_versions(job) == [v0, v1]
 
 
-def test_the_guard_collects_the_disks_that_left_every_pool_it_holds(job, fake_pool):
-	# review of Task 13 (Opus M3, Haiku c1 (1)), fails on b565fd2 (a disk of the second pool is not remembered): the vault and the monitored
-	# path on two pools, a disk of each taken out of its list in the same check. The problem is the first path's text, and left holds both,
-	# as the job waits for each of them. Without a left list the check stops at the first problem
-	vault_pool, monitor_pool = job.vault, job.monitor
-	_, vault_b = fake_pool.add(vault_pool, ['a', 'b'])
-	_, monitor_b = fake_pool.add(monitor_pool, ['c', 'd'])
-	guard = rv.PoolGuard([job.job_vault, job.monitor])
-	fake_pool.leave(vault_pool, vault_b)
-	fake_pool.leave(monitor_pool, monitor_b)
-	left = []
-	assert guard.problem(left) == f'disk {vault_b} left pool {os.path.realpath(vault_pool)} during this step'
-	assert sorted(left) == sorted([(os.path.realpath(vault_pool), vault_b), (os.path.realpath(monitor_pool), monitor_b)])
-	assert guard.problem() == f'disk {vault_b} left pool {os.path.realpath(vault_pool)} during this step'
-
-
 def test_a_disk_dropped_from_the_pools_list_during_a_batch_fails_it(job, fake_pool, monkeypatch):
 	# fails on main (commits): a disk taken out of the pool's branch list (mergerfs's control file), still mounted, after the batch's
 	# copies and before its flush: the flush syncs only the disks the pool lists by then, so what the batch wrote there is not known
-	# to be on disk. The guard's check before the commit names it, and the next attempt begins with the pool as it is now
+	# to be on disk. The guard's check before the commit names it, with the record's text from round 0.55.7 (spec 3.1); the next
+	# attempt fails at its start while the pool lists it no more, and goes on with the pool as it is once the disk is listed again
 	seed_monitor(job, {'a.txt': 'a'})
 	assert backup(job)
 	v0 = version_folder(job, 0)
@@ -445,9 +430,136 @@ def test_a_disk_dropped_from_the_pools_list_during_a_batch_fails_it(job, fake_po
 	monkeypatch.setattr(rv, 'flush_copies', flushing)
 	with pytest.raises(rv.PoolNotReady) as failure:
 		backup(job, OrderedDict([event_entry(job, 'b.txt', 'create')]))
-	assert left and failure.value.reason == f'disk {b} left pool {job.vault} during this step'
+	assert left and failure.value.reason == record_text(job.vault, b)
 	assert committed_versions(job) == [v0]
 	assert os.readlink(os.path.join(job.job_vault, 'current_version')) == os.path.basename(v0)
+	with pytest.raises(rv.PoolNotReady) as failure:
+		backup(job)
+	assert failure.value.reason == record_text(job.vault, b)
+	assert committed_versions(job) == [v0]
+	fake_pool.come_back(job.vault, b)
 	assert backup(job)
 	with open(os.path.join(committed_versions(job)[-1], 'b.txt')) as f:
 		assert f.read() == 'b'
+
+
+# ---- spec 3.1 (round 0.55.7): one record of the disks each pool mount has listed, in the daemon (POOL_BRANCHES), fed and asked by
+# pool_state(): a step's guard asks it at its start and at each check
+
+def record_text(pool, *branches, restart=False):
+	'''The pool's problem while branches, which its mount listed, are out of its list (PoolBranches.left_text()).'''
+	many = len(branches) > 1
+	way_out = 'restart reverberator' if restart else 'mount the pool again'
+	return (f'{"disks" if many else "disk"} {", ".join(branches)} left pool {os.path.realpath(pool)}: waiting for {"them" if many else "it"} '
+		f'to be listed again ({way_out} if {"they were" if many else "it was"} taken out for good)')
+
+
+def test_a_branch_taken_out_during_a_step_fails_it_with_the_records_text(job, fake_pool, monkeypatch, poll_fast):
+	# fails on 6cab34b (the 0.55.6 text, "disk <b> left pool <pool> during this step"): a disk taken out of the vault pool's list through
+	# mergerfs's control file as a batch's copies are flushed, still mounted. The guard's start fed the record with the pool's list, so
+	# its check before the commit fails the step with the pool's own problem, the record's text; the next wait for the vault, every
+	# job's, waits with the same text until the pool lists the disk again
+	seed_monitor(job, {'a.txt': 'a'})
+	assert backup(job)
+	v0 = version_folder(job, 0)
+	_, b = fake_pool.add(job.vault, ['a', 'b'])
+	seed_monitor(job, {'b.txt': 'b'})
+	real, left = rv.flush_copies, []
+	def flushing(*args, **kwargs):
+		if not left:
+			fake_pool.leave(job.vault, b)
+			left.append(True)
+		return real(*args, **kwargs)
+	monkeypatch.setattr(rv, 'flush_copies', flushing)
+	with pytest.raises(rv.PoolNotReady) as failure:
+		backup(job, OrderedDict([event_entry(job, 'b.txt', 'create')]))
+	reason = record_text(job.vault, b)
+	assert left and failure.value.reason == reason
+	assert committed_versions(job) == [v0]
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	flag = threading.Event()
+	flag.set()
+	results = []
+	thread = threading.Thread(target=lambda: results.append(rv.wait_for_path(control, flag, job.vault, 'vault filesystem not ready')), daemon=True)
+	thread.start()
+	try:
+		wait_until(lambda: results or (control._waits and control._waits[0][2] == reason), timeout=5, message='the next wait neither waited nor ended')
+		assert not results and control._waits[0][2] == reason, f'the next wait does not wait with the record\'s text: {results}'
+		fake_pool.come_back(job.vault, b)
+		thread.join(timeout=5)
+		assert results == [True]
+	finally:
+		control.fail('test done')
+		thread.join(timeout=5)
+
+
+def test_with_no_record_a_look_feeds_nothing_and_the_step_comparison_stays(job, fake_pool, monkeypatch):
+	# fails on 6cab34b (no POOL_BRANCHES): a command's process (history, restore) has no record, POOL_BRANCHES None, as only run_daemon()
+	# sets it: its looks at a pool neither feed nor ask one, so a disk taken out of the list between two looks is no problem there, and a
+	# step's guard keeps 0.55.6's comparison of the pool's list with its start's, the "during this step" text
+	fresh = rv.POOL_BRANCHES
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	_, b = fake_pool.add(job.vault, ['a', 'b'])
+	pool = os.path.realpath(job.vault)
+	assert rv.pool_state(job.vault).recorded is False
+	guard = rv.PoolGuard([job.job_vault])
+	fake_pool.leave(job.vault, b)
+	state = rv.pool_state(job.vault)
+	assert state.problem is None and state.recorded is False
+	assert rv.pool_problem(job.vault) is None
+	assert guard.problem() == f'disk {b} left pool {pool} during this step'
+	assert fresh.pools == {} and not fresh.changed.is_set()
+
+
+def test_a_pool_whose_id_cannot_be_read_is_neither_fed_nor_asked(job, fake_pool):
+	# fails on 6cab34b (PoolState has no recorded): a look whose statx of the pool fails while its list can still be read has no mount id
+	# to key the record by: it neither feeds nor asks it and returns the list as 0.55.6 did; the record keeps the disk, and the next
+	# look with an id asks it. A step's guard check with no id keeps 0.55.6's comparison with its start's list, so a disk gone during
+	# the step still fails it (a step whose statx fails at its commit's check would otherwise commit without that disk's files)
+	a, b = fake_pool.add(job.vault, ['a', 'b'])
+	pool = os.path.realpath(job.vault)
+	guard = rv.PoolGuard([job.job_vault])
+	assert guard.state_of(job.job_vault).recorded
+	fake_pool.fail_disk(job.vault)
+	fake_pool.leave(job.vault, b)
+	state = rv.pool_state(job.vault)
+	assert state.pool_id is None and state.recorded is False and state.problem is None
+	assert rv.POOL_BRANCHES.pools[pool][1] == {a, b}
+	assert guard.problem() == f'disk {b} left pool {pool} during this step'
+	fake_pool.recover(job.vault)
+	assert rv.pool_problem(job.vault) == record_text(pool, b)
+	# asked, the record names it, and the step's own comparison stays out: one text for the disk
+	assert guard.problem() == record_text(pool, b)
+
+
+def test_without_unique_ids_the_text_says_restart(job, fake_pool, monkeypatch):
+	# fails on 6cab34b (no PoolBranches): on a kernel before 6.8 statx gives no unique mount id, and mountinfo reuses a freed one, so a
+	# pool mounted again can come back with its old id and the record would go on waiting: the text names a restart, which empties the
+	# record, as the way out
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches(unique_ids=False))
+	a, b, c = fake_pool.add(job.vault, ['a', 'b', 'c'])
+	assert rv.pool_problem(job.vault) is None
+	fake_pool.leave(job.vault, b)
+	assert rv.pool_problem(job.vault) == record_text(job.vault, b, restart=True)
+	fake_pool.leave(job.vault, a)
+	assert rv.pool_problem(job.vault) == record_text(job.vault, a, b, restart=True)
+
+
+@pytest.mark.parametrize('spelled', ['through_a_link', 'with_a_trailing_slash'])
+def test_a_branch_listed_again_through_a_link_or_with_a_trailing_slash_is_the_same_disk(job, fake_pool, tmp_path, spelled):
+	# pin: mergerfs lists a branch as it was given (expanded, absolute), so a disk taken out and listed again can come back spelled
+	# otherwise: through a link to its folder, or with a trailing slash. The pool's looks compare resolved paths (a step's guard on
+	# 0.55.6, the record from round 0.55.7), so it is the same disk: no step fails and nothing waits
+	_, b = fake_pool.add(job.vault, ['a', 'b'])
+	guard = rv.PoolGuard([job.job_vault])
+	fake_pool.leave(job.vault, b)
+	if spelled == 'through_a_link':
+		again = str(tmp_path / 'link_to_b')
+		os.symlink(b, again)
+	else:
+		again = b + '/'
+	fake_pool.come_back(job.vault, again)
+	assert guard.problem() is None
+	assert rv.pool_problem(job.vault) is None
+	assert [branch for branch, _ in rv.pool_state(job.vault).ids] == [os.path.realpath(fake_pool.named('a')), b]

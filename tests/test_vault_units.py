@@ -1775,7 +1775,8 @@ def test_a_disk_dropped_during_the_starts_put_back_stops_the_scan_before_its_fir
 	# fails on main (goes on): a disk taken out of the pool's list through mergerfs's control file, still mounted, as the start's
 	# put-back of a cut tree begins. The pool then hides what that disk holds, a forward link of version n among it, so the names the
 	# walk listed and the put-back's own listings no longer say what version n holds there. Pass 1's check before its first act names
-	# the disk: PoolNotReady, with the tree as the cut batch left it and version n as it was. Once the disk is listed again the next
+	# the disk (the pool's own problem from round 0.55.7, the record's text, spec 3.1): PoolNotReady, with the tree as the cut batch left
+	# it and version n as it was. Once the disk is listed again the next
 	# attempt rolls forward. On main no check sees a disk the pool stopped listing, and pass 1 replaces the tree's entries
 	branches = pool_vault(r_job, fake_pool, ['a', 'b', 'c'])
 	put_text(r_job.monitor, 'd/other.txt', 'o0')
@@ -1795,7 +1796,8 @@ def test_a_disk_dropped_during_the_starts_put_back_stops_the_scan_before_its_fir
 		patched.setattr(rv, 'put_back_recorded', putting_back)
 		with pytest.raises(rv.PoolNotReady) as failure:
 			rv.get_vault_info(r_job.job_vault)
-	assert left and failure.value.reason == f'disk {branches[1]} left pool {r_job.vault} during this step'
+	assert left and failure.value.reason == (f'disk {branches[1]} left pool {r_job.vault}: waiting for it to be listed again '
+		'(mount the pool again if it was taken out for good)')
 	assert (contents_of(tree), contents_of(previous)) == before
 	fake_pool.come_back(r_job.vault, branches[1])
 	roll_forward(r_job)

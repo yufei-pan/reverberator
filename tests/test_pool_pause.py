@@ -237,15 +237,16 @@ def test_an_idle_job_reports_a_missing_pool_disk(job, fake_pool, grace, output, 
 
 
 def _left_reason(pool, branch):
-	return (f'disk {branch} left pool {pool} during the last attempt: waiting for it to be listed again '
-		'(restart reverberator if it was taken out for good)')
+	'''The pool's problem while branch, which the pool's mount listed, is out of its list (spec 3.1, PoolBranches.left_text()).'''
+	return (f'disk {branch} left pool {pool}: waiting for it to be listed again '
+		'(mount the pool again if it was taken out for good)')
 
 
 def _attempt_that_loses_a_disk(job, fake_pool, monkeypatch, pool):
 	"""
 	A job with a change since its V0 and a pool of two disks at pool (the vault's or the monitored path's), whose first attempt has one
 	taken out of the pool's list, still mounted, as the first batch's copies are flushed: the JobControl once that attempt failed, and
-	the disk.
+	the disk. The attempt fails with the pool's own problem, from the record of the disks its mount listed (spec 3.1).
 	"""
 	seed_monitor(job, {'a.txt': 'a'})
 	_v0(job)
@@ -263,7 +264,7 @@ def _attempt_that_loses_a_disk(job, fake_pool, monkeypatch, pool):
 	thread.join(timeout=10)
 	try:
 		assert left and not thread.is_alive()
-		assert control.failure.reason == f'disk {b} left pool {pool} during this step'
+		assert control.failure.reason == _left_reason(pool, b)
 	except BaseException:
 		# a regression must not leave a backuper thread running behind the failed test
 		_stop(control, thread)
@@ -278,7 +279,8 @@ def test_the_attempt_after_a_disk_was_taken_out_of_the_pool_waits_for_it_to_be_l
 	# pool whole as it is then, as no wait sees a disk that is mounted still. Its scan then acts on a view that hides what that disk holds,
 	# such as a version's real entry on it, over which the scan writes a forward link to the cut batch's new copy: once the roll-forward
 	# commits, version n shows the new bytes. The retry waits for the disk to be listed again instead, before it does anything with the
-	# vault (the vault scan, or for the monitored pool's disk the walk of the monitored tree)
+	# vault (the vault scan, or for the monitored pool's disk the walk of the monitored tree). From round 0.55.7 (spec 3.1) the wait asks the
+	# record of the disks the pool's mount listed (POOL_BRANCHES) through vault_disk_problem(), as every job on that pool does
 	pool = job.vault if side == 'vault' else job.monitor
 	control, b = _attempt_that_loses_a_disk(job, fake_pool, monkeypatch, pool)
 	orphan = write_scan_leftover(job)
@@ -294,7 +296,7 @@ def test_the_attempt_after_a_disk_was_taken_out_of_the_pool_waits_for_it_to_be_l
 		fake_pool.come_back(pool, b)
 		wait_for_committed_count(job, 2)
 		wait_until(lambda: _goes_on(pool) in output(), timeout=5, message='no goes on line')
-		assert not os.path.lexists(orphan) and not control.left
+		assert not os.path.lexists(orphan) and rv.pool_problem(pool) is None
 		assert os.path.isfile(os.path.join(latest_version(job).path, 'b.txt'))
 	finally:
 		_stop(control, thread)
@@ -304,30 +306,32 @@ def test_the_attempt_after_a_disk_was_taken_out_of_the_pool_waits_for_it_to_be_l
 @pytest.mark.parametrize('unreadable', ['the branch list', 'the mount table'])
 def test_a_wait_for_a_disk_that_left_the_pool_goes_on_while_the_pool_cannot_be_read(job, tmp_path, fake_pool, monkeypatch, unreadable):
 	# review of Task 13 (Haiku c1 (3)), fails on b565fd2 (the wait ends: left_reason() answered None): the pool's branch list, or the mount
-	# table, cannot be read at the moment the wait looks for the disk the failed attempt saw leave. It is the wait's reason, as the pool's
-	# own is (pool_state()), not an end to the wait with the disk possibly still out
+	# table, cannot be read at the moment the wait looks for the disk taken out of the pool's list. It is the wait's reason, as the pool's
+	# own is (pool_state()), not an end to the wait with the disk possibly still out. From round 0.55.7 (spec 3.1) the wait asks the
+	# record of the disks the pool's mount listed (POOL_BRANCHES) through vault_disk_problem(): a look that cannot read the list neither
+	# feeds nor asks it, so the record keeps the disk
 	_, b = fake_pool.add(job.vault, ['a', 'b'])
 	pool = os.path.realpath(job.vault)
-	control = rv.JobControl('job')
-	control.left.add((pool, b))
+	assert rv.vault_disk_problem(job.vault) is None
 	fake_pool.leave(job.vault, b)
-	assert control.left_reason(job.vault) == _left_reason(pool, b)
+	assert rv.vault_disk_problem(job.vault) == _left_reason(pool, b)
 	if unreadable == 'the branch list':
 		fake_pool.unreadable(job.vault, errno.ENOTCONN)
-		assert control.left_reason(job.vault) == f'the disks of pool {pool} cannot be listed: {os.strerror(errno.ENOTCONN)}'
+		assert rv.vault_disk_problem(job.vault) == f'the disks of pool {pool} cannot be listed: {os.strerror(errno.ENOTCONN)}'
 		fake_pool.unreadable_pools.pop(pool)
 	else:
 		with monkeypatch.context() as unread:
 			unread.setattr(rv, 'MOUNTINFO_PATH', str(tmp_path / 'no-mountinfo'))
-			assert control.left_reason(job.vault).startswith('the mount table cannot be read: ')
-	# nothing is forgotten by it: listed again, the wait ends
+			assert rv.vault_disk_problem(job.vault).startswith('the mount table cannot be read: ')
+	# nothing is forgotten by it: still out, the wait goes on; listed again, it ends
+	assert rv.vault_disk_problem(job.vault) == _left_reason(pool, b)
 	fake_pool.come_back(job.vault, b)
-	assert control.left_reason(job.vault) is None and not control.left
+	assert rv.vault_disk_problem(job.vault) is None
 
 
 @pytest.mark.unit
 def test_the_attempt_after_a_disk_taken_out_and_listed_again_goes_on_at_once(job, fake_pool, grace, board, output, monkeypatch):
-	# pin: the disk is listed again before the retry looks, so nothing waits and the memory of it is gone
+	# pin: the disk is listed again before the retry looks, so nothing waits and the pool has no problem left
 	control, b = _attempt_that_loses_a_disk(job, fake_pool, monkeypatch, job.vault)
 	fake_pool.come_back(job.vault, b)
 	control.start_attempt()
@@ -335,9 +339,108 @@ def test_the_attempt_after_a_disk_taken_out_and_listed_again_goes_on_at_once(job
 	try:
 		wait_for_committed_count(job, 2)
 		assert 'FAILED: waiting' not in output()
-		assert not control.left
+		assert rv.pool_problem(job.vault) is None
 	finally:
 		_stop(control, thread)
+
+
+# ---- spec 3.1 (round 0.55.7): the disks each pool mount has listed, one record in the daemon (POOL_BRANCHES), fed and asked by
+# every look at the pool, so every job on the pool waits for a disk the pool listed and lists no more
+
+def _waiting_jobs(flag, path, names):
+	'''A started JobControl per name, each with a wait_for_path() for path in a thread: (the controls, the threads, results by name).'''
+	controls, threads, results = [], [], {}
+	for name in names:
+		control = rv.JobControl(name)
+		control.start_attempt()
+		thread = threading.Thread(target=lambda control=control: results.__setitem__(control.job_name,
+			rv.wait_for_path(control, flag, path, 'vault filesystem not ready')), daemon=True)
+		thread.start()
+		controls.append(control)
+		threads.append(thread)
+	return controls, threads, results
+
+
+def _waits_with(controls, reason):
+	return all(control._waits and control._waits[0][2] == reason for control in controls)
+
+
+@pytest.mark.unit
+def test_a_branch_taken_out_between_batches_makes_every_job_on_the_pool_wait(job, fake_pool, poll_fast):
+	# fails on 6cab34b (the waits end at once): the idle entry of 0.55.6. A disk taken out of the vault pool's list through mergerfs's
+	# control file between two batches, still mounted, was seen leaving by no step, so no job waited for it (and a disk a step saw leave
+	# made only that job wait). The record of the disks the pool's mount listed, fed here by a batch's guard at its start (as by every
+	# wait's poll and the monitor's pass), makes it a problem of the pool: two jobs on the pool each wait with its text, the monitor's
+	# flag of the path clears at its next pass, and both go on once the pool lists the disk again and the monitor's pass sets the flag
+	_, b = fake_pool.add(job.vault, ['a', 'b'])
+	pool = os.path.realpath(job.vault)
+	flag = rv.FS_SIGNATURE_MONITOR.register(job.vault, 'N/A')
+	wait_until(flag.is_set, timeout=5, message='the monitor never found the pool whole')
+	assert rv.PoolGuard([job.job_vault]).problem() is None
+	fake_pool.leave(job.vault, b)
+	controls, threads, results = _waiting_jobs(flag, job.vault, ['one', 'two'])
+	try:
+		reason = _left_reason(pool, b)
+		wait_until(lambda: len(results) == len(controls) or _waits_with(controls, reason), timeout=5, message='the waits neither waited nor ended')
+		assert not results and _waits_with(controls, reason), f'not every job on the pool waits with the record\'s text: {results}'
+		# a job with no wait learns of it at the monitor's pass: at least every FS_RECHECK_SECONDS, here woken
+		rv.FS_SIGNATURE_MONITOR.wake()
+		wait_until(lambda: not flag.is_set(), timeout=5, message='the monitor\'s pass left the flag set')
+		time.sleep(3 * rv.POLL_WAIT_SECONDS)
+		assert not results and _waits_with(controls, reason)
+		fake_pool.come_back(job.vault, b)
+		rv.FS_SIGNATURE_MONITOR.wake()
+		for thread in threads:
+			thread.join(timeout=5)
+		assert results == {'one': True, 'two': True}
+	finally:
+		for control, thread in zip(controls, threads):
+			_stop(control, thread)
+
+
+class _InfoLines:
+	'''rv.tl with the text of each info() call kept, every call passed on.'''
+	def __init__(self, logger):
+		self.logger = logger
+		self.lines = []
+
+	def info(self, msg, *args, **kwargs):
+		self.lines.append(msg)
+		return self.logger.info(msg, *args, **kwargs)
+
+	def __getattr__(self, name):
+		return getattr(self.logger, name)
+
+
+@pytest.mark.unit
+def test_a_pool_mounted_again_lets_its_disk_go_with_one_info_line(job, fake_pool, poll_fast, monkeypatch):
+	# fails on 6cab34b (the wait ends at once: no record): spec 3.1. A disk taken out of the pool's list for good: the way out the wait's text
+	# names is to mount the pool again, whose new mount id starts the record from its own list. The wait ends at its next poll, and one
+	# INFO line says reverberator no longer waits for that disk; a later look logs nothing, and nor does a mount again whose entry held
+	# no disk its list lacks
+	_, b = fake_pool.add(job.vault, ['a', 'b'])
+	pool = os.path.realpath(job.vault)
+	logger = _InfoLines(rv.tl)
+	monkeypatch.setattr(rv, 'tl', logger)
+	assert rv.vault_disk_problem(job.vault) is None
+	fake_pool.leave(job.vault, b)
+	flag = threading.Event()
+	flag.set()
+	controls, threads, results = _waiting_jobs(flag, job.vault, ['job'])
+	try:
+		wait_until(lambda: results or _waits_with(controls, _left_reason(pool, b)), timeout=5, message='the wait neither waited nor ended')
+		assert not results and _waits_with(controls, _left_reason(pool, b)), f'the job does not wait with the record\'s text: {results}'
+		fake_pool.mount(job.vault)
+		threads[0].join(timeout=5)
+		assert results == {'job': True}
+	finally:
+		_stop(controls[0], threads[0])
+	mounted_again = [line for line in logger.lines if line.startswith('Pool ')]
+	assert mounted_again == [f'Pool {pool} was mounted again: reverberator no longer waits for disk {b}']
+	assert rv.vault_disk_problem(job.vault) is None
+	fake_pool.mount(job.vault)
+	assert rv.vault_disk_problem(job.vault) is None
+	assert [line for line in logger.lines if line.startswith('Pool ')] == mounted_again
 
 
 def _wait_in_thread(control, flag, path, results):

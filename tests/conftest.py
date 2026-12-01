@@ -65,6 +65,10 @@ def isolated_runtime(tmp_path, monkeypatch):
 	rv.JOB_LOCK_UNCHECKED.clear()
 	# the daemon publishes status files: keep them out of /run/reverberator
 	monkeypatch.setenv('REVERB_STATE_DIR', str(tmp_path / 'state'))
+	# and keeps the disks each pool mount has listed: a fresh record per test, as the daemon's own, so a pool a test took a
+	# disk out of holds no later test's look
+	pool_branches = rv.POOL_BRANCHES
+	rv.POOL_BRANCHES = rv.PoolBranches()
 	# and never writes the host's sysctls: a sudo sysctl is answered as refused (a test that fakes run_command itself
 	# replaces this)
 	monkeypatch.setattr(rv.multiCMD, 'run_command', refuse_sudo_sysctl(rv.multiCMD.run_command))
@@ -78,6 +82,7 @@ def isolated_runtime(tmp_path, monkeypatch):
 	monkeypatch.setattr(rv, 'FSTAB_PATH', str(tmp_path / 'fstab'))
 	yield
 	rv.STATUS_BOARD = None
+	rv.POOL_BRANCHES = pool_branches
 	rv.POLL_WAIT_SECONDS = old_poll
 	stop_fs_signature_monitor()
 	rv.GREEN_LIGHT.set()

@@ -606,14 +606,13 @@ class VaultScanError(JobFailure):
 
 class PoolNotReady(JobFailure):
 	'''
-	A disk of a mergerfs pool a step works on is missing, or was mounted again or left the pool during the step
-	(PoolGuard): its reason is pool_problem()'s text. Never permanent: the next attempt waits for a missing disk, and
-	for one that left the pool (left, the (pool, branch) of each: JobControl.left_reason()), which no wait sees, as it is
-	still mounted; it begins with the pool as it is then.
+	A disk of a mergerfs pool a step works on is missing, was mounted again during the step, or is one the pool's mount
+	listed and lists no more (PoolGuard, pool_problem()): its reason is pool_problem()'s text. Never permanent: the next
+	attempt waits until the pool is whole again (vault_disk_problem(), which asks the same pool_state(), and so the same
+	POOL_BRANCHES), and begins with the pool as it is then.
 	'''
-	def __init__(self, reason:str, left:tuple = ()):
+	def __init__(self, reason:str):
 		super().__init__(reason, permanent=False)
-		self.left = tuple(left)
 
 class JobControl:
 	'''
@@ -635,10 +634,6 @@ class JobControl:
 		self._since = time.time()
 		self._retry_at = None
 		self._failures = 0
-		# (pool, branch) of each disk a failed attempt found taken out of its pool's list while still mounted (PoolNotReady.left): no wait
-		# sees it, and an attempt that went on would act on a view of the pool that hides what it holds, so the next attempt waits for it to be
-		# listed again (left_reason()). In process: a restart forgets it, which is how a disk taken out for good is let go
-		self.left = set()
 		# the waits for a disk now going on, oldest first, as [token, path, what, started]
 		self._waits = []
 		# the status records, taken in order under _lock and written outside it, one at a time ( _write() )
@@ -652,47 +647,12 @@ class JobControl:
 			self.committed.clear()
 			self.running.set()
 
-	def fail(self, reason:str, permanent:bool = False, left:tuple = ()):
-		'''Fail the attempt with reason (the first of an attempt is the one kept). left, PoolNotReady.left, is remembered whichever failure is kept.'''
+	def fail(self, reason:str, permanent:bool = False):
+		'''Fail the attempt with reason (the first of an attempt is the one kept).'''
 		with self._lock:
-			self.left.update(left)
 			if self.failure is None:
 				self.failure = JobFailure(reason, permanent)
 			self.running.clear()
-
-	def left_reason(self, path:str, mount_table:list = None) -> 'str | None':
-		'''
-		Why a wait for path goes on for the disks a failed attempt saw leave the pool holding path (left): None when none of them is
-		out still, else the text of the wait. Each is out while the pool does not list it (its branch list read now, with no mount
-		table read when nothing is remembered); one listed again is forgotten. A mount table or a branch list that cannot be read now
-		is the wait's reason, as it is the pool's own (pool_state()): the wait goes on, not ends with a disk possibly still out. None
-		too when path is on no pool now. mount_table, when given, is the one the wait looked at.
-		'''
-		with self._lock:
-			remembered = set(self.left)
-		if not remembered:
-			return None
-		try:
-			table = read_mount_table() if mount_table is None else mount_table
-		except OSError as e:
-			return mount_table_unreadable(e)
-		pool = mergerfs_mount(table, path)
-		if pool is None:
-			return None
-		try:
-			listed = {os.path.realpath(branch) for branch in read_pool_branches(pool)}
-		except OSError as e:
-			return f'the disks of pool {pool} cannot be listed: {e.strerror or e}'
-		back = {(held, branch) for held, branch in remembered if held == pool and branch in listed}
-		if back:
-			with self._lock:
-				self.left -= back
-		out = sorted(branch for held, branch in remembered if held == pool and branch not in listed)
-		if not out:
-			return None
-		many = len(out) > 1
-		return (f'{"disks" if many else "disk"} {", ".join(out)} left pool {pool} during the last attempt: waiting for {"them" if many else "it"} '
-			'to be listed again (restart reverberator if it was taken out for good)')
 
 	def should_run(self) -> bool:
 		return GREEN_LIGHT.is_set() and self.running.is_set()
@@ -1240,8 +1200,8 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	job None, GREEN_LIGHT) says stop. The disk is checked live on every poll, as the flag can lag behind it, and the
 	wait's reason is its problem while there is one, else what. Every wait, a monitored path's as well as the vault's,
 	needs the disk holding path there (vault_disk_problem()): no fstab mount at or above path unmounted, fstab read (only
-	its absence names nothing), no disk of a mergerfs pool holding it missing, and no disk a failed attempt of the job saw
-	taken out of that pool's list listed again yet (JobControl.left_reason()). flag None: no signature flag, the wait
+	its absence names nothing), no disk of a mergerfs pool holding it missing, and, in the daemon, no disk that pool's mount
+	listed and lists no more (POOL_BRANCHES, which pool_state() asks). flag None: no signature flag, the wait
 	ends once the disk is there and path is a folder. create: once the disk is there and nothing is at path, it is made
 	(os.makedirs), so never under a bare mount point; a path that cannot be made raises JobFailure.
 	Logs nothing for DISK_WAIT_GRACE_SECONDS, then an alert, repeated every DISK_WAIT_REPEAT_SECONDS, and once the wait
@@ -1277,8 +1237,6 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 							reason = fstab_unreadable(e)
 				if reason is None:
 					reason = vault_disk_problem(path, table[0].mount_table, table[0].fstab)
-			if reason is None and job is not None:
-				reason = job.left_reason(path, table[0].mount_table if table else None)
 			polled = True
 			if reason is None and create and not os.path.lexists(path):
 				try:
@@ -1588,6 +1546,7 @@ def run_daemon():
 	global DEFAULT_BACKUP_SIZE_LIMIT
 	global DEBUG
 	global STATUS_BOARD
+	global POOL_BRANCHES
 	apply_poll_wait_from_env()
 	apply_job_timing_from_env()
 	signal.signal(signal.SIGINT, signal_handler)
@@ -1609,6 +1568,13 @@ def run_daemon():
 		STATUS_BOARD = StatusBoard(state_dir_path(), os.path.abspath(args.rule_path))
 	except Exception as e:
 		tl.teeerror(log_text(f'Cannot publish status files: {e}'))
+	# the disks each pool mount has listed, fed and asked by every look at a pool in this process (pool_state()); asked once
+	# here whether the kernel gives unique mount ids (6.8 on): without them a pool mounted again can keep its old id
+	try:
+		unique_ids = statx_mount('/') is not None
+	except OSError:
+		unique_ids = False
+	POOL_BRANCHES = PoolBranches(unique_ids=unique_ids)
 	# warn the user if reverberator is not run as root
 	if os.geteuid() != 0:
 		tl.teeerror(log_text('Warning: reverberator is not run as root, dynamic nofile tuning will not work. And file permissions can cause errors.'))
@@ -4444,10 +4410,72 @@ def f2fs_failed(mount_table:list, mount_point:str) -> bool:
 			backuperTeeLogToTl(mount_point, f'Cannot tell whether the f2fs disk {mount_point} has failed: {os.path.join(F2FS_SYSFS_PATH, device, "stat", "cp_status")} is not there. Taking it for whole', warning=True)
 		return False
 
+class PoolBranches:
+	'''
+	The disks each mergerfs pool mount has listed, in the daemon (POOL_BRANCHES): pools maps a pool's mount point to (its
+	mount id, the frozenset of every branch, resolved, that this mount has listed). pool_state() hands it each branch list it
+	reads (look()), so a disk taken out of the list through mergerfs's control file, while still mounted, is a problem of the
+	pool at every look of every job on it, a step's or between steps, until the pool lists it again or is mounted again (a new
+	mount id, whose entry starts from its own list). Nothing is parsed: what mergerfs listed is what is kept, so disks added
+	through the control file and pools mounted outside fstab are covered alike. unique_ids: whether the kernel gives unique
+	mount ids (statx_mount()); without them a pool mounted again can come back with its old mountinfo id, so its texts say to
+	restart reverberator, which empties the record, instead. changed is set whenever an entry is new, replaced or gains a branch.
+	A value is never changed in place, so a copy of pools taken under the lock stays whole.
+	'''
+	def __init__(self, unique_ids:bool = True):
+		self.unique_ids = unique_ids
+		self.lock = threading.Lock()
+		self.pools = {}
+		self.changed = threading.Event()
+
+	def look(self, pool:str, pool_id, branches:list) -> list:
+		'''
+		Take branches (resolved), the list the pool mounted at pool with mount id pool_id gives now, and return, sorted, the
+		branches this mount listed and the list lacks. A mount new to the record (no entry, or one of another id, which this
+		list replaces) lacks none: when the entry it replaces held a branch the list lacks, one INFO line says reverberator
+		no longer waits for it.
+		'''
+		listed = frozenset(branches)
+		with self.lock:
+			entry = self.pools.get(pool)
+			if entry is not None and entry[0] == pool_id:
+				held = entry[1]
+				if not listed <= held:
+					held = held | listed
+					self.pools[pool] = (pool_id, held)
+					self.changed.set()
+				return sorted(held - listed)
+			self.pools[pool] = (pool_id, listed)
+			self.changed.set()
+			let_go = [] if entry is None else sorted(entry[1] - listed)
+		if let_go:
+			tl.info(log_text(f'Pool {pool} was mounted again: reverberator no longer waits for {"disks" if len(let_go) > 1 else "disk"} {", ".join(let_go)}'))
+		return []
+
+	def left_text(self, pool:str, left:list) -> str:
+		'''
+		The problem of the pool at pool for the branches in left (look()'s answer), the way out it names as this kernel allows.
+
+		Examples:
+			>>> PoolBranches().left_text('/mnt/pool', ['/mnt/disk2'])
+			'disk /mnt/disk2 left pool /mnt/pool: waiting for it to be listed again (mount the pool again if it was taken out for good)'
+			>>> PoolBranches(unique_ids=False).left_text('/mnt/pool', ['/mnt/disk1', '/mnt/disk2'])
+			'disks /mnt/disk1, /mnt/disk2 left pool /mnt/pool: waiting for them to be listed again (restart reverberator if they were taken out for good)'
+		'''
+		many = len(left) > 1
+		way_out = 'mount the pool again' if self.unique_ids else 'restart reverberator'
+		return (f'{"disks" if many else "disk"} {", ".join(left)} left pool {pool}: waiting for {"them" if many else "it"} to be listed '
+			f'again ({way_out} if {"they were" if many else "it was"} taken out for good)')
+
+# the daemon's record of the disks each pool mount has listed: run_daemon() sets it, the one place that does. In every other
+# process (history, restore and the other commands) it is None, and pool_state() neither feeds nor asks it
+POOL_BRANCHES = None
+
 # pool: the mergerfs mount point; ids: (branch realpath, mount id or None while it is missing) in branch order;
-# problem: what is wrong with the pool, or None; pool_id: the pool's own mount id.
+# problem: what is wrong with the pool, or None; pool_id: the pool's own mount id; recorded: whether this look fed
+# POOL_BRANCHES and asked it (a pool_id and a record, the branch list read).
 # pool is None when the mount table cannot be read (problem says so): which pool holds the path is not known.
-PoolState = namedtuple('PoolState', ['pool', 'ids', 'problem', 'pool_id'])
+PoolState = namedtuple('PoolState', ['pool', 'ids', 'problem', 'pool_id', 'recorded'], defaults=(False,))
 
 def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolState | None':
 	'''
@@ -4458,7 +4486,11 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolSta
 	a missing disk of the pool too (unmounted_fstab_point()), its text saying fstab names it. fstab, the points a look
 	read (fstab_mount_points()), is what that rule takes; with none, fstab is read here, on a pool only, after the branch list,
 	and a read that fails is a problem of the pool (fstab_unreadable()), as such a disk cannot be told. A branch list that
-	cannot be read returns first, with that problem alone: fstab is not read then, so its failure is not told with it.
+	cannot be read returns first, with that problem alone: fstab is not read then, so its failure is not told with it, and
+	the record is neither fed nor asked. With POOL_BRANCHES (the daemon) and the pool's mount id, the resolved list goes to it
+	(PoolBranches.look()), and a branch this mount listed that the list lacks is a problem of the pool (left_text()), named
+	after the disks not mounted; recorded is True then. With no record or no pool_id, it is neither fed nor asked: the
+	record keeps what it holds, and the next look with an id asks it.
 	'''
 	if mount_table is None:
 		try:
@@ -4493,6 +4525,9 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolSta
 			failed.append(f'disk {branch} of pool {pool} cannot be read: {e.strerror or e}')
 			mount_id = None
 		ids.append((branch, mount_id))
+	record = POOL_BRANCHES
+	recorded = record is not None and pool_id is not None
+	left = record.look(pool, pool_id, [branch for branch, _ in ids]) if recorded else []
 	# a disk of its own nested under a branch, where a pool's path leads (F2 serves a job vault on one): fstab names it and no
 	# mount is there, so the branch's own mount says nothing of it, and what a batch writes into the bare mount point is hidden
 	# when the disk is mounted again. The rule of vault_disk_problem(), on the path's place on each branch; a point at or
@@ -4519,20 +4554,23 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolSta
 			problems.append(f'disk {disks[0]} of pool {pool} is not mounted{named}')
 		elif disks:
 			problems.append(f'disks {", ".join(disks)} of pool {pool} are not mounted{named}')
+	if left:
+		problems.append(record.left_text(pool, left))
 	if unread is not None:
 		problems.append(unread)
 	problems.extend(failed)
-	return PoolState(pool, tuple(ids), '; '.join(problems) or None, pool_id)
+	return PoolState(pool, tuple(ids), '; '.join(problems) or None, pool_id, recorded)
 
-def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None, left:list = None) -> 'str | None':
+def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None) -> 'str | None':
 	'''
-	What is wrong now with the mergerfs pool holding path, None when nothing is or path is on no pool. With since (a
-	pool_state() taken when a step began), the pool gone or mounted again since then counts too, and so does a disk
-	mounted since then, even one dropped and back, and a disk the pool no longer lists, taken out through mergerfs's
-	control file while still mounted: the step's flush syncs only the disks listed by then, and what the pool shows hides
-	what that disk holds. A step that began with a problem (since's) keeps it: with no whole pool to compare with, the
-	step fails, and the next one takes a fresh state. fstab goes to pool_state(). left, a list, gets (the pool, the
-	branch) of each disk named as left the pool: PoolNotReady keeps them for the job's next attempt to wait for.
+	What is wrong now with the mergerfs pool holding path, None when nothing is or path is on no pool. A disk the pool's
+	mount listed and lists no more, taken out through mergerfs's control file while still mounted, is pool_state()'s problem
+	in the daemon (POOL_BRANCHES): what the pool shows hides what that disk holds, and a step's flush syncs only the disks
+	listed by then. With since (a pool_state() taken when a step began), the pool gone or mounted again since then counts
+	too, and so does a disk mounted since then, even one dropped and back; and, for a look that did not ask the record (no
+	record, as in a command, or no pool id now), a disk of since's list the pool no longer lists. A step that began with a
+	problem (since's) keeps it: with no whole pool to compare with, the step fails, and the next one takes a fresh state.
+	fstab goes to pool_state().
 	'''
 	if since is not None and since.problem:
 		return since.problem
@@ -4550,13 +4588,12 @@ def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fs
 		before = dict(since.ids)
 		problems.extend(f'disk {branch} of pool {state.pool} was mounted again during this step'
 			for branch, mount_id in state.ids if mount_id is not None and before.get(branch) != mount_id)
-		# a branch list that cannot be read has no ids, and its problem says so: it names no disk as gone
-		if state.ids or not state.problem:
+		# a branch list that cannot be read has no ids, and its problem says so: it names no disk as gone. A look that asked
+		# the record named each disk this mount listed and lists no more: since's list among them, as the step's start fed
+		# it whenever it read the pool's id
+		if not state.recorded and (state.ids or not state.problem):
 			listed = dict(state.ids)
-			gone = [branch for branch, _ in since.ids if branch not in listed]
-			problems.extend(f'disk {branch} left pool {state.pool} during this step' for branch in gone)
-			if left is not None:
-				left.extend((state.pool, branch) for branch in gone)
+			problems.extend(f'disk {branch} left pool {state.pool} during this step' for branch, _ in since.ids if branch not in listed)
 	return '; '.join(problems) or None
 
 def parse_fstab(content:bytes) -> list:
@@ -4688,24 +4725,18 @@ class PoolGuard:
 		self.next_check = None
 		self.lock = threading.Lock()
 
-	def problem(self, left:list = None) -> 'str | None':
-		'''
-		The first path's problem (pool_problem()). left, a list, gets (the pool, the branch) of each disk that left the pool of any
-		path, the paths after the first with a problem included, as the job waits for each of them: with none, the check stops there.
-		'''
-		first = None
+	def problem(self) -> 'str | None':
+		'''The first path's problem (pool_problem()): the check stops there.'''
 		for path, since in self.states:
-			problem = pool_problem(path, since, fstab=self.fstab, left=left)
-			first = first or problem
-			if first and left is None:
-				break
-		return first
+			problem = pool_problem(path, since, fstab=self.fstab)
+			if problem:
+				return problem
+		return None
 
 	def require(self) -> None:
-		left = []
-		problem = self.problem(left)
+		problem = self.problem()
 		if problem:
-			raise PoolNotReady(problem, left)
+			raise PoolNotReady(problem)
 
 	def covers(self, path:str) -> bool:
 		'''Whether path, one of the paths, was on a pool when the step began (or the mount table could not be read).'''
@@ -5483,7 +5514,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		if job is None:
 			GREEN_LIGHT.clear()
 		else:
-			job.fail(e.reason, e.permanent, e.left if isinstance(e, PoolNotReady) else ())
+			job.fail(e.reason, e.permanent)
 	except Exception as e:
 		import traceback
 		backuperTeeLogToTl(job_name, traceback.format_exc(), error=True)
@@ -7992,11 +8023,10 @@ def read_vault_whole(job_vault_path:str, guard:PoolGuard, judge_orphans:bool = T
 		listing = read_job_vault(job_vault_path, judge_orphans)
 	except VaultScanError as e:
 		# what the read found wrong, as a change list missing, can be a disk's that dropped meanwhile
-		left = []
-		problem = guard.problem(left)
+		problem = guard.problem()
 		if problem:
 			backuperTeeLogToTl(job_vault_path, f'Cannot scan the vault, nothing in it is removed: {problem}', error=True)
-			raise PoolNotReady(problem, left) from e
+			raise PoolNotReady(problem) from e
 		backuperTeeLogToTl(job_vault_path, f'Cannot read the vault, nothing in it is removed: {e.reason}', error=True)
 		raise
 	try:
@@ -13242,11 +13272,10 @@ def decrement_stepper(vault_info_dict:OrderedDict, job_name:str, monitor_path:st
 	def require_pools() -> None:
 		# the reference vault kept, and the attempt failed: its retry scans the vault again, so the caller's sums need not
 		# be right
-		left = []
-		problem = guard.problem(left)
+		problem = guard.problem()
 		if problem:
 			keep_oldest(problem)
-			raise PoolNotReady(problem, left)
+			raise PoolNotReady(problem)
 	# on a mergerfs pool one request can change two disks (a rename lands on one and unlinks on another), and each comes
 	# back from a power loss at its own last checkpoint: the walk's links are flushed on every disk before the oldest
 	# version goes, and its removal before its change lists go. a single filesystem keeps its own order

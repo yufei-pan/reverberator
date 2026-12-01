@@ -942,18 +942,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the commit's check fails the backup, as any disk that leaves the pool during a step does. Reasoned from the code, not
   run.
 - **Why:** the flush lists the pool's disks once and syncs the job vault on each disk listed then; the part that
-  flushes keeps neither the backup's check of the pool nor the disks the backup began with, and a failure raised there
-  today would carry no disk that left, so the next attempt would not wait for that disk.
+  flushes keeps neither the backup's check of the pool nor the disks the backup began with.
 - **Revisit when:** the round after 0.55.6: the disk that left raised through the flush, and the prune's flush, as the
-  pool check raises it, so the backup fails and the next attempt waits for the disk.
+  pool check raises it, so the backup fails.
 
 ### A daemon restarted while a disk that left its pool is still out forgets to wait for it
 
 - **Kind:** deferred.
-- **What the operator sees:** a backup that fails because a disk was taken out of its mergerfs pool's list (`disk <disk>
-  left pool <pool> during this step`) makes the job wait, before its next attempt touches the vault, for the pool to
-  list that disk again. The job keeps that disk in memory only: when reverberator restarts while the disk is still out,
-  the job starts with the pool as it is. On the vault's pool, the start's repair of the failed backup then reads the
+- **What the operator sees:** a disk taken out of a mergerfs pool's list (`disk <disk> left pool <pool>: waiting for it
+  to be listed again (...)`), during a backup or between backups, makes every job on that pool wait, before it touches
+  the vault again, for the pool to list that disk again. reverberator keeps the disks each pool mount has listed in
+  memory only: when it restarts while the disk is still out, the jobs start with the pool as it is. On the vault's pool,
+  where a backup failed as the disk left, the start's repair of the failed backup then reads the
   version before through a pool that hides what that disk holds, and can write a link to the new version over a file of
   the version before whose own copy is on that disk: once the disk is listed again, that version shows the new
   version's bytes for the file, or its own, by the pool's order of disks, with no line (shown on a stand-in pool, without
@@ -961,8 +961,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   version lacks them, older versions keep them, and they are copied again, at the latest by the first full comparison
   after the disk is back (each start; the Full Comparison Interval), as the pool raises no event when it lists a disk
   again (reasoned).
-- **Why:** the disks a failed attempt saw leave its pool are kept in the daemon's memory, which a restart clears; a
-  restart is also how an operator lets a disk taken out for good go.
+- **Why:** the disks each pool mount has listed are kept in the daemon's memory, which a restart clears; a restart is
+  also one way an operator lets a disk taken out for good go.
 - **Revisit when:** the round after 0.55.6: keep those disks in the job's state across a restart, with another way to
   let a disk taken out for good go.
 
@@ -994,22 +994,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   at a disk inside the tree off a pool.
 - **Revisit when:** the round after 0.55.6: record the disk of the pool each inner mount sits under, and look at that
   disk's folder.
-
-### A disk taken out of a pool's list while the job is idle is not waited for
-
-- **Kind:** deferred.
-- **What the operator sees:** a disk taken out of a mergerfs pool's list (through mergerfs's control file) between a
-  job's backups, still mounted, is never seen leaving: no wait and no line. The next backup works on the pool as it is:
-  a full comparison (each start, an inotify overflow, the Full Comparison Interval) records that disk's files of the
-  monitored path deleted in the version it commits (older versions keep them), a prune removes only what the pool still
-  shows of the oldest version and leaves its part on that disk behind, and a forward link to an entry on that disk fails
-  the backup. A disk taken out during a backup fails it and is waited for. Found by round 0.55.6's final review,
-  reasoned from the code, not run.
-- **Why:** a disk that left is found by comparing the pool's list with the one a backup took when it began; between
-  backups no list is kept.
-- **Revisit when:** the round after 0.55.6: keep each pool's last list per job between backups (with the state of
-  "A daemon restarted while a disk that left its pool is still out forgets to wait for it"), so a disk gone from it is
-  waited for.
 
 ### A disk that joins a pool and leaves it within one restore is not seen
 
