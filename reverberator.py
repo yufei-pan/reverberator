@@ -5163,8 +5163,8 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 	Written whole into a temp beside it (INNER_MOUNTS_TEMP_INFIX, then random hex), fsynced and renamed over it: a cut leaves the
 	old file or the new one, and maybe the temp, which the job's vault scan removes. The job vault's folder is synced after the
 	rename (fsync_vault_folder(): on each disk of a pool), only when the set changes: the commit's own flush runs only when the
-	batch placed a copy, so a commit with no differences, or a version commit of deletes alone off a pool, has none to cover the
-	rename, and a power cut could keep the old file, which counts with the vault database lost too. Raises JobFailure, naming the
+	batch placed a copy, rolls a cut batch forward or makes two renames, so a commit with no differences, or a version commit of
+	deletes alone off a pool, has none to cover the rename, and a power cut could keep the old file, which counts with the vault database lost too. Raises JobFailure, naming the
 	file and the error, when it cannot be written or its rename synced: the commit does not go on past a file that says another set.
 	'''
 	try:
@@ -6895,7 +6895,7 @@ def do_backup(backup_entries:dict,
 		# ( remembered_inner_mounts() ), and the version's folder keeps the monitored root's metadata as of this batch, in a record
 		# that leaves the set to that file, so the file is written first. both are written before the commit, as the version's
 		# copies are; the file syncs its own folder when it is written ( keep_inner_mounts_file() ), as the commit's flush runs only
-		# when the batch placed a copy
+		# when the batch placed a copy, rolls a cut batch forward or makes two renames
 		try:
 			keep_inner_mounts_file(job_vault,remember)
 		except JobFailure:
