@@ -2834,6 +2834,34 @@ def test_an_attempt_that_ends_with_no_version_logs_no_line_of_a_changed_root(job
 	assert lines.count(ROOT_CHANGED) == 1 and change_rows(versions(job)[-1]) == [('attrib', job.monitor + '/')]
 
 
+def test_a_commit_that_fails_logs_no_line_of_a_changed_root(job, monkeypatch, poll_fast):
+	# fails on c169d14 (the line came with the record's write, before the commit): a chmod of the root and a file's write in one batch, and
+	# the manifest's commit of the version fails (JobFailure, a stand-in for a cut at the commit point): the attempt makes no version, so
+	# it logs no line. The next attempt rolls the cut batch's tree forward and its version names the root, once, with its line
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	os.chmod(job.monitor, a_mode_other_than(job.monitor))
+	write(job, 'a.txt', 'a1')
+	lines = _logged_lines(monkeypatch)
+	real_commit = rv.VaultManifest.commit
+	def commit(self, folder=None, *args, **kwargs):
+		# the version's commit names its folder; the commit of a batch that makes no version does not
+		if folder is None:
+			return real_commit(self, folder, *args, **kwargs)
+		raise rv.JobFailure('cut for the test, at the commit point')
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.VaultManifest, 'commit', commit)
+		with pytest.raises(rv.JobFailure):
+			run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
+	assert len(versions(job)) == 1 and ROOT_CHANGED not in lines
+	assert len(run_backup(job)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
+	assert lines.count(ROOT_CHANGED) == 1
+	assert change_rows(versions(job)[-1]) == [('modify', job.monitor + '/a.txt'), ('attrib', job.monitor + '/')]
+	assert len(run_backup(job)) == 2 and lines.count(ROOT_CHANGED) == 1
+
+
 def test_a_batch_that_creates_a_file_in_the_root_makes_a_version_with_no_row_for_the_root(job, monkeypatch, poll_fast):
 	# pin: a create moves the root's mtime and raises only a named event, so the batch has no root event and its commit leaves the mtime out of
 	# what it compares: the version records the new mtime and names no root row and no line. A build that compares the mtime at every commit
