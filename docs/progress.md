@@ -74,7 +74,8 @@ reviewed and fixed; Task 4 (the bound at a folder move, 5794ead..5031646), revie
 scan takes every row at its place whatever the batch moves; the bound only leaves out, its lines the batch's check's) and
 fixed; Task 5 (a failed look at the version is no "not there", the version side, 4f33e35..96b985c) reviewed and fixed; Task 6 (a failed look at the monitored tree is taken as there, and one UNREADABLE ending for every folder
 line, 6c6296d..dbcb244) reviewed, redesigned after a step back and fixed. Task 7 (history from what the replay applied,
-2172c36..88228ae) built, reviewed and fixed twice; its re-read after the second fix round (with the step back) is next. Then a
+2172c36..395857b) built, reviewed and fixed three times (the review after the second round found the part settled); a short
+re-read of the third round is next. Then a
 small fix of Task 5's version look on a path past the limit (a misleading failure text, seen only on vaults whose links fit),
 then Tasks 8 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
