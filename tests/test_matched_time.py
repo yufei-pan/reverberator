@@ -250,7 +250,10 @@ def test_a_full_comparison_reads_xattrs_only_of_entries_changed_since_the_matche
 	real = os.listxattr
 	monkeypatch.setattr(os, 'listxattr', lambda path, *a, **kw: calls.append(path) or real(path, *a, **kw))
 	run_backup(job)
-	assert [path for path in calls if path.startswith(job.monitor)] == [files[2]]
+	# the entries under the root: the root's own names are read by its check against the newest version's record (spec 8), where that
+	# record is kept (as root), and by no comparison
+	assert [path for path in calls if path.startswith(job.monitor + '/')] == [files[2]]
+	assert calls.count(job.monitor) <= 1
 
 
 @pytest.mark.unit

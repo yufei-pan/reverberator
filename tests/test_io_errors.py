@@ -1891,10 +1891,13 @@ def test_an_unchanged_readable_file_compares_as_unchanged(job, poll_fast, capsys
 def test_a_file_deleted_between_its_lstat_and_its_tail_read_is_handled_as_on_main(job, poll_fast, monkeypatch, capsys, where):
 	# pin: b.txt goes after its lstat. At a full comparison it goes at the tail read's open: the comparison's error line, then the
 	# check's lstat finds it gone ("Not tracking"), and no version. At the check of a batch, it goes just after the check's open, and
-	# its tail is read through the handle: a change, as main's open counted it, and the version drops it. Neither is unreadable
+	# its tail is read through the handle: a change, as main's open counted it, and the version drops it. Neither is unreadable. The
+	# comparison's removal sets the top folder's times back, as a full comparison checks the root's own mtime against the newest version's
+	# record (spec 8): where that record is kept (as root), a moved mtime alone would make a version of the root
 	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
 	before = _settled(job)
 	path = os.path.join(job.monitor, 'b.txt')
+	root_times = os.lstat(job.monitor)
 	if where == 'check':
 		with open(path, 'w') as f:
 			f.write('b, longer')
@@ -1906,6 +1909,7 @@ def test_a_file_deleted_between_its_lstat_and_its_tail_read_is_handled_as_on_mai
 		gone.append(True)
 		if where == 'comparison':
 			os.remove(path)
+			os.utime(job.monitor, ns=(root_times.st_atime_ns, root_times.st_mtime_ns))
 			return real_open(target, flags, *args, **kwargs)
 		fd = real_open(target, flags, *args, **kwargs)
 		os.remove(path)
