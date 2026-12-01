@@ -4034,12 +4034,17 @@ def unreadable_path(root:str, rel:str) -> str:
 	'''The absolute path of the folder rel (relative to root, '' for root itself).'''
 	return os.path.join(root, rel).rstrip('/') or '/'
 
-def log_unreadable(job_name:str, root:str, errors:list, reported:set = None, version:'str | None' = None):
+# how the UNREADABLE line of a folder a walk could not read, or of a path a look could not reach, ends. It is true wherever it is printed, and
+# asks nothing of any version: an error removes nothing from the vault (a failed read is never taken as a deletion), and what is added of the
+# path is only what this backup could read of it (nothing, an empty folder, the entries read before an error that came part of the way, a file
+# copied by its own event). A file whose copy fails keeps unreadable_end()'s words, as its own copy's state is known where it is printed
+UNREADABLE_END = 'the vault keeps what it holds of it, and adds only what this backup could read of it'
+
+def log_unreadable(job_name:str, root:str, errors:list, reported:set = None):
 	'''Log one UNREADABLE line for each unreadable folder in errors, as collected by a walk of root, but a folder gone when the walk
 	reached it (FolderGone), which is no unreadable folder. reported holds the paths already logged by this backup, so a folder
-	walked twice is logged once. A line ends with what stays of the folder, which unreadable_folder_end() says from what version
-	holds at the folder's place (the version the folder is kept from; None where there is none, the first version's walk): the
-	same words from every caller, whichever prints first.'''
+	walked twice is logged once. A line ends with UNREADABLE_END for any path, a folder or not, as it asks nothing of a version: the same
+	words from every caller, whichever prints first.'''
 	for rel, error in errors:
 		if isinstance(error, FolderGone):
 			continue
@@ -4048,32 +4053,8 @@ def log_unreadable(job_name:str, root:str, errors:list, reported:set = None, ver
 			if path in reported:
 				continue
 			reported.add(path)
-		job_log(job_name, f'UNREADABLE: {path}: {error}; {unreadable_folder_end(version, rel)}')
+		job_log(job_name, f'UNREADABLE: {path}: {error}; {UNREADABLE_END}')
 
-
-def unreadable_folder_end(version:'str | None', rel:str) -> str:
-	'''
-	How the UNREADABLE line of a folder that a walk cannot read ends, by what version holds at rel (a folder's rel as a walk gives it, ending
-	with /). version is the tree the folder is kept from: the version before the one a copy's walk is making (the walk made the folder in
-	this one, with its row, before it met the error), the version a comparison compares with, or None where no version holds anything (the
-	first version's walk). A folder there is kept as it is: its last backed-up copy. Nothing there, or a file or a link (a folder that took its
-	place: the file went to the version before), is a folder new to the version: only the folder and what was read of it before the error
-	stay (nothing but the empty folder, when the open failed; the entries read before an error that came part of the way are copied as read).
-	A look at version that fails otherwise (EACCES, EIO) is no absence: what stays is not known, and the words name that version.
-
-	Examples:
-		>>> with tempfile.TemporaryDirectory() as folder:
-		...     os.mkdir(os.path.join(folder, 'old'))
-		...     [unreadable_folder_end(folder, 'old/')[:7], unreadable_folder_end(folder, 'new/')[:8], unreadable_folder_end(None, 'old/')[:8]]
-		['keeping', 'left out', 'left out']
-	'''
-	try:
-		kind = None if version is None else kind_at(os.path.join(version, rel.rstrip('/')))
-	except OSError as e:
-		return f'what stays of it is not known: {os.path.basename(os.path.normpath(version))} cannot be looked at there ({e.strerror or e})'
-	if kind == 'd':
-		return 'keeping its last backed-up copy'
-	return 'left out of this version, but for its folder and what was read of it before the error'
 
 def unreadable_end(dest_path:str, previous_path:'str | None') -> str:
 	'''
@@ -6132,8 +6113,7 @@ def check_walk_errors(job_name:str, monitor_path:str, errors:list, manifest:'Vau
 		if manifest is not None:
 			manifest.rollback()
 		raise JobFailure(f'cannot read {monitor_path}: {root_error}')
-	# no version holds anything yet: the walk made each folder, with its row, before it met the error
-	log_unreadable(job_name, monitor_path, errors, reported, None)
+	log_unreadable(job_name, monitor_path, errors, reported)
 
 def do_backup(backup_entries:dict,
 			 job_name:str,monitor_path:str,vault_path:str,
@@ -8909,8 +8889,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   answers ENXIO (a socket put there since) or ELOOP (a link put there since, which the open does not follow). A regular
 	   file that does not open, or whose read fails (a bad sector under its tail, an EIO of a network filesystem), drops out, as its copy keeps
 	   the last copy (an attrib too, under Only Sync Attributes: its record cannot vouch, as its tail cannot be read, so the
-	   replay copies it); so does a path that cannot be looked at, and a path gone, which the replay passes over. A folder entry that cannot be looked at drops
-	out only where newest_path holds a folder at its place: the replay tries it and makes the folder where the version has none, a change. Two things
+	   replay copies it); so does a path that cannot be looked at, and a path gone, which the replay passes over. A folder entry of a create or a modify whose
+	   listing does not open (the open the replay makes first, no link followed, and not as a path gone: copy_path() makes such a folder in no
+	   version) drops out with its line, as one that cannot be looked at does where newest_path holds a folder at its place; one that cannot be
+	   looked at is a change only where its listing opens and newest_path holds no folder there: the replay tries it and makes the folder. Two things
 	   keep an entry in the batch though its file does not open or its path cannot be looked at, or before its link is probed:
 	   an open that fails at once with EWOULDBLOCK (BlockingIOError), as when another process holds a write lease on the file (an NFS server's delegation,
 	   Samba's oplocks), which the O_NONBLOCK open of the check cannot wait for but the blocking cp of the copy does, and
@@ -8955,10 +8937,22 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if real:
 			real_parents.add(parent)
 		return not real
-	def makes_folder(key, path):
+	def unopened_folder(key, values, path):
+		# the error that opening the listing of a folder entry (its key ends with /) of a create or a modify gives, or None: copy_path() opens
+		# the listing before it makes the folder in the version (the walk's own open, no link followed), and makes it in no version when it does not
+		# open, so the entry changes nothing. a folder gone since, or a link or a file at its place (ENOENT, ENOTDIR, ELOOP), is a race the replay covers
+		if not key.endswith('/') or values.event not in ('create', 'modify', 'move'):
+			return None
+		try:
+			os.close(os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW))
+		except OSError as e:
+			return None if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP) else e
+		return None
+	def makes_folder(key, values, path):
 		# whether the replay makes the folder of a folder entry (its key ends with /) whose look failed: copy_path() tries it (monitored_there()),
-		# and make_folder() makes the folder unless the version holds one there, which stays as it is: a change, with the line for a new folder
-		return key.endswith('/') and kind_in_version(os.path.join(newest_path, os.path.relpath(path, monitor_path))) != 'd'
+		# and make_folder() makes the folder unless the version holds one there, which stays as it is, or its listing does not open (a folder
+		# an attrib syncs does not open it): a change, with the line for a folder
+		return key.endswith('/') and kind_in_version(os.path.join(newest_path, os.path.relpath(path, monitor_path))) != 'd' and unopened_folder(key, values, path) is None
 	rest = []
 	for key, values in prune_entries_covered_by_dir_creates(backup_entries).items():
 		path = key.rstrip('/')
@@ -8984,9 +8978,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 						# no absence: the target cannot be looked at, so its copy fails and leaves it out of the version, with its line, unless
 						# a folder above it is one the version lacks, which the copy makes whole first, or it is a folder the version lacks,
 						# which the copy makes: a change
-						if under_untracked_folder(path) or makes_folder(key, path):
+						if under_untracked_folder(path) or makes_folder(key, values, path):
 							return False
-						lines += [('kept', source, None), ('unreadable', path, e)]
+						lines += [('kept', source, None), ('unreadable folder' if key.endswith('/') else 'unreadable', path, e)]
 						continue
 				return False
 			# nothing of the source is in the version to rename: the replay copies the target
@@ -9011,9 +9005,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			lines.append(('gone', path, None))
 			continue
 		except OSError as e:
-			if under_untracked_folder(path) or makes_folder(key, path):
+			if under_untracked_folder(path) or makes_folder(key, values, path):
 				return False
-			lines.append(('unreadable', path, e))
+			lines.append(('unreadable folder' if key.endswith('/') else 'unreadable', path, e))
 			continue
 		if stat.S_ISLNK(mode):
 			if pool_guard.covers(job_vault) or under_untracked_folder(path):
@@ -9021,7 +9015,12 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			links.append(path)
 			continue
 		if not stat.S_ISREG(mode):
-			return False
+			# a folder whose listing does not open is made in no version: it drops out with its line, as a file that cannot be read does
+			error = unopened_folder(key, values, path) if stat.S_ISDIR(mode) else None
+			if error is None or under_untracked_folder(path):
+				return False
+			lines.append(('unreadable folder', path, error))
+			continue
 		try:
 			# a link put at the file's place since the lstat is not followed (ELOOP): what it leads to is read by nothing here
 			fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOFOLLOW)
@@ -9089,7 +9088,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if path in reported:
 			continue
 		reported.add(path)
-		if kind == 'unreadable':
+		if kind == 'unreadable folder':
+			# the replay's walk prints it so: the line of a folder asks nothing of a version
+			job_log(job_name, f'UNREADABLE: {path}: {error}; {UNREADABLE_END}')
+		elif kind == 'unreadable':
 			held = os.path.join(newest_path, os.path.relpath(path, monitor_path))
 			job_log(job_name, f'UNREADABLE: {path}: {error}; {unreadable_end(held, held)}')
 		else:
@@ -11895,7 +11897,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	manifest.mark_seen(paused_here)
 	for rel in paused_here:
 		manifest.mark_seen_under(rel)
-	log_unreadable(job_name, monitor_path, walk_errors + path_errors, reported, version_path)
+	log_unreadable(job_name, monitor_path, walk_errors + path_errors, reported)
 	if GREEN_LIGHT.is_set():
 		# only a complete walk tells deleted entries from ones it did not reach
 		deleted = []
@@ -15248,6 +15250,18 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		untracked = untracked_folder_above(source_relative_path)
 		if untracked is not None:
 			return copy_untracked_folder(untracked,mcae)
+		if isDir:
+			# the folder's listing is opened before anything is made for it, from a folder made in the tree, not a configured path: a link that took
+			# its place since is not followed. one that does not open is made in no version, with no row: it would stay an empty folder that later
+			# events under it find tracked, copying their one file each, while the rest waits for a comparison that can list it. its line, and the
+			# next event under it, once it opens, copies it whole. a folder gone since is a race its delete event covers, as before
+			walk_errors = []
+			rel_base = as_folder_entry(source_relative_path)
+			walk = iter_tree_entries(source_real_path,rel_base,skip=walk_skip,errors=walk_errors,follow_root=False)
+			first = next(walk,None)
+			if first is None and walk_errors and not isinstance(walk_errors[0][1],FolderGone):
+				log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
+				return False
 		if not make_folders_to(source_relative_path):
 			not_through_link(source_relative_path,isDir,'copying to')
 			return False
@@ -15260,12 +15274,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			manifest.add(as_folder_entry(source_relative_path),dirty=True)
 			written.wrote_in(source_relative_path)
 			written.add(source_relative_path,whole=True)
-			walk_errors = []
-			rel_base = as_folder_entry(source_relative_path)
 			# a folder that could not be made: nothing is copied under it
 			unmade = None
-			# from a folder made in the tree, not a configured path: a link that took its place since is not followed
-			for subRealPath, subRelativePath, subIsDir in iter_tree_entries(source_real_path,rel_base,skip=walk_skip,errors=walk_errors,follow_root=False):
+			for subRealPath, subRelativePath, subIsDir in (walk if first is None else itertools.chain((first,),walk)):
 				# a folder's create queues a copy of everything below it
 				poll_pools()
 				if unmade is not None and subRelativePath.startswith(unmade):
@@ -15289,9 +15300,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					continue
 				manifest.add(subRelativePath,dirty=True)
 				writer.copy(subRealPath,subRelativePath,mcae,pending)
-			# its folders were made real in the version before when it held them (make_folder()), so what that version holds at a folder's place
-			# says whether it was new to this one
-			log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported,writer.previous)
+			log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
 		else:
 			manifest.add(source_relative_path,dirty=True)
 			written.wrote_in(source_relative_path)
@@ -15437,8 +15446,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				  source_relative_path=sub_rel.rstrip('/'),mcae=mcae)
 				# a copied folder took everything below it along; a copied file has nothing below it
 				copied = sub_rel if sub_is_dir else None
-		# the moved folder's contents came by the rename: what the version holds at their places is what stays
-		log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported,backup_folder)
+		log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
 	def replay(entries):
 		# entries as prepare_backup_entries_for_replay() orders them. returns {path: whether it was applied}: a create or
 		# modify whose source is gone, or whose place in the version lies behind a link, is not

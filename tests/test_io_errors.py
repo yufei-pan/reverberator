@@ -3313,12 +3313,16 @@ def test_a_copys_folders_are_made_for_a_source_that_cannot_be_looked_at_and_not_
 	assert (tree / 'd').is_dir() is made
 
 
+# the one ending of every folder's UNREADABLE line (fix round 3 of Task 6, ruling R19): it asks nothing of any version, so it is true wherever it is printed
+FOLDER_END = '; the vault keeps what it holds of it, and adds only what this backup could read of it'
+
+
 @needs_unreadable
 def test_a_new_folder_whose_parent_cannot_be_searched_says_what_stays_of_it(job, poll_fast, capsys):
-	# fix round 1 of Task 6 (C3): a folder n new to the version, in a folder p made mode 000 after its event (the lstat of n fails EACCES, which
-	# the replay now tries as copy_path()'s look: monitored_there()). Its walk makes n in the version, with its row, and then cannot open it: the
-	# UNREADABLE line said "keeping its last backed-up copy", though the version before never held n and nothing of it is kept. It says what
-	# stays: n is left out of this version, but for the empty folder the walk made (a folder the version held keeps its words: the test below)
+	# fix round 1 of Task 6 (C3), rewritten in fix round 3: a folder n new to the version, in a folder p made mode 000 after its event (the lstat of n
+	# fails EACCES, which the replay tries as copy_path()'s look: monitored_there()). Its listing does not open, so the version holds no n and no row
+	# tracks it (the walk made an empty n and its row before it met the error, and the line said what stays of a copy the version before never held).
+	# The line says what the vault keeps, in words true of any path
 	seed_monitor(job, {'a.txt': 'a', 'p/q.txt': 'q'})
 	before = _settled(job)
 	folder, path = os.path.join(job.monitor, 'p'), os.path.join(job.monitor, 'p', 'n')
@@ -3334,9 +3338,9 @@ def test_a_new_folder_whose_parent_cannot_be_searched_says_what_stays_of_it(job,
 	versions = committed_versions(job)
 	assert len(versions) == len(before) + 1
 	lines = [line for line in text.splitlines() if f'UNREADABLE: {path}: ' in line]
-	assert len(lines) == 1 and lines[0].endswith(NEW_FOLDER_END), lines
-	assert os.listdir(os.path.join(versions[-1], 'p', 'n')) == []
-	assert 'p/n/' in _rows(job)
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
+	assert not os.path.lexists(os.path.join(versions[-1], 'p', 'n'))
+	assert 'p/n/' not in _rows(job)
 
 
 def test_a_folder_the_version_held_that_a_copys_walk_cannot_read_keeps_its_last_copy(job, poll_fast, monkeypatch, capsys):
@@ -3354,15 +3358,14 @@ def test_a_folder_the_version_held_that_a_copys_walk_cannot_read_keeps_its_last_
 	versions = committed_versions(job)
 	assert len(versions) == len(before) + 1
 	lines = [line for line in text.splitlines() if f'UNREADABLE: {path}: ' in line]
-	assert len(lines) == 1 and lines[0].endswith('; keeping its last backed-up copy'), lines
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
 	assert open(os.path.join(versions[-1], 'd', 's', 'x.txt')).read() == 'x'
 
 
-# ---- fix round 2 of Task 6: one UNREADABLE ending for a folder, computed where the line is printed (log_unreadable(), from what the version
-# holds at the folder's place), so every caller says the same true words: a folder the version held, its last backed-up copy kept; one it
-# did not (new, or a folder that took a file's place), only its folder and what was read of it before the error
-
-NEW_FOLDER_END = '; left out of this version, but for its folder and what was read of it before the error'
+# ---- fix rounds 2 and 3 of Task 6: one UNREADABLE ending, true wherever it is printed. Round 2 computed it where the line is printed, from what
+# the version holds at the folder's place; round 3 (the design check, ruling R19) says one sentence about the vault, which asks nothing of any
+# version: the vault keeps what it holds of it, and adds only what this backup could read of it. Each test below pins the words and what the
+# vault holds, so a case where the words are false fails on the vault side
 
 
 def _folder_lines(text, path):
@@ -3380,8 +3383,8 @@ def _kind_of(path):
 
 def test_a_full_comparison_says_what_stays_of_a_new_folder_it_cannot_list(job, poll_fast, monkeypatch, capsys):
 	# F1/H1: the comparison walks a folder with no row, emits its create and logs its walk error first (reported keeps the copy walk's line
-	# out): the line said "keeping its last backed-up copy", though the version before never held p/n. The version holds its empty folder,
-	# with its row, and the line says so
+	# out): the line said "keeping its last backed-up copy", though the version before never held p/n. The create's walk cannot open it, so the
+	# vault holds nothing of it (fix round 3: no empty folder, no row), and the line says what the vault keeps
 	seed_monitor(job, {'a.txt': 'a', 'p/q.txt': 'q'})
 	before = _settled(job)
 	seed_monitor(job, {'p/n/f.txt': 'f'})
@@ -3393,9 +3396,9 @@ def test_a_full_comparison_says_what_stays_of_a_new_folder_it_cannot_list(job, p
 	lines = _folder_lines(''.join(capsys.readouterr()), path)
 	versions = committed_versions(job)
 	assert len(versions) == len(before) + 1
-	assert len(lines) == 1 and lines[0].endswith(NEW_FOLDER_END), lines
-	assert _kind_of(os.path.join(versions[-1], 'p', 'n')) == ('d', [])
-	assert 'p/n/' in _rows(job)
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
+	assert all(_kind_of(os.path.join(version, 'p', 'n')) is None for version in versions)
+	assert 'p/n/' not in _rows(job)
 
 
 def test_the_first_versions_walk_says_what_stays_of_a_folder_it_cannot_list(job, poll_fast, monkeypatch, capsys):
@@ -3410,14 +3413,14 @@ def test_the_first_versions_walk_says_what_stays_of_a_folder_it_cannot_list(job,
 	lines = _folder_lines(''.join(capsys.readouterr()), path)
 	versions = committed_versions(job)
 	assert committed is True and len(versions) == 1
-	assert len(lines) == 1 and lines[0].endswith(NEW_FOLDER_END), lines
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
 	assert _kind_of(os.path.join(versions[-1], 'p', 'n')) == ('d', [])
 	assert 'p/n/' in _rows(job)
 
 
 def test_a_folder_that_took_a_files_place_says_what_stays_of_it(job, poll_fast, monkeypatch, capsys):
-	# F3: x was a file and is now a folder whose walk fails: the file went to the version before, and the version holds only the folder
-	# (the line said its last backed-up copy is kept, as the version before holds an entry at x)
+	# F3: x was a file and is now a folder whose walk fails: the file went to the version before, and the newest version holds nothing at x (the
+	# line said its last backed-up copy is kept, as the version before holds an entry at x)
 	seed_monitor(job, {'a.txt': 'a', 'x': 'x'})
 	before = _settled(job)
 	os.remove(os.path.join(job.monitor, 'x'))
@@ -3430,8 +3433,8 @@ def test_a_folder_that_took_a_files_place_says_what_stays_of_it(job, poll_fast, 
 	lines = _folder_lines(''.join(capsys.readouterr()), path)
 	versions = committed_versions(job)
 	assert len(versions) == len(before) + 1
-	assert len(lines) == 1 and lines[0].endswith(NEW_FOLDER_END), lines
-	assert _kind_of(os.path.join(versions[-1], 'x')) == ('d', [])
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
+	assert _kind_of(os.path.join(versions[-1], 'x')) is None
 	assert _kind_of(os.path.join(versions[-2], 'x')) == 'f'
 
 
@@ -3481,35 +3484,139 @@ def test_a_new_folder_whose_listing_fails_after_an_entry_says_the_entries_read_s
 	lines = _folder_lines(''.join(capsys.readouterr()), path)
 	versions = committed_versions(job)
 	assert len(versions) == len(before) + 1
-	assert len(lines) == 1 and lines[0].endswith(NEW_FOLDER_END), lines
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
 	kind = _kind_of(os.path.join(versions[-1], 'p', 'n'))
 	assert kind[0] == 'd' and len(kind[1]) == 1, kind
 	assert len([rel for rel in _rows(job) if rel.startswith('p/n/') and rel != 'p/n/']) == 1
 
 
-def test_the_unreadable_end_of_a_folder_by_what_the_version_holds(tmp_path):
-	# the one function every caller of log_unreadable() takes the words from: a folder in the version, its last backed-up copy; nothing, a
-	# file or a link there (a folder that took its place), or no version: only the folder and what was read of it. A folder met in a walk
-	# that has no version to look at is the first version's
-	version = tmp_path / 'v'
-	version.mkdir()
-	(version / 'old').mkdir()
-	(version / 'file').write_text('f')
-	os.symlink('old', version / 'link')
-	assert rv.unreadable_folder_end(str(version), 'old/') == 'keeping its last backed-up copy'
-	assert [rv.unreadable_folder_end(str(version), rel) for rel in ('new/', 'file/', 'link/', 'file/under/')] == [NEW_FOLDER_END[2:]] * 4
-	assert rv.unreadable_folder_end(None, 'old/') == NEW_FOLDER_END[2:]
-
-
-def test_a_look_at_the_version_that_fails_names_that_version(tmp_path, monkeypatch):
-	# H4: the look at the folder's place in the version fails (EIO): what stays is not known, and the words name the version that cannot be
-	# looked at, which unreadable_end()'s "this version" did not (it was asked of the version before, as both of its paths)
-	version = tmp_path / 'V3--2026-11-30_10-00-00_+0000'
-	(version / 'old').mkdir(parents=True)
-	_fail_lstat(monkeypatch, str(version / 'old'), errno.EIO)
-	end = rv.unreadable_folder_end(str(version), 'old/')
+def test_the_line_of_a_file_at_a_path_scope_says_what_the_vault_keeps(job, poll_fast, monkeypatch, capsys):
+	# R1 (the re-review's PROBE5): a file move is renamed in the version, with no copy and no line; the verification's touched scope of its
+	# target, a file, is walked as a subtree d/b.txt/ whose lstat fails (EIO). Its line was computed for a folder, and said the file is "left
+	# out of this version, but for its folder", though the newest version holds the moved file. The ending asks nothing of a version, so it is true
+	seed_monitor(job, {'a.txt': 'a', 'd/r.txt': 'r'})
+	before = _settled(job)
+	os.rename(os.path.join(job.monitor, 'a.txt'), os.path.join(job.monitor, 'd', 'b.txt'))
+	path = os.path.join(job.monitor, 'd', 'b.txt')
+	_fail_lstat(monkeypatch, path, errno.EIO)
+	capsys.readouterr()
+	_events(job, [(False, 'move', 'd/b.txt', 'a.txt')])
 	monkeypatch.undo()
-	assert version.name in end and 'cannot be looked at' in end and 'Input/output error' in end and 'keeping' not in end and 'left out' not in end, end
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	versions = committed_versions(job)
+	assert len(versions) == len(before) + 1
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
+	assert _kind_of(os.path.join(versions[-1], 'd', 'b.txt')) == 'f' and open(os.path.join(versions[-1], 'd', 'b.txt')).read() == 'a'
+	assert 'd/b.txt' in _rows(job)
+
+
+def test_the_line_of_a_deleted_file_that_cannot_be_looked_at_says_what_the_vault_keeps(job, poll_fast, monkeypatch, capsys):
+	# P7 (the design check): rm D/x.txt, then D can no longer be searched (the lstat of D/x.txt answers EACCES): the replay removes the file from
+	# the version, and the verification's scope of it cannot be looked at. Its line said "left out of this version, but for its folder and what
+	# was read of it before the error", where there is no folder: the version before holds the file, the newest version holds nothing at its place
+	seed_monitor(job, {'a.txt': 'a', 'D/x.txt': 'x', 'D/y.txt': 'y'})
+	before = _settled(job)
+	path = os.path.join(job.monitor, 'D', 'x.txt')
+	os.remove(path)
+	_fail_lstat(monkeypatch, path, errno.EACCES)
+	capsys.readouterr()
+	_events(job, [(False, 'delete', 'D/x.txt', None)])
+	monkeypatch.undo()
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	versions = committed_versions(job)
+	assert len(versions) == len(before) + 1
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
+	assert _kind_of(os.path.join(versions[-1], 'D', 'x.txt')) is None
+	assert _kind_of(os.path.join(versions[-2], 'D', 'x.txt')) == 'f'
+	assert 'D/x.txt' not in _rows(job)
+
+
+def test_the_line_of_a_folder_deleted_and_made_again_that_cannot_be_listed_says_what_the_vault_keeps(job, poll_fast, monkeypatch, capsys):
+	# P10 (the design check): rm -r d; mkdir d in one batch, the new d's listing failing (EIO). Its line said "keeping its last backed-up copy",
+	# which the copy walk asked of the version before, where the batch's own delete had just put the old d: the newest version holds an empty d
+	# (the old folder, whose entry the batch deleted; its listing does not open, so nothing more is made), and the version before holds d/x.txt
+	seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
+	before = _settled(job)
+	shutil.rmtree(os.path.join(job.monitor, 'd'))
+	os.mkdir(os.path.join(job.monitor, 'd'))
+	path = os.path.join(job.monitor, 'd')
+	_fail_open(monkeypatch, path, errno.EIO)
+	capsys.readouterr()
+	_events(job, [(False, 'delete', 'd/x.txt', None), (True, 'delete', 'd', None), (True, 'create', 'd', None)])
+	monkeypatch.undo()
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	versions = committed_versions(job)
+	assert len(versions) == len(before) + 1
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
+	assert _kind_of(os.path.join(versions[-1], 'd')) == ('d', [])
+	assert _kind_of(os.path.join(versions[-2], 'd')) == ('d', ['x.txt'])
+	assert sorted(rel for rel in _rows(job) if rel.startswith('d')) == ['d/']
+
+
+def test_a_new_folder_whose_listing_does_not_open_is_made_in_no_version_and_its_next_event_copies_it_whole(job, poll_fast, monkeypatch, capsys):
+	# fix round 3 of Task 6 (ruling R19, the top-level shell): copy_path() made a new folder's version folder and its row before its listing
+	# opened. A folder whose listing does not open (EACCES here, its lstat working: the mode 000 of a folder of another user) is made in no
+	# version and no row tracks it, with its one line; the next event under it, once it opens, then finds no row and copies the folder whole
+	# (before, the row sent that event's one file alone and left g.txt out of every version until a comparison that could list the folder)
+	seed_monitor(job, {'a.txt': 'a', 'p/q.txt': 'q'})
+	before = _settled(job)
+	seed_monitor(job, {'p/n/f.txt': 'f', 'p/n/g.txt': 'g'})
+	open(os.path.join(job.monitor, 'a.txt'), 'w').write('a changed')
+	path = os.path.join(job.monitor, 'p', 'n')
+	_fail_open(monkeypatch, path, errno.EACCES)
+	capsys.readouterr()
+	_events(job, [(True, 'create', 'p/n', None), (False, 'modify', 'a.txt', None)])
+	monkeypatch.undo()
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	versions = committed_versions(job)
+	assert len(versions) == len(before) + 1
+	assert _kind_of(os.path.join(versions[-1], 'p', 'n')) is None
+	assert 'p/n/' not in _rows(job)
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
+	_events(job, [(False, 'modify', 'p/n/f.txt', None)])
+	last = committed_versions(job)[-1]
+	assert _kind_of(os.path.join(last, 'p', 'n')) == ('d', ['f.txt', 'g.txt'])
+	assert {'p/n/', 'p/n/f.txt', 'p/n/g.txt'} <= set(_rows(job))
+
+
+@pytest.mark.parametrize('event', ['create', 'modify'])
+def test_a_new_folder_alone_whose_listing_does_not_open_makes_no_version(job, poll_fast, monkeypatch, capsys, event):
+	# fix round 3 of Task 6 (the pre-open, R19): the replay makes a folder whose listing does not open in no version, so a batch of that folder alone
+	# changes nothing: the check drops it out with its one line, as it does a file that cannot be read (a version that changes nothing would push the
+	# oldest one out). The folder's lstat works and its open fails (EACCES): the mode 000 of a folder of another user
+	seed_monitor(job, {'a.txt': 'a', 'p/q.txt': 'q'})
+	before = _settled(job)
+	seed_monitor(job, {'p/n/f.txt': 'f'})
+	path = os.path.join(job.monitor, 'p', 'n')
+	_fail_open(monkeypatch, path, errno.EACCES)
+	capsys.readouterr()
+	_events(job, [(True, event, 'p/n', None)])
+	monkeypatch.undo()
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	assert committed_versions(job) == before
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
+	assert 'p/n/' not in _rows(job)
+
+
+@needs_unreadable
+def test_a_new_folder_alone_whose_parent_cannot_be_searched_makes_no_version(job, poll_fast, capsys):
+	# fix round 3 of Task 6 (the pre-open, R19), P9 of the design check: as above with the folder's own lstat failing (EACCES, its parent made mode
+	# 000 after the event): the replay tries it (monitored_there()), and its listing does not open. Before 0.55.7 Task 6 the folder was dropped with
+	# no row; a9c067f made its empty folder and one version for it; now the check drops it out with its line, and nothing is made
+	seed_monitor(job, {'a.txt': 'a', 'p/q.txt': 'q'})
+	before = _settled(job)
+	folder, path = os.path.join(job.monitor, 'p'), os.path.join(job.monitor, 'p', 'n')
+	seed_monitor(job, {'p/n/f.txt': 'f'})
+	os.chmod(folder, 0)
+	capsys.readouterr()
+	try:
+		_events(job, [(True, 'create', 'p/n', None)])
+	finally:
+		os.chmod(folder, 0o755)
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	assert committed_versions(job) == before
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
+	assert 'p/n/' not in _rows(job)
 
 
 @pytest.mark.parametrize('event', ['create', 'modify'])
@@ -3547,4 +3654,4 @@ def test_an_unreadable_folder_entry_the_version_holds_still_drops_out(job, poll_
 		manifest.close()
 	assert dropped is True
 	lines = _folder_lines(''.join(capsys.readouterr()), path)
-	assert len(lines) == 1 and lines[0].endswith('; keeping its last backed-up copy'), lines
+	assert len(lines) == 1 and lines[0].endswith(FOLDER_END), lines
