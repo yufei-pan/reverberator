@@ -7,6 +7,7 @@ import TSVZ
 import reverberator as rv
 from tests.crash_batches import backup_events
 from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version
+from tests.test_long_paths import deep_folder, rel_of
 
 pytestmark = pytest.mark.unit
 
@@ -805,3 +806,99 @@ def test_a_file_deleted_and_made_again_shows_both_lives(job):
 	assert events(rows) == [(3, 'create'), (2, 'delete'), (1, 'create')]
 	assert [row.size for row in rows] == [4, None, 2]
 	assert rv.path_kind(job.job_vault, versions(job), 'a.txt') == 'file'
+
+
+# ---- round 0.55.7 Task 7 (spec section 9): a version's change list names only what its replay applied
+
+
+needs_unreadable = pytest.mark.skipif(os.geteuid() == 0, reason='as root a mode-000 file reads: Docker runs this as uid 65534')
+
+
+def labels(rows):
+	'''Each row's version number and what history says happened in it.'''
+	return [(row.version.number, rv.history_label(row)) for row in rows]
+
+
+def listed_changes(job, rel):
+	'''rv.path_changes() of the newest version's change list for the monitored path at rel, as history reads it.'''
+	return rv.path_changes(versions(job)[-1].change_list, os.path.join(job.monitor, rel))
+
+
+def moved_into_a_folder_at_4041_bytes(job):
+	'''
+	V0 of a and x, then V1, which renames x into a folder whose path in the version is 4,041 bytes (a rename writes no temporary name, so
+	its own path, which fits, is all the length rule measures): the monitored path of the file there, whose copy's temporary path passes
+	the limit, so a copy of it is left out.
+	'''
+	seed_monitor(job, {'a': 'a', 'x': 'x'})
+	folder = deep_folder(job, 4041)
+	run_backup(job)
+	target = os.path.join(folder, 'r' * 20)
+	os.rename(os.path.join(job.monitor, 'x'), target)
+	assert len(backup(job, (rel_of(job, target), 'move', 'x'))) == 2
+	return target
+
+
+def test_a_modify_the_length_rule_leaves_out_reads_as_no_change(job):
+	# fails on 2eb0edd: the list is written from every entry of the batch, so V2's names the modify of a file whose copy the length rule
+	# left out (the replay's flag says so): V2 keeps V1's copy, and history said "modified". The list names only what the replay applied
+	target = moved_into_a_folder_at_4041_bytes(job)
+	rel = rel_of(job, target)
+	write(job, rel, 'x2')
+	write(job, 'a', 'a2')
+	assert len(backup(job, ('a', 'modify'), (rel, 'modify'))) == 3
+	assert labels(hist(job, rel)) == [(1, 'moved from ' + os.path.join(job.monitor, 'x'))]
+	assert listed_changes(job, rel).row is None and listed_changes(job, 'a').row.event == 'modify'
+
+
+@needs_unreadable
+def test_a_modify_whose_source_is_unreadable_reads_as_no_change(job):
+	# fails on 2eb0edd: the copy of a file that cannot be read (mode 000) fails, which keeps V0's copy with its UNREADABLE line, and V1's
+	# list said "modified". The replay queued it (its flag says applied): its own copy, never put in place, says it was not
+	seed_monitor(job, {'a': 'a', 'u': 'u'})
+	run_backup(job)
+	write(job, 'u', 'u2')
+	os.chmod(os.path.join(job.monitor, 'u'), 0)
+	write(job, 'a', 'a2')
+	assert len(backup(job, ('a', 'modify'), ('u', 'modify'))) == 2
+	assert labels(hist(job, 'u')) == [(0, 'oldest kept copy')]
+	assert listed_changes(job, 'u').row is None and listed_changes(job, 'a').row.event == 'modify'
+
+
+def test_a_move_whose_target_the_rule_leaves_out_reads_as_the_delete_of_its_source(job):
+	# fails on 2eb0edd: a move one of whose paths passes the limit is the delete of its source and the copy to its target, which the
+	# rule leaves out; V1's list said x moved to a place V1 lacks. A move not applied whose source the manifest no longer tracks is the
+	# delete of its source: history says deleted, and names no "moved to"
+	seed_monitor(job, {'a': 'a', 'x': 'x'})
+	folder = deep_folder(job, 4000)
+	run_backup(job)
+	target = os.path.join(folder, 'm' * 95)
+	os.rename(os.path.join(job.monitor, 'x'), target)
+	assert len(backup(job, (rel_of(job, target), 'move', 'x'))) == 2
+	assert labels(hist(job, 'x')) == [(1, 'deleted'), (0, 'oldest kept copy')]
+	source = listed_changes(job, 'x')
+	assert (source.row.event, source.row.source_path, source.moved_to) == ('delete', None, None)
+	assert listed_changes(job, rel_of(job, target)) == (None, None, None, None, None, False)
+
+
+def test_a_batch_of_only_left_out_entries_makes_no_version(job):
+	# pin: a modify the length rule leaves out, beside a create it leaves out in the same folder, changes nothing, so the check before the
+	# replay drops the batch and no version is made (no list to write)
+	target = moved_into_a_folder_at_4041_bytes(job)
+	write(job, rel_of(job, target), 'x2')
+	write(job, rel_of(job, target) + 'n', 'n')
+	before = versions(job)
+	assert len(backup(job, (rel_of(job, target), 'modify'), (rel_of(job, target) + 'n', 'create'))) == 2
+	assert versions(job) == before
+
+
+def test_a_file_made_in_a_folder_the_batch_created_keeps_its_row(job):
+	# pin, Review Focus 3: the replay leaves d/f to the create of d ( prepare_backup_entries_for_replay() prunes it ), so it has no flag and
+	# no copy of its own: the walk of d copied it, and its create row stays, judged over the entries as the batch gave them
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	write(job, 'd/f', 'f')
+	backup_events(job, [(True, 'create', 'd', None), (False, 'create', 'd/f', None)])
+	assert len(versions(job)) == 2
+	assert labels(hist(job, 'd/f')) == [(1, 'created')]
+	assert listed_changes(job, 'd/f').row.event == 'create' and listed_changes(job, 'd').row.event == 'create'

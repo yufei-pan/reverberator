@@ -6238,6 +6238,9 @@ def do_backup(backup_entries:dict,
 			raise JobFailure(f'the conversion of {job_vault} from 0.54 has not ended: no backup or prune runs until it has, and the next start goes on with it')
 		# what the verification of the replay fixed, written after the batch's own rows
 		verified = []
+		# the batch's entries the replay applied, the change list's first rows ( do_reverb_backup() ); a first version, which runs no
+		# replay, writes the batch's entries as they came
+		applied = None
 		# design R's writer of this batch, once the tree is handed over
 		writer = None
 		# asked once for the batch, of the guard built when it began, before the first version's path splits off, as both reach
@@ -6490,8 +6493,10 @@ def do_backup(backup_entries:dict,
 				# the verification walked the tree too: the commit reads the table again after it
 				nonlocal paused
 				paused, _ = drop_unmounted_entries(fixes,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'verification',pool=pool)
+			applied = []
 			do_reverb_backup(backup_entries,backup_folder,only_sync_attributes,manifest,monitor_path,writer,skip_list,job_name,reported,
-				touched=touched,paused=paused,verified=verified,recheck_mounts=recheck_mounts,pool_guard=pool_guard,unsynced=unsynced,unmarked=unmarked)
+				touched=touched,paused=paused,verified=verified,recheck_mounts=recheck_mounts,pool_guard=pool_guard,unsynced=unsynced,unmarked=unmarked,
+				applied=applied)
 		backup_finished = GREEN_LIGHT.is_set()
 		if not backup_finished:
 			manifest.rollback()
@@ -6528,7 +6533,8 @@ def do_backup(backup_entries:dict,
 				manifest.rollback()
 				raise JobFailure(f'the change list of {latest_version_info.path} is not there; if a disk is missing, it comes back at the next attempt')
 			previous_new_list = change_list_path(previous_entry.path,previous_size,previous_inodes)
-		content_file_content = [entry_row(path,values) for path,values in backup_entries.items()]
+		# what the version applied, then what the verification fixed (spec section 9): history reads each row as a change of this version
+		content_file_content = [entry_row(path,values) for path,values in (backup_entries.items() if applied is None else applied)]
 		content_file_content += [entry_row(path,values) for path,values in verified]
 		# commit before the content file: with no commit a first version is removed by the job's vault scan, a later one's
 		# tree waits for the roll-forward, and a list naming neither would describe a version the manifest does not hold
@@ -15093,7 +15099,7 @@ def settle_ops(folders, sweep = (), version_bytes:int = None) -> list:
 
 def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:bool,manifest:VaultManifest,monitor_path:str,writer:TreeWriter,
 					 skip_list:'SkipList' = None,job_name:str = None,reported:set = None,touched:TouchedScopes = None,paused:set = frozenset(),verified:list = None,
-					 recheck_mounts = None,pool_guard:'PoolGuard' = None,unsynced:list = None,unmarked:set = None) -> VaultManifest:
+					 recheck_mounts = None,pool_guard:'PoolGuard' = None,unsynced:list = None,unmarked:set = None,applied:list = None) -> VaultManifest:
 	'''
 	Replay backup_entries onto backup_folder, which already holds the tree, the rows describing it, through writer, the one of
 	the batch (hand_over()): each change records first.
@@ -15137,6 +15143,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	record its mtime; every other folder keeps what it has, which its batch left right. A folder whose whole copy fails is recorded from
 	what the version holds. backup_folder itself keeps its own; the commit gives it the monitored root's (do_backup(),
 	record_root_meta()).
+	applied, when given, is extended with a (monitored path, BackupEntryValues) pair for each entry the replay applied, for the change
+	list (spec section 9): first the delete of each row the growth scan or a move's bound left out, at its old place, then the batch's
+	entries as the caller gave them, judged as the verification's fixes are ( applied_fixes() ); a move not applied whose source no row
+	tracks any more is the delete of its source.
 	manifest is updated to describe backup_folder inside a transaction the caller commits once the version is complete.
 	'''
 	global BACKUP_SEMAPHORE
@@ -15147,6 +15157,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		unsynced = []
 	# a clock compare between checks, so it runs per entry
 	poll_pools = (lambda: None) if pool_guard is None else pool_guard.poll
+	# the entries as the caller gave them, which the change list is judged over ( applied ): one a folder create covers is pruned below
+	given = backup_entries
 	backup_entries = prepare_backup_entries_for_replay(backup_entries)
 	# the rels the batch's moves land on ( a folder's ending with / ): a folder create copies its tree without them, as
 	# they arrive by their moves ( mkdir n; mv d n/d )
@@ -15278,6 +15290,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			written.wrote_in(source_relative_path)
 		# we just copy the entire folder / file ( for recursive create purposes )
 			writer.copy(source_real_path,source_relative_path,mcae,pending)
+			# the entry's own copy: a folder's, made in place, has none, and the copies of its walk are not its own
+			queued.add(source_relative_path)
 		return True
 	def replaced_folder(folder_rel):
 		# one line for each folder of the version a file now stands in place of, however many of its rows go
@@ -15383,7 +15397,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		except OSError:
 			return False
 	def wait_for_async_commands(mcae):
-		# returns the rels of the copies put in place
+		# returns the rels of the copies put in place, which join placed
 		while GREEN_LIGHT.is_set() and mcae.runningThreads:
 			poll_pools()
 			mcae.wait(timeout=POLL_WAIT_SECONDS)
@@ -15392,6 +15406,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		reason = failed_removal(removals)
 		# what was copied takes its place before anything renames, removes or records it
 		copied = finish_copies(pending,manifest,backup_folder,monitor_path if job_name is None else job_name,reported,unsynced,writer=writer)
+		placed.update(copied)
 		if reason is not None:
 			raise JobFailure(reason)
 		return copied
@@ -15421,7 +15436,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
 	def replay(entries):
 		# entries as prepare_backup_entries_for_replay() orders them. returns {path: whether it was applied}: a create or
-		# modify whose source is gone, or whose place in the version lies behind a link, is not
+		# modify whose source is gone, or whose place in the version lies behind a link, is not, nor a move whose copy fallback copied
+		# nothing ( copy_instead_of_move(), delete_and_copy() )
 		applied = {}
 		need_delete_barrier = False
 		for event_source_real_path, event_values in entries.items():
@@ -15435,6 +15451,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# create, modify, attrib, move, delete
 			if event_values.event == 'delete':
 				delete_path(isDir=isDir,vault_real_path=file_vault_target_path,relative_path=event_relative_path,mcae=mcae)
+				# applied once its row is gone, asked now, as a later move of the batch can bring a row to its place: one the length rule
+				# keeps stays in the version, with its row
+				applied[event_source_real_path] = manifest.lookup(as_folder_entry(event_relative_path) if isDir else event_relative_path) is None
 				need_delete_barrier = True
 				continue
 			if need_delete_barrier:
@@ -15510,6 +15529,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 							continue
 						written.wrote_in(event_relative_path)
 						writer.copy(event_source_real_path,event_relative_path,mcae,pending)
+						queued.add(event_relative_path)
 					if vouched:
 						# the commit records it from the record's hash, reading no data from the vault
 						manifest.mark_vouched(event_relative_path)
@@ -15534,14 +15554,14 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				link_target_backup_real_path = os.path.join(backup_folder,link_target_relative_path)
 				if not renamed_in_place(link_source_relative_path,link_target_relative_path):
 					# a path the kernel refuses: nothing is tried there, and the delete and the copy each take the length rule
-					copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
+					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
 					continue
 				if link_target_relative_path.startswith(link_source_relative_path.rstrip('/') + '/'):
 					# a new place inside the old one ( mv D x; mkdir D; mv x D/D ): the version can never rename an entry
 					# into itself, so it is not tried, and no rows move
 					backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: '
 						'its new place is inside its old one in the version; copying it instead')
-					copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
+					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
 					continue
 				if isDir:
 					leave_out_moved(link_source_relative_path,link_target_relative_path,mcae)
@@ -15602,7 +15622,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					backuperTeeLogToTl(path=monitor_path,error=True,message=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: {e}; doing delete & copy instead')
 					# its own target is copied now, by a folder above it too ( copy_untracked_folder() )
 					move_targets.discard(event_relative_path + ('/' if isDir else ''))
-					delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
+					applied[event_source_real_path] = delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
 				except JobFailure:
 					# a record that failed, a disk that dropped, or a look at the version that failed: no copy instead, as the next attempt
 					# finishes it
@@ -15612,7 +15632,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					# a live move outran, or a folder the version holds elsewhere ). nothing is wrong, so no traceback
 					backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: '
 						'its source or the folder it goes into is not in the version; copying it instead')
-					copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
+					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
 				except Exception:
 					backuperTeeLogToTl(path=monitor_path,error=True,message=f'Failed to move {link_source_backup_real_path} to {link_target_backup_real_path}')
 					import traceback
@@ -15620,7 +15640,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					backuperTeeLogToTl(path=monitor_path,message='Doing delete & copy instead')
 					move_targets.discard(event_relative_path + ('/' if isDir else ''))
 					# if we fail to move, we just copy the file
-					delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
+					applied[event_source_real_path] = delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
 				# the copy fallback's rows are its own copies' too, so both ways need the re-check
 				if isDir and skip_list is not None and skip_list.location_dependent:
 					recheck_moved_folder(as_folder_entry(link_target_relative_path),mcae)
@@ -15649,14 +15669,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		if recheck_mounts is not None:
 			# a disk unmounted while the comparison walked looks emptied
 			recheck_mounts(fixes)
-		def applied_fixes(entries, results):
-			# a fix is recorded once the version holds it: one the replay passed over ( its source gone, or its place behind
-			# a link ), or whose copy failed, is not. an entry the replay left to a folder create above it is in that folder
-			for path, values in entries.items():
-				rel = os.path.relpath(path, monitor_path) + ('/' if path.endswith('/') else '')
-				tracked = manifest.lookup(rel) is not None
-				if results.get(path, True) and tracked != (values.event == 'delete'):
-					yield path, values
 		applied = {}
 		if fixes:
 			backuperTeeLogToTl(path=monitor_path,message=f'Fixing {len(fixes)} differences between {backup_folder} and the touched places of the monitored tree')
@@ -15682,6 +15694,27 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			verified.extend(applied_fixes(fixes, applied))
 			verified.extend((os.path.join(monitor_path, rel), BackupEntryValues(fix_time, 'delete', None)) for rel in removed)
 			verified.extend(applied_fixes(missing_entries, copied))
+	def applied_fixes(entries, results):
+		# the entries the version holds, the batch's for the change list or the verification's fixes, from replay()'s results: an entry is
+		# applied when the replay applied it ( not when its source is gone, its place behind a link or past the length rule, a delete's row
+		# still there, or a move's copy fallback copied nothing ), and its own copy, when it queued one, was put in place ( one that failed
+		# keeps the last copy ). the rows are asked as the replay met each entry, as a later move of the batch carries rows elsewhere
+		# ( mv b/b h/x; mv h b/f ). an entry the replay left to a folder create above it has neither a result nor a copy of its own: it is
+		# applied when its row agrees with its event ( tracked, or for a delete not ), as the folder's walk left it. a move not applied
+		# whose source no row tracks any more is the delete of its source
+		for path, values in entries.items():
+			is_dir = path.endswith('/')
+			rel = os.path.relpath(path, monitor_path) + ('/' if is_dir else '')
+			if path in results:
+				done = results[path] and (rel not in queued or rel in placed)
+			else:
+				done = (manifest.lookup(rel) is not None) != (values.event == 'delete')
+			if done:
+				yield path, values
+			elif values.event == 'move' and values.source_path is not None:
+				source = values.source_path.rstrip('/') + ('/' if is_dir else '')
+				if manifest.lookup(os.path.relpath(source, monitor_path) + ('/' if is_dir else '')) is None:
+					yield source, BackupEntryValues(values.iso_time, 'delete', None)
 	def growth_scan():
 		# the rows the growth of the version's path puts past the limit: what this version can still reach is left out before the replay,
 		# what it already holds past it is named, at its place in the version, and stays ( growth_selection() ). the rows the batch deletes
@@ -15738,6 +15771,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	pending = []
 	# the removals ( task, path ) queued on mcae, checked by each wait for it
 	removals = []
+	# the rels ( no trailing / ) of the copies the replay queued as an entry's own, and of the copies the waits put in place: an entry whose
+	# own copy was queued and not put in place is not applied ( applied_fixes() )
+	queued = set()
+	placed = set()
 	# the rels the growth scan and the bound of a move left out of the version, a folder's ending with /
 	growth_left = []
 	# the rels ( no trailing / ) the batch deletes: the growth scan's, and delete_path()'s for its lines, with the verification's deletes
@@ -15750,8 +15787,14 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		leave = growth_scan()
 		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes))
 		leave_out_grown(leave,mcae)
-		replay(backup_entries)
+		results = replay(backup_entries)
 		wait_for_async_commands(mcae)
+		if applied is not None:
+			# what this replay applied, judged before the verification writes its own fixes: the growth's leave-outs first, which no entry of
+			# the batch records, so a folder's move after its bound's deletes reads as moving only what the version holds
+			left_time = datetime.datetime.now().isoformat()
+			applied.extend((os.path.join(monitor_path,rel),BackupEntryValues(left_time,'delete',None)) for rel in growth_left)
+			applied.extend(applied_fixes(given,results))
 		# the moves are made: whatever they left out, the verification's copies take whole
 		move_targets.clear()
 		if touched is not None and GREEN_LIGHT.is_set():

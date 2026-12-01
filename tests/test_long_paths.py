@@ -1011,6 +1011,11 @@ def test_a_file_at_4095_bytes_up_to_v8_leaves_v9_with_its_line_and_v8_keeps_it(j
 	assert not_backed_up(capsys) == {file: [LEFT_OUT]} and not tracked(job, rel_of(job, file))
 	assert len(versions) == 10 and read(os.path.join(versions[-1], 'a')) == 'a9' and listed(versions[-1], job, folder) == []
 	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+	# V9's change list names the file deleted, first, as the version left it out (fails on 2eb0edd, whose list has the batch's entries
+	# only: the row is None), and history says so
+	row = rv.path_changes(rv.list_versions(job.job_vault)[-1].change_list, file).row
+	assert row is not None and row.event == 'delete'
+	assert [(row.version.number, row.event) for row in rv.file_history(job.job_vault, rv.list_versions(job.job_vault), job.monitor, rel_of(job, file))][0] == (9, 'delete')
 	sibling = os.path.join(folder, 's')
 	write(sibling, 's1')
 	versions = backup(job, (rel_of(job, sibling), 'create'))
@@ -1309,6 +1314,27 @@ def test_a_folder_renamed_longer_so_one_file_passes_leaves_that_file_out(job, mo
 	write(os.path.join(target, 'g'), 'g2')
 	versions = backup(job, (rel_of(job, os.path.join(target, 'g')), 'modify'))
 	assert len(versions) == 3 and read_in(versions[-1], job, target, 'g') == 'g2'
+
+
+def test_a_row_the_bound_leaves_out_reads_as_deleted_and_never_moved_to_the_target(job):
+	# fails on 2eb0edd: the change list held the folder's move alone, so history said the file the bound left out at its old place moved
+	# to the target, a place no version holds. Its delete comes first in the list (spec section 9): it reads as deleted, and the folder's
+	# other file as moved with the folder
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	file = os.path.join(folder, 'f' * 100)
+	write(file, 'kept')
+	write(os.path.join(folder, 'g'), 'g')
+	run_backup(job)
+	target = folder + 'x'
+	os.rename(folder, target)
+	assert len(as_daemon(job, (target + '/', folder))) == 2
+	kept = rv.list_versions(job.job_vault)
+	history = rv.file_history(job.job_vault, kept, job.monitor, rel_of(job, file))
+	assert [(row.version.number, rv.history_label(row)) for row in history] == [(1, 'deleted'), (0, 'oldest kept copy')]
+	changes = rv.path_changes(kept[-1].change_list, file)
+	assert (changes.row.event, changes.moved_to) == ('delete', None)
+	assert rv.path_changes(kept[-1].change_list, os.path.join(target, 'g')).moved_from == os.path.join(folder, 'g')
 
 
 def test_a_move_to_a_longer_place_whose_bound_fits_lists_no_rows(job, monkeypatch):

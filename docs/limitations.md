@@ -1044,16 +1044,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the round after 0.55.6: the mount points in an attribute of their own, written so a failed write
   keeps the newest set.
 
-### History names a change a version left out
-
-- **Kind:** deferred.
-- **What the operator sees:** a version's change list, which `history` reads, is written from every entry of its
-  backup, those the replay left out too (an entry whose path the vault cannot hold, a source gone by its copy): history
-  can say an entry was modified, or moved to a place, in a version that kept its old copy or never got the target.
-  Found by round 0.55.6's review, reasoned from the code, not run.
-- **Why:** the list is written from the backup's entries, not from what the replay applied.
-- **Revisit when:** the round after 0.55.6: write the list from what the replay applied.
-
 ### A vault pool that answers a cross-disk link or rename with a symlink breaks the pool
 
 - **Kind:** deferred.
