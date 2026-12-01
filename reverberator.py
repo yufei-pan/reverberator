@@ -15146,7 +15146,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	applied, when given, is extended with a (monitored path, BackupEntryValues) pair for each entry the replay applied, for the change
 	list (spec section 9): first the delete of each row the growth scan left out, at its old place, then the batch's entries as the caller
 	gave them, judged as the verification's fixes are ( applied_fixes() ), each folder's move preceded by the delete of each row its bound
-	left out at the old place; a move not applied whose source no row tracked where its copy fallback ran is the delete of its source.
+	left out at the old place; a move not applied whose copy fallback removed a row at its source is the delete of its source.
 	manifest is updated to describe backup_folder inside a transaction the caller commits once the version is complete.
 	'''
 	global BACKUP_SEMAPHORE
@@ -15355,17 +15355,25 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			if rel in gone:
 				return True
 		return False
+	def delete_moved_source(isDir,path,moved_from_vault_path,moved_from_relative_path,mcae):
+		# what a move that is not renamed in the version leaves of its source goes: the delete, waited for. whether the delete removed a row of the
+		# version's, asked here, at the move and not at the end of the replay, as a later entry of the batch can bring a row back to the place
+		# ( mkdir a ): the change list names the delete of the source only for a move not applied ( applied_fixes() ), and then only when this
+		# removed a row ( a source the version never held, one the growth scan already left out, or one the length rule keeps has none )
+		rel = as_folder_entry(moved_from_relative_path) if isDir else moved_from_relative_path
+		held = manifest.lookup(rel) is not None
+		delete_path(isDir=isDir,vault_real_path=moved_from_vault_path,relative_path=moved_from_relative_path,mcae=mcae)
+		wait_for_async_commands(mcae)
+		if held and manifest.lookup(rel) is None:
+			source_removed.add(path)
 	def delete_and_copy(isDir,source_real_path,relative_path,vault_real_path,moved_from_vault_path,moved_from_relative_path,mcae):
 		# a move that cannot be renamed in the version: what its source holds there goes, then the monitored entry is
 		# copied to its place. the delete is waited for first, as the place can lie under the source ( mv P x/Q; mv x/Q
 		# x/Q/s/f in one batch: the version's x/Q is P by then, to be moved into itself ), and a delete running beside
 		# the copy would remove it under its feet. whether the entry is tracked and copied, as copy_path() says
-		delete_path(isDir=isDir,vault_real_path=moved_from_vault_path,relative_path=moved_from_relative_path,mcae=mcae)
-		wait_for_async_commands(mcae)
+		delete_moved_source(isDir,source_real_path,moved_from_vault_path,moved_from_relative_path,mcae)
 		copied = copy_path(isDir=isDir,monitor_path=monitor_path,source_real_path=source_real_path,source_relative_path=relative_path,mcae=mcae)
 		wait_for_async_commands(mcae)
-		if not copied:
-			note_deleted_source(isDir,source_real_path,moved_from_relative_path)
 		return copied
 	def copy_instead_of_move(isDir,source_real_path,relative_path,vault_real_path,moved_from_vault_path,moved_from_relative_path,mcae):
 		# a move not renamed in the version, its monitored entry copied to its place: with delete_and_copy(), or, when the
@@ -15375,18 +15383,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# one that cannot be looked at is copied, as copy_path() tries it ( monitored_there() )
 		if monitored_there(source_real_path):
 			return delete_and_copy(isDir,source_real_path,relative_path,vault_real_path,moved_from_vault_path,moved_from_relative_path,mcae)
-		delete_path(isDir=isDir,vault_real_path=moved_from_vault_path,relative_path=moved_from_relative_path,mcae=mcae)
 		# waited for, as delete_and_copy() does: a folder made again at the source in this batch is copied into the place,
 		# and a removal running beside it would remove it under its feet
-		wait_for_async_commands(mcae)
-		note_deleted_source(isDir,source_real_path,moved_from_relative_path)
+		delete_moved_source(isDir,source_real_path,moved_from_vault_path,moved_from_relative_path,mcae)
 		return False
-	def note_deleted_source(isDir,path,source_rel):
-		# the move at path was not applied: whether its source is the delete of a row the version no longer holds, asked here, where the delete
-		# ran, as a later entry of the batch can bring a row back to the place ( mkdir a ). a row the growth scan left out has its own delete
-		rel = as_folder_entry(source_rel) if isDir else source_rel
-		if rel not in growth_left and manifest.lookup(rel) is None:
-			source_gone.add(path)
 	def only_attributes_differ(source_path,path):
 		# same_contents(), with other metadata ( entry_metadata() ): the moved entry takes it. one with other contents
 		# takes nothing, and the verification copies it
@@ -15718,8 +15718,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# keeps the last copy ). the rows are asked as the replay met each entry ( a delete's, a move's source ), as a later move or create of the
 		# batch carries rows elsewhere ( mv b/b h/x; mv h b/f ). an entry the replay pruned, left to a folder create above it, has neither a
 		# result nor a copy of its own: it is judged at the end by its row, applied when the row agrees with its event ( tracked, or for a
-		# delete not ), as the folder's walk left it. a move not applied whose source no row tracked when the fallback ran ( source_gone ) is
-		# the delete of its source
+		# delete not ), as the folder's walk left it. a move not applied is the delete of its source when its copy fallback removed a row there
+		# ( source_removed ), however its own copy ended
 		for path, values in entries.items():
 			# the rows a folder's move left out at its old place come just before its row, in the order things happened
 			for left in bound_left.pop(path, ()):
@@ -15732,7 +15732,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				done = (manifest.lookup(rel) is not None) != (values.event == 'delete')
 			if done:
 				yield path, values
-			elif values.event == 'move' and values.source_path is not None and path in source_gone:
+			elif values.event == 'move' and values.source_path is not None and path in source_removed:
 				yield values.source_path.rstrip('/') + ('/' if is_dir else ''), BackupEntryValues(values.iso_time, 'delete', None)
 	def growth_scan():
 		# the rows the growth of the version's path puts past the limit: what this version can still reach is left out before the replay,
@@ -15798,8 +15798,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# for each folder's move ( its entry's path ) the rels its bound left out at its old place: the change list names each as a delete
 	growth_left = {}
 	bound_left = {}
-	# the entries of moves not applied whose source no row tracked when the fallback ran: the delete of the source is listed ( note_deleted_source() )
-	source_gone = set()
+	# the entries of the moves whose copy fallback removed a row of the version's at the source ( delete_moved_source() ): one of them not applied is
+	# listed as the delete of its source
+	source_removed = set()
 	# the rels ( no trailing / ) the batch deletes: the growth scan's, and delete_path()'s for its lines, with the verification's deletes
 	# once it finds them ( verify() )
 	gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete'}
