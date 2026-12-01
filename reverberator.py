@@ -8909,7 +8909,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   answers ENXIO (a socket put there since) or ELOOP (a link put there since, which the open does not follow). A regular
 	   file that does not open, or whose read fails (a bad sector under its tail, an EIO of a network filesystem), drops out, as its copy keeps
 	   the last copy (an attrib too, under Only Sync Attributes: its record cannot vouch, as its tail cannot be read, so the
-	   replay copies it); so does a path that cannot be looked at, and a path gone, which the replay passes over. Two things
+	   replay copies it); so does a path that cannot be looked at, and a path gone, which the replay passes over. A folder entry that cannot be looked at drops
+	out only where newest_path holds a folder at its place: the replay tries it and makes the folder where the version has none, a change. Two things
 	   keep an entry in the batch though its file does not open or its path cannot be looked at, or before its link is probed:
 	   an open that fails at once with EWOULDBLOCK (BlockingIOError), as when another process holds a write lease on the file (an NFS server's delegation,
 	   Samba's oplocks), which the O_NONBLOCK open of the check cannot wait for but the blocking cp of the copy does, and
@@ -8954,6 +8955,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if real:
 			real_parents.add(parent)
 		return not real
+	def makes_folder(key, path):
+		# whether the replay makes the folder of a folder entry (its key ends with /) whose look failed: copy_path() tries it (monitored_there()),
+		# and make_folder() makes the folder unless the version holds one there, which stays as it is: a change, with the line for a new folder
+		return key.endswith('/') and kind_in_version(os.path.join(newest_path, os.path.relpath(path, monitor_path))) != 'd'
 	rest = []
 	for key, values in prune_entries_covered_by_dir_creates(backup_entries).items():
 		path = key.rstrip('/')
@@ -8977,8 +8982,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 						continue
 					except OSError as e:
 						# no absence: the target cannot be looked at, so its copy fails and leaves it out of the version, with its line, unless
-						# a folder above it is one the version lacks, which the copy makes whole first: a change
-						if under_untracked_folder(path):
+						# a folder above it is one the version lacks, which the copy makes whole first, or it is a folder the version lacks,
+						# which the copy makes: a change
+						if under_untracked_folder(path) or makes_folder(key, path):
 							return False
 						lines += [('kept', source, None), ('unreadable', path, e)]
 						continue
@@ -9005,7 +9011,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			lines.append(('gone', path, None))
 			continue
 		except OSError as e:
-			if under_untracked_folder(path):
+			if under_untracked_folder(path) or makes_folder(key, path):
 				return False
 			lines.append(('unreadable', path, e))
 			continue

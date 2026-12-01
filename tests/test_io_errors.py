@@ -1081,7 +1081,9 @@ def test_a_folder_whose_path_passes_4095_bytes_keeps_its_error_and_unreadable_li
 	lines = _walk_lines(monkeypatch)
 	capsys.readouterr()
 	_full(job)
-	assert [message for message in _scan_errors(lines) if message.startswith(f'Error scanning {folder}: [Errno {errno.ENAMETOOLONG}]')] == _scan_errors(lines)
+	# the comparison's walk and, as the check before the replay takes the unreadable folder entry for a change (the version holds no folder
+	# there: the replay makes its empty folder, fix round 2 of Task 6, H3), the replay's own walk of it (its path ends with /) each keep their error line
+	assert [message for message in _scan_errors(lines) if message.startswith(f'Error scanning {folder}: [Errno {errno.ENAMETOOLONG}]') or message.startswith(f'Error scanning {folder}/: [Errno {errno.ENAMETOOLONG}]')] == _scan_errors(lines)
 	assert len(_scan_errors(lines)) >= 1 and _gone_lines(lines, folder) == []
 	assert _lines(capsys, 'UNREADABLE', folder) == 1
 
@@ -3508,3 +3510,41 @@ def test_a_look_at_the_version_that_fails_names_that_version(tmp_path, monkeypat
 	end = rv.unreadable_folder_end(str(version), 'old/')
 	monkeypatch.undo()
 	assert version.name in end and 'cannot be looked at' in end and 'Input/output error' in end and 'keeping' not in end and 'left out' not in end, end
+
+
+@pytest.mark.parametrize('event', ['create', 'modify'])
+def test_an_unreadable_folder_entry_the_version_does_not_hold_is_a_change(job, poll_fast, monkeypatch, event):
+	# H3: the check's lstat of a folder entry fails (EIO) under a folder the version holds, and the version holds no folder there: the replay
+	# tries the entry (monitored_there()), makes the empty folder and logs the line for a new folder. A change, as the replay makes it; the
+	# check dropped it with "left out of this version", a version that changes nothing
+	from tests.harness import event_entry
+	seed_monitor(job, {'a.txt': 'a', 'd/r.txt': 'r'})
+	before = _settled(job)
+	seed_monitor(job, {'d/n/f.txt': 'f'})
+	path = os.path.join(job.monitor, 'd', 'n')
+	_fail_lstat(monkeypatch, path, errno.EIO)
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/n/', event)]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True)
+	finally:
+		manifest.close()
+	assert dropped is False
+
+
+def test_an_unreadable_folder_entry_the_version_holds_still_drops_out(job, poll_fast, monkeypatch, capsys):
+	# pin (fix round 2 of Task 6, H3): the same failure for a folder the newest version holds: the replay's folder stays as it is, so the entry
+	# drops out with its one line, which keeps its last backed-up copy
+	from tests.harness import event_entry
+	seed_monitor(job, {'a.txt': 'a', 'd/s/f.txt': 'f'})
+	before = _settled(job)
+	path = os.path.join(job.monitor, 'd', 's')
+	_fail_lstat(monkeypatch, path, errno.EIO)
+	capsys.readouterr()
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/s/', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True)
+	finally:
+		manifest.close()
+	assert dropped is True
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	assert len(lines) == 1 and lines[0].endswith('; keeping its last backed-up copy'), lines
