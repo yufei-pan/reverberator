@@ -60,6 +60,20 @@ def waits_with(control, thread, results, reason):
 	return not results and control._waits[0][2] == reason
 
 
+class InfoLines:
+	'''rv.tl with the text of each info() call kept, every call passed on.'''
+	def __init__(self, logger):
+		self.logger = logger
+		self.lines = []
+
+	def info(self, msg, *args, **kwargs):
+		self.lines.append(msg)
+		return self.logger.info(msg, *args, **kwargs)
+
+	def __getattr__(self, name):
+		return getattr(self.logger, name)
+
+
 def lines_with(capsys, text):
 	out = capsys.readouterr()
 	return [line for line in (out.out + out.err).splitlines() if text in line]
@@ -97,6 +111,38 @@ def test_the_record_saved_then_loaded_as_the_daemons_start_does_still_waits(job,
 	finally:
 		control.fail('test done')
 		thread.join(timeout=5)
+
+
+@pytest.mark.unit
+def test_a_loaded_entry_whose_pool_is_mounted_again_lets_its_disk_go_with_one_info_line(job, fake_pool, poll_fast, monkeypatch):
+	# pin: passes on 8d3f2ed. The README's way out across a restart (stop reverberator, mount the pool again, start it) is look()'s own
+	# replace path; its teeth are by mutation: look() taking an entry of another mount id for the same entry (`entry[0] == pool_id`
+	# dropped) keeps the disk waited for after the pool was mounted again, and a look that logs no INFO line fails the line. The file
+	# holds a disk that is out of the pool's list and the id the kernel gave the pool's old mount; the pool now has another: the first
+	# look replaces the loaded entry with one INFO line naming the disk, nothing waits any more, and the file is written again from
+	# the pool's own list
+	a, b = fake_pool.add(job.vault, ['a', 'b'])
+	pool = os.path.realpath(job.vault)
+	first = daemon_start()
+	assert rv.vault_disk_problem(job.vault) is None
+	old_id = first.pools[pool][0]
+	wait_until(lambda: (read_record() or {}).get('pools'), timeout=5, message='the record was not written')
+	fake_pool.leave(job.vault, b)
+	assert rv.vault_disk_problem(job.vault) == left_text(pool, b)
+	# reverberator stopped, the pool mounted again without the disk, reverberator started: the file still says the old mount's id
+	fake_pool.mount(job.vault)
+	second = daemon_start()
+	assert second.pools == {pool: (old_id, frozenset({a, b}))}
+	logger = InfoLines(rv.tl)
+	monkeypatch.setattr(rv, 'tl', logger)
+	assert rv.vault_disk_problem(job.vault) is None
+	assert logger.lines == [f'Pool {pool} was mounted again: reverberator no longer waits for disk {b}']
+	new_id = second.pools[pool][0]
+	assert new_id != old_id and second.pools[pool][1] == frozenset({a})
+	wait_until(lambda: (read_record() or {}).get('pools', {}).get(pool) == {'id': new_id, 'disks': [a]}, timeout=5,
+		message='the file does not hold the new mount\'s list')
+	assert rv.vault_disk_problem(job.vault) is None
+	assert len(logger.lines) == 1
 
 
 @pytest.mark.unit
