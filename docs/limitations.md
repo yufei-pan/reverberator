@@ -943,6 +943,30 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** restores into an NFS folder are run side by side.
 - **Approved:** 2026-11-15, "Known limitation (Recommended)", the user's pick (through chief).
 
+### A disk out of the pool at the folder flush's listing and back before the next check is not flushed
+
+- **Kind:** deferred.
+- **What the operator sees:** on a vault on a mergerfs pool, a disk taken out of the pool's list (through mergerfs's
+  control file) just as a flush of the job vault's folder on the pool's disks lists them, and listed again before the
+  step's next check of the pool, is passed over by that flush, with no line. The flush is the one after current_version
+  moves at a backup's commit, the one after its change list is placed, a scan's repair and the conversion's, a manifest's
+  open, and the 0.54 prune's marker and pruning secret. The names the step wrote into the job vault's folder on that disk
+  (the new current_version link, a version folder renamed into staging) are not known to be on it, so a power cut soon
+  after can leave them there as they were before the step, a state the order of those flushes (the link on its disk before
+  the change list is placed) is there to rule out. A disk still out at the step's next check fails the step, as any disk
+  that leaves the pool during a step does, and the data of the step's copies is synced by the flush before it, over the
+  list the pool's check judged whole. Reasoned from the code, not run; the sync's own window of 0.55.6, in the part of the
+  code 0.55.7's fix of that window does not reach.
+- **Why:** `fsync_vault_folder()` lists the pool's disks itself (`vault_disks()`: the mount table and the branch list),
+  with no check and no record, and has twelve callers. Giving it the open unit's check (`pool_look()` of the unit's
+  state, as `holding()` has it) is a few lines, but each caller then meets a `PoolNotReady`, and four handle an OSError of
+  it in ways it does not reach: `place_change_list()` logs it, the version being committed by then; `write_prune_marker()`
+  removes the marker it made, and both its callers in `decrement_stepper()` keep the oldest on it; `vault_prune_salt()`
+  logs it and goes on. Three of those are the 0.54 prune's, which goes with the 0.54 reader, so the change is its own,
+  with its tests.
+- **Revisit when:** the round after 0.55.7: `fsync_vault_folder()` takes the branches from the open unit's check, and
+  those four callers take its `PoolNotReady`.
+
 ### A pruned version's staged name keeps an entry near the limit on a pool vault
 
 - **Kind:** deferred.
