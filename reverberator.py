@@ -2017,15 +2017,15 @@ class VaultUnit:
 
 	Whether the job vault is on a mergerfs pool, and its branches, are what guard, the step's PoolGuard, found when the step
 	began: no mount table is read to open them. On a pool each sync asks the pool's own check first, with that state and the
-	guard's fstab points (holding()). Off a pool the handle is one fd of the job vault. On a pool it is an fd of each branch
-	the pool listed, at the job vault's folder on it, or its nearest existing parent (nearest_existing_folder()), as a
-	restore opens them (open_restore_disks()): so a job vault on a filesystem of its own on a branch (a mount nested under
-	it, a btrfs subvolume) is heard through a handle of that filesystem, and a copy that lands on a disk where the job vault
-	was not yet is heard too, as its folder is made on the filesystem of the nearest parent that was there. Branches whose
-	handles are of one filesystem share one fd, by fstat().st_dev, as the kernel keeps the error once per filesystem. A
-	handle that cannot be opened keeps its OSError, which every sync that needs it raises. A unit made while one of the
-	same job vault is open on this thread is that one: it opens and closes nothing (get_vault_info() inside do_backup(),
-	say).
+	guard's fstab points, and picks its handles over the branches that check's look listed (holding()). Off a pool the handle
+	is one fd of the job vault. On a pool it is an fd of each branch the pool listed, at the job vault's folder on it, or its
+	nearest existing parent (nearest_existing_folder()), as a restore opens them (open_restore_disks()): so a job vault on a
+	filesystem of its own on a branch (a mount nested under it, a btrfs subvolume) is heard through a handle of that
+	filesystem, and a copy that lands on a disk where the job vault was not yet is heard too, as its folder is made on the
+	filesystem of the nearest parent that was there. Branches whose handles are of one filesystem share one fd, by
+	fstat().st_dev, as the kernel keeps the error once per filesystem. A handle that cannot be opened keeps its OSError, which
+	every sync that needs it raises. A unit made while one of the same job vault is open on this thread is that one: it opens
+	and closes nothing (get_vault_info() inside do_backup(), say).
 	'''
 	def __init__(self, job_vault:str, guard:'PoolGuard'):
 		self.key = (threading.get_ident(), vault_unit_key(job_vault))
@@ -2088,14 +2088,15 @@ class VaultUnit:
 		'''
 		[(path, fd)]: the handle of each filesystem holding the job vault now, once each, picked by the st_dev of the job
 		vault on each branch that holds it (off a pool, of the job vault itself). On a pool the pool's own check comes
-		first (pool_problem(), with the state the step's guard held when the unit began and its fstab points), as a branch
+		first (pool_look(), with the state the step's guard held when the unit began and its fstab points), as a branch
 		list read here alone would pass over a disk out of it now: raises PoolNotReady with its text when it answers (a
 		disk the pool's mount listed and lists no more, one not mounted, a disk that joined the pool or one mounted again,
-		or the pool mounted again, since the unit began). Raises OSError when one cannot be told (the branch list, or a
-		branch's job vault, cannot be read; off a pool, the job vault is gone), when a handle it needs could not be opened,
-		or when one holding it is on a filesystem no handle of this unit is on: one mounted at the job vault's place on a
-		branch, or off a pool at a mount point, since the unit began. That fd would miss an error another sync of it saw,
-		so what was written there is not known to be on disk.
+		or the pool mounted again, since the unit began, or a branch list that cannot be read). The handles are picked over
+		the branches that check's look listed and judged whole, with no list read again, so a disk taken out of the list after
+		that look is synced all the same. Raises OSError when one cannot be told (a branch's job vault cannot be read; off a pool,
+		the job vault is gone), when a handle it needs could not be opened, or when one holding it is on a filesystem no handle
+		of this unit is on: one mounted at the job vault's place on a branch, or off a pool at a mount point, since the unit
+		began. That fd would miss an error another sync of it saw, so what was written there is not known to be on disk.
 		'''
 		if self.pool is None:
 			if self.fd is None:
@@ -2105,11 +2106,12 @@ class VaultUnit:
 			if os.stat(self.job_vault).st_dev != self.dev:
 				raise self.not_opened(self.job_vault)
 			return [(self.job_vault, self.fd)]
-		problem = pool_problem(self.job_vault, self.since, fstab=self.fstab)
+		state, problem = pool_look(self.job_vault, self.since, fstab=self.fstab)
 		if problem:
 			raise PoolNotReady(problem)
 		picked = {}
-		for branch in read_pool_branches(self.pool):
+		# no problem: the pool is whole, and every branch its look listed was in self.since (a new one is a disk mounted again)
+		for branch, _ in state.ids:
 			folder = os.path.join(branch, self.rel)
 			try:
 				dev = os.stat(folder).st_dev
@@ -4691,16 +4693,26 @@ def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fs
 	too, and so does a disk mounted since then, even one dropped and back; and, for a look that did not ask the record (no
 	record, as in a command, or no pool id now), a disk of since's list the pool no longer lists. A step that began with a
 	problem (since's) keeps it: with no whole pool to compare with, the step fails, and the next one takes a fresh state.
-	fstab goes to pool_state().
+	fstab goes to pool_state(). The text of pool_look()'s answer.
+	'''
+	return pool_look(path, since, mount_table, fstab)[1]
+
+def pool_look(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None) -> tuple:
+	'''
+	(state, problem): pool_state() of one look at the pool holding path, and pool_problem()'s answer for it (the arguments are
+	pool_problem()'s). A caller that goes on over the pool's disks when there is no problem, a flush, takes them from that state,
+	so it works over the list the look judged whole and not over one read again after it. With since and no problem, state is a
+	PoolState of a pool, each branch listed with its mount id. state is None when path is on no pool, and when since's own problem
+	is the answer: no look is taken then.
 	'''
 	if since is not None and since.problem:
-		return since.problem
+		return None, since.problem
 	state = pool_state(path, mount_table, fstab)
 	if state is None:
 		# a lazy umount of the pool leaves the path on its empty mount folder
-		return None if since is None else f'pool {since.pool} is not mounted'
+		return None, (None if since is None else f'pool {since.pool} is not mounted')
 	if state.pool is None:
-		return state.problem
+		return state, state.problem
 	problems = [state.problem] if state.problem else []
 	if since is not None:
 		# a pool id statx could not read is not compared
@@ -4715,7 +4727,7 @@ def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fs
 		if not state.recorded and (state.ids or not state.problem):
 			listed = dict(state.ids)
 			problems.extend(f'disk {branch} left pool {state.pool} during this step' for branch, _ in since.ids if branch not in listed)
-	return '; '.join(problems) or None
+	return state, '; '.join(problems) or None
 
 def parse_fstab(content:bytes) -> list:
 	r'''

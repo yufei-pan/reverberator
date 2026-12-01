@@ -100,8 +100,8 @@ def pool_over_one_filesystem(tmp_path, fake_pool, monkeypatch, holding):
 	'''
 	A pool at tmp_path/pool whose two branches are the folders x and y of one filesystem (disk, a mount of the fake table), with
 	job/ made on the branches in holding: the job's path, the filesystem's mount point, the folders x/job and y/job. The pool's own
-	check, which a sync asks first (VaultUnit.holding()), finds no disk mounted at x or y (pool_state()), so it answers as for a
-	whole pool here: these tests are of the handles below it.
+	check, which a sync asks first (VaultUnit.holding(), through pool_look()), finds no disk mounted at x or y (pool_state()), so it
+	answers as for a whole pool here, with x and y as the list its look read: these tests are of the handles below it.
 	'''
 	pool = str(tmp_path / 'pool')
 	os.makedirs(pool)
@@ -110,7 +110,8 @@ def pool_over_one_filesystem(tmp_path, fake_pool, monkeypatch, holding):
 	for name, branch in zip('xy', branches):
 		os.makedirs(os.path.join(branch, 'job') if name in holding else branch)
 	monkeypatch.setattr(rv, 'read_pool_branches', lambda mount_point: branches)
-	monkeypatch.setattr(rv, 'pool_problem', lambda path, since=None, mount_table=None, fstab=None: None)
+	whole = rv.PoolState(os.path.realpath(pool), tuple((branch, 1) for branch in branches), None, None)
+	monkeypatch.setattr(rv, 'pool_look', lambda path, since=None, mount_table=None, fstab=None: (whole, None))
 	os.makedirs(os.path.join(pool, 'job'), exist_ok=True)
 	return os.path.join(pool, 'job'), disk, [os.path.join(branch, 'job') for branch in branches]
 
@@ -170,27 +171,29 @@ def test_the_vault_sync_off_any_pool_raises_for_a_vault_that_is_gone(tmp_path, e
 
 def test_the_vault_sync_raises_when_the_branch_list_cannot_be_read(tmp_path, fake_pool, monkeypatch, errseq):
 	job_path, _ = pool_with_job(tmp_path, fake_pool, ['a', 'c'])
-	real = rv.read_pool_branches
-	def unreadable_from(count):
-		# the branch list cannot be read from the count-th read on
-		reads = []
-		def read(mount_point):
-			reads.append(mount_point)
-			if len(reads) >= count:
-				raise OSError(errno.ENODATA, os.strerror(errno.ENODATA))
-			return real(mount_point)
-		return read
 	with vault_unit(job_path):
-		# the pool's own check, which the sync asks first, reads it: PoolNotReady with its text (round 0.55.7, spec 3.2)
-		monkeypatch.setattr(rv, 'read_pool_branches', unreadable_from(1))
+		# the pool's own check, which the sync asks first, reads it: PoolNotReady with its text (round 0.55.7, spec 3.2). The sync reads
+		# no list of its own, so there is no other read to fail (before the fix round of Task 10, an OSError from that one)
+		def unreadable(mount_point):
+			raise OSError(errno.ENODATA, os.strerror(errno.ENODATA))
+		monkeypatch.setattr(rv, 'read_pool_branches', unreadable)
 		with pytest.raises(rv.PoolNotReady) as failure:
 			REAL_SYNC_VAULT_FILESYSTEMS(job_path, 'job')
 		assert failure.value.reason == f'the disks of pool {os.path.realpath(os.path.dirname(job_path))} cannot be listed: {os.strerror(errno.ENODATA)}'
-		# read by the check, it cannot be read by the sync's own listing: OSError
-		monkeypatch.setattr(rv, 'read_pool_branches', unreadable_from(2))
-		with pytest.raises(OSError):
-			REAL_SYNC_VAULT_FILESYSTEMS(job_path, 'job')
 	assert errseq.synced() == []
+
+
+def test_the_vault_sync_on_a_pool_reads_the_branch_list_once(tmp_path, fake_pool, monkeypatch, errseq):
+	# fails on 2b9d00b (two reads): the pool's check and the sync work over one list, so a disk taken out of the pool's list between
+	# two reads cannot be judged whole by the one and passed over by the other
+	job_path, (a, b, c) = pool_with_job(tmp_path, fake_pool, ['a', 'c'])
+	real, reads = rv.read_pool_branches, []
+	monkeypatch.setattr(rv, 'read_pool_branches', lambda mount_point: reads.append(mount_point) or real(mount_point))
+	with vault_unit(job_path):
+		reads.clear()
+		assert REAL_SYNC_VAULT_FILESYSTEMS(job_path, 'job') == {}
+	assert reads == [os.path.realpath(os.path.dirname(job_path))]
+	assert errseq.synced() == [(os.path.join(a, 'job'), 0)]
 
 
 def test_a_vault_swapped_at_its_path_since_the_unit_opened_fails_the_sync(tmp_path, errseq, other_filesystem):

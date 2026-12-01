@@ -547,6 +547,47 @@ def test_a_branch_listed_through_a_link_or_with_a_trailing_slash_does_not_fail_t
 	assert versions[:-1] == before and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
 
 
+@pytest.mark.unit
+def test_a_branch_out_after_the_checks_look_at_the_pool_is_synced_all_the_same(r_job, fake_pool, errseq, monkeypatch, other_filesystem):
+	# fails on 2b9d00b (the disk's filesystem is not synced, and the batch commits): holding() read the branch list once for the pool's
+	# check and again for the sync, so a branch taken out of the list between the two (and listed again before the commit's check, which
+	# then found the pool whole) was passed over, its copies flushed by nothing. The sync now goes over the list the check's look read:
+	# its second read, injected here to lack b, is never made, and b's filesystem is synced. Branch a's job folder is on a filesystem of
+	# its own, so b's is another handle
+	own_filesystem_on_a_branch(r_job, fake_pool, other_filesystem)
+	branches = [fake_pool.branch_path('a'), fake_pool.branch_path('b')]
+	base(r_job)
+	before = committed_versions(r_job)
+	real_holding, real_read = rv.VaultUnit.holding, rv.read_pool_branches
+	# the commit flush's one holding(): the reads of the branch list it makes, and where the syncs begin
+	armed, flush = [], {}
+	def holding(self):
+		if armed and not flush:
+			flush.update(reads=0, inside=True, mark=len(errseq.events))
+		try:
+			return real_holding(self)
+		finally:
+			if flush:
+				flush['inside'] = False
+	def read(mount_point):
+		listed = real_read(mount_point)
+		if flush.get('inside'):
+			flush['reads'] += 1
+			if flush['reads'] >= 2:
+				# a second read of the list for one flush: b is out of it now
+				return [branch for branch in listed if os.path.realpath(branch) != branches[1]]
+		return listed
+	monkeypatch.setattr(rv.VaultUnit, 'holding', holding)
+	monkeypatch.setattr(rv, 'read_pool_branches', read)
+	ran = at_the_commit_flush(monkeypatch, lambda: armed.append(True))
+	backup_events(r_job, modify_big(r_job), **KEPT)
+	assert ran and flush
+	versions = committed_versions(r_job)
+	assert versions[:-1] == before and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
+	synced = {event[3] for event in errseq.events[flush['mark']:] if event[0] == 'syncfs'}
+	assert os.stat(r_job.monitor).st_dev in synced
+
+
 # ---- F2: a pool vault's handles open where the job vault is, so a job vault on a filesystem of its own on a branch (a mount
 # nested under the branch, a btrfs subvolume) is synced through a handle of that filesystem. A symlink to a folder on /dev/shm
 # stands in for the nested mount, as os.open() and os.stat() follow it to another st_dev
