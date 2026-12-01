@@ -119,10 +119,13 @@ def test_another_boot_ids_file_gives_an_empty_record(tmp_path, capsys):
 
 @pytest.mark.unit
 @pytest.mark.parametrize('content', [b'not json', b'[]', b'{"v": 1, "boot_id": "b", "pools": []}',
-	b'{"v": 1, "boot_id": "b", "pools": {"/mnt/pool": {"id": "7", "disks": []}}}', b'{"v": 1, "boot_id": "b"}'])
+	b'{"v": 1, "boot_id": "b", "pools": {"/mnt/pool": {"id": "7", "disks": []}}}', b'{"v": 1, "boot_id": "b"}',
+	pytest.param(b'[' * 100000, id='nested_past_the_recursion_limit')])
 def test_a_file_that_cannot_be_decoded_gives_one_error_line_and_an_empty_record(tmp_path, capsys, content):
 	# fails on 14aa707 (PoolBranches has no load()): a file that is not JSON, or not of the record's form (a field missing or of another
-	# type), never stops the daemon: an empty record, as 0.55.6 begins, and one error line naming the file
+	# type), never stops the daemon: an empty record, as 0.55.6 begins, and one error line naming the file. The last case is a file
+	# nested past Python's recursion limit: json.loads raises RecursionError, which is no ValueError (fails on 8d3f2ed, where load()
+	# caught OSError and ValueError only: the RecursionError reached the daemon's start)
 	path = tmp_path / 'pool-disks.json'
 	path.write_bytes(content)
 	record = rv.PoolBranches()

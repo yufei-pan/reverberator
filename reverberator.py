@@ -4454,7 +4454,8 @@ class PoolBranches:
 				written_in, pools = pool_disks_record(f.read())
 		except FileNotFoundError:
 			return
-		except (OSError, ValueError) as e:
+		except (OSError, ValueError, RecursionError) as e:
+			# RecursionError: JSON nested past Python's limit (json.loads raises it, and it is no ValueError)
 			tl.teeerror(log_text(f"Cannot read {path}: {getattr(e, 'strerror', None) or e}; starting with no record of the pools' disks"))
 			return
 		if written_in == boot:
