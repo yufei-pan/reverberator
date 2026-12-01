@@ -1562,8 +1562,15 @@ def test_a_daemon_restarted_while_a_disk_is_out_of_its_pool_waits_until_the_pool
 	# within a minute: no batch runs while it is listed, so nothing lands on it); it is taken out the same way and the daemon is restarted
 	# as a process. The new daemon loads the record from pool-disks.json and waits for the disk: no version and no prune of the change made
 	# while it was down, the job's status naming the disk. The pool mounted again without it lets it go: the job goes on, its next version
-	# commits and the oldest is pruned (Keep N Versions 2), and every version reads whole after (the oracle). On 0.55.6 the restarted daemon
-	# forgot the disk and went on at once. The other way out, the disk listed again, is the unit tests' (tests/test_pool_record.py)
+	# commits and the oldest is pruned (Keep N Versions 2), and every version reads whole after (the oracle). The mount again is made while
+	# the daemon is stopped, and the daemon started after it, so the restarted daemon's first look finds the pool with another mount id than
+	# the file's (a loaded entry replaced, across a real restart). Not under a running daemon: write_rule()'s Vault File System Signature is
+	# N/A and the pool is in no fstab line, so while the pool is unmounted a waiting job sees the bare mount point (on no pool, on the
+	# root filesystem), goes on into it at its next 50 ms poll, and backs up under the pool, where the mount hides it (the approved entry
+	# "Vault disks mounted outside fstab"; the README says to stop reverberator first there). The INFO line of the replaced entry ("Pool
+	# <pool> was mounted again: reverberator no longer waits for disk <disk>") goes to the log file, which the fixture's --no_log turns
+	# off, so it is the unit tests' (tests/test_pool_record.py); here the job going on and the file's new list show the entry replaced.
+	# On 0.55.6 the restarted daemon forgot the disk and went on at once. The other way out, the disk listed again, is the unit tests' (tests/test_pool_record.py)
 	state = str(tmp_path / 'state')
 	with real_pool() as root, ScratchTmpfs(os.path.join(root, 'c')) as extra:
 		job = create_job(root)
@@ -1599,9 +1606,11 @@ def test_a_daemon_restarted_while_a_disk_is_out_of_its_pool_waits_until_the_pool
 			time.sleep(5)
 			assert committed_versions(job) == before and waiting()
 			assert os.listdir(extra.folder) == [], 'something landed on the disk while it was listed: the versions cannot read whole without it'
-			# the way out for a disk taken out for good: the pool mounted again, without it
+			# the way out for a disk taken out for good: the pool mounted again without it, with reverberator stopped, and started again
+			stopped(proc)
 			subprocess.run(['fusermount3', '-u', job.vault], check=True)
 			subprocess.run(['mergerfs', ':'.join(disks), job.vault, '-o', MERGERFS_OPTIONS], check=True)
+			proc = run_reverberator(job.rule_path)
 			wait_until(lambda: [version_number(os.path.basename(v)) for v in committed_versions(job)] == [1, 2], timeout=120,
 				message=f'the job did not go on once the pool was mounted again: {committed_versions(job)}')
 			wait_until(lambda: daemon_file(state, rv.POOL_DISKS_FILE_NAME)['pools'][pool]['disks'] == disks, timeout=10,
