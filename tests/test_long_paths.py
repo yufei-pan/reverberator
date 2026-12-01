@@ -74,7 +74,7 @@ def names_the_row_past(failure, job, file):
 		assert text.startswith(f'recording {rel} in ') and 'File name too long' in text, text
 	else:
 		assert text.startswith('cannot look at ') and f'/{rel} in the version: File name too long; its path is ' in text, text
-		assert "bytes, past the limit of 4,095, so no attempt can look at it: every attempt fails here until the vault's path is short enough to hold it again" in text, text
+		assert "bytes, past the limit of 4,095, so no attempt can look at it: every attempt fails until the vault's path is short enough to hold it again" in text, text
 	assert 'next attempt' not in text, text
 
 
@@ -1873,11 +1873,13 @@ def test_a_folder_moved_longer_whose_target_cannot_be_listed_has_its_unreadable_
 
 
 # ---- the remedy of an entry a version already holds past the limit ( the design check of 2026-11-30 ): the vault's path made short enough to
-# hold it again. Nothing is removed, no row is dropped, and the job goes on from every state the entry left it in; a removal by hand does not
-# do it, as the entry's row stays and no look reaches its path
+# hold it again. The remedy removes nothing itself; the job goes on from the three states pinned below
 
 def entry_through(version, rel):
-	'''The kind of what the version holds at rel, looked up through its parent's handle (a path past the limit names nothing): 'f', 'd', or None.'''
+	'''
+	The kind of what the version holds at rel (entry_kind()'s letter), looked up through its parent's handle (a path past the limit names
+	nothing): None when the last name is not there. A folder missing on the way raises FileNotFoundError: the walk sits outside the catch.
+	'''
 	fd = os.open(version, os.O_RDONLY | os.O_DIRECTORY)
 	try:
 		for name in rel.split('/')[:-1]:
@@ -1901,12 +1903,15 @@ def version_folders(job):
 @pytest.mark.parametrize('state', ['named', 'after_a_failed_attempt', 'after_a_removal_by_hand'])
 def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_again_and_the_job_goes_on(job, monkeypatch, capsys, state):
 	# pin: the way out that the PAST line, the look's line, the README and docs/limitations.md name. A vault spelled one byte longer puts a file
-	# at 4,096 bytes, which the scan names. Then, whatever happened since: nothing ( named ); its folder renamed, which fails the batch and
-	# leaves its uncommitted version behind ( after_a_failed_attempt ); or the file removed from every version by hand, through its folder's
-	# handle, after which the same batch still fails, the row being still there ( after_a_removal_by_hand: what "removed from the vault by
-	# hand" gave before this text, and gives no more since Task 5's looks ). The vault spelled as before, the retry of the same batch commits,
-	# through the roll-forward where an attempt failed, the version view oracle reads every version by path again, the file is tracked and,
-	# unless a hand removed it, in the newest version, and a full comparison finds nothing but what the rename put past the limit
+	# at 4,096 bytes, which the scan names. The folder holding it is then renamed on disk, the same in all three states, and the states differ
+	# in what happened before the daemon's batch for that rename runs: nothing ( named ); that batch failed once, which leaves its uncommitted
+	# version behind ( after_a_failed_attempt ); or the file unlinked by hand in the newest version, through its folder's handle, before any
+	# attempt failed ( after_a_removal_by_hand: pins today's behaviour in this one state only, the row staying, the rename batch failing with
+	# the look's line and a change elsewhere after it at the roll-forward; what the docs say of a removal by hand waits on Q29 ). The vault
+	# spelled as before, the retry of the same batch commits, through the roll-forward where an attempt failed. The rename puts the file at
+	# 4,096 bytes where the vault is spelled short, so that batch leaves it out at its new place with its line, and its row goes. The version
+	# before keeps the file, read by its path, but where the hand unlinked it; the version view oracle reads every version by path again, but
+	# after the hand's removal; and a full comparison then finds nothing
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	file = os.path.join(folder, 'f' * 100)
@@ -1936,11 +1941,16 @@ def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_agai
 		with pytest.raises(rv.JobFailure) as failure:
 			as_daemon(longer, (target + '/', folder))
 		names_the_row_past(failure.value, job, file)
-		# every attempt after it fails too, a change elsewhere among them, at the roll-forward of the version the failed attempt left
+		# every attempt after it fails too, a change elsewhere among them, in the roll-forward of the version the failed attempt left: at the scan's
+		# put-back of its forward links ( "ready for its roll-forward" ), as run where the vault's links fit and after a hand's removal, or, as run
+		# on XFS ( the links stop short ) with the row there, in the replay of the roll-forward, at the record of the entry
 		assert committed_versions(longer) == versions and len(version_folders(longer)) == 3
 		write(os.path.join(job.monitor, 'a'), 'a2')
-		with pytest.raises((rv.JobFailure, rv.VaultScanError, OSError)):
+		at_the_scan = state == 'after_a_removal_by_hand' or long_links_fit(job)
+		with pytest.raises(rv.VaultScanError if at_the_scan else rv.JobFailure) as retry:
 			backup(longer, ('a', 'modify'))
+		assert 'File name too long' in str(retry.value)
+		assert ('ready for its roll-forward' in str(retry.value)) if at_the_scan else str(retry.value).startswith('recording ')
 		assert committed_versions(longer) == versions
 	# the remedy: the vault's path as short as before. the oracle reads every version by path again; after a hand's removal it stays aside, as
 	# the hand moved the folder's time in the versions that share it, which the batch's record gives back
@@ -1954,6 +1964,9 @@ def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_agai
 	if state != 'after_a_removal_by_hand':
 		# the version before keeps it, read by its path
 		assert read(os.path.join(versions[-2], rel)) == 'kept'
+	else:
+		# the older versions hold nothing there still, as the hand left them: the remedy changed neither
+		assert [entry_through(version, rel) for version in versions[:-1]] == [None, None]
 	assert run_backup(job) == versions
 	write(os.path.join(job.monitor, 'a'), 'a3')
 	assert len(backup(job, ('a', 'modify'))) == 4

@@ -3160,30 +3160,38 @@ def test_a_tree_folder_that_is_gone_or_past_the_limit_at_the_unfold_of_the_settl
 	assert folders.settled == []
 
 
-@pytest.mark.parametrize('shape', ['path', 'name'])
+@pytest.mark.parametrize('shape', ['path', 'wide_path', 'name', 'name_at_the_limit'])
 @pytest.mark.parametrize('look', ['kind', 'kind_follow', 'lstat', 'forwards'])
 def test_a_look_at_a_path_the_kernel_refuses_as_too_long_fails_the_attempt_with_a_line_that_says_no_attempt_can_look_at_it(tmp_path, look, shape):
 	# fix round 4 of Task 5 (R21) and the design check after it: a look the kernel refuses as too long is no absence (a delete passed over, a
 	# row dropped) and no look that a next attempt may get through: it fails the attempt with a line naming the path, once, where it read "the
 	# next attempt goes on with it" (false: none can). Which of two things it is, the path's own bytes tell: past 4,095 (an entry already past
-	# the limit, spec 1, a folder below one, or the row of one removed by hand), the line says the job goes on once the vault's path is short
-	# enough to hold it again, where it read "until it is removed from the vault by hand" (false: the row stays, and the look fails as before);
-	# within 4,095, one name is longer than the vault's filesystem takes (300 bytes here), which no shorter vault path mends. The kernel's own
-	# refusals, so the same on every filesystem of the test and of the vault
+	# the limit, spec 1, or a folder below one), the line says the job goes on once the vault's path is short enough to hold it again, where it
+	# read "until it is removed from the vault by hand" (a remedy that was reasoned and never run); within 4,095, one name is longer than the
+	# vault's filesystem takes (300 bytes here), which no shorter vault path mends. The kernel's own refusals, so the same on every filesystem of
+	# the test and of the vault. Fix round 6 of Task 5 (the code Haiku's 4): the shapes also pin that the bytes of the path are counted, not its
+	# characters (wide_path: 21 components of 100 two-byte characters, over 4,095 bytes and under 4,095 characters), and that 4,095 bytes is
+	# within the limit (name_at_the_limit: one name of about 4,000 bytes, the path exactly 4,095 bytes, which the kernel refuses for its name)
 	previous = tmp_path / 'vault' / 'job' / 'V1--old'
 	previous.mkdir(parents=True)
-	too_long = 'd' * 300 if shape == 'name' else '/'.join(['d' * 200] * 21)
+	too_long = {'path': '/'.join(['d' * 200] * 21), 'wide_path': '/'.join(['\u00e9' * 100] * 21), 'name': 'd' * 300,
+		'name_at_the_limit': 'd' * (4095 - len(os.fsencode(str(previous))) - 1)}[shape]
 	path = str(previous / too_long)
-	assert (len(os.fsencode(path)) > 4095) == (shape == 'path')
+	past = shape in ('path', 'wide_path')
+	assert (len(os.fsencode(path)) > 4095) == past
+	if shape == 'wide_path':
+		assert len(path) < 4095
+	if shape == 'name_at_the_limit':
+		assert len(os.fsencode(path)) == 4095
 	writer = rv.TreeWriter(str(tmp_path / 'vault' / 'job' / 'V2--new'), previous=str(previous), job_vault=str(tmp_path / 'vault' / 'job'))
 	calls = {'kind': lambda: rv.kind_in_version(path), 'kind_follow': lambda: rv.kind_in_version(path, follow=True), 'lstat': lambda: rv.lstat_in_version(path),
 		'forwards': lambda: writer.forwards(too_long)}
 	with pytest.raises(rv.VersionLookError) as failed:
 		calls[look]()
 	assert failed.value.path == path and failed.value.error.errno == errno.ENAMETOOLONG and not failed.value.permanent
-	if shape == 'path':
+	if past:
 		assert failed.value.reason == (f'cannot look at {path} in the version: File name too long; its path is {len(os.fsencode(path)):,} bytes, past the limit of 4,095, '
-			"so no attempt can look at it: every attempt fails here until the vault's path is short enough to hold it again")
+			"so no attempt can look at it: every attempt fails until the vault's path is short enough to hold it again")
 	else:
 		assert failed.value.reason == (f"cannot look at {path} in the version: File name too long; a name in it is longer than the vault's filesystem takes, or its path on "
 			'a disk of a pool passes the limit of 4,095 bytes, so no attempt can look at it: every attempt fails here while the monitored tree holds that name, '

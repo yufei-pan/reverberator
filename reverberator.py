@@ -8544,9 +8544,9 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	through reported: kept when the version keeps what it holds there (a delete), else left out of it; past (with kept) for an
 	entry the version written already holds past the limit, which the growth scan names (growth_selection()): left by an older
 	release that crossed a digit with it, or by a vault moved or spelled longer, it stays, and a change in its folder can fail the
-	job's backups until the vault's path is short enough to hold it again (the vault moved back or to a shorter path, or its Vault Path
-	given through a shorter link: then nothing is past the limit and nothing has to be removed; removing the entry by hand does not
-	do it, as its row stays). Its key in reported is ('too long', path), so a batch logs one line
+	job's backups until the vault's path is short enough to hold it again (the vault moved back or to a shorter path, or, off a pool, its
+	Vault Path given through a shorter link, which takes a restart of reverberator: then nothing is past the limit and nothing has to be
+	removed). Its key in reported is ('too long', path), so a batch logs one line
 	for a path, the first; not the plain path an unreadable file has (unreadable_reported()): a left-out entry is no file the
 	comparison could not read, so it does not hold the matched time.
 
@@ -8639,9 +8639,10 @@ class VersionLookError(JobFailure):
 	a fallback (the move's delete & copy) lets it through. The next attempt redoes the batch, which is what the line says for a look that
 	may work then (EACCES, EIO). For a path the kernel refuses as too long (ENAMETOOLONG) no attempt can look at it, and the line says
 	that and what lets the job go on, naming the path once (the error's own text would repeat a path of 4,000 bytes). Which of two things
-	it is, the path's own bytes tell, not the error: past PATH_LIMIT, it is an entry an older release or a moved vault left past the limit,
-	a folder below one, or a row of one removed by hand (spec 1), and the job goes on once the vault's path is short enough to hold it
-	again, with nothing removed; within it, one name is longer than the vault's filesystem takes, or the path on a disk of a pool passes
+	it is, the path's own bytes tell, not the error: past PATH_LIMIT, it is an entry (or its row) an older release or a moved vault left past
+	the limit, or a folder below one (spec 1), and the job goes on once the vault's path is short enough to hold it
+	again, with nothing removed (after a failed attempt left its tree, the retries fail in its roll-forward, with that step's own line, until
+	the same); within it, one name is longer than the vault's filesystem takes, or the path on a disk of a pool passes
 	the limit, which no shorter vault path mends for a name: the line says only how long it lasts (the round after 0.55.7 leaves such
 	a name out, docs/limitations.md).
 
@@ -8650,7 +8651,7 @@ class VersionLookError(JobFailure):
 		'cannot look at /v/V1/d in the version: [Errno 5] Input/output error; the next attempt goes on with it'
 		>>> long = '/v/V1/' + 'd' * 4090
 		>>> VersionLookError(long, OSError(errno.ENAMETOOLONG, 'File name too long', long)).reason == ('cannot look at ' + long + ' in the version: File name too long; '
-		...     "its path is 4,096 bytes, past the limit of 4,095, so no attempt can look at it: every attempt fails here until the vault's path is short enough to hold it again")
+		...     "its path is 4,096 bytes, past the limit of 4,095, so no attempt can look at it: every attempt fails until the vault's path is short enough to hold it again")
 		True
 		>>> VersionLookError('/v/V1/d', OSError(errno.ENAMETOOLONG, 'File name too long', '/v/V1/d')).reason
 		"cannot look at /v/V1/d in the version: File name too long; a name in it is longer than the vault's filesystem takes, or its path on a disk of a pool passes the limit of 4,095 bytes, so no attempt can look at it: every attempt fails here while the monitored tree holds that name, or the pool's vault path is that long"
@@ -8659,7 +8660,7 @@ class VersionLookError(JobFailure):
 		if error.errno == errno.ENAMETOOLONG:
 			size = len(os.fsencode(path))
 			if size > PATH_LIMIT:
-				what = (f"its path is {size:,} bytes, past the limit of {PATH_LIMIT:,}, so no attempt can look at it: every attempt fails here until the vault's "
+				what = (f"its path is {size:,} bytes, past the limit of {PATH_LIMIT:,}, so no attempt can look at it: every attempt fails until the vault's "
 					'path is short enough to hold it again')
 			else:
 				what = (f"a name in it is longer than the vault's filesystem takes, or its path on a disk of a pool passes the limit of {PATH_LIMIT:,} bytes, so no "
@@ -8711,8 +8712,10 @@ def look_in_version(call, path:str):
 	the tree's folder, reached through ensure_real() from record() and from outside it): an absence (ENOENT, ENOTDIR: a hand removed it since) and
 	a path past the limit (ENAMETOOLONG: an entry already past it, or a folder below one, which no attempt can read, spec 1) stay the OSError they
 	were, and what follows is the caller's: record() and pre_record() name it (a JobFailure), the settle's folder_times() logs it and the batch
-	goes on (it commits), and where nothing catches it (the settle's folder_meta() of a whole folder, make_folder() and make_folders()) it leaves
-	the replay as that OSError, which fails the attempt with its traceback (tests/test_io_errors.py pins that for folder_meta()). Any other
+	goes on (it commits), and where nothing catches it (the settle's folder_meta() of a whole folder, and a create's make_folder() and
+	make_folders()) it leaves the replay as that OSError, which fails the attempt with its traceback (tests/test_io_errors.py pins that for
+	folder_meta()); a move's own folder_meta() and copy (make_folders() among them) sit inside the move's `except Exception`, which logs it with
+	its traceback and goes on with delete & copy. Any other
 	error is a VersionLookError (spec 7), so the settle neither logs it as a folder's times that failed nor lets it through as a traceback.
 
 	Examples:
