@@ -291,6 +291,18 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   each failed the same (run); (b) move the
   database out of the job vault to a short path: a stored-format change (the database travels with the vault today) for a rare
   case. Nothing waits on it; the user did not ask for it.
+- **Q31.** A top folder whose record leaves its extended attributes out makes no version for a change of those attributes alone
+  (round 0.55.7, Task 14, spec 8; found by the design check of Task 14's step back, 2026-12-01; read, the same on every design
+  weighed). While the top folder holds more than about 2.9 KiB of its own extended attributes on an ext4 or f2fs vault, its record
+  keeps none of them (Q20 (a)), so a `setfattr` of the top folder alone, or the removal that makes them fit again, changes nothing
+  the record can be compared by: no version is made for it and none names it; the next version made for any other reason records
+  the top folder as it is then (with its attributes once they fit). A chmod, chown or touch of it still makes its version. Options:
+  (a) a known limitation, recommended: one sentence in the approved entry "A top folder with more than about 2.9 KiB of extended
+  attributes keeps them out of its record"; such top folders are rare (ACLs and security labels take tens of bytes), and a
+  whole-job restore gives such a top folder none of those attributes anyway, so a version made for them would restore nothing new;
+  (b) keep a digest of the attributes in a record that leaves them out (a new field of the record and a hash), so a change of them
+  makes a version, which still restores none of them. It widens an entry approved by chief's decision (2026-11-22), so it needs that
+  OK again. Nothing waits on it; the user did not ask for it.
 - **Q28.** A folder deleted and made again while a walk passes a run of failed opens in its parent (round 0.55.7, Task 1,
   spec 10: the walk now judges a run of failed opens with one listing, taken when the run ends). Since the walk yields each
   folder before it opens it, the run can last as long as its consumer's work on those folders (the watcher's watches, a
