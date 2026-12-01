@@ -8708,10 +8708,12 @@ def lstat_in_version(path:str) -> os.stat_result:
 def look_in_version(call, path:str):
 	'''
 	call(path) (os.lstat or os.scandir) at the tree of a version a backup writes, an entry the step has just seen there (unfold()'s read of
-	the tree's folder, reached outside record() from the settle): an absence (ENOENT, ENOTDIR: a hand removed it since) and a path past the
-	limit (ENAMETOOLONG: an entry already past it, or a folder below one, which no attempt can read, spec 1) stay the OSError they were, which
-	the settle logs and goes on from (the batch commits), and record() names; any other error is a VersionLookError (spec 7), so the settle
-	neither logs it as a folder's times that failed nor lets it through as a traceback.
+	the tree's folder, reached through ensure_real() from record() and from outside it): an absence (ENOENT, ENOTDIR: a hand removed it since) and
+	a path past the limit (ENAMETOOLONG: an entry already past it, or a folder below one, which no attempt can read, spec 1) stay the OSError they
+	were, and what follows is the caller's: record() and pre_record() name it (a JobFailure), the settle's folder_times() logs it and the batch
+	goes on (it commits), and where nothing catches it (the settle's folder_meta() of a whole folder, make_folder() and make_folders()) it leaves
+	the replay as that OSError, which fails the attempt with its traceback (tests/test_io_errors.py pins that for folder_meta()). Any other
+	error is a VersionLookError (spec 7), so the settle neither logs it as a folder's times that failed nor lets it through as a traceback.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
