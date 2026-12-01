@@ -15299,22 +15299,19 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				if not monitored_there(subRealPath):
 					backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not tracking {subRelativePath}: source no longer exists')
 					continue
-				manifest.add(subRelativePath,dirty=True)
-				if not writer.copy(subRealPath,subRelativePath,mcae,pending):
-					# nothing was queued ( its source went since the look above ): no copy comes to put it in the version, so no row
-					manifest.discard(subRelativePath)
+				# the row is made only once the copy is queued ( nothing is queued when its source went since the look above: no copy comes to put
+				# it in the version, so no row is made for it, and one the version held stays as it is, with its record )
+				if writer.copy(subRealPath,subRelativePath,mcae,pending):
+					manifest.add(subRelativePath,dirty=True)
 			log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
 		else:
-			held = manifest.lookup(source_relative_path) is not None
+			# we just copy the entire folder / file ( for recursive create purposes ). the row is made only once the copy is queued: nothing
+			# is when its source went since the look above ( no copy comes to put it in the version ), and then no row is made for it, and one the
+			# version held stays as it is, with its record and the version's last copy
+			if not writer.copy(source_real_path,source_relative_path,mcae,pending):
+				return False
 			manifest.add(source_relative_path,dirty=True)
 			written.wrote_in(source_relative_path)
-		# we just copy the entire folder / file ( for recursive create purposes )
-			if not writer.copy(source_real_path,source_relative_path,mcae,pending):
-				# nothing was queued ( its source went since the look above ): no copy comes to put it in the version, so a row made for it goes,
-				# and one it had stays, with the version's last copy
-				if not held:
-					manifest.discard(source_relative_path)
-				return False
 			# the entry's own copy: a folder's, made in place, has none, and the copies of its walk are not its own
 			queued.add(source_relative_path)
 		return True
@@ -15566,8 +15563,12 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						if left_out(event_relative_path,False):
 							applied[event_source_real_path] = False
 							continue
+						if not writer.copy(event_source_real_path,event_relative_path,mcae,pending):
+							# nothing was queued ( its source went since the replay began ): no copy comes to put it in the version, so no row is made for
+							# it, and one the version held stays as it is, with the version's last copy. the entry is not applied
+							applied[event_source_real_path] = False
+							continue
 						written.wrote_in(event_relative_path)
-						writer.copy(event_source_real_path,event_relative_path,mcae,pending)
 						queued.add(event_relative_path)
 					if vouched:
 						# the commit records it from the record's hash, reading no data from the vault

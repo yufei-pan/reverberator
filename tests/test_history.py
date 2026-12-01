@@ -1036,6 +1036,53 @@ def test_a_copy_that_was_never_queued_leaves_no_row(job, monkeypatch):
 	assert labels(hist(job, 'x')) == [(1, 'deleted'), (0, 'oldest kept copy')]
 
 
+@pytest.mark.parametrize('only_sync_attributes', [True, False])
+def test_an_attrib_whose_copy_was_never_queued_leaves_no_row(job, only_sync_attributes):
+	# fails on 16deada: z has no row in the version, so nothing vouches for it and the attrib branch copies the file as it is: it ignored
+	# writer.copy()'s answer, which was False ( z gone by the replay: nothing was queued, finish_copies() never saw it ), and still added z's
+	# row, for a file the version lacks ( the version view oracle's error: "its list should be ...", the version's name counting one inode
+	# too many ). A copy that was never queued adds no row, and the entry is not applied
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	write(job, 'a', 'a2')
+	assert len(backup(job, ('a', 'modify'), ('z', 'attrib'), only_sync_attributes=only_sync_attributes)) == 2
+	assert not row_there(job, 'z') and not os.path.lexists(os.path.join(versions(job)[-1].path, 'z'))
+	assert listed_rows(job) == [('modify', os.path.join(job.monitor, 'a'))]
+
+
+def folder_create_whose_file_is_gone_by_its_copy(job, monkeypatch):
+	'''V0 of a and d/f, d/f removed from the tree after the walk of d's create looks at it ( monitored_there() ), before its own copy does.'''
+	seed_monitor(job, {'a': 'a', 'd/f': 'f'})
+	run_backup(job)
+	write(job, 'a', 'a2')
+	path = os.path.join(job.monitor, 'd/f')
+	real = rv.monitored_there
+	def removed_after_the_look(look):
+		there = real(look)
+		if look == path and os.path.lexists(path):
+			os.remove(path)
+		return there
+	monkeypatch.setattr(rv, 'monitored_there', removed_after_the_look)
+
+
+def test_a_file_the_walk_of_a_folder_create_finds_gone_at_its_copy_keeps_the_row_the_version_held(job, monkeypatch):
+	# fails on 16deada: d/ is made over the folder the version holds, whose f is gone from the tree at its own copy ( nothing queued ): the
+	# walk discarded the row it had just added, which was the version's own row of f ( INSERT OR REPLACE ), and the version kept f's last
+	# copy with no row. The file branch keeps such a row, and so does the walk: the row is made only for a copy that was queued
+	folder_create_whose_file_is_gone_by_its_copy(job, monkeypatch)
+	assert len(backup(job, ('a', 'modify'), ('d/', 'create'))) == 2
+	assert os.path.lexists(os.path.join(versions(job)[-1].path, 'd/f')) and row_there(job, 'd/f')
+
+
+def test_a_file_the_walk_of_a_folder_create_finds_gone_at_its_copy_is_removed_by_the_verification(job, monkeypatch):
+	# pin: the daemon's batch ends the same with the row kept or discarded ( the verification's comparison lists the delete of f for the row, its sweep for
+	# the file with none ): f is gone from the version, with its delete listed, and no row
+	folder_create_whose_file_is_gone_by_its_copy(job, monkeypatch)
+	assert len(backup_as_the_daemon(job, ('modify', 'a', False), ('create', 'd', True))) == 2
+	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'd/f')) and not row_there(job, 'd/f')
+	assert ('delete', os.path.join(job.monitor, 'd/f')) in listed_rows(job)
+
+
 def test_a_move_not_applied_from_a_source_the_version_never_held_lists_no_delete(job):
 	# fails on 3df0f66: the move's target is left out by the length rule, so the move is not applied, and its source x has no row in V0 (a
 	# file made and moved away before any version saw it): the delete of x was listed ( Call 2: asked after the fallback, its source had no row ).
