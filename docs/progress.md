@@ -74,10 +74,11 @@ reviewed and fixed; Task 4 (the bound at a folder move, 5794ead..5031646), revie
 scan takes every row at its place whatever the batch moves; the bound only leaves out, its lines the batch's check's) and
 fixed; Task 5 (a failed look at the version is no "not there", the version side, 4f33e35..96b985c) reviewed and fixed; Task 6 (a failed look at the monitored tree is taken as there, and one UNREADABLE ending for every folder
 line, 6c6296d..dbcb244) reviewed, redesigned after a step back and fixed. Task 7 (history from what the replay applied,
-2172c36..395857b) built, reviewed and fixed three times (the review after the second round found the part settled); a short
-re-read of the third round is next. Then a
-small fix of Task 5's version look on a path past the limit (a misleading failure text, seen only on vaults whose links fit),
-then Tasks 8 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+2172c36..d24d79c) built, reviewed and fixed four times (the review after the second round found the part settled); a short
+re-read of the fourth round is running. Task 5's version look on a path past the limit says no attempt can look at it (16deada,
+reviewed). A probe then found that removing an entry already past the limit by hand, the remedy the docs and Q29 give, does not
+let the job go on (its row stays, and the kernel refuses every look by its path); a fresh agent is checking that part's design
+(the agent rules' step back), and Q29 is rewritten from its answer. Then Tasks 8 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -266,6 +267,9 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   entry already past); either option leaves that as built, and naming them would need a third line ending.
   Nothing waits on it; Task 3 is built as (a). The user's words it touches: "Accept: leave it out, warn
   (Recommended)" (2026-11-09).
+  Under review (2026-11-30): a probe found that removing the entry by hand is not enough (its row in the vault database stays,
+  and every look by its path is refused), so (a)'s remedy as written does not hold; a design check of the part is running, and
+  this question is rewritten from its answer before it is put to the user.
 - **Q28.** A folder deleted and made again while a walk passes a run of failed opens in its parent (round 0.55.7, Task 1,
   spec 10: the walk now judges a run of failed opens with one listing, taken when the run ends). Since the walk yields each
   folder before it opens it, the run can last as long as its consumer's work on those folders (the watcher's watches, a
