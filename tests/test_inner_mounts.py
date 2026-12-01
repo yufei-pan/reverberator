@@ -1182,7 +1182,11 @@ def test_a_root_with_2_kib_of_attributes_and_200_inner_mounts_keeps_its_attribut
 	from tests.harness import create_job
 	from tests.scratch_images import LoopImage, SCRATCH
 	mounts = [f'm{i:03}/' for i in range(200)]
-	with LoopImage(os.path.join(SCRATCH, f'inner-mounts-{filesystem}'), 256, filesystem=filesystem) as image:
+	# 512 MiB, the least that gives ext4 4 KiB blocks: mke2fs makes 1 KiB blocks under 512 MiB (its "small" type, no ea_inode), and ext4
+	# keeps all of an inode's attributes in one block (xattr(7)), so a folder there holds about 1 KiB of them: the 2 KiB user.big raises
+	# ENOSPC at setup and a record of 2.9 KiB could not fit (probed with mke2fs and debugfs 1.47.2: 256 MiB, ea_set of 2048 bytes fails;
+	# 512 MiB, it is stored). f2fs is not affected. The image is sparse, so the size costs nothing
+	with LoopImage(os.path.join(SCRATCH, f'inner-mounts-{filesystem}'), 512, filesystem=filesystem) as image:
 		job = create_job(tempfile.mkdtemp(prefix='reverb-inner-', dir=image.mount_point))
 		mounted = []
 		try:
