@@ -911,10 +911,16 @@ def listed_rows(job):
 	return [(row.event, row.path) for row in rv.iter_change_list(versions(job)[-1].change_list)]
 
 
+def the_daemons_batch(job, events):
+	'''The entries and the touched places of one batch of raw (event, rel, is_dir) events, in order, collapsed as the watcher's are.'''
+	raw = [rv.ChangeEvent(float(i), is_dir, event, os.path.join(job.monitor, rel), None) for i, (event, rel, is_dir) in enumerate(events)]
+	return rv.change_events_to_backup_entries(deque(raw), job.monitor), rv.touched_scopes(raw, job.monitor)
+
+
 def backup_as_the_daemon(job, *events):
 	'''One batch of raw (event, rel, is_dir) events, in order, collapsed as the watcher's are and verified at the places they touched.'''
-	raw = [rv.ChangeEvent(float(i), is_dir, event, os.path.join(job.monitor, rel), None) for i, (event, rel, is_dir) in enumerate(events)]
-	return run_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor))
+	entries, touched = the_daemons_batch(job, events)
+	return run_backup(job, entries, touched=touched)
 
 
 @needs_unreadable
@@ -1333,3 +1339,82 @@ def test_a_held_file_whose_copy_was_never_queued_keeps_its_row_and_its_record(jo
 	assert recorded and all('z' not in dirty for dirty in recorded)
 	assert held_row_with_its_record(job, 'z') == record
 	assert listed_rows(job) == [('modify', os.path.join(job.monitor, 'a'))]
+
+
+def folder_made_again_in_a_folder_made_again(job):
+	'''
+	V0 of a and d/e/f, then d removed and made again with the folders e ( and g in e ) and h in it, and a modified: the raw events the daemon's batch
+	holds for it. The batch collapses to the delete of d/e/f, the create of d/, the creates of d/e/, d/e/g/ and d/h/ and the modify of a, and the
+	replay leaves the three folders to the create of d/ ( the prune ), whose walk makes them, e over the folder the version holds ( its rows kept ).
+	'''
+	seed_monitor(job, {'a': 'a', 'd/e/f': 'f'})
+	run_backup(job)
+	shutil.rmtree(os.path.join(job.monitor, 'd'))
+	os.makedirs(os.path.join(job.monitor, 'd/e/g'))
+	os.makedirs(os.path.join(job.monitor, 'd/h'))
+	write(job, 'a', 'a2')
+	return [('delete', 'd/e/f', False), ('delete', 'd/e', True), ('delete', 'd', True), ('create', 'd', True), ('create', 'd/e', True),
+		('create', 'd/e/g', True), ('create', 'd/h', True), ('modify', 'a', False)]
+
+
+def lists_no_create_of_the_folders_in_d(job):
+	'''V1's list names the create of d/, of d/h/ ( which the walk made ) and the modify of a, no create of d/e/ or d/e/g/, and the delete of d/e/f.'''
+	rows = listed_rows(job)
+	for rel in ('d/e/', 'd/e/g/'):
+		assert ('create', os.path.join(job.monitor, rel)) not in rows
+	assert ('create', os.path.join(job.monitor, 'd/')) in rows and ('create', os.path.join(job.monitor, 'd/h/')) in rows
+	assert ('modify', os.path.join(job.monitor, 'a')) in rows and ('delete', os.path.join(job.monitor, 'd/e/f')) in rows
+
+
+def test_a_folder_made_again_in_a_folder_made_again_that_is_gone_before_the_walk_reads_as_no_create(job):
+	# fails on db92add: d/e/ ( with d/e/g/ ) is removed after the batch was taken and before the replay, so the walk of d/ never lists them and
+	# makes neither: the version's row of d/e/ stayed ( V0 held the folder ), the entry the prune left to d/'s create was judged by that row, and
+	# V1's list said "create d/e/" beside the verification's delete of it ( history: d's folder counted a folder created and one deleted for a folder
+	# the version never held anew ). A folder the prune left to a folder create is judged by its own making, as a file is by its copy
+	entries, touched = the_daemons_batch(job, folder_made_again_in_a_folder_made_again(job))
+	shutil.rmtree(os.path.join(job.monitor, 'd/e'))
+	assert len(run_backup(job, entries, touched=touched)) == 2
+	lists_no_create_of_the_folders_in_d(job)
+	assert ('delete', os.path.join(job.monitor, 'd/e/')) in listed_rows(job)
+	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'd/e'))
+
+
+@needs_unreadable
+def test_a_folder_made_again_under_an_unreadable_folder_made_again_reads_as_no_create(job, monkeypatch):
+	# fails on db92add: d/x/ is unreadable ( mode 000 ): the walk of d/ makes it and cannot list it, so d/x/y/ is never reached, and the version keeps
+	# V0's d/x/y/ with its row ( now empty: the delete of d/x/y/z ). The entry the prune left to d/'s create for d/x/y/ was judged by that row, and V1's
+	# list said "create d/x/y/" over V0's own folder, which the walk never gave the monitored folder's metadata. Judged by its own making, it is no create
+	seed_monitor(job, {'a': 'a', 'd/x/y/z': 'z'})
+	run_backup(job)
+	shutil.rmtree(os.path.join(job.monitor, 'd'))
+	os.makedirs(os.path.join(job.monitor, 'd/x/y'))
+	write(job, 'a', 'a2')
+	folder = os.path.join(job.monitor, 'd/x')
+	os.chmod(folder, 0)
+	# the version view oracle cannot read the version's d/x either ( the walk gives it the folder's mode 000 ): it stands aside for this batch
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	try:
+		assert len(backup_as_the_daemon(job, ('delete', 'd/x/y/z', False), ('delete', 'd/x/y', True), ('delete', 'd/x', True), ('delete', 'd', True),
+			('create', 'd', True), ('create', 'd/x', True), ('create', 'd/x/y', True), ('modify', 'a', False))) == 2
+	finally:
+		os.chmod(folder, 0o755)
+	# d/x, made by the walk, has the monitored folder's mode 000 in the version: readable again, so the test and its cleanup reach under it
+	made = os.path.join(versions(job)[-1].path, 'd/x')
+	os.chmod(made, 0o755)
+	rows = listed_rows(job)
+	assert ('create', os.path.join(job.monitor, 'd/x/')) in rows
+	assert ('create', os.path.join(job.monitor, 'd/x/y/')) not in rows
+	assert ('delete', os.path.join(job.monitor, 'd/x/y/z')) in rows
+	# the version's own d/x/y: the walk never reached it, so the version kept V0's folder
+	assert os.path.isdir(os.path.join(made, 'y'))
+
+
+def test_a_folder_made_again_in_a_folder_made_again_that_the_walk_makes_reads_as_a_create(job):
+	# pin: the folders are in the tree when the walk of d/ lists them, so it makes them and the entries the prune left to d/'s create are applied:
+	# V1 lists the creates of d/e/, d/e/g/ and d/h/ ( the rule that makes the two above read as no create must not make a made folder read as one )
+	events = folder_made_again_in_a_folder_made_again(job)
+	assert len(backup_as_the_daemon(job, *events)) == 2
+	rows = listed_rows(job)
+	for rel in ('d/', 'd/e/', 'd/e/g/', 'd/h/'):
+		assert ('create', os.path.join(job.monitor, rel)) in rows
+	assert ('delete', os.path.join(job.monitor, 'd/e/')) not in rows and os.path.isdir(os.path.join(versions(job)[-1].path, 'd/e/g'))
