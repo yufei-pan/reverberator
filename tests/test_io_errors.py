@@ -3543,9 +3543,9 @@ def test_the_line_of_a_deleted_file_that_cannot_be_looked_at_says_what_the_vault
 def test_the_line_of_a_folder_deleted_and_made_again_that_cannot_be_listed_says_what_the_vault_keeps(job, poll_fast, monkeypatch, capsys):
 	# P10 (the design check): rm -r d; mkdir d in one batch, the new d's listing failing (EIO). Its line said "keeping its last backed-up copy",
 	# which the copy walk asked of the version before, where the old d still stood: the newest version holds an empty d, and the version before holds
-	# d/x.txt. How the empty d and its row 'd/' come to be (traced by running it): the batch's delete of d is skipped, as a later create of d is a
-	# complete copy of the tree (prepare_backup_entries_for_replay()), so no rm of d runs and the old folder stays in the version, emptied by the delete
-	# of d/x.txt; the create's copy_path() keeps that folder (make_folder()) and adds the row 'd/' (manifest.add()) before its walk opens the listing,
+	# d/x.txt. How the empty d and its row 'd/' come to be (traced by running it): the batch's delete of d is skipped by the repeated-event rule of
+	# change_events_to_backup_entries() (the batch is read newest first, and the create of d comes first), so no rm of d runs and the old folder stays
+	# in the version, emptied by the delete of d/x.txt; the create's copy_path() keeps that folder (make_folder()) and re-marks its row 'd/' (manifest.add()), which never left, before its walk opens the listing,
 	# which fails. The vault holds the empty d and its row: 0.55.6's own
 	seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
 	before = _settled(job)
