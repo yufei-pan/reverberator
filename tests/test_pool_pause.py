@@ -2,13 +2,15 @@ import errno
 import json
 import os
 import shutil
+import subprocess
 import threading
 import time
 from collections import OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import (write_scan_leftover, change_list_of, committed_versions, latest_version, run_backup, seed_monitor, wait_for_committed_count, wait_until,
-	write_fstab, write_incomplete_version)
+from tests.harness import (write_scan_leftover, change_list_of, committed_versions, create_job, latest_version, run_backup, seed_monitor, wait_for_committed_count,
+	wait_until, write_fstab, write_incomplete_version)
+from tests.test_pool_writer import needs_mergerfs, real_pool
 
 
 @pytest.fixture
@@ -954,3 +956,382 @@ def test_off_a_pool_inner_mounts_are_as_today(tmp_path):
 	assert rv.inner_mount_rels(table, monitor, pool=None) == {'disk/'}
 	assert rv.watched_inner_mounts(table, monitor, pool=None) == {os.path.join(monitor, 'disk'): disk}
 	assert rv.paused_inner_mounts(monitor, ['disk/', 'gone/'], table, pool=None) == set()
+
+
+# ---- round 0.55.7, spec 2: a paused inner disk is looked for on each disk of a pool --------------------------------------------
+
+# the tables of these looks: nothing is mounted under the monitored path, so the inner disk under d1 is unmounted
+UNMOUNTED = [('/', ('1',))]
+
+
+def _pool_of_folders(tmp_path, monitor_rel='data'):
+	'''
+	A made-up pool over plain folders: its disks <tmp>/disks/d1 and <tmp>/disks/d2, in that order; its mount point <tmp>/pool, a plain
+	folder each test fills by hand to stand for what the pool shows (the union of the disks' folders); its monitored path, made,
+	<tmp>/pool/<monitor_rel>. (the monitored path, its PoolState, [the monitored path's place on d1, on d2], made).
+	'''
+	root = os.path.realpath(tmp_path)
+	pool = os.path.join(root, 'pool')
+	disks = [os.path.join(root, 'disks', name) for name in ('d1', 'd2')]
+	monitor = os.path.normpath(os.path.join(pool, monitor_rel))
+	places = [os.path.normpath(os.path.join(disk, monitor_rel)) for disk in disks]
+	for folder in [monitor] + places:
+		os.makedirs(folder, exist_ok=True)
+	return monitor, rv.PoolState(pool, ((disks[0], 7), (disks[1], 8)), None, 9), places
+
+
+def _write(folder, rel, text='x'):
+	path = os.path.join(folder, rel)
+	os.makedirs(os.path.dirname(path), exist_ok=True)
+	with open(path, 'w') as f:
+		f.write(text)
+
+
+def _paused(monitor, pool, remembered=('sub/',), table=UNMOUNTED):
+	'''What paused_inner_mounts() pauses for a caller that takes no alerts (a comparison's, a walk's look).'''
+	return rv.paused_inner_mounts(monitor, list(remembered), table, pool=pool)
+
+
+def _at_the_start(monitor, pool, remembered=('sub/',), table=UNMOUNTED):
+	'''(paused, alerts) of paused_inner_mounts() as the batch's start asks it (do_backup()).'''
+	alerts = {}
+	return rv.paused_inner_mounts(monitor, list(remembered), table, pool=pool, alerts=alerts), alerts
+
+
+def _scandir_failing(monkeypatch, folder, code=errno.EIO):
+	'''An os.scandir() stand-in that raises code for folder, and lists every other path as os.scandir() does.'''
+	real = os.scandir
+	def scandir(path='.'):
+		if isinstance(path, (str, bytes)) and os.fsdecode(path) == folder:
+			raise OSError(code, os.strerror(code), folder)
+		return real(path)
+	monkeypatch.setattr(os, 'scandir', scandir)
+
+
+@pytest.mark.unit
+def test_an_inner_disk_whose_place_on_its_disk_is_empty_stays_paused_while_another_disk_shows_entries(tmp_path):
+	# fails on 7dff53f (not paused: the look through the pool finds d2's file in the folder, and the pause ends): the inner disk
+	# mounted at <d1>/data/sub is unmounted, its mount point empty, and d2 holds a file in a folder of that name, which the pool shows
+	# at <pool>/data/sub. It stays paused, and the batch's start is told that d1's place paused it. A file written into d1's place
+	# retires the inner disk: not paused, nothing to tell
+	monitor, pool, (place1, place2) = _pool_of_folders(tmp_path)
+	os.mkdir(os.path.join(place1, 'sub'))
+	_write(place2, 'sub/x.txt')
+	_write(monitor, 'sub/x.txt')
+	assert _paused(monitor, pool) == {'sub/'}
+	assert _at_the_start(monitor, pool) == ({'sub/'}, {'sub/': [(os.path.join(place1, 'sub'), None)]})
+	_write(place1, 'sub/f.txt')
+	_write(monitor, 'sub/f.txt')
+	assert _paused(monitor, pool) == set()
+	assert _at_the_start(monitor, pool) == (set(), {})
+
+
+@pytest.mark.unit
+def test_an_empty_copy_on_another_disk_keeps_a_retired_inner_disk_paused_until_it_is_removed(tmp_path):
+	# fails on 7dff53f (not paused): d1's place holds files of its own (the inner disk retired that way, or mounted and unmounted),
+	# and d2 keeps an empty folder of that name (mergerfs clones a folder's path onto the disk a create lands on): paused, the
+	# batch's start told d2's place; that folder removed, the pause ends
+	monitor, pool, (place1, place2) = _pool_of_folders(tmp_path)
+	_write(place1, 'sub/f.txt')
+	os.mkdir(os.path.join(place2, 'sub'))
+	_write(monitor, 'sub/f.txt')
+	assert _paused(monitor, pool) == {'sub/'}
+	assert _at_the_start(monitor, pool) == ({'sub/'}, {'sub/': [(os.path.join(place2, 'sub'), None)]})
+	os.rmdir(os.path.join(place2, 'sub'))
+	assert _at_the_start(monitor, pool) == (set(), {})
+
+
+@pytest.mark.unit
+def test_a_place_that_cannot_be_looked_at_pauses_the_folder_with_its_error(tmp_path, monkeypatch):
+	# fails on 7dff53f (not paused): d1's place cannot be listed (an os.scandir() stand-in raising EIO) while the pool shows d2's
+	# file there: whether the inner disk is back cannot be told, so it stays paused, and the batch's start gets the error
+	monitor, pool, (place1, place2) = _pool_of_folders(tmp_path)
+	os.mkdir(os.path.join(place1, 'sub'))
+	_write(place2, 'sub/x.txt')
+	_write(monitor, 'sub/x.txt')
+	_scandir_failing(monkeypatch, os.path.join(place1, 'sub'))
+	assert _paused(monitor, pool) == {'sub/'}
+	paused, alerts = _at_the_start(monitor, pool)
+	assert paused == {'sub/'} and list(alerts) == ['sub/']
+	(folder, error), = alerts['sub/']
+	assert folder == os.path.join(place1, 'sub') and isinstance(error, OSError) and error.errno == errno.EIO
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('through', ['empty', 'cannot be looked at', 'gone', 'a file'])
+def test_the_look_through_the_pool_alone_answers_where_it_finds_no_entries(tmp_path, monkeypatch, through):
+	# fails on 7dff53f only at the batch's start's alerts (no such argument): the pause it decides is 0.55.6's. Where the look through
+	# the monitored path finds no entries, the disks' places are not looked at, and nothing is told: a folder empty or that cannot be
+	# looked at through the pool is paused (d1's place holding files says nothing then); one gone or no folder is not, even with an
+	# empty copy on d1 (one a mount over the pool's path would hide: a folder retired by its removal through the pool stays retired)
+	monitor, pool, (place1, place2) = _pool_of_folders(tmp_path)
+	shown = os.path.join(monitor, 'sub')
+	if through == 'a file':
+		_write(monitor, 'sub')
+	elif through != 'gone':
+		os.mkdir(shown)
+	if through in ('gone', 'a file'):
+		os.mkdir(os.path.join(place1, 'sub'))
+	else:
+		_write(place1, 'sub/f.txt')
+	if through == 'cannot be looked at':
+		_scandir_failing(monkeypatch, shown)
+	expected =set() if through in ('gone', 'a file') else {'sub/'}
+	assert _paused(monitor, pool) == expected
+	assert _at_the_start(monitor, pool) == (expected, {})
+
+
+@pytest.mark.unit
+def test_a_disk_mounted_inside_a_filesystem_mounted_over_the_pools_path_is_paused_by_the_look_through_it(tmp_path):
+	# fails on 7dff53f only at the batch's start's alerts (no such argument): a filesystem mounted over the pool's own path, at
+	# <pool>/data/over (a made-up table), with a second one inside it at over/inner, which is unmounted: its folder, empty on the
+	# first filesystem, has no place on any disk. The look through the monitored path pauses it, with nothing to tell; once that
+	# filesystem's folder holds files of its own the inner disk is retired, as no disk's place says otherwise
+	monitor, pool, places = _pool_of_folders(tmp_path)
+	os.makedirs(os.path.join(monitor, 'over', 'inner'))
+	table = UNMOUNTED + [(os.path.join(monitor, 'over'), ('5',))]
+	remembered = ('over/', 'over/inner/')
+	assert _at_the_start(monitor, pool, remembered, table) == ({'over/inner/'}, {})
+	_write(monitor, 'over/inner/own.txt')
+	assert _at_the_start(monitor, pool, remembered, table) == (set(), {})
+	assert not any(os.path.lexists(os.path.join(place, 'over')) for place in places)
+
+
+@pytest.mark.unit
+def test_with_the_pools_disks_unknown_the_look_through_the_pool_alone_answers(tmp_path):
+	# fails on 7dff53f only at the batch's start's alerts (no such argument): a PoolState with no disks (its branch list could not be
+	# read) gives no places, so the look through the monitored path, which finds d2's file, is the whole answer: not paused
+	monitor, pool, (place1, place2) = _pool_of_folders(tmp_path)
+	os.mkdir(os.path.join(place1, 'sub'))
+	_write(place2, 'sub/x.txt')
+	_write(monitor, 'sub/x.txt')
+	unknown = pool._replace(ids=(), problem=f'the disks of pool {pool.pool} cannot be listed: Transport endpoint is not connected')
+	assert _paused(monitor, unknown) == set()
+	assert _at_the_start(monitor, unknown) == (set(), {})
+	assert rv.pool_places(os.path.realpath(monitor), unknown) == []
+
+
+@pytest.mark.unit
+def test_a_monitored_path_given_through_a_link_looks_at_the_places_it_leads_to(tmp_path):
+	# fails on 7dff53f (not paused): the monitored path is given as <tmp>/link, a link to <pool>/data. Its places on the disks are
+	# those of what it leads to (<d1>/data/sub, not <d1>/../link/sub, which a path mapped as given against the pool's mount point
+	# would reach), so the empty mount point on d1 pauses the folder, and is the place told
+	monitor, pool, (place1, place2) = _pool_of_folders(tmp_path)
+	link = os.path.join(os.path.realpath(tmp_path), 'link')
+	os.symlink(monitor, link)
+	os.mkdir(os.path.join(place1, 'sub'))
+	_write(place2, 'sub/x.txt')
+	_write(monitor, 'sub/x.txt')
+	assert _paused(link, pool) == {'sub/'}
+	assert _at_the_start(link, pool) == ({'sub/'}, {'sub/': [(os.path.join(place1, 'sub'), None)]})
+
+
+@pytest.mark.unit
+def test_at_the_pools_own_mount_point_each_disks_folder_is_looked_at(tmp_path):
+	# Review Focus 4, fails on 7dff53f (not paused): the monitored path is the pool's own mount point, so each disk's place is the
+	# disk itself, and the inner disk's folder is <d1>/sub, empty, while d2 holds <d2>/sub/x.txt: paused, d1's folder told
+	monitor, pool, (place1, place2) = _pool_of_folders(tmp_path, monitor_rel='.')
+	assert monitor == pool.pool and [place1, place2] == [disk for disk, _ in pool.ids]
+	os.mkdir(os.path.join(place1, 'sub'))
+	_write(place2, 'sub/x.txt')
+	_write(monitor, 'sub/x.txt')
+	assert _paused(monitor, pool) == {'sub/'}
+	assert _at_the_start(monitor, pool) == ({'sub/'}, {'sub/': [(os.path.join(place1, 'sub'), None)]})
+	assert rv.pool_places(monitor, pool) == [place1, place2]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('place', ['empty', 'cannot be looked at'])
+def test_the_batchs_start_names_the_place_that_pauses_a_folder_the_pool_shows_entries_in(job, tmp_path, fake_pool, monkeypatch, poll_fast, place):
+	# fails on 7dff53f (V1 lacks sub/f.txt: through the pool the folder shows d2's x.txt, so the inner disk under d1 was not paused,
+	# and its files left the version): a fake pool of d1 and d2 (the fake pool's folder stands for what the pool shows), the monitored
+	# path <pool>/data, a disk mounted at <d1>/data/sub; a first version holds its file. The disk is unmounted, its mount point left
+	# empty (or, a variant, it cannot be listed: an os.scandir() stand-in raising EIO), and a file written onto d2 in a folder of that
+	# name; a.txt changed. The batch pauses the folder: V1 keeps f.txt and lacks x.txt, the mount is remembered and the matched time
+	# held, as for any pause, and the batch's start logs one NOT BACKED UP line naming d1's place, in its form for an empty place (with
+	# how to retire the disk instead) or for one that cannot be looked at (with the error), which the firewatcher patterns match. Then
+	# (the empty place) the folder removed through the pool, from every disk as mergerfs's rmdir does: the pause ends, the mount is
+	# forgotten, and no line
+	from tests.test_inner_mounts import _lines, _read, _recorded
+	from tests.test_jobs import _firewatcher_matches
+	pool = os.path.realpath(tmp_path / 'pool')
+	d1, d2 = fake_pool.add(pool, ['d1', 'd2'])
+	monitor = os.path.join(pool, 'data')
+	os.makedirs(os.path.join(monitor, 'sub'))
+	disk = fake_pool.add_mount(os.path.join(d1, 'data', 'sub'))
+	job = job._replace(monitor=monitor)
+	seed_monitor(job, {'a.txt': 'a', 'sub/f.txt': 'f'})
+	run_backup(job, matched_since=time.time_ns())
+	(_, since), _ = _recorded(job)
+	fake_pool.drop(disk)
+	_write(os.path.join(d2, 'data'), 'sub/x.txt')
+	os.remove(os.path.join(monitor, 'sub', 'f.txt'))
+	_write(monitor, 'sub/x.txt')
+	if place == 'cannot be looked at':
+		_scandir_failing(monkeypatch, disk)
+	_write(monitor, 'a.txt', 'changed')
+	lines = _lines(monkeypatch)
+	said = []
+	real_log = rv.job_log
+	def job_log(job_name, text):
+		said.append(real_log(job_name, text))
+		return said[-1]
+	monkeypatch.setattr(rv, 'job_log', job_log)
+	run_backup(job, matched_since=time.time_ns())
+	v1 = committed_versions(job)[1]
+	assert _read(os.path.join(v1, 'sub', 'f.txt')) == 'f' and not os.path.lexists(os.path.join(v1, 'sub', 'x.txt'))
+	assert _read(os.path.join(v1, 'a.txt')) == 'changed'
+	assert 'Inner mounts not mounted, keeping their last backed-up contents: sub/' in lines
+	assert _recorded(job) == ((os.path.basename(v1), since), ['sub/'])
+	if place == 'empty':
+		told = (f"{disk} is empty, shows entries through the pool that are not backed up while it stays paused: mount its disk again (to retire "
+			f"the inner disk instead, whose files then leave the new versions, give {disk} files of its own or remove it)")
+	else:
+		told = f'{disk} cannot be looked at (Input/output error), shows entries through the pool that are not backed up while it stays paused: mount its disk again'
+	assert said == [f"reverberator job {job.job_name} NOT BACKED UP: {os.path.join(monitor, 'sub')}: an inner disk's folder, paused while {told}"]
+	assert _firewatcher_matches(said[0])
+	if place == 'empty':
+		for folder in (os.path.join(monitor, 'sub'), disk, os.path.join(d2, 'data', 'sub')):
+			shutil.rmtree(folder)
+		said.clear()
+		run_backup(job)
+		assert not os.path.lexists(os.path.join(committed_versions(job)[-1], 'sub')) and said == [] and _recorded(job)[1] == []
+
+
+def _told(monkeypatch):
+	'''The marker lines job_log() logs from now on, as logged.'''
+	said = []
+	real = rv.job_log
+	def job_log(job_name, text):
+		said.append(real(job_name, text))
+		return said[-1]
+	monkeypatch.setattr(rv, 'job_log', job_log)
+	return said
+
+
+def _pause_line(job, rel, place):
+	'''The NOT BACKED UP line of the folder rel (no trailing /) of job's monitored path, paused while place, its folder on a disk, is empty.'''
+	return (f"reverberator job {job.job_name} NOT BACKED UP: {os.path.join(job.monitor, rel)}: an inner disk's folder, paused while {place} is empty, "
+		"shows entries through the pool that are not backed up while it stays paused: mount its disk again (to retire the inner disk instead, whose "
+		f"files then leave the new versions, give {place} files of its own or remove it)")
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_an_inner_disk_under_one_disk_of_a_real_pool_stays_paused_while_its_place_there_is_empty(monkeypatch):
+	# spec 2's VM cases (the VM gate's: it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build), fails on 7dff53f (the
+	# batch after the unmount: its newest version lacks sub/g/h.txt, as the pool shows disk 2's x.txt in the folder and the inner disk is not
+	# paused). The monitored path is a folder of a real mergerfs pool (real_pool()'s two f2fs images; the job's vault off it), and a tmpfs
+	# (bound from one kept aside, so it comes back with what it held, as test_a_tmpfs_under_a_real_branch_is_paused_when_unmounted() has it)
+	# is mounted under disk 1 at the monitored path's place, data/sub. Keep N Versions 2.
+	# - the tmpfs unmounted, x.txt written straight onto disk 2 in a folder of that name: paused at each of three batches, past Keep N
+	#   Versions (V0, which held its files, pruned), each version keeping its files and lacking x.txt, each batch's start naming disk 1's place;
+	# - a file written into disk 1's place: not paused, both files backed up, the tmpfs's gone, no line;
+	# - disk 2's file removed, its folder left empty, disk 1's place holding a file: paused, the line naming disk 2's place; that folder
+	#   removed: not paused;
+	# - the folder removed through the pool (mergerfs's rmdir removes it from every disk): forgotten.
+	# The spec's last case, disk 1 taken out of the pool's list (the job waits), is Task 8's (tests/test_pool_record.py, tests/test_pool_cut.py)
+	from tests.crash_batches import put_text
+	from tests.test_inner_mounts import _lines, _read, _recorded
+	with real_pool() as root:
+		pool = os.path.join(root, 'vault')
+		job = create_job(os.path.join(root, 'job'))._replace(monitor=os.path.join(pool, 'data'))
+		disk1, disk2 = (os.path.realpath(branch) for branch in rv.read_pool_branches(pool))
+		place1, place2 = os.path.join(disk1, 'data', 'sub'), os.path.join(disk2, 'data', 'sub')
+		store = os.path.join(root, 'store')
+		os.makedirs(place1)
+		os.makedirs(store)
+		subprocess.check_call(['mount', '-t', 'tmpfs', '-o', 'size=16m', 'tmpfs', store])
+		try:
+			# written on the tmpfs itself: through the pool, a create can land on another disk
+			for rel, text in (('f.txt', 'f'), ('g/h.txt', 'h')):
+				put_text(store, rel, text)
+			subprocess.check_call(['mount', '--bind', store, place1])
+			put_text(job.monitor, 'a.txt', 'a')
+			said = _told(monkeypatch)
+			run_backup(job, keep_n_versions=2)
+			assert _read(os.path.join(committed_versions(job)[0], 'sub', 'g', 'h.txt')) == 'h' and said == []
+			subprocess.check_call(['umount', place1])
+			put_text(disk2, 'data/sub/x.txt', 'x')
+			assert os.listdir(place1) == [] and os.listdir(os.path.join(job.monitor, 'sub')) == ['x.txt']
+			lines = _lines(monkeypatch)
+			for n in range(3):
+				said.clear()
+				put_text(job.monitor, 'a.txt', f'a{n}')
+				run_backup(job, keep_n_versions=2)
+				newest = committed_versions(job)[-1]
+				assert _read(os.path.join(newest, 'sub', 'f.txt')) == 'f' and _read(os.path.join(newest, 'sub', 'g', 'h.txt')) == 'h'
+				assert not os.path.lexists(os.path.join(newest, 'sub', 'x.txt')) and _read(os.path.join(newest, 'a.txt')) == f'a{n}'
+				assert said == [_pause_line(job, 'sub', place1)]
+			assert 'Inner mounts not mounted, keeping their last backed-up contents: sub/' in lines
+			assert not any(os.path.basename(version).startswith('V0--') for version in committed_versions(job))
+			assert all(_read(os.path.join(version, 'sub', 'g', 'h.txt')) == 'h' for version in committed_versions(job))
+			assert _recorded(job)[1] == ['sub/']
+			# retired by a file of its own on disk 1: both files are backed up, the tmpfs's leave
+			said.clear()
+			put_text(place1, 'y.txt', 'y')
+			run_backup(job, keep_n_versions=2)
+			newest = committed_versions(job)[-1]
+			assert sorted(os.listdir(os.path.join(newest, 'sub'))) == ['x.txt', 'y.txt'] and said == []
+			# disk 2's copy of the folder left empty: paused again, disk 2's place named
+			os.remove(os.path.join(place2, 'x.txt'))
+			put_text(job.monitor, 'a.txt', 'b')
+			run_backup(job, keep_n_versions=2)
+			newest = committed_versions(job)[-1]
+			assert sorted(os.listdir(os.path.join(newest, 'sub'))) == ['x.txt', 'y.txt'] and said == [_pause_line(job, 'sub', place2)]
+			# that folder removed: not paused, the version as the pool shows the folder
+			said.clear()
+			os.rmdir(place2)
+			put_text(job.monitor, 'a.txt', 'c')
+			run_backup(job, keep_n_versions=2)
+			assert os.listdir(os.path.join(committed_versions(job)[-1], 'sub')) == ['y.txt'] and said == []
+			# removed through the pool: forgotten
+			shutil.rmtree(os.path.join(job.monitor, 'sub'))
+			assert not os.path.lexists(place1)
+			run_backup(job, keep_n_versions=2)
+			assert not os.path.lexists(os.path.join(committed_versions(job)[-1], 'sub')) and said == [] and _recorded(job)[1] == []
+		finally:
+			subprocess.call(['umount', place1], stderr=subprocess.DEVNULL)
+			subprocess.call(['umount', store])
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_disk_inside_a_filesystem_mounted_over_a_real_pools_path_is_paused_with_no_line(monkeypatch):
+	# pin: (the VM gate's: it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build) spec 2's VM case of a filesystem mounted
+	# over the pool's own path: a tmpfs at <pool>/data/over, a folder of the pool, and inside it a second tmpfs (bound from one kept aside) at
+	# over/inner, whose folder has no place on any disk of the pool. The second unmounted, its folder on the first empty: the look through
+	# the monitored path pauses it, the version keeps its file, and no NOT BACKED UP line is logged (0.55.6 paused it the same way)
+	from tests.crash_batches import put_text
+	from tests.test_inner_mounts import _lines, _read, _recorded
+	with real_pool() as root:
+		pool = os.path.join(root, 'vault')
+		job = create_job(os.path.join(root, 'job'))._replace(monitor=os.path.join(pool, 'data'))
+		over, inner, store = os.path.join(job.monitor, 'over'), os.path.join(job.monitor, 'over', 'inner'), os.path.join(root, 'store')
+		os.makedirs(over)
+		os.makedirs(store)
+		mounted = []
+		try:
+			for point in (store, over):
+				subprocess.check_call(['mount', '-t', 'tmpfs', '-o', 'size=16m', 'tmpfs', point])
+				mounted.insert(0, point)
+			put_text(store, 'f.txt', 'f')
+			os.mkdir(inner)
+			subprocess.check_call(['mount', '--bind', store, inner])
+			mounted.insert(0, inner)
+			put_text(job.monitor, 'a.txt', 'a')
+			run_backup(job)
+			assert _read(os.path.join(committed_versions(job)[0], 'over', 'inner', 'f.txt')) == 'f'
+			subprocess.check_call(['umount', inner])
+			mounted.remove(inner)
+			assert os.listdir(inner) == [] and not any(os.path.lexists(os.path.join(disk, 'data', 'over', 'inner')) for disk in rv.read_pool_branches(pool))
+			put_text(job.monitor, 'a.txt', 'changed')
+			lines = _lines(monkeypatch)
+			said = _told(monkeypatch)
+			run_backup(job)
+			assert _read(os.path.join(committed_versions(job)[-1], 'over', 'inner', 'f.txt')) == 'f'
+			assert 'Inner mounts not mounted, keeping their last backed-up contents: over/inner/' in lines and said == []
+			assert 'over/inner/' in _recorded(job)[1]
+		finally:
+			for point in mounted:
+				subprocess.call(['umount', point])

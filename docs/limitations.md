@@ -991,21 +991,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   version's own name, and the length rule measures every path in a version's folder, not in staging.
 - **Revisit when:** the next round: a prune's staged name no longer than a version folder's path.
 
-### An inner disk under one disk of a pool is not paused when another disk shows its folder
-
-- **Kind:** deferred.
-- **What the operator sees:** on a monitored path on a mergerfs pool, a disk mounted inside the tree under one of the
-  pool's disks (an inner disk) is paused while it is unmounted, keeping its files in each new version, only while its
-  folder reads empty through the pool. When another disk of the pool holds an entry in a folder of the same name (any
-  create policy can put one there), the folder is not empty through the pool: the inner disk is not paused, with no
-  `Inner mounts not mounted` line, its files leave each new version (older versions keep them), the job forgets the
-  mount, and once it stays away past Keep N Versions the versions that held its files are pruned, and the vault loses
-  them. No live job has such a disk. Found by round 0.55.6's final review, reasoned from the code, not run.
-- **Why:** the pause looks at the folder through the pool, the union of every disk's folder of that name, as it looks
-  at a disk inside the tree off a pool.
-- **Revisit when:** the round after 0.55.6: record the disk of the pool each inner mount sits under, and look at that
-  disk's folder.
-
 ### A disk that joins a pool and leaves it within one restore is not seen
 
 - **Kind:** deferred.
