@@ -5038,16 +5038,16 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 	the mergerfs pool holding monitor_path, one under a disk of the pool is mounted while mount_table shows it there
 	(inner_mount_points()), and its folder is looked at through the pool, the union of every disk's folder of that name, and,
 	when that look finds entries and the pool's disks are known, at its place on each disk too (pool_places(), of monitor_path
-	resolved once): an empty folder there, or one that cannot be looked at, pauses it, as another disk's entries in a folder
-	of that name would otherwise end the pause of an inner disk that is only unmounted; a place gone or no folder says nothing.
+	resolved, worked out once, at the first folder that needs it): an empty folder there, or one that cannot be looked at,
+	pauses it, as another disk's entries in a folder of that name would otherwise end the pause of an inner disk that is only
+	unmounted; a place gone or no folder says nothing.
 	The look through the pool alone answers for a folder it finds empty, unreadable, gone or no folder: an inner disk mounted
 	in a filesystem mounted over the pool's own path has no place on any disk. alerts, when given (the batch's start,
 	do_backup()), gets for each folder its places paused, rel: [(the place's folder, None when it is empty or the OSError
 	it gave), ...] in the pool's order: the pool shows entries there that the pause hides (report_paused_places()).
 	'''
 	mounted = inner_mount_rels(mount_table, monitor_path, pool=pool)
-	# resolved once, as inner_mount_rels() does: a monitored path given through a link would map to the wrong places
-	places = [] if pool is None else pool_places(os.path.realpath(monitor_path), pool)
+	places = None
 	paused = set()
 	for rel in remembered:
 		if rel in mounted or skips_folder_or_parent(skip, rel):
@@ -5059,7 +5059,11 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 			# empty, or whether its disk is back cannot be told: it stays paused, and remembered, until it can
 			paused.add(rel)
 			continue
-		# entries through the pool, which another disk's folder of that name can hold: the folder on each disk
+		# entries through the pool, which another disk's folder of that name can hold: the folder on each disk. The places are worked
+		# out at the first need, once, and of the monitored path resolved, as inner_mount_rels() does: one given through a link would
+		# map to the wrong places
+		if places is None:
+			places = [] if pool is None else pool_places(os.path.realpath(monitor_path), pool)
 		pausing = []
 		for place in places:
 			folder = os.path.join(place, rel.rstrip('/'))
