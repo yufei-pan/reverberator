@@ -83,7 +83,8 @@ wording pass followed (6cab34b). Task 8 (one record of each pool mount's disks, 
 Task 9 (that record kept across a restart, 8d3f2ed..8310b8d) built, reviewed and fixed. Task 10 (the flush asks the pool's own check, 2b9d00b..dc4dc2a)
 built, reviewed and fixed. Task 11 (a paused inner disk looked for on each disk of a pool, 74aac91..744c7e9) built,
 reviewed and fixed. Task 12 (the inner mount set out of the root's record, 1fdbdd6..7471c35)
-built, reviewed and fixed. Task 13 (every mount table the monitor reads feeds the set) building. Then Tasks 14 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+built, reviewed and fixed. Task 13 (every mount table the monitor reads feeds the set, adfc068..b69e5dd) built,
+reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version) building. Then Tasks 15 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
