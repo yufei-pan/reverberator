@@ -1050,8 +1050,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   lasts (`The extended attributes of <folder> do not fit in one attribute of <version folder> (<error>): its record there
   has the owner, mode and times without them, so a whole-job restore gives the top folder none of its extended
   attributes`): a whole-job restore of that version gives the top folder none of them, and its owner, mode and times it
-  gets. Files and other folders are not affected, nor is a top folder on an XFS vault, whose folders hold up to 64 KiB of
-  attributes. From 0.55.7 the inner mount points are not in the record (they are in the vault database and the job
+  gets. Files and other folders are not affected. What decides is the write's error (no space, too big), whatever the
+  filesystem: an XFS vault's folders take more than ext4's one block, so there only a top folder with attributes past what
+  XFS gives is left out. From 0.55.7 the inner mount points are not in the record (they are in the vault database and the job
   vault's .reverberator_inner_mounts), so they take none of its room.
 - **Why:** top folders with that many attributes are rare (ACLs and security labels take tens of bytes). Keeping them
   would take the root's attributes stored raw, one attribute each beside the record: room up to about 4 KiB of them on

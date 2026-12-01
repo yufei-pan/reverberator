@@ -1666,8 +1666,8 @@ def holds_the_disk(version):
 
 
 def test_a_lost_manifest_still_pauses_an_inner_disk_unmounted_at_that_moment(job, monkeypatch, poll_fast):
-	# fails on main (commits the folder empty): the version's own record names disk/, so the start's comparison over a rebuilt
-	# manifest pauses it, the new version keeps its files, and once it is mounted again nothing is copied
+	# fails on main (commits the folder empty): the job vault's file names disk/ (V0's record, a 0.55.7 one, holds no set), so the start's
+	# comparison over a rebuilt manifest pauses it, the new version keeps its files, and once it is mounted again nothing is copied
 	from tests.test_inner_mounts import _lines
 	root_meta_store(monkeypatch)
 	mount = a_vault_whose_manifest_is_lost_with_its_inner_disk_unmounted(job, monkeypatch)
@@ -1687,7 +1687,7 @@ def test_a_lost_manifest_still_pauses_an_inner_disk_unmounted_at_that_moment(job
 def test_a_rebuild_committed_by_a_comparison_leaves_the_key_absent(job, monkeypatch, poll_fast):
 	# fails on main (commits the folder empty): as above, with the first attempt failing after its comparison committed the
 	# rebuilt manifest (a stand-in raising JobFailure at the estimate). The key stays absent, so the next attempt still reads
-	# the version's record and pauses disk/
+	# the job vault's file and pauses disk/
 	from tests.test_inner_mounts import _lines
 	root_meta_store(monkeypatch)
 	a_vault_whose_manifest_is_lost_with_its_inner_disk_unmounted(job, monkeypatch)
