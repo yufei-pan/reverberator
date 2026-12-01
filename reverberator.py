@@ -15767,7 +15767,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	def leave_out_grown(leave,mcae):
 		# each left out as the replay's delete removes it ( delete_path() ), recorded first with the replay's own records, and waited
 		# for before the replay, which may write at its place. no entry of the batch records its fate: the caller lists its delete
-		# ( growth_left, bound_left ). its line is the scan's ( growth_scan() ), or the verification's ( leave_out_moved() )
+		# ( leave, bound_left ). its line is the scan's ( growth_scan() ), or the verification's ( leave_out_moved() )
 		for rel in leave:
 			is_dir = rel.endswith('/')
 			written.wrote_in(rel)
@@ -15808,9 +15808,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# out, unreadable, skipped, gone ), and an entry whose own copy is in it is not applied ( applied_fixes() ).
 	# cleared before the verification, whose fixes are judged by their own copies only
 	queued = set()
-	# the rels the growth scan left out of the version, in the order it left them, a folder's ending with / ( its keys, an ordered set ), and
-	# for each folder's move ( its entry's path ) the rels its bound left out at its old place: the change list names each as a delete
-	growth_left = {}
+	# for each folder's move ( its entry's path ) the rels its bound left out at its old place: the change list names each as a delete, as it
+	# names each of the growth scan's ( leave ), a folder's ending with /
 	bound_left = {}
 	# for each move ( its entry's path ) whose copy fallback ran ( delete_moved_source() ) with a row of the version's at the source: True when the
 	# fallback removed it, False when it is still there ( the length rule keeps it ). a move not applied is listed as the delete of its source
@@ -15826,7 +15825,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		leave = growth_scan()
 		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes))
 		leave_out_grown(leave,mcae)
-		growth_left.update(dict.fromkeys(leave))
 		results = replay(backup_entries)
 		wait_for_async_commands(mcae)
 		if applied is not None:
@@ -15834,7 +15832,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# before the replay and no entry of the batch records, then each entry in the batch's order, with the rows a folder's bound left
 			# out just before its move's, so a folder's move reads as moving only what the version holds
 			left_time = datetime.datetime.now().isoformat()
-			applied.extend((os.path.join(monitor_path,rel),BackupEntryValues(left_time,'delete',None)) for rel in growth_left)
+			applied.extend((os.path.join(monitor_path,rel),BackupEntryValues(left_time,'delete',None)) for rel in leave)
 			applied.extend(applied_fixes(given,results))
 		# the moves are made: whatever they left out, the verification's copies take whole, and its fixes are judged by their own copies
 		move_targets.clear()
