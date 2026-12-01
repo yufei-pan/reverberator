@@ -1205,3 +1205,486 @@ def test_a_root_with_2_kib_of_attributes_and_200_inner_mounts_keeps_its_attribut
 		finally:
 			for path in reversed(mounted):
 				subprocess.call(['umount', path])
+
+
+# ---- round 0.55.7, spec 4.2: every mount table the monitor reads feeds the job's set of inner mounts -----------------------------------
+
+# the watcher's thread in these tests, held in a walk of its own: its loop takes no mount table, and only its subscription to the monitor runs
+HELD_WATCHER = 'watcher held in its walk'
+
+
+def _a_watcher_held_in_its_walk(monkeypatch, monitor, control, skip_list=None):
+	'''
+	watchFolder() of monitor for control's job, on a thread of its own held at its first walk's open of monitor/hold (made here) until
+	the returned release is set: its subscription to the mount monitor is in place (it is made before the walk), and its loop, which takes
+	the newest table only, never runs. (the thread, release)
+	'''
+	held, release = threading.Event(), threading.Event()
+	def hold():
+		if threading.current_thread().name == HELD_WATCHER:
+			held.set()
+			release.wait(60)
+	folder = os.path.join(monitor, 'hold')
+	os.makedirs(folder, exist_ok=True)
+	on_folder_open(monkeypatch, folder, hold)
+	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=monitor, to_process=rv.ChangeEventQueue(monitor),
+		to_process_lock=threading.Lock(), to_process_flag=threading.Event(), irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0,
+		max_shapshot_delay_seconds=60, skip_list=skip_list, job=control), daemon=True, name=HELD_WATCHER)
+	thread.start()
+	if not held.wait(10):
+		release.set()
+		raise AssertionError('the watcher never walked hold/')
+	return thread, release
+
+
+@pytest.mark.inotify
+def test_every_table_the_monitor_hands_the_watcher_feeds_the_jobs_set(job, tmp_path, fake_pool, monkeypatch, poll_fast):
+	# fails on eebe41e (no JobControl.inner_mounts_seen). The monitored path is <tmp>/pool/data, on a mergerfs pool over disk1 and disk2, and
+	# its watcher is held in a walk of its own. Each table the monitor reads goes to the watcher's subscription, which adds the job's inner
+	# mounts in it to the job's set: a disk at <disk2>/data/usb (below the path's place on a disk of the pool: data/usb), one at data/plain;
+	# not one in a folder the skip list leaves out (data/cache/x), nor one under a disk outside the path's place (<disk1>/other). Unmounted,
+	# they stay in the set until it is emptied
+	pool = os.path.realpath(tmp_path / 'pool')
+	disk1, disk2 = fake_pool.add(pool, ['disk1', 'disk2'])
+	monitor = os.path.join(pool, 'data')
+	for rel in ('plain', 'cache/x', 'later'):
+		os.makedirs(os.path.join(monitor, rel))
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	thread, release = _a_watcher_held_in_its_walk(monkeypatch, monitor, control, rv.SkipList(monitor, ['cache/']))
+	try:
+		usb = fake_pool.add_mount(os.path.join(disk2, 'data', 'usb'))
+		plain = fake_pool.add_mount(os.path.join(monitor, 'plain'))
+		fake_pool.add_mount(os.path.join(monitor, 'cache', 'x'))
+		fake_pool.add_mount(os.path.join(disk1, 'other'))
+		wait_until(lambda: control.inner_mounts_seen() == {'usb/', 'plain/'}, message=f'the set holds {control.inner_mounts_seen()}')
+		fake_pool.drop(usb)
+		fake_pool.drop(plain)
+		fake_pool.add_mount(os.path.join(monitor, 'later'))
+		# a table read after both went: they stay
+		wait_until(lambda: 'later/' in control.inner_mounts_seen(), message=f'the set holds {control.inner_mounts_seen()}')
+		assert control.inner_mounts_seen() == {'usb/', 'plain/', 'later/'}
+		# a copy: what the caller does with it leaves the set as it is
+		control.inner_mounts_seen().clear()
+		assert control.inner_mounts_seen() == {'usb/', 'plain/', 'later/'}
+		control.clear_inner_mounts_seen()
+		# emptied: what is gone does not come back (later/, still mounted, comes with the next table the monitor reads)
+		assert not control.inner_mounts_seen() & {'usb/', 'plain/'}
+	finally:
+		control.fail('test done')
+		release.set()
+		thread.join(timeout=5)
+	assert not thread.is_alive()
+
+
+@pytest.mark.inotify
+def test_a_watcher_with_no_job_takes_its_tables_as_before(job, poll_fast, fake_mount_table, monkeypatch):
+	# pin: with no job (tests, outside the daemon) the watcher's subscription feeds nothing and fails at nothing: the monitor logs no error
+	# for a table it hands over, and the watcher follows the inner mount in it as before
+	errors = []
+	real = rv.watcherTeeLogToTl
+	def logged(path, message, error=False, **kwargs):
+		if error:
+			errors.append(message)
+		return real(path, message, error=error, **kwargs)
+	monkeypatch.setattr(rv, 'watcherTeeLogToTl', logged)
+	inner = os.path.join(job.monitor, 'disk')
+	seed_monitor(job, {'disk/': None})
+	thread, queue, lock = _start(job)
+	try:
+		fake_mount_table.write(_mount_line(40, inner))
+		wait_until(lambda: [e.path for e in _events(queue, lock) if e.event == 'scan'] == [inner], timeout=5, message='no scan on mount')
+		assert errors == []
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=3)
+		rv.GREEN_LIGHT.set()
+
+
+def _a_backup_for(job, control, entries=None, **kwargs) -> list:
+	'''run_backup() of job as its backuper runs it, with control, its JobControl: the committed versions.'''
+	_, manifest, committed = rv.do_backup(OrderedDict() if entries is None else entries, job_name=job.job_name, monitor_path=job.monitor,
+		vault_path=job.vault, only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0', job=control, **kwargs)
+	manifest.close()
+	assert committed is True
+	return committed_versions(job)
+
+
+@pytest.mark.unit
+def test_the_backuper_empties_the_set_right_before_a_batchs_waits(job, poll_fast, monkeypatch):
+	# fails on eebe41e (no JobControl.note_inner_mounts): a mount the set got before a batch's waits, seen and gone before the look whose
+	# table the batch takes (no walk of the batch can meet it), is out of the set when the batch's do_backup() runs; one the set got during
+	# the waits is in it
+	from tests.test_jobs import BATCH_THREAD, a_changed_file, one_batch_through_the_backuper
+	seed_monitor(job, {'a.txt': 'a'})
+	controls, at_the_batch, armed = [], [], []
+	real_backup = rv.do_backup
+	def do_backup(*args, **kwargs):
+		controls.append(kwargs['job'])
+		if armed:
+			at_the_batch.append(kwargs['job'].inner_mounts_seen())
+		return real_backup(*args, **kwargs)
+	monkeypatch.setattr(rv, 'do_backup', do_backup)
+	real_wait = rv.wait_for_path
+	def wait_for_path(control, *args, **kwargs):
+		# a wait of the batch's, which reads the look: the monitor hands over a table showing during/ meanwhile
+		if armed and kwargs.get('table') is not None and threading.current_thread().name == BATCH_THREAD:
+			control.note_inner_mounts({'during/'})
+		return real_wait(control, *args, **kwargs)
+	monkeypatch.setattr(rv, 'wait_for_path', wait_for_path)
+	def before():
+		controls[0].note_inner_mounts({'before/'})
+		assert controls[0].inner_mounts_seen() == {'before/'}
+		armed.append(True)
+	one_batch_through_the_backuper(job, monkeypatch, lambda: [a_changed_file(job)], before=before)
+	assert at_the_batch == [{'during/'}]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('commit', ['first version', 'version', 'no differences'])
+def test_a_mount_only_the_set_holds_is_remembered_where_the_version_holds_rows_under_it(job, poll_fast, monkeypatch, commit):
+	# fails on eebe41e (no JobControl.note_inner_mounts): the job's set holds disk/ and stick/, which the monitor's tables showed during the
+	# batch, and neither table the batch reads (its look's, its commit's) nor the vault database. The commit remembers disk/, under which the
+	# version holds rows (a walk or a copy met its files while it was mounted), and not stick/, under which it holds none (no walk met it: a
+	# stick in and out during a wait), so stick/ is not paused for good with the matched time held. stick/'s empty folder, which the looks
+	# after the walks pause for the batch, does not keep it either. The job vault's file holds what the vault database does
+	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f', 'stick/': None})
+	control = rv.JobControl(job.job_name)
+	# running, as its backups' wait for the locks ends when it stops
+	control.start_attempt()
+	if commit == 'first version':
+		# a first version empties the set before its look, after its scan: the monitor's tables showed both while its walk met disk/
+		with monkeypatch.context() as walking:
+			on_folder_open(walking, os.path.join(job.monitor, 'disk'), lambda: control.note_inner_mounts({'disk/', 'stick/'}))
+			versions = _a_backup_for(job, control)
+		assert len(versions) == 1
+	else:
+		versions = run_backup(job)
+		control.note_inner_mounts({'disk/', 'stick/'})
+		entries = None
+		if commit == 'version':
+			seed_monitor(job, {'a.txt': 'changed'})
+			entries = OrderedDict([event_entry(job, 'a.txt', 'modify')])
+		# the vault known already, as it is to every batch after a job's start
+		assert len(_a_backup_for(job, control, entries, vaultInfo=rv.get_vault_info(job.job_vault))) == len(versions) + (commit == 'version')
+	assert tracked_inner_mounts(job) == ['disk/']
+	assert rv.read_inner_mounts_file(job.job_vault) == ['disk/']
+
+
+@pytest.mark.unit
+def test_a_first_version_empties_the_set_after_its_scan_right_before_its_look(job, poll_fast, monkeypatch):
+	# fails on eebe41e (no JobControl.note_inner_mounts): a first version takes its locks and scans the vault, then reads the mount table again
+	# (its look): what the set got before that read (before/ before the backup, scan/ during the vault scan) was seen and gone before any walk
+	# of the version could meet it, so it is not remembered though the version holds rows under it (plain folders' files); walk/, which the
+	# set gets while the walk meets it, is
+	seed_monitor(job, {'a.txt': 'a', 'before/f.txt': 'f', 'scan/f.txt': 'f', 'walk/f.txt': 'f'})
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	control.note_inner_mounts({'before/'})
+	real_scan = rv.get_vault_info
+	def scan(*args, **kwargs):
+		control.note_inner_mounts({'scan/'})
+		return real_scan(*args, **kwargs)
+	monkeypatch.setattr(rv, 'get_vault_info', scan)
+	with monkeypatch.context() as walking:
+		on_folder_open(walking, os.path.join(job.monitor, 'walk'), lambda: control.note_inner_mounts({'walk/'}))
+		_a_backup_for(job, control)
+	assert tracked_inner_mounts(job) == ['walk/']
+
+
+@pytest.mark.unit
+def test_a_mount_met_by_a_comparisons_walk_and_gone_by_its_look_has_what_it_found_dropped_and_is_not_remembered(job, poll_fast, monkeypatch):
+	# fails on eebe41e (no JobControl.note_inner_mounts; read by no look, the version would hold disk/f.txt and the next batch delete it): the
+	# stand-in of the VM test below. disk/, an empty folder in V0, gets a disk as a full comparison's walk opens it (its file shows, and the
+	# set gets disk/ from the monitor's table), which goes before the look after the walk (the file goes). The look pauses disk/ and drops
+	# what the walk found under it; the version holds no row under it, and the commit does not remember it
+	seed_monitor(job, {'a.txt': 'a', 'disk/': None})
+	run_backup(job)
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	disk = os.path.join(job.monitor, 'disk')
+	mounted = []
+	def mount():
+		if not mounted:
+			mounted.append(True)
+			with open(os.path.join(disk, 'f.txt'), 'w', encoding='utf-8') as f:
+				f.write('f')
+			control.note_inner_mounts({'disk/'})
+	real_look = rv.drop_unmounted_entries
+	def look(*args, **kwargs):
+		if os.path.lexists(os.path.join(disk, 'f.txt')):
+			os.remove(os.path.join(disk, 'f.txt'))
+		return real_look(*args, **kwargs)
+	monkeypatch.setattr(rv, 'drop_unmounted_entries', look)
+	seed_monitor(job, {'a.txt': 'changed'})
+	lines = _lines(monkeypatch)
+	with monkeypatch.context() as walking:
+		on_folder_open(walking, disk, mount)
+		versions = _a_backup_for(job, control, vaultInfo=rv.get_vault_info(job.job_vault))
+	assert mounted, 'the walk never opened disk/'
+	assert 'Inner mounts unmounted during the comparison, keeping their last backed-up contents: disk/; dropped 1 backup entries' in lines
+	assert len(versions) == 2 and _read(os.path.join(versions[1], 'a.txt')) == 'changed'
+	assert not os.path.lexists(os.path.join(versions[1], 'disk', 'f.txt'))
+	assert tracked_inner_mounts(job) == []
+
+
+# the four cases of spec 4.2's VM test: on an ext4 loop image and the real mount monitor in the test VM, and on the fake_mount_table
+# fixture's table and monitor in Docker
+def _once_venues():
+	from tests import scratch_images
+	return [pytest.param('vm', marks=[pytest.mark.privileged, scratch_images.needs_ext4]), pytest.param('stand_in', marks=pytest.mark.inotify)]
+
+
+ONCE_VENUES = _once_venues()
+
+
+class _ADiskTheMonitorSees:
+	'''
+	disk/ of the monitored folder, a mount point the mount monitor sees a disk come to and go from, the disk holding f.txt; made unmounted,
+	with what disk/ holds of its own hidden while it is mounted. In the test VM ('vm') an ext4 loop image (tests/scratch_images.py, under
+	REVERB_SCRATCH) and the real monitor; else ('stand_in') a line of its own in the fake_mount_table fixture's table, which the monitor reads
+	and hands over as the kernel's, the disk's folder swapped in for disk/ at mount() and out at unmount().
+	'''
+	def __init__(self, request, job, venue):
+		self.venue, self.folder = venue, os.path.join(job.monitor, 'disk')
+		self.mounted = self.was_mounted = False
+		os.makedirs(self.folder, exist_ok=True)
+		if venue == 'vm':
+			from tests.scratch_images import LoopImage, SCRATCH
+			self.image = LoopImage(os.path.join(SCRATCH, 'inner-once'), 64, mount_point=self.folder, filesystem='ext4').__enter__()
+			try:
+				with open(os.path.join(self.folder, 'f.txt'), 'w', encoding='utf-8') as f:
+					f.write('f')
+				subprocess.check_call(['umount', self.folder])
+			except BaseException:
+				self.image.__exit__()
+				raise
+		else:
+			self.table = request.getfixturevalue('fake_mount_table')
+			self.disk, self.under = os.path.join(job.root, 'the-disk'), os.path.join(job.root, 'under-disk')
+			os.makedirs(self.disk)
+			with open(os.path.join(self.disk, 'f.txt'), 'w', encoding='utf-8') as f:
+				f.write('f')
+
+	def mount(self):
+		if self.venue == 'vm':
+			self.image.mount()
+		else:
+			os.rename(self.folder, self.under)
+			os.rename(self.disk, self.folder)
+			self.table.write(_mount_line(50, os.path.realpath(self.folder)))
+		self.mounted = self.was_mounted = True
+
+	def unmount(self):
+		if self.venue == 'vm':
+			subprocess.check_call(['umount', '-l', self.folder])
+		else:
+			self.table.write()
+			os.rename(self.folder, self.disk)
+			os.rename(self.under, self.folder)
+		self.mounted = False
+
+	def close(self):
+		if self.venue == 'vm':
+			self.image.__exit__()
+
+
+class _AJobsTwoThreads:
+	'''
+	A job's watcher and backuper as the daemon runs them, sharing one JobControl (control): the watcher held in a walk of its own for the
+	test's length (_a_watcher_held_in_its_walk()), so its subscription to the mount monitor alone takes the tables; the backuper given its
+	batches by the test (batch()), its first the start's full comparison, made here. armed is set from the first batch() on.
+	'''
+	def __init__(self, job, monkeypatch):
+		from tests.test_jobs import BATCH_THREAD, IdleFlag
+		self.job, self.armed, self.done = job, False, 0
+		self.control = rv.JobControl(job.job_name)
+		self.control.start_attempt()
+		self.backuper = None
+		self.watcher, self.release = _a_watcher_held_in_its_walk(monkeypatch, job.monitor, self.control)
+		try:
+			self.queue, self.lock, self.flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), IdleFlag()
+			real = rv.do_backup
+			def do_backup(*args, **kwargs):
+				try:
+					return real(*args, **kwargs)
+				finally:
+					self.done += 1
+			monkeypatch.setattr(rv, 'do_backup', do_backup)
+			self.backuper = threading.Thread(target=rv.backuper, args=(job.job_name, self.queue, self.lock, job.monitor, job.vault, 'N/A', self.flag),
+				kwargs=dict(job=self.control), daemon=True, name=BATCH_THREAD)
+			self.backuper.start()
+			self.wait_for(0, "the start's comparison")
+		except BaseException:
+			self.close()
+			raise
+
+	def wait_for(self, done:int, what:str):
+		'''Until the backuper's do_backup() returned after done of them and it waits for a batch again, or the job failed.'''
+		wait_until(lambda: self.control.failure is not None or (self.done > done and self.flag.idle.is_set()), timeout=30, message=f'{what} never ended')
+		assert self.control.failure is None, self.control.failure.reason
+
+	def batch(self, *events):
+		'''One batch of events (a full comparison with none), given once the backuper waits for one; returns once its do_backup() returned.'''
+		self.armed = True
+		done = self.done
+		self.flag.idle.clear()
+		with self.lock:
+			self.queue.read_wall_ns = time.time_ns()
+			for event in events or [rv.ChangeEvent(time.monotonic(), False, 'full_scan', self.job.monitor, None)]:
+				self.queue.append(event)
+		self.flag.set()
+		self.wait_for(done, 'the batch')
+
+	def close(self):
+		self.control.fail('test done')
+		self.release.set()
+		for thread in (self.backuper, self.watcher):
+			if thread is not None:
+				thread.join(timeout=10)
+				assert not thread.is_alive()
+
+
+def _modify(job, rel, text):
+	path = os.path.join(job.monitor, rel)
+	with open(path, 'w', encoding='utf-8') as f:
+		f.write(text)
+	return rv.ChangeEvent(time.monotonic(), False, 'modify', path, None)
+
+
+def _the_set_gets(threads, rel):
+	wait_until(lambda: rel in threads.control.inner_mounts_seen(), message=f'the monitor never handed over a table showing {rel}')
+
+
+@pytest.mark.parametrize('venue', ONCE_VENUES)
+def test_a_disk_mounted_after_a_batchs_look_and_gone_before_its_commit_is_remembered_with_what_was_copied(request, job, poll_fast, monkeypatch, venue):
+	# fails on eebe41e (no JobControl.inner_mounts_seen; and with a set no commit reads, the next version lacks disk/f.txt, with no line): disk/,
+	# a mount point in the monitored folder, gets a disk after a full comparison's look (its waits' table), so its walk meets the disk and its
+	# replay copies the disk's file; the disk goes once the replay is done, before the commit, whose table does not show it either. The
+	# watcher is held in a walk of its own: only its subscription takes the monitor's tables. The commit remembers disk/, and the next batch
+	# keeps its file, with the line
+	seed_monitor(job, {'a.txt': 'a', 'disk/': None})
+	disk = _ADiskTheMonitorSees(request, job, venue)
+	threads = None
+	try:
+		threads = _AJobsTwoThreads(job, monkeypatch)
+		real_backup, real_replay = rv.do_backup, rv.do_reverb_backup
+		def do_backup(*args, **kwargs):
+			if threads.armed and not disk.was_mounted:
+				disk.mount()
+				_the_set_gets(threads, 'disk/')
+			return real_backup(*args, **kwargs)
+		def do_reverb_backup(*args, **kwargs):
+			try:
+				return real_replay(*args, **kwargs)
+			finally:
+				if disk.mounted:
+					disk.unmount()
+		monkeypatch.setattr(rv, 'do_backup', do_backup)
+		monkeypatch.setattr(rv, 'do_reverb_backup', do_reverb_backup)
+		threads.batch()
+		assert disk.was_mounted and not disk.mounted
+		versions = committed_versions(job)
+		assert len(versions) == 2 and _read(os.path.join(versions[1], 'disk', 'f.txt')) == 'f'
+		assert tracked_inner_mounts(job) == ['disk/']
+		lines = _lines(monkeypatch)
+		threads.batch(_modify(job, 'a.txt', 'changed'))
+		versions = committed_versions(job)
+		assert 'Inner mounts not mounted, keeping their last backed-up contents: disk/' in lines
+		assert len(versions) == 3 and _read(os.path.join(versions[2], 'a.txt')) == 'changed'
+		assert _read(os.path.join(versions[2], 'disk', 'f.txt')) == 'f'
+	finally:
+		if threads is not None:
+			threads.close()
+		disk.close()
+
+
+@pytest.mark.parametrize('venue', ONCE_VENUES)
+def test_a_disk_mounted_during_a_comparisons_walk_and_gone_by_its_look_is_dropped_and_not_remembered(request, job, poll_fast, monkeypatch, venue):
+	# fails on eebe41e (no JobControl.inner_mounts_seen; and with a set the look does not read, the version holds the disk's file, which the
+	# next batch deletes): disk/ gets a disk as a full comparison's walk opens it, and the disk goes before the look after the walk. The look
+	# drops what the walk found under it; the version holds no row under it, and the commit does not remember it
+	from tests.test_jobs import BATCH_THREAD
+	seed_monitor(job, {'a.txt': 'a', 'disk/': None})
+	disk = _ADiskTheMonitorSees(request, job, venue)
+	threads = None
+	try:
+		threads = _AJobsTwoThreads(job, monkeypatch)
+		def mount():
+			if threads.armed and not disk.was_mounted and threading.current_thread().name == BATCH_THREAD:
+				disk.mount()
+				_the_set_gets(threads, 'disk/')
+		real_look = rv.drop_unmounted_entries
+		def look(*args, **kwargs):
+			if disk.mounted:
+				disk.unmount()
+			return real_look(*args, **kwargs)
+		monkeypatch.setattr(rv, 'drop_unmounted_entries', look)
+		on_folder_open(monkeypatch, disk.folder, mount)
+		lines = _lines(monkeypatch)
+		threads.batch(_modify(job, 'a.txt', 'changed'), rv.ChangeEvent(time.monotonic(), False, 'full_scan', job.monitor, None))
+		assert disk.was_mounted and not disk.mounted
+		assert any(line.startswith('Inner mounts unmounted during the comparison, keeping their last backed-up contents: disk/; dropped ') for line in lines), lines
+		versions = committed_versions(job)
+		assert len(versions) == 2 and _read(os.path.join(versions[1], 'a.txt')) == 'changed'
+		assert not os.path.lexists(os.path.join(versions[1], 'disk', 'f.txt'))
+		assert tracked_inner_mounts(job) == []
+	finally:
+		if threads is not None:
+			threads.close()
+		disk.close()
+
+
+@pytest.mark.parametrize('venue', ONCE_VENUES)
+def test_a_disk_mounted_and_gone_during_a_batchs_waits_is_not_remembered(request, job, poll_fast, monkeypatch, venue):
+	# fails on eebe41e (no JobControl.inner_mounts_seen): disk/ gets a disk during a batch's waits, which goes before the waits' look: no walk
+	# meets it. The set holds disk/ at the commit, but the version holds no row under it: not remembered
+	from tests.test_jobs import BATCH_THREAD
+	seed_monitor(job, {'a.txt': 'a', 'disk/': None})
+	disk = _ADiskTheMonitorSees(request, job, venue)
+	threads = None
+	try:
+		threads = _AJobsTwoThreads(job, monkeypatch)
+		real_wait = rv.wait_for_path
+		def wait_for_path(*args, **kwargs):
+			if threads.armed and not disk.was_mounted and kwargs.get('table') is not None and threading.current_thread().name == BATCH_THREAD:
+				disk.mount()
+				_the_set_gets(threads, 'disk/')
+				disk.unmount()
+			return real_wait(*args, **kwargs)
+		monkeypatch.setattr(rv, 'wait_for_path', wait_for_path)
+		threads.batch(_modify(job, 'a.txt', 'changed'))
+		assert disk.was_mounted and not disk.mounted
+		versions = committed_versions(job)
+		assert len(versions) == 2 and _read(os.path.join(versions[1], 'a.txt')) == 'changed'
+		assert 'disk/' in threads.control.inner_mounts_seen()
+		assert tracked_inner_mounts(job) == []
+	finally:
+		if threads is not None:
+			threads.close()
+		disk.close()
+
+
+@pytest.mark.parametrize('venue', ONCE_VENUES)
+def test_a_disk_mounted_and_gone_between_two_batches_is_not_remembered(request, job, poll_fast, monkeypatch, venue):
+	# fails on eebe41e (no JobControl.inner_mounts_seen): disk/, a folder with a file of its own (so the version holds rows under it), gets a
+	# disk while the backuper waits for a batch, which goes before the batch comes. The backuper empties the set right before the batch's
+	# waits: the commit does not remember disk/
+	seed_monitor(job, {'a.txt': 'a', 'disk/own.txt': 'o'})
+	disk = _ADiskTheMonitorSees(request, job, venue)
+	threads = None
+	try:
+		threads = _AJobsTwoThreads(job, monkeypatch)
+		disk.mount()
+		_the_set_gets(threads, 'disk/')
+		disk.unmount()
+		threads.batch(_modify(job, 'a.txt', 'changed'))
+		versions = committed_versions(job)
+		assert len(versions) == 2 and _read(os.path.join(versions[1], 'a.txt')) == 'changed'
+		assert _read(os.path.join(versions[1], 'disk', 'own.txt')) == 'o'
+		assert 'disk/' not in threads.control.inner_mounts_seen()
+		assert tracked_inner_mounts(job) == []
+	finally:
+		if threads is not None:
+			threads.close()
+		disk.close()

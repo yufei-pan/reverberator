@@ -640,6 +640,9 @@ class JobControl:
 		self._writing = threading.Lock()
 		self._published = 0
 		self._written = 0
+		# the inner mount points (folder rels ending with /) every mount table the monitor read showed since the backuper emptied it, right
+		# before a batch's waits: a disk mounted and gone between the tables a batch reads itself ( note_inner_mounts(), do_backup() )
+		self._inner_mounts_seen = set()
 
 	def start_attempt(self):
 		with self._lock:
@@ -706,6 +709,25 @@ class JobControl:
 			self._waits = [wait for wait in self._waits if wait[0] is not token]
 			record = self._publish()
 		self._write(record)
+
+	def note_inner_mounts(self, rels):
+		'''
+		Add rels, the job's inner mount points (folder rels ending with /) in a mount table the monitor read, to the set its backups
+		read (inner_mounts_seen()). The watcher's subscription calls it with each table, on the monitor's thread, which must not block.
+		'''
+		if rels:
+			with self._lock:
+				self._inner_mounts_seen.update(rels)
+
+	def clear_inner_mounts_seen(self):
+		'''Empty the set: the backuper does right before a batch's waits, and a first version right before it reads the table again.'''
+		with self._lock:
+			self._inner_mounts_seen.clear()
+
+	def inner_mounts_seen(self) -> set:
+		'''A copy of the set: the inner mount points every table showed since it was emptied, whether mounted still or not.'''
+		with self._lock:
+			return set(self._inner_mounts_seen)
 
 	def _publish(self) -> tuple:
 		'''
@@ -3302,6 +3324,12 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	def store_mount_table(mount_table):
 		with mount_table_lock:
 			latest_mount_table[0] = mount_table
+		if job is not None:
+			# the loop takes the newest table alone, but the job's backups need the inner mounts of each: a disk mounted and gone between the
+			# tables a batch reads itself, which a walk or copy of the batch may have met ( JobControl.note_inner_mounts(), do_backup() ). On
+			# the monitor's thread, which a subscriber must not block: string work alone, from the root resolved above and the pool's disks
+			# the loop read last
+			job.note_inner_mounts(inner_mount_rels(mount_table, root_real, None if skip_list is None else skip_list.skips, pool=pool_seen[0], resolved=True))
 	irm = inotify_usage(irm)
 	irm.increaseUserInstances()
 	# the kernel reads its queue limit only when an instance is made: settle() removes at most half of this one's at a time
@@ -4213,11 +4241,12 @@ def mount_holding(mount_table:list, path:str):
 	# the mount id makes a fingerprint the one of a single mount
 	return next(point for point, mount in mount_table if mount == fingerprint), os.fsdecode(fingerprint[3])
 
-def inner_mount_points(mount_table:list, monitor_path:str, *, pool:'PoolState | None') -> list:
+def inner_mount_points(mount_table:list, monitor_path:str, *, pool:'PoolState | None', resolved:bool = False) -> list:
 	'''
 	The mount points in mount_table (as parse_mount_table gives it) strictly under monitor_path once resolved, sorted. With
 	pool, the pool_state() of the mergerfs pool holding monitor_path, also each mount under a disk of the pool below the
-	path's place on it, as the pool shows it (pool_inner_mounts()).
+	path's place on it, as the pool shows it (pool_inner_mounts()). With resolved, monitor_path is resolved already
+	(os.path.realpath()), so nothing here asks the filesystem: the watcher's subscription, on the monitor's thread.
 
 	Examples:
 		>>> table = [('/', ('1',)), ('/tmp/reverb_doctest/m', ('2',)), ('/tmp/reverb_doctest/m/disk', ('3',)),
@@ -4232,7 +4261,7 @@ def inner_mount_points(mount_table:list, monitor_path:str, *, pool:'PoolState | 
 		>>> inner_mount_points([('/', ('1',)), ('/tmp/reverb_doctest/d1/m/sub', ('9',))], '/tmp/reverb_doctest/pool/m', pool=pool)
 		['/tmp/reverb_doctest/pool/m/sub']
 	'''
-	root = os.path.realpath(monitor_path)
+	root = monitor_path if resolved else os.path.realpath(monitor_path)
 	prefix = root.rstrip('/') + '/'
 	points = {mount_point for mount_point, _ in mount_table if mount_point != root and mount_point.startswith(prefix)}
 	if pool is not None:
@@ -4989,10 +5018,11 @@ def skips_folder_or_parent(skip, rel:str) -> bool:
 	parts = rel.rstrip('/').split('/')
 	return any(skip('/'.join(parts[:depth]) + '/') for depth in range(1, len(parts) + 1))
 
-def inner_mount_rels(mount_table:list, monitor_path:str, skip = None, *, pool:'PoolState | None') -> set:
+def inner_mount_rels(mount_table:list, monitor_path:str, skip = None, *, pool:'PoolState | None', resolved:bool = False) -> set:
 	'''
 	The inner mount points in mount_table, as folder rels of monitor_path, but those skip leaves out or that are in a
-	folder it leaves out. With pool, those under a disk of the pool too (inner_mount_points()).
+	folder it leaves out. With pool, those under a disk of the pool too (inner_mount_points()). With resolved, monitor_path
+	is resolved already, and only string work is done (inner_mount_points()).
 
 	Examples:
 		>>> table = [('/', ('1',)), ('/tmp/reverb_doctest/m/disk', ('2',)), ('/tmp/reverb_doctest/m/a/usb', ('3',))]
@@ -5001,8 +5031,8 @@ def inner_mount_rels(mount_table:list, monitor_path:str, skip = None, *, pool:'P
 		>>> sorted(inner_mount_rels(table, '/tmp/reverb_doctest/m', lambda rel: rel == 'a/', pool=None))
 		['disk/']
 	'''
-	real_root = os.path.realpath(monitor_path)
-	rels = {os.path.relpath(mount_point, real_root) + '/' for mount_point in inner_mount_points(mount_table, monitor_path, pool=pool)}
+	real_root = monitor_path if resolved else os.path.realpath(monitor_path)
+	rels = {os.path.relpath(mount_point, real_root) + '/' for mount_point in inner_mount_points(mount_table, real_root, pool=pool, resolved=True)}
 	return {rel for rel in rels if not skips_folder_or_parent(skip, rel)}
 
 def inner_folder_look(folder:str):
@@ -5098,12 +5128,13 @@ def report_paused_places(job_name:str, monitor_path:str, alerts:dict) -> None:
 				line += f' (to retire the inner disk instead, whose files then leave the new versions, give {place} files of its own or remove it)'
 			job_log(job_name, line)
 
-def inner_mounts_to_remember(monitor_path:str, remembered:list, paused:set, *mount_tables, skip = None, pool:'PoolState | None') -> list:
+def inner_mounts_to_remember(monitor_path:str, remembered:list, paused:set, *mount_tables, skip = None, pool:'PoolState | None', seen:set = frozenset()) -> list:
 	'''
 	The inner mount points a backup records with its committed state: those mounted in any of mount_tables, the paused
-	ones, and the remembered ones inside a paused folder, which went away with its disk. Nothing is forgotten when no
-	table could be read. Those skip leaves out, or that are in a folder it leaves out, are not recorded. With pool, those
-	under a disk of the pool count as mounted (inner_mount_points()).
+	ones, and the remembered ones inside a paused folder, which went away with its disk; and seen, those the caller keeps
+	from the monitor's tables (do_backup()), however the tables went. Nothing is forgotten when no table could be read.
+	Those skip leaves out, or that are in a folder it leaves out, are not recorded. With pool, those under a disk of the
+	pool count as mounted (inner_mount_points()).
 
 	Examples:
 		>>> table = [('/', ('1',)), ('/tmp/reverb_doctest/m/new', ('2',))]
@@ -5113,11 +5144,15 @@ def inner_mounts_to_remember(monitor_path:str, remembered:list, paused:set, *mou
 		['retired/']
 		>>> inner_mounts_to_remember('/tmp/reverb_doctest/m', ['old/', 'old/inner/'], {'old/'}, table, skip=lambda rel: rel in ('new/', 'old/inner/'), pool=None)
 		['old/']
+		>>> inner_mounts_to_remember('/tmp/reverb_doctest/m', ['retired/'], set(), table, pool=None, seen={'gone/'})
+		['gone/', 'new/']
+		>>> inner_mounts_to_remember('/tmp/reverb_doctest/m', ['retired/'], set(), [], pool=None, seen={'gone/'})
+		['gone/', 'retired/']
 	'''
 	tables = [table for table in mount_tables if table]
 	if not tables:
-		return sorted(rel for rel in remembered if not skips_folder_or_parent(skip, rel))
-	kept = set(paused)
+		return sorted(rel for rel in set(remembered) | seen if not skips_folder_or_parent(skip, rel))
+	kept = set(paused) | seen
 	for table in tables:
 		kept |= inner_mount_rels(table, monitor_path, skip, pool=pool)
 	kept.update(rel for rel in remembered if any(rel.startswith(folder) for folder in paused))
@@ -5716,6 +5751,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		vaultInfo = scanned
 		# to_process: ChangeEventQueue of ChangeEvent(monotonic_time, is_dir, event, path, moved_from), oldest first
 		while running():
+			# the inner mounts the monitor's tables show the job from here on, the look whose table the batch takes among them: one seen and
+			# gone before it no walk of the batch can meet ( JobControl.inner_mounts_seen(), do_backup() ). Emptied before the look rather
+			# than after it, so no mount can come between the two
+			if job is not None:
+				job.clear_inner_mounts_seen()
 			# the look the batch's waits read last (a Look: the mount table and the fstab points read with it): one look checks
 			# the vault's disk, the monitored path's, the pools and the batch's inner mounts, a wait that polls again reading both
 			# live ( wait_for_path() ), so no table the batch takes was read before a wait, and fstab is read once a batch
@@ -6420,7 +6460,7 @@ def log_events_to_journal(backup_entries:dict,journal_path:str):
 	lines = [entry_row(path,entry) for path,entry in backup_entries.items()]
 	TSVZ.appendLinesTabularFile(journal_path,lines,header = BACKUP_JOURNAL_HEADER,createIfNotExist = True,verifyHeader = True,strict=False,teeLogger=tl)
 
-def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, root_mount, remembered_mounts:list, mount_table:list, skip, paused:set, walk:str, first_version:bool = False, *, pool:'PoolState | None') -> tuple:
+def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, root_mount, remembered_mounts:list, mount_table:list, skip, paused:set, walk:str, first_version:bool = False, *, pool:'PoolState | None', seen:set = frozenset()) -> tuple:
 	'''
 	After a walk of the monitored tree, or the wait for the job's locks that follows a comparison (named by walk in the
 	log): a disk unmounted meanwhile was walked as the empty folder it left, or is gone now, so what the batch found under
@@ -6430,11 +6470,13 @@ def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, 
 	which copied as it went and keeps no last copy under such a disk: backup_entries is empty, and the line says the walk
 	left out what it had not reached under it. pool, the batch's pool_state() of monitor_path, brings in the mounts under
 	the pool's disks (inner_mount_points()), and the look at each disk's place (paused_inner_mounts()), whose NOT BACKED UP
-	line the next batch's start logs. Returns (paused with the inner mounts that went away added, the table read now).
+	line the next batch's start logs. seen, the inner mounts the monitor's tables showed the job since the batch's waits
+	(JobControl.inner_mounts_seen()), are looked at too: a disk mounted during the walk and gone by this look is in neither
+	table. Returns (paused with the inner mounts that went away added, the table read now).
 	'''
 	walked_table = current_mount_table()
 	check_monitored_mount(monitor_path,walked_table,root_mount)
-	seen_mounts = sorted(set(remembered_mounts) | inner_mount_rels(mount_table,monitor_path,skip,pool=pool))
+	seen_mounts = sorted(set(remembered_mounts) | inner_mount_rels(mount_table,monitor_path,skip,pool=pool) | seen)
 	unmounted = paused_inner_mounts(monitor_path,seen_mounts,walked_table,skip,pool=pool) - paused
 	if unmounted:
 		dropped = drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in unmounted])
@@ -6536,6 +6578,10 @@ def do_backup(backup_entries:dict,
 			if not locks.take():
 				return VaultInfo({}, 0, 0) if vaultInfo is None else vaultInfo, manifest, False
 			vaultInfo = get_vault_info(job_vault_path=job_vault,manifest=manifest)
+			# the table read here is the batch's look: what the monitor's tables showed before it, seen and gone during the wait for the
+			# locks or the scan, no walk of this backup can meet ( JobControl.inner_mounts_seen() )
+			if job is not None:
+				job.clear_inner_mounts_seen()
 			mount_table = current_mount_table()
 		# inner mounts the backup has seen and that are unmounted now are paused: every walk below leaves them out, and
 		# they keep what the vault holds for them
@@ -6556,6 +6602,24 @@ def do_backup(backup_entries:dict,
 			backuperTeeLogToTl(job_name,f'Inner mounts not mounted, keeping their last backed-up contents: {", ".join(sorted(paused))}')
 		report_paused_places(job_name,monitor_path,alerts)
 		walk_skip = skip_paused(skip,paused)
+		def mounts_seen() -> 'set | frozenset':
+			# the inner mounts the monitor's tables showed the job since the batch's waits (JobControl.inner_mounts_seen()): a disk mounted
+			# and gone between the tables this backup reads itself, whose files a walk or copy may have met. read anew at each look after a
+			# walk and at the commit; none with no job (tests, outside the daemon), as before
+			return frozenset() if job is None else job.inner_mounts_seen()
+		def to_remember(*tables) -> list:
+			# the inner mounts the commit records ( inner_mounts_to_remember() ), with the set. a mount only the set holds, in no table here
+			# and not remembered, whether as itself or as the folder a look paused for it, is kept only where the manifest, as this commit
+			# leaves it, holds a row under it: a walk or copy met its disk, and the version holds its files, which the next batch keeps by
+			# pausing its empty folder; one no walk met (a stick in and out during a wait) is not paused for good with the matched time held
+			seen = mounts_seen()
+			lone = (seen | paused) - set(remembered_mounts)
+			if lone:
+				for table in tables:
+					lone -= inner_mount_rels(table,monitor_path,skip,pool=pool)
+				# one query each, of those left (usually none)
+				lone = {rel for rel in lone if not manifest.has_rows_under(rel)}
+			return inner_mounts_to_remember(monitor_path,remembered_mounts,paused - lone,*tables,skip=skip,pool=pool,seen=seen - lone)
 		if log_journal:
 			journalPath = os.path.join(job_vault,'journal.tsv')
 			log_to_journal(journalPath,monitor_path,f'start_reverb_backup_{len(backup_entries)}_enties',job_vault)
@@ -6651,7 +6715,7 @@ def do_backup(backup_entries:dict,
 						copy_file_meta(monitorEntry,backupEntryPath,unsynced)
 					# an inner disk unmounted while the walk and its copies ran left out what the walk had not reached under it: it
 					# is paused, so the commit holds the matched time and remembers it, and a comparison with it back copies the rest
-					paused, walked_table = drop_unmounted_entries({},job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,"first version's walk",first_version=True,pool=pool)
+					paused, walked_table = drop_unmounted_entries({},job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,"first version's walk",first_version=True,pool=pool,seen=mounts_seen())
 			finally:
 				# however the backup ends, no copy is left writing into this version. a copy finish_copies did not reach
 				# means this V0 is not committed: the whole folder is removed as an orphan ( by the job's next vault scan ), so unlinking each
@@ -6709,7 +6773,7 @@ def do_backup(backup_entries:dict,
 					backuperTeeLogToTl(job_name,f'The comparison of {tree} was interrupted: the next attempt finishes it',error=True)
 					return vaultInfo, manifest, False
 				backup_entries = rolled
-				paused, _ = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'comparison',pool=pool)
+				paused, _ = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'comparison',pool=pool,seen=mounts_seen())
 				# the cut batch may have left anything in the tree, whose root is always real in the previous version: the
 				# verification compares and sweeps all of it, through the writer
 				touched = TouchedScopes([''],[])
@@ -6731,7 +6795,7 @@ def do_backup(backup_entries:dict,
 					backup_entries.clear()
 					backuperTeeLogToTl(job_name, 'Delta generation interrupted; not creating a new version', error=True)
 					return VaultInfo(vault_info_dict, vault_size, vault_inodes), manifest, False
-				paused, walked_table = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'comparison',pool=pool)
+				paused, walked_table = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'comparison',pool=pool,seen=mounts_seen())
 				all_drop_out()
 				if log_journal:
 					log_to_journal(journalPath,monitor_path,f'delta_generated_{len(backup_entries)}_differences',monitor_path)
@@ -6742,7 +6806,7 @@ def do_backup(backup_entries:dict,
 				# no differences after a complete walk, or none left outside paused folders: the tree matches the
 				# manifest under this skip list, if every disk of both pools was there all along
 				pool_guard.require()
-				remember = inner_mounts_to_remember(monitor_path,remembered_mounts,paused,mount_table,current_mount_table() if walked_table is None else walked_table,skip=skip,pool=pool)
+				remember = to_remember(mount_table,current_mount_table() if walked_table is None else walked_table)
 				# the job vault's file holds the set too, for a vault database lost later ( remembered_inner_mounts() ); written first,
 				# so a file that cannot be written leaves no transaction open. no flush follows, so the file syncs its own folder
 				# when it is written ( keep_inner_mounts_file() )
@@ -6773,7 +6837,7 @@ def do_backup(backup_entries:dict,
 			# it always commits
 			paused_before_the_look = paused
 			try:
-				paused, walked_table = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'wait for the locks',pool=pool)
+				paused, walked_table = drop_unmounted_entries(backup_entries,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'wait for the locks',pool=pool,seen=mounts_seen())
 			except JobFailure:
 				if tree is not None:
 					manifest.rollback()
@@ -6841,7 +6905,7 @@ def do_backup(backup_entries:dict,
 			def recheck_mounts(fixes):
 				# the verification walked the tree too: the commit reads the table again after it
 				nonlocal paused
-				paused, _ = drop_unmounted_entries(fixes,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'verification',pool=pool)
+				paused, _ = drop_unmounted_entries(fixes,job_name,monitor_path,root_mount,remembered_mounts,mount_table,skip,paused,'verification',pool=pool,seen=mounts_seen())
 			applied = []
 			do_reverb_backup(backup_entries,backup_folder,only_sync_attributes,manifest,monitor_path,writer,skip_list,job_name,reported,
 				touched=touched,paused=paused,verified=verified,recheck_mounts=recheck_mounts,pool_guard=pool_guard,unsynced=unsynced,unmarked=unmarked,
@@ -6890,7 +6954,7 @@ def do_backup(backup_entries:dict,
 		manifest.set_skip_fingerprint(skip_list.fingerprint if skip_list is not None else '')
 		# a disk mounted while this backup copied is in the version and is remembered too, so the table is read now, after the
 		# copy phase ( a full comparison's verification does not run, so no read since the last walk would show it )
-		remember = inner_mounts_to_remember(monitor_path,remembered_mounts,paused,mount_table,current_mount_table(),skip=skip,pool=pool)
+		remember = to_remember(mount_table,current_mount_table())
 		# the inner mounts it remembers go into the job vault's file, which a manifest lost later is read with
 		# ( remembered_inner_mounts() ), and the version's folder keeps the monitored root's metadata as of this batch, in a record
 		# that leaves the set to that file, so the file is written first. both are written before the commit, as the version's
@@ -10824,6 +10888,11 @@ class VaultManifest:
 		'''Whether a row strictly under folder that is no folder's has no record yet, so size_under() would count it as no bytes.'''
 		folder = storable_name(folder.rstrip('/') + '/')
 		return self.conn.execute("SELECT 1 FROM entries WHERE path > ? AND path < ? AND kind IS NULL AND substr(path, -1) != '/' LIMIT 1", (folder, folder_range_end(folder))).fetchone() is not None
+
+	def has_rows_under(self, folder:str) -> bool:
+		'''Whether a row is strictly under folder: one range query that stops at the first, for an inner mount only the monitor's tables showed (do_backup()).'''
+		folder = storable_name(folder.rstrip('/') + '/')
+		return self.conn.execute('SELECT 1 FROM entries WHERE path > ? AND path < ? LIMIT 1', (folder, folder_range_end(folder))).fetchone() is not None
 
 	def clear_seen(self):
 		self.conn.execute('DELETE FROM temp.seen')

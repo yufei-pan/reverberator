@@ -1017,17 +1017,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the restore looks at its target's filesystem once per sync, as round 0.55.6 chose (one stat a sync).
 - **Revisit when:** the round after 0.55.6: look at it once per batch of copies, and stop there.
 
-### A disk mounted and unmounted inside the tree within one backup is taken for emptied
-
-- **Kind:** deferred.
-- **What the operator sees:** a disk mounted inside the monitored tree after a backup began and unmounted again before
-  that backup commits is in neither mount table the backup reads (after its locks, and at its commit), so the job does
-  not remember it: the version may hold its files (a walk or copy met them while it was mounted), and the next backup
-  takes its empty folder for emptied: the next version lacks those files (older versions keep them), with no `Inner
-  mounts not mounted` line. Found by round 0.55.6's review, reasoned from the code, not run.
-- **Why:** the inner mounts a backup remembers come from the mount tables it reads; none is read between them.
-- **Revisit when:** the round after 0.55.6: remember a mount the backup's walks or copies met too.
-
 ### A link given back after a cut can lose its text to a power cut on f2fs
 
 - **Kind:** deferred.
