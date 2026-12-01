@@ -373,9 +373,13 @@ def test_delta_generation_with_bad_names(job, poll_fast):
 	rows, meta = contents(job)
 	os.remove(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME))
 	write_schema_1(job, [row[:10] for row in rows], {key: value for key, value in meta if key != 'schema'})
+	root_times = os.lstat(job.monitor)
 	put(job.monitor, b'bad\xff.txt', 'bad')
 	put(job.monitor, b'sub/x\xfe', 'nested')
 	put(job.monitor, b'd\xff/y\xfd', 'deeper')
+	# the top folder's mtime put back: where its record is kept (as root keeps it), the full comparison's version also names the root for a
+	# moved mtime, as it names every folder (spec 8), and this test is of the names
+	os.utime(job.monitor, ns=(root_times.st_atime_ns, root_times.st_mtime_ns))
 	entries = OrderedDict()
 	rv.delta_generate_backup_entries(entries, latest_version(job), job.monitor, paused=frozenset()).close()
 	assert schema(job) == rv.VaultManifest.SCHEMA
