@@ -6289,12 +6289,14 @@ def do_backup(backup_entries:dict,
 					pool_guard.poll()
 					# a folder's rel ends with /, which makes its path a byte longer than the rule measured
 					backupEntryPath = os.path.join(backup_folder,relativePath.rstrip('/'))
-					manifest.add(relativePath,dirty=True)
 					if isDir:
+						manifest.add(relativePath,dirty=True)
 						os.makedirs(backupEntryPath,exist_ok=True)
 						folders.append((monitorEntry,backupEntryPath))
-					else:
-						cp_af_copy_path(monitorEntry,backupEntryPath,mcae,pending)
+					elif cp_af_copy_path(monitorEntry,backupEntryPath,mcae,pending):
+						# a file's row is made only once its copy is queued: nothing is when its source went since the walk listed it ( a short
+						# lived file ), and a row for a file the version lacks would be committed as unverified
+						manifest.add(relativePath,dirty=True)
 				for rel in too_long:
 					report_path_too_long(job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False)
 				# copies still running must stop writing before a failed root orphans this version

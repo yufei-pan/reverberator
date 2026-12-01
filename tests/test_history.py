@@ -1271,3 +1271,20 @@ def test_a_file_the_verification_copies_with_its_folder_whose_copy_is_never_queu
 	assert len(backup(job, ('a', 'modify'), touched=rv.TouchedScopes(['d/'], []))) == 2
 	assert ('create', os.path.join(job.monitor, 'd/f')) not in listed_rows(job)
 	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'd/f'))
+
+
+def test_a_file_gone_when_the_first_version_copies_it_leaves_no_row(job, monkeypatch):
+	# fails on d24d79c: the first version's walk added z's row before cp_af_copy_path() and ignored its answer, which was False ( z gone between the
+	# walk's look and cp's: a short lived file ): the row stayed, dirty, for a file the version lacks, and the commit kept it as UNVERIFIED. The
+	# row of a file is made only once its copy is queued, as the replay's three sites do; a folder keeps its add
+	seed_monitor(job, {'a': 'a', 'z': 'z', 'd/': None})
+	path = os.path.join(job.monitor, 'z')
+	real = rv.cp_af_copy_path
+	def gone_at_the_copy(source_path, *args, **kwargs):
+		if source_path == path and os.path.lexists(path):
+			os.remove(path)
+		return real(source_path, *args, **kwargs)
+	monkeypatch.setattr(rv, 'cp_af_copy_path', gone_at_the_copy)
+	assert len(run_backup(job)) == 1
+	assert row_there(job, 'a') and row_there(job, 'd/')
+	assert not row_there(job, 'z') and not os.path.lexists(os.path.join(versions(job)[-1].path, 'z'))
