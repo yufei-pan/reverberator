@@ -2,11 +2,12 @@ import contextlib
 import errno
 import os
 import shutil
+import stat
 import threading
 import time
 import pytest
 import reverberator as rv
-from tests.harness import deep_tree, listed_folder, on_folder_open, run_backup, seed_monitor, wait_until
+from tests.harness import change_list_of, committed_versions, deep_tree, listed_folder, on_folder_open, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_rule
 
 pytestmark = pytest.mark.inotify
 
@@ -1138,3 +1139,185 @@ def test_with_debug_the_event_name_line_is_logged(job, poll_fast, monkeypatch):
 	# pin: with DEBUG, the same chmod logs it once
 	monkeypatch.setattr(rv, 'DEBUG', True)
 	assert _lines_after_chmod_of_a_watched_folder(job, monkeypatch).count('Event name not found, ignoring event') == 1
+
+
+# ---- round 0.55.7, spec 8: the monitored folder's own metadata makes a version ----------------------------------------------------
+
+@contextlib.contextmanager
+def _a_running_job(job, monkeypatch):
+	'''
+	The job's watcher and backuper as the daemon runs them, on one queue, at a 0.2 s quiet hand-over, on the vault the test made: ready
+	once the watches are in place and the start's full comparison has ended. Yields the touched scopes of each do_backup() call that
+	returned, the start's (None) first.
+	'''
+	queue, lock, flag, watching = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(), threading.Event()
+	backups = []
+	real = rv.do_backup
+	def do_backup(*args, **kwargs):
+		try:
+			return real(*args, **kwargs)
+		finally:
+			backups.append(kwargs.get('touched'))
+	monkeypatch.setattr(rv, 'do_backup', do_backup)
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	watcher = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=job.monitor, to_process=queue, to_process_lock=lock,
+		to_process_flag=flag, irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0.2, watching=watching), daemon=True)
+	backuper = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+		kwargs=dict(job=control), daemon=True)
+	watcher.start()
+	try:
+		wait_until(watching.is_set, message='watches not in place')
+		backuper.start()
+		wait_until(lambda: len(backups) == 1, message="the start's comparison did not end")
+		yield backups
+	finally:
+		rv.GREEN_LIGHT.clear()
+		if backuper.ident is not None:
+			backuper.join(timeout=10)
+		watcher.join(timeout=5)
+		rv.GREEN_LIGHT.set()
+	assert not backuper.is_alive() and not watcher.is_alive()
+
+
+def _the_roots_batch(backups):
+	'''Whether a batch whose events named the monitored root (TouchedScopes.root) has been backed up.'''
+	return any(getattr(touched, 'root', False) for touched in backups[1:])
+
+
+def _rows(version):
+	return [(row.event, row.path) for row in rv.iter_change_list(change_list_of(version))]
+
+
+ROOT_CHANGED = "The monitored folder's own metadata changed: making a version of it"
+
+
+def _record_listed(monkeypatch, store):
+	'''os.listxattr giving the record's name too for a folder root_meta_store() keeps one for, as root lists trusted.*, so a restore finds it.'''
+	real = os.listxattr
+	def listxattr(path, *args, **kwargs):
+		names = real(path, *args, **kwargs)
+		return names + [rv.ROOT_META_XATTR] if os.path.realpath(path) in store else names
+	monkeypatch.setattr(os, 'listxattr', listxattr)
+
+
+@pytest.mark.parametrize('change', ['chmod', 'touch', 'setfattr'])
+def test_a_change_of_the_roots_own_metadata_alone_makes_a_version_holding_it(job, poll_fast, monkeypatch, tmp_path, capsys, change):
+	# fails on 68cdc43: the watcher dropped the root's own nameless attrib (no other watch is told of it), so nothing came of the change: no
+	# version. Now that batch, with no entry, checks the root against the newest version's record and makes a version with no entries, its
+	# record holding the change, one INFO line, and one 'attrib' row for the monitored path ending with /; a whole-job restore of it gives the
+	# top folder the new mode
+	from tests.test_restore_in_place import root_meta_store
+	from tests.test_restore_lock import _logged_lines
+	from tests.test_restore import restore, destination
+	store, writes = root_meta_store(monkeypatch)
+	if change == 'setfattr':
+		from tests.test_moves_then_changes import user_xattrs_or_skip
+		user_xattrs_or_skip(job.monitor)
+	seed_monitor(job, {'a.txt': 'a', 'sub/b.txt': 'b'})
+	v0 = run_backup(job)[-1]
+	lines = _logged_lines(monkeypatch)
+	with _a_running_job(job, monkeypatch) as backups:
+		if change == 'chmod':
+			os.chmod(job.monitor, 0o750)
+		elif change == 'touch':
+			os.utime(job.monitor, ns=(10 ** 18, 10 ** 18))
+		else:
+			os.setxattr(job.monitor, 'user.top', b'1')
+		versions = wait_for_committed_count(job, 2)
+		assert _the_roots_batch(backups)
+	assert len(versions) == 2 and versions[0] == v0
+	record = rv.load_root_meta(versions[1])
+	assert {'chmod': record.mode == 0o750, 'touch': record.mtime_ns == 10 ** 18, 'setfattr': record.xattrs.get('user.top') == b'1'}[change]
+	assert lines.count(ROOT_CHANGED) == 1
+	assert _rows(versions[1]) == [('attrib', job.monitor + '/')]
+	assert open(os.path.join(versions[1], 'sub', 'b.txt')).read() == 'b'
+	if change != 'chmod':
+		return
+	write_rule(job)
+	out = destination(tmp_path)
+	_record_listed(monkeypatch, store)
+	code, stdout, err = restore(tmp_path, capsys, job.monitor + '/', out, '--version', '1')
+	assert code == 0, err
+	top = os.path.join(out, os.path.basename(job.monitor))
+	assert stat.S_IMODE(os.lstat(top).st_mode) == 0o750 and os.lstat(top).st_mtime_ns == record.mtime_ns
+
+
+def test_a_chmod_of_the_root_and_its_reversal_in_one_batch_make_no_version(job, poll_fast, monkeypatch):
+	# fails on 68cdc43 by its wait: the root's own attrib never reached a batch. Now the batch reaches a backup, which finds the root as its
+	# record holds it (a chmod moves no mtime) and makes no version, with no line of a change
+	from tests.test_restore_in_place import root_meta_store
+	from tests.test_restore_lock import _logged_lines
+	root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	mode = stat.S_IMODE(os.lstat(job.monitor).st_mode)
+	run_backup(job)
+	lines = _logged_lines(monkeypatch)
+	with _a_running_job(job, monkeypatch) as backups:
+		def both():
+			os.chmod(job.monitor, 0o700)
+			os.chmod(job.monitor, mode)
+		_in_one_read(monkeypatch, both)
+		wait_until(lambda: _the_roots_batch(backups), message="the root's batch was not backed up")
+	assert len(committed_versions(job)) == 1
+	assert ROOT_CHANGED not in lines and 'No differences after delta; skipping new version' in lines
+
+
+def test_a_file_made_and_removed_in_the_root_makes_no_version(job, poll_fast, monkeypatch):
+	# pin: a create and a delete in the top folder move its mtime but raise only named events, so the batch is not the root's: its places are
+	# compared and nothing differs, and the root's mtime, which the batch's comparison leaves out as it leaves every folder's, makes no version
+	from tests.test_restore_in_place import root_meta_store
+	from tests.test_restore_lock import _logged_lines
+	root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	before = os.lstat(job.monitor).st_mtime_ns
+	lines = _logged_lines(monkeypatch)
+	with _a_running_job(job, monkeypatch) as backups:
+		def made_and_removed():
+			with open(os.path.join(job.monitor, 'brief.txt'), 'w') as f:
+				f.write('x')
+			os.remove(os.path.join(job.monitor, 'brief.txt'))
+		_in_one_read(monkeypatch, made_and_removed)
+		wait_until(lambda: len(backups) == 2, message='the batch was not backed up')
+	assert backups[1] is not None and not _the_roots_batch(backups)
+	assert os.lstat(job.monitor).st_mtime_ns != before
+	assert len(committed_versions(job)) == 1 and ROOT_CHANGED not in lines
+
+
+def _a_pool_vault_whose_disk_is_longer(job, fake_pool, surplus):
+	'''
+	job's vault on a mergerfs pool of the fake_pool fixture whose one disk's path is surplus bytes longer than the vault's: the length rule
+	counts them in every path of the version (pool_surplus()), as mergerfs writes there, while the vault's database keeps its short path.
+	'''
+	length = len(os.fsencode(os.path.realpath(job.vault))) + surplus
+	disk = os.path.join(job.root, 'disks')
+	while length - len(os.fsencode(disk)) - 1 > 200:
+		disk = os.path.join(disk, 'd' * 200)
+	disk = os.path.join(disk, 'd' * (length - len(os.fsencode(disk)) - 1))
+	assert fake_pool.add(job.vault, [disk]) == [disk] and len(os.fsencode(disk)) == length
+
+
+def test_a_file_in_the_root_the_length_rule_leaves_out_makes_no_version(job, poll_fast, monkeypatch, fake_pool):
+	# pin: a file of a 150-byte name made in the top folder, on a vault whose pool's disk has a path long enough that the version's paths
+	# there are 4,000 bytes before the name (pool_surplus(): a version's own path that long the vault database could not open), passes the
+	# length rule's limit (4,095): its create is left out with its NOT BACKED UP line, and the batch, whose root moved its mtime and raised
+	# no event of its own, makes no version
+	from tests.test_long_paths import version_bytes
+	from tests.test_restore_in_place import root_meta_store
+	from tests.test_restore_lock import _logged_lines
+	root_meta_store(monkeypatch)
+	_a_pool_vault_whose_disk_is_longer(job, fake_pool, 4000 - version_bytes(job, 1))
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	name = 'n' * 150
+	lines = _logged_lines(monkeypatch)
+	told, job_log = [], rv.job_log
+	monkeypatch.setattr(rv, 'job_log', lambda job_name, text: (told.append(text), job_log(job_name, text))[1])
+	with _a_running_job(job, monkeypatch) as backups:
+		with open(os.path.join(job.monitor, name), 'w') as f:
+			f.write('n')
+		wait_until(lambda: len(backups) == 2, message='the batch was not backed up')
+	assert backups[1] is not None and not _the_roots_batch(backups)
+	assert [text for text in told if text.startswith('NOT BACKED UP: ')] == [f'NOT BACKED UP: {job.monitor}/{name}: its path in the vault would be longer than Linux takes (4,095 bytes); left out of this version']
+	assert len(committed_versions(job)) == 1 and ROOT_CHANGED not in lines

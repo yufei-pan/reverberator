@@ -306,7 +306,8 @@ def test_folder_attrib_compares_the_folder_only(tmp_path, monkeypatch):
 	calls = []
 	job, version = replay_sequence(tmp_path, {'D/x.txt': 'x', 'D/E/y.txt': 'y'}, {'D/x.txt': 'x', 'D/E/y.txt': 'y'},
 		[('attrib', 'D', None, True), ('attrib', '', None, True)], between=lambda job: calls.append(spy_on_compare_scopes(monkeypatch)))
-	assert calls[0][:2] == [rv.TouchedScopes([], ['D', 'D/'], 0.0), 1]
+	# the root's attrib names no scope: it sets root, for the check of the root's own metadata (spec 8)
+	assert calls[0][:2] == [rv.TouchedScopes([], ['D', 'D/'], 0.0, root=True), 1]
 	assert_version_matches_tree(job, version)
 
 
@@ -319,16 +320,16 @@ def test_touched_scopes(job):
 		rv.ChangeEvent(21.0, False, 'modify', os.path.join(job.root, 'outside.txt'), None),
 		rv.ChangeEvent(22.0, True, 'full_scan', job.monitor, None), rv.ChangeEvent(23.0, True, 'self_destruct', job.monitor, None)]
 	# each touched name in both its forms, as a file and as a folder
-	# with the time of the first event, from which the extended attributes of what changed are compared
+	# with the time of the first event, from which the extended attributes of what changed are compared; the root's attrib sets root (spec 8)
 	assert rv.touched_scopes(events, job.monitor) == rv.TouchedScopes(['A/g.txt/', 'M/', 'N/', 'S/', 'a.txt/', 'b.txt/', 'in/'],
-		['A', 'A/', 'A/g.txt', 'M', 'N', 'S', 'a.txt', 'b.txt', 'in'], 0.0, folders=('N',))
+		['A', 'A/', 'A/g.txt', 'M', 'N', 'S', 'a.txt', 'b.txt', 'in'], 0.0, folders=('N',), root=True)
 	assert rv.touched_scopes([], job.monitor) == rv.TouchedScopes([], [])
 	# the folders whose times the events moved, where the folder moves after them leave them (round 18)
 	assert rv.touched_scopes(raw_events(job, [('create', 'd/e/f', None, False), ('delete', 'd/x', None, False), ('move', 'D', 'd', True),
 		('attrib', 'k/l', None, False)]), job.monitor).folders == ('D', 'D/e')
 	# a job monitoring the root of the filesystem
 	assert rv.touched_scopes([rv.ChangeEvent(1.0, False, 'modify', '/etc/x', None), rv.ChangeEvent(2.0, True, 'create', '/srv', None),
-		rv.ChangeEvent(3.0, True, 'attrib', '/', None)], '/') == rv.TouchedScopes(['etc/x/', 'srv/'], ['etc/x', 'srv'], 1.0)
+		rv.ChangeEvent(3.0, True, 'attrib', '/', None)], '/') == rv.TouchedScopes(['etc/x/', 'srv/'], ['etc/x', 'srv'], 1.0, root=True)
 
 
 def test_verification_respects_skip_list_and_paused_mounts(tmp_path, monkeypatch):

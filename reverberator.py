@@ -3466,10 +3466,21 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 						if DEBUG:
 							watcherTeeLogToTl(monitor_path,f'Watch {event.wd} ignored by the kernel')
 						continue
-					# a chmod or touch of a watched folder comes to its own watch with no name, and, with its name, to its
-					# parent's watch when the parent is watched (the monitored root's parent is not, and the parent of the top
-					# folder of a filesystem mounted inside the tree is told nothing of it): one line per folder, so a chmod -R
-					# of thousands writes thousands
+					# a chmod, chown, touch or setfattr of a watched folder comes to its own watch with no name, and, with its name,
+					# to its parent's watch when the parent is watched. the monitored root's parent is not, and the parent of the top
+					# folder of a filesystem mounted inside the tree is told nothing of it: their own watch's event is the only one,
+					# and is queued as the folder's attrib (the backuper checks the root against its record, and replays an inner
+					# disk's top folder as any folder's attrib)
+					if event.mask & flags.ATTRIB:
+						path = wdDic.get(event.wd)
+						if event.wd == mainWatchDescriptor or (path is not None and (path.rstrip('/') or '/') in inner_mounts):
+							path = monitor_path if event.wd == mainWatchDescriptor else path.rstrip('/') or '/'
+							if DEBUG:
+								watcherTeeLogToTl(monitor_path,f'Attrib event detected for {path} itself')
+							append_change_event(to_process, to_process_lock, ChangeEvent(monTime,True,'attrib',path,None))
+							continue
+					# any other folder's is its parent's named event again: one line per folder, so a chmod -R of thousands
+					# writes thousands
 					if DEBUG:
 						watcherTeeLogToTl(monitor_path,'Event name not found, ignoring event')
 					continue
@@ -5684,8 +5695,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		# compared, never waited on: a rule cell can read as large as a float allows (about 1.8e308 s), far past threading.TIMEOUT_MAX, which a wait refuses
 		return full_comparison_interval > 0 and time.monotonic() - last_full_comparison >= full_comparison_interval
 	def batch_scopes(batch):
+		# a batch of the root's own attrib alone has no scope, and is kept for the check of the root's metadata ( do_backup() )
 		scopes = touched_scopes(batch, monitor_path)
-		return scopes if scopes.subtrees or scopes.paths else None
+		return scopes if scopes.subtrees or scopes.paths or scopes.root else None
 	try:
 		job_vault = os.path.join(vault_path,job_name)
 		def wait_for_vault(flag, table = None):
@@ -5906,7 +5918,9 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 	compared as the other kind, as the batch may not say what it replaced: a file as a subtree, whose walk finds it and
 	any rows of a folder it replaced, and a folder as the file path. Scans, full scans, self destructs, the root itself
 	and paths outside monitor_path are left out, and so is a scope inside a subtree (a path inside one above it: its own
-	subtree can be skipped by a pattern for folders, which the file is not).
+	subtree can be skipped by a pattern for folders, which the file is not). An event naming the root itself (the attrib
+	the watcher queues from the root's own watch) sets root instead: the backup checks the root's own metadata
+	(root_meta_changed()), as a scope compares no root.
 	The paths whose move-out the watcher held when the batch was taken (a ChangeEventQueue's pending_move_outs) are
 	compared as either kind too: such a path is gone from the tree, and its delete may come only in a later batch.
 	changed_since is the monotonic time of the first event: an inode the batch changed (its extended attributes too, or a
@@ -5923,6 +5937,10 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 		(['D/', 'E/', 'N/', 'a/', 'b/'], ['A', 'A/', 'D', 'E', 'N', 'a', 'b'])
 		>>> touched_scopes([ChangeEvent(1.0, False, 'modify', '/etc/x', None), ChangeEvent(2.0, True, 'attrib', '/', None)], '/')[:2]
 		(['etc/x/'], ['etc/x'])
+		>>> touched_scopes([ChangeEvent(1.0, True, 'attrib', '/m/', None)], '/m')
+		TouchedScopes(subtrees=[], paths=[], changed_since=1.0, changed_since_wall=None, folders=(), root=True)
+		>>> touched_scopes([ChangeEvent(1.0, True, 'attrib', '/m/A', None)], '/m').root
+		False
 		>>> touched_scopes([ChangeEvent(2.0, False, 'modify', '/m/x', None), ChangeEvent(1.5, False, 'modify', '/m/y', None)], '/m').changed_since
 		1.5
 		>>> queue = ChangeEventQueue('/m')
@@ -5940,11 +5958,13 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 	paths = set()
 	first = None
 	folders = WrittenFolders()
+	named_root = False
 	for event in events:
 		if event.event in ('scan', 'full_scan', 'self_destruct'):
 			continue
 		if first is None or event.monotonic_time < first:
 			first = event.monotonic_time
+		named_root = named_root or os.path.abspath(event.path) == root
 		rels = [rel_of(event.path)]
 		if event.event == 'move' and event.moved_from:
 			rels.append(rel_of(event.moved_from))
@@ -5980,7 +6000,7 @@ def touched_scopes(events, monitor_path:str) -> 'TouchedScopes':
 		folders = scope_folders(rel)
 		return any(folder in kept for folder in (folders if rel.endswith('/') else folders[:-1]))
 	return TouchedScopes(subtrees, sorted(rel for rel in paths if not covered(rel)), first,
-		getattr(events, 'first_wall_ns', None) if first is not None else None, tuple(folders.rels))
+		getattr(events, 'first_wall_ns', None) if first is not None else None, tuple(folders.rels), named_root)
 
 def ctime_bound(changed_since:float, changed_since_wall:int = None) -> int:
 	'''
@@ -6007,8 +6027,11 @@ def change_events_to_backup_entries(change_events:deque, monitor_path:str = None
 	Collapse a chronological batch of watcher ChangeEvents into backup entries.
 
 	An event on monitor_path itself (by default the monitored path of a ChangeEventQueue given), such as the attrib the
-	watcher reports for the root folder, gives no entry: the version folder is no entry of itself. Nor does a move onto
-	itself, as a folder moved away and back in one batch collapses to; the comparison after the replay checks it.
+	watcher queues from the root folder's own watch, gives no entry: the version folder is no entry of itself. That attrib
+	reaches the batch through its scopes instead (touched_scopes() sets TouchedScopes.root), and the backup checks the
+	root's own metadata against the newest version's record (root_meta_changed()): a difference makes a version with no
+	entry. Nor does a move onto itself give an entry, as a folder moved away and back in one batch collapses to; the
+	comparison after the replay checks it.
 
 	Examples use fixed ``/tmp/reverb_doctest/...`` paths so results are stable across cwd.
 
@@ -6506,7 +6529,9 @@ def do_backup(backup_entries:dict,
 	# reported: the unreadable paths already logged for this batch, so each is logged once
 	# touched: touched_scopes() of the batch's raw events, verified after the replay ( see do_reverb_backup ); a full
 	# comparison has none. with no backup_entries, only the touched scopes are compared with the latest version: a new
-	# version, its replay verified with touched, is made only when they differ
+	# version, its replay verified with touched, is made only when they differ, or when the monitored root's own metadata
+	# differs from the newest version's record, which is checked at a full comparison and when touched.root is set
+	# ( root_meta_changed() ): that version has no entries, and its change list one row, the root's
 	# move events sync attrs from source where the vault entry is a real file/dir ( see do_reverb_backup )
 	# pool_guard: the mergerfs pools holding the job's own folder and monitor_path as they were when the batch began ( the
 	# backuper builds it per batch, and it is taken here when None ). its poll stops the copies once a disk of one drops or
@@ -6649,6 +6674,8 @@ def do_backup(backup_entries:dict,
 		applied = None
 		# design R's writer of this batch, once the tree is handed over
 		writer = None
+		# whether the version is made for a change of the monitored root's own metadata ( root_differs() ): its change list names the root
+		root_changed = False
 		# asked once for the batch, of the guard built when it began, before the first version's path splits off, as both reach
 		# the commit: it stops the batch on a pool going or a disk dropping, but does not see a pool that appears meanwhile (the
 		# next batch's guard does), so this answer holds for the whole batch
@@ -6777,11 +6804,12 @@ def do_backup(backup_entries:dict,
 				# the cut batch may have left anything in the tree, whose root is always real in the previous version: the
 				# verification compares and sweeps all of it, through the writer
 				touched = TouchedScopes([''],[])
-			elif not backup_entries and (came_empty or touched is not None):
+			elif not backup_entries and (came_empty or touched is not None) and (touched is None or touched.subtrees or touched.paths):
 				# a batch that came with no entries is compared as it came: the places it touched, or the whole tree for a full
 				# comparison. one whose entries all dropped out above is compared at the places it touched, where a change its
 				# collapse hid can be found; one that came with none (a batch of compared scan folders, whose entries were that
-				# comparison's) is not compared again, as with no touched scopes that would walk the whole tree
+				# comparison's) is not compared again, as with no touched scopes that would walk the whole tree. a batch of the root's
+				# own attrib alone has no place to compare: its root is checked below ( root_differs() )
 				if touched is None:
 					backuperTeeLogToTl(job_name,'Empty backup entries, Delta generating backup entries')
 				else:
@@ -6823,8 +6851,21 @@ def do_backup(backup_entries:dict,
 				manifest.commit()
 				# the scan's own, as a later version has one
 				return vaultInfo, manifest, True
+			# the monitored root's own metadata, which no scope compares (a change of its owner, mode or attributes raises an event on its
+			# own watch alone, which names no entry), is checked against the newest version's record where the batch would commit no version:
+			# at a full comparison, which compares its mtime as it compares every folder's, and at a batch whose events named the root
+			# ( TouchedScopes.root ). A difference makes a version with no entries, whose commit writes the record anew ( record_root_meta() )
+			# and whose change list names the root; asked once a batch ( root_meta_changed() )
+			check_root = (came_empty and touched is None) or (touched is not None and touched.root)
+			def root_differs() -> bool:
+				if not check_root or not root_meta_changed(monitor_path,latest_version_info.path,job_vault):
+					return False
+				backuperTeeLogToTl(job_name,"The monitored folder's own metadata changed: making a version of it")
+				return True
 			if not backup_entries and tree is None:
-				return no_differences()
+				root_changed = root_differs()
+				if not root_changed:
+					return no_differences()
 			# from the estimate on, under the locks: the vault changes from the prunes on, and the estimate, the limits and the prunes
 			# count what the batch copies once the look below has dropped what a disk that went during the wait took along
 			if not locks.take():
@@ -6847,9 +6888,12 @@ def do_backup(backup_entries:dict,
 				# into the disk's folder deleted its source), or entries that all drop out (a gone create), which would make a version that
 				# changes nothing, and prune the oldest under Keep N or a size limit. Checked as before the wait, under the locks now
 				drop_what_changes_nothing()
-			if tree is None and not backup_entries:
-				locks.release()
-				return no_differences()
+			if tree is None and not backup_entries and not root_changed:
+				# entries the look dropped: the root is checked under the locks, which no_differences() does not hold
+				root_changed = root_differs()
+				if not root_changed:
+					locks.release()
+					return no_differences()
 			# an attribute change copies its file where the vault's copy holds other contents ( do_reverb_backup() )
 			# what the size limit counts is against the tree, wherever it is now
 			tree_now = latest_version_info.path if tree is None else tree
@@ -6949,6 +6993,9 @@ def do_backup(backup_entries:dict,
 		# what the version applied, then what the verification fixed (spec section 9): history reads each row as a change of this version
 		content_file_content = [entry_row(path,values) for path,values in (backup_entries.items() if applied is None else applied)]
 		content_file_content += [entry_row(path,values) for path,values in verified]
+		if root_changed:
+			# the monitored root's own row, as entry_row() writes a folder: history takes it as the top folder's own ( path_changes() )
+			content_file_content.append(entry_row(os.path.join(monitor_path,''),BackupEntryValues(datetime.datetime.now().isoformat(),'attrib',None)))
 		# commit before the content file: with no commit a first version is removed by the job's vault scan, a later one's
 		# tree waits for the roll-forward, and a list naming neither would describe a version the manifest does not hold
 		manifest.set_skip_fingerprint(skip_list.fingerprint if skip_list is not None else '')
@@ -12167,8 +12214,10 @@ def iter_scope_entries(monitor_path:str, scope_rel:str, skip = None, errors:list
 # changed_since_wall, when not None, the time in ns on the wall clock: an entry whose ctime is not before the earlier,
 # VERIFY_CTIME_MARGIN_SECONDS to spare, has its extended attributes compared too ( ctime_bound() ). folders are the
 # rels ( no trailing / ) of the monitored folders the batch made, removed or renamed an entry in, at their places once its
-# folder moves are made: their times moved, even where the collapse leaves nothing to replay there ( mv f d/g; rm d/g )
-TouchedScopes = namedtuple('TouchedScopes', ['subtrees', 'paths', 'changed_since', 'changed_since_wall', 'folders'], defaults=(None, None, ()))
+# folder moves are made: their times moved, even where the collapse leaves nothing to replay there ( mv f d/g; rm d/g ). root is
+# whether an event names the monitored root itself ( the watcher's attrib of its own watch ): the backup then checks the root's own
+# metadata against the newest version's record ( root_meta_changed() ), which no scope compares
+TouchedScopes = namedtuple('TouchedScopes', ['subtrees', 'paths', 'changed_since', 'changed_since_wall', 'folders', 'root'], defaults=(None, None, (), False))
 
 def scope_folders(rel:str) -> list:
 	'''
@@ -14375,6 +14424,55 @@ def load_root_meta(version_path:str) -> RootMeta:
 # them logs the new one, and one line says when it works again. Two rows backing up one folder to two vaults are two jobs
 ROOT_META_TROUBLE = {}
 
+def root_meta_now(monitor_path:str, xattrs:bool = True) -> RootMeta:
+	'''
+	The monitored root's own metadata now, as a record keeps it (record_root_meta()): read from the folder monitor_path names (a link to
+	it is followed), its owner, mode (permission bits), times and extended attributes, those under ROOT_META_PREFIX left out and one
+	removed since its listing (ENODATA) too; none read with xattrs False ({}). No inner mounts, and xattrs_left_out False. Raises OSError.
+	'''
+	real = os.path.realpath(monitor_path)
+	st = os.lstat(real)
+	found = {}
+	if xattrs:
+		for name in xattr_names(real):
+			if name.startswith(ROOT_META_PREFIX):
+				continue
+			try:
+				found[name] = os.getxattr(real, name, follow_symlinks=False)
+			except OSError as e:
+				# removed since it was listed
+				if e.errno != errno.ENODATA:
+					raise
+	return RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, found, None, False)
+
+def root_meta_changed(monitor_path:str, version_path:str, job_vault:str) -> bool:
+	'''
+	Whether the monitored root's own owner, mode, mtime or extended attributes differ from the record version_path, the newest version's
+	folder, keeps (record_root_meta(), root_meta_now()): the attributes are left out when the record says it left them out (a 0.55.6
+	record says nothing, and one 0.55.6 trimmed for room reads as a root without attributes), and the atime always, as relatime moves it.
+	do_backup() asks it where a batch would commit no version, at a full comparison and at a batch whose events named the root
+	(TouchedScopes.root): a change of the root's own metadata raises no event a scope compares, and a difference makes a version with no
+	entries, whose commit writes the record anew.
+	False when the record is not there or cannot be read or decoded (a vault filesystem without extended attributes), when the root's own
+	cannot be read (an error other than ENODATA for a name removed since its listing: the next commit's record_root_meta() says it), and
+	while the job's last record write failed (ROOT_META_TROUBLE, keyed by monitor_path and job_vault as record_root_meta() keys it): the
+	record then says nothing of what was kept, so a vault that cannot keep it makes at most one such version per daemon run. Costs one
+	getxattr of the record, then one lstat and the root's attribute names and values.
+	'''
+	if ROOT_META_TROUBLE.get((monitor_path, job_vault)) == 'failed':
+		return False
+	try:
+		kept = load_root_meta(version_path)
+	except (OSError, ValueError):
+		return False
+	try:
+		now = root_meta_now(monitor_path, xattrs=not kept.xattrs_left_out)
+	except OSError:
+		return False
+	if (now.uid, now.gid, now.mode, now.mtime_ns) != (kept.uid, kept.gid, kept.mode, kept.mtime_ns):
+		return True
+	return not kept.xattrs_left_out and now.xattrs != kept.xattrs
+
 def record_root_meta(monitor_path:str, version_path:str) -> bool:
 	'''
 	Keep on version_path, the folder of a version being written, the monitored root's owner, mode, times and extended attributes
@@ -14403,19 +14501,7 @@ def record_root_meta(monitor_path:str, version_path:str) -> bool:
 			backuperTeeLogToTl(path=monitor_path,message=message,**kind)
 	state = None
 	try:
-		real = os.path.realpath(monitor_path)
-		st = os.lstat(real)
-		xattrs = {}
-		for name in xattr_names(real):
-			if name.startswith(ROOT_META_PREFIX):
-				continue
-			try:
-				xattrs[name] = os.getxattr(real, name, follow_symlinks=False)
-			except OSError as e:
-				# removed since it was listed
-				if e.errno != errno.ENODATA:
-					raise
-		meta = RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, xattrs, None, False)
+		meta = root_meta_now(monitor_path)
 		record = encode_root_meta(meta)
 		try:
 			# the tree keeps the last batch's record: one equal byte for byte, the full one, needs no write. A trimmed one never
@@ -14429,7 +14515,7 @@ def record_root_meta(monitor_path:str, version_path:str) -> bool:
 		except OSError as e:
 			# with no room for the root's attributes, the record without them (Q20, chief's decision, 2026-11-22); a root with none
 			# has nothing to leave out: its owner, mode and times alone do not fit
-			if not xattrs or e.errno not in (errno.ENOSPC, errno.E2BIG, errno.ERANGE):
+			if not meta.xattrs or e.errno not in (errno.ENOSPC, errno.E2BIG, errno.ERANGE):
 				raise
 			os.setxattr(version_path, ROOT_META_XATTR, encode_root_meta(meta._replace(xattrs={}, xattrs_left_out=True)), follow_symlinks=False)
 			# said only now: a trimmed write that fails too is the 'failed' error below, not this

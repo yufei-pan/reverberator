@@ -1705,3 +1705,36 @@ def test_a_disk_mounted_and_gone_between_two_batches_is_not_remembered(request, 
 				threads.close()
 		finally:
 			disk.close()
+
+
+def _needs_ext4():
+	from tests import scratch_images
+	return scratch_images.needs_ext4
+
+
+@pytest.mark.privileged
+@_needs_ext4()
+def test_a_chmod_of_an_inner_disks_top_folder_alone_makes_a_version_with_its_new_mode(job, poll_fast, monkeypatch):
+	# fails on 68cdc43 (no version until the next full comparison): the top folder of a disk mounted inside the tree tells its parent's watch
+	# nothing of a chmod, and its own watch's nameless attrib was dropped. Now the watcher queues it as that folder's attrib, which the batch
+	# replays as any folder's: a version whose disk/ has the new mode (spec 8). The VM gate's: root, an ext4 loop image under REVERB_SCRATCH
+	# mounted at disk/ before the watcher starts, and the real watcher, backuper and mount monitor
+	import stat
+	from tests.harness import change_list_of, wait_for_committed_count
+	from tests.scratch_images import LoopImage, SCRATCH
+	from tests.test_inotify import _a_running_job
+	seed_monitor(job, {'a.txt': 'a'})
+	disk = os.path.join(job.monitor, 'disk')
+	os.mkdir(disk)
+	with LoopImage(os.path.join(SCRATCH, 'inner-top'), 64, mount_point=disk, filesystem='ext4'):
+		os.chmod(disk, 0o755)
+		with open(os.path.join(disk, 'f.txt'), 'w', encoding='utf-8') as f:
+			f.write('f')
+		v0 = run_backup(job)[-1]
+		assert stat.S_IMODE(os.lstat(os.path.join(v0, 'disk')).st_mode) == 0o755
+		with _a_running_job(job, monkeypatch):
+			os.chmod(disk, 0o750)
+			versions = wait_for_committed_count(job, 2)
+	assert len(versions) == 2 and stat.S_IMODE(os.lstat(os.path.join(versions[1], 'disk')).st_mode) == 0o750
+	assert [(row.event, row.path) for row in rv.iter_change_list(change_list_of(versions[1]))] == [('attrib', disk + '/')]
+	assert open(os.path.join(versions[1], 'disk', 'f.txt'), encoding='utf-8').read() == 'f'

@@ -2244,3 +2244,195 @@ def test_a_temp_of_the_file_a_kill_left_is_removed_by_the_scan(job, monkeypatch,
 	assert not os.path.lexists(temp) and os.path.isdir(folder)
 	assert [line for line in lines if temp in line] == [f'Removing unfinished inner mount points file: {temp}']
 	assert file_bytes(job) == EMPTY_SET
+
+
+# ---- round 0.55.7, spec 8: the monitored folder's own metadata makes a version ------------------------------------------------------
+
+ROOT_CHANGED = "The monitored folder's own metadata changed: making a version of it"
+
+
+def the_start(job):
+	'''The job's backuper as the daemon starts it, with no watcher, until the start's full comparison has ended; the versions then.'''
+	import threading
+	from tests.harness import wait_until
+	queue, lock, flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	compared = threading.Event()
+	real = rv.do_backup
+	def do_backup(*args, **kwargs):
+		try:
+			return real(*args, **kwargs)
+		finally:
+			compared.set()
+	with pytest.MonkeyPatch.context() as patch:
+		patch.setattr(rv, 'do_backup', do_backup)
+		thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag),
+			kwargs=dict(job=control), daemon=True)
+		thread.start()
+		try:
+			wait_until(compared.is_set, message="the start's comparison did not end")
+		finally:
+			rv.GREEN_LIGHT.clear()
+			thread.join(timeout=10)
+			rv.GREEN_LIGHT.set()
+	assert not thread.is_alive() and control.should_run()
+	return versions(job)
+
+
+def change_rows(version):
+	return [(row.event, row.path) for row in rv.iter_change_list(version.change_list)]
+
+
+def test_the_check_compares_the_roots_owner_mode_mtime_and_attributes_with_the_record(job, monkeypatch):
+	# fails on 68cdc43 (no root_meta_changed()): the root's own owner, mode, mtime and extended attributes against the record a version folder
+	# keeps, never its atime; read through a link to it as the record is; the attributes left out when the record says so, and counted for a
+	# 0.55.6 record, which says nothing; and no difference with no record, an undecodable one, a root that cannot be read, or while the job's
+	# last record write failed (spec 8)
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	user_xattrs_or_skip(job.monitor)
+	store, writes = root_meta_store(monkeypatch)
+	version = a_version_folder(job)
+	changed = lambda monitor=job.monitor: rv.root_meta_changed(monitor, version, job.root)
+	assert not changed()
+	assert rv.record_root_meta(job.monitor, version)
+	kept = rv.load_root_meta(version)
+	assert not changed()
+	st = os.lstat(job.monitor)
+	os.utime(job.monitor, ns=(st.st_atime_ns + 10 ** 10, st.st_mtime_ns))
+	assert not changed()
+	os.chmod(job.monitor, 0o700)
+	assert changed()
+	os.chmod(job.monitor, kept.mode)
+	os.utime(job.monitor, ns=(st.st_atime_ns, st.st_mtime_ns + 10 ** 9))
+	assert changed()
+	os.utime(job.monitor, ns=(st.st_atime_ns, st.st_mtime_ns))
+	assert not changed()
+	os.setxattr(job.monitor, 'user.top', b'1')
+	assert changed()
+	link = os.path.join(job.root, 'link')
+	os.symlink(job.monitor, link)
+	store[os.path.realpath(version)] = rv.encode_root_meta(kept._replace(xattrs={}, xattrs_left_out=True))
+	assert not changed() and not changed(link)
+	store[os.path.realpath(version)] = rv.encode_root_meta(kept._replace(xattrs={}, xattrs_left_out=None))
+	assert changed()
+	os.removexattr(job.monitor, 'user.top')
+	store[os.path.realpath(version)] = rv.encode_root_meta(kept)
+	assert not changed() and not changed(link)
+	assert stat.S_IMODE(os.lstat(link).st_mode) != kept.mode
+	os.chmod(job.monitor, 0o700)
+	assert changed() and changed(link)
+	rv.ROOT_META_TROUBLE[(job.monitor, job.root)] = 'trimmed'
+	assert changed()
+	rv.ROOT_META_TROUBLE[(job.monitor, job.root)] = 'failed'
+	assert not changed() and changed(link)
+	del rv.ROOT_META_TROUBLE[(job.monitor, job.root)]
+	store[os.path.realpath(version)] = b'{"v": 1,'
+	assert not changed()
+	del store[os.path.realpath(version)]
+	assert not changed()
+	store[os.path.realpath(version)] = rv.encode_root_meta(kept)
+	assert not changed(os.path.join(job.root, 'gone'))
+
+
+def test_a_chmod_while_the_daemon_is_down_makes_a_version_at_the_start(job, monkeypatch, poll_fast):
+	# fails on 68cdc43: the start's full comparison compared the root only as the whole tree, so with nothing else changed it made no
+	# version. Now it checks the root against the newest version's record: one version with no entries, its record holding the new mode,
+	# one line, the root's 'attrib' row; the next start makes none
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'sub/f.txt': 'a'})
+	run_backup(job)
+	os.chmod(job.monitor, 0o750)
+	lines = _logged_lines(monkeypatch)
+	assert len(the_start(job)) == 2
+	newest = versions(job)[-1]
+	record = rv.load_root_meta(newest.path)
+	assert (record.mode, record.mtime_ns) == (0o750, os.lstat(job.monitor).st_mtime_ns)
+	assert lines.count(ROOT_CHANGED) == 1
+	assert change_rows(newest) == [('attrib', job.monitor + '/')]
+	assert open(os.path.join(newest.path, 'sub', 'f.txt')).read() == 'a'
+	assert len(the_start(job)) == 2 and lines.count(ROOT_CHANGED) == 1
+
+
+def test_a_root_whose_record_left_its_attributes_out_makes_no_version_while_unchanged(job, monkeypatch, poll_fast):
+	# pin: a root whose user.big of 3000 bytes does not fit (a limit of 3,500 bytes) has a record without its attributes ("xattrs_left_out":
+	# true): a start's full comparison leaves the attributes out of the check, and makes no version for a root as the record holds it
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	user_xattrs_or_skip(job.monitor)
+	store, writes = root_meta_store(monkeypatch, limit=3500)
+	a_root_with_v0(job, **{'user.big': b'x' * 3000})
+	assert rv.load_root_meta(versions(job)[0].path).xattrs == {}
+	for _ in range(2):
+		assert len(the_start(job)) == 1
+
+
+def test_a_record_0556_trimmed_makes_one_version_at_the_first_full_comparison(job, monkeypatch, poll_fast):
+	# fails on 68cdc43 (no version): a record 0.55.6 trimmed for room holds no attributes and says nothing of leaving them out, so it reads as a
+	# root without attributes: the first start after the upgrade makes one version for a top folder whose attributes did not fit (spec 8,
+	# Calls to confirm), whose record says it left them out, and the next start none
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	user_xattrs_or_skip(job.monitor)
+	store, writes = root_meta_store(monkeypatch, limit=3500)
+	v0 = a_root_with_v0(job, **{'user.big': b'x' * 3000})
+	store[os.path.realpath(v0)] = rv.encode_root_meta(rv.load_root_meta(v0)._replace(xattrs={}, xattrs_left_out=None))
+	assert len(the_start(job)) == 2
+	assert rv.load_root_meta(versions(job)[-1].path).xattrs_left_out is True
+	assert len(the_start(job)) == 2
+
+
+def test_a_root_whose_record_cannot_be_written_makes_one_version_a_run(job, monkeypatch, poll_fast):
+	# fails on 68cdc43 at its first start (no version). The record's write at the commit fails (EIO, a stand-in for a vault that cannot keep
+	# it) for a root whose mode changed: the start makes one version, which keeps the record the version before had (the hand-over copied it),
+	# and while the job's last write failed nothing of the root is checked: the next full comparison makes none. After a restart
+	# (ROOT_META_TROUBLE empty) one more, then none again
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	v0 = a_root_with_v0(job)
+	first = rv.load_root_meta(v0)
+	stored = os.setxattr
+	def failing(path, name, *args, **kwargs):
+		# the commit's write only: the hand-over's copy of the record onto the new version works
+		if name == rv.ROOT_META_XATTR and sys._getframe(1).f_code.co_name == 'record_root_meta':
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return stored(path, name, *args, **kwargs)
+	monkeypatch.setattr(os, 'setxattr', failing)
+	os.chmod(job.monitor, 0o750)
+	lines = _logged_lines(monkeypatch)
+	assert len(the_start(job)) == 2
+	assert rv.load_root_meta(versions(job)[-1].path) == first
+	assert len(run_backup(job)) == 2
+	assert lines.count(ROOT_CHANGED) == 1 and len([line for line in lines if 'Cannot keep the metadata' in line]) == 1
+	rv.ROOT_META_TROUBLE.clear()
+	assert len(the_start(job)) == 3
+	assert len(the_start(job)) == 3 and lines.count(ROOT_CHANGED) == 2
+
+
+def test_a_root_given_through_a_link_makes_no_version_when_unchanged(job, monkeypatch, poll_fast):
+	# pin, Review Focus 1: the job's monitored path is a link to the folder. The record is the folder's (record_root_meta() follows the
+	# link), and so is the check at a start's full comparison: the link's own mode and times, which differ from the folder's, make no version
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'sub/f.txt': 'a'})
+	link = os.path.join(job.root, 'link')
+	os.symlink(job.monitor, link)
+	linked = job._replace(monitor=link)
+	run_backup(linked)
+	assert rv.load_root_meta(versions(job)[0].path).mode == stat.S_IMODE(os.lstat(job.monitor).st_mode) != stat.S_IMODE(os.lstat(link).st_mode)
+	for _ in range(2):
+		assert len(the_start(linked)) == 1
+
+
+def test_a_version_for_the_root_pushes_the_oldest_out_under_keep_n_versions(job, monkeypatch, poll_fast):
+	# fails on 68cdc43 (no version): the version a change of the root's own metadata makes is a version as any other, so under Keep N
+	# Versions (2 here) it prunes the oldest first, and the versions left read as before
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	write(job, 'a.txt', 'a1')
+	run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
+	os.chmod(job.monitor, 0o750)
+	run_backup(job, keep_n_versions=2)
+	kept = versions(job)
+	assert [version.number for version in kept] == [1, 2]
+	assert rv.load_root_meta(kept[1].path).mode == 0o750 and change_rows(kept[1]) == [('attrib', job.monitor + '/')]
+	assert open(os.path.join(kept[0].path, 'a.txt')).read() == open(os.path.join(kept[1].path, 'a.txt')).read() == 'a1'

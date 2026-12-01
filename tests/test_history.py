@@ -1509,3 +1509,23 @@ def test_a_folder_under_a_folder_no_row_tracks_that_the_walk_makes_reads_as_a_cr
 	rows = listed_rows(job)
 	assert ('create', os.path.join(job.monitor, 'X/Y/Z/W/')) in rows and ('modify', os.path.join(job.monitor, 'a')) in rows
 	assert os.path.isfile(os.path.join(versions(job)[-1].path, 'X/Y/Z/W/f'))
+
+
+def test_a_root_chmod_reads_as_attributes_changed_in_the_top_folders_history(job, monkeypatch, tmp_path, capsys):
+	# fails on 68cdc43: a batch of the root's own attrib alone made no version, so the top folder's history had no line for the chmod. Now the
+	# version it makes lists one 'attrib' row for the monitored path ending with /, which history takes as the top folder's own row (spec 8,
+	# section 9), with nothing counted below it
+	from tests.test_restore_in_place import root_meta_store
+	root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	os.chmod(job.monitor, 0o750)
+	assert len(backup_as_the_daemon(job, ('attrib', '', True))) == 2
+	assert listed_rows(job) == [('attrib', job.monitor + '/')]
+	assert labels(folder_hist(job, '')) == [(1, 'attributes changed'), (0, 'oldest kept copy')]
+	assert labels(hist(job, 'a.txt')) == [(0, 'oldest kept copy')]
+	write_rule(job)
+	for path in (job.monitor, job.monitor + '/'):
+		code, out, err = history(tmp_path, capsys, path)
+		assert (code, err) == (0, '')
+		assert out.split('\n')[1:3] == [f'V1  {at(job, 1)}  attributes changed', f'V0  {at(job, 0)}  oldest kept copy']
