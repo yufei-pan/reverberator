@@ -1018,3 +1018,25 @@ def test_a_move_not_applied_from_a_source_the_version_never_held_lists_no_delete
 	assert len(backup(job, ('a', 'modify'), (rel_of(job, target), 'move', 'x'))) == 2
 	assert listed_rows(job) == [('modify', os.path.join(job.monitor, 'a'))]
 	assert hist(job, 'x') == [] and listed_changes(job, 'x').row is None
+
+
+@needs_unreadable
+def test_a_move_not_applied_into_a_folder_no_row_tracks_reads_as_the_delete_of_its_source(job, monkeypatch):
+	# fails on 3df0f66: the rename of x fails, so the fallback deletes x's row and copies y, which lies under a folder no row tracks: the
+	# copy is the walk of that folder's, and y ( mode 000 ) is never copied, though copy_path() answers the folder's True. y's own copy is in
+	# queued, so the move is not applied, and the delete of x ( the fallback removed its row ) is listed, as for any move not applied
+	seed_monitor(job, {'a': 'a', 'x': 'x'})
+	run_backup(job)
+	write(job, 's/t/g', 'g')
+	source, target = os.path.join(job.monitor, 'x'), os.path.join(job.monitor, 's/t/y')
+	os.rename(source, target)
+	os.chmod(target, 0)
+	real_rename = rv.TreeWriter.rename
+	def failing(self, s, t):
+		if s.rstrip('/') == 'x':
+			raise OSError(5, 'rename fails')
+		return real_rename(self, s, t)
+	monkeypatch.setattr(rv.TreeWriter, 'rename', failing)
+	assert len(backup(job, ('s/t/y', 'move', 'x'))) == 2
+	assert listed_rows(job) == [('delete', source)]
+	assert listed_changes(job, 's/t/y').row is None

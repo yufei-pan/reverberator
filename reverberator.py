@@ -15230,7 +15230,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		return copy_path(isDir=True,monitor_path=monitor_path,source_real_path=os.path.join(monitor_path,folder_rel),source_relative_path=folder_rel,mcae=mcae)
 	def copy_path(isDir,monitor_path,source_real_path,source_relative_path,mcae):
 		# returns whether the entry is tracked and copied ( or queued ), as every write into the version goes through real
-		# folders of it only. a source that cannot be looked at ( EACCES, EIO ) is tried: its copy's failure keeps the last copy
+		# folders of it only; for a file under a folder no row tracks it is the folder's walk's answer, and the file's own copy lands
+		# or not as the walk copies it ( queued ). a source that cannot be looked at ( EACCES, EIO ) is tried: its copy's failure keeps the last copy
 		# with its UNREADABLE line ( monitored_there(), spec 7 )
 		if not monitored_there(source_real_path):
 			# recording a path we cannot copy makes the tracked list lie about this version: skip it instead.
@@ -15370,7 +15371,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# a move that cannot be renamed in the version: what its source holds there goes, then the monitored entry is
 		# copied to its place. the delete is waited for first, as the place can lie under the source ( mv P x/Q; mv x/Q
 		# x/Q/s/f in one batch: the version's x/Q is P by then, to be moved into itself ), and a delete running beside
-		# the copy would remove it under its feet. whether the entry is tracked and copied, as copy_path() says
+		# the copy would remove it under its feet. returns whether the entry is tracked and copied, as copy_path() says: the move's own copy's
+		# landing decides whether it is applied ( queued, applied_fixes() )
 		delete_moved_source(isDir,source_real_path,moved_from_vault_path,moved_from_relative_path,mcae)
 		copied = copy_path(isDir=isDir,monitor_path=monitor_path,source_real_path=source_real_path,source_relative_path=relative_path,mcae=mcae)
 		wait_for_async_commands(mcae)
@@ -15791,7 +15793,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# the removals ( task, path ) queued on mcae, checked by each wait for it
 	removals = []
 	# the rels ( no trailing / ) of the copies queued as an entry's own and not yet put in place: each wait removes the ones it put in place,
-	# so what is left of a batch's is the copies that failed, and an entry whose own copy is in it is not applied ( applied_fixes() ).
+	# so what is left of a batch's is the copies not put in place ( a failed one, and a file's the walk of its untracked folder never copied: left
+	# out, unreadable, skipped, gone ), and an entry whose own copy is in it is not applied ( applied_fixes() ).
 	# cleared before the verification, whose fixes are judged by their own copies only
 	queued = set()
 	# the rels the growth scan left out of the version, in the order it left them, a folder's ending with / ( its keys, an ordered set ), and
