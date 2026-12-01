@@ -60,7 +60,8 @@ def test_a_watch_failing_for_a_folder_that_is_gone_logs_info(tmp_path, monkeypat
 def test_the_roots_and_an_inner_disks_top_folders_own_attrib_is_queued_and_no_other_folders(tmp_path, monkeypatch):
 	# fails on 68cdc43, which dropped every event with no name. A chmod, chown, touch or setfattr of a watched folder comes to its own watch with
 	# no name: the monitored root's and an inner disk's top folder's tell no other watch, so each is queued as an attrib of that folder (spec 8);
-	# any other folder's parent has the event with its name, and its own stays dropped. The walk is real, the kernel's watches stood in for
+	# any other folder's parent has the event with its name, and its own stays dropped. The walk is real, and the kernel's watches are
+	# a script's (scripted_watch())
 	from tests.harness import scripted_watch
 	monitor = str(tmp_path / 'm')
 	for rel in ('disk', 'sub'):

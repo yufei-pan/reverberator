@@ -1892,8 +1892,9 @@ def test_a_file_deleted_between_its_lstat_and_its_tail_read_is_handled_as_on_mai
 	# pin: b.txt goes after its lstat. At a full comparison it goes at the tail read's open: the comparison's error line, then the
 	# check's lstat finds it gone ("Not tracking"), and no version. At the check of a batch, it goes just after the check's open, and
 	# its tail is read through the handle: a change, as main's open counted it, and the version drops it. Neither is unreadable. The
-	# comparison's removal sets the top folder's times back, as a full comparison checks the root's own mtime against the newest version's
-	# record (spec 8): where that record is kept (as root), a moved mtime alone would make a version of the root
+	# comparison's removal moves the top folder's mtime forward, and the test sets it back (os.utime) as a full comparison checks the
+	# root's own mtime against the newest version's record (spec 8): where that record is kept (as root), a moved mtime alone would make a
+	# version of the root
 	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
 	before = _settled(job)
 	path = os.path.join(job.monitor, 'b.txt')

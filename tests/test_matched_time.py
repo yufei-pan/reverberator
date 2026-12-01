@@ -235,6 +235,9 @@ def test_delta_generation_writes_no_key(job):
 
 @pytest.mark.unit
 def test_a_full_comparison_reads_xattrs_only_of_entries_changed_since_the_matched_time(job, monkeypatch):
+	from tests.test_restore_in_place import root_meta_store
+	# the root's record kept (as root keeps it), so the full comparison's check of the root reads the root's names
+	root_meta_store(monkeypatch)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	files = [os.path.join(job.monitor, f'f{i}.txt') for i in range(5)]
 	seed_monitor(job, {os.path.basename(path): 'x' for path in files})
@@ -250,10 +253,10 @@ def test_a_full_comparison_reads_xattrs_only_of_entries_changed_since_the_matche
 	real = os.listxattr
 	monkeypatch.setattr(os, 'listxattr', lambda path, *a, **kw: calls.append(path) or real(path, *a, **kw))
 	run_backup(job)
-	# the entries under the root: the root's own names are read by its check against the newest version's record (spec 8), where that
-	# record is kept (as root), and by no comparison
+	# the entries under the root are read for the one whose ctime is new; the root's own names once, by its check against the newest
+	# version's record (spec 8), and by no comparison
 	assert [path for path in calls if path.startswith(job.monitor + '/')] == [files[2]]
-	assert calls.count(job.monitor) <= 1
+	assert calls.count(os.path.realpath(job.monitor)) == 1
 
 
 @pytest.mark.unit
