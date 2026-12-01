@@ -33,13 +33,13 @@ import pytest
 
 import reverberator as rv
 from tests import chain_ground_truth, version_view_ground_truth as view_truth
-from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, UNREADABLE
+from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_child import in_child, KillPoints, retry, run_do_backup
-from tests.harness import create_job, run_backup, seed_monitor, write_rule
-from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, shut_down_scratch
+from tests.harness import committed_versions, create_job, run_backup, seed_monitor, wait_until, write_rule
+from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_migration import cli_differences, expected as views_by_number, folders_of, migrate, plain_links, SMALL
-from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, pool_writer
+from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
 from tests.vault_oracle import check_vault, read_view, recorded_design_r, rows_match_vault, sha256_of, snapshot_tree, version_number
 
@@ -1528,3 +1528,85 @@ def test_a_failure_to_mount_or_make_an_image_stays_a_rig_row_that_says_what_fail
 		raise OSError(errno.EBUSY, 'the mount point is busy', work)
 	with pytest.raises(AssertionError, match=r'the rig failed \(a mount or an image.*in 1 of 1 runs.*OSError: \[Errno 16\] the mount point is busy'):
 		run_all(shape, [(1, 0, 0)], 1 << 20, '-rig', runner=no_mount)
+
+
+# --- the disks a pool mount listed, kept across a restart (round 0.55.7, spec 3.1, Task 9) ---
+
+try:
+	UNIQUE_IDS = rv.statx_mount('/') is not None
+except OSError:
+	UNIQUE_IDS = False
+
+
+def daemon_file(state: str, name: str) -> dict:
+	"""The JSON a file of the daemon's state folder holds, {} while it holds none."""
+	try:
+		with open(os.path.join(state, name), encoding='utf-8') as f:
+			return json.load(f)
+	except (OSError, ValueError):
+		return {}
+
+
+def stopped(proc) -> None:
+	"""The daemon proc stopped as systemd stops it, with SIGTERM, and gone."""
+	proc.send_signal(signal.SIGTERM)
+	proc.wait(30)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.skipif(not UNIQUE_IDS, reason='needs unique mount ids (a kernel of 6.8 on): without them the record stays in memory, and a restart lets the disk go')
+def test_a_daemon_restarted_while_a_disk_is_out_of_its_pool_waits_until_the_pool_is_mounted_again(run_reverberator, tmp_path):
+	# Task 9 (spec 3.1; 0.55.6's restart entry), the daemon as a process on a real mergerfs pool (real_pool()'s, the job vault on it). A third
+	# disk, a tmpfs, joins the pool through mergerfs's control file between batches, and the daemon's record lists it (its monitor's pass,
+	# within a minute: no batch runs while it is listed, so nothing lands on it); it is taken out the same way and the daemon is restarted
+	# as a process. The new daemon loads the record from pool-disks.json and waits for the disk: no version and no prune of the change made
+	# while it was down, the job's status naming the disk. The pool mounted again without it lets it go: the job goes on, its next version
+	# commits and the oldest is pruned (Keep N Versions 2), and every version reads whole after (the oracle). On 0.55.6 the restarted daemon
+	# forgot the disk and went on at once. The other way out, the disk listed again, is the unit tests' (tests/test_pool_record.py)
+	state = str(tmp_path / 'state')
+	with real_pool() as root, ScratchTmpfs(os.path.join(root, 'c')) as extra:
+		job = create_job(root)
+		pool = os.path.realpath(job.vault)
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		disks = sorted(os.path.realpath(branch) for branch in rv.read_pool_branches(job.vault))
+		seed_monitor(job, {'a.txt': 'a', 'd/b.txt': 'b'})
+		write_rule(job, keep_n_versions='2')
+		expected = {0: snapshot_tree(job.monitor)}
+		proc = run_reverberator(job.rule_path)
+		try:
+			wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
+			put_text(job.monitor, 'b.txt', 'b')
+			expected[1] = snapshot_tree(job.monitor)
+			wait_until(lambda: len(committed_versions(job)) == 2, timeout=30, message='no second version')
+			wait_until(lambda: daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') == disks, timeout=30,
+				message='the record does not list the pool\'s disks')
+			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + extra.folder))
+			# the monitor's pass, at least every FS_RECHECK_SECONDS (60), feeds the record with the list that holds it
+			wait_until(lambda: daemon_file(state, rv.POOL_DISKS_FILE_NAME)['pools'][pool]['disks'] == sorted(disks + [extra.folder]), timeout=90,
+				message='the record never listed the disk that joined')
+			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + extra.folder))
+			assert sorted(os.path.realpath(branch) for branch in rv.read_pool_branches(job.vault)) == disks
+			stopped(proc)
+			put_text(job.monitor, 'c.txt', 'c')
+			expected[2] = snapshot_tree(job.monitor)
+			before = committed_versions(job)
+			proc = run_reverberator(job.rule_path)
+			reason = (f'disk {extra.folder} left pool {pool}: waiting for it to be listed again (mount the pool again if it was taken out '
+				'for good)')
+			waiting = lambda: daemon_file(state, 'job-job.json').get('state') == 'waiting' and daemon_file(state, 'job-job.json')['detail'].endswith(f': {reason}')
+			wait_until(waiting, timeout=30, message='the restarted daemon does not wait for the disk')
+			time.sleep(5)
+			assert committed_versions(job) == before and waiting()
+			assert os.listdir(extra.folder) == [], 'something landed on the disk while it was listed: the versions cannot read whole without it'
+			# the way out for a disk taken out for good: the pool mounted again, without it
+			subprocess.run(['fusermount3', '-u', job.vault], check=True)
+			subprocess.run(['mergerfs', ':'.join(disks), job.vault, '-o', MERGERFS_OPTIONS], check=True)
+			wait_until(lambda: [version_number(os.path.basename(v)) for v in committed_versions(job)] == [1, 2], timeout=120,
+				message=f'the job did not go on once the pool was mounted again: {committed_versions(job)}')
+			wait_until(lambda: daemon_file(state, rv.POOL_DISKS_FILE_NAME)['pools'][pool]['disks'] == disks, timeout=10,
+				message='the record did not start again from the list of the pool mounted again')
+		finally:
+			if proc.poll() is None:
+				stopped(proc)
+		assert check_vault(job.job_vault, {1: expected[1], 2: expected[2]}, set()) == []

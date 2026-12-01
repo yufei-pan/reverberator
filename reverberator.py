@@ -743,6 +743,20 @@ def state_dir_path(override:str = None) -> str:
 	'''
 	return override or os.environ.get('REVERB_STATE_DIR') or DEFAULT_STATE_DIR
 
+BOOT_ID_PATH = '/proc/sys/kernel/random/boot_id'
+
+def boot_id() -> 'str | None':
+	'''
+	This boot's id, which the kernel makes at each boot, stripped; None when it cannot be read.
+	>>> len(boot_id())
+	36
+	'''
+	try:
+		with open(BOOT_ID_PATH, encoding='utf-8') as f:
+			return f.read().strip()
+	except OSError:
+		return None
+
 def process_start_ticks(pid:int) -> 'int | None':
 	'''
 	When process pid started, in clock ticks after boot (field 22 of its /proc stat), or None when unreadable.
@@ -761,20 +775,22 @@ def process_start_ticks(pid:int) -> 'int | None':
 class StatusBoard:
 	'''
 	The daemon's status files in state_dir: daemon.json for the daemon and job-<name>.json for each job, for the status
-	command. A write never raises: the first error is logged and the rest are not, as a status must not stop a backup.
+	command, and what else the daemon keeps there through write_file() (pool-disks.json, PoolBranches.keep_in()). A write
+	never raises: the first error is logged and the rest are not, as a status must not stop a backup.
 	'''
 	def __init__(self, state_dir:str, rule_path:str):
 		self.state_dir = state_dir
 		# the jobs' threads write at the same time, and only one of them logs the first error
 		self._failed_lock = threading.Lock()
 		self._failed = False
-		self._write('daemon.json', {'pid': os.getpid(), 'start_ticks': process_start_ticks(os.getpid()), 'version': __version__,
+		self.write_file('daemon.json', {'pid': os.getpid(), 'start_ticks': process_start_ticks(os.getpid()), 'version': __version__,
 			'started_at': time.time(), 'rule_path': rule_path})
 
 	def write_job(self, job_name:str, record:dict):
-		self._write(f'job-{job_name}.json', record)
+		self.write_file(f'job-{job_name}.json', record)
 
-	def _write(self, name:str, record:dict):
+	def write_file(self, name:str, record:dict):
+		'''record as one line of JSON in the file name of state_dir: a temp file renamed into place, with no fsync.'''
 		temp = None
 		try:
 			os.makedirs(self.state_dir, exist_ok=True)
@@ -1118,7 +1134,9 @@ JOB_RETRY_RESET_SECONDS = 3600
 DEFAULT_DISK_WAIT_GRACE_SECONDS = 900
 DISK_WAIT_GRACE_SECONDS = DEFAULT_DISK_WAIT_GRACE_SECONDS
 DISK_WAIT_REPEAT_SECONDS = 3600
-# the filesystem signature monitor re-checks a pair that failed this often, as a re-created path changes no mount
+# the filesystem signature monitor re-checks a pair that failed this often, as a re-created path changes no mount; its pass,
+# at each mount change and at least this often, looks at every pair's pool too, so a pool disk taken out of the list, which
+# changes no mount either, reaches a job with no wait going on at that pass
 FS_RECHECK_SECONDS = 60
 # the exit status when every job is stopped, or the rule file is missing or holds no job: only a rule or skip list fix
 # helps, so systemd is told not to restart
@@ -1546,7 +1564,6 @@ def run_daemon():
 	global DEFAULT_BACKUP_SIZE_LIMIT
 	global DEBUG
 	global STATUS_BOARD
-	global POOL_BRANCHES
 	apply_poll_wait_from_env()
 	apply_job_timing_from_env()
 	signal.signal(signal.SIGINT, signal_handler)
@@ -1568,13 +1585,9 @@ def run_daemon():
 		STATUS_BOARD = StatusBoard(state_dir_path(), os.path.abspath(args.rule_path))
 	except Exception as e:
 		tl.teeerror(log_text(f'Cannot publish status files: {e}'))
-	# the disks each pool mount has listed, fed and asked by every look at a pool in this process (pool_state()); asked once
-	# here whether the kernel gives unique mount ids (6.8 on): without them a pool mounted again can keep its old id
-	try:
-		unique_ids = statx_mount('/') is not None
-	except OSError:
-		unique_ids = False
-	POOL_BRANCHES = PoolBranches(unique_ids=unique_ids)
+	# the disks each pool mount has listed, fed and asked by the looks at a pool in this process (pool_state()), and kept in
+	# the state folder across a restart within this boot where the kernel gives unique mount ids
+	start_pool_record()
 	# warn the user if reverberator is not run as root
 	if os.geteuid() != 0:
 		tl.teeerror(log_text('Warning: reverberator is not run as root, dynamic nofile tuning will not work. And file permissions can cause errors.'))
@@ -4419,14 +4432,57 @@ class PoolBranches:
 	mount id, whose entry starts from its own list). Nothing is parsed: what mergerfs listed is what is kept, so disks added
 	through the control file and pools mounted outside fstab are covered alike. unique_ids: whether the kernel gives unique
 	mount ids (statx_mount()); without them a pool mounted again can come back with its old mountinfo id, so its texts say to
-	restart reverberator, which empties the record, instead. changed is set whenever an entry is new, replaced or gains a branch.
-	A value is never changed in place, so a copy of pools taken under the lock stays whole.
+	restart reverberator, which empties the record, kept in memory alone then (start_pool_record()), instead. With them the
+	daemon keeps it across a restart within one boot, in its state folder (keep_in(), POOL_DISKS_FILE_NAME). changed is set
+	whenever an entry is new, replaced or gains a branch. A value is never changed in place, so a copy of pools taken under
+	the lock stays whole.
 	'''
 	def __init__(self, unique_ids:bool = True):
 		self.unique_ids = unique_ids
 		self.lock = threading.Lock()
 		self.pools = {}
 		self.changed = threading.Event()
+
+	def load(self, path:str, boot:str) -> None:
+		'''
+		Take this boot's pools (boot, boot_id()'s) from the file at path, as keep_in() writes it: a file of another boot, or
+		none, gives none. One that cannot be read or decoded, or is of another shape (pool_disks_record()), gives none and
+		one error line: the file never stops the daemon. changed is left as it is, as what was read is what the file holds.
+		'''
+		try:
+			with open(path, 'rb') as f:
+				written_in, pools = pool_disks_record(f.read())
+		except FileNotFoundError:
+			return
+		except (OSError, ValueError) as e:
+			tl.teeerror(log_text(f"Cannot read {path}: {getattr(e, 'strerror', None) or e}; starting with no record of the pools' disks"))
+			return
+		if written_in == boot:
+			with self.lock:
+				self.pools = pools
+
+	def keep_in(self, board:'StatusBoard', boot:str) -> None:
+		'''
+		Keep the record across a restart within this boot (boot, boot_id()'s): load() it from POOL_DISKS_FILE_NAME in board's
+		state folder, then start the thread that writes it there (write_changes()).
+		'''
+		self.load(os.path.join(board.state_dir, POOL_DISKS_FILE_NAME), boot)
+		threading.Thread(target=self.write_changes, args=(board, boot), name='pool-disks writer', daemon=True).start()
+
+	def write_changes(self, board:'StatusBoard', boot:str):
+		'''
+		keep_in()'s thread: each time changed is set, clear it and write the newest record, copied under the lock and written
+		outside it, through board.write_file() (a temp file renamed into place, no fsync: what a power cut leaves is another
+		boot's; it never raises, and logs its first error once), so no look, the monitor's among them, waits for the state
+		folder. A change made during a write sets changed again, for the next one; a stop within a moment of a change loses it.
+		'''
+		while True:
+			self.changed.wait()
+			self.changed.clear()
+			with self.lock:
+				pools = dict(self.pools)
+			board.write_file(POOL_DISKS_FILE_NAME, {'v': 1, 'boot_id': boot,
+				'pools': {pool: {'id': pool_id, 'disks': sorted(disks)} for pool, (pool_id, disks) in pools.items()}})
 
 	def look(self, pool:str, pool_id, branches:list) -> list:
 		'''
@@ -4467,9 +4523,59 @@ class PoolBranches:
 		return (f'{"disks" if many else "disk"} {", ".join(left)} left pool {pool}: waiting for {"them" if many else "it"} to be listed '
 			f'again ({way_out} if {"they were" if many else "it was"} taken out for good)')
 
-# the daemon's record of the disks each pool mount has listed: run_daemon() sets it, the one place that does. In every other
-# process (history, restore and the other commands) it is None, and pool_state() neither feeds nor asks it
+# the daemon's record of the disks each pool mount has listed: run_daemon() sets it (start_pool_record()), the one place that
+# does. In every other process (history, restore and the other commands) it is None, and pool_state() neither feeds nor asks
+# it, so no command writes its file with a view of its own
 POOL_BRANCHES = None
+# the record's file in the state folder, one line of JSON: {"v": 1, "boot_id": <str>, "pools": {<pool mount point>: {"id":
+# <mount id>, "disks": [<branch>, ...]}}}. The default state folder, /run/reverberator, is a tmpfs a reboot empties; the boot
+# id keeps a folder set on a disk from handing a later boot mount ids that hold only in the boot that read them
+POOL_DISKS_FILE_NAME = 'pool-disks.json'
+
+def pool_disks_record(content:bytes) -> tuple:
+	'''
+	(boot id, pools) of POOL_DISKS_FILE_NAME's content, pools as PoolBranches keeps them: {pool mount point: (mount id, frozenset
+	of branches)}. Raises ValueError when it is not JSON or is of another shape: a field missing or of another type (a field it
+	does not know is passed over).
+
+	Examples:
+		>>> pool_disks_record(b'{"v": 1, "boot_id": "b", "pools": {"/mnt/pool": {"id": 7, "disks": ["/mnt/disk1"]}}}')
+		('b', {'/mnt/pool': (7, frozenset({'/mnt/disk1'}))})
+		>>> pool_disks_record(b'{"v": 1, "boot_id": "b", "pools": {"/mnt/pool": {"id": "7", "disks": []}}}')
+		Traceback (most recent call last):
+		...
+		ValueError: pool /mnt/pool is not of the form {"id": <mount id>, "disks": [<branch>, ...]}
+	'''
+	record = json.loads(content)
+	if not (isinstance(record, dict) and type(record.get('v')) is int and record['v'] == 1 and isinstance(record.get('boot_id'), str)
+			and isinstance(record.get('pools'), dict)):
+		raise ValueError('not of the form {"v": 1, "boot_id": <boot id>, "pools": {<pool mount point>: ...}}')
+	pools = {}
+	for pool, entry in record['pools'].items():
+		if not (isinstance(entry, dict) and type(entry.get('id')) is int and isinstance(entry.get('disks'), list)
+				and all(isinstance(disk, str) for disk in entry['disks'])):
+			raise ValueError(f'pool {pool} is not of the form {{"id": <mount id>, "disks": [<branch>, ...]}}')
+		pools[pool] = (entry['id'], frozenset(entry['disks']))
+	return record['boot_id'], pools
+
+def start_pool_record() -> None:
+	'''
+	Set POOL_BRANCHES, the daemon's record of the disks each pool mount has listed: run_daemon() calls it once, after it set
+	STATUS_BOARD, and nothing else does. statx_mount('/') is asked once whether the kernel gives unique mount ids (6.8 on).
+	With them, STATUS_BOARD and this boot's id, the record is kept across a restart within the boot (PoolBranches.keep_in()).
+	Without unique ids a pool mounted again can keep its old mountinfo id, and so would its entry: the record stays in memory,
+	and its texts name a restart, which empties it, as the way out.
+	'''
+	global POOL_BRANCHES
+	try:
+		unique_ids = statx_mount('/') is not None
+	except OSError:
+		unique_ids = False
+	record = PoolBranches(unique_ids=unique_ids)
+	boot = boot_id()
+	if unique_ids and STATUS_BOARD is not None and boot is not None:
+		record.keep_in(STATUS_BOARD, boot)
+	POOL_BRANCHES = record
 
 # pool: the mergerfs mount point; ids: (branch realpath, mount id or None while it is missing) in branch order;
 # problem: what is wrong with the pool, or None; pool_id: the pool's own mount id; recorded: whether this look fed
@@ -4726,7 +4832,7 @@ class PoolGuard:
 		self.lock = threading.Lock()
 
 	def problem(self) -> 'str | None':
-		'''The first path's problem (pool_problem()): the check stops there.'''
+		'''The first problem of the paths, in their order (pool_problem()): the check stops there.'''
 		for path, since in self.states:
 			problem = pool_problem(path, since, fstab=self.fstab)
 			if problem:

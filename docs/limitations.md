@@ -59,10 +59,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** on a kernel before 6.8, a disk of a pool swapped very quickly for another may not pause its
-  jobs. This host runs 7.0.
-- **Why:** statx gives no unique mount id before 6.8, so the check falls back to mountinfo ids, which the kernel reuses.
+  jobs. And a disk taken out of a mergerfs pool's list (through mergerfs's control file) is waited for in the daemon's
+  memory only: its text says to restart reverberator if it was taken out for good, and a restart lets every such disk go.
+  A restart while the disk is still out then forgets it, and the jobs on that pool work on it without that disk. On the
+  vault's pool, where a backup failed as the disk left, the start's repair of that backup reads the version before
+  through a pool that hides what the disk holds, and can write a link to the new version over a file of the version
+  before whose own copy is on that disk: once the disk is listed again, that version shows the new version's bytes for
+  the file, or its own, by the pool's order of disks, with no line (shown on a stand-in pool, without the wait, in round
+  0.55.6). On the monitored path's pool, the start's comparison takes the files on that disk for deleted: the new version
+  lacks them, older versions keep them, and they are copied again at the latest by the first full comparison after the
+  disk is back (reasoned). On 6.8 or later the disks are kept across a restart, in pool-disks.json. This host runs 7.0.
+- **Why:** statx gives no unique mount id before 6.8, so the check falls back to mountinfo ids, which the kernel reuses: a
+  pool mounted again can come back with its old id, so mounting it again cannot be counted on to let a disk go, and a
+  record kept across a restart would leave no way out short of a reboot or removing the file.
 - **Revisit when:** reverberator runs on an older kernel.
-- **Approved:** 2026-10-26, the user's choice "Known limitation (Recommended)".
+- **Approved:** 2026-10-26, the user's choice "Known limitation (Recommended)"; widened: chief's decision, 2026-11-22 (Q21
+  (a), the disk taken out of a pool's list).
 
 ### Kernels without f2fs's checkpoint status
 
@@ -945,26 +957,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   flushes keeps neither the backup's check of the pool nor the disks the backup began with.
 - **Revisit when:** the round after 0.55.6: the disk that left raised through the flush, and the prune's flush, as the
   pool check raises it, so the backup fails.
-
-### A daemon restarted while a disk that left its pool is still out forgets to wait for it
-
-- **Kind:** deferred.
-- **What the operator sees:** a disk taken out of a mergerfs pool's list (`disk <disk> left pool <pool>: waiting for it
-  to be listed again (...)`), during a backup or between backups, makes every job on that pool wait, before it touches
-  the vault again, for the pool to list that disk again. reverberator keeps the disks each pool mount has listed in
-  memory only: when it restarts while the disk is still out, the jobs start with the pool as it is. On the vault's pool,
-  where a backup failed as the disk left, the start's repair of the failed backup then reads the
-  version before through a pool that hides what that disk holds, and can write a link to the new version over a file of
-  the version before whose own copy is on that disk: once the disk is listed again, that version shows the new
-  version's bytes for the file, or its own, by the pool's order of disks, with no line (shown on a stand-in pool, without
-  the wait). On the monitored path's pool, the start's comparison takes the files on that disk for deleted: the new
-  version lacks them, older versions keep them, and they are copied again, at the latest by the first full comparison
-  after the disk is back (each start; the Full Comparison Interval), as the pool raises no event when it lists a disk
-  again (reasoned).
-- **Why:** the disks each pool mount has listed are kept in the daemon's memory, which a restart clears; a restart is
-  also one way an operator lets a disk taken out for good go.
-- **Revisit when:** the round after 0.55.6: keep those disks in the job's state across a restart, with another way to
-  let a disk taken out for good go.
 
 ### A pruned version's staged name keeps an entry near the limit on a pool vault
 
