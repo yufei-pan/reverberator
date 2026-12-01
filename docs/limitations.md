@@ -313,7 +313,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** while an inner mount stays paused, or a folder stays unwatched (unreadable, or a failed
   watch), every batch keeps the vault's matched time where it was, so full comparisons read the xattrs of everything
-  changed since then (slow, as before round 10) until the mount is back or the folder is watched again. Nothing is lost.
+  changed since then (slow, as before round 10) until the mount is back or the folder is watched again; on a mergerfs pool,
+  for an inner mount that an empty copy of its folder on another disk keeps paused (a NOT BACKED UP line names the copy when
+  the pool shows entries in it), until that copy is removed or given files of its own. Nothing is lost.
 - **Why:** the matched time claims the whole tree; a time per subtree would add parts for a cost-only case.
 - **Revisit when:** a mount stays away for long.
 - **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)".
