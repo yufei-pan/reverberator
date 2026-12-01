@@ -261,9 +261,11 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   sentence that a change in such an entry's folder fails every backup) to "and so does a growth that leaves out an entry
   beside it"; it needs an entry already past, which 0.55.7 no longer writes, the failure is loud, and the scan's line already
   names the entry and the way out. (a) also writes into that entry that removing such an entry from the vault by hand does
-  not let the job go on (its row stays in the vault database, and the kernel refuses every look by its path; 0.55.6 went on
-  after such a removal where the change was a rename of the entry's folder), and that the way out is the vault's path, short
-  enough again (a design check found every fix of the removal adds a state or a wrong answer); (b) keep a leave-out candidate whole when
+  not reliably let the job go on (its row stays in the vault database, and the kernel refuses every look by its path): run on
+  0.55.7, it fails for a rename of the entry's folder when the entry is removed before any failed attempt, where 0.55.6 went on,
+  and on XFS for a change in its folder after a failed attempt; it goes on in the other states run. The way out is the vault's
+  path, short enough again (a design check found every fix of the removal adds a state or a wrong answer). Until this is
+  answered, the repo's docs give the way out and say nothing of a removal by hand; (b) keep a leave-out candidate whole when
   it shares a top-level folder with an entry already past (about 6 lines): those entries then pass the limit at the next
   version with no line of their own, in a part of the tree that already fails at a change, so it spreads the state the round
   removes; and (b) holds only until a batch is cut or fails after its hand-over, whose roll-forward then measures the
