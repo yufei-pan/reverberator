@@ -1933,6 +1933,143 @@ def test_a_vaults_first_commit_writes_the_file_with_an_empty_set_and_a_record_wi
 	assert 'inner_mounts' not in record and record['xattrs_left_out'] is False
 
 
+def watch_the_file_writes(monkeypatch):
+	'''
+	What keep_inner_mounts_file() does, in order, as (what, names): ('fsync', the temp's), ('rename', the temp's, the file's) and
+	('sync folder', the folder's path). Each call goes through to the real one.
+	'''
+	events = []
+	real_fsync, real_rename, real_folder = rv.fsync_path, os.rename, rv.fsync_vault_folder
+	def fsync_path(path, folder=False):
+		if sys._getframe(1).f_code.co_name == 'keep_inner_mounts_file':
+			events.append(('fsync', os.path.basename(path)))
+		return real_fsync(path, folder)
+	def rename(source, target, *args, **kwargs):
+		if sys._getframe(1).f_code.co_name == 'keep_inner_mounts_file':
+			events.append(('rename', os.path.basename(source), os.path.basename(target)))
+		return real_rename(source, target, *args, **kwargs)
+	def fsync_vault_folder(path, *args, **kwargs):
+		if sys._getframe(1).f_code.co_name == 'keep_inner_mounts_file':
+			events.append(('sync folder', path))
+		return real_folder(path, *args, **kwargs)
+	monkeypatch.setattr(rv, 'fsync_path', fsync_path)
+	monkeypatch.setattr(os, 'rename', rename)
+	monkeypatch.setattr(rv, 'fsync_vault_folder', fsync_vault_folder)
+	return events
+
+
+def test_the_file_is_synced_before_its_rename_and_the_job_vault_after_it_and_only_when_the_set_changes(tmp_path, monkeypatch):
+	# fails on 1fdbdd6 at the folder's sync, which it never made (the rename was left to the commit's flush, which runs only when the batch
+	# placed a copy): the temp's data is on the disk before the rename that makes it the file, and the job vault's folder after it, so a
+	# power cut keeps the old file or the new one, whichever commit follows. A call whose set the file holds does none of it, and leaves the
+	# file as it is (the same inode and time): a commit that leaves the set as it was costs one read
+	events = watch_the_file_writes(monkeypatch)
+	job_vault = str(tmp_path)
+	rv.keep_inner_mounts_file(job_vault, ['disk/'])
+	assert len(events) == 3 and events[0][0] == 'fsync' and events[0][1].startswith(INNER_MOUNTS + '.tmp-')
+	assert events[1] == ('rename', events[0][1], INNER_MOUNTS) and events[2] == ('sync folder', job_vault)
+	before = os.lstat(tmp_path / INNER_MOUNTS)
+	del events[:]
+	for _ in range(3):
+		rv.keep_inner_mounts_file(job_vault, ['disk/'])
+	assert events == []
+	same = os.lstat(tmp_path / INNER_MOUNTS)
+	assert (same.st_ino, same.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+	rv.keep_inner_mounts_file(job_vault, [])
+	assert [event[0] for event in events] == ['fsync', 'rename', 'sync folder']
+	assert os.lstat(tmp_path / INNER_MOUNTS).st_ino != before.st_ino and (tmp_path / INNER_MOUNTS).read_bytes() == EMPTY_SET
+
+
+def test_a_folder_sync_that_fails_after_the_rename_fails_the_attempt_naming_the_file(tmp_path, monkeypatch):
+	# fails on 1fdbdd6, which makes no such sync: the rename is done, so the file holds the set and no temp is left, but the set may not
+	# last a power cut, so the commit does not go on (JobFailure, naming the file and the error)
+	def failing(path, *args, **kwargs):
+		raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+	monkeypatch.setattr(rv, 'fsync_vault_folder', failing)
+	with pytest.raises(rv.JobFailure) as failed:
+		rv.keep_inner_mounts_file(str(tmp_path), ['disk/'])
+	assert str(tmp_path / INNER_MOUNTS) in failed.value.reason and 'Input/output error' in failed.value.reason
+	assert os.listdir(tmp_path) == [INNER_MOUNTS] and rv.read_inner_mounts_file(str(tmp_path)) == ['disk/']
+
+
+@pytest.mark.parametrize('commit', ['a version', 'no differences'])
+def test_a_write_that_fails_after_the_temp_exists_leaves_no_temp_and_the_file_as_it_was(job, monkeypatch, poll_fast, commit):
+	# pin: the set changes (an empty inner disk mounted on the existing folder disk/, which gives no differences, and with a version of a.txt
+	# changed too) and the write of the temp fails (ENOSPC, once it is made): the attempt fails with JobFailure naming the file and the error,
+	# the temp made is removed, the file is as it was, nothing is committed, and in a commit with no differences no transaction was opened
+	# (the file is written before begin()); the next attempt commits, and writes the file
+	from tests.test_inner_mounts import _fake_mounts
+	root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	os.mkdir(os.path.join(job.monitor, 'disk'))
+	run_backup(job)
+	before = file_bytes(job)
+	_fake_mounts(monkeypatch, job, ['disk/'])
+	if commit == 'a version':
+		write(job, 'a.txt', 'changed')
+	begun = []
+	begin, real_write = rv.VaultManifest.begin, os.write
+	monkeypatch.setattr(rv.VaultManifest, 'begin', lambda self: (begun.append(sys._getframe(1).f_code.co_name), begin(self))[1])
+	def no_room(fd, data):
+		if sys._getframe(1).f_code.co_name == 'keep_inner_mounts_file':
+			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+		return real_write(fd, data)
+	with monkeypatch.context() as full:
+		full.setattr(os, 'write', no_room)
+		with pytest.raises(rv.JobFailure) as failed:
+			run_backup(job)
+	assert inner_mounts_file(job) in failed.value.reason and 'No space left' in failed.value.reason
+	assert file_bytes(job) == before == EMPTY_SET and len(versions(job)) == 1
+	assert [name for name in os.listdir(job.job_vault) if name.startswith(INNER_MOUNTS)] == [INNER_MOUNTS]
+	assert 'no_differences' not in begun
+	committed = run_backup(job)
+	assert len(committed) == (2 if commit == 'a version' else 1)
+	assert json.loads(file_bytes(job)) == {'v': 1, 'inner_mounts': ['disk/']}
+
+
+def test_the_file_holds_the_commits_set_when_its_record_is_written(job, monkeypatch, poll_fast):
+	# pin: the file is written before record_root_meta() runs, so no 0.55.7 record, which says the set lives in the file, is there before
+	# the file holds it: a vault's first commit (no file yet: the empty set), then one that mounts disk/, then one that leaves it as it is
+	from tests.test_inner_mounts import _fake_mounts
+	root_meta_store(monkeypatch)
+	seen, real = [], rv.record_root_meta
+	def spy(*args):
+		seen.append(rv.read_inner_mounts_file(job.job_vault))
+		return real(*args)
+	monkeypatch.setattr(rv, 'record_root_meta', spy)
+	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f'})
+	run_backup(job)
+	_fake_mounts(monkeypatch, job, ['disk/'])
+	write(job, 'a.txt', 'changed')
+	run_backup(job)
+	write(job, 'a.txt', 'changed again')
+	run_backup(job)
+	assert seen == [[], ['disk/'], ['disk/']]
+
+
+def test_commits_that_leave_the_set_as_it_was_leave_the_file_as_it_is(job, monkeypatch, poll_fast):
+	# pin: the cost rule (spec section 4.1): a version commit and one with no differences, with the set as the file holds it, write no file
+	# (the same inode and time, the same bytes); a commit that moves the set does, whatever the commit's kind
+	from tests.test_inner_mounts import _fake_mounts
+	root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	os.mkdir(os.path.join(job.monitor, 'disk'))
+	run_backup(job)
+	first = os.lstat(inner_mounts_file(job))
+	write(job, 'a.txt', 'changed')
+	assert len(run_backup(job)) == 2
+	assert len(run_backup(job)) == 2
+	same = os.lstat(inner_mounts_file(job))
+	assert (same.st_ino, same.st_mtime_ns) == (first.st_ino, first.st_mtime_ns) and file_bytes(job) == EMPTY_SET
+	_fake_mounts(monkeypatch, job, ['disk/'])
+	assert len(run_backup(job)) == 2
+	moved = os.lstat(inner_mounts_file(job))
+	assert moved.st_ino != first.st_ino and json.loads(file_bytes(job)) == {'v': 1, 'inner_mounts': ['disk/']}
+	write(job, 'a.txt', 'once more')
+	assert len(run_backup(job)) == 3
+	assert os.lstat(inner_mounts_file(job)).st_ino == moved.st_ino
+
+
 @pytest.mark.parametrize('commit', ['a version', 'no differences'])
 @pytest.mark.parametrize('left', ['another set', 'none', 'no JSON'])
 def test_a_stale_file_is_written_again_at_the_next_commit(job, monkeypatch, poll_fast, commit, left):

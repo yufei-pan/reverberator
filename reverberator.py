@@ -5161,10 +5161,11 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 	written when it is not there, cannot be read, or holds another set, so a vault's first commit from 0.55.7 on writes it, even
 	empty, and one left stale (by an attempt that failed after its rename, an older release's commit, a cut) is written again.
 	Written whole into a temp beside it (INNER_MOUNTS_TEMP_INFIX, then random hex), fsynced and renamed over it: a cut leaves the
-	old file or the new one, and maybe the temp, which the job's vault scan removes. Its folder is not synced here: a version
-	commit's flush covers the rename, and where none follows (a commit with no differences) a power cut can keep the old file, which
-	counts only with the vault database lost too. Raises JobFailure, naming the file and the error, when it cannot be written:
-	the commit does not go on past a file that says another set.
+	old file or the new one, and maybe the temp, which the job's vault scan removes. The job vault's folder is synced after the
+	rename (fsync_vault_folder(): on each disk of a pool), only when the set changes: the commit's own flush runs only when the
+	batch placed a copy, so a commit with no differences, or a version commit of deletes alone off a pool, has none to cover the
+	rename, and a power cut could keep the old file, which counts with the vault database lost too. Raises JobFailure, naming the
+	file and the error, when it cannot be written or its rename synced: the commit does not go on past a file that says another set.
 	'''
 	try:
 		if read_inner_mounts_file(job_vault) == rels:
@@ -5190,6 +5191,7 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 			with contextlib.suppress(OSError):
 				os.remove(temp)
 			raise
+		fsync_vault_folder(job_vault)
 	except OSError as e:
 		raise JobFailure(f'cannot write {path}, which keeps the inner mount points for a lost vault database: {e}')
 
@@ -6742,8 +6744,8 @@ def do_backup(backup_entries:dict,
 				pool_guard.require()
 				remember = inner_mounts_to_remember(monitor_path,remembered_mounts,paused,mount_table,current_mount_table() if walked_table is None else walked_table,skip=skip,pool=pool)
 				# the job vault's file holds the set too, for a vault database lost later ( remembered_inner_mounts() ); written first,
-				# so a file that cannot be written leaves no transaction open. no flush follows: a power cut can keep the old file,
-				# which counts only with the database lost too, and the next commit writes it again
+				# so a file that cannot be written leaves no transaction open. no flush follows, so the file syncs its own folder
+				# when it is written ( keep_inner_mounts_file() )
 				keep_inner_mounts_file(job_vault,remember)
 				manifest.begin()
 				manifest.set_skip_fingerprint(skip_list.fingerprint if skip_list is not None else '')
@@ -6891,8 +6893,9 @@ def do_backup(backup_entries:dict,
 		remember = inner_mounts_to_remember(monitor_path,remembered_mounts,paused,mount_table,current_mount_table(),skip=skip,pool=pool)
 		# the inner mounts it remembers go into the job vault's file, which a manifest lost later is read with
 		# ( remembered_inner_mounts() ), and the version's folder keeps the monitored root's metadata as of this batch, in a record
-		# that leaves the set to that file, so the file is written first. both are written before the commit and, when it has one,
-		# its flush, as the version's copies are
+		# that leaves the set to that file, so the file is written first. both are written before the commit, as the version's
+		# copies are; the file syncs its own folder when it is written ( keep_inner_mounts_file() ), as the commit's flush runs only
+		# when the batch placed a copy
 		try:
 			keep_inner_mounts_file(job_vault,remember)
 		except JobFailure:
