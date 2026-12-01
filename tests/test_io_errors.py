@@ -3332,7 +3332,7 @@ def test_a_new_folder_whose_parent_cannot_be_searched_says_what_stays_of_it(job,
 	versions = committed_versions(job)
 	assert len(versions) == len(before) + 1
 	lines = [line for line in text.splitlines() if f'UNREADABLE: {path}: ' in line]
-	assert len(lines) == 1 and lines[0].endswith('; left out of this version, but for its empty folder'), lines
+	assert len(lines) == 1 and lines[0].endswith(NEW_FOLDER_END), lines
 	assert os.listdir(os.path.join(versions[-1], 'p', 'n')) == []
 	assert 'p/n/' in _rows(job)
 
@@ -3354,3 +3354,157 @@ def test_a_folder_the_version_held_that_a_copys_walk_cannot_read_keeps_its_last_
 	lines = [line for line in text.splitlines() if f'UNREADABLE: {path}: ' in line]
 	assert len(lines) == 1 and lines[0].endswith('; keeping its last backed-up copy'), lines
 	assert open(os.path.join(versions[-1], 'd', 's', 'x.txt')).read() == 'x'
+
+
+# ---- fix round 2 of Task 6: one UNREADABLE ending for a folder, computed where the line is printed (log_unreadable(), from what the version
+# holds at the folder's place), so every caller says the same true words: a folder the version held, its last backed-up copy kept; one it
+# did not (new, or a folder that took a file's place), only its folder and what was read of it before the error
+
+NEW_FOLDER_END = '; left out of this version, but for its folder and what was read of it before the error'
+
+
+def _folder_lines(text, path):
+	return [line for line in text.splitlines() if f'UNREADABLE: {path}: ' in line]
+
+
+def _kind_of(path):
+	'''What is at path: ('d', its names), 'f', 'link', or None.'''
+	if not os.path.lexists(path):
+		return None
+	if os.path.islink(path):
+		return 'link'
+	return ('d', sorted(os.listdir(path))) if os.path.isdir(path) else 'f'
+
+
+def test_a_full_comparison_says_what_stays_of_a_new_folder_it_cannot_list(job, poll_fast, monkeypatch, capsys):
+	# F1/H1: the comparison walks a folder with no row, emits its create and logs its walk error first (reported keeps the copy walk's line
+	# out): the line said "keeping its last backed-up copy", though the version before never held p/n. The version holds its empty folder,
+	# with its row, and the line says so
+	seed_monitor(job, {'a.txt': 'a', 'p/q.txt': 'q'})
+	before = _settled(job)
+	seed_monitor(job, {'p/n/f.txt': 'f'})
+	path = os.path.join(job.monitor, 'p', 'n')
+	_fail_open(monkeypatch, path, errno.EIO)
+	capsys.readouterr()
+	assert _full(job) is True
+	monkeypatch.undo()
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	versions = committed_versions(job)
+	assert len(versions) == len(before) + 1
+	assert len(lines) == 1 and lines[0].endswith(NEW_FOLDER_END), lines
+	assert _kind_of(os.path.join(versions[-1], 'p', 'n')) == ('d', [])
+	assert 'p/n/' in _rows(job)
+
+
+def test_the_first_versions_walk_says_what_stays_of_a_folder_it_cannot_list(job, poll_fast, monkeypatch, capsys):
+	# F2/H2: V0 has no version before and so no copy to keep: its walk made p/n, with its row, before it failed to list it
+	seed_monitor(job, {'a.txt': 'a', 'p/n/f.txt': 'f'})
+	path = os.path.join(job.monitor, 'p', 'n')
+	_fail_open(monkeypatch, path, errno.EIO)
+	capsys.readouterr()
+	_, manifest, committed = _backup(job)
+	manifest.close()
+	monkeypatch.undo()
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	versions = committed_versions(job)
+	assert committed is True and len(versions) == 1
+	assert len(lines) == 1 and lines[0].endswith(NEW_FOLDER_END), lines
+	assert _kind_of(os.path.join(versions[-1], 'p', 'n')) == ('d', [])
+	assert 'p/n/' in _rows(job)
+
+
+def test_a_folder_that_took_a_files_place_says_what_stays_of_it(job, poll_fast, monkeypatch, capsys):
+	# F3: x was a file and is now a folder whose walk fails: the file went to the version before, and the version holds only the folder
+	# (the line said its last backed-up copy is kept, as the version before holds an entry at x)
+	seed_monitor(job, {'a.txt': 'a', 'x': 'x'})
+	before = _settled(job)
+	os.remove(os.path.join(job.monitor, 'x'))
+	seed_monitor(job, {'x/f.txt': 'f'})
+	path = os.path.join(job.monitor, 'x')
+	_fail_open(monkeypatch, path, errno.EIO)
+	capsys.readouterr()
+	_events(job, [(False, 'delete', 'x', None), (True, 'create', 'x', None), (False, 'modify', 'a.txt', None)])
+	monkeypatch.undo()
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	versions = committed_versions(job)
+	assert len(versions) == len(before) + 1
+	assert len(lines) == 1 and lines[0].endswith(NEW_FOLDER_END), lines
+	assert _kind_of(os.path.join(versions[-1], 'x')) == ('d', [])
+	assert _kind_of(os.path.join(versions[-2], 'x')) == 'f'
+
+
+class _CutListing:
+	'''A listing that gives its first entry, then fails with EIO, as a getdents that meets a bad block.'''
+	def __init__(self, real):
+		self.real = real
+		self.given = 0
+
+	def __iter__(self):
+		return self
+
+	def __next__(self):
+		if self.given >= 1:
+			raise OSError(errno.EIO, os.strerror(errno.EIO))
+		self.given += 1
+		return next(self.real)
+
+	def close(self):
+		self.real.close()
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *args):
+		self.close()
+
+
+def test_a_new_folder_whose_listing_fails_after_an_entry_says_the_entries_read_stay(job, poll_fast, monkeypatch, capsys):
+	# F4: the listing of a new folder fails after its first entry: the entry read is copied, with its row, so the line cannot say that only an
+	# empty folder stays
+	seed_monitor(job, {'a.txt': 'a', 'p/q.txt': 'q'})
+	before = _settled(job)
+	seed_monitor(job, {'p/n/f1.txt': '1', 'p/n/f2.txt': '2'})
+	path = os.path.join(job.monitor, 'p', 'n')
+	target = os.path.realpath(path)
+	real = os.scandir
+	def scandir(name='.'):
+		listing = real(name)
+		if isinstance(name, int) and os.readlink(f'/proc/self/fd/{name}') == target:
+			return _CutListing(listing)
+		return listing
+	monkeypatch.setattr(os, 'scandir', scandir)
+	capsys.readouterr()
+	_events(job, [(True, 'create', 'p/n', None), (False, 'modify', 'a.txt', None)])
+	monkeypatch.undo()
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	versions = committed_versions(job)
+	assert len(versions) == len(before) + 1
+	assert len(lines) == 1 and lines[0].endswith(NEW_FOLDER_END), lines
+	kind = _kind_of(os.path.join(versions[-1], 'p', 'n'))
+	assert kind[0] == 'd' and len(kind[1]) == 1, kind
+	assert len([rel for rel in _rows(job) if rel.startswith('p/n/') and rel != 'p/n/']) == 1
+
+
+def test_the_unreadable_end_of_a_folder_by_what_the_version_holds(tmp_path):
+	# the one function every caller of log_unreadable() takes the words from: a folder in the version, its last backed-up copy; nothing, a
+	# file or a link there (a folder that took its place), or no version: only the folder and what was read of it. A folder met in a walk
+	# that has no version to look at is the first version's
+	version = tmp_path / 'v'
+	version.mkdir()
+	(version / 'old').mkdir()
+	(version / 'file').write_text('f')
+	os.symlink('old', version / 'link')
+	assert rv.unreadable_folder_end(str(version), 'old/') == 'keeping its last backed-up copy'
+	assert [rv.unreadable_folder_end(str(version), rel) for rel in ('new/', 'file/', 'link/', 'file/under/')] == [NEW_FOLDER_END[2:]] * 4
+	assert rv.unreadable_folder_end(None, 'old/') == NEW_FOLDER_END[2:]
+
+
+def test_a_look_at_the_version_that_fails_names_that_version(tmp_path, monkeypatch):
+	# H4: the look at the folder's place in the version fails (EIO): what stays is not known, and the words name the version that cannot be
+	# looked at, which unreadable_end()'s "this version" did not (it was asked of the version before, as both of its paths)
+	version = tmp_path / 'V3--2026-11-30_10-00-00_+0000'
+	(version / 'old').mkdir(parents=True)
+	_fail_lstat(monkeypatch, str(version / 'old'), errno.EIO)
+	end = rv.unreadable_folder_end(str(version), 'old/')
+	monkeypatch.undo()
+	assert version.name in end and 'cannot be looked at' in end and 'Input/output error' in end and 'keeping' not in end and 'left out' not in end, end

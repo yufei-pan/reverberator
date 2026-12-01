@@ -4034,11 +4034,12 @@ def unreadable_path(root:str, rel:str) -> str:
 	'''The absolute path of the folder rel (relative to root, '' for root itself).'''
 	return os.path.join(root, rel).rstrip('/') or '/'
 
-def log_unreadable(job_name:str, root:str, errors:list, reported:set = None, end = None):
+def log_unreadable(job_name:str, root:str, errors:list, reported:set = None, version:'str | None' = None):
 	'''Log one UNREADABLE line for each unreadable folder in errors, as collected by a walk of root, but a folder gone when the walk
 	reached it (FolderGone), which is no unreadable folder. reported holds the paths already logged by this backup, so a folder
-	walked twice is logged once. A line ends with what stays of the folder: its last backed-up copy, or, with end, the words end gives
-	for its rel (ending with /; unreadable_folder_end(): a folder new to the version has no copy to keep).'''
+	walked twice is logged once. A line ends with what stays of the folder, which unreadable_folder_end() says from what version
+	holds at the folder's place (the version the folder is kept from; None where there is none, the first version's walk): the
+	same words from every caller, whichever prints first.'''
 	for rel, error in errors:
 		if isinstance(error, FolderGone):
 			continue
@@ -4047,25 +4048,32 @@ def log_unreadable(job_name:str, root:str, errors:list, reported:set = None, end
 			if path in reported:
 				continue
 			reported.add(path)
-		job_log(job_name, f'UNREADABLE: {path}: {error}; {"keeping its last backed-up copy" if end is None else end(rel)}')
+		job_log(job_name, f'UNREADABLE: {path}: {error}; {unreadable_folder_end(version, rel)}')
 
 
-def unreadable_folder_end(previous_path:'str | None') -> str:
+def unreadable_folder_end(version:'str | None', rel:str) -> str:
 	'''
-	How the UNREADABLE line of a folder that a copy's walk cannot read ends, by what the version before holds at previous_path (None: no
-	version before). The walk made the folder in this version, with its row, before it met the error. A folder the version before held
-	keeps its last backed-up copy. One it did not hold is new to the version: nothing of it is kept, and only the empty folder the walk
-	made stays. A look at the version before that fails is said as unreadable_end() says it.
+	How the UNREADABLE line of a folder that a walk cannot read ends, by what version holds at rel (a folder's rel as a walk gives it, ending
+	with /). version is the tree the folder is kept from: the version before the one a copy's walk is making (the walk made the folder in
+	this one, with its row, before it met the error), the version a comparison compares with, or None where no version holds anything (the
+	first version's walk). A folder there is kept as it is: its last backed-up copy. Nothing there, or a file or a link (a folder that took its
+	place: the file went to the version before), is a folder new to the version: only the folder and what was read of it before the error
+	stay (nothing but the empty folder, when the open failed; the entries read before an error that came part of the way are copied as read).
+	A look at version that fails otherwise (EACCES, EIO) is no absence: what stays is not known, and the words name that version.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
-		...     old = os.path.join(folder, 'old')
-		...     os.mkdir(old)
-		...     [unreadable_folder_end(None), unreadable_folder_end(os.path.join(folder, 'new')), unreadable_folder_end(old)]
-		['left out of this version, but for its empty folder', 'left out of this version, but for its empty folder', 'keeping its last backed-up copy']
+		...     os.mkdir(os.path.join(folder, 'old'))
+		...     [unreadable_folder_end(folder, 'old/')[:7], unreadable_folder_end(folder, 'new/')[:8], unreadable_folder_end(None, 'old/')[:8]]
+		['keeping', 'left out', 'left out']
 	'''
-	end = 'left out of this version' if previous_path is None else unreadable_end(previous_path, previous_path)
-	return f'{end}, but for its empty folder' if end == 'left out of this version' else end
+	try:
+		kind = None if version is None else kind_at(os.path.join(version, rel.rstrip('/')))
+	except OSError as e:
+		return f'what stays of it is not known: {os.path.basename(os.path.normpath(version))} cannot be looked at there ({e.strerror or e})'
+	if kind == 'd':
+		return 'keeping its last backed-up copy'
+	return 'left out of this version, but for its folder and what was read of it before the error'
 
 def unreadable_end(dest_path:str, previous_path:'str | None') -> str:
 	'''
@@ -6124,7 +6132,8 @@ def check_walk_errors(job_name:str, monitor_path:str, errors:list, manifest:'Vau
 		if manifest is not None:
 			manifest.rollback()
 		raise JobFailure(f'cannot read {monitor_path}: {root_error}')
-	log_unreadable(job_name, monitor_path, errors, reported)
+	# no version holds anything yet: the walk made each folder, with its row, before it met the error
+	log_unreadable(job_name, monitor_path, errors, reported, None)
 
 def do_backup(backup_entries:dict,
 			 job_name:str,monitor_path:str,vault_path:str,
@@ -11880,7 +11889,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	manifest.mark_seen(paused_here)
 	for rel in paused_here:
 		manifest.mark_seen_under(rel)
-	log_unreadable(job_name, monitor_path, walk_errors + path_errors, reported)
+	log_unreadable(job_name, monitor_path, walk_errors + path_errors, reported, version_path)
 	if GREEN_LIGHT.is_set():
 		# only a complete walk tells deleted entries from ones it did not reach
 		deleted = []
@@ -15274,9 +15283,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					continue
 				manifest.add(subRelativePath,dirty=True)
 				writer.copy(subRealPath,subRelativePath,mcae,pending)
-			# a folder met here that the version before did not hold is new to the version: only the empty folder made for it stays
-			log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported,
-				end=lambda rel: unreadable_folder_end(None if writer.previous is None else writer.kept_path(rel.rstrip('/'))))
+			# its folders were made real in the version before when it held them (make_folder()), so what that version holds at a folder's place
+			# says whether it was new to this one
+			log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported,writer.previous)
 		else:
 			manifest.add(source_relative_path,dirty=True)
 			written.wrote_in(source_relative_path)
@@ -15422,7 +15431,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				  source_relative_path=sub_rel.rstrip('/'),mcae=mcae)
 				# a copied folder took everything below it along; a copied file has nothing below it
 				copied = sub_rel if sub_is_dir else None
-		log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
+		# the moved folder's contents came by the rename: what the version holds at their places is what stays
+		log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported,backup_folder)
 	def replay(entries):
 		# entries as prepare_backup_entries_for_replay() orders them. returns {path: whether it was applied}: a create or
 		# modify whose source is gone, or whose place in the version lies behind a link, is not
