@@ -1103,3 +1103,19 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the round after 0.55.7: the length rule also leaves out a name longer than the vault's filesystem
   takes (`os.pathconf(<vault>, 'PC_NAME_MAX')`), with its NOT BACKED UP line, as "Accept: leave it out, warn
   (Recommended)" (2026-11-09) says of an entry the vault cannot hold.
+
+### Commands do not see a disk taken out of a pool's list
+
+- **Kind:** deferred.
+- **What the operator sees:** `history` and `restore` warn on stderr while a disk of the vault's mergerfs pool is not
+  mounted. A disk taken out of the pool's list through mergerfs's control file, still mounted, which the daemon's jobs
+  wait for since 0.55.7, is not seen by a command: its process has no record of the disks the pool's mount has listed, so
+  it reads the pool without that disk's files and says nothing. A version can then show, or a restore copy, without
+  them, and a path whose copies are all on that disk reads as never backed up. 0.55.6 did the same. Reasoned from the
+  code (`vault_pool_warning()` reads the pool through a process with no record), not run.
+- **Why:** only the daemon keeps the record (`POOL_BRANCHES`, and `pool-disks.json` in its state folder, written by it
+  alone): a record a command fed would start empty, and a file a command wrote would replace the daemon's with a view of
+  its own.
+- **Revisit when:** the round after 0.55.7: a command reads the daemon's `pool-disks.json`, a read that feeds nothing and
+  writes nothing (the file's boot and the pool's mount id checked as the daemon's start does), and warns, as for a
+  disk not mounted, for each disk the file holds for the vault's pool that the pool no longer lists.
