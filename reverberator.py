@@ -9133,8 +9133,8 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 
 	Without mcae the copy runs now, takes dest_path's place (TreeWriter.place(), on dest_path's folder) when it succeeded, and its exit code is returned. On mcae it is queued, appended to pending as a
 	PendingCopy and its task returned; finish_copies() puts it in place. Returns False when nothing is copied: its source is gone (ENOENT
-	or ENOTDIR, monitored_there(): a look at it that fails otherwise tries the copy, whose own failure says what it was), or dest_path is
-	'/' or a subpath of it. A version's replay comes through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore
+	or ENOTDIR, monitored_there(): a look at it that fails otherwise tries the copy, whose own failure says what it was), or dest_path
+	exists and is '/' or, not being a link, a subpath of the source. A version's replay comes through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore
 	can find them missing.
 	'''
 	global DEBUG
