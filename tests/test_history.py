@@ -1126,7 +1126,8 @@ def test_a_move_applied_by_the_fallback_from_a_source_the_rule_keeps_reads_as_a_
 def test_a_move_not_applied_whose_folder_source_the_rule_keeps_lists_no_delete_of_it(job, monkeypatch):
 	# pin, probe D of the re-read of 88228ae: m ( a folder the version holds at 4,095 bytes ) is moved to q, which is removed before the batch,
 	# in a version whose path is 2 bytes longer: the fallback's delete keeps m ( past the limit ), the move is not applied ( q is gone ), and
-	# the list names the modify of a only: the fallback removed no row at m, asked at the move. It fails if the row is asked after the delete
+	# the list names the modify of a only: the fallback removed no row at m, asked at the move. It fails when the lookup after the delete is removed (the
+	# row asked only before it, as held): the delete of m would be listed
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4093)
 	m = os.path.join(folder, 'm')
