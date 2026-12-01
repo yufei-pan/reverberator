@@ -1351,7 +1351,8 @@ def test_a_row_the_bound_leaves_out_is_listed_just_before_its_folders_move(job):
 	# fails on 2172c36: the bound's rows were written first, before every entry of the batch, so a modify of a, met before the folder's
 	# move, was listed after the delete the move's bound made: the list read delete f, modify a, move. Each bound row is written just
 	# before its move's row, in the order things happened ( what the batch did at a place under the folder before its move is the
-	# collapse's to move to the new place: it never lists an entry at the old one, so history reads the same either way )
+	# collapse's to move to the new place: a create, a modify or an attrib there never stays at the old one, so history reads the same
+	# either way; a move into the folder does stay, and is listed at the old place before the folder's move: the next test )
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	file = os.path.join(folder, 'f' * 100)
@@ -1367,8 +1368,29 @@ def test_a_row_the_bound_leaves_out_is_listed_just_before_its_folders_move(job):
 	assert rv.path_changes(rv.list_versions(job.job_vault)[-1].change_list, file).row.event == 'delete'
 
 
+def test_a_move_into_a_folder_before_the_folders_move_is_listed_at_the_old_place_before_the_bound_rows(job):
+	# fails on 2172c36 ( the bound's row first: delete, move, move ): a file moved into the folder before the folder's own move stays at the
+	# old place ( the collapse carries only a create, a modify and an attrib to the new one ), the folder's bound leaves out the row it
+	# made there, and the list reads in the order things happened: the move into the folder, the delete of its row, the folder's move.
+	# history reads the same for these paths either way
+	seed_monitor(job, {'a': 'a', 'y': 'y'})
+	folder = deep_folder(job, 4095 - 101)
+	write(os.path.join(folder, 'g'), 'g')
+	run_backup(job)
+	source = os.path.join(job.monitor, 'y')
+	moved = os.path.join(folder, 'f' * 100)
+	os.rename(source, moved)
+	target = folder + 'x'
+	os.rename(folder, target)
+	raw = [rv.ChangeEvent(1.0, False, 'move', moved, source), rv.ChangeEvent(2.0, True, 'move', target, folder)]
+	assert len(run_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor))) == 2
+	assert listed_rows(job) == [('move', moved), ('delete', moved), ('move', target + '/')]
+	kept = rv.list_versions(job.job_vault)
+	assert rv.path_changes(kept[-1].change_list, moved).row.event == 'delete'
+
+
 def test_a_row_the_growth_scan_leaves_out_that_the_batch_moves_to_a_left_out_place_has_one_delete_row(job):
-	# fails on 2172c36: the growth scan's row and the move's source delete ( the move is not applied, its source no row tracks ) were
+	# fails on 2172c36: the growth scan's row and the move's source delete ( the move is not applied, and its source's row was the scan's to remove ) were
 	# both listed, and the folder's history counted 2 deleted for one file. The source delete is not yielded when the scan left it out
 	folder, file = nine_versions(job, with_file=True)
 	moved = os.path.join(folder, 'g' * 100)
