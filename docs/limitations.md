@@ -694,25 +694,33 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     change does so depends on the change (a rename or a delete of a folder above it, a delete or a change inside one), on the
     vault (two renames, or one) and on the longest link its filesystem takes. The way out is the inverse of the cause: move
     the vault back or to a shorter path, or, off a mergerfs pool (where the path on the pool's disks counts, so the vault has
-    to move there), give its Vault Path through a shorter link; a path shorter by the bytes the longest such entry passes
-    the limit by, and one more, is enough, two bytes for an entry an older release left (the failing backup's line, `cannot
-    look at <path> in the version: File name too long; its path is <n> bytes, past the limit of 4,095, ...`, gives the bytes
-    of the path it met). The one more is for the next digit: with the exact bytes, made right before the backup that writes
-    V9 (or V99, ...), that backup looks for no growth, as the path it counts is no longer than the one recorded, and the entry
-    is past the limit again at V10, with no line. Nothing is removed: no entry and no row is past the limit then, every version reads whole again, the failed
-    backup's next attempt goes on from what it left, and the entry is backed up like any other (run on XFS and on tmpfs
-    from every state: named only, after failed attempts, after a removal by hand, the older release's case, a vault
-    really moved and moved back or left there behind a shorter link; not run on a real pool). Removing the entry from the
-    vault by hand does not let the job go on: its row stays in the vault database, and no look reaches a path past the
-    limit whether or not anything is there (0.55.6 went on after such a removal where the change was a rename of the
-    entry's folder). Where the path cannot be made shorter, what works is removing the entry from every version (through
-    its folder: `rm` takes no path that long) together with the vault database file `.reverberator_manifest.sqlite`: the
-    next backup lists the newest version again and compares every file with the vault's copy, once. This loses the entry
-    in every version that shares its copy. So can
-    an entry that no row of the vault database tracks when a digit puts it past the limit, which the scan cannot see: a
-    move's copy fallback leaves one only where its batch's sweep could not list its folder (with its error line), or
-    where a folder above it in the version is not a real folder (with its `Not removing <path>: a folder above it in the
-    version is not a real folder` line), and the sweep that next meets it fails every attempt (`removing <path> from the
+    to move there), give its Vault Path through a shorter link; a change of the Vault Path, a move or a link, takes a
+    restart of reverberator. A path shorter by the bytes the longest such entry passes the limit by, and one more, is
+    enough, two bytes for an entry an older release left. Only the look's line, `cannot look at <path> in the version: File
+    name too long; its path is <n> bytes, past the limit of 4,095, ...`, gives a count: n is the bytes of the path it met,
+    which can be shorter than the longest entry's, so take off at least n - 4,095, and one more. The other line,
+    `recording <path> in <version> failed: File name too long` (the first one on XFS, where the vault's links stop short of
+    the path), names the path, whose bytes are to be counted. On a pool the path on its disks counts, and is longer than n
+    by the pool's surplus (the longest disk's path over the pool's mount point, `pool_surplus()`; a path within the limit as
+    the pool spells it, but past it on a disk, gets the look's other line, which gives no count; reasoned, not run on a
+    real pool). The one more is for the next digit: with the exact bytes, made right before the backup that writes V9 (or
+    V99, ...), that backup looks for no growth, as the path it counts is no longer than the one recorded, and the entry is
+    past the limit again at V10, with no line (run at V9; V99 and after reasoned from the same code). Nothing is removed:
+    no entry and no row is past the limit then, every version reads whole again, the failed backup's next attempt goes on
+    from what it left, and the entry is backed up like any other (run on XFS and on tmpfs, in the states the probe found
+    stuck: named only, after failed attempts, the older release's case, a vault really moved and moved back or left there
+    behind a shorter link; not run on a real pool). Where the path cannot be made shorter, what works is removing the
+    entry from every version (through its folder: `rm` takes no path that long) together with the vault database file
+    `.reverberator_manifest.sqlite`: the next backup lists the newest version again and compares every file with the
+    vault's copy, once. This loses the entry in every version that shares its copy. Run off a pool, on XFS and on tmpfs:
+    48 of 48 cases (a file or a folder, removed by name or through its top folder, before or after a failed attempt); on
+    a pool, where a failed attempt left its tree, it meets the entry "A manifest lost after a cut, on a pool" (a cut copy
+    kept for a source that cannot be read at the retry; not run on a pool).
+    An entry that no row of the vault database tracks can fail the job's backups as well, when a digit puts it past the
+    limit, which the scan cannot see: a move's copy fallback leaves one only where its batch's sweep could not list its
+    folder (with its error line), or where a folder above it in the version is not a real folder (with its `Not removing
+    <path>: a folder above it in the version is not a real folder` line), and the sweep that next meets it fails every
+    attempt (`removing <path> from the
     version failed: <the error>`, here File name too long). A full comparison runs no sweep, so such an entry waits for
     the next batch that touches its folder.
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
@@ -727,8 +735,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   start's repair walks, the restore and history among them), and on a mergerfs pool not at all, as mergerfs makes each
   call with the whole path on its disk (reasoned, not run). One a version already holds past the limit can be neither
   recorded nor removed by path, so it is named and left: the vault's path, made short enough again, puts it back within
-  reach whole, where a removal (by hand, or by the daemon through handles) would take it out of every version that shares
-  its copy and still leave its row.
+  reach whole, where a removal through handles would take it out of every version that shares its copy.
 - **Revisit when:** someone needs such links kept on an XFS vault, or a NOT BACKED UP alert names a path too long for the
   vault.
 - **Approved:** 2026-11-09, "Accept: leave it out, warn (Recommended)", for a symlink; widened to every entry whose path
@@ -1101,10 +1108,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   creates or changes such an entry fails, at every attempt, until the name is gone from the monitored tree: with
   `Job failed: cannot look at <path> in the version: File name too long; a name in it is longer than the vault's
   filesystem takes, or its path on a disk of a pool passes the limit of 4,095 bytes, so no attempt can look at it: every
-  attempt fails here while the monitored tree holds that name, or the pool's vault path is that long`, or, where the
-  vault's links stop short of it (XFS), with `recording <path> in <version> failed: [Errno 36] File name too long`. The
-  vault side of the refusal is run (tests/test_io_errors.py, a 300-byte name); that a monitored mount lists such a name is
-  reasoned. 0.55.6 failed the same way, with the second line.
+  attempt fails here while the monitored tree holds that name, or the pool's vault path is that long`. The vault side of
+  the refusal is run (tests/test_io_errors.py, a 300-byte name); that a monitored mount lists such a name is reasoned.
+  0.55.6 failed the same way, with `recording <path> in <version> failed: [Errno 36] File name too long` where the
+  vault's links stop short of it (XFS): the looks of 0.55.7 come first, so that line is not expected there (reasoned from
+  the code, not run).
 - **Why:** outside round 0.55.7's spec; found by the re-read of its fix round 4 of Task 5. `vault_path_too_long()` counts
   a path's bytes, and no rule counts a name's.
 - **Revisit when:** the round after 0.55.7: the length rule also leaves out a name longer than the vault's filesystem
