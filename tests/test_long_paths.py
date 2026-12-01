@@ -29,7 +29,7 @@ TOO_LONG = 'its path in the vault would be longer than Linux takes (4,095 bytes)
 LEFT_OUT = TOO_LONG + 'left out of this version'
 KEPT = TOO_LONG + 'this version keeps it'
 PAST = KEPT + (', past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the '
-	"job's backups until it is removed from the vault by hand")
+	"job's backups until the vault's path is short enough to hold it again")
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +72,8 @@ def names_the_row_past(failure, job, file):
 	if text.startswith('recording '):
 		assert text.startswith(f'recording {rel} in ') and 'File name too long' in text, text
 	else:
-		assert text.startswith('cannot look at ') and f'/{rel} in the version: File name too long; its path is past the limit, so no attempt can look at it' in text, text
+		assert text.startswith('cannot look at ') and f'/{rel} in the version: File name too long; its path is ' in text, text
+		assert "bytes, past the limit of 4,095, so no attempt can look at it: every attempt fails here until the vault's path is short enough to hold it again" in text, text
 	assert 'next attempt' not in text, text
 
 
@@ -1595,8 +1596,8 @@ def test_a_move_to_a_shorter_place_of_a_folder_holding_an_entry_already_past_nam
 	# renamed one byte shorter, where it would fit; the growth scan took the rows under a folder moved away out of its lists, and the
 	# bound looked only at the target, which fits, so nothing named the file: no line, and the batch fails at the rename's record of its
 	# source, which walks the file by its path, at every attempt. The scan names it PAST at its place in the version, as the README
-	# promises ( the vault holds it there, never at the target, and a removal by hand is wanted there ), and the batch still fails: the
-	# line says what to remove by hand
+	# promises ( the vault holds it there, never at the target ), and the batch still fails: the line says what lets the job go on, a
+	# vault path short enough to hold it again
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	write(os.path.join(folder, 'f' * 100), 'kept')
@@ -1868,3 +1869,192 @@ def test_a_folder_moved_longer_whose_target_cannot_be_listed_has_its_unreadable_
 	assert len(unreadable) == 1, text
 	assert len(versions) == 2 and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
 	assert not tracked(job, rel_of(job, os.path.join(target, 'f' * 100))) and not tracked(job, rel_of(job, os.path.join(folder, 'f' * 100)))
+
+
+# ---- the remedy of an entry a version already holds past the limit ( the design check of 2026-11-30 ): the vault's path made short enough to
+# hold it again. Nothing is removed, no row is dropped, and the job goes on from every state the entry left it in; a removal by hand does not
+# do it, as the entry's row stays and no look reaches its path
+
+def entry_through(version, rel):
+	'''The kind of what the version holds at rel, looked up through its parent's handle (a path past the limit names nothing): 'f', 'd', or None.'''
+	fd = os.open(version, os.O_RDONLY | os.O_DIRECTORY)
+	try:
+		for name in rel.split('/')[:-1]:
+			deeper = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+			os.close(fd)
+			fd = deeper
+		try:
+			return rv.entry_kind(os.stat(rel.rsplit('/', 1)[1], dir_fd=fd, follow_symlinks=False).st_mode)
+		except FileNotFoundError:
+			return None
+	finally:
+		os.close(fd)
+
+
+def version_folders(job):
+	'''Every version folder of the job's vault, committed or not ( a failed attempt leaves its tree for the next one's roll-forward ).'''
+	names = [name for name in os.listdir(job.job_vault) if rv.vault_version_number(name) is not None and os.path.isdir(os.path.join(job.job_vault, name))]
+	return [os.path.join(job.job_vault, name) for name in sorted(names, key=rv.vault_version_number)]
+
+
+@pytest.mark.parametrize('state', ['named', 'after_a_failed_attempt', 'after_a_removal_by_hand'])
+def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_again_and_the_job_goes_on(job, monkeypatch, capsys, state):
+	# pin: the way out that the PAST line, the look's line, the README and docs/limitations.md name. A vault spelled one byte longer puts a file
+	# at 4,096 bytes, which the scan names. Then, whatever happened since: nothing ( named ); its folder renamed, which fails the batch and
+	# leaves its uncommitted version behind ( after_a_failed_attempt ); or the file removed from every version by hand, through its folder's
+	# handle, after which the same batch still fails, the row being still there ( after_a_removal_by_hand: what "removed from the vault by
+	# hand" gave before this text, and gives no more since Task 5's looks ). The vault spelled as before, the retry of the same batch commits,
+	# through the roll-forward where an attempt failed, the version view oracle reads every version by path again, the file is tracked and,
+	# unless a hand removed it, in the newest version, and a full comparison finds nothing but what the rename put past the limit
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	file = os.path.join(folder, 'f' * 100)
+	write(file, 'kept')
+	run_backup(job)
+	rel = rel_of(job, file)
+	longer = spelled_longer(job, 1)
+	oracle = rv.do_backup
+	# the version view oracle reads each version by path: set aside while the vault is spelled longer
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	write(os.path.join(job.monitor, 'a'), 'a1')
+	capsys.readouterr()
+	versions = backup(longer, ('a', 'modify'))
+	assert not_backed_up(capsys) == {file: [PAST]} and len(versions) == 2
+	target = folder + 'x'
+	moved = os.path.join(target, 'f' * 100)
+	os.rename(folder, target)
+	if state != 'named':
+		if state == 'after_a_removal_by_hand':
+			assert [entry_through(version, rel) for version in version_folders(longer)] == ['f', 'f']
+			fd = os.open(os.path.join(versions[-1], os.path.dirname(rel)), os.O_RDONLY | os.O_DIRECTORY)
+			try:
+				os.unlink('f' * 100, dir_fd=fd)
+			finally:
+				os.close(fd)
+			assert [entry_through(version, rel) for version in version_folders(longer)] == [None, None] and tracked(longer, rel)
+		with pytest.raises(rv.JobFailure) as failure:
+			as_daemon(longer, (target + '/', folder))
+		names_the_row_past(failure.value, job, file)
+		# every attempt after it fails too, a change elsewhere among them, at the roll-forward of the version the failed attempt left
+		assert committed_versions(longer) == versions and len(version_folders(longer)) == 3
+		write(os.path.join(job.monitor, 'a'), 'a2')
+		with pytest.raises((rv.JobFailure, rv.VaultScanError, OSError)):
+			backup(longer, ('a', 'modify'))
+		assert committed_versions(longer) == versions
+	# the remedy: the vault's path as short as before. the oracle reads every version by path again; after a hand's removal it stays aside, as
+	# the hand moved the folder's time in the versions that share it, which the batch's record gives back
+	if state != 'after_a_removal_by_hand':
+		monkeypatch.setattr(rv, 'do_backup', oracle)
+	capsys.readouterr()
+	versions = as_daemon(job, (target + '/', folder))
+	# the rename put the file at 4,096 bytes where the vault is spelled short: left out there with its line, as any entry a rename puts past
+	assert len(versions) == 3 and version_folders(job) == versions and not_backed_up(capsys) == {moved: [LEFT_OUT]}
+	assert listed(versions[-1], job, target) == [] and not tracked(job, rel) and not tracked(job, rel_of(job, moved))
+	if state != 'after_a_removal_by_hand':
+		# the version before keeps it, read by its path
+		assert read(os.path.join(versions[-2], rel)) == 'kept'
+	assert run_backup(job) == versions
+	write(os.path.join(job.monitor, 'a'), 'a3')
+	assert len(backup(job, ('a', 'modify'))) == 4
+
+
+def test_a_vault_path_made_as_short_as_before_keeps_backing_up_an_entry_past_the_limit(job, monkeypatch, capsys):
+	# pin: as above with nothing renamed: a file created beside the entry while the vault is spelled longer ( which fails where the vault's
+	# links stop short of its path, XFS, and commits where they fit ), then the vault spelled as before: the file is in the newest version at
+	# 4,095 bytes, read by its path, with no line, and its next change is backed up
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	file = os.path.join(folder, 'f' * 100)
+	write(file, 'kept')
+	run_backup(job)
+	longer = spelled_longer(job, 1)
+	oracle = rv.do_backup
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	write(os.path.join(job.monitor, 'a'), 'a1')
+	capsys.readouterr()
+	assert len(backup(longer, ('a', 'modify'))) == 2 and not_backed_up(capsys) == {file: [PAST]}
+	write(os.path.join(folder, 's'), 's')
+	if long_links_fit(job):
+		assert len(backup(longer, (rel_of(job, os.path.join(folder, 's')), 'create'))) == 3
+	else:
+		with pytest.raises(rv.JobFailure, match='File name too long'):
+			backup(longer, (rel_of(job, os.path.join(folder, 's')), 'create'))
+		assert len(committed_versions(longer)) == 2
+	monkeypatch.setattr(rv, 'do_backup', oracle)
+	capsys.readouterr()
+	versions = backup(job, (rel_of(job, os.path.join(folder, 's')), 'create'))
+	assert version_folders(job) == versions and not_backed_up(capsys) == {} and tracked(job, rel_of(job, file))
+	assert len(os.fsencode(os.path.join(versions[-1], rel_of(job, file)))) == 4095 and read(os.path.join(versions[-1], rel_of(job, file))) == 'kept'
+	assert read(os.path.join(versions[-1], rel_of(job, folder), 's')) == 's'
+	write(file, 'changed')
+	versions = backup(job, (rel_of(job, file), 'modify'))
+	assert read(os.path.join(versions[-1], rel_of(job, file))) == 'changed' and read(os.path.join(versions[-2], rel_of(job, file))) == 'kept'
+	assert not_backed_up(capsys) == {}
+
+
+def test_held_at_4096_a_vault_path_one_byte_shorter_holds_the_entry_again(job, monkeypatch, capsys):
+	# pin: the older release's case ( held_at_4096_in_v10() ): the scan names the file, at 4,096 bytes in V10, and a file created beside it
+	# fails where the vault's links stop short ( XFS ). The Vault Path given through a link one byte shorter, the batch commits, the file is
+	# at 4,095 bytes in the newest version with no line, and its change is backed up
+	oracle = rv.do_backup
+	folder, file = held_at_4096_in_v10(job, monkeypatch)
+	write(os.path.join(job.monitor, 'a'), 'a11')
+	capsys.readouterr()
+	assert len(backup(job, ('a', 'modify'))) == 12 and not_backed_up(capsys) == {file: [PAST]}
+	sibling = os.path.join(folder, 's')
+	write(sibling, 's')
+	if long_links_fit(job):
+		assert len(backup(job, (rel_of(job, sibling), 'create'))) == 13
+	else:
+		with pytest.raises(rv.JobFailure, match='File name too long'):
+			backup(job, (rel_of(job, sibling), 'create'))
+	before = len(committed_versions(job))
+	link = job.vault[:-1]
+	assert os.path.basename(link) and not os.path.lexists(link)
+	os.symlink(job.vault, link)
+	shorter = job._replace(vault=link, job_vault=os.path.join(link, job.job_name))
+	monkeypatch.setattr(rv, 'do_backup', oracle)
+	capsys.readouterr()
+	write(file, 'changed')
+	versions = backup(shorter, (rel_of(job, sibling), 'create'), (rel_of(job, file), 'modify'))
+	assert len(versions) == before + 1 and version_folders(shorter) == versions and not_backed_up(capsys) == {}
+	assert len(os.fsencode(os.path.join(versions[-1], rel_of(job, file)))) == 4095 and read(os.path.join(versions[-1], rel_of(job, file))) == 'changed'
+	assert read(os.path.join(versions[-1], rel_of(job, sibling))) == 's' and tracked(shorter, rel_of(job, file))
+
+
+@pytest.mark.parametrize('shorter_by', [1, 2])
+def test_a_vault_path_made_shorter_right_before_a_digit_needs_one_byte_more(job, monkeypatch, capsys, shorter_by):
+	# pin: why the README says "and one more". A file at 4,095 bytes up to V7, a vault spelled one byte longer at V8, whose scan names it,
+	# and the vault's path made shorter again right before the batch that writes V9. With the exact byte, that batch looks for no growth ( the
+	# path it counts, V10's, is as long as the one V8's commit recorded under the longer spelling ), so the file is at 4,096 bytes in V10, past
+	# the limit again and with no line; with one byte more it is at 4,095 there, read by its path, and a change in its folder commits
+	seed_monitor(job, {'a': 'a'})
+	folder = deep_folder(job, 4095 - 101)
+	file = os.path.join(folder, 'f' * 100)
+	write(file, 'kept')
+	run_backup(job)
+	for number in range(1, 8):
+		write(os.path.join(job.monitor, 'a'), f'a{number}')
+		backup(job, ('a', 'modify'))
+	longer = spelled_longer(job, 1)
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	write(os.path.join(job.monitor, 'a'), 'a8')
+	capsys.readouterr()
+	assert len(backup(longer, ('a', 'modify'))) == 9 and not_backed_up(capsys) == {file: [PAST]}
+	after = job
+	if shorter_by == 2:
+		link = job.vault[:-1]
+		assert os.path.basename(link) and not os.path.lexists(link)
+		os.symlink(job.vault, link)
+		after = job._replace(vault=link, job_vault=os.path.join(link, job.job_name))
+	calls = scans(monkeypatch)
+	for number in (9, 10):
+		write(os.path.join(job.monitor, 'a'), f'a{number}')
+		versions = backup(after, ('a', 'modify'))
+	assert len(versions) == 11 and calls == [] and not_backed_up(capsys) == {} and tracked(after, rel_of(job, file))
+	assert len(os.fsencode(os.path.join(versions[-1], rel_of(job, file)))) == 4097 - shorter_by
+	assert listed(versions[-1], after, folder) == ['f' * 100] and read_in(versions[-1], after, folder, 'f' * 100) == 'kept'
+	if shorter_by == 2:
+		write(os.path.join(folder, 's'), 's')
+		versions = backup(after, (rel_of(job, os.path.join(folder, 's')), 'create'))
+		assert len(versions) == 12 and read(os.path.join(versions[-1], rel_of(job, file))) == 'kept'

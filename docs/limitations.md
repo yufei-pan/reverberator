@@ -687,12 +687,28 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     for growth names it once, at its place in the version, a folder covering all below it, with `reverberator job <name>
     NOT BACKED UP: <path>: its path in the vault would be longer than Linux takes (4,095 bytes); this version keeps it,
     past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the
-    job's backups until it is removed from the vault by hand`; its delete leaves it in the newest version, with its line
-    ending `this version keeps it`, and makes no version of its own; and a change reaching
-    its folder, or the roll-forward of a batch cut after its hand-over, can fail every backup of the job until it is
-    removed from the vault by hand: whether a given change does so depends on the change (a rename or a delete of a folder
-    above it, a delete or a change inside one), on the vault (two renames, or one) and on the longest link its filesystem
-    takes. So can
+    job's backups until the vault's path is short enough to hold it again`; its delete leaves it in the newest version, with
+    its line ending `this version keeps it`, and makes no version of its own; and a change reaching
+    its folder, or the roll-forward of a batch cut after its hand-over, can fail every backup of the job, a change elsewhere
+    among them once one attempt has failed, until the vault's path is short enough to hold the entry again: whether a given
+    change does so depends on the change (a rename or a delete of a folder above it, a delete or a change inside one), on the
+    vault (two renames, or one) and on the longest link its filesystem takes. The way out is the inverse of the cause: move
+    the vault back or to a shorter path, or, off a mergerfs pool (where the path on the pool's disks counts, so the vault has
+    to move there), give its Vault Path through a shorter link; a path shorter by the bytes the longest such entry passes
+    the limit by, and one more, is enough, two bytes for an entry an older release left (the failing backup's line, `cannot
+    look at <path> in the version: File name too long; its path is <n> bytes, past the limit of 4,095, ...`, gives the bytes
+    of the path it met). The one more is for the next digit: with the exact bytes, made right before the backup that writes
+    V9 (or V99, ...), that backup looks for no growth, as the path it counts is no longer than the one recorded, and the entry
+    is past the limit again at V10, with no line. Nothing is removed: no entry and no row is past the limit then, every version reads whole again, the failed
+    backup's next attempt goes on from what it left, and the entry is backed up like any other (run on XFS and on tmpfs
+    from every state: named only, after failed attempts, after a removal by hand, the older release's case, a vault
+    really moved and moved back or left there behind a shorter link; not run on a real pool). Removing the entry from the
+    vault by hand does not let the job go on: its row stays in the vault database, and no look reaches a path past the
+    limit whether or not anything is there (0.55.6 went on after such a removal where the change was a rename of the
+    entry's folder). Where the path cannot be made shorter, what works is removing the entry from every version (through
+    its folder: `rm` takes no path that long) together with the vault database file `.reverberator_manifest.sqlite`: the
+    next backup lists the newest version again and compares every file with the vault's copy, once. This loses the entry
+    in every version that shares its copy. So can
     an entry that no row of the vault database tracks when a digit puts it past the limit, which the scan cannot see: a
     move's copy fallback leaves one only where its batch's sweep could not list its folder (with its error line), or
     where a folder above it in the version is not a real folder (with its `Not removing <path>: a folder above it in the
@@ -710,7 +726,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   reaching it through folder handles at every place that reads a version by path (the writer, its size counts, the
   start's repair walks, the restore and history among them), and on a mergerfs pool not at all, as mergerfs makes each
   call with the whole path on its disk (reasoned, not run). One a version already holds past the limit can be neither
-  recorded nor removed by path, so it is named and left for a removal by hand.
+  recorded nor removed by path, so it is named and left: the vault's path, made short enough again, puts it back within
+  reach whole, where a removal (by hand, or by the daemon through handles) would take it out of every version that shares
+  its copy and still leave its row.
 - **Revisit when:** someone needs such links kept on an XFS vault, or a NOT BACKED UP alert names a path too long for the
   vault.
 - **Approved:** 2026-11-09, "Accept: leave it out, warn (Recommended)", for a symlink; widened to every entry whose path

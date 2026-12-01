@@ -8544,7 +8544,9 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	through reported: kept when the version keeps what it holds there (a delete), else left out of it; past (with kept) for an
 	entry the version written already holds past the limit, which the growth scan names (growth_selection()): left by an older
 	release that crossed a digit with it, or by a vault moved or spelled longer, it stays, and a change in its folder can fail the
-	job's backups until it is removed from the vault by hand. Its key in reported is ('too long', path), so a batch logs one line
+	job's backups until the vault's path is short enough to hold it again (the vault moved back or to a shorter path, or its Vault Path
+	given through a shorter link: then nothing is past the limit and nothing has to be removed; removing the entry by hand does not
+	do it, as its row stays). Its key in reported is ('too long', path), so a batch logs one line
 	for a path, the first; not the plain path an unreadable file has (unreadable_reported()): a left-out entry is no file the
 	comparison could not read, so it does not hold the matched time.
 
@@ -8555,7 +8557,7 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 		>>> reported, unreadable_reported(reported)
 		({('too long', '/m/f')}, False)
 		>>> report_path_too_long('job', '/m/g', reported, True, past=True)  # doctest: +ELLIPSIS
-		[ERROR] ... NOT BACKED UP: /m/g: ...; this version keeps it, past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the job's backups until it is removed from the vault by hand
+		[ERROR] ... NOT BACKED UP: /m/g: ...; this version keeps it, past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the job's backups until the vault's path is short enough to hold it again
 	'''
 	key = ('too long', path)
 	if key in reported:
@@ -8564,7 +8566,7 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	ending = 'left out of this version'
 	if past:
 		ending = ("this version keeps it, past the limit (left by an older release, or by a vault moved to a longer path): a change in its "
-			"folder can fail the job's backups until it is removed from the vault by hand")
+			"folder can fail the job's backups until the vault's path is short enough to hold it again")
 	elif kept:
 		ending = 'this version keeps it'
 	job_log(job_name, f'NOT BACKED UP: {path}: its path in the vault would be longer than Linux takes ({PATH_LIMIT:,} bytes); ' + ending)
@@ -8635,20 +8637,34 @@ class VersionLookError(JobFailure):
 	EIO, or a path the kernel refuses as too long. The version cannot be trusted there, so the step that asked never takes it for
 	"not there" (a row dropped, a delete passed over): the attempt fails (spec 7). A JobFailure, so a step that turns another error into
 	a fallback (the move's delete & copy) lets it through. The next attempt redoes the batch, which is what the line says for a look that
-	may work then (EACCES, EIO); for a path past the limit (ENAMETOOLONG: an entry an older release or a moved vault left there, or a
-	folder below one, spec 1) no attempt can look at it, and the line says that and what removes it, as the NOT BACKED UP line of the scan
-	does, naming the path once (the error's own text would repeat a path of 4,000 bytes).
+	may work then (EACCES, EIO). For a path the kernel refuses as too long (ENAMETOOLONG) no attempt can look at it, and the line says
+	that and what lets the job go on, naming the path once (the error's own text would repeat a path of 4,000 bytes). Which of two things
+	it is, the path's own bytes tell, not the error: past PATH_LIMIT, it is an entry an older release or a moved vault left past the limit,
+	a folder below one, or a row of one removed by hand (spec 1), and the job goes on once the vault's path is short enough to hold it
+	again, with nothing removed; within it, one name is longer than the vault's filesystem takes, or the path on a disk of a pool passes
+	the limit, which no shorter vault path mends for a name: the line says only how long it lasts (the round after 0.55.7 leaves such
+	a name out, docs/limitations.md).
 
 	Examples:
 		>>> VersionLookError('/v/V1/d', OSError(errno.EIO, 'Input/output error')).reason
 		'cannot look at /v/V1/d in the version: [Errno 5] Input/output error; the next attempt goes on with it'
+		>>> long = '/v/V1/' + 'd' * 4090
+		>>> VersionLookError(long, OSError(errno.ENAMETOOLONG, 'File name too long', long)).reason == ('cannot look at ' + long + ' in the version: File name too long; '
+		...     "its path is 4,096 bytes, past the limit of 4,095, so no attempt can look at it: every attempt fails here until the vault's path is short enough to hold it again")
+		True
 		>>> VersionLookError('/v/V1/d', OSError(errno.ENAMETOOLONG, 'File name too long', '/v/V1/d')).reason
-		'cannot look at /v/V1/d in the version: File name too long; its path is past the limit, so no attempt can look at it: an entry already there stays until it is removed from the vault by hand'
+		"cannot look at /v/V1/d in the version: File name too long; a name in it is longer than the vault's filesystem takes, or its path on a disk of a pool passes the limit of 4,095 bytes, so no attempt can look at it: every attempt fails here while the monitored tree holds that name, or the pool's vault path is that long"
 	'''
 	def __init__(self, path:str, error:OSError):
 		if error.errno == errno.ENAMETOOLONG:
-			super().__init__(f'cannot look at {path} in the version: {os.strerror(errno.ENAMETOOLONG)}; its path is past the limit, so no attempt can look at it: '
-				'an entry already there stays until it is removed from the vault by hand')
+			size = len(os.fsencode(path))
+			if size > PATH_LIMIT:
+				what = (f"its path is {size:,} bytes, past the limit of {PATH_LIMIT:,}, so no attempt can look at it: every attempt fails here until the vault's "
+					'path is short enough to hold it again')
+			else:
+				what = (f"a name in it is longer than the vault's filesystem takes, or its path on a disk of a pool passes the limit of {PATH_LIMIT:,} bytes, so no "
+					"attempt can look at it: every attempt fails here while the monitored tree holds that name, or the pool's vault path is that long")
+			super().__init__(f'cannot look at {path} in the version: {os.strerror(errno.ENAMETOOLONG)}; {what}')
 		else:
 			super().__init__(f'cannot look at {path} in the version: {error}; the next attempt goes on with it')
 		self.path = path
