@@ -412,6 +412,22 @@ def test_a_054_prunes_flush_on_a_pool_hears_it(tmp_path, v054, fake_pool, heard_
 	assert os.path.isdir(versions[0])
 
 
+@pytest.mark.unit
+def test_the_054_module_is_unfaked_after_a_build_in_a_test_that_faked_the_pool(tmp_path, v054, fake_pool):
+	# fails on 2b9d00b: a build gave the module the running test's fake pool setup (isolate()) and kept it, so a later test that uses the
+	# module with no build of its own (daemon()) read a finished test's fake mount table: FileNotFoundError
+	from tests.legacy054 import POOL_SEAM
+	from tests.test_migration import SMALL
+	assert rv.MOUNTINFO_PATH != v054.own['MOUNTINFO_PATH']
+	job = create_job(str(tmp_path))
+	v054.build(job, SMALL, keep_n_versions=2)
+	assert all(getattr(v054.module, name) is v054.own[name] for name in POOL_SEAM)
+	# a backup of its own gives the module the same setup
+	put_text(job.monitor, 'late.txt', 'late')
+	v054.backup(job, keep_n_versions=2)
+	assert all(getattr(v054.module, name) is v054.own[name] for name in POOL_SEAM)
+
+
 # ---- 5. a disk that joins a pool
 
 @pytest.mark.unit
@@ -488,7 +504,8 @@ def test_a_branch_out_at_the_commits_flush_and_back_by_its_check_fails_the_step(
 	assert out and failure.value.reason == record_text(r_job.vault, branches[1])
 	assert manifest_version(r_job) == os.path.basename(before[-1]) and lists_of(r_job) == lists and committed_versions(r_job) == before
 	assert not [name for name in os.listdir(r_job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
-	assert open_folders(r_job.job_vault) == []
+	# the unit's handles are on each branch's folder of the job vault, not at the job vault's own path
+	assert [open_folders(os.path.join(branch, r_job.job_name)) for branch in branches] == [[], []] and open_folders(r_job.job_vault) == []
 	roll_forward(r_job)
 	versions = committed_versions(r_job)
 	assert versions[:-1] == before and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
@@ -545,6 +562,30 @@ def test_a_branch_listed_through_a_link_or_with_a_trailing_slash_does_not_fail_t
 	assert [event for event in errseq.events[marks[0]:] if event[0] == 'syncfs']
 	versions = committed_versions(r_job)
 	assert versions[:-1] == before and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
+
+
+@pytest.mark.unit
+def test_a_branch_out_at_the_conversions_flush_fails_the_attempt_with_the_pools_text(tmp_path, v054, fake_pool, errseq, monkeypatch):
+	# pin: the 0.54 conversion (migrate_job_vault()) has no handler that takes the flush's PoolNotReady for an OSError of its own, so the
+	# attempt fails with the pool's text and the vault is not marked converted; the next attempt, with the disk listed, converts it
+	from tests.test_migration import SMALL, layout_of
+	job = create_job(str(tmp_path))
+	v054.build(job, SMALL, keep_n_versions=9)
+	branches = pool_vault(job, fake_pool)
+	info = rv.get_vault_info(job.job_vault)
+	out = out_during(monkeypatch, fake_pool, job.vault, branches[1], 'flush_vault_disks')
+	with pytest.raises(rv.PoolNotReady) as failure:
+		rv.convert_at_start(job.job_vault, info, job.job_name, job.monitor, lambda: True)
+	assert out and failure.value.reason == record_text(job.vault, branches[1])
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		assert manifest.layout() != 'r' and manifest.migrated() == set()
+	finally:
+		manifest.close()
+	assert [open_folders(os.path.join(branch, job.job_name)) for branch in branches] == [[], []]
+	info = rv.get_vault_info(job.job_vault)
+	assert rv.convert_at_start(job.job_vault, info, job.job_name, job.monitor, lambda: True) is not None
+	assert layout_of(job) == 'r'
 
 
 @pytest.mark.unit

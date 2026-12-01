@@ -75,6 +75,14 @@ class Legacy054:
 		for name in POOL_SEAM:
 			setattr(module, name, getattr(rv, name) if faked else self.own[name])
 
+	def put_back_pool_seam(self) -> None:
+		'''
+		The module's own pool seam, as it was loaded: isolate() gave it rv's for the build that ran, a finished test's fake mount table
+		among them, and a later test that uses the module with no build of its own (daemon()) would read that.
+		'''
+		for name in POOL_SEAM:
+			setattr(self.module, name, self.own[name])
+
 	def stop_monitor(self) -> None:
 		'''End the thread of the module's fs signature monitor, as stop_fs_signature_monitor() does for rv.'''
 		monitor = self.own['FS_SIGNATURE_MONITOR']
@@ -102,6 +110,7 @@ class Legacy054:
 			self.run(job, OrderedDict() if entries is None else entries, **{**dict(only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0'), **options})
 		finally:
 			self.stop_monitor()
+			self.put_back_pool_seam()
 
 	def build(self, job, batches, **options) -> None:
 		'''
@@ -123,6 +132,7 @@ class Legacy054:
 				self.run(job, module.change_events_to_backup_entries(deque(raw), job.monitor), touched=module.touched_scopes(raw, job.monitor), **options)
 		finally:
 			self.stop_monitor()
+			self.put_back_pool_seam()
 
 
 @pytest.fixture(scope='session')
