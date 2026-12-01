@@ -948,24 +948,34 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** deferred.
 - **What the operator sees:** on a vault on a mergerfs pool, a disk taken out of the pool's list (through mergerfs's
   control file) just as a flush of the job vault's folder on the pool's disks lists them, and listed again before the
-  step's next check of the pool, is passed over by that flush, with no line. The flush is the one after current_version
-  moves at a backup's commit, the one after its change list is placed, a scan's repair and the conversion's, a manifest's
-  open, and the 0.54 prune's marker and pruning secret. The names the step wrote into the job vault's folder on that disk
-  (the new current_version link, a version folder renamed into staging) are not known to be on it, so a power cut soon
-  after can leave them there as they were before the step, a state the order of those flushes (the link on its disk before
-  the change list is placed) is there to rule out. A disk still out at the step's next check fails the step, as any disk
-  that leaves the pool during a step does, and the data of the step's copies is synced by the flush before it, over the
-  list the pool's check judged whole. Reasoned from the code, not run; the sync's own window of 0.55.6, in the part of the
-  code 0.55.7's fix of that window does not reach.
+  step's next check of the pool, is passed over by that flush, with no line. The flushes are the one after a first
+  version's staging folder is made, the one after current_version moves at a backup's commit, the one after its change
+  list is placed, the two of a scan's repair of a commit cut off (current_version moved back, or forward), the vault
+  database's open (its journal's name), the 0.54 prune's marker and pruning secret, and the conversion's (its staging
+  folder, and the change lists its sizes pass renames). The names the step wrote into the job vault's folder on that disk
+  (the current_version link, the placed change list, the staging folder, the journal's name, the 0.54 marker and the
+  pruning secret, the renamed change lists) are not known to be on it, so a power cut soon after can leave them there as
+  they were before the step, a state the order of those flushes (the link on its disk before the change list is placed)
+  is there to rule out. A disk still out is found by the next check of the pool, which fails the step, as any disk that
+  leaves the pool during a step does, and the next attempt waits for it; but the flush after the change list is placed is
+  a backup's last act and no check follows it in that step, so a disk out at that flush is passed over whether or not it
+  comes back, and the backup is done. The data of the step's copies is synced by the flush before it, over the list the
+  pool's check judged whole. (The renames of a version into staging, a prune's and the conversion's, are no part of
+  this: each is followed by a flush through the pool's check.) Reasoned from the code, not run; the sync's own window of
+  0.55.6, in the part of the code 0.55.7's fix of that window does not reach.
 - **Why:** `fsync_vault_folder()` lists the pool's disks itself (`vault_disks()`: the mount table and the branch list),
-  with no check and no record, and has twelve callers. Giving it the open unit's check (`pool_look()` of the unit's
-  state, as `holding()` has it) is a few lines, but each caller then meets a `PoolNotReady`, and four handle an OSError of
-  it in ways it does not reach: `place_change_list()` logs it, the version being committed by then; `write_prune_marker()`
-  removes the marker it made, and both its callers in `decrement_stepper()` keep the oldest on it; `vault_prune_salt()`
-  logs it and goes on. Three of those are the 0.54 prune's, which goes with the 0.54 reader, so the change is its own,
-  with its tests.
+  with no check and no record, and has ten callers in the job vault's work. (The two more, in `write_restore_marker()`,
+  flush a restore's target, which is no job vault and has no open unit: they are outside this entry.) Giving it the open
+  unit's check (`pool_look()` of the unit's state, as `holding()` has it) is a few lines, but each of the ten then meets a
+  `PoolNotReady`, and four handle an OSError of it in ways it does not reach: `place_change_list()` logs it, the version
+  being committed by then; `write_prune_marker()` removes the marker it made, and both its callers in
+  `decrement_stepper()` keep the oldest on it; `vault_prune_salt()` logs it and goes on. Three of those are the 0.54
+  prune's, which goes with the 0.54 reader, so the change is its own, with its tests.
 - **Revisit when:** the round after 0.55.7: `fsync_vault_folder()` takes the branches from the open unit's check, and
-  those four callers take its `PoolNotReady`.
+  either those four callers take its `PoolNotReady`, or the folder flush answers the check's problem as an OSError that
+  carries its text, so that every caller's handling of an OSError applies as it is. That shape has one care: a raise
+  before any fsync would skip the disks that are whole, so the folders on those are flushed first, and the error raised
+  once they were tried, as `on_vault_branches()` does for its own errors.
 
 ### A pruned version's staged name keeps an entry near the limit on a pool vault
 
