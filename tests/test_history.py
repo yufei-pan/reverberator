@@ -7,7 +7,7 @@ import pytest
 import TSVZ
 import reverberator as rv
 from tests.crash_batches import backup_events
-from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version
+from tests.harness import a_mode_other_than, reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version
 from tests import version_view_ground_truth as view_truth
 from tests.test_long_paths import deep_folder, rel_of, spelled_longer
 
@@ -1519,7 +1519,7 @@ def test_a_root_chmod_reads_as_attributes_changed_in_the_top_folders_history(job
 	root_meta_store(monkeypatch)
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
-	os.chmod(job.monitor, 0o750)
+	os.chmod(job.monitor, a_mode_other_than(job.monitor))
 	assert len(backup_as_the_daemon(job, ('attrib', '', True))) == 2
 	assert listed_rows(job) == [('attrib', job.monitor + '/')]
 	assert labels(folder_hist(job, '')) == [(1, 'attributes changed'), (0, 'oldest kept copy')]

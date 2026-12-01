@@ -7,7 +7,7 @@ import threading
 import time
 import pytest
 import reverberator as rv
-from tests.harness import change_list_of, committed_versions, deep_tree, listed_folder, on_folder_open, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_rule
+from tests.harness import a_mode_other_than, change_list_of, committed_versions, deep_tree, listed_folder, on_folder_open, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_rule
 
 pytestmark = pytest.mark.inotify
 
@@ -1216,19 +1216,22 @@ def test_a_change_of_the_roots_own_metadata_alone_makes_a_version_holding_it(job
 		user_xattrs_or_skip(job.monitor)
 	seed_monitor(job, {'a.txt': 'a', 'sub/b.txt': 'b'})
 	v0 = run_backup(job)[-1]
+	mode = a_mode_other_than(job.monitor)
 	lines = _logged_lines(monkeypatch)
 	with _a_running_job(job, monkeypatch) as backups:
 		if change == 'chmod':
-			os.chmod(job.monitor, 0o750)
+			os.chmod(job.monitor, mode)
 		elif change == 'touch':
 			os.utime(job.monitor, ns=(10 ** 18, 10 ** 18))
 		else:
 			os.setxattr(job.monitor, 'user.top', b'1')
-		versions = wait_for_committed_count(job, 2)
+		wait_for_committed_count(job, 2)
 		assert _the_roots_batch(backups)
+	# counted once the run has stopped, so a second version it was still making is seen
+	versions = committed_versions(job)
 	assert len(versions) == 2 and versions[0] == v0
 	record = rv.load_root_meta(versions[1])
-	assert {'chmod': record.mode == 0o750, 'touch': record.mtime_ns == 10 ** 18, 'setfattr': record.xattrs.get('user.top') == b'1'}[change]
+	assert {'chmod': record.mode == mode, 'touch': record.mtime_ns == 10 ** 18, 'setfattr': record.xattrs.get('user.top') == b'1'}[change]
 	assert lines.count(ROOT_CHANGED) == 1
 	assert _rows(versions[1]) == [('attrib', job.monitor + '/')]
 	assert open(os.path.join(versions[1], 'sub', 'b.txt')).read() == 'b'
@@ -1240,7 +1243,36 @@ def test_a_change_of_the_roots_own_metadata_alone_makes_a_version_holding_it(job
 	code, stdout, err = restore(tmp_path, capsys, job.monitor + '/', out, '--version', '1')
 	assert code == 0, err
 	top = os.path.join(out, os.path.basename(job.monitor))
-	assert stat.S_IMODE(os.lstat(top).st_mode) == 0o750 and os.lstat(top).st_mtime_ns == record.mtime_ns
+	assert stat.S_IMODE(os.lstat(top).st_mode) == mode and os.lstat(top).st_mtime_ns == record.mtime_ns
+
+
+def test_a_chmod_of_the_root_and_a_file_written_in_one_batch_make_one_version_naming_both(job, poll_fast, monkeypatch):
+	# fails on f9a54df: the root was checked only where the batch had no entries, so the version of the file's write held the root's new mode
+	# in its record but no line of the change and no root row (the top folder's history read "1 created", not "attributes changed"). Now
+	# the check comes wherever the batch holds the root's event, with entries or not: one version, one INFO line, the file's row, then the
+	# root's
+	from tests.test_restore_in_place import root_meta_store
+	from tests.test_restore_lock import _logged_lines
+	root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	v0 = run_backup(job)[-1]
+	mode = a_mode_other_than(job.monitor)
+	lines = _logged_lines(monkeypatch)
+	with _a_running_job(job, monkeypatch) as backups:
+		def both():
+			os.chmod(job.monitor, mode)
+			with open(os.path.join(job.monitor, 'b.txt'), 'w') as f:
+				f.write('b')
+		_in_one_read(monkeypatch, both)
+		wait_for_committed_count(job, 2)
+		assert _the_roots_batch(backups)
+	# counted once the run has stopped, so a second version it was still making is seen
+	versions = committed_versions(job)
+	assert len(versions) == 2 and versions[0] == v0
+	assert rv.load_root_meta(versions[1]).mode == mode
+	assert lines.count(ROOT_CHANGED) == 1
+	assert _rows(versions[1]) == [('create', job.monitor + '/b.txt'), ('attrib', job.monitor + '/')]
+	assert open(os.path.join(versions[1], 'b.txt')).read() == 'b'
 
 
 def test_a_chmod_of_the_root_and_its_reversal_in_one_batch_make_no_version(job, poll_fast, monkeypatch):
@@ -1251,11 +1283,12 @@ def test_a_chmod_of_the_root_and_its_reversal_in_one_batch_make_no_version(job, 
 	root_meta_store(monkeypatch)
 	seed_monitor(job, {'a.txt': 'a'})
 	mode = stat.S_IMODE(os.lstat(job.monitor).st_mode)
+	other = a_mode_other_than(job.monitor)
 	run_backup(job)
 	lines = _logged_lines(monkeypatch)
 	with _a_running_job(job, monkeypatch) as backups:
 		def both():
-			os.chmod(job.monitor, 0o700)
+			os.chmod(job.monitor, other)
 			os.chmod(job.monitor, mode)
 		_in_one_read(monkeypatch, both)
 		wait_until(lambda: _the_roots_batch(backups), message="the root's batch was not backed up")

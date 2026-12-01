@@ -10,7 +10,7 @@ import time
 from collections import deque, OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import seed_monitor, run_backup, write_rule, rule_row, event_entry
+from tests.harness import a_mode_other_than, seed_monitor, run_backup, write_rule, rule_row, event_entry
 from tests.test_restore import Terminal, write, backup, versions, version_path, restore, destination, tree, partial_files
 from tests.test_status_command import write_state, daemon_record, job_record
 
@@ -2297,11 +2297,12 @@ def test_the_check_compares_the_roots_owner_mode_mtime_and_attributes_with_the_r
 	assert not changed()
 	assert rv.record_root_meta(job.monitor, version)
 	kept = rv.load_root_meta(version)
+	other = a_mode_other_than(job.monitor)
 	assert not changed()
 	st = os.lstat(job.monitor)
 	os.utime(job.monitor, ns=(st.st_atime_ns + 10 ** 10, st.st_mtime_ns))
 	assert not changed()
-	os.chmod(job.monitor, 0o700)
+	os.chmod(job.monitor, other)
 	assert changed()
 	os.chmod(job.monitor, kept.mode)
 	os.utime(job.monitor, ns=(st.st_atime_ns, st.st_mtime_ns + 10 ** 9))
@@ -2320,7 +2321,7 @@ def test_the_check_compares_the_roots_owner_mode_mtime_and_attributes_with_the_r
 	store[os.path.realpath(version)] = rv.encode_root_meta(kept)
 	assert not changed() and not changed(link)
 	assert stat.S_IMODE(os.lstat(link).st_mode) != kept.mode
-	os.chmod(job.monitor, 0o700)
+	os.chmod(job.monitor, other)
 	assert changed() and changed(link)
 	rv.ROOT_META_TROUBLE[(job.monitor, job.root)] = 'trimmed'
 	assert changed()
@@ -2335,6 +2336,67 @@ def test_the_check_compares_the_roots_owner_mode_mtime_and_attributes_with_the_r
 	assert not changed(os.path.join(job.root, 'gone'))
 
 
+def test_the_check_sees_a_changed_owner_a_lost_attribute_and_a_changed_value(job, monkeypatch):
+	# pin: the root's owner and group, which uid 65534 cannot chown, stood in by the record (a record one id further is a root that was
+	# chowned); the attributes by name and by value, a name the record holds that the root lost as well as one the record lacks. A build that
+	# leaves the owner out of the comparison, or compares the attributes' names only, makes no version for a chown or a changed value
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	user_xattrs_or_skip(job.monitor)
+	store, writes = root_meta_store(monkeypatch)
+	os.setxattr(job.monitor, 'user.top', b'1')
+	version = a_version_folder(job)
+	changed = lambda: rv.root_meta_changed(job.monitor, version, job.root)
+	assert rv.record_root_meta(job.monitor, version)
+	kept = rv.load_root_meta(version)
+	assert kept.xattrs == {'user.top': b'1'} and not changed()
+	for field in ('uid', 'gid'):
+		store[os.path.realpath(version)] = rv.encode_root_meta(kept._replace(**{field: getattr(kept, field) + 1}))
+		assert changed(), field
+	store[os.path.realpath(version)] = rv.encode_root_meta(kept)
+	assert not changed()
+	os.setxattr(job.monitor, 'user.top', b'2')
+	assert changed()
+	os.setxattr(job.monitor, 'user.top', b'1')
+	assert not changed()
+	os.removexattr(job.monitor, 'user.top')
+	assert changed()
+	store[os.path.realpath(version)] = rv.encode_root_meta(kept._replace(xattrs={}))
+	assert not changed()
+	os.setxattr(job.monitor, 'user.other', b'1')
+	assert changed()
+
+
+def test_the_checks_reading_of_the_root_leaves_out_the_records_own_names_and_a_name_removed_since_its_listing(job, monkeypatch):
+	# pin: a name under trusted.reverberator. on the root (the daemon's own, as root lists them; uid 65534 cannot set one, so os.listxattr
+	# and os.getxattr give it) is no attribute of the root: not in what root_meta_now() reads, so no difference, and not a record's. A name
+	# listed and gone before its read (ENODATA) is skipped, where any other error makes the check answer no difference: a chmod the
+	# check must still see with such a name listed
+	store, writes = root_meta_store(monkeypatch)
+	version = a_version_folder(job)
+	changed = lambda: rv.root_meta_changed(job.monitor, version, job.root)
+	assert rv.record_root_meta(job.monitor, version)
+	kept = rv.load_root_meta(version)
+	root = os.path.realpath(job.monitor)
+	listed, got = os.listxattr, os.getxattr
+	def listxattr(path, *args, **kwargs):
+		names = listed(path, *args, **kwargs)
+		return [*names, rv.ROOT_META_PREFIX + 'other', 'user.gone'] if os.path.realpath(path) == root else names
+	def getxattr(path, name, *args, **kwargs):
+		if name == 'user.gone':
+			raise OSError(errno.ENODATA, os.strerror(errno.ENODATA), path)
+		if name == rv.ROOT_META_PREFIX + 'other':
+			return b'x'
+		return got(path, name, *args, **kwargs)
+	monkeypatch.setattr(os, 'listxattr', listxattr)
+	monkeypatch.setattr(os, 'getxattr', getxattr)
+	assert rv.root_meta_now(job.monitor).xattrs == kept.xattrs
+	assert not changed()
+	os.chmod(job.monitor, a_mode_other_than(job.monitor))
+	assert changed()
+	rv.record_root_meta(job.monitor, version)
+	assert rv.load_root_meta(version).xattrs == kept.xattrs and not changed()
+
+
 def test_a_chmod_while_the_daemon_is_down_makes_a_version_at_the_start(job, monkeypatch, poll_fast):
 	# fails on 68cdc43: the start's full comparison compared the root only as the whole tree, so with nothing else changed it made no
 	# version. Now it checks the root against the newest version's record: one version with no entries, its record holding the new mode,
@@ -2343,16 +2405,78 @@ def test_a_chmod_while_the_daemon_is_down_makes_a_version_at_the_start(job, monk
 	store, writes = root_meta_store(monkeypatch)
 	seed_monitor(job, {'sub/f.txt': 'a'})
 	run_backup(job)
-	os.chmod(job.monitor, 0o750)
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
 	lines = _logged_lines(monkeypatch)
 	assert len(the_start(job)) == 2
 	newest = versions(job)[-1]
 	record = rv.load_root_meta(newest.path)
-	assert (record.mode, record.mtime_ns) == (0o750, os.lstat(job.monitor).st_mtime_ns)
+	assert (record.mode, record.mtime_ns) == (mode, os.lstat(job.monitor).st_mtime_ns)
 	assert lines.count(ROOT_CHANGED) == 1
 	assert change_rows(newest) == [('attrib', job.monitor + '/')]
 	assert open(os.path.join(newest.path, 'sub', 'f.txt')).read() == 'a'
 	assert len(the_start(job)) == 2 and lines.count(ROOT_CHANGED) == 1
+
+
+def test_a_chmod_and_a_new_file_while_the_daemon_is_down_make_one_version_naming_both(job, monkeypatch, poll_fast):
+	# fails on f9a54df: the start's full comparison asked the root only where it found nothing else, so the version of the new file held the
+	# root's new mode in its record but no line of the change and no root row. Now a full comparison checks the root with or without
+	# entries: one version, one line, the file's row, then the root's; the next start makes none
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'sub/f.txt': 'a'})
+	run_backup(job)
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
+	write(job, 'new.txt', 'n')
+	lines = _logged_lines(monkeypatch)
+	assert len(the_start(job)) == 2
+	newest = versions(job)[-1]
+	assert rv.load_root_meta(newest.path).mode == mode
+	assert lines.count(ROOT_CHANGED) == 1
+	assert change_rows(newest) == [('create', job.monitor + '/new.txt'), ('attrib', job.monitor + '/')]
+	assert open(os.path.join(newest.path, 'new.txt')).read() == 'n'
+	assert len(the_start(job)) == 2 and lines.count(ROOT_CHANGED) == 1
+
+
+@pytest.mark.parametrize('changed', [True, False])
+def test_a_batch_naming_the_root_whose_other_entries_the_look_dropped_makes_a_version_of_the_root_or_none(job, monkeypatch, poll_fast, changed):
+	# pin: a batch of a file's change whose events also named the root (TouchedScopes.root), and whose entry the look under the locks drops
+	# (a disk that went during the wait, stood in for by clearing the entries at that look; the scopes name no file, as the verification
+	# would compare a.txt and add its own row). The root, asked before the locks, decides: a chmod of it makes one version, whose only row
+	# is the root's, and the file's change is left to the next comparison; a root as its record holds it makes none, and the locks are
+	# let go before the line that says so
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	if changed:
+		os.chmod(job.monitor, a_mode_other_than(job.monitor))
+	write(job, 'a.txt', 'a1')
+	order = []
+	real_drop, real_release = rv.drop_unmounted_entries, rv.BackupLocks.release
+	def drop(entries, job_name, monitor_path, root_mount, remembered, table, skip, paused, walk, *args, **kwargs):
+		result = real_drop(entries, job_name, monitor_path, root_mount, remembered, table, skip, paused, walk, *args, **kwargs)
+		if walk == 'wait for the locks':
+			entries.clear()
+		return result
+	def release(self):
+		order.append('released')
+		return real_release(self)
+	lines = _logged_lines(monkeypatch)
+	log = rv.backuperTeeLogToTl
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, *args, **kwargs: (order.append(str(message)), log(path, message, *args, **kwargs))[1])
+	monkeypatch.setattr(rv, 'drop_unmounted_entries', drop)
+	monkeypatch.setattr(rv.BackupLocks, 'release', release)
+	got = run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]), touched=rv.TouchedScopes([], [], root=True))
+	assert len(got) == (2 if changed else 1)
+	if changed:
+		assert lines.count(ROOT_CHANGED) == 1
+		assert change_rows(versions(job)[-1]) == [('attrib', job.monitor + '/')]
+		assert open(os.path.join(got[-1], 'a.txt')).read() == 'a'
+	else:
+		assert ROOT_CHANGED not in lines and 'No differences after delta; skipping new version' in lines
+		assert order.index('released') < order.index('No differences after delta; skipping new version')
 
 
 def test_a_root_whose_record_left_its_attributes_out_makes_no_version_while_unchanged(job, monkeypatch, poll_fast):
@@ -2397,7 +2521,7 @@ def test_a_root_whose_record_cannot_be_written_makes_one_version_a_run(job, monk
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 		return stored(path, name, *args, **kwargs)
 	monkeypatch.setattr(os, 'setxattr', failing)
-	os.chmod(job.monitor, 0o750)
+	os.chmod(job.monitor, a_mode_other_than(job.monitor))
 	lines = _logged_lines(monkeypatch)
 	assert len(the_start(job)) == 2
 	assert rv.load_root_meta(versions(job)[-1].path) == first
@@ -2430,9 +2554,10 @@ def test_a_version_for_the_root_pushes_the_oldest_out_under_keep_n_versions(job,
 	run_backup(job)
 	write(job, 'a.txt', 'a1')
 	run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
-	os.chmod(job.monitor, 0o750)
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
 	run_backup(job, keep_n_versions=2)
 	kept = versions(job)
 	assert [version.number for version in kept] == [1, 2]
-	assert rv.load_root_meta(kept[1].path).mode == 0o750 and change_rows(kept[1]) == [('attrib', job.monitor + '/')]
+	assert rv.load_root_meta(kept[1].path).mode == mode and change_rows(kept[1]) == [('attrib', job.monitor + '/')]
 	assert open(os.path.join(kept[0].path, 'a.txt')).read() == open(os.path.join(kept[1].path, 'a.txt')).read() == 'a1'

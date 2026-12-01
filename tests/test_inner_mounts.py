@@ -1720,7 +1720,7 @@ def test_a_chmod_of_an_inner_disks_top_folder_alone_makes_a_version_with_its_new
 	# replays as any folder's: a version whose disk/ has the new mode (spec 8). The VM gate's: root, an ext4 loop image under REVERB_SCRATCH
 	# mounted at disk/ before the watcher starts, and the real watcher, backuper and mount monitor
 	import stat
-	from tests.harness import change_list_of, wait_for_committed_count
+	from tests.harness import a_mode_other_than, change_list_of, committed_versions, wait_for_committed_count
 	from tests.scratch_images import LoopImage, SCRATCH
 	from tests.test_inotify import _a_running_job
 	seed_monitor(job, {'a.txt': 'a'})
@@ -1732,9 +1732,12 @@ def test_a_chmod_of_an_inner_disks_top_folder_alone_makes_a_version_with_its_new
 			f.write('f')
 		v0 = run_backup(job)[-1]
 		assert stat.S_IMODE(os.lstat(os.path.join(v0, 'disk')).st_mode) == 0o755
+		mode = a_mode_other_than(disk)
 		with _a_running_job(job, monkeypatch):
-			os.chmod(disk, 0o750)
-			versions = wait_for_committed_count(job, 2)
-	assert len(versions) == 2 and stat.S_IMODE(os.lstat(os.path.join(versions[1], 'disk')).st_mode) == 0o750
+			os.chmod(disk, mode)
+			wait_for_committed_count(job, 2)
+	# counted once the run has stopped, so a second version it was still making is seen
+	versions = committed_versions(job)
+	assert len(versions) == 2 and stat.S_IMODE(os.lstat(os.path.join(versions[1], 'disk')).st_mode) == mode
 	assert [(row.event, row.path) for row in rv.iter_change_list(change_list_of(versions[1]))] == [('attrib', disk + '/')]
 	assert open(os.path.join(versions[1], 'disk', 'f.txt'), encoding='utf-8').read() == 'f'

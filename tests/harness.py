@@ -336,6 +336,12 @@ def write_pending(job: JobPaths, events: list) -> str:
 	return path
 
 
+def a_mode_other_than(path: str) -> int:
+	'''A mode for the folder at path, that the owner can use and that differs from its own now: what the umask made it varies, so a fixed one may be it.'''
+	current = os.lstat(path).st_mode & 0o7777
+	return next(mode for mode in (0o750, 0o700) if mode != current)
+
+
 def committed_versions(job: JobPaths) -> list:
 	'''The committed versions' folders, the oldest first: those with a change list, whatever its name counts, as a list on design R names no du of its folder.'''
 	if not os.path.isdir(job.job_vault):

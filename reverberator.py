@@ -6029,9 +6029,9 @@ def change_events_to_backup_entries(change_events:deque, monitor_path:str = None
 	An event on monitor_path itself (by default the monitored path of a ChangeEventQueue given), such as the attrib the
 	watcher queues from the root folder's own watch, gives no entry: the version folder is no entry of itself. That attrib
 	reaches the batch through its scopes instead (touched_scopes() sets TouchedScopes.root), and the backup checks the
-	root's own metadata against the newest version's record (root_meta_changed()): a difference makes a version with no
-	entry. Nor does a move onto itself give an entry, as a folder moved away and back in one batch collapses to; the
-	comparison after the replay checks it.
+	root's own metadata against the newest version's record (root_meta_changed()): a difference makes a version, with no
+	entry when the batch has none, and names the root in its change list. Nor does a move onto itself give an entry, as a folder
+	moved away and back in one batch collapses to; the comparison after the replay checks it.
 
 	Examples use fixed ``/tmp/reverb_doctest/...`` paths so results are stable across cwd.
 
@@ -6531,7 +6531,7 @@ def do_backup(backup_entries:dict,
 	# comparison has none. with no backup_entries, only the touched scopes are compared with the latest version: a new
 	# version, its replay verified with touched, is made only when they differ, or when the monitored root's own metadata
 	# differs from the newest version's record, which is checked at a full comparison and when touched.root is set
-	# ( root_meta_changed() ): that version has no entries, and its change list one row, the root's
+	# ( root_meta_changed() ): the version made for it has no entries when the batch has none, and its change list ends with the root's row
 	# move events sync attrs from source where the vault entry is a real file/dir ( see do_reverb_backup )
 	# pool_guard: the mergerfs pools holding the job's own folder and monitor_path as they were when the batch began ( the
 	# backuper builds it per batch, and it is taken here when None ). its poll stops the copies once a disk of one drops or
@@ -6852,20 +6852,20 @@ def do_backup(backup_entries:dict,
 				# the scan's own, as a later version has one
 				return vaultInfo, manifest, True
 			# the monitored root's own metadata, which no scope compares (a change of its owner, mode or attributes raises an event on its
-			# own watch alone, which names no entry), is checked against the newest version's record where the batch would commit no version:
+			# own watch alone, which names no entry), is checked against the newest version's record, once a batch, with entries or without:
 			# at a full comparison, which compares its mtime as it compares every folder's, and at a batch whose events named the root
-			# ( TouchedScopes.root ). A difference makes a version with no entries, whose commit writes the record anew ( record_root_meta() )
-			# and whose change list names the root; asked once a batch ( root_meta_changed() )
+			# ( TouchedScopes.root ). A difference makes a version, with no entries when the batch has none, whose commit writes the record
+			# anew ( record_root_meta() ) and whose change list ends with the root's row ( root_meta_changed() ). Asked once a batch, before
+			# the locks, which a batch with nothing else to back up never takes
 			check_root = (came_empty and touched is None) or (touched is not None and touched.root)
 			def root_differs() -> bool:
 				if not check_root or not root_meta_changed(monitor_path,latest_version_info.path,job_vault):
 					return False
 				backuperTeeLogToTl(job_name,"The monitored folder's own metadata changed: making a version of it")
 				return True
-			if not backup_entries and tree is None:
-				root_changed = root_differs()
-				if not root_changed:
-					return no_differences()
+			root_changed = root_differs()
+			if not backup_entries and tree is None and not root_changed:
+				return no_differences()
 			# from the estimate on, under the locks: the vault changes from the prunes on, and the estimate, the limits and the prunes
 			# count what the batch copies once the look below has dropped what a disk that went during the wait took along
 			if not locks.take():
@@ -6889,11 +6889,9 @@ def do_backup(backup_entries:dict,
 				# changes nothing, and prune the oldest under Keep N or a size limit. Checked as before the wait, under the locks now
 				drop_what_changes_nothing()
 			if tree is None and not backup_entries and not root_changed:
-				# entries the look dropped: the root is checked under the locks, which no_differences() does not hold
-				root_changed = root_differs()
-				if not root_changed:
-					locks.release()
-					return no_differences()
+				# the look dropped what was left, and the root is as its record holds it
+				locks.release()
+				return no_differences()
 			# an attribute change copies its file where the vault's copy holds other contents ( do_reverb_backup() )
 			# what the size limit counts is against the tree, wherever it is now
 			tree_now = latest_version_info.path if tree is None else tree
@@ -14450,9 +14448,9 @@ def root_meta_changed(monitor_path:str, version_path:str, job_vault:str) -> bool
 	Whether the monitored root's own owner, mode, mtime or extended attributes differ from the record version_path, the newest version's
 	folder, keeps (record_root_meta(), root_meta_now()): the attributes are left out when the record says it left them out (a 0.55.6
 	record says nothing, and one 0.55.6 trimmed for room reads as a root without attributes), and the atime always, as relatime moves it.
-	do_backup() asks it where a batch would commit no version, at a full comparison and at a batch whose events named the root
-	(TouchedScopes.root): a change of the root's own metadata raises no event a scope compares, and a difference makes a version with no
-	entries, whose commit writes the record anew.
+	do_backup() asks it once a batch, with entries or without, at a full comparison and at a batch whose events named the root
+	(TouchedScopes.root): a change of the root's own metadata raises no event a scope compares, and a difference makes a version, with
+	no entries when the batch has none, whose commit writes the record anew and whose change list ends with the root's row.
 	False when the record is not there or cannot be read or decoded (a vault filesystem without extended attributes), when the root's own
 	cannot be read (an error other than ENODATA for a name removed since its listing: the next commit's record_root_meta() says it), and
 	while the job's last record write failed (ROOT_META_TROUBLE, keyed by monitor_path and job_vault as record_root_meta() keys it): the
@@ -14492,8 +14490,8 @@ def record_root_meta(monitor_path:str, version_path:str) -> bool:
 	onto it from the version before, so a whole-job restore of it gives the top folder what that batch kept; a first version, with
 	none, gives the version folder's own. Each trouble is logged on the first batch of a monitored path that has it, not again while
 	it lasts, and an info line says when it works again. A record equal byte for byte to the one version_path holds is not written
-	again (the root's atime moves at most once a day on relatime). Returns whether version_path holds a record, written now or equal
-	already.
+	again (on relatime the root's atime moves at the first read after its mtime or ctime moved, and otherwise once a day). Returns
+	whether version_path holds a record, written now or equal already.
 	'''
 	job = (monitor_path, os.path.dirname(version_path))
 	def tell(state:str, message:str, **kind):
