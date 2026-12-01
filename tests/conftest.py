@@ -104,17 +104,21 @@ def refuse_sudo_sysctl(run_command):
 	return guarded
 
 
-def stop_fs_signature_monitor():
+def stop_fs_signature_monitor(monitor=None):
 	'''
 	End the fs signature monitor's thread a test started: GREEN_LIGHT set again would keep it running into the next
 	tests, whose memory measures would take in its passes over the mount table. A later register() starts it again.
+	monitor is one a fixture put in place of rv's (fake_pool, fake_mount_table), which the fixture ends itself: the autouse
+	fixture above ends rv's current one only after the fixture's monkeypatch is undone, and would leave it polling for the
+	session. None is rv's current one.
 	'''
-	with rv.FS_SIGNATURE_MONITOR.lock:
-		thread = rv.FS_SIGNATURE_MONITOR.thread
+	monitor = rv.FS_SIGNATURE_MONITOR if monitor is None else monitor
+	with monitor.lock:
+		thread = monitor.thread
 	if thread is None or not thread.is_alive():
 		return
 	rv.GREEN_LIGHT.clear()
-	rv.FS_SIGNATURE_MONITOR.wake()
+	monitor.wake()
 	thread.join(timeout=10)
 	assert not thread.is_alive(), 'the fs signature monitor did not stop'
 
@@ -140,7 +144,9 @@ def fake_pool(tmp_path, monkeypatch):
 	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', pool.sys_dev_block)
 	monkeypatch.setattr(rv, 'F2FS_UNTOLD', set())
 	monkeypatch.setattr(rv, 'POOL_CHECK_SECONDS', 0)
-	return pool
+	yield pool
+	# the fixture's own monitor: its monkeypatch is undone before the autouse fixture ends rv's, so its thread would poll on
+	stop_fs_signature_monitor(monitor)
 
 
 @pytest.fixture

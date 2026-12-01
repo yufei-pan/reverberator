@@ -6,6 +6,7 @@ import threading
 import time
 import pytest
 import reverberator as rv
+from tests.conftest import stop_fs_signature_monitor
 from tests.harness import committed_versions, event_entry, on_folder_open, run_backup, seed_monitor, tracked_manifest, wait_until
 from tests.test_restore_lock import _logged_lines as _lines
 
@@ -113,7 +114,8 @@ def _mount_line(mount_id, path, source='tmpfs'):
 @pytest.fixture
 def fake_mount_table(tmp_path, monkeypatch):
 	'''A mount table file the watcher, current_mount_table and a fresh shared monitor all read; write() replaces it and
-	has the monitor deliver it to its subscribers.'''
+	has the monitor deliver it to its subscribers. The monitor's thread ends with the test: the autouse fixture ends rv's current
+	monitor only after this fixture's monkeypatch is undone, and would not end this one.'''
 	path = str(tmp_path / 'fake_mountinfo')
 	with open(path, 'w', encoding='utf-8') as f:
 		f.write(ROOT_LINE)
@@ -129,7 +131,8 @@ def fake_mount_table(tmp_path, monkeypatch):
 			with open(path, 'w', encoding='utf-8') as f:
 				f.write(ROOT_LINE + ''.join(lines))
 			monitor.wake()
-	return Table()
+	yield Table()
+	stop_fs_signature_monitor(monitor)
 
 
 @pytest.mark.unit
@@ -1346,8 +1349,9 @@ def test_a_mount_only_the_set_holds_is_remembered_where_the_version_holds_rows_u
 	# fails on eebe41e (no JobControl.note_inner_mounts): the job's set holds disk/ and stick/, which the monitor's tables showed during the
 	# batch, and neither table the batch reads (its look's, its commit's) nor the vault database. The commit remembers disk/, under which the
 	# version holds rows (a walk or a copy met its files while it was mounted), and not stick/, under which it holds none (no walk met it: a
-	# stick in and out during a wait), so stick/ is not paused for good with the matched time held. stick/'s empty folder, which the looks
-	# after the walks pause for the batch, does not keep it either. The job vault's file holds what the vault database does
+	# stick in and out during a wait), so stick/ is not paused for good with the matched time held. stick/'s empty folder, which the batch's
+	# look pauses for the batch (the look after the walk; in the version case, which has no walk, the look after the wait for the locks),
+	# does not keep it either. The job vault's file holds what the vault database does
 	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f', 'stick/': None})
 	control = rv.JobControl(job.job_name)
 	# running, as its backups' wait for the locks ends when it stops
@@ -1395,7 +1399,8 @@ def test_a_first_version_empties_the_set_after_its_scan_right_before_its_look(jo
 @pytest.mark.unit
 def test_a_mount_met_by_a_comparisons_walk_and_gone_by_its_look_has_what_it_found_dropped_and_is_not_remembered(job, poll_fast, monkeypatch):
 	# fails on eebe41e (no JobControl.note_inner_mounts; read by no look, the version would hold disk/f.txt and the next batch delete it): the
-	# stand-in of the VM test below. disk/, an empty folder in V0, gets a disk as a full comparison's walk opens it (its file shows, and the
+	# case of the second VM test below ([vm] and [stand_in]) with no mount monitor at all: the test puts the mount into the set itself.
+	# disk/, an empty folder in V0, gets a disk as a full comparison's walk opens it (its file shows, and the
 	# set gets disk/ from the monitor's table), which goes before the look after the walk (the file goes). The look pauses disk/ and drops
 	# what the walk found under it; the version holds no row under it, and the commit does not remember it
 	seed_monitor(job, {'a.txt': 'a', 'disk/': None})
@@ -1440,10 +1445,12 @@ ONCE_VENUES = _once_venues()
 
 class _ADiskTheMonitorSees:
 	'''
-	disk/ of the monitored folder, a mount point the mount monitor sees a disk come to and go from, the disk holding f.txt; made unmounted,
-	with what disk/ holds of its own hidden while it is mounted. In the test VM ('vm') an ext4 loop image (tests/scratch_images.py, under
-	REVERB_SCRATCH) and the real monitor; else ('stand_in') a line of its own in the fake_mount_table fixture's table, which the monitor reads
-	and hands over as the kernel's, the disk's folder swapped in for disk/ at mount() and out at unmount().
+	disk/ of the monitored folder, a mount point the mount monitor sees a disk come to and go from, the disk holding f.txt and lost+found/
+	(as mkfs.ext4 makes it); made unmounted, with what disk/ holds of its own hidden while it is mounted. In the test VM ('vm') an ext4 loop
+	image (tests/scratch_images.py, under REVERB_SCRATCH) and the real monitor; else ('stand_in') a line of its own in the fake_mount_table
+	fixture's table, which the monitor reads and hands over as the kernel's, the disk's folder swapped in for disk/ at mount() and out at
+	unmount(). The stand-in differs from the loop disk in one thing a test can see: the swaps are renames, so the monitored folder's
+	modified time changes twice at each mount and each unmount (a real mount leaves it alone).
 	'''
 	def __init__(self, request, job, venue):
 		self.venue, self.folder = venue, os.path.join(job.monitor, 'disk')
@@ -1463,6 +1470,7 @@ class _ADiskTheMonitorSees:
 			self.table = request.getfixturevalue('fake_mount_table')
 			self.disk, self.under = os.path.join(job.root, 'the-disk'), os.path.join(job.root, 'under-disk')
 			os.makedirs(self.disk)
+			os.mkdir(os.path.join(self.disk, 'lost+found'), 0o700)
 			with open(os.path.join(self.disk, 'f.txt'), 'w', encoding='utf-8') as f:
 				f.write('f')
 
@@ -1594,9 +1602,12 @@ def test_a_disk_mounted_after_a_batchs_look_and_gone_before_its_commit_is_rememb
 		assert len(versions) == 3 and _read(os.path.join(versions[2], 'a.txt')) == 'changed'
 		assert _read(os.path.join(versions[2], 'disk', 'f.txt')) == 'f'
 	finally:
-		if threads is not None:
-			threads.close()
-		disk.close()
+		# the disk's mount, loop device and image go even when a thread does not end
+		try:
+			if threads is not None:
+				threads.close()
+		finally:
+			disk.close()
 
 
 @pytest.mark.parametrize('venue', ONCE_VENUES)
@@ -1630,9 +1641,11 @@ def test_a_disk_mounted_during_a_comparisons_walk_and_gone_by_its_look_is_droppe
 		assert not os.path.lexists(os.path.join(versions[1], 'disk', 'f.txt'))
 		assert tracked_inner_mounts(job) == []
 	finally:
-		if threads is not None:
-			threads.close()
-		disk.close()
+		try:
+			if threads is not None:
+				threads.close()
+		finally:
+			disk.close()
 
 
 @pytest.mark.parametrize('venue', ONCE_VENUES)
@@ -1660,9 +1673,11 @@ def test_a_disk_mounted_and_gone_during_a_batchs_waits_is_not_remembered(request
 		assert 'disk/' in threads.control.inner_mounts_seen()
 		assert tracked_inner_mounts(job) == []
 	finally:
-		if threads is not None:
-			threads.close()
-		disk.close()
+		try:
+			if threads is not None:
+				threads.close()
+		finally:
+			disk.close()
 
 
 @pytest.mark.parametrize('venue', ONCE_VENUES)
@@ -1685,6 +1700,8 @@ def test_a_disk_mounted_and_gone_between_two_batches_is_not_remembered(request, 
 		assert 'disk/' not in threads.control.inner_mounts_seen()
 		assert tracked_inner_mounts(job) == []
 	finally:
-		if threads is not None:
-			threads.close()
-		disk.close()
+		try:
+			if threads is not None:
+				threads.close()
+		finally:
+			disk.close()
