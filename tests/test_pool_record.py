@@ -9,11 +9,13 @@ import errno
 import json
 import os
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import pytest
 import reverberator as rv
-from tests.harness import committed_versions, seed_monitor, wait_until, write_rule
+from tests.harness import committed_versions, reverberator_script, seed_monitor, wait_until, write_committed_version, write_rule
 
 
 def left_text(pool, branch, restart=False):
@@ -295,9 +297,11 @@ def test_without_unique_ids_no_file_is_written(job, fake_pool, monkeypatch, tmp_
 
 @pytest.mark.unit
 def test_a_commands_look_writes_no_file(job, fake_pool, monkeypatch, tmp_path):
-	# fails on 14aa707 (no POOL_DISKS_FILE_NAME): the history and restore commands look at the vault's pool (vault_pool_warning()) in a
-	# process of their own, where POOL_BRANCHES is None: they neither feed nor ask a record, and write no file over the daemon's with
-	# their own, empty view
+	# pin: passes on 14aa707 too, but for the missing name POOL_DISKS_FILE_NAME (an AttributeError, not a behaviour). It pins what a look
+	# does with no record, as in a command's process, where POOL_BRANCHES is None (this test sets it itself, and no STATUS_BOARD, so it
+	# says nothing of what a command's start does: the process test below does). The look neither feeds nor asks a record and writes
+	# no file. Its second line pins today's behaviour, a deferred entry of docs/limitations.md ("Commands do not see a disk taken out
+	# of a pool's list"): a command's pool warning stays silent after a disk was taken out of the pool's list, as 0.55.6's did
 	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
 	os.makedirs(rv.state_dir_path())
 	_, b = fake_pool.add(job.vault, ['a', 'b'])
@@ -306,6 +310,32 @@ def test_a_commands_look_writes_no_file(job, fake_pool, monkeypatch, tmp_path):
 	assert rv.vault_pool_warning(job.job_vault) is False
 	assert not os.path.lexists(record_path())
 	assert os.listdir(rv.state_dir_path()) == []
+
+
+@pytest.mark.process
+def test_a_command_in_a_process_of_its_own_leaves_the_daemons_file_alone(job, tmp_path, process_env):
+	# pin: passes on 14aa707 and 8d3f2ed. The daemon's start alone loads and writes pool-disks.json (run_daemon() calls
+	# start_pool_record(); main() sends a command to run_command() before it): status and history, as processes over a state folder
+	# whose pool-disks.json cannot be decoded, print no "Cannot read" line (the daemon's start prints one, see the test below) and leave
+	# the file as it was. Teeth, by mutation on a copy: main() giving a command a status board and start_pool_record() before it
+	# runs makes the line appear. A command's process has no pool in the Docker run, so the file staying unchanged is the pin of the
+	# rest: no feed, so no write
+	state = tmp_path / 'state'
+	state.mkdir()
+	path = state / 'pool-disks.json'
+	path.write_text('not json')
+	write_rule(job)
+	write_committed_version(job, 0, {'a.txt': 'x'})
+	def snapshot():
+		found = os.stat(path)
+		return path.read_bytes(), found.st_mtime_ns, found.st_ino, [name for name in os.listdir(state) if name.startswith('pool-disks')]
+	before = snapshot()
+	for argv in (['status'], ['history', f'{job.monitor}/a.txt']):
+		done = subprocess.run([sys.executable, reverberator_script(), *argv, '--rule', job.rule_path, '--state_dir', str(state)],
+			capture_output=True, text=True, env=process_env, timeout=60)
+		assert done.returncode == 0, (argv, done.stdout, done.stderr)
+		assert 'Cannot read' not in done.stdout + done.stderr, argv
+		assert snapshot() == before, argv
 
 
 try:
