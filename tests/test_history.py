@@ -1050,6 +1050,17 @@ def test_an_attrib_whose_copy_was_never_queued_leaves_no_row(job, only_sync_attr
 	assert listed_rows(job) == [('modify', os.path.join(job.monitor, 'a'))]
 
 
+def dirty_rows_the_commit_records(monkeypatch):
+	'''The set of the rows each commit recorded ( record_dirty_entries(): wiped of their record by add(), and read again from the version ), collected as a list.'''
+	seen = []
+	real = rv.record_dirty_entries
+	def spy(manifest, version_path):
+		seen.append(manifest.dirty_rels())
+		return real(manifest, version_path)
+	monkeypatch.setattr(rv, 'record_dirty_entries', spy)
+	return seen
+
+
 def folder_create_whose_file_is_gone_by_its_copy(job, monkeypatch):
 	'''V0 of a and d/f, d/f removed from the tree after the walk of d's create looks at it ( monitored_there() ), before its own copy does.'''
 	seed_monitor(job, {'a': 'a', 'd/f': 'f'})
@@ -1070,8 +1081,13 @@ def test_a_file_the_walk_of_a_folder_create_finds_gone_at_its_copy_keeps_the_row
 	# walk discarded the row it had just added, which was the version's own row of f ( INSERT OR REPLACE ), and the version kept f's last
 	# copy with no row. The file branch keeps such a row, and so does the walk: the row is made only for a copy that was queued
 	folder_create_whose_file_is_gone_by_its_copy(job, monkeypatch)
+	record = held_row_with_its_record(job, 'd/f')
+	recorded = dirty_rows_the_commit_records(monkeypatch)
 	assert len(backup(job, ('a', 'modify'), ('d/', 'create'))) == 2
 	assert os.path.lexists(os.path.join(versions(job)[-1].path, 'd/f')) and row_there(job, 'd/f')
+	# the row is the version's own, with its record: not made again ( dirty: its record wiped, the commit reading the copy once more )
+	assert recorded and all('d/f' not in dirty for dirty in recorded)
+	assert held_row_with_its_record(job, 'd/f') == record
 
 
 def test_a_file_the_walk_of_a_folder_create_finds_gone_at_its_copy_is_removed_by_the_verification(job, monkeypatch):
@@ -1288,3 +1304,32 @@ def test_a_file_gone_when_the_first_version_copies_it_leaves_no_row(job, monkeyp
 	assert len(run_backup(job)) == 1
 	assert row_there(job, 'a') and row_there(job, 'd/')
 	assert not row_there(job, 'z') and not os.path.lexists(os.path.join(versions(job)[-1].path, 'z'))
+
+
+def held_row_with_its_record(job, rel):
+	'''The manifest's record of the row at rel ( None when it has none ), as the version holds it now.'''
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		return manifest.lookup(rel)
+	finally:
+		manifest.close()
+
+
+@pytest.mark.parametrize('event', ['modify', 'attrib'])
+@pytest.mark.parametrize('only_sync_attributes', [True, False])
+def test_a_held_file_whose_copy_was_never_queued_keeps_its_row_and_its_record(job, monkeypatch, event, only_sync_attributes):
+	# pin: z, which V0 holds, has other contents in the tree ( so its attrib is copied as it is ), and is gone at its own copy ( between the
+	# replay's look at it and cp's: nothing is queued ). Its row is left as it was: not made again ( INSERT OR REPLACE would wipe its record, and the
+	# commit would read the version's copy of it once more ), and the entry is not applied
+	seed_monitor(job, {'a': 'a', 'z': 'z'})
+	run_backup(job)
+	write(job, 'a', 'a2')
+	write(job, 'z', 'z2')
+	record = held_row_with_its_record(job, 'z')
+	assert record is not None and record.hash is not None
+	gone_at_its_copy(monkeypatch, job, 'z')
+	recorded = dirty_rows_the_commit_records(monkeypatch)
+	assert len(backup(job, ('a', 'modify'), ('z', event), only_sync_attributes=only_sync_attributes)) == 2
+	assert recorded and all('z' not in dirty for dirty in recorded)
+	assert held_row_with_its_record(job, 'z') == record
+	assert listed_rows(job) == [('modify', os.path.join(job.monitor, 'a'))]
