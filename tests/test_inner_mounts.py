@@ -1142,8 +1142,9 @@ def _lost_manifest_over_a_real_inner_tmpfs(job, monkeypatch, fail_first):
 		newest = run_backup(job)[-1]
 		assert PAUSED_LINE not in lines
 		assert holds_the_disk(newest) and disk_inodes(newest) == inodes
-		# a real trusted.* attribute of the version's folder names the disk
-		assert rv.load_root_meta(newest).inner_mounts == ['disk/']
+		# the job vault's file names the disk, and the version folder's real trusted.* record leaves the set to it (spec section 4.1)
+		assert rv.read_inner_mounts_file(job.job_vault) == ['disk/']
+		assert rv.load_root_meta(newest).inner_mounts is None and rv.load_root_meta(newest).xattrs_left_out is False
 	finally:
 		subprocess.call(['umount', disk], stderr=subprocess.DEVNULL)
 		subprocess.call(['umount', store])
@@ -1163,3 +1164,40 @@ def test_a_lost_manifest_rebuilt_by_a_comparison_still_pauses_a_real_inner_tmpfs
 	# fails on main (commits the folder empty): the Docker variant is test_restore_in_place.py's
 	# test_a_rebuild_committed_by_a_comparison_leaves_the_key_absent
 	_lost_manifest_over_a_real_inner_tmpfs(job, monkeypatch, fail_first=True)
+
+
+def _on_a_loop_image(filesystem):
+	from tests import scratch_images
+	return pytest.param(filesystem, marks={'ext4': scratch_images.needs_ext4, 'f2fs': scratch_images.needs_f2fs}[filesystem])
+
+
+@pytest.mark.privileged
+@pytest.mark.parametrize('filesystem', [_on_a_loop_image('ext4'), _on_a_loop_image('f2fs')])
+def test_a_root_with_2_kib_of_attributes_and_200_inner_mounts_keeps_its_attributes_in_the_record(poll_fast, filesystem):
+	# the VM gate's, as root (a real trusted.* record, real mounts; spec section 4.1): the job on a loop image of filesystem, whose folders
+	# hold about 4 KiB of extended attributes, its monitored root with 2 KiB of its own (user.big) and 200 inner tmpfs mounts. Fails on
+	# eaae488, whose record held the set beside the root's attributes and, as both did not fit, left the attributes out. Now the
+	# version's record keeps them, says it left none out and holds no set, which the job vault's file holds
+	import tempfile
+	from tests.harness import create_job
+	from tests.scratch_images import LoopImage, SCRATCH
+	mounts = [f'm{i:03}/' for i in range(200)]
+	with LoopImage(os.path.join(SCRATCH, f'inner-mounts-{filesystem}'), 256, filesystem=filesystem) as image:
+		job = create_job(tempfile.mkdtemp(prefix='reverb-inner-', dir=image.mount_point))
+		mounted = []
+		try:
+			seed_monitor(job, {'a.txt': 'a'})
+			for rel in mounts:
+				path = os.path.join(job.monitor, rel.rstrip('/'))
+				os.mkdir(path)
+				subprocess.check_call(['mount', '-t', 'tmpfs', '-o', 'size=1m', 'tmpfs', path])
+				mounted.append(path)
+			os.setxattr(job.monitor, 'user.big', b'x' * 2048)
+			v0 = run_backup(job)[-1]
+			meta = rv.load_root_meta(v0)
+			assert meta.xattrs == {'user.big': b'x' * 2048}
+			assert meta.xattrs_left_out is False and meta.inner_mounts is None
+			assert rv.read_inner_mounts_file(job.job_vault) == mounts
+		finally:
+			for path in reversed(mounted):
+				subprocess.call(['umount', path])

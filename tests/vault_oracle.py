@@ -35,7 +35,7 @@ STAGING = '.reverberator_staging'
 # what a job vault holds besides its versions, their lists and staging, whatever a batch was doing when it was cut
 KEPT_NAMES = {'current_version', '.reverberator_manifest.sqlite', '.reverberator_manifest.sqlite-journal',
 	'.reverberator_manifest.sqlite-wal', '.reverberator_manifest.sqlite-shm', '.reverberator_prune_salt',
-	'.reverberator_pending_transactions.nsv', 'journal.tsv'}
+	'.reverberator_pending_transactions.nsv', 'journal.tsv', '.reverberator_inner_mounts'}
 
 
 def forward_text(rel: str, next_name: str) -> str:

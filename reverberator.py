@@ -5123,25 +5123,113 @@ def inner_mounts_to_remember(monitor_path:str, remembered:list, paused:set, *mou
 	kept.update(rel for rel in remembered if any(rel.startswith(folder) for folder in paused))
 	return sorted(rel for rel in kept if not skips_folder_or_parent(skip, rel))
 
+# the file of a job vault that keeps the inner mount points its newest commit recorded, or the one attempted after it, for a vault
+# database lost or removed ( remembered_inner_mounts() ): one line of JSON, {"v": 1, "inner_mounts": [each folder rel ending with
+# /, as storable_name() writes it]}. Out of the version's root-meta record, whose room the set would take from the root's own
+# extended attributes ( spec section 4.1 ). Fields may be added under "v": 1
+INNER_MOUNTS_FILE_NAME = '.reverberator_inner_mounts'
+# what a temp the file is written in before it is renamed into place has after INNER_MOUNTS_FILE_NAME, then random hex; the job's
+# vault scan removes one a kill left ( read_job_vault() )
+INNER_MOUNTS_TEMP_INFIX = '.tmp-'
+
+def read_inner_mounts_file(job_vault:str) -> 'list | None':
+	'''
+	The inner mount points (folder rels ending with /) job_vault's INNER_MOUNTS_FILE_NAME holds; None when it is not there.
+	Raises OSError when it cannot be read, ValueError (UnicodeDecodeError among them) when it is not a version 1 record of them.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as job_vault:
+		...     before = read_inner_mounts_file(job_vault)
+		...     keep_inner_mounts_file(job_vault, ['disk/', 'bad\\udcff/'])
+		...     before, read_inner_mounts_file(job_vault)
+		(None, ['disk/', 'bad\\udcff/'])
+	'''
+	try:
+		with open(os.path.join(job_vault, INNER_MOUNTS_FILE_NAME), 'rb') as f:
+			data = f.read()
+	except FileNotFoundError:
+		return None
+	record = json.loads(data)
+	mounts = record.get('inner_mounts') if isinstance(record, dict) and record.get('v') == 1 else None
+	if not isinstance(mounts, list) or not all(isinstance(rel, str) for rel in mounts):
+		raise ValueError('not a version 1 record of inner mount points')
+	return [stored_name(rel) for rel in mounts]
+
+def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
+	'''
+	Make job_vault's INNER_MOUNTS_FILE_NAME hold rels, the inner mount points a commit records, unless it does already: it is
+	written when it is not there, cannot be read, or holds another set, so a vault's first commit from 0.55.7 on writes it, even
+	empty, and one left stale (by an attempt that failed after its rename, an older release's commit, a cut) is written again.
+	Written whole into a temp beside it (INNER_MOUNTS_TEMP_INFIX, then random hex), fsynced and renamed over it: a cut leaves the
+	old file or the new one, and maybe the temp, which the job's vault scan removes. Its folder is not synced here: a version
+	commit's flush covers the rename, and where none follows (a commit with no differences) a power cut can keep the old file, which
+	counts only with the vault database lost too. Raises JobFailure, naming the file and the error, when it cannot be written:
+	the commit does not go on past a file that says another set.
+	'''
+	try:
+		if read_inner_mounts_file(job_vault) == rels:
+			return
+	except (OSError, ValueError):
+		pass
+	path = os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)
+	temp = path + INNER_MOUNTS_TEMP_INFIX + os.urandom(8).hex()
+	data = (json.dumps({'v': 1, 'inner_mounts': [storable_name(rel) for rel in rels]}) + '\n').encode('ascii')
+	try:
+		fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+		try:
+			try:
+				left = memoryview(data)
+				while left:
+					left = left[os.write(fd, left):]
+			finally:
+				os.close(fd)
+			fsync_path(temp)
+			os.rename(temp, path)
+		except BaseException:
+			# the temp is this call's own; a kill before this leaves it to the job's vault scan
+			with contextlib.suppress(OSError):
+				os.remove(temp)
+			raise
+	except OSError as e:
+		raise JobFailure(f'cannot write {path}, which keeps the inner mount points for a lost vault database: {e}')
+
 def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') -> list:
 	'''
-	The inner mount points a batch remembers (folder rels ending with /): manifest's, when it has recorded them; else those
-	the root-meta record of newest_path, the newest committed version's folder, holds (record_root_meta()), so a manifest lost or
-	removed while an inner disk is unmounted still pauses it; else none: no record there (ENODATA, or ENOTSUP on a filesystem
-	with no extended attributes), or one with no such field (0.55.5's, or one trimmed for room). A record that is there and cannot be
-	read (EIO) or decoded is no answer: JobFailure, naming the version folder and the error, as the record is the only place the
-	set lives with the manifest gone, and an empty one would let an inner disk unmounted at that moment read as a folder emptied, its
-	files out of the new version. A comparison's commit of a rebuilt manifest leaves the key absent, so an attempt that fails after
-	it still reads the record.
+	The inner mount points a batch remembers (folder rels ending with /): manifest's, when it has recorded them; else those its job
+	vault's INNER_MOUNTS_FILE_NAME holds (keep_inner_mounts_file()); else those the root-meta record of newest_path, the newest
+	committed version's folder, holds (record_root_meta()): the set itself in a record 0.55.6 wrote, and in one from 0.55.7 on (it
+	has xattrs_left_out) "inner_mounts": [] for an empty set, while one without the field says the set lived in the file. So a
+	manifest lost or removed while an inner disk is unmounted still pauses it. None at all is none: no file and no record there
+	(ENODATA, or ENOTSUP on a filesystem with no extended attributes), or a record from before 0.55.7 with no such field (0.55.5's,
+	or one 0.55.6 trimmed for room). Where the set is lost, JobFailure, naming the place and the error, as an empty one would let an
+	inner disk unmounted at that moment read as a folder emptied, its files out of the new version: the file there and unreadable
+	or undecoded (read before any record); the record there and unreadable (EIO) or undecoded; a 0.55.7 record without the field
+	while the file is not there. A comparison's commit of a rebuilt manifest leaves the key absent, so an attempt that fails after
+	it still reads the file.
 	'''
 	remembered = manifest.inner_mounts
-	if remembered is None and newest_path is not None:
-		try:
-			remembered = load_root_meta(newest_path).inner_mounts
-		except (OSError, ValueError) as e:
-			if not (isinstance(e, OSError) and e.errno in (errno.ENODATA, errno.ENOTSUP)):
-				raise JobFailure(f'cannot read the inner mount points the vault database lost and {newest_path} remembers ({ROOT_META_XATTR}): {e}; with the database gone nothing else says which inner disks are unmounted, so no backup is made until it reads (removing the attribute, setfattr -x {ROOT_META_XATTR} {newest_path}, lets the backup go on without them)')
-	return [] if remembered is None else remembered
+	if remembered is not None:
+		return remembered
+	path = os.path.join(os.path.dirname(manifest.path), INNER_MOUNTS_FILE_NAME)
+	# the way out of a lost set: with every inner disk mounted, an empty set pauses none, and each is remembered again as it is seen
+	way_out = 'which inner disks are unmounted cannot be told; mount the job\'s inner disks, then write {"v": 1, "inner_mounts": []} into it to go on'
+	try:
+		remembered = read_inner_mounts_file(os.path.dirname(manifest.path))
+	except (OSError, ValueError) as e:
+		raise JobFailure(f'{path} cannot be read ({e}) and the vault database lost the inner mount points it held: {way_out}')
+	if remembered is not None:
+		return remembered
+	if newest_path is None:
+		return []
+	try:
+		meta = load_root_meta(newest_path)
+	except (OSError, ValueError) as e:
+		if isinstance(e, OSError) and e.errno in (errno.ENODATA, errno.ENOTSUP):
+			return []
+		raise JobFailure(f'cannot read the inner mount points the vault database lost and {newest_path} remembers ({ROOT_META_XATTR}): {e}; with the database gone nothing else says which inner disks are unmounted, so no backup is made until it reads (removing the attribute, setfattr -x {ROOT_META_XATTR} {newest_path}, lets the backup go on without them)')
+	if meta.inner_mounts is not None or meta.xattrs_left_out is None:
+		return [] if meta.inner_mounts is None else meta.inner_mounts
+	raise JobFailure(f'{path} is not there and the vault database lost the inner mount points it held: {way_out}')
 
 def skip_paused(skip, paused:set):
 	'''
@@ -6455,7 +6543,7 @@ def do_backup(backup_entries:dict,
 		# inner mounts from, as no copy follows its walk. a commit reads the table again, after its copies
 		walked_table = None
 		check_monitored_mount(monitor_path,mount_table,root_mount)
-		# a manifest with none of its own takes those of the newest version's record
+		# a manifest with none of its own takes those of the job vault's file, or with none the newest version's record
 		newest = next(reversed(vaultInfo.vault_info_dict), None)
 		remembered_mounts = remembered_inner_mounts(manifest,None if newest is None else vaultInfo.vault_info_dict[newest].path)
 		# a folder paused by its place on a disk of the pool, which the pool shows entries in, says so here alone, once a batch: a
@@ -6652,9 +6740,14 @@ def do_backup(backup_entries:dict,
 				# no differences after a complete walk, or none left outside paused folders: the tree matches the
 				# manifest under this skip list, if every disk of both pools was there all along
 				pool_guard.require()
+				remember = inner_mounts_to_remember(monitor_path,remembered_mounts,paused,mount_table,current_mount_table() if walked_table is None else walked_table,skip=skip,pool=pool)
+				# the job vault's file holds the set too, for a vault database lost later ( remembered_inner_mounts() ); written first,
+				# so a file that cannot be written leaves no transaction open. no flush follows: a power cut can keep the old file,
+				# which counts only with the database lost too, and the next commit writes it again
+				keep_inner_mounts_file(job_vault,remember)
 				manifest.begin()
 				manifest.set_skip_fingerprint(skip_list.fingerprint if skip_list is not None else '')
-				manifest.set_inner_mounts(inner_mounts_to_remember(monitor_path,remembered_mounts,paused,mount_table,current_mount_table() if walked_table is None else walked_table,skip=skip,pool=pool))
+				manifest.set_inner_mounts(remember)
 				# the matched time moves only when the whole tree was compared: a batch that came with entries, which all
 				# dropped out, or whose events collapsed to none compared a part of it. an older matched time is always true,
 				# and only widens the next full comparison's extended-attribute bound
@@ -6796,9 +6889,16 @@ def do_backup(backup_entries:dict,
 		# a disk mounted while this backup copied is in the version and is remembered too, so the table is read now, after the
 		# copy phase ( a full comparison's verification does not run, so no read since the last walk would show it )
 		remember = inner_mounts_to_remember(monitor_path,remembered_mounts,paused,mount_table,current_mount_table(),skip=skip,pool=pool)
-		# the version's folder keeps the monitored root's metadata as of this batch and the inner mounts it remembers, which a
-		# manifest lost later is read with ( remembered_inner_mounts() ): written before the commit, as the version's copies are
-		record_root_meta(monitor_path,backup_folder,remember)
+		# the inner mounts it remembers go into the job vault's file, which a manifest lost later is read with
+		# ( remembered_inner_mounts() ), and the version's folder keeps the monitored root's metadata as of this batch, with the set's
+		# marker: "inner_mounts": [] for an empty set, none for one the file holds. both are written before the commit and its flush,
+		# as the version's copies are, the file first, so no record says the set lived in a file that does not hold it
+		try:
+			keep_inner_mounts_file(job_vault,remember)
+		except JobFailure:
+			manifest.rollback()
+			raise
+		record_root_meta(monitor_path,backup_folder,[] if not remember else None)
 		manifest.set_inner_mounts(remember)
 		# a commit says its copies are on the disk (spec section 2.6). they are flushed before the change list is written, as the
 		# list's fsync is a checkpoint, which keeps a new file's size and not its data: whenever the batch placed a copy
@@ -7036,8 +7136,9 @@ def change_list_record(rest:str):
 # may go; stale, the paths of the change lists whose version folder is not there and whose number no folder there
 # carries; kept, the names of the entries kept as they are, though they name no folder there (whose name cannot be read,
 # or of a number a folder there carries); unfinished, the private folders of change lists a crash cut off before
-# place_change_list() renamed them into place, and the temps of the pruning secret one cut off before vault_prune_salt()
-# linked it; cut_off, the path of the orphan of a commit cut off between its link swap and its list's placement, which is
+# place_change_list() renamed them into place, the temps of the pruning secret one cut off before vault_prune_salt()
+# linked it, and those of the inner mount points' file one cut off before keep_inner_mounts_file() renamed it; cut_off,
+# the path of the orphan of a commit cut off between its link swap and its list's placement, which is
 # among orphans, but may go only with no disk of the vault missing (get_vault_info()), or None
 VaultListing = namedtuple('VaultListing', ['versions', 'change_lists', 'orphans', 'stale', 'kept', 'unfinished', 'cut_off'])
 
@@ -7164,8 +7265,9 @@ def read_job_vault(job_vault_path:str, judge_orphans:bool = True) -> VaultListin
 				if entry.is_dir(follow_symlinks=False):
 					unfinished.append(entry.path)
 				continue
-			if name.startswith(PRUNE_SALT_FILE_NAME + PRUNE_SALT_TEMP_INFIX):
-				# the temp a kill left before the salt file was linked into place (vault_prune_salt()); never a folder of ours
+			if name.startswith(PRUNE_SALT_FILE_NAME + PRUNE_SALT_TEMP_INFIX) or name.startswith(INNER_MOUNTS_FILE_NAME + INNER_MOUNTS_TEMP_INFIX):
+				# the temp a kill left before the salt file was linked into place (vault_prune_salt()), or before the inner mount
+				# points' file was renamed into place (keep_inner_mounts_file()); never a folder of ours
 				if not entry.is_dir(follow_symlinks=False):
 					unfinished.append(entry.path)
 				continue
@@ -7397,12 +7499,15 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing) -> 
 	'''
 	Remove listing.unfinished, what a crash cut off, from a listing read_job_vault() made whole: the private folders of
 	change lists, real folders whose names begin with CHANGE_LIST_FOLDER_PREFIX, which no reader takes for a version or
-	a change list, before their rename into place (prepare_change_list()); and a temp of the pruning secret, a file whose
-	name begins with PRUNE_SALT_FILE_NAME and PRUNE_SALT_TEMP_INFIX, before it was linked. A failure is logged, and leaves it.
+	a change list, before their rename into place (prepare_change_list()); a temp of the pruning secret, a file whose
+	name begins with PRUNE_SALT_FILE_NAME and PRUNE_SALT_TEMP_INFIX, before it was linked; and a temp of the inner mount
+	points' file, one whose name begins with INNER_MOUNTS_FILE_NAME and INNER_MOUNTS_TEMP_INFIX, before its rename
+	(keep_inner_mounts_file()). A failure is logged, and leaves it.
 	'''
 	for path in listing.unfinished:
-		folder = os.path.basename(path).startswith(CHANGE_LIST_FOLDER_PREFIX)
-		what = 'change list' if folder else 'pruning secret'
+		name = os.path.basename(path)
+		folder = name.startswith(CHANGE_LIST_FOLDER_PREFIX)
+		what = 'change list' if folder else 'pruning secret' if name.startswith(PRUNE_SALT_FILE_NAME) else 'inner mount points file'
 		backuperTeeLogToTl(job_vault_path, f'Removing unfinished {what}: {path}', error=True)
 		try:
 			shutil.rmtree(path) if folder else os.remove(path)
@@ -10354,8 +10459,8 @@ class VaultManifest:
 	def inner_mounts(self) -> 'list | None':
 		'''
 		The inner mount points (folder rels ending with /) recorded with the last committed state, None when never recorded:
-		a database lost or removed, discarded or started over since, whose readers take the newest version's record
-		instead (remembered_inner_mounts()).
+		a database lost or removed, discarded or started over since, whose readers take the job vault's file instead, or
+		with none the newest version's record (remembered_inner_mounts()).
 		'''
 		row = self.conn.execute("SELECT value FROM meta WHERE key = 'inner_mounts'").fetchone()
 		return None if row is None else [stored_name(rel) for rel in json.loads(row[0])]
@@ -14125,17 +14230,21 @@ class WrittenFolders:
 ROOT_META_XATTR = 'trusted.reverberator.root'
 ROOT_META_PREFIX = 'trusted.reverberator.'
 
-# what load_root_meta() gives: the root's owner, mode ( permission bits ), times and extended attributes ( name -> bytes ), and
-# the inner mount points the version's commit remembered ( folder rels ending with /, inner_mounts_to_remember() ), None when the
-# record has none ( one 0.55.5 wrote, or one made by no commit )
-RootMeta = namedtuple('RootMeta', ['uid', 'gid', 'mode', 'atime_ns', 'mtime_ns', 'xattrs', 'inner_mounts'], defaults=(None,))
+# what load_root_meta() gives: the root's owner, mode ( permission bits ), times and extended attributes ( name -> bytes ); the
+# inner mount points the record holds ( folder rels ending with /, inner_mounts_to_remember() ), None when it has none: a record
+# 0.55.6 wrote holds the set its commit remembered, one from 0.55.7 on only [] for an empty set ( record_root_meta()'s marker ),
+# as the set lives in the vault database and the job vault's file ( keep_inner_mounts_file() ); and xattrs_left_out, whether
+# the root's extended attributes were left out for room ( True ) or kept ( False ), None in a record from before 0.55.7, which
+# says no such thing. A record holding it is 0.55.7's ( remembered_inner_mounts() )
+RootMeta = namedtuple('RootMeta', ['uid', 'gid', 'mode', 'atime_ns', 'mtime_ns', 'xattrs', 'inner_mounts', 'xattrs_left_out'], defaults=(None, None))
 
 def encode_root_meta(meta:RootMeta) -> bytes:
 	'''
 	The value of ROOT_META_XATTR: one line of JSON, ASCII, {"v": 1, "uid", "gid", "mode", "atime_ns", "mtime_ns" (whole
-	numbers), "xattrs": {name: base64 of the value}}, and "inner_mounts": [folder rel ending with /] when meta has them, each
-	as the manifest stores it (storable_name()). A name that is not UTF-8 is written as Python's surrogateescape
-	reads it (a \\udcXX escape). Fields may be added under "v": 1; "v" changes only when a reader of 1 would misread it.
+	numbers), "xattrs": {name: base64 of the value}}, then "xattrs_left_out": true or false when meta says, and "inner_mounts":
+	[folder rel ending with /] when meta has them, each as the manifest stores it (storable_name()). A name that is not UTF-8 is
+	written as Python's surrogateescape reads it (a \\udcXX escape). Fields may be added under "v": 1; "v" changes only when a
+	reader of 1 would misread it.
 
 	Examples:
 		>>> meta = RootMeta(1, 2, 0o2750, 3, 4, {'user.a': b'\\x00b'})
@@ -14143,17 +14252,23 @@ def encode_root_meta(meta:RootMeta) -> bytes:
 		b'{"v":1,"uid":1,"gid":2,"mode":1512,"atime_ns":3,"mtime_ns":4,"xattrs":{"user.a":"AGI="}}'
 		>>> decode_root_meta(encode_root_meta(meta)) == meta
 		True
+		>>> encode_root_meta(meta._replace(xattrs={}, inner_mounts=[], xattrs_left_out=True))
+		b'{"v":1,"uid":1,"gid":2,"mode":1512,"atime_ns":3,"mtime_ns":4,"xattrs":{},"xattrs_left_out":true,"inner_mounts":[]}'
 	'''
 	record = {'v': 1, 'uid': meta.uid, 'gid': meta.gid, 'mode': meta.mode, 'atime_ns': meta.atime_ns, 'mtime_ns': meta.mtime_ns,
 		'xattrs': {name: base64.b64encode(value).decode('ascii') for name, value in meta.xattrs.items()}}
+	if meta.xattrs_left_out is not None:
+		record['xattrs_left_out'] = meta.xattrs_left_out
 	if meta.inner_mounts is not None:
 		record['inner_mounts'] = [storable_name(rel) for rel in meta.inner_mounts]
 	return json.dumps(record, separators=(',', ':')).encode('ascii')
 
 def decode_root_meta(data:bytes) -> RootMeta:
 	'''
-	The RootMeta a ROOT_META_XATTR value holds (encode_root_meta()); ValueError when it is not one of version 1. Its inner
-	mounts are None unless the field is a list of names: one that is damaged costs only itself, not the root's metadata.
+	The RootMeta a ROOT_META_XATTR value holds (encode_root_meta()); ValueError when it is not one of version 1, or its
+	xattrs_left_out is there and neither true nor false. Its inner mounts are None unless the field is a list of names: one that
+	is damaged costs only itself, not the root's metadata. Its xattrs_left_out is None when the field is not there (a record
+	from before 0.55.7).
 	'''
 	record = json.loads(data.decode('ascii'))
 	if not isinstance(record, dict) or record.get('v') != 1:
@@ -14168,37 +14283,40 @@ def decode_root_meta(data:bytes) -> RootMeta:
 	xattrs = record.get('xattrs')
 	if not isinstance(xattrs, dict) or not all(isinstance(value, str) for value in xattrs.values()):
 		raise ValueError('its extended attributes are not names and values')
+	left_out = record.get('xattrs_left_out')
+	if left_out is not None and not isinstance(left_out, bool):
+		raise ValueError('its xattrs_left_out is neither true nor false')
 	mounts = record.get('inner_mounts')
 	if isinstance(mounts, list) and all(isinstance(rel, str) for rel in mounts):
 		mounts = [stored_name(rel) for rel in mounts]
 	else:
 		mounts = None
-	return RootMeta(*numbers, {name: base64.b64decode(value, validate=True) for name, value in xattrs.items()}, mounts)
+	return RootMeta(*numbers, {name: base64.b64decode(value, validate=True) for name, value in xattrs.items()}, mounts, left_out)
 
 def load_root_meta(version_path:str) -> RootMeta:
 	'''The monitored root's metadata version_path holds (record_root_meta()); OSError when it cannot be read, ValueError (or UnicodeDecodeError) when it is not a record.'''
 	return decode_root_meta(os.getxattr(version_path, ROOT_META_XATTR, follow_symlinks=False))
 
-# the jobs whose last record_root_meta() did not keep all: (monitored path, the job's vault folder) -> 'failed', 'trimmed' (the
-# root's extended attributes left out) or 'trimmed mounts' (the inner mount points left out too), so batch after batch that cannot
-# keep it logs the first and nothing more, a change between them logs the new one, and one line says when it works again. Two rows
-# backing up one folder to two vaults are two jobs
+# the jobs whose last record_root_meta() did not keep all: (monitored path, the job's vault folder) -> 'failed' or 'trimmed' (the
+# root's extended attributes left out), so batch after batch that cannot keep it logs the first and nothing more, a change between
+# them logs the new one, and one line says when it works again. Two rows backing up one folder to two vaults are two jobs
 ROOT_META_TROUBLE = {}
 
 def record_root_meta(monitor_path:str, version_path:str, inner_mounts:list = None) -> bool:
 	'''
 	Keep on version_path, the folder of a version being written, the monitored root's owner, mode, times and extended attributes
 	as of now (ROOT_META_XATTR, encode_root_meta()), read from the folder monitor_path names (a link to it is followed), so a whole
-	job restored gets its top folder's own back (restore_folder_meta()); and inner_mounts, when given, the inner mount points the
-	version's commit remembers, which a manifest that has none is read with (remembered_inner_mounts()). version_path itself keeps
-	the daemon's owner, mode and times.
+	job restored gets its top folder's own back (restore_folder_meta()); and inner_mounts, the marker of the set the version's
+	commit remembers: [] for an empty set, written as "inner_mounts": [], or None for any other, which the job vault's file holds
+	(keep_inner_mounts_file()), and which a record without the field says over a lost vault database (remembered_inner_mounts()).
+	Every record says whether it left the root's extended attributes out (xattrs_left_out). version_path itself keeps the daemon's
+	owner, mode and times.
 
-	A record too big for one attribute of a folder (the root's attributes take about 1.4 times their size in it) is written with
-	less, saying so: without the root's attributes, which keeps its owner, mode, times and inner_mounts; and where that does not fit
-	either, without inner_mounts too, which keeps its owner, mode and times. (The set could have an attribute of its own, so as not to
-	trade with the root's attributes; it has none, as a record whose format a 0.55.5 reads as it always did, and one write, are worth
-	more than the case: it takes about 2.9 KiB of the root's own attributes on ext4 or f2fs, less beside many inner mounts, to
-	hit the first, and about 100 inner mounts to hit the second.)
+	A root whose extended attributes do not fit in one attribute of a folder (they take about 1.4 times their size in the record,
+	and a folder holds about 4 KiB of attributes on ext4 and f2fs, so about 2.9 KiB of them) gets a record without them,
+	xattrs_left_out true, saying so in one line: its owner, mode and times are kept. Nothing else is ever left out: the set is
+	not in the record, so the two never trade room, and the record without the attributes (about 160 bytes with the marker) fits
+	wherever one fits at all.
 
 	One that cannot be written at all logs an error line. The version then keeps the record it holds, the one the hand-over copied
 	onto it from the version before, so a whole-job restore of it gives the top folder what that batch kept; a first version, with
@@ -14225,7 +14343,7 @@ def record_root_meta(monitor_path:str, version_path:str, inner_mounts:list = Non
 				# removed since it was listed
 				if e.errno != errno.ENODATA:
 					raise
-		meta = RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, xattrs, inner_mounts)
+		meta = RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, xattrs, inner_mounts, False)
 		record = encode_root_meta(meta)
 		try:
 			# the tree keeps the last batch's record: one equal byte for byte, the full one, needs no write. A trimmed one never
@@ -14237,34 +14355,14 @@ def record_root_meta(monitor_path:str, version_path:str, inner_mounts:list = Non
 			if kept != record:
 				os.setxattr(version_path, ROOT_META_XATTR, record, follow_symlinks=False)
 		except OSError as e:
-			if e.errno not in (errno.ENOSPC, errno.E2BIG, errno.ERANGE):
+			# with no room for the root's attributes, the record without them (Q20, chief's decision, 2026-11-22); a root with none
+			# has nothing to leave out: its owner, mode and times alone do not fit
+			if not xattrs or e.errno not in (errno.ENOSPC, errno.E2BIG, errno.ERANGE):
 				raise
-			# with less, as much as there is room for: the root's attributes go first, then the inner mount points
-			smaller = []
-			if xattrs:
-				smaller.append(meta._replace(xattrs={}))
-			if inner_mounts is not None:
-				smaller.append(meta._replace(xattrs={}, inner_mounts=None))
-			for at, trimmed in enumerate(smaller):
-				try:
-					os.setxattr(version_path, ROOT_META_XATTR, encode_root_meta(trimmed), follow_symlinks=False)
-					break
-				except OSError as again:
-					if at == len(smaller) - 1 or again.errno not in (errno.ENOSPC, errno.E2BIG, errno.ERANGE):
-						raise
-			else:
-				# nothing to leave out: the owner, mode and times alone do not fit
-				raise
-			# said only now: a trimmed write that fails too is the 'failed' error below, not this. Each trim has its own state, so a
-			# record that loses its inner mount points after one that lost the root's attributes alone says so
-			if trimmed.inner_mounts is None and inner_mounts is not None:
-				state = 'trimmed mounts'
-				# what was left out: a root with no attributes of its own has only the set to lose
-				gone, restore_says = ('The extended attributes and the inner mount points', 'a whole-job restore gives the top folder none of its extended attributes, and ') if xattrs else ('The inner mount points', '')
-				tell(state, f'{gone} of {monitor_path} do not fit in one attribute of {version_path} ({e}): its record there has the owner, mode and times without them, so {restore_says}a vault database lost meanwhile does not say which inner disks were unmounted')
-			else:
-				state = 'trimmed'
-				tell(state, f'The extended attributes of {monitor_path} do not fit in one attribute of {version_path} ({e}): its record there has the owner, mode and times without them, so a whole-job restore gives the top folder none of its extended attributes')
+			os.setxattr(version_path, ROOT_META_XATTR, encode_root_meta(meta._replace(xattrs={}, xattrs_left_out=True)), follow_symlinks=False)
+			# said only now: a trimmed write that fails too is the 'failed' error below, not this
+			state = 'trimmed'
+			tell(state, f'The extended attributes of {monitor_path} do not fit in one attribute of {version_path} ({e}): its record there has the owner, mode and times without them, so a whole-job restore gives the top folder none of its extended attributes')
 	except OSError as e:
 		tell('failed', f'Cannot keep the metadata of {monitor_path} on {version_path}: {e}; the version keeps the record the version before had, or with none a whole-job restore of it gives the top folder the version folder\'s own', error=True)
 		ROOT_META_TROUBLE[job] = 'failed'

@@ -550,7 +550,7 @@ def test_a_symlinked_monitored_root_keeps_the_folders_own_metadata_on_the_versio
 	version.mkdir(0o755)
 	before = os.lstat(version)
 	assert rv.record_root_meta(str(link), str(version))
-	assert rv.load_root_meta(str(version)) == rv.RootMeta(os.geteuid(), os.getegid(), 0o750, OLD, OLD + 9, {'user.k': b'v'})
+	assert rv.load_root_meta(str(version)) == rv.RootMeta(os.geteuid(), os.getegid(), 0o750, OLD, OLD + 9, {'user.k': b'v'}, None, False)
 	after = os.lstat(version)
 	# the version folder keeps its own
 	assert (after.st_mode, after.st_uid, after.st_gid, after.st_mtime_ns) == (before.st_mode, before.st_uid, before.st_gid, before.st_mtime_ns)

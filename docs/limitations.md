@@ -1039,25 +1039,29 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   is there as given back, whatever its text.
 - **Revisit when:** the round after 0.55.6: the judgement reads the link's text, and writes it again when it cannot.
 
-### A top folder with many inner disks loses its own extended attributes from its record
+### A top folder with more than about 2.9 KiB of extended attributes keeps them out of its record
 
-- **Kind:** deferred.
-- **What the operator sees:** the record of the monitored folder's own metadata that each version's folder keeps (for a
-  whole-job restore of the top folder) holds the inner disks' mount points too; when both do not fit in one extended
-  attribute of the version's folder (about 2.9 KiB of the top folder's own extended attributes on ext4 or f2fs, less
-  beside many inner mounts), the record keeps the mount points and drops the top folder's own extended attributes, with one line
-  saying so: a whole-job restore of that version gives the top folder none of its extended attributes. At about 100
-  inner mounts the mount points alone do not fit: the record drops them too, with a line saying so, and keeps the owner,
-  mode and times, so over a lost database no inner disk is paused then. When the write
-  of that record fails (an I/O error, or no room even for the owner, mode and times), with its ERROR line, the version
-  keeps the record of the version before, whose mount points may be older: if the vault's database is then lost before
-  a later version's record is written, an inner disk mounted since that older record and unmounted at that moment reads
-  as a folder emptied, and the next version lacks its files until the disk is back (the versions before keep them).
-  Removing the old record on a failed write would protect no inner disk at all.
-- **Why:** the record is one attribute, so 0.55.5 reads it as it always did and it is one write; the mount points and
-  the top folder's attributes share its room.
-- **Revisit when:** the round after 0.55.6: the mount points in an attribute of their own, written so a failed write
-  keeps the newest set.
+- **Kind:** known limitation.
+- **What the operator sees:** each version's folder keeps a record of the monitored folder's own owner, mode, times and
+  extended attributes (trusted.reverberator.root, one extended attribute of the version's folder), which a whole-job
+  restore gives the top folder. On an ext4 or f2fs vault, where all of a folder's extended attributes share about 4 KiB,
+  a top folder whose own attributes take more than about 2.9 KiB there (the record takes about 1.4 times their size)
+  keeps them out of its record, which says so (`"xattrs_left_out": true`), with one line in the log, said once while it
+  lasts (`The extended attributes of <folder> do not fit in one attribute of <version folder> (<error>): its record there
+  has the owner, mode and times without them, so a whole-job restore gives the top folder none of its extended
+  attributes`): a whole-job restore of that version gives the top folder none of them, and its owner, mode and times it
+  gets. Files and other folders are not affected, nor is a top folder on an XFS vault, whose folders hold up to 64 KiB of
+  attributes. From 0.55.7 the inner mount points are not in the record (they are in the vault database and the job
+  vault's .reverberator_inner_mounts), so they take none of its room.
+- **Why:** top folders with that many attributes are rare (ACLs and security labels take tens of bytes). Keeping them
+  would take the root's attributes stored raw, one attribute each beside the record: room up to about 4 KiB of them on
+  ext4 and f2fs, and as much as XFS takes on an XFS vault, through a second record form, read and restored for good,
+  for that case.
+- **Revisit when:** a top folder with more attributes than that is backed up, or a whole-job restore is found missing
+  them.
+- **Approved:** chief's decision, 2026-11-22 (Q20 (a), "Known limitation (Recommended)"), the part of the round's
+  deferred entry "A top folder with many inner disks loses its own extended attributes from its record" that 0.55.7 keeps;
+  that entry was in the round after 0.55.6 by "Fixes round (Recommended)" (2026-11-14).
 
 ### A vault pool that answers a cross-disk link or rename with a symlink breaks the pool
 
