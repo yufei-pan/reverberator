@@ -1091,3 +1091,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   failure; a refused rename was not foreseen there.
 - **Revisit when:** the round after 0.55.7: such a move logs one WARNING, "Not renaming <source> to <target>: ...;
   copying it instead", with no traceback, as a move whose source is not in the version does.
+
+### A name longer than the vault's filesystem takes is not left out
+
+- **Kind:** deferred.
+- **What the operator sees:** a monitored tree on a filesystem that lists names longer than the vault's filesystem takes
+  (255 bytes on ext4, XFS, f2fs and tmpfs; a FUSE or CIFS mount can list longer ones, long CJK names on ntfs-3g, say:
+  reasoned, not run) has an entry the length rule does not leave out, as it counts a path's bytes only. Every backup that
+  creates or changes such an entry fails, at every attempt, until the name is gone from the monitored tree: with
+  `Job failed: cannot look at <path> in the version: File name too long; a name in it is longer than the vault's
+  filesystem takes, or its path on a disk of a pool passes the limit of 4,095 bytes, so no attempt can look at it: every
+  attempt fails here while the monitored tree holds that name, or the pool's vault path is that long`, or, where the
+  vault's links stop short of it (XFS), with `recording <path> in <version> failed: [Errno 36] File name too long`. The
+  vault side of the refusal is run (tests/test_io_errors.py, a 300-byte name); that a monitored mount lists such a name is
+  reasoned. 0.55.6 failed the same way, with the second line.
+- **Why:** outside round 0.55.7's spec; found by the re-read of its fix round 4 of Task 5. `vault_path_too_long()` counts
+  a path's bytes, and no rule counts a name's.
+- **Revisit when:** the round after 0.55.7: the length rule also leaves out a name longer than the vault's filesystem
+  takes (`os.pathconf(<vault>, 'PC_NAME_MAX')`), with its NOT BACKED UP line, as "Accept: leave it out, warn
+  (Recommended)" (2026-11-09) says of an entry the vault cannot hold.
