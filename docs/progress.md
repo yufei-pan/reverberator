@@ -74,11 +74,13 @@ reviewed and fixed; Task 4 (the bound at a folder move, 5794ead..5031646), revie
 scan takes every row at its place whatever the batch moves; the bound only leaves out, its lines the batch's check's) and
 fixed; Task 5 (a failed look at the version is no "not there", the version side, 4f33e35..96b985c) reviewed and fixed; Task 6 (a failed look at the monitored tree is taken as there, and one UNREADABLE ending for every folder
 line, 6c6296d..dbcb244) reviewed, redesigned after a step back and fixed. Task 7 (history from what the replay applied,
-2172c36..d24d79c) built, reviewed and fixed four times (the review after the second round found the part settled); a short
-re-read of the fourth round is running. Task 5's version look on a path past the limit says no attempt can look at it (16deada,
-reviewed). A probe then found that removing an entry already past the limit by hand, the remedy the docs and Q29 give, does not
-let the job go on (its row stays, and the kernel refuses every look by its path); a fresh agent is checking that part's design
-(the agent rules' step back), and Q29 is rewritten from its answer. Then Tasks 8 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+2172c36..d24d79c) built, reviewed and fixed four times (the review after the second round found the part settled); the re-read
+of the fourth round approved it and found one more case. Task 5's version look on a path past the limit says no attempt can look at it (16deada,
+reviewed). A probe then found that removing an entry already past the limit by hand, the remedy the docs and Q29 gave, does not
+let the job go on (its row stays, and the kernel refuses every look by its path); a fresh agent checked that part's design (the
+agent rules' step back): the way out is the vault's path made short enough again (run), so its lines, docs and Q29 change to it,
+with no code beyond the two lines; a small round builds that. A fifth fix round of Task 7 (a file under a folder made again judged
+by its copy) runs first. Then Tasks 8 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -252,11 +254,16 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   test container on 5d936d2). At a growth of the version's path (V99, V999, or a vault moved or spelled longer at a digit),
   when an entry already past the 4,095-byte limit (one an older release wrote at a digit, or a vault moved longer) shares
   folders with an entry the scan leaves out, every attempt of that job then fails (`recording ... failed: [Errno 36] File
-  name too long`) after the scan's line naming the entry already past, until that entry is removed by hand; 0.55.6 made that
-  version and failed only at a change in that folder. Options: (a) a known limitation, recommended: widen the approved entry
-  "A symlink or a path the vault can't hold is left out" (its sentence that a change in such an entry's folder fails every
-  backup) to "and so does a growth that leaves out an entry beside it"; it needs an entry already past, which 0.55.7 no longer
-  writes, the failure is loud, and the scan's line already names the entry to remove; (b) keep a leave-out candidate whole when
+  name too long`) after the scan's line naming the entry already past, until the vault's path is short enough to hold that
+  entry again (moved back or to a shorter path, or, off a pool, given through a shorter link; nothing is removed, and the job
+  goes on: run on XFS and tmpfs, 2026-11-30); 0.55.6 made that version and failed only at a change in that folder. Options:
+  (a) a known limitation, recommended: widen the approved entry "A symlink or a path the vault can't hold is left out" (its
+  sentence that a change in such an entry's folder fails every backup) to "and so does a growth that leaves out an entry
+  beside it"; it needs an entry already past, which 0.55.7 no longer writes, the failure is loud, and the scan's line already
+  names the entry and the way out. (a) also writes into that entry that removing such an entry from the vault by hand does
+  not let the job go on (its row stays in the vault database, and the kernel refuses every look by its path; 0.55.6 went on
+  after such a removal where the change was a rename of the entry's folder), and that the way out is the vault's path, short
+  enough again (a design check found every fix of the removal adds a state or a wrong answer); (b) keep a leave-out candidate whole when
   it shares a top-level folder with an entry already past (about 6 lines): those entries then pass the limit at the next
   version with no line of their own, in a part of the tree that already fails at a change, so it spreads the state the round
   removes; and (b) holds only until a batch is cut or fails after its hand-over, whose roll-forward then measures the
@@ -267,9 +274,6 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   entry already past); either option leaves that as built, and naming them would need a third line ending.
   Nothing waits on it; Task 3 is built as (a). The user's words it touches: "Accept: leave it out, warn
   (Recommended)" (2026-11-09).
-  Under review (2026-11-30): a probe found that removing the entry by hand is not enough (its row in the vault database stays,
-  and every look by its path is refused), so (a)'s remedy as written does not hold; a design check of the part is running, and
-  this question is rewritten from its answer before it is put to the user.
 - **Q28.** A folder deleted and made again while a walk passes a run of failed opens in its parent (round 0.55.7, Task 1,
   spec 10: the walk now judges a run of failed opens with one listing, taken when the run ends). Since the walk yields each
   folder before it opens it, the run can last as long as its consumer's work on those folders (the watcher's watches, a
