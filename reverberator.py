@@ -15242,6 +15242,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		source_relative_path = source_relative_path.rstrip('/')
 		untracked = untracked_folder_above(source_relative_path)
 		if untracked is not None:
+			if not isDir:
+				# the walk of the folder copies the file: its copy is the entry's own, and its landing says whether it is applied, not the folder's True
+				queued.add(source_relative_path)
 			return copy_untracked_folder(untracked,mcae)
 		if not make_folders_to(source_relative_path):
 			not_through_link(source_relative_path,isDir,'copying to')
@@ -15397,7 +15400,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		except OSError:
 			return False
 	def wait_for_async_commands(mcae):
-		# returns the rels of the copies put in place, which join placed
+		# returns the rels of the copies put in place, which leave queued
 		while GREEN_LIGHT.is_set() and mcae.runningThreads:
 			poll_pools()
 			mcae.wait(timeout=POLL_WAIT_SECONDS)
@@ -15406,7 +15409,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		reason = failed_removal(removals)
 		# what was copied takes its place before anything renames, removes or records it
 		copied = finish_copies(pending,manifest,backup_folder,monitor_path if job_name is None else job_name,reported,unsynced,writer=writer)
-		placed.update(copied)
+		queued.difference_update(copied)
 		if reason is not None:
 			raise JobFailure(reason)
 		return copied
@@ -15473,6 +15476,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					continue
 				untracked = untracked_folder_above(event_relative_path)
 				if untracked is not None:
+					if not isDir:
+						# the walk copies the file: its landing says whether the entry is applied ( copy_path() )
+						queued.add(event_relative_path)
 					applied[event_source_real_path] = copy_untracked_folder(untracked,mcae)
 					continue
 				# the parents a prior version lacked are made, as real folders
@@ -15706,7 +15712,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			is_dir = path.endswith('/')
 			rel = os.path.relpath(path, monitor_path) + ('/' if is_dir else '')
 			if path in results:
-				done = results[path] and (rel not in queued or rel in placed)
+				done = results[path] and rel not in queued
 			else:
 				done = (manifest.lookup(rel) is not None) != (values.event == 'delete')
 			if done:
@@ -15771,10 +15777,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	pending = []
 	# the removals ( task, path ) queued on mcae, checked by each wait for it
 	removals = []
-	# the rels ( no trailing / ) of the copies the replay queued as an entry's own, and of the copies the waits put in place: an entry whose
-	# own copy was queued and not put in place is not applied ( applied_fixes() )
+	# the rels ( no trailing / ) of the copies queued as an entry's own and not yet put in place: each wait removes the ones it put in place,
+	# so what is left of a batch's is the copies that failed, and an entry whose own copy is in it is not applied ( applied_fixes() ).
+	# cleared before the verification, whose fixes are judged by their own copies only
 	queued = set()
-	placed = set()
 	# the rels the growth scan and the bound of a move left out of the version, a folder's ending with /
 	growth_left = []
 	# the rels ( no trailing / ) the batch deletes: the growth scan's, and delete_path()'s for its lines, with the verification's deletes
@@ -15795,8 +15801,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			left_time = datetime.datetime.now().isoformat()
 			applied.extend((os.path.join(monitor_path,rel),BackupEntryValues(left_time,'delete',None)) for rel in growth_left)
 			applied.extend(applied_fixes(given,results))
-		# the moves are made: whatever they left out, the verification's copies take whole
+		# the moves are made: whatever they left out, the verification's copies take whole, and its fixes are judged by their own copies
 		move_targets.clear()
+		queued.clear()
 		if touched is not None and GREEN_LIGHT.is_set():
 			verify()
 	finally:

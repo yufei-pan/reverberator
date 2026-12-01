@@ -1,7 +1,7 @@
 import fcntl
 import os
 import shutil
-from collections import OrderedDict
+from collections import OrderedDict, deque
 import pytest
 import TSVZ
 import reverberator as rv
@@ -828,7 +828,7 @@ def moved_into_a_folder_at_4041_bytes(job):
 	'''
 	V0 of a and x, then V1, which renames x into a folder whose path in the version is 4,041 bytes (a rename writes no temporary name, so
 	its own path, which fits, is all the length rule measures): the monitored path of the file there, whose copy's temporary path passes
-	the limit, so a copy of it is left out.
+	the limit, so a later copy of it is left out.
 	'''
 	seed_monitor(job, {'a': 'a', 'x': 'x'})
 	folder = deep_folder(job, 4041)
@@ -902,3 +902,71 @@ def test_a_file_made_in_a_folder_the_batch_created_keeps_its_row(job):
 	assert len(versions(job)) == 2
 	assert labels(hist(job, 'd/f')) == [(1, 'created')]
 	assert listed_changes(job, 'd/f').row.event == 'create' and listed_changes(job, 'd').row.event == 'create'
+
+
+def listed_rows(job):
+	'''The newest version's change list, each row as (event, monitored path).'''
+	return [(row.event, row.path) for row in rv.iter_change_list(versions(job)[-1].change_list)]
+
+
+def backup_as_the_daemon(job, *events):
+	'''One batch of raw (event, rel, is_dir) events, in order, collapsed as the watcher's are and verified at the places they touched.'''
+	raw = [rv.ChangeEvent(float(i), is_dir, event, os.path.join(job.monitor, rel), None) for i, (event, rel, is_dir) in enumerate(events)]
+	return run_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor))
+
+
+@needs_unreadable
+@pytest.mark.parametrize('event', ['create', 'modify'])
+def test_an_unreadable_file_under_a_folder_no_row_tracks_reads_as_no_change(job, event):
+	# fails on 2172c36: the entry is replayed through copy_untracked_folder(), whose True is the folder's, and its rel was never queued as
+	# an own copy, so the list said "create"/"modify" of a file whose copy failed ( the walk of s/ copied g, and left f out with its
+	# UNREADABLE line ). The entry's own copy is queued first, so the walk's copy answers: it never landed
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	write(job, 's/t/g', 'g')
+	write(job, 's/t/f', 'f')
+	os.chmod(os.path.join(job.monitor, 's/t/f'), 0)
+	assert len(backup(job, ('s/t/f', event))) == 2
+	assert listed_changes(job, 's/t/f').row is None
+	assert hist(job, 's/t/f') == []
+
+
+def test_a_file_that_vanishes_before_the_walk_of_the_folder_no_row_tracks_reaches_it_reads_as_no_change(job, monkeypatch):
+	# fails on 2172c36: the same route, the file removed after copy_path()'s own look at it and before the walk lists it ( the walk copies
+	# g and never copies f ): its rel is queued as the entry's own copy, never put in place
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	write(job, 's/t/g', 'g')
+	write(job, 's/t/f', 'f')
+	path = os.path.join(job.monitor, 's/t/f')
+	real = rv.monitored_there
+	def removed_after_the_look(look):
+		there = real(look)
+		if look == path and os.path.lexists(path):
+			os.remove(path)
+		return there
+	monkeypatch.setattr(rv, 'monitored_there', removed_after_the_look)
+	assert len(backup(job, ('s/t/f', 'create'))) == 2
+	assert listed_changes(job, 's/t/f').row is None
+
+
+@needs_unreadable
+def test_a_delete_fix_after_a_modify_whose_copy_failed_is_listed(job, monkeypatch):
+	# fails on 2172c36: the batch's modify of u fails to copy ( mode 000: V0's copy stays, the entry is not applied ), and u is gone when
+	# the verification compares: its delete fix was judged against the batch's own queued copy, which never landed, so the deletion was
+	# listed nowhere. The set of own copies in flight is cleared before the verification: its fixes are judged by their own copies
+	seed_monitor(job, {'a': 'a', 'u': 'u'})
+	run_backup(job)
+	write(job, 'u', 'u2')
+	os.chmod(os.path.join(job.monitor, 'u'), 0)
+	write(job, 'a', 'a2')
+	path = os.path.join(job.monitor, 'u')
+	real = rv.compare_scopes
+	def gone_before_the_comparison(*args, **kwargs):
+		if os.path.lexists(path):
+			os.remove(path)
+		return real(*args, **kwargs)
+	monkeypatch.setattr(rv, 'compare_scopes', gone_before_the_comparison)
+	assert len(backup_as_the_daemon(job, ('modify', 'a', False), ('modify', 'u', False))) == 2
+	assert ('delete', path) in listed_rows(job) and ('modify', path) not in listed_rows(job)
+	assert labels(hist(job, 'u')) == [(1, 'deleted'), (0, 'oldest kept copy')]
