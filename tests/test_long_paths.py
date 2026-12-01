@@ -1943,7 +1943,7 @@ def test_a_vault_path_made_as_short_as_before_holds_an_entry_past_the_limit_agai
 		names_the_row_past(failure.value, job, file)
 		# every attempt after it fails too, a change elsewhere among them, in the roll-forward of the version the failed attempt left: at the scan's
 		# put-back of its forward links ( "ready for its roll-forward" ), as run where the vault's links fit and after a hand's removal, or, as run
-		# on XFS ( the links stop short ) with the row there, in the replay of the roll-forward, at the record of the entry
+		# on XFS ( the links stop short ) with the file there, in the replay of the roll-forward, at the record of the entry
 		assert committed_versions(longer) == versions and len(version_folders(longer)) == 3
 		write(os.path.join(job.monitor, 'a'), 'a2')
 		at_the_scan = state == 'after_a_removal_by_hand' or long_links_fit(job)

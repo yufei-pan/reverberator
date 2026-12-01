@@ -3167,7 +3167,7 @@ def test_a_look_at_a_path_the_kernel_refuses_as_too_long_fails_the_attempt_with_
 	# row dropped) and no look that a next attempt may get through: it fails the attempt with a line naming the path, once, where it read "the
 	# next attempt goes on with it" (false: none can). Which of two things it is, the path's own bytes tell: past 4,095 (an entry already past
 	# the limit, spec 1, or a folder below one), the line says the job goes on once the vault's path is short enough to hold it again, where it
-	# read "until it is removed from the vault by hand" (a remedy that was reasoned and never run); within 4,095, one name is longer than the
+	# read "until it is removed from the vault by hand" (a remedy that was reasoned, and not run before it was written); within 4,095, one name is longer than the
 	# vault's filesystem takes (300 bytes here), which no shorter vault path mends. The kernel's own refusals, so the same on every filesystem of
 	# the test and of the vault. Fix round 6 of Task 5 (the code Haiku's 4): the shapes also pin that the bytes of the path are counted, not its
 	# characters (wide_path: 21 components of 100 two-byte characters, over 4,095 bytes and under 4,095 characters), and that 4,095 bytes is

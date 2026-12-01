@@ -8545,8 +8545,8 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	entry the version written already holds past the limit, which the growth scan names (growth_selection()): left by an older
 	release that crossed a digit with it, or by a vault moved or spelled longer, it stays, and a change in its folder can fail the
 	job's backups until the vault's path is short enough to hold it again (the vault moved back or to a shorter path, or, off a pool, its
-	Vault Path given through a shorter link, which takes a restart of reverberator: then nothing is past the limit and nothing has to be
-	removed). Its key in reported is ('too long', path), so a batch logs one line
+	Vault Path given through a shorter link; a change of the Vault Path, a move or a link, takes a restart of reverberator: then nothing is
+	past the limit and nothing has to be removed). Its key in reported is ('too long', path), so a batch logs one line
 	for a path, the first; not the plain path an unreadable file has (unreadable_reported()): a left-out entry is no file the
 	comparison could not read, so it does not hold the matched time.
 

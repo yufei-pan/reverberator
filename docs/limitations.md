@@ -696,24 +696,32 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     the vault back or to a shorter path, or, off a mergerfs pool (where the path on the pool's disks counts, so the vault has
     to move there), give its Vault Path through a shorter link; a change of the Vault Path, a move or a link, takes a
     restart of reverberator. A path shorter by the bytes the longest such entry passes the limit by, and one more, is
-    enough, two bytes for an entry an older release left. Only the look's line, `cannot look at <path> in the version: File
-    name too long; its path is <n> bytes, past the limit of 4,095, ...`, gives a count: n is the bytes of the path it met,
-    which can be shorter than the longest entry's, so take off at least n - 4,095, and one more. The other line,
-    `recording <path> in <version> failed: File name too long` (the first one on XFS, where the vault's links stop short of
-    the path), names the path, whose bytes are to be counted. On a pool the path on its disks counts, and is longer than n
-    by the pool's surplus (the longest disk's path over the pool's mount point, `pool_surplus()`; a path within the limit as
-    the pool spells it, but past it on a disk, gets the look's other line, which gives no count; reasoned, not run on a
-    real pool). The one more is for the next digit: with the exact bytes, made right before the backup that writes V9 (or
+    enough, two bytes for an entry an older release left. The line the job fails with carries the path to count, in bytes,
+    not characters: take off at least that count minus 4,095, and one more. The look's line, `cannot look at <path> in the
+    version: File name too long; its path is <n> bytes, past the limit of 4,095, ...`, gives it as n, the bytes of the path
+    it met. The others quote the path at their end: `recording <entry> in <the previous version's folder> failed: [Errno
+    36] File name too long: '<path>'` (the first line on XFS, where the vault's links stop short of the path, and each
+    retry there after a failed attempt; the entry it starts with is what the change reached, not the path to count),
+    `cannot make the tree <the cut version's folder> ready for its roll-forward: [Errno 36] File name too long: '<path>'`
+    (each retry after a failed attempt where the vault's links fit), and, where the roll-forward's own replay meets the
+    path, `OSError: [Errno 36] File name too long: '<path>'`, after a traceback. A backup stops at the first such path it
+    meets, which can be shorter than the longest entry's, so when the next attempt names another path, take off more, or
+    take off more at once. On a pool the path on its disks counts, which is longer than the path the line names by the
+    pool's surplus, `pool_surplus()`, so add that to the count: the bytes by which the longest disk's path is longer than
+    the pool's mount point, plus, where the Vault Path goes through a link into the pool, the bytes by which the vault's
+    real path is longer than the Vault Path as spelled (a path within the limit as the pool spells it, but past it on a
+    disk, gets the look's other line, which gives no count; reasoned, not run on a real pool). The one more is for the
+    next digit: with the exact bytes, made right before the backup that writes V9 (or
     V99, ...), that backup looks for no growth, as the path it counts is no longer than the one recorded, and the entry is
-    past the limit again at V10, with no line (run at V9; V99 and after reasoned from the same code). Nothing is removed:
+    past the limit again at V10, with no line (run at V9, on commit d24d79c; V99 and after reasoned from the same code). Nothing is removed:
     no entry and no row is past the limit then, every version reads whole again, the failed backup's next attempt goes on
-    from what it left, and the entry is backed up like any other (run on XFS and on tmpfs, in the states the probe found
+    from what it left, and the entry is backed up like any other (run on XFS and on tmpfs, on commit d24d79c, in the states found
     stuck: named only, after failed attempts, the older release's case, a vault really moved and moved back or left there
     behind a shorter link; not run on a real pool). Where the path cannot be made shorter, what works is removing the
     entry from every version (through its folder: `rm` takes no path that long) together with the vault database file
     `.reverberator_manifest.sqlite`: the next backup lists the newest version again and compares every file with the
-    vault's copy, once. This loses the entry in every version that shares its copy. Run off a pool, on XFS and on tmpfs:
-    48 of 48 cases (a file or a folder, removed by name or through its top folder, before or after a failed attempt); on
+    vault's copy, once. This loses the entry in every version that shares its copy. Run off a pool, on XFS and on tmpfs,
+    on commit 5e44932: 48 of 48 cases (a file or a folder, removed by name or through its top folder, before or after a failed attempt); on
     a pool, where a failed attempt left its tree, it meets the entry "A manifest lost after a cut, on a pool" (a cut copy
     kept for a source that cannot be read at the retry; not run on a pool).
     An entry that no row of the vault database tracks can fail the job's backups as well, when a digit puts it past the
@@ -1110,9 +1118,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   filesystem takes, or its path on a disk of a pool passes the limit of 4,095 bytes, so no attempt can look at it: every
   attempt fails here while the monitored tree holds that name, or the pool's vault path is that long`. The vault side of
   the refusal is run (tests/test_io_errors.py, a 300-byte name); that a monitored mount lists such a name is reasoned.
-  0.55.6 failed the same way, with `recording <path> in <version> failed: [Errno 36] File name too long` where the
-  vault's links stop short of it (XFS): the looks of 0.55.7 come first, so that line is not expected there (reasoned from
-  the code, not run).
+  0.55.6 failed the same way, with `recording <entry> in <version> failed: [Errno 36] File name too long: '<path>'`, on
+  every filesystem, for an entry in a folder the version before holds (reasoned from `record()` and `forwards()` of
+  0.55.6, not run): the looks of 0.55.7 come first, so that line is not expected on 0.55.7 (reasoned from the code, not
+  run).
 - **Why:** outside round 0.55.7's spec; found by the re-read of its fix round 4 of Task 5. `vault_path_too_long()` counts
   a path's bytes, and no rule counts a name's.
 - **Revisit when:** the round after 0.55.7: the length rule also leaves out a name longer than the vault's filesystem
