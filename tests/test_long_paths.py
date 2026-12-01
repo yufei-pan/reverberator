@@ -64,9 +64,10 @@ def rel_of(job, path):
 def names_the_row_past(failure, job, file):
 	'''
 	A batch that met a row already past the limit failed with a line that names the file's path in the version and the kernel's refusal, and says
-	nothing of a next attempt that goes on (none can, R21). Which call meets the path depends on the vault filesystem's link limit: the unfold's own
-	write, which record() names ( "recording <rel> in <version> failed: ...", where a link of a thousand bytes does not fit: XFS ), or the look at
-	the file's forward link, which fails the attempt with the version look's line ( where it fits: tmpfs, ext4, f2fs )
+	nothing of a next attempt that goes on (none can, R21). Which call meets the path depends on the vault filesystem's link limit: where the forward
+	link's text does not fit ( XFS takes links up to 1,023 bytes ) the unfold's write of the link is refused, and it holds the file itself, so
+	keep_entry()'s lstat of the file's path in the tree is the call that fails, and record() names it ( "recording <rel> in <version> failed: ..." );
+	where it fits ( tmpfs, ext4, f2fs ) it is the look at the file's forward link, which fails the attempt with the version look's line
 	'''
 	text, rel = str(failure), rel_of(job, file)
 	if text.startswith('recording '):
@@ -1791,10 +1792,10 @@ def test_a_folder_holding_an_entry_already_past_renamed_longer_when_no_scan_is_d
 	# named the file a second time, at the target. Only the scan names a row already past, once: this batch logs no line, and the batch
 	# fails at the bound's leave-out's own record of the file, which reaches it by its path in the version, past the limit ( on a vault
 	# with one rename, the test's; on two renames the batch's first record of the moved folder fails first, on the same path; the call
-	# that meets the path depends on the vault filesystem's link limit: where a link of a thousand bytes does not fit ( XFS ) it is the
-	# unfold's own write, which record() names, "recording <file> in ... failed", and where it fits ( tmpfs, ext4, f2fs ) the look at the
-	# file's forward link, which fails the attempt with the version look's line, "cannot look at <path> in the version" ), the failure
-	# naming the file
+	# that meets the path depends on the vault filesystem's link limit: where the forward link's text does not fit ( XFS takes links up to
+	# 1,023 bytes ) the unfold's write of the link is refused and it holds the file itself, so keep_entry()'s lstat of the file's path in the
+	# tree fails, which record() names, "recording <file> in ... failed", and where it fits ( tmpfs, ext4, f2fs ) the look at the file's
+	# forward link, which fails the attempt with the version look's line, "cannot look at <path> in the version" ), the failure naming the file
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	file = os.path.join(folder, 'f' * 100)
