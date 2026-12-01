@@ -8631,11 +8631,24 @@ class VersionLookError(JobFailure):
 	'''
 	A look at the version a backup writes (or at the previous one it records into) that failed otherwise than as an absence: EACCES,
 	EIO, or a path the kernel refuses as too long. The version cannot be trusted there, so the step that asked never takes it for
-	"not there" (a row dropped, a delete passed over): the attempt fails, and the next attempt redoes the batch (spec 7). A
-	JobFailure, so a step that turns another error into a fallback (the move's delete & copy) lets it through.
+	"not there" (a row dropped, a delete passed over): the attempt fails (spec 7). A JobFailure, so a step that turns another error into
+	a fallback (the move's delete & copy) lets it through. The next attempt redoes the batch, which is what the line says for a look that
+	may work then (EACCES, EIO); for a path past the limit (ENAMETOOLONG: an entry an older release or a moved vault left there, or a
+	folder below one, spec 1) no attempt can look at it, and the line says that and what removes it, as the NOT BACKED UP line of the scan
+	does, naming the path once (the error's own text would repeat a path of 4,000 bytes).
+
+	Examples:
+		>>> VersionLookError('/v/V1/d', OSError(errno.EIO, 'Input/output error')).reason
+		'cannot look at /v/V1/d in the version: [Errno 5] Input/output error; the next attempt goes on with it'
+		>>> VersionLookError('/v/V1/d', OSError(errno.ENAMETOOLONG, 'File name too long', '/v/V1/d')).reason
+		'cannot look at /v/V1/d in the version: File name too long; its path is past the limit, so no attempt can look at it: an entry already there stays until it is removed from the vault by hand'
 	'''
 	def __init__(self, path:str, error:OSError):
-		super().__init__(f'cannot look at {path} in the version: {error}; the next attempt goes on with it')
+		if error.errno == errno.ENAMETOOLONG:
+			super().__init__(f'cannot look at {path} in the version: {os.strerror(errno.ENAMETOOLONG)}; its path is past the limit, so no attempt can look at it: '
+				'an entry already there stays until it is removed from the vault by hand')
+		else:
+			super().__init__(f'cannot look at {path} in the version: {error}; the next attempt goes on with it')
 		self.path = path
 		self.error = error
 

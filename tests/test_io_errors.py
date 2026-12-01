@@ -3160,6 +3160,27 @@ def test_a_tree_folder_that_is_gone_or_past_the_limit_at_the_unfold_of_the_settl
 	assert folders.settled == []
 
 
+@pytest.mark.parametrize('look', ['kind', 'kind_follow', 'lstat', 'forwards'])
+def test_a_look_at_a_path_the_kernel_refuses_as_too_long_fails_the_attempt_with_a_line_that_says_no_attempt_can_look_at_it(tmp_path, look):
+	# fix round 4 of Task 5 (R21): an entry already past the path limit (spec 1) is no absence (a delete passed over, a row dropped) and no
+	# look that a next attempt may get through: it fails the attempt with the spec's line naming the path, once, and the line says that its
+	# path is past the limit and what removes the entry, where it read "the next attempt goes on with it" (false: none can). The kernel's own
+	# refusal (a name of 300 bytes), so the same on every filesystem of the test and of the vault
+	previous = tmp_path / 'vault' / 'job' / 'V1--old'
+	previous.mkdir(parents=True)
+	too_long = 'd' * 300
+	path = str(previous / too_long)
+	writer = rv.TreeWriter(str(tmp_path / 'vault' / 'job' / 'V2--new'), previous=str(previous), job_vault=str(tmp_path / 'vault' / 'job'))
+	calls = {'kind': lambda: rv.kind_in_version(path), 'kind_follow': lambda: rv.kind_in_version(path, follow=True), 'lstat': lambda: rv.lstat_in_version(path),
+		'forwards': lambda: writer.forwards(too_long)}
+	with pytest.raises(rv.VersionLookError) as failed:
+		calls[look]()
+	assert failed.value.path == path and failed.value.error.errno == errno.ENAMETOOLONG and not failed.value.permanent
+	assert failed.value.reason == (f'cannot look at {path} in the version: File name too long; its path is past the limit, so no attempt can look at it: '
+		'an entry already there stays until it is removed from the vault by hand')
+	assert failed.value.reason.count(path) == 1 and 'next attempt' not in failed.value.reason
+
+
 # ---- round 0.55.7, spec 7 (the monitored side): a look at the monitored tree that fails otherwise than as an absence (EACCES, EIO) is no
 # "not there" (monitored_there()): the copy is tried, and its own failure keeps the last copy with its UNREADABLE line, as an unreadable
 # file's does; never "source no longer exists" and a row left as if the entry were gone

@@ -61,6 +61,21 @@ def rel_of(job, path):
 	return os.path.relpath(path, job.monitor)
 
 
+def names_the_row_past(failure, job, file):
+	'''
+	A batch that met a row already past the limit failed with a line that names the file's path in the version and the kernel's refusal, and says
+	nothing of a next attempt that goes on (none can, R21). Which call meets the path depends on the vault filesystem's link limit: the unfold's own
+	write, which record() names ( "recording <rel> in <version> failed: ...", where a link of a thousand bytes does not fit: XFS ), or the look at
+	the file's forward link, which fails the attempt with the version look's line ( where it fits: tmpfs, ext4, f2fs )
+	'''
+	text, rel = str(failure), rel_of(job, file)
+	if text.startswith('recording '):
+		assert text.startswith(f'recording {rel} in ') and 'File name too long' in text, text
+	else:
+		assert text.startswith('cannot look at ') and f'/{rel} in the version: File name too long; its path is past the limit, so no attempt can look at it' in text, text
+	assert 'next attempt' not in text, text
+
+
 def backup(job, *entries, **options):
 	return run_backup(job, OrderedDict(event_entry(job, *entry) for entry in entries), **options)
 
@@ -1775,7 +1790,10 @@ def test_a_folder_holding_an_entry_already_past_renamed_longer_when_no_scan_is_d
 	# named the file a second time, at the target. Only the scan names a row already past, once: this batch logs no line, and the batch
 	# fails at the bound's leave-out's own record of the file, which reaches it by its path in the version, past the limit ( on a vault
 	# with one rename, the test's; on two renames the batch's first record of the moved folder fails first, on the same path; the call
-	# that meets the path depends on the vault filesystem's link limit ), the failure naming the file
+	# that meets the path depends on the vault filesystem's link limit: where a link of a thousand bytes does not fit ( XFS ) it is the
+	# unfold's own write, which record() names, "recording <file> in ... failed", and where it fits ( tmpfs, ext4, f2fs ) the look at the
+	# file's forward link, which fails the attempt with the version look's line, "cannot look at <path> in the version" ), the failure
+	# naming the file
 	seed_monitor(job, {'a': 'a'})
 	folder = deep_folder(job, 4095 - 101)
 	file = os.path.join(folder, 'f' * 100)
@@ -1790,8 +1808,9 @@ def test_a_folder_holding_an_entry_already_past_renamed_longer_when_no_scan_is_d
 	assert not_backed_up(capsys) == {file: [PAST]} and len(versions) == 2
 	target = folder + 'x'
 	os.rename(folder, target)
-	with pytest.raises(rv.JobFailure, match='recording .*File name too long'):
+	with pytest.raises(rv.JobFailure) as failure:
 		as_daemon(longer, (target + '/', folder))
+	names_the_row_past(failure.value, job, file)
 	assert not_backed_up(capsys) == {} and committed_versions(longer) == versions
 
 
@@ -1817,11 +1836,11 @@ def test_a_row_already_past_under_a_folder_renamed_longer_is_named_once_by_the_s
 	os.rename(folder, target)
 	versions = committed_versions(longer)
 	capsys.readouterr()
-	with pytest.raises(rv.JobFailure, match='recording') as failure:
+	with pytest.raises(rv.JobFailure) as failure:
 		as_daemon(longer, (target + '/', folder))
 	assert not_backed_up(capsys) == {file: [PAST]}
-	# the failing record is the leave-out's own record of the file, the same on XFS and tmpfs
-	assert str(failure.value).startswith(f'recording {rel_of(job, file)} in ')
+	# the failing record is the leave-out's own record of the file: its failure names the file on XFS and on tmpfs
+	names_the_row_past(failure.value, job, file)
 	assert tracked(longer, rel_of(job, file)) and committed_versions(longer) == versions
 
 
