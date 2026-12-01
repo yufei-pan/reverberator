@@ -1168,3 +1168,106 @@ def test_a_move_not_applied_into_a_folder_no_row_tracks_reads_as_the_delete_of_i
 	assert len(backup(job, ('s/t/y', 'move', 'x'))) == 2
 	assert listed_rows(job) == [('delete', source)]
 	assert listed_changes(job, 's/t/y').row is None
+
+
+def folder_made_again_over_a_held_one(job):
+	'''
+	V0 of a and d/f, then d removed and made again with a new f, and a modified: the raw events the daemon's batch holds for it. The batch
+	collapses to the create of d/, the create of d/f and the modify of a, and the replay leaves d/f to the create of d/ ( the prune ), whose
+	walk copies it over the folder the version holds ( its rows kept ).
+	'''
+	seed_monitor(job, {'a': 'a', 'd/f': 'f'})
+	run_backup(job)
+	shutil.rmtree(os.path.join(job.monitor, 'd'))
+	write(job, 'd/f', 'f2')
+	write(job, 'a', 'a2')
+	return [('delete', 'd/f', False), ('delete', 'd', True), ('create', 'd', True), ('create', 'd/f', False), ('modify', 'd/f', False), ('modify', 'a', False)]
+
+
+def gone_at_its_copy(monkeypatch, job, rel):
+	'''The file at rel removed from the tree as the replay's copy of it begins ( TreeWriter.copy(), after every look the replay made at it ): nothing is queued.'''
+	path = os.path.join(job.monitor, rel)
+	real = rv.TreeWriter.copy
+	def removed_first(self, source, copy_rel, mcae, pending):
+		if copy_rel == rel and os.path.lexists(path):
+			os.remove(path)
+		return real(self, source, copy_rel, mcae, pending)
+	monkeypatch.setattr(rv.TreeWriter, 'copy', removed_first)
+
+
+def lists_no_create_of(job, path):
+	'''V1's list names the create of the folder d/ and the modify of a, and no create of path ( d/f ).'''
+	rows = listed_rows(job)
+	assert ('create', path) not in rows
+	assert ('create', os.path.join(job.monitor, 'd/')) in rows and ('modify', os.path.join(job.monitor, 'a')) in rows
+
+
+def test_a_file_the_walk_of_a_folder_made_again_never_queues_a_copy_of_reads_as_no_create(job, monkeypatch):
+	# fails on d24d79c: d/f ( made again in d, which the version holds ) is gone from the tree at the walk's own copy of it, between its look
+	# and cp's, so nothing is queued and the walk leaves the version's row of d/f; the entry the prune left to d/'s create was judged by that row,
+	# so V1's list said "create d/f" beside its delete ( history: d's folder counted a file created and a file deleted for a file the version
+	# never held anew ). A file the prune left to a folder create is judged by its own copy ( queued ), which never came
+	events = folder_made_again_over_a_held_one(job)
+	gone_at_its_copy(monkeypatch, job, 'd/f')
+	assert len(backup_as_the_daemon(job, *events)) == 2
+	path = os.path.join(job.monitor, 'd/f')
+	lists_no_create_of(job, path)
+	assert ('delete', path) in listed_rows(job)
+	assert labels(hist(job, 'd/f')) == [(1, 'deleted'), (0, 'oldest kept copy')]
+
+
+def test_a_file_made_again_in_a_folder_made_again_that_is_gone_before_the_walk_reads_as_no_create(job):
+	# fails on d24d79c: d/f is removed after the batch was taken and before the replay, so the walk of d/ never lists it and queues no copy of it:
+	# the version's row of d/f stayed, the entry the prune left to d/'s create was judged by it, and V1's list said "create d/f" beside its delete
+	events = folder_made_again_over_a_held_one(job)
+	raw = [rv.ChangeEvent(float(i), is_dir, event, os.path.join(job.monitor, rel), None) for i, (event, rel, is_dir) in enumerate(events)]
+	entries = rv.change_events_to_backup_entries(deque(raw), job.monitor)
+	path = os.path.join(job.monitor, 'd/f')
+	os.remove(path)
+	assert len(run_backup(job, entries, touched=rv.touched_scopes(raw, job.monitor))) == 2
+	lists_no_create_of(job, path)
+	assert ('delete', path) in listed_rows(job)
+	assert labels(hist(job, 'd/f')) == [(1, 'deleted'), (0, 'oldest kept copy')]
+
+
+@needs_unreadable
+def test_a_file_made_again_in_a_folder_made_again_whose_copy_fails_reads_as_no_create(job):
+	# fails on d24d79c: d/f is unreadable ( mode 000 ): the walk of d/ queues its copy and it fails, so V1 keeps V0's d/f ( contents f ) with its
+	# row, and the entry the prune left to d/'s create, judged by that row, said "create d/f": history said "created" in V1 over V0's own copy
+	# ( a modify whose copy failed reading as "modified", the defect section 9 is for, by the pruned route ). Judged by its own copy, it is no change
+	events = folder_made_again_over_a_held_one(job)
+	path = os.path.join(job.monitor, 'd/f')
+	os.chmod(path, 0)
+	assert len(backup_as_the_daemon(job, *events)) == 2
+	lists_no_create_of(job, path)
+	assert labels(hist(job, 'd/f')) == [(0, 'oldest kept copy')]
+	with open(os.path.join(versions(job)[-1].path, 'd/f'), encoding='utf-8') as f:
+		assert f.read() == 'f'
+
+
+def test_a_file_the_walk_of_a_folder_made_again_copies_reads_as_a_create(job):
+	# pin: d/f is made again and readable, so the walk's copy lands and the entry the prune left to d/'s create is applied: V1 lists the create of d/f,
+	# and the version holds the new contents ( the rule that makes the three above read as no change must not make a landed copy read as one )
+	events = folder_made_again_over_a_held_one(job)
+	assert len(backup_as_the_daemon(job, *events)) == 2
+	path = os.path.join(job.monitor, 'd/f')
+	assert ('create', path) in listed_rows(job) and ('create', os.path.join(job.monitor, 'd/')) in listed_rows(job)
+	with open(os.path.join(versions(job)[-1].path, 'd/f'), encoding='utf-8') as f:
+		assert f.read() == 'f2'
+
+
+def test_a_file_the_verification_copies_with_its_folder_whose_copy_is_never_queued_reads_as_no_create(job, monkeypatch):
+	# fails on d24d79c: V0's folder d is damaged out of the vault ( its rows stay ), and a batch touching d finds d/ and d/f tracked and missing from the
+	# version: the sweep's create of d/, with d/f left to it ( the prune ), copies them whole. d/f is gone at the walk's copy of it, nothing is
+	# queued, and its row stayed ( the tracked one ), by which the fix was judged: the verification listed "create d/f" for a file the version lacks.
+	# The fixes of the verification are judged by their own copies too
+	seed_monitor(job, {'a': 'a', 'd/f': 'f'})
+	run_backup(job)
+	shutil.rmtree(os.path.join(versions(job)[-1].path, 'd'))
+	write(job, 'a', 'a2')
+	gone_at_its_copy(monkeypatch, job, 'd/f')
+	# the version view oracle reads the version the damage left, whose row of d/f it cannot square: it stands aside for this batch
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	assert len(backup(job, ('a', 'modify'), touched=rv.TouchedScopes(['d/'], []))) == 2
+	assert ('create', os.path.join(job.monitor, 'd/f')) not in listed_rows(job)
+	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'd/f'))

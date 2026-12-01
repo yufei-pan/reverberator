@@ -15690,6 +15690,12 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		if need_delete_barrier:
 			wait_for_async_commands(mcae)
 		return applied
+	def pruned_files(entries, kept):
+		# the rels of the file entries the prune dropped from entries ( prepare_backup_entries_for_replay() leaves them to the folder create above
+		# them ), kept being what it left: the walk of that folder copies each as its own, so each is queued before the replay, and its landing,
+		# which any wait removes from queued, says it was applied ( applied_fixes() ). one the walk never copies stays there: its folder create not
+		# applied, a file left out, skipped or unreadable, gone before the walk lists it or before its copy is queued, or a copy that failed
+		return {os.path.relpath(path,monitor_path) for path in entries if path not in kept and not path.endswith('/')}
 	def pre_record(make_ops):
 		# the phase's ops are made only on two renames, where they are recorded first; elsewhere each record is made inline
 		if writer.two_renames:
@@ -15718,7 +15724,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			# its deletes are the batch's too, for delete_path()'s lines: a row past the limit under a folder it deletes has none
 			gone.update(os.path.relpath(path,monitor_path) for path, values in fixes.items() if values.event == 'delete')
 			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes,kept_bytes))
-			applied = replay(prepare_backup_entries_for_replay(fixes))
+			prepared = prepare_backup_entries_for_replay(fixes)
+			queued.update(pruned_files(fixes,prepared))
+			applied = replay(prepared)
 			wait_for_async_commands(mcae)
 			if not GREEN_LIGHT.is_set():
 				return
@@ -15731,7 +15739,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		copied = {}
 		if missing_entries:
 			backuperTeeLogToTl(path=monitor_path,message=f'Copying {len(missing_entries)} tracked entries missing from {backup_folder}')
-			copied = replay(prepare_backup_entries_for_replay(missing_entries))
+			prepared = prepare_backup_entries_for_replay(missing_entries)
+			queued.update(pruned_files(missing_entries,prepared))
+			copied = replay(prepared)
 			wait_for_async_commands(mcae)
 		if verified is not None:
 			verified.extend(applied_fixes(fixes, applied))
@@ -15742,9 +15752,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# applied when the replay applied it ( not when its source is gone, its place behind a link or past the length rule, a delete's row
 		# still there, or a move's copy fallback copied nothing ), and its own copy, when it queued one, was put in place ( one that failed
 		# keeps the last copy ). the rows are asked as the replay met each entry ( a delete's, a move's source ), as a later move or create of the
-		# batch carries rows elsewhere ( mv b/b h/x; mv h b/f ). an entry the replay pruned, left to a folder create above it, has neither a
-		# result nor a copy of its own: it is judged at the end by its row, applied when the row agrees with its event ( tracked, or for a
-		# delete not ), as the folder's walk left it. a move whose copy fallback left the version holding its source ( fallen_back: the length rule
+		# batch carries rows elsewhere ( mv b/b h/x; mv h b/f ). an entry the replay pruned, left to a folder create above it, has no result: a
+		# file's copy is its folder's walk's, which is in queued from before the replay ( pruned_files() ), so it is applied when that copy was put
+		# in place, as for any file; a folder is judged at the end by its row, applied when it is tracked, as the folder's walk left it ( made in
+		# place, its row made once it is ). a move whose copy fallback left the version holding its source ( fallen_back: the length rule
 		# keeps it ) did not take what the version holds: applied, it is the create of its target. any other is the move when applied; not
 		# applied, it is the delete of its source when the fallback removed a row there, however its own copy ended, and names nothing otherwise
 		for path, values in entries.items():
@@ -15755,8 +15766,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			rel = os.path.relpath(path, monitor_path) + ('/' if is_dir else '')
 			if path in results:
 				done = results[path] and rel not in queued
+			elif is_dir:
+				done = manifest.lookup(rel) is not None
 			else:
-				done = (manifest.lookup(rel) is not None) != (values.event == 'delete')
+				done = rel not in queued
 			removed = fallen_back.get(path) if values.event == 'move' and values.source_path is not None else None
 			if done:
 				yield (path, values) if removed is not False else (path, BackupEntryValues(values.iso_time, 'create', None))
@@ -15819,8 +15832,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# the removals ( task, path ) queued on mcae, checked by each wait for it
 	removals = []
 	# the rels ( no trailing / ) of the copies queued as an entry's own and not yet put in place: each wait removes the ones it put in place,
-	# so what is left of a batch's is the copies not put in place ( a failed one, and a file's the walk of its untracked folder never copied: left
-	# out, unreadable, skipped, gone ), and an entry whose own copy is in it is not applied ( applied_fixes() ).
+	# so what is left of a batch's is the copies not put in place ( a failed one, and a file's the walk of a folder never copied: left
+	# out, unreadable, skipped, gone ), and an entry whose own copy is in it is not applied ( applied_fixes() ). a file entry the prune left to a folder
+	# create is there from before its replay ( pruned_files() ): the walk of the folder copies it.
 	# cleared before the verification, whose fixes are judged by their own copies only
 	queued = set()
 	# for each folder's move ( its entry's path ) the rels its bound left out at its old place: the change list names each as a delete, as it
@@ -15841,6 +15855,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		leave = growth_scan()
 		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes))
 		leave_out_grown(leave,mcae)
+		queued.update(pruned_files(given,backup_entries))
 		results = replay(backup_entries)
 		wait_for_async_commands(mcae)
 		if applied is not None:
