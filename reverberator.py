@@ -15287,13 +15287,21 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not tracking {subRelativePath}: source no longer exists')
 					continue
 				manifest.add(subRelativePath,dirty=True)
-				writer.copy(subRealPath,subRelativePath,mcae,pending)
+				if not writer.copy(subRealPath,subRelativePath,mcae,pending):
+					# nothing was queued ( its source went since the look above ): no copy comes to put it in the version, so no row
+					manifest.discard(subRelativePath)
 			log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
 		else:
+			held = manifest.lookup(source_relative_path) is not None
 			manifest.add(source_relative_path,dirty=True)
 			written.wrote_in(source_relative_path)
 		# we just copy the entire folder / file ( for recursive create purposes )
-			writer.copy(source_real_path,source_relative_path,mcae,pending)
+			if not writer.copy(source_real_path,source_relative_path,mcae,pending):
+				# nothing was queued ( its source went since the look above ): no copy comes to put it in the version, so a row made for it goes,
+				# and one it had stays, with the version's last copy
+				if not held:
+					manifest.discard(source_relative_path)
+				return False
 			# the entry's own copy: a folder's, made in place, has none, and the copies of its walk are not its own
 			queued.add(source_relative_path)
 		return True

@@ -972,11 +972,8 @@ def test_a_delete_fix_after_a_modify_whose_copy_failed_is_listed(job, monkeypatc
 	assert labels(hist(job, 'u')) == [(1, 'deleted'), (0, 'oldest kept copy')]
 
 
-def test_a_move_whose_copy_fallback_copy_failed_reads_as_the_delete_of_its_source(job, monkeypatch):
-	# fails on 3df0f66: a file move the version cannot rename (the rename raises: delete and copy instead), whose copy is queued and then
-	# fails (y gone after copy_path()'s look): x's row was removed by the fallback, the move is not applied (its own copy never landed), and
-	# the delete of x was listed nowhere ( 2172c36 listed it ). The source's row is asked once, before the fallback's delete: the fallback
-	# removed one, so the delete of the source is listed, however the move's own copy ended
+def failing_rename_of_x_after_it_moved_to_y(job, monkeypatch):
+	'''V0 of a and x, then x renamed to y in the tree, whose rename in the version fails (the copy fallback runs). Returns y's path.'''
 	seed_monitor(job, {'a': 'a', 'x': 'x'})
 	run_backup(job)
 	source, target = os.path.join(job.monitor, 'x'), os.path.join(job.monitor, 'y')
@@ -987,6 +984,42 @@ def test_a_move_whose_copy_fallback_copy_failed_reads_as_the_delete_of_its_sourc
 			raise OSError(5, 'rename fails')
 		return real_rename(self, s, t)
 	monkeypatch.setattr(rv.TreeWriter, 'rename', failing)
+	return target
+
+
+def test_a_move_whose_copy_fallback_copy_failed_reads_as_the_delete_of_its_source(job, monkeypatch):
+	# fails on 3df0f66: a file move the version cannot rename (the rename raises: delete and copy instead), whose copy is queued and then
+	# fails (y gone before cp runs): x's row was removed by the fallback, the move is not applied (its own copy never landed), and
+	# the delete of x was listed nowhere ( 2172c36 listed it ). Whether the fallback's delete removed a row at the source is asked at the move:
+	# it did, so the delete of the source is listed, however the move's own copy ended
+	target = failing_rename_of_x_after_it_moved_to_y(job, monkeypatch)
+	source = os.path.join(job.monitor, 'x')
+	real_command = rv.copy_command
+	def gone_before_the_cp(source_path, temp_path, *args, **kwargs):
+		if source_path == target and os.path.lexists(target):
+			os.remove(target)
+		return real_command(source_path, temp_path, *args, **kwargs)
+	monkeypatch.setattr(rv, 'copy_command', gone_before_the_cp)
+	assert len(backup(job, ('y', 'move', 'x'))) == 2
+	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'x')) and not os.path.lexists(os.path.join(versions(job)[-1].path, 'y'))
+	assert listed_rows(job) == [('delete', source)]
+	assert labels(hist(job, 'x')) == [(1, 'deleted'), (0, 'oldest kept copy')]
+
+
+def row_there(job, rel):
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		return manifest.lookup(rel) is not None
+	finally:
+		manifest.close()
+
+
+def test_a_copy_that_was_never_queued_leaves_no_row(job, monkeypatch):
+	# fails on 88228ae: copy_path() added y's row and ignored writer.copy()'s answer, which was False (y gone after copy_path()'s own look, at
+	# cp_af_copy_path()'s): nothing was queued, finish_copies() never saw it, and the row stayed for an entry the version lacks (the version's
+	# name counted one inode too many: the version view oracle's error). The row goes with the copy that never came
+	target = failing_rename_of_x_after_it_moved_to_y(job, monkeypatch)
+	source = os.path.join(job.monitor, 'x')
 	real = rv.monitored_there
 	def removed_after_the_look(look):
 		there = real(look)
@@ -996,13 +1029,9 @@ def test_a_move_whose_copy_fallback_copy_failed_reads_as_the_delete_of_its_sourc
 	monkeypatch.setattr(rv, 'monitored_there', removed_after_the_look)
 	assert len(backup(job, ('y', 'move', 'x'))) == 2
 	assert not os.path.lexists(os.path.join(versions(job)[-1].path, 'x')) and not os.path.lexists(os.path.join(versions(job)[-1].path, 'y'))
+	assert not row_there(job, 'y') and not row_there(job, 'x')
 	assert listed_rows(job) == [('delete', source)]
 	assert labels(hist(job, 'x')) == [(1, 'deleted'), (0, 'oldest kept copy')]
-	# the failed copy leaves y's row, which the version lacks ( a batch of the daemon verifies and repairs it ), so the change list's name counts
-	# one inode more than the version holds: the version view oracle's line on that, and only that, is this test's own, looked at and taken out
-	from tests import version_view_ground_truth as view_truth
-	assert all('its list should be' in line for line in view_truth.WRONG), view_truth.WRONG
-	view_truth.WRONG.clear()
 
 
 def test_a_move_not_applied_from_a_source_the_version_never_held_lists_no_delete(job):
