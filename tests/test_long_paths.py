@@ -411,6 +411,11 @@ def test_an_entry_at_4095_bytes_in_v9_stays_in_v10_and_its_delete_keeps_it(job, 
 	assert len(versions) == 12 and read(os.path.join(versions[-1], 'a')) == 'a11'
 	assert listed(versions[-1], job, folder) == ['f' * 100] and read_in(versions[-1], job, folder, 'f' * 100) == 'kept'
 	assert not_backed_up(capsys) == {file: [PAST]}
+	# the delete the rule kept is no change of V11 ( numbers from 0 ): no row in its list, and no line of history ( fails with the delete
+	# branch's verdict removed: its row is then listed, and history says "changed" )
+	kept = rv.list_versions(job.job_vault)
+	assert rv.path_changes(kept[-1].change_list, file).row is None
+	assert 11 not in [row.version.number for row in rv.file_history(job.job_vault, kept, job.monitor, rel_of(job, file))]
 
 
 def test_a_move_both_of_whose_paths_pass_the_limit_makes_no_version(job, monkeypatch, capsys):
