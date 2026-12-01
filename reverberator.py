@@ -5197,15 +5197,15 @@ def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') 
 	'''
 	The inner mount points a batch remembers (folder rels ending with /): manifest's, when it has recorded them; else those its job
 	vault's INNER_MOUNTS_FILE_NAME holds (keep_inner_mounts_file()); else those the root-meta record of newest_path, the newest
-	committed version's folder, holds (record_root_meta()): the set itself in a record 0.55.6 wrote, and in one from 0.55.7 on (it
-	has xattrs_left_out) "inner_mounts": [] for an empty set, while one without the field says the set lived in the file. So a
-	manifest lost or removed while an inner disk is unmounted still pauses it. None at all is none: no file and no record there
-	(ENODATA, or ENOTSUP on a filesystem with no extended attributes), or a record from before 0.55.7 with no such field (0.55.5's,
-	or one 0.55.6 trimmed for room). Where the set is lost, JobFailure, naming the place and the error, as an empty one would let an
-	inner disk unmounted at that moment read as a folder emptied, its files out of the new version: the file there and unreadable
-	or undecoded (read before any record); the record there and unreadable (EIO) or undecoded; a 0.55.7 record without the field
-	while the file is not there. A comparison's commit of a rebuilt manifest leaves the key absent, so an attempt that fails after
-	it still reads the file.
+	committed version's folder, holds (record_root_meta()): the set itself in a record 0.55.6 wrote, and none in one from 0.55.7 on
+	(it has xattrs_left_out), which leaves the set to the file. So a manifest lost or removed while an inner disk is unmounted
+	still pauses it. None at all is none: no file and no record there (ENODATA, or ENOTSUP on a filesystem with no extended
+	attributes), or a record from before 0.55.7 with no set (0.55.5's, or one 0.55.6 trimmed for room). Where the set is lost,
+	JobFailure, naming the place and the error, as an empty one would let an inner disk unmounted at that moment read as a folder
+	emptied, its files out of the new version: the file there and unreadable or undecoded (read before any record); the record
+	there and unreadable (EIO) or undecoded; any 0.55.7 record while the file is not there (it holds no set, and none is a marker of
+	an empty one: a commit with no differences moves the set and writes no record). A database made anew and filled by a comparison
+	is committed with the key absent, so an attempt that fails after it still reads the file.
 	'''
 	remembered = manifest.inner_mounts
 	if remembered is not None:
@@ -5227,7 +5227,7 @@ def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') 
 		if isinstance(e, OSError) and e.errno in (errno.ENODATA, errno.ENOTSUP):
 			return []
 		raise JobFailure(f'cannot read the inner mount points the vault database lost and {newest_path} remembers ({ROOT_META_XATTR}): {e}; with the database gone nothing else says which inner disks are unmounted, so no backup is made until it reads (removing the attribute, setfattr -x {ROOT_META_XATTR} {newest_path}, lets the backup go on without them)')
-	if meta.inner_mounts is not None or meta.xattrs_left_out is None:
+	if meta.xattrs_left_out is None:
 		return [] if meta.inner_mounts is None else meta.inner_mounts
 	raise JobFailure(f'{path} is not there and the vault database lost the inner mount points it held: {way_out}')
 
@@ -6890,15 +6890,15 @@ def do_backup(backup_entries:dict,
 		# copy phase ( a full comparison's verification does not run, so no read since the last walk would show it )
 		remember = inner_mounts_to_remember(monitor_path,remembered_mounts,paused,mount_table,current_mount_table(),skip=skip,pool=pool)
 		# the inner mounts it remembers go into the job vault's file, which a manifest lost later is read with
-		# ( remembered_inner_mounts() ), and the version's folder keeps the monitored root's metadata as of this batch, with the set's
-		# marker: "inner_mounts": [] for an empty set, none for one the file holds. both are written before the commit and its flush,
-		# as the version's copies are, the file first, so no record says the set lived in a file that does not hold it
+		# ( remembered_inner_mounts() ), and the version's folder keeps the monitored root's metadata as of this batch, in a record
+		# that leaves the set to that file, so the file is written first. both are written before the commit and, when it has one,
+		# its flush, as the version's copies are
 		try:
 			keep_inner_mounts_file(job_vault,remember)
 		except JobFailure:
 			manifest.rollback()
 			raise
-		record_root_meta(monitor_path,backup_folder,[] if not remember else None)
+		record_root_meta(monitor_path,backup_folder)
 		manifest.set_inner_mounts(remember)
 		# a commit says its copies are on the disk (spec section 2.6). they are flushed before the change list is written, as the
 		# list's fsync is a checkpoint, which keeps a new file's size and not its data: whenever the batch placed a copy
@@ -14232,19 +14232,19 @@ ROOT_META_PREFIX = 'trusted.reverberator.'
 
 # what load_root_meta() gives: the root's owner, mode ( permission bits ), times and extended attributes ( name -> bytes ); the
 # inner mount points the record holds ( folder rels ending with /, inner_mounts_to_remember() ), None when it has none: a record
-# 0.55.6 wrote holds the set its commit remembered, one from 0.55.7 on only [] for an empty set ( record_root_meta()'s marker ),
-# as the set lives in the vault database and the job vault's file ( keep_inner_mounts_file() ); and xattrs_left_out, whether
-# the root's extended attributes were left out for room ( True ) or kept ( False ), None in a record from before 0.55.7, which
-# says no such thing. A record holding it is 0.55.7's ( remembered_inner_mounts() )
+# 0.55.6 wrote holds the set its commit remembered, one from 0.55.7 on none, as the set lives in the vault database and the job
+# vault's file ( keep_inner_mounts_file() ); and xattrs_left_out, whether the root's extended attributes were left out for room
+# ( True ) or kept ( False ), None in a record from before 0.55.7, which says no such thing. A record holding it is 0.55.7's
+# ( remembered_inner_mounts() )
 RootMeta = namedtuple('RootMeta', ['uid', 'gid', 'mode', 'atime_ns', 'mtime_ns', 'xattrs', 'inner_mounts', 'xattrs_left_out'], defaults=(None, None))
 
 def encode_root_meta(meta:RootMeta) -> bytes:
 	'''
 	The value of ROOT_META_XATTR: one line of JSON, ASCII, {"v": 1, "uid", "gid", "mode", "atime_ns", "mtime_ns" (whole
 	numbers), "xattrs": {name: base64 of the value}}, then "xattrs_left_out": true or false when meta says, and "inner_mounts":
-	[folder rel ending with /] when meta has them, each as the manifest stores it (storable_name()). A name that is not UTF-8 is
-	written as Python's surrogateescape reads it (a \\udcXX escape). Fields may be added under "v": 1; "v" changes only when a
-	reader of 1 would misread it.
+	[folder rel ending with /] when meta has them (a record 0.55.6 wrote; record_root_meta() gives none), each as the manifest
+	stores it (storable_name()). A name that is not UTF-8 is written as Python's surrogateescape reads it (a \\udcXX escape).
+	Fields may be added under "v": 1; "v" changes only when a reader of 1 would misread it.
 
 	Examples:
 		>>> meta = RootMeta(1, 2, 0o2750, 3, 4, {'user.a': b'\\x00b'})
@@ -14252,8 +14252,8 @@ def encode_root_meta(meta:RootMeta) -> bytes:
 		b'{"v":1,"uid":1,"gid":2,"mode":1512,"atime_ns":3,"mtime_ns":4,"xattrs":{"user.a":"AGI="}}'
 		>>> decode_root_meta(encode_root_meta(meta)) == meta
 		True
-		>>> encode_root_meta(meta._replace(xattrs={}, inner_mounts=[], xattrs_left_out=True))
-		b'{"v":1,"uid":1,"gid":2,"mode":1512,"atime_ns":3,"mtime_ns":4,"xattrs":{},"xattrs_left_out":true,"inner_mounts":[]}'
+		>>> encode_root_meta(meta._replace(xattrs={}, xattrs_left_out=True))
+		b'{"v":1,"uid":1,"gid":2,"mode":1512,"atime_ns":3,"mtime_ns":4,"xattrs":{},"xattrs_left_out":true}'
 	'''
 	record = {'v': 1, 'uid': meta.uid, 'gid': meta.gid, 'mode': meta.mode, 'atime_ns': meta.atime_ns, 'mtime_ns': meta.mtime_ns,
 		'xattrs': {name: base64.b64encode(value).decode('ascii') for name, value in meta.xattrs.items()}}
@@ -14302,21 +14302,20 @@ def load_root_meta(version_path:str) -> RootMeta:
 # them logs the new one, and one line says when it works again. Two rows backing up one folder to two vaults are two jobs
 ROOT_META_TROUBLE = {}
 
-def record_root_meta(monitor_path:str, version_path:str, inner_mounts:list = None) -> bool:
+def record_root_meta(monitor_path:str, version_path:str) -> bool:
 	'''
 	Keep on version_path, the folder of a version being written, the monitored root's owner, mode, times and extended attributes
 	as of now (ROOT_META_XATTR, encode_root_meta()), read from the folder monitor_path names (a link to it is followed), so a whole
-	job restored gets its top folder's own back (restore_folder_meta()); and inner_mounts, the marker of the set the version's
-	commit remembers: [] for an empty set, written as "inner_mounts": [], or None for any other, which the job vault's file holds
-	(keep_inner_mounts_file()), and which a record without the field says over a lost vault database (remembered_inner_mounts()).
-	Every record says whether it left the root's extended attributes out (xattrs_left_out). version_path itself keeps the daemon's
-	owner, mode and times.
+	job restored gets its top folder's own back (restore_folder_meta()). No inner mount points: the set the version's commit
+	remembers is in the vault database and the job vault's file (keep_inner_mounts_file()), whatever its size, and a record of
+	0.55.7 says nothing of it over a lost database (remembered_inner_mounts()). Every record says whether it left the root's
+	extended attributes out (xattrs_left_out). version_path itself keeps the daemon's owner, mode and times.
 
 	A root whose extended attributes do not fit in one attribute of a folder (they take about 1.4 times their size in the record,
 	and a folder holds about 4 KiB of attributes on ext4 and f2fs, so about 2.9 KiB of them) gets a record without them,
 	xattrs_left_out true, saying so in one line: its owner, mode and times are kept. Nothing else is ever left out: the set is
-	not in the record, so the two never trade room, and the record without the attributes (about 160 bytes with the marker) fits
-	wherever one fits at all.
+	not in the record, so the two never trade room, and the record without the attributes (about 150 bytes) fits wherever one fits at
+	all.
 
 	One that cannot be written at all logs an error line. The version then keeps the record it holds, the one the hand-over copied
 	onto it from the version before, so a whole-job restore of it gives the top folder what that batch kept; a first version, with
@@ -14343,7 +14342,7 @@ def record_root_meta(monitor_path:str, version_path:str, inner_mounts:list = Non
 				# removed since it was listed
 				if e.errno != errno.ENODATA:
 					raise
-		meta = RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, xattrs, inner_mounts, False)
+		meta = RootMeta(st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), st.st_atime_ns, st.st_mtime_ns, xattrs, None, False)
 		record = encode_root_meta(meta)
 		try:
 			# the tree keeps the last batch's record: one equal byte for byte, the full one, needs no write. A trimmed one never
