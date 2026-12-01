@@ -1030,9 +1030,10 @@ def test_an_empty_collapse_that_does_not_commit_leaves_nothing_queued(job, monke
 
 
 def test_an_event_on_the_root_gives_no_entry_and_no_row(tmp_path, monkeypatch):
-	# the event gives no entry and no row of its own. The root's own check (root_meta_changed(), where the record is kept as root keeps
-	# it) is stood in for: make_tree moves the root's mtime, which the check would take for a change and name the root for, as it should
-	monkeypatch.setattr(rv, 'root_meta_changed', lambda *args: False)
+	# the event gives no entry and no row of its own. The rule of the root's own check (root_meta_differs(), which the check before the
+	# locks and the commit's read of the record share, where the record is kept as root keeps it) is stood in for: make_tree moves the
+	# root's mtime, which the rule would take for a change and name the root for, as it should
+	monkeypatch.setattr(rv, 'root_meta_differs', lambda *args, **kwargs: False)
 	job = create_job(str(tmp_path))
 	queue = rv.ChangeEventQueue(job.monitor)
 	queue.append(rv.ChangeEvent(1.0, True, 'attrib', job.monitor, None))

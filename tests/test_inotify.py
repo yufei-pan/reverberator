@@ -1226,8 +1226,9 @@ def test_a_change_of_the_roots_own_metadata_alone_makes_a_version_holding_it(job
 		else:
 			os.setxattr(job.monitor, 'user.top', b'1')
 		wait_for_committed_count(job, 2)
-		assert _the_roots_batch(backups)
-	# counted once the run has stopped, so a second version it was still making is seen
+	# counted, and the batch's scopes read, once the run has stopped: the wrapper that records them does it in a finally, after the commit,
+	# and a second version the run was still making is seen
+	assert _the_roots_batch(backups)
 	versions = committed_versions(job)
 	assert len(versions) == 2 and versions[0] == v0
 	record = rv.load_root_meta(versions[1])
@@ -1265,8 +1266,9 @@ def test_a_chmod_of_the_root_and_a_file_written_in_one_batch_make_one_version_na
 				f.write('b')
 		_in_one_read(monkeypatch, both)
 		wait_for_committed_count(job, 2)
-		assert _the_roots_batch(backups)
-	# counted once the run has stopped, so a second version it was still making is seen
+	# counted, and the batch's scopes read, once the run has stopped: the wrapper that records them does it in a finally, after the commit,
+	# and a second version the run was still making is seen
+	assert _the_roots_batch(backups)
 	versions = committed_versions(job)
 	assert len(versions) == 2 and versions[0] == v0
 	assert rv.load_root_meta(versions[1]).mode == mode
