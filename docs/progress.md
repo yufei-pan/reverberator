@@ -84,7 +84,7 @@ Task 9 (that record kept across a restart, 8d3f2ed..8310b8d) built, reviewed and
 built, reviewed and fixed. Task 11 (a paused inner disk looked for on each disk of a pool, 74aac91..744c7e9) built,
 reviewed and fixed. Task 12 (the inner mount set out of the root's record, 1fdbdd6..7471c35)
 built, reviewed and fixed. Task 13 (every mount table the monitor reads feeds the set, adfc068..b69e5dd) built,
-reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version) building. Then Tasks 15 to 20. Open from the build: Q28, Q29. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version) building (its fourth, small fix round next). Then Tasks 15 to 20. Open from the build: Q28 to Q32. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -303,6 +303,17 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (b) keep a digest of the attributes in a record that leaves them out (a new field of the record and a hash), so a change of them
   makes a version, which still restores none of them. It widens an entry approved by chief's decision (2026-11-22), so it needs that
   OK again. Nothing waits on it; the user did not ask for it.
+- **Q32.** A touch of the top folder in one window is kept but not named (round 0.55.7, Task 14, spec 8; raised by the re-read of its
+  third fix round, 2026-12-01, read from the code and a probe). A change of only the top folder's mtime (`touch`), made after a batch
+  has taken its events and before its look under the locks (that span includes any wait for the locks), in a batch of other changes
+  with no event of the top folder itself, is in that batch's version (its record holds the new mtime, so a restore gives it), but no
+  version names it: `history` of the top folder shows no row for it, and the batch its own event brings finds the record equal and
+  makes nothing. A chmod, chown or setfattr in that window is named (those are compared in every batch). Options: (a) a known
+  limitation, recommended: one sentence in the spec and a limitations entry; it needs an mtime-only change of the top folder in a
+  window of moments, the version holds it, and both fixes do worse: (b) count the top folder's mtime in every batch, which names the
+  top folder in every batch that creates, deletes or renames anything in it (its mtime moves then), or (c) name the top folder on its
+  own event even when its record already holds the change, which makes versions that change nothing. Nothing waits on it; the user
+  did not ask for it.
 - **Q28.** A folder deleted and made again while a walk passes a run of failed opens in its parent (round 0.55.7, Task 1,
   spec 10: the walk now judges a run of failed opens with one listing, taken when the run ends). Since the walk yields each
   folder before it opens it, the run can last as long as its consumer's work on those folders (the watcher's watches, a
