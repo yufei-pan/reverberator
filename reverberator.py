@@ -17946,9 +17946,10 @@ class RestoreReport:
 		self.handing_over = False
 		# set once the target itself began to be given its owner: nothing is written by its path after that
 		self.target_handing_over = False
-		# set once a look or a sync found the target's folder on another filesystem than the claim's, or the hand-over did not find the
-		# marker at the target's step (say_moved()): the marker is the claim's alone from then on, as a write by the folder's path would
-		# put one on the filesystem now at that path
+		# set once a look or a sync found the target's folder on another filesystem than the claim's ('filesystem') or could not look at
+		# it ('look'), or the hand-over did not find the marker at the target's step ('marker'; say_moved()): the marker is the claim's
+		# alone from then on, as a write by the folder's path would put one on the filesystem now at that path. Which one it was is
+		# for the summary's way on alone
 		self.moved = False
 		# set once a look stopped a folder restore's walk (restore_look()): what it did not reach is not there, which --accept would keep
 		# as if it were the whole
@@ -18062,8 +18063,9 @@ class RestoreReport:
 		elif self.accepted:
 			head = f'Kept {self.target} as it is, restored from V{self.version.number}: gave {self.handed_over} folders their own metadata, copied nothing'
 			if self.failed:
-				# the sync after the hand-over failed, or a folder was gone at it (hand_over_folders())
-				head += ', but not all of it is known to be on disk'
+				# the sync after the hand-over failed, or a folder was not where the restore made it (hand_over_folders()): each line says
+				# which
+				head += ', but with the failures below'
 		else:
 			head = f'Restored {self.restored} entries ({show_size(self.bytes)})'
 			if self.version is not None:
@@ -18077,12 +18079,14 @@ class RestoreReport:
 		lines += [f'FAILED {rel or "."}: {reason}' for rel, reason in self.failures]
 		if self.failed > len(self.failures):
 			lines.append(f'{self.failed - len(self.failures)} more failed: shown above as they happened')
-		# a look or a sync found the target's folder on another filesystem (say_moved()): the marker a run again needs is on the filesystem
-		# it began on, and a run now would start afresh on the one at its path, or be refused (a folder there without this restore's
-		# marker). A move found before a sync cleared the claim's record leaves that record (the recopy line); one found after comes when
+		# a look or a sync found the target's folder on another filesystem, or could not look at it, or the hand-over did not find its
+		# marker (say_moved(); self.moved says which): the marker a run again needs is on the filesystem it began on, and a run now would
+		# start afresh on the one at its path, or be refused (a folder there without this restore's marker). A move found before a sync
+		# cleared the claim's record leaves that record (the recopy line; the marker's step comes after it); one found after comes when
 		# a restore goes on only with every failure final, so the lines for a failure a run again may fix (the walk's stop, the failed
 		# entries) never meet it
-		back = f'once {self.target} is on its own filesystem again, ' if self.moved else ''
+		again = 'can be looked at again' if self.moved == 'look' else 'is on its own filesystem again'
+		back = f'once {self.target} {again}, ' if self.moved else ''
 		if self.recopy and self.marker is not None:
 			if self.held_for_vault:
 				lines.append(f"What {self.target} holds is not known to be on disk, and the vault may be incomplete (a disk of its pool is missing, or {FSTAB_PATH} cannot be read), so entries this run did not meet may be missing: run the same restore again once all the vault's disks are there and {FSTAB_PATH} can be read, which copies everything again. {unfinished_note(self.target)}")
@@ -18099,9 +18103,11 @@ class RestoreReport:
 		elif (self.handing_over and not self.target_handing_over) or (self.moved and self.marker is not None):
 			# a look among the folders found the folder moved (a folder restore's hand-over, or --accept's): the target, handed over last,
 			# and its marker stay. Or a move was found once a sync had cleared the marker's record (at a hand-over's first look, or
-			# --accept's before it, or the marker not found at the target's step, hand_over_folders()), with nothing handed over, or
-			# when the marker could not be removed by the folder's path
-			lines.append(f'Once {self.target} is on its own filesystem again, run the same restore again with --accept to finish it. {unfinished_note(self.target)}')
+			# --accept's before it), with nothing handed over; or the marker was not found at the target's step (ENOENT,
+			# hand_over_folders()). Another error removing it is a warning: the target is handed over, the marker stays, and the restore
+			# exits 0, as it did before such an ENOENT was taken as a move; none of these lines is said then
+			by_hand = ' (its marker removed by hand leaves nothing a run can finish: it holds what was restored, without its own metadata)' if self.moved == 'marker' else ''
+			lines.append(f'Once {self.target} {again}, run the same restore again with --accept to finish it{by_hand}. {unfinished_note(self.target)}')
 		elif self.left_private:
 			lines.append(f'Left {self.target} private (mode 0700), as not everything was restored')
 		# the paths, details and cp's messages can quote monitored names
@@ -18214,9 +18220,11 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 	folder's own and gets all its names, a copy of a vault inside the monitored tree included. All of it is done on dest as
 	opened, not followed if it is a symlink: once another user owns the folder they could rename it and put a symlink in
 	its place, and nothing may reach through that. None once all of it is done, else the error that stopped it, for the
-	warning; but dest's own open failing ENOENT or ENOTDIR (nothing there, or a symlink or anything else in its place) is
-	raised: dest is gone from where the restore made it, a failure of that folder (hand_over_folders()). (copy_file_meta()
-	works by path, as the daemon's vault is no other user's to change.)
+	warning, an error of the vault folder's own calls included; but dest not where the restore made it is raised, a failure of
+	that folder (hand_over_folders()): its own open failing ENOENT or ENOTDIR (nothing there, or anything but a folder in its
+	place), or a call on it as opened failing ENOENT (a FUSE pool such as mergerfs answers the open of a folder already gone
+	from what it cached, and the next call ENOENT), that one raised as FileNotFoundError naming dest, as the open's would.
+	(copy_file_meta() works by path, as the daemon's vault is no other user's to change.)
 	'''
 	try:
 		held = os.lstat(source)
@@ -18228,12 +18236,15 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 		raise
 	except OSError as e:
 		return str(e)
+	# what copystat() lets go too: an attribute this filesystem or user cannot read or set
+	passed = (errno.EPERM, errno.ENOTSUP, errno.ENODATA, errno.EINVAL)
 	try:
+		# the vault folder's own calls answer here, each error the warning's reason; only dest's, on fd, reach the handler below
 		try:
 			names = os.listxattr(source, follow_symlinks=False)
 		except OSError as e:
 			if e.errno not in (errno.ENOTSUP, errno.ENODATA, errno.EINVAL):
-				raise
+				return str(e)
 			names = []
 		meta = None
 		# only root lists trusted.* names
@@ -18249,15 +18260,23 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 			if top and name.startswith(ROOT_META_PREFIX):
 				continue
 			try:
-				os.setxattr(fd, name, os.getxattr(source, name, follow_symlinks=False) if meta.xattrs is None else meta.xattrs[name])
+				value = os.getxattr(source, name, follow_symlinks=False) if meta.xattrs is None else meta.xattrs[name]
 			except OSError as e:
-				# what copystat() lets go too: an attribute this filesystem or user cannot set
-				if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.ENODATA, errno.EINVAL):
+				if e.errno not in passed:
+					return str(e)
+				continue
+			try:
+				os.setxattr(fd, name, value)
+			except OSError as e:
+				if e.errno not in passed:
 					raise
 		os.chmod(fd, meta.mode)
 		os.utime(fd, ns=(meta.atime_ns, meta.mtime_ns))
 		os.chown(fd, meta.uid, meta.gid)
 		return None
+	except FileNotFoundError:
+		# dest's own, by its handle: gone from where it was made, as its open would have said
+		raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), dest) from None
 	except OSError as e:
 		return str(e)
 	finally:
@@ -18679,30 +18698,39 @@ class RestoreStopped(Exception):
 	around the walk, after which no copy starts, and around a hand-over.
 	'''
 
-def restore_moved(disks:RestoreDisks, folder:str) -> bool:
+def restore_moved(disks:RestoreDisks, folder:str) -> 'bool | OSError':
 	'''
 	Whether folder, a restore's (the folder target, or the folder holding a file target), is no longer reached through the
-	filesystem and mount the run opened it on (disks.dev, place_identity()): one statx finds it on another (a lazy unmount, or
-	another filesystem mounted over it or above it), or, from 6.8, on its own filesystem mounted again at the same point after a
-	lazy unmount (its st_dev the same, its mount another), or cannot look at it.
+	filesystem and mount the run opened it on (disks.dev, place_identity()): True when one statx finds it on another (a lazy
+	unmount, or another filesystem mounted over it or above it), or, from 6.8, on its own filesystem mounted again at the same
+	point after a lazy unmount (its st_dev the same, its mount another); the look's OSError when it cannot look at it; else False.
 	'''
 	try:
 		return place_identity(folder) != disks.dev
-	except OSError:
-		# not there, or not to be looked at: not known to be the filesystem the restore began on
-		return True
+	except OSError as e:
+		# not there, or not to be looked at: not known to be the filesystem the restore began on, so taken as moved, its error said
+		return e
 
-def say_moved(report:RestoreReport, folder:str, rel:str) -> None:
+def say_moved(report:RestoreReport, folder:str, rel:str, seen = True) -> None:
 	'''
-	Fail rel as folder, the restore's, was found on another filesystem than the one the run opened it on (restore_moved()), once per
-	restore: report.moved is set, and no marker is written by the folder's path after that, as it would be written onto that other
-	filesystem. What went there is what the run changed, in any phase: copies, or once they were synced the folders' metadata and the
-	marker's removal, or under --accept, which copies nothing, partial files removed and folders' metadata.
+	Fail rel, once per restore, as folder, the restore's, is not known to be reached through the filesystem the run opened it on,
+	saying what was seen (seen): True, found on another (restore_moved()); the OSError of a look that could not look at it
+	(restore_moved()); or 'marker', its marker not found at the hand-over's step for the target (hand_over_folders()), as when a
+	filesystem is mounted over it, or the marker was removed. report.moved records which ('filesystem', 'look' or 'marker'), for
+	the summary's way on, which nothing else on the report tells apart; and no marker is written by the folder's path after that,
+	as it would be written onto that other filesystem. What went there is what the run changed, in any phase: copies, or once they
+	were synced the folders' metadata and the marker's removal, or under --accept, which copies nothing, partial files removed and
+	folders' metadata.
 	'''
 	if report.moved:
 		return
-	report.fail(rel, f'the filesystem holding {folder} changed while the restore ran (unmounted, or another mounted over it): what it changed since is not on the disk it began on', rerun=False)
-	report.moved = True
+	if isinstance(seen, OSError):
+		report.moved, reason = 'look', f'{folder} could not be looked at while the restore ran ({seen}): what it changed since is not known to be on the disk it began on'
+	elif seen == 'marker':
+		report.moved, reason = 'marker', f'{RESTORE_MARKER_NAME} was not found in {folder} as the restore was to remove it (the folder unmounted, or another mounted over it, or the marker removed)'
+	else:
+		report.moved, reason = 'filesystem', f'the filesystem holding {folder} changed while the restore ran (unmounted, or another mounted over it): what it changed since is not on the disk it began on'
+	report.fail(rel, reason, rerun=False)
 
 def place_replaced(held:str, branch:str, then) -> 'str | None':
 	'''
@@ -18771,8 +18799,9 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 	one statx more for one whose folder is not there), and the stats and one statx of each branch not there yet. folder_looks()
 	makes the looks of a hand-over and of --accept, by folders written in, which read no pool list.
 	'''
-	if restore_moved(disks, folder):
-		say_moved(report, folder, rel)
+	seen = restore_moved(disks, folder)
+	if seen is not False:
+		say_moved(report, folder, rel, seen)
 		raise RestoreStopped
 	if disks.pool is None:
 		return
@@ -18893,8 +18922,9 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 	were synced and the folders handed over, so what it failed to write is their folders' owners, modes and times and the
 	marker's removal, which its failure says.
 	'''
-	if restore_moved(disks, folder):
-		say_moved(report, folder, rel)
+	seen = restore_moved(disks, folder)
+	if seen is not False:
+		say_moved(report, folder, rel, seen)
 	# found on another filesystem now or by a look before (restore_look()): what was restored meanwhile landed there, back or not
 	moved = report.moved
 	synced = not moved
@@ -18920,8 +18950,9 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 			synced = False
 	# the folder looked at again: a filesystem mounted over it while the syncs ran puts the marker, its removal and the folder's metadata,
 	# written by its path, onto that one
-	if not moved and restore_moved(disks, folder):
-		say_moved(report, folder, rel)
+	seen = False if moved else restore_moved(disks, folder)
+	if seen is not False:
+		say_moved(report, folder, rel, seen)
 		synced = False
 	if disks.devs is not None:
 		try:
@@ -19023,9 +19054,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	vault folder's metadata, the ones inside it first and the target last, so nothing copied into it changes its times
 	afterwards, and the disks are synced again; a file target's folder is synced once the file is in place. That hand-over looks
 	at its folder's filesystem as --accept's does (folder_looks(), the last look just before the target's own step): found moved,
-	or its marker not found at the target's step (hand_over_folders()), it stops there, the target (handed over last) and its
-	marker as they were, and the sync after it fails; stopped among the folders, the summary says to finish it with --accept once
-	the folder is back. A folder its hand-over finds gone from where it was made is a failure of that folder. While
+	or its marker not found at the target's step (hand_over_folders(): moved, or the marker removed), it stops there, the target
+	(handed over last) and its marker as they were, and the sync after it fails; stopped among the folders, the summary says to
+	finish it with --accept once the folder is back. A folder its hand-over finds not where it was made (gone, or anything but a
+	folder in its place) is a failure of that folder. While
 	anything failed that a run again may fix, or a sync failed before the hand-over, or when the restore stops, the marker
 	stays and every folder is left as this restore made it, the target 0700, for a run of the same restore to pick up.
 	A file of the walk that is a prune's temporary (is_prune_temp()) is passed over: not restored, counted or warned of.
@@ -19349,11 +19381,13 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None) -> 
 	stopped among the folders before still leaves a restore to pick up, and removing it later would change the
 	target's times. check_stop, when given, is called before each folder (so before the marker goes), with whether it is
 	the target (whose step, the marker's removal and its metadata, a look before it must see: folder_looks()), and may raise
-	to stop the run. A folder whose own open finds it gone (restore_folder_meta()) is a failure of that folder, as what the
-	restore put in it is not where it was put, where an error of any other step leaves a warning. The marker not found at the
-	target's step (ENOENT: it is this restore's own) means the target's path no longer leads to the folder the restore made:
-	taken as a move a look found (say_moved(), RestoreStopped), the target's own metadata not written, as it would go to
-	whatever is at the path now; any other error removing it is a warning.
+	to stop the run. A folder restore_folder_meta() finds not where it was made (gone, or anything but a folder in its place) is
+	a failure of that folder, as what the restore put in it is not where it was put, saying how to get it back, and is taken
+	back from report.restored, which counted it as made (restore_entry()); an error of any other step leaves a warning. The
+	marker not found at the target's step (ENOENT: it is this restore's own) means the target's path no longer leads to the
+	folder the restore made, or the marker was removed: taken as a move a look found (say_moved(), which says so,
+	RestoreStopped), the target's own metadata not written, as it would go to whatever is at the path now; any other error
+	removing it is a warning.
 	'''
 	for source, dest, entry_rel in reversed(folders):
 		if check_stop is not None:
@@ -19363,7 +19397,7 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None) -> 
 				os.unlink(report.marker)
 				report.marker = None
 			except FileNotFoundError:
-				say_moved(report, dest, entry_rel)
+				say_moved(report, dest, entry_rel, 'marker')
 				raise RestoreStopped
 			except OSError as e:
 				report.warn(entry_rel, f'{RESTORE_MARKER_NAME} could not be removed: {e}')
@@ -19376,7 +19410,11 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None) -> 
 		except (FileNotFoundError, NotADirectoryError) as e:
 			# final, as every failure after the sync that cleared the marker's record is (RestoreReport.summary()): once the hand-over
 			# ends the marker is gone, and --accept passes over a folder that is not there
-			report.fail(entry_rel, f'gone from where the restore made it, with what was restored in it: {e}', rerun=False)
+			seen = 'gone from where the restore made it, with' if isinstance(e, FileNotFoundError) else 'something else is in its place, not the folder the restore made with'
+			report.fail(entry_rel, f'{seen} what was restored in it ({e}): restore it again into another folder, or move {report.target} aside and restore again', rerun=False)
+			if not report.accepted:
+				# counted as restored when it was made (restore_entry()); --accept counts none
+				report.restored -= 1
 			continue
 		if error is None:
 			report.handed_over += 1
@@ -19448,7 +19486,8 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 				try:
 					st = os.lstat(dest)
 				except FileNotFoundError:
-					# never made, so nothing under it was restored either
+					# not there: never made, so nothing under it was restored either, or gone since with all under it (an earlier run's
+					# hand-over that found it so failed it, saying so): nothing to hand over
 					refused.add(entry_rel)
 					continue
 				except OSError as e:

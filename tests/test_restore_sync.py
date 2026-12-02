@@ -305,8 +305,9 @@ def test_accept_whose_sync_after_the_hand_over_fails_does_not_say_all_went_well(
 	lines = stdout.splitlines()
 	# the failure is written as it happens too
 	assert err == lines[1] + '\n'
-	# kept as it is, but not all of it known to be on disk, and the failure line says which part
-	assert lines[0] == f'Kept {target} as it is, restored from V0: gave 2 folders their own metadata, copied nothing, but not all of it is known to be on disk'
+	# kept as it is, with the failure below, which says what may not be on disk (from Task 15's fix round 8; before, "but not all of it
+	# is known to be on disk", which a folder gone at the hand-over is not about)
+	assert lines[0] == f'Kept {target} as it is, restored from V0: gave 2 folders their own metadata, copied nothing, but with the failures below'
 	assert len(lines) == 2 and lines[1].startswith(f'FAILED proj: the disk {disk_of(target)} reported a write error as the restore\'s last changes were written out to it (')
 	assert lines[1].endswith("the files restored are on disk, but their folders' owners, modes and times and the marker's removal may not be")
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
@@ -2911,28 +2912,41 @@ def test_a_place_under_a_folder_the_user_cannot_search_on_a_branch_it_opened_is_
 
 # ---- Task 15's fix round 7: a folder its hand-over finds gone from where the restore made it fails the restore (R39); the marker not
 # found at the target's step is a move found there (R40); the sync's look for a joined disk keeps the cannot-tell line for an EACCES at
-# a place no claim or look recorded with an identity, and for an EPERM
+# a place no claim or look recorded with an identity, and for an EPERM; and for an EACCES at a place a look recorded on a filesystem no
+# handle is of (R41)
 
 @pytest.mark.unit
-def test_a_folder_gone_at_its_hand_over_fails_the_restore(job, tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize('then', ['removed', 'a_file_in_its_place'])
+def test_a_folder_gone_at_its_hand_over_fails_the_restore(job, tmp_path, capsys, monkeypatch, then):
 	# fails on e4b386d (WARNING proj/empty: restored without all of its metadata: [Errno 2] ..., and exit 0): the restore made
 	# proj/empty, a folder holding no copied file, and it is removed as the hand-over starts (before its first look), as a folder made
-	# on a mount or a disk that is gone by then is. From Task 15's fix round 7 (R39) a folder whose own open at its hand-over finds it
-	# gone is a failure of that folder, named in the summary, exit 1; the rest is handed over and the marker goes, as nothing a run
-	# again of the same restore does can bring it back
+	# on a mount or a disk that is gone by then is, or a file is put in its place. From Task 15's fix round 7 (R39) a folder whose own
+	# open at its hand-over finds it gone is a failure of that folder, named in the summary, exit 1; the rest is handed over and the
+	# marker goes, as nothing a run again of the same restore does can bring it back. Fails on 190298b too, by its line and its count:
+	# from fix round 8 the line says how to get it back (restore it again into another folder, or move the target aside and restore
+	# again), a file in its place is said as something else there, not as gone, and the head's count of entries restored leaves the
+	# folder out (4, where 190298b said 5)
 	seed_monitor(job, {'proj/a.txt': 'a' * 5000, 'proj/sub/b.txt': 'b', 'proj/empty/': None})
 	run_backup(job)
 	write_rule(job)
 	out = destination(tmp_path)
 	target = os.path.join(out, 'proj')
 	gone = os.path.join(target, 'empty')
-	ran = at_the_hand_over(monkeypatch, lambda: os.rmdir(gone))
+
+	def replacing():
+		os.rmdir(gone)
+		if then == 'a_file_in_its_place':
+			open(gone, 'w').close()
+	ran = at_the_hand_over(monkeypatch, replacing)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
-	error = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), gone)
-	line = f'FAILED proj/empty: gone from where the restore made it, with what was restored in it: {error}'
+	if then == 'removed':
+		seen = f'gone from where the restore made it, with what was restored in it ({FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), gone)})'
+	else:
+		seen = f'something else is in its place, not the folder the restore made with what was restored in it ({NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), gone)})'
+	line = f'FAILED proj/empty: {seen}: restore it again into another folder, or move {target} aside and restore again'
 	assert [said for said in stdout.splitlines() if said.startswith(('FAILED', 'WARNING'))] == [line], stdout
-	assert stdout.splitlines()[-1] == line
+	assert stdout.splitlines()[0].startswith(f'Restored 4 entries ') and stdout.splitlines()[-1] == line, stdout
 	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
@@ -2943,7 +2957,10 @@ def test_the_marker_gone_at_the_targets_step_is_taken_as_a_move(job, tmp_path, c
 	# when the target's path leads to another filesystem mounted over it in that moment. From Task 15's fix round 7 (R40) the marker,
 	# this restore's own, not found at that step means the path no longer leads to the folder the restore made: taken as a move found
 	# there (the moved line; report.moved, so nothing more is written by the path), the target's own metadata not written (it stays
-	# 0700), exit 1, and the summary says to finish it with --accept once the folder is back
+	# 0700), exit 1, and the summary says to finish it with --accept once the folder is back. Fails on 190298b too, by its lines: from
+	# fix round 8 the line says what was seen (the marker not found: the folder unmounted or another mounted over it, or the marker
+	# removed), not that the filesystem changed, and the summary's way on adds that a marker removed by hand leaves nothing a run can
+	# finish
 	backed_up(job)
 	out = destination(tmp_path)
 	target = os.path.join(out, 'proj')
@@ -2964,9 +2981,10 @@ def test_the_marker_gone_at_the_targets_step_is_taken_as_a_move(job, tmp_path, c
 	monkeypatch.setattr(rv, 'folder_looks', looks)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert removed and code == rv.EXIT_COMMAND_FAILED, stdout
-	assert [said for said in stdout.splitlines() if said.startswith(('FAILED', 'WARNING'))] == [filesystem_line(target)], stdout
+	line = f'FAILED proj: {rv.RESTORE_MARKER_NAME} was not found in {target} as the restore was to remove it (the folder unmounted, or another mounted over it, or the marker removed)'
+	assert [said for said in stdout.splitlines() if said.startswith(('FAILED', 'WARNING'))] == [line], stdout
 	assert stat.S_IMODE(os.lstat(target).st_mode) == 0o700
-	assert stdout.splitlines()[-1] == f'Once {target} is on its own filesystem again, run the same restore again with --accept to finish it. {rv.unfinished_note(target)}'
+	assert stdout.splitlines()[-1] == f'Once {target} is on its own filesystem again, run the same restore again with --accept to finish it (its marker removed by hand leaves nothing a run can finish: it holds what was restored, without its own metadata). {rv.unfinished_note(target)}'
 	assert not os.path.lexists(marker)
 
 
@@ -2975,7 +2993,8 @@ def test_the_marker_gone_at_the_targets_step_is_taken_as_a_move(job, tmp_path, c
 def test_the_syncs_look_for_a_joined_disk_cannot_tell_an_eacces_at_a_place_not_recorded_nor_an_eperm(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, at):
 	# pin: passes on e4b386d. The sync's look for a joined disk stats (os.stat()) each place found as it was and each place of a branch
 	# the pool added since; an error there is the cannot-tell line, but for an EACCES at a place the claim or a look recorded with an
-	# identity, judged as the folder above it was (R38). An os.stat() stand-in answers, for one place only, from the first copy on:
+	# identity on a filesystem a handle is of, judged as the folder above it was (R38, R41). An os.stat() stand-in answers, for one place
+	# only, from the first copy on:
 	# EACCES at the restore's folder's place on a disk that joined the pool as the first copy started (recorded by nothing: with the
 	# batch as shipped no look reads the pool), or EPERM at the place on branch two, which the claim recorded and place_replaced() (a
 	# statx) finds as it was. Each gives the cannot-tell line: a mutant passing over any EACCES there fails the first case, one passing
@@ -3041,6 +3060,138 @@ def test_a_disk_that_joined_with_a_folder_the_user_cannot_search_above_the_place
 	assert [said for said in stdout.splitlines() if said.startswith('FAILED')] == [f'FAILED proj: it cannot be told whether {held} is on the disk {branch}: {error}'], stdout
 	assert len(made) == len(FILES) and code == rv.EXIT_COMMAND_FAILED, stdout
 	assert marker_of(os.path.join(out, 'proj')).get('recopy') == 'sync failed'
+
+# ---- Task 15's fix round 8: a call on a folder's handle answering ENOENT at its hand-over is the folder gone, as its open's ENOENT is
+# (R42); any other error keeps the metadata warning; a look that cannot look at the restore's folder says its own error, and the
+# summary's way on fits it; --accept's head fits a folder gone at its hand-over
+
+@pytest.mark.unit
+@pytest.mark.parametrize('call', ['chmod', 'utime', 'chown'])
+def test_a_call_on_a_folders_handle_finding_it_gone_at_its_hand_over_fails_the_restore(job, tmp_path, capsys, monkeypatch, call):
+	# fails on 190298b (WARNING proj/empty: restored without all of its metadata: [Errno 2] No such file or directory: <the fd>, exit
+	# 0): on a real mergerfs the open of a folder already gone from the pool succeeds from mergerfs's cache, and the next call on the
+	# fd answers ENOENT (the VM run of Task 15's fix round 7). A stand-in makes one of the calls on proj/empty's fd answer so at its
+	# hand-over. From fix round 8 (R42) that is the folder gone, as its open's ENOENT is (R39): FAILED, named by its path, exit 1,
+	# the rest handed over and the marker gone
+	seed_monitor(job, {'proj/a.txt': 'a' * 5000, 'proj/sub/b.txt': 'b', 'proj/empty/': None})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	gone = os.path.join(target, 'empty')
+	real = getattr(os, call)
+	answered = []
+
+	def answering(path, *args, **kwargs):
+		if isinstance(path, int) and os.readlink(f'/proc/self/fd/{path}') == os.path.realpath(gone):
+			answered.append(path)
+			raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, call, answering)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert answered and code == rv.EXIT_COMMAND_FAILED, stdout
+	error = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), gone)
+	line = f'FAILED proj/empty: gone from where the restore made it, with what was restored in it ({error}): restore it again into another folder, or move {target} aside and restore again'
+	assert [said for said in stdout.splitlines() if said.startswith(('FAILED', 'WARNING'))] == [line], stdout
+	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('at', ['eacces_at_its_open', 'enoent_at_the_vault_folders_listxattr', 'enoent_at_the_vault_folders_getxattr'])
+def test_any_other_error_at_a_folders_hand_over_keeps_the_metadata_warning(job, tmp_path, capsys, monkeypatch, at):
+	# pin: passes on 190298b. Only the folder's own open failing ENOENT or ENOTDIR (R39), or a call on its handle failing ENOENT
+	# (R42), is the folder not where the restore made it; any other error at its hand-over keeps the warning that it was restored
+	# without all of its metadata, exit 0. Stand-ins, once the hand-over starts: an EACCES at proj/empty's own open (a mutant failing
+	# the folder on any error of its open fails this case), or an ENOENT of a call on its vault folder, its listxattr, or its getxattr
+	# of a name it listed (one taking any ENOENT after the open as the folder's own fails these)
+	seed_monitor(job, {'proj/a.txt': 'a' * 5000, 'proj/sub/b.txt': 'b', 'proj/empty/': None})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	folder = os.path.join(target, 'empty')
+	armed = at_the_hand_over(monkeypatch, lambda: None)
+	seen = []
+
+	def refused(path, code):
+		seen.append(path)
+		raise OSError(code, os.strerror(code), path)
+
+	def vaults(path):
+		# proj/empty's vault folder, which restore_folder_meta() reads the metadata from
+		return armed and isinstance(path, str) and os.path.basename(path) == 'empty' and os.path.realpath(path) != os.path.realpath(folder)
+	if at == 'eacces_at_its_open':
+		real_open = os.open
+		monkeypatch.setattr(os, 'open', lambda path, *args, **kwargs: refused(path, errno.EACCES) if armed and isinstance(path, str) and os.path.realpath(path) == os.path.realpath(folder) else real_open(path, *args, **kwargs))
+	else:
+		real_listxattr, real_getxattr = os.listxattr, os.getxattr
+
+		def listing(path=None, *args, **kwargs):
+			if vaults(path):
+				return refused(path, errno.ENOENT) if at.endswith('listxattr') else ['user.note']
+			return real_listxattr(path, *args, **kwargs)
+		monkeypatch.setattr(os, 'listxattr', listing)
+		monkeypatch.setattr(os, 'getxattr', lambda path, *args, **kwargs: refused(path, errno.ENOENT) if vaults(path) else real_getxattr(path, *args, **kwargs))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert armed and len(seen) == 1 and code == 0, stdout
+	error = OSError(errno.EACCES if at == 'eacces_at_its_open' else errno.ENOENT, os.strerror(errno.EACCES if at == 'eacces_at_its_open' else errno.ENOENT), seen[0])
+	assert [said for said in stdout.splitlines() if said.startswith(('FAILED', 'WARNING'))] == [f'WARNING proj/empty: restored without all of its metadata: {error}'], stdout
+	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('at', ['a_batch_look', 'the_hand_over'])
+def test_a_look_that_cannot_look_at_the_restores_folder_says_its_own_error(job, tmp_path, capsys, monkeypatch, at):
+	# fails on 190298b (FAILED proj: the filesystem holding <target> changed while the restore ran (unmounted, or another mounted over
+	# it) ...): a look at the restore's folder (restore_moved(), one statx) that answers an error, EIO here, is taken as a move, as the
+	# folder is not known to be on the filesystem the restore began on; that verdict stays. From Task 15's fix round 8 the line says
+	# what was seen, the look's own error, and the summary's way on fits it: once the folder can be looked at again, run the same
+	# restore again, which copies everything again (a batch look's, before a sync cleared the marker's record), or with --accept to
+	# finish it (the hand-over's first look, after that)
+	backed_up(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	failing = []
+	place_identity = rv.place_identity
+
+	def looking(where):
+		if failing and isinstance(where, str) and os.path.realpath(where) == os.path.realpath(target):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), where)
+		return place_identity(where)
+	monkeypatch.setattr(rv, 'place_identity', looking)
+	if at == 'a_batch_look':
+		monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+		ran = at_the_copy(monkeypatch, 1, lambda: failing.append(True))
+	else:
+		ran = at_the_hand_over(monkeypatch, lambda: failing.append(True))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
+	error = OSError(errno.EIO, os.strerror(errno.EIO), target)
+	line = f'FAILED proj: {target} could not be looked at while the restore ran ({error}): what it changed since is not known to be on the disk it began on'
+	assert [said for said in stdout.splitlines() if said.startswith(('FAILED', 'WARNING'))] == [line], stdout
+	if at == 'a_batch_look':
+		assert stdout.splitlines()[-1] == f'What {target} holds is not known to be on disk: once {target} can be looked at again, run the same restore again, which copies everything again. {way_out(target, True)} {rv.unfinished_note(target)}'
+	else:
+		assert stdout.splitlines()[-1] == f'Once {target} can be looked at again, run the same restore again with --accept to finish it. {rv.unfinished_note(target)}'
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+def test_accept_whose_hand_over_finds_a_folder_gone_keeps_the_rest_with_the_failure_below(job, tmp_path, capsys, monkeypatch):
+	# fails on 190298b (Kept ... copied nothing, but not all of it is known to be on disk): --accept of an unfinished restore, whose
+	# proj/sub is removed as its hand-over starts. The folder fails as gone (R39), and from Task 15's fix round 8 the head says the
+	# result is kept with the failures below, where it said not all of it is known to be on disk, which a folder gone is not about
+	backed_up(job)
+	target = unfinished(job, tmp_path, capsys, monkeypatch)
+	gone = os.path.join(target, 'sub')
+	ran = at_the_hand_over(monkeypatch, lambda: shutil.rmtree(gone))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0', '--accept')
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
+	lines = stdout.splitlines()
+	assert lines[0] == f'Kept {target} as it is, restored from V0: gave 1 folders their own metadata, copied nothing, but with the failures below', stdout
+	error = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), gone)
+	assert lines[1:] == [f'FAILED proj/sub: gone from where the restore made it, with what was restored in it ({error}): restore it again into another folder, or move {target} aside and restore again'], stdout
+	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
 # the same on real disks (the test VM): a real mergerfs, a branch added and taken out through its control file, a loop disk unmounted
