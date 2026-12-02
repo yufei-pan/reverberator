@@ -294,7 +294,11 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (by reading) the entries put in place there if the disk goes in the moment between the batch's renames and its look. In the hand-over
   that ends every folder restore on a pool, the hand-over's own looks read no pool list, so a disk stacked over a pool's disk is judged only by the
   sync before the hand-over and the one after it: the folders' metadata written onto it between those two syncs is lost too, and the
-  restore says done (read from the code, Task 15's sixth fix round). It is the shape of Q23's
+  restore says done (read from the code, Task 15's sixth fix round). A restore run by a user other than root judges a place it is
+  refused a look at (EACCES) by the folder above it, as the claim recorded it (a folder on the way the user cannot search must not
+  fail a healthy restore), so a disk mounted at the restore's folder on a pool's disk after copies landed there and refusing that
+  user's look (a FUSE mount without allow_other) goes unseen even while it stays (read from the code, Task 15's sixth fix round's
+  re-read). It is the shape of Q23's
   approved entry ("A disk added through mergerfs's control file and taken out again between two of those looks"), reached by a mount in
   place of the control file, and the same one-batch window; the entry's words do not cover it, so widening them needs an OK. Options:
   (a) a known limitation, recommended: Q23's entry and its README line widened to "a disk added to the pool through its control file, or
