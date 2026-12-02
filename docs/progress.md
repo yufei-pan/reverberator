@@ -265,8 +265,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   it is still there (run in the VM for Q35's shape; the same path here, by reading). What is lost silently if the disk is taken away
   again before the next look: a folder the restore made in between that holds no copied file (it is on that disk, missing from the
   target, and the restore says done); the entries put in place on that disk, if it is taken away in the moment between the batch's
-  renames and its look; and in a hand-over (a restore in place), the folders' own metadata written between two of its looks, the
-  target's own in the moment just after its last look, the sync after failing the restore only while the mount is still there. A target that is itself a mount point, unmounted lazily
+  renames and its look; and in the hand-over that ends every folder restore (the folders' own metadata set, the marker removed), the
+  folders' metadata written between two of its looks, the target's own in the moment just after its last look, the sync after failing the restore only while the mount is still there. A target that is itself a mount point, unmounted lazily
   and mounted again at the same point, is seen on kernel 6.8 or later (Task 15's fourth fix round); before 6.8 it is Q34. Options: (a)
   a known limitation, recommended: the same shape as Q23 (a disk added to the pool and taken out between two looks), for the target
   itself; it needs a mount over the folder being restored into, made and undone within about 1,000 copies; one entry and a README
@@ -291,8 +291,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   and unmounted again before the next look, the restore's work in between lands on it. The VM run: each file copied there fails loudly
   at its batch's rename, just before the look (every entry but a folder is copied under a temporary name and renamed at each batch's
   end); what is lost silently is a folder made there that holds no copied file, missing from the pool when the restore says done, and
-  (by reading) the entries put in place there if the disk goes in the moment between the batch's renames and its look. In a restore in
-  place (a hand-over) on a pool, the hand-over's own looks read no pool list, so a disk stacked over a pool's disk is judged only by the
+  (by reading) the entries put in place there if the disk goes in the moment between the batch's renames and its look. In the hand-over
+  that ends every folder restore on a pool, the hand-over's own looks read no pool list, so a disk stacked over a pool's disk is judged only by the
   sync before the hand-over and the one after it: the folders' metadata written onto it between those two syncs is lost too, and the
   restore says done (read from the code, Task 15's sixth fix round). It is the shape of Q23's
   approved entry ("A disk added through mergerfs's control file and taken out again between two of those looks"), reached by a mount in
