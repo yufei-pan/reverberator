@@ -291,7 +291,10 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   and unmounted again before the next look, the restore's work in between lands on it. The VM run: each file copied there fails loudly
   at its batch's rename, just before the look (every entry but a folder is copied under a temporary name and renamed at each batch's
   end); what is lost silently is a folder made there that holds no copied file, missing from the pool when the restore says done, and
-  (by reading) the entries put in place there if the disk goes in the moment between the batch's renames and its look. It is the shape of Q23's
+  (by reading) the entries put in place there if the disk goes in the moment between the batch's renames and its look. In a restore in
+  place (a hand-over) on a pool, the hand-over's own looks read no pool list, so a disk stacked over a pool's disk is judged only by the
+  sync before the hand-over and the one after it: the folders' metadata written onto it between those two syncs is lost too, and the
+  restore says done (read from the code, Task 15's sixth fix round). It is the shape of Q23's
   approved entry ("A disk added through mergerfs's control file and taken out again between two of those looks"), reached by a mount in
   place of the control file, and the same one-batch window; the entry's words do not cover it, so widening them needs an OK. Options:
   (a) a known limitation, recommended: Q23's entry and its README line widened to "a disk added to the pool through its control file, or
