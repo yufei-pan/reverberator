@@ -266,6 +266,15 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   itself; it needs a mount over the folder being restored into, made and undone within about 1,000 copies; one entry and a README clause;
   (b) a stat of the folder before each copy's rename: about 1 us a copy, which narrows the window to the rename and does not close it.
   Nothing waits on it; the user did not ask for it.
+- **Q34.** On a kernel before 6.8, a disk of a pool unmounted lazily and mounted again at the same point during a restore is not seen
+  (round 0.55.7, Task 15, spec 6; raised by the re-read of its second fix round, 2026-12-02, read from the code). The remount reuses the
+  superblock the restore's open folder keeps alive, so its device number is the one the restore recorded; copies the pool put in the
+  bare mount point in between are hidden under the remounted disk, and the restore says done. On 6.8 or later the restore compares the
+  place's unique mount id too (Task 15's third fix round) and fails loudly; this host runs 7.0. Before 6.8 statx gives no unique mount id,
+  and mountinfo's ids are reused. Options: (a) a known limitation, recommended: one clause in the approved entry "Kernels before 6.8 and
+  the pool check" (it needs an older kernel and a disk unmounted and mounted again during a restore it runs); (b) read mountinfo's id at
+  the claim and at the sync as well (a reused id can still match, so it narrows the case and does not close it). Nothing waits on it;
+  the user did not ask for it.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
