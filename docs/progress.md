@@ -286,7 +286,7 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   ask for it.
 - **Q35.** A disk mounted at one of a pool's disks, or over the restore's folder on it, and unmounted again between two of a restore's
   looks, is not seen (round 0.55.7, Task 15, spec 6; raised by the re-read of its fourth fix round, 2026-12-02, read from the code; run
-  in the VM at its fifth fix round; narrowed by its seventh). A restore on a mergerfs pool looks at the pool and at the place of each of
+  in the VM at its fifth fix round; narrowed by its seventh and ninth). A restore on a mergerfs pool looks at the pool and at the place of each of
   its disks once per 1,000 copies and at its sync, and from its fifth fix round each such look also judges the disks it found there
   before. If a disk is mounted over one of the pool's disks, at a disk the pool lists that was not mounted at the start, or over the
   restore's folder on one of them, and unmounted again before the next look, the restore's work in between lands on it. The VM run: each
@@ -297,16 +297,18 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   list, a folder's copy on a pool's disk that a disk stacked over it hides between the sync before the hand-over and the one after gets
   none of its metadata, and comes back into the pool's view with the restore's own owner and mode once that disk is unmounted (from
   mergerfs's documented policies; not run); the same for a disk taken out through the control file after the sync before the hand-over
-  and added back before the sync after (the re-read of Task 15's seventh fix round, by reading). A restore run by a user other than root judges a place it is refused a look at (EACCES) by
-  the folder above it, as the claim recorded it (a folder on the way the user cannot search must not fail a healthy restore), so a disk
-  mounted at the restore's folder on a pool's disk after copies landed there and refusing that user's look (a FUSE mount without
-  allow_other) goes unseen even while it stays (read from the code, Task 15's sixth fix round's re-read). It is the shape of Q23's
+  and added back before the sync after (the re-read of Task 15's seventh fix round, by reading). For a restore run by a user other than root, a
+  place beyond a folder on a pool's disk that the user cannot search is judged by the mount table, which the restore reads at its start
+  and at each sync (Task 15's ninth fix round, after a design check; run in the VM): a disk mounted there, or at the restore's folder and
+  refusing that user's look (a FUSE mount without allow_other), is warned of when it is there at the start (Q36) and fails the restore at
+  its sync when it was mounted during the restore and is still there; one mounted there and unmounted again before the sync is not seen,
+  however many batches it stayed, as a batch's look cannot see past that folder (by reading). It is the shape of Q23's
   approved entry ("A disk added through mergerfs's control file and taken out again between two of those looks"), reached by a mount in
   place of the control file, and the same one-batch window; the entry's words do not cover it, so widening them needs an OK. Options:
   (a) a known limitation, recommended: Q23's entry and its README line widened to "a disk added to the pool through its control file, or
   mounted at a disk the pool lists or over the restore's folder on it, and taken out or unmounted again between two looks", saying what
-  is lost (what a batch put in place in the moment before its look, a hidden folder's metadata during the hand-over, and the refused
-  look); it needs an operator to mount and unmount a disk under a pool during a restore they run; (b) check every restored entry (Q23's
+  is lost (what a batch put in place in the moment before its look, a hidden folder's metadata during the hand-over, and, for a user other
+  than root, what went onto a disk mounted beyond a folder they cannot search and unmounted before the sync); it needs an operator to mount and unmount a disk under a pool during a restore they run; (b) check every restored entry (Q23's
   own other option: a look at the disk of each copy and each folder the restore makes, about a stat each). Nothing waits on it; the
   user did not ask for it.
 - **Q36.** A restore run by a user other than root, on a mergerfs pool, that cannot open its folder's place on one of the pool's disks
