@@ -259,13 +259,14 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 - **Q33.** A mount over a restore's target folder, undone within one batch of copies, is not seen (round 0.55.7, Task 15, spec 6;
   raised by its review, 2026-12-02, read from the code; narrowed by the VM run of its fifth fix round). A restore looks at its folder's
-  filesystem and mount once per 1,000 copies, at its sync, and just before the hand-over's last step. Copies are written under temporary
-  names and renamed at the end of each batch, just before its look, so a file copied while a disk is mounted over the target folder fails
-  loudly at its rename once the mount is gone, and the look fails the restore while it is still there (run in the VM for Q35's shape;
-  the same path here, by reading). What is lost silently if the disk is taken away again before the next look: a folder the restore made
-  in between that holds no copied file (it is on that disk, missing from the target, and the restore says done); and in a hand-over (a
-  restore in place), the folders' own metadata written between two of its looks, the target's own in the moment just after its last
-  look, the sync after failing the restore only while the mount is still there. A target that is itself a mount point, unmounted lazily
+  filesystem and mount once per 1,000 copies, at its sync, and just before the hand-over's last step. Every entry but a folder (files,
+  symlinks, special files) is copied under a temporary name and renamed at the end of its batch, just before the look, so an entry copied
+  while a disk is mounted over the target folder fails loudly at its rename once the mount is gone, and the look fails the restore while
+  it is still there (run in the VM for Q35's shape; the same path here, by reading). What is lost silently if the disk is taken away
+  again before the next look: a folder the restore made in between that holds no copied file (it is on that disk, missing from the
+  target, and the restore says done); the entries put in place on that disk, if it is taken away in the moment between the batch's
+  renames and its look; and in a hand-over (a restore in place), the folders' own metadata written between two of its looks, the
+  target's own in the moment just after its last look, the sync after failing the restore only while the mount is still there. A target that is itself a mount point, unmounted lazily
   and mounted again at the same point, is seen on kernel 6.8 or later (Task 15's fourth fix round); before 6.8 it is Q34. Options: (a)
   a known limitation, recommended: the same shape as Q23 (a disk added to the pool and taken out between two looks), for the target
   itself; it needs a mount over the folder being restored into, made and undone within about 1,000 copies; one entry and a README
@@ -288,13 +289,14 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   copies and at its sync, and from its fifth fix round each such look also judges the disks it found there before. If a disk is mounted
   over one of the pool's disks, at a disk the pool lists that was not mounted at the start, or over the restore's folder on one of them,
   and unmounted again before the next look, the restore's work in between lands on it. The VM run: each file copied there fails loudly
-  at its batch's rename, just before the look (copies are written under temporary names and renamed at each batch's end); what is lost
-  silently is a folder made there that holds no copied file, missing from the pool when the restore says done. It is the shape of Q23's
+  at its batch's rename, just before the look (every entry but a folder is copied under a temporary name and renamed at each batch's
+  end); what is lost silently is a folder made there that holds no copied file, missing from the pool when the restore says done, and
+  (by reading) the entries put in place there if the disk goes in the moment between the batch's renames and its look. It is the shape of Q23's
   approved entry ("A disk added through mergerfs's control file and taken out again between two of those looks"), reached by a mount in
   place of the control file, and the same one-batch window; the entry's words do not cover it, so widening them needs an OK. Options:
   (a) a known limitation, recommended: Q23's entry and its README line widened to "a disk added to the pool through its control file, or
   mounted at a disk the pool lists or over the restore's folder on it, and taken out or unmounted again between two looks", saying what
-  is lost (folders that hold no copied file); it needs an operator to mount and unmount a disk under a pool within about 1,000 copies of
+  is lost (folders that hold no copied file, and what a batch put in place in the moment before its look); it needs an operator to mount and unmount a disk under a pool within about 1,000 copies of
   a restore they run; (b) check every restored entry (Q23's own other option: a look at the disk of each copy and each folder the restore
   makes, about a stat each). Nothing waits on it; the user did not ask for it.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
