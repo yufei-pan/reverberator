@@ -2025,6 +2025,22 @@ def nearest_existing_folder(branch:str, rel:str) -> str:
 			return folder
 	return branch
 
+def lies_below(path:str, folder:str) -> bool:
+	'''
+	Whether path lies strictly below folder, by their text alone (both absolute and normal, as the mount table and
+	nearest_existing_folder() give them; a symlink on the way is not followed): what tells a mount point beyond the nearest
+	folder a user other than root could look at (open_restore_disks(), sync_restore()). folder may be / or end with one.
+
+	Examples:
+		>>> lies_below('/mnt/disk1/out/deep', '/mnt/disk1/out'), lies_below('/mnt/disk1/out', '/mnt/disk1/out')
+		(True, False)
+		>>> lies_below('/mnt/disk1/outer', '/mnt/disk1/out'), lies_below('/mnt/disk1', '/mnt/disk1/out')
+		(False, False)
+		>>> lies_below('/mnt/disk1', '/'), lies_below('/', '/'), lies_below('/mnt/disk1/out', '/mnt/disk1/')
+		(True, False, True)
+	'''
+	return path != folder and path.startswith(folder.rstrip('/') + '/')
+
 # the units of vault work open now (VaultUnit), each by the thread that opened it and its job vault: {(thread id,
 # vault_unit_key()): VaultUnit}. A unit is opened, synced and closed on one thread, and each job's backuper runs on a
 # thread of its own, so two jobs' units never meet here
@@ -18365,7 +18381,8 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 	(restore_entry() says when each is written and dropped). made, that a restore made target (this run, or the one whose
 	marker this carries on), is recorded ("made": true). The marker's name is made durable with it: target is fsynced after
 	the rename, and with new (the first marker of the run that made target) target's parent too, so a crash after the first
-	copy finds the marker; on a pool a branch the user cannot open is passed over for denied (fsync_vault_folder()).
+	copy finds the marker; on a pool a branch the user cannot open is passed over for denied (fsync_vault_folder()), which a
+	restore's caller syncs through its handles or says (sync_denied_folders()).
 	'''
 	marker = os.path.join(target, RESTORE_MARKER_NAME)
 	temp = partial_copy_path(marker)
@@ -18567,7 +18584,9 @@ def claim_restore_target(target:str, check = None) -> int:
 # sync_restore() to look at each one the pool no longer lists; empty off a pool; denied, the places in passed that were left out because
 # the restoring user could not open them (warned of, unless a handle is of the filesystem they are on), not because their handle failed
 # (a sync fails with that), which the looks for a disk the pool no longer lists, and for one unmounted or replaced since, do not pass
-# over; pool, the mount point of the pool the claim found, whose list each batch look reads again (restore_look()), None off a pool or when
+# over; a place beyond a folder the user cannot search, on a mount the mount table names below that folder which the user cannot look
+# at, is one of them, warned of by that mount's name (open_restore_disks()); pool, the mount point of the pool the claim found, whose
+# list each batch look reads again (restore_look()), None off a pool or when
 # the disks could not be listed; seen, {the branch as the pool listed it: the identity (place_identity()) of the nearest existing
 # folder at the folder's place on it when a look first found it there, None when that could not be looked at, BRANCH_ABSENT while
 # the branch was not there} of each branch a look listed that the claim did not (the claim's are in held), filled by restore_look() for
@@ -18599,7 +18618,10 @@ def open_restore_disks(folder:str, fd:int, report:RestoreReport, rel:str) -> Res
 	disk whose branches lead to two filesystems has two. A branch not there is passed over (BRANCH_ABSENT): nothing can land
 	on it while it is not there, each batch look (one that reads the pool) looks at it again and records its identity once it
 	is (restore_look()), and one still not there at a sync is judged as one the pool added since. A place the user can go through
-	but not read (mode 0711) is opened as the branch itself, as 0.55.4 did, while the place is on its filesystem. One the
+	but not read (mode 0711) is opened as the branch itself, as 0.55.4 did, while the place is on its filesystem. A place
+	beyond a folder the user cannot search is on the filesystem of the nearest folder the user can look at, unless the mount
+	table (vault_disks(), read anyway) names for it a mount below that folder: then a look at that mount refused (EACCES)
+	makes it a place the user cannot open, named by that mount, and any other answer keeps the folder. One the
 	restoring user cannot open is left out: a warning naming it, once per restore (report.cannot_sync()), unless its
 	place is on a filesystem another branch's handle is of, which syncs it. One that fails to open otherwise keeps that
 	OSError, for its syncs to fail with. .handles
@@ -18637,6 +18659,17 @@ def open_restore_disks(folder:str, fd:int, report:RestoreReport, rel:str) -> Res
 	for disk, held, branch in disks:
 		there.add((branch, held))
 		place = nearest_existing_folder(branch, os.path.relpath(held, branch))
+		if lies_below(disk, place):
+			# the mount table names, for the place, a mount beyond the nearest folder the user could look at (never so for root on a
+			# sane layout): the place is on that mount's filesystem, not on place's. Refused a look at it (a folder on the way the
+			# user cannot search, or a mount that refuses the user), it is a place the user cannot open, named by that mount, so no
+			# handle of the filesystem above is kept in its name; any other answer keeps place, as before
+			try:
+				os.stat(disk)
+			except OSError as e:
+				if e.errno == errno.EACCES:
+					denied.append((held, disk, e))
+					continue
 		opened = None
 		try:
 			try:
@@ -18690,6 +18723,34 @@ def close_restore_disks(disks, fd:int) -> None:
 	for _, handle in disks.handles if disks is not None and isinstance(disks.handles, list) else ():
 		if isinstance(handle, int) and handle != fd:
 			os.close(handle)
+
+def sync_denied_folders(disks:RestoreDisks, denied:list, report:RestoreReport, rel:str) -> None:
+	'''
+	Write out, or say, what write_restore_marker() could not sync by its path on a pool's branch: denied is its list of (the
+	folder on a branch, error), the restore's folder or, with its first marker, the folder holding it, that the user cannot
+	open. One whose place the claim recorded on a filesystem a handle is of (disks.found: an identity whose st_dev is in
+	disks.devs; the folder holding it with it, which the restore made there) is on that filesystem, as the mount table named
+	no mount beyond the nearest folder the user could look at there (open_restore_disks()): one syncfs of that handle, named
+	by its disk, writes it out, and only its failure is said (report.cannot_sync(), with that error). Any other is said with
+	the error its open met, as before. Nothing is done for an empty list; else one fstat of each handle, to find the one.
+	'''
+	records = {os.path.dirname(held): then for held, then in disks.found.items()}
+	records.update(disks.found)
+	covered = {}
+	for folder, error in denied:
+		then = records.get(folder)
+		if isinstance(then, tuple) and then[0] in disks.devs:
+			covered.setdefault(then[0], []).append(folder)
+		else:
+			report.cannot_sync(rel, folder, error)
+	for disk, handle in disks.handles if covered else ():
+		folders = covered.get(os.fstat(handle).st_dev, ()) if isinstance(handle, int) else ()
+		try:
+			if folders:
+				syncfs_fd(handle, disk)
+		except OSError as e:
+			for folder in folders:
+				report.cannot_sync(rel, folder, e)
 
 class RestoreStopped(Exception):
 	'''
@@ -18746,11 +18807,11 @@ def place_replaced(held:str, branch:str, then) -> 'str | None':
 	otherwise (EIO; its own error, which nearest_existing_folder()'s isdir() would pass over to judge the folder above it, on another
 	filesystem when the place is a mount of its own; or EPERM, a look an NFS server or a FUSE daemon refuses, statx_unique()), or
 	could not be looked at then (None) and can now. An EACCES at the place (by errno: Python raises PermissionError for EPERM too)
-	is judged by the nearest existing folder, as the claim's isdir() recorded it: on a local filesystem it is a folder on the way
-	the user cannot search, and the place is judged as that folder was when the claim or the look recorded it. A disk that refuses
-	the user (FUSE without allow_other, an LSM), mounted at the place or at a folder on the way to it during the restore, is judged
-	by the folder above it too, so it goes unseen while it stays; copies made into it after it was mounted fail with their own
-	error.
+	is judged by the nearest existing folder, as the claim's isdir() recorded it: a folder on the way the user cannot search, or a
+	mount at the place or on the way that refuses the user (FUSE without allow_other, an LSM), and the place is judged as that
+	folder was when the claim or the look recorded it. That says nothing of a mount beyond that folder, which no look of the
+	user's can see: the mount table tells it, at the claim (open_restore_disks()) and at the sync (sync_restore()), not here,
+	which reads none, so a batch look leaves a disk mounted there during the restore to the sync.
 	'''
 	if then is BRANCH_ABSENT:
 		return None
@@ -18888,9 +18949,9 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 	judged by the folder above it, fails it, saying so, and so does one that could not be looked at when the claim or the look listed it and can now; a line a look
 	said already (restore_look(), which stopped the walk there) is not said again, the sync failing all the same. A branch whose
 	place is reached as it was is judged by the pool's list (its folder there, under a folder on the way the user cannot search,
-	EACCES, is passed over when recorded on a filesystem a handle is of: judged as that folder was when the claim or the look
-	recorded it; a disk that refuses the user, mounted at the place or at a folder on the way to it during the restore, goes
-	unseen so while it stays), as is one
+	EACCES, is passed over when recorded on a filesystem a handle is of and the mount table, read for the pool's list, names no
+	mount for it below the nearest folder the user can look at: what landed there is on the filesystem the handle syncs; a disk
+	mounted there during the restore, which the user cannot look at, fails it, saying it cannot be told), as is one
 	whose branch was not there at the claim nor at any look since (BRANCH_ABSENT: the branch itself not there, its own folder
 	removed or a disk's mount point not made yet, which a pool keeps listing), which has nothing to be judged by. One the pool
 	added since, or a look listed on a filesystem no handle is of, whose folder is there now (os.stat()) on a filesystem no
@@ -18997,12 +19058,12 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 					# nothing can have landed there
 					continue
 				except OSError as e:
-					if e.errno == errno.EACCES and isinstance(found.get(held), tuple) and found[held][0] in disks.devs:
+					if e.errno == errno.EACCES and isinstance(found.get(held), tuple) and found[held][0] in disks.devs and not lies_below(disk, nearest_existing_folder(placed[held], os.path.relpath(held, placed[held]))):
 						# a folder on the way the user cannot search, at a place place_replaced() judged by the nearest existing folder
-						# and found as the claim or the look recorded it, on a filesystem a handle is of, which syncs what landed under it:
-						# judged as that folder was. One a look recorded on a filesystem no handle is of (a disk that joined) keeps the
-						# line. A disk that refuses the user, mounted at the place or at a folder on the way to it during the restore,
-						# goes unseen so while it stays (copies made into it after it was mounted fail with their own error)
+						# and found as the claim or the look recorded it, on a filesystem a handle is of, and the mount table names no
+						# mount beyond that folder (disk, the one it names for the place now): what landed there is on the filesystem the
+						# handle syncs. One a look recorded on a filesystem no handle is of (a disk that joined, R41), and one beyond whose
+						# folder the table names a mount now (made during the restore; the user cannot look at it), keep the line
 						continue
 					# whether it holds the folder cannot be told: counted as holding it
 					line = f'it cannot be told whether {held} is on the disk {placed.get(held, disk)}: {e}'
@@ -19132,8 +19193,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		try:
 			report.marker = write_restore_marker(target, os.path.basename(job_vault), rel, version, unset, unsynced=unsynced, recopy=recopy, made=report.made, new=new, denied=denied)
 		finally:
-			for folder, error in denied:
-				report.cannot_sync(rel, folder, error)
+			# its folders on a branch the user cannot open by their path: through the claim's handle of their filesystem, or said
+			sync_denied_folders(disks, denied, report, rel)
 		written = unset
 		# copies not known to be on disk are copied again by a run again
 		report.record = (unsynced, recopy)
@@ -19529,8 +19590,7 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 				with contextlib.suppress(OSError):
 					os.unlink(os.path.join(target, RESTORE_MARKER_NAME))
 					report.marker = None
-			for folder, error in denied:
-				report.cannot_sync(rel, folder, error)
+			sync_denied_folders(disks, denied, report, rel)
 			return
 		try:
 			# its own looks, from its first folder and again just before the target's own step
