@@ -84,7 +84,9 @@ Task 9 (that record kept across a restart, 8d3f2ed..8310b8d) built, reviewed and
 built, reviewed and fixed. Task 11 (a paused inner disk looked for on each disk of a pool, 74aac91..744c7e9) built,
 reviewed and fixed. Task 12 (the inner mount set out of the root's record, 1fdbdd6..7471c35)
 built, reviewed and fixed. Task 13 (every mount table the monitor reads feeds the set, adfc068..b69e5dd) built,
-reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version) building (its fourth, small fix round next). Then Tasks 15 to 20. The build's questions Q28 to Q32 are decided (chief's
+reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version, 70c40fa..8eb819b) built, reviewed,
+redesigned after a step back (the batch reads the root once, and that reading is the record and the row) and fixed. Task 15 (a
+restore's look, once per batch of copies) building. Then Tasks 16 to 20. The build's questions Q28 to Q32 are decided (chief's
 decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
