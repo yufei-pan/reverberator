@@ -15,6 +15,8 @@ by the filesystem the claim found at their place, whether a handle is of the one
 --accept's walk and hand-over, look at the folder's filesystem before the first folder they write in and once per that many folders
 after.
 '''
+import contextlib
+import ctypes
 import errno
 import json
 import os
@@ -22,12 +24,13 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 import pytest
 import reverberator as rv
 from tests.harness import create_job, seed_monitor, run_backup, write_rule
 from tests.scratch_images import LoopImage, needs_ext4, needs_mount, SCRATCH, ScratchTmpfs
-from tests.test_pool_writer import needs_mergerfs, real_pool
+from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
 
 @pytest.fixture(autouse=True)
@@ -465,8 +468,9 @@ def test_a_disk_that_joined_the_pool_after_the_claim_fails_the_restore_and_a_run
 @pytest.mark.unit
 def test_a_disk_mounted_onto_a_listed_branchs_folder_after_the_claim_fails_the_restore(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
 	# named as unmounted or replaced by the branch, from Task 15's fix round 2 (spec 6: each place judged by its own filesystem, one rule
-	# for the claim's and a look's), where e456ade named the disk mounted there as one that joined: the copies made before the mount are
-	# under it, out of the pool's view, and those after are on a disk no handle is of
+	# for the claim's and a look's), where e456ade named the disk mounted there as one that joined. The mount is made as the first copy
+	# starts, before it, and the copies go to the folder under the pool's mount point (FakePool routes none to a branch): what fails the
+	# restore is the sync's look at the branch's place alone, on another filesystem than the claim found there
 	backed_up(job)
 	# two branches that are folders of the root filesystem at the claim, which names one disk for both
 	fake_pool.add(str(tmp_path / 'pool'), ['one', 'two'])
@@ -769,6 +773,12 @@ def filesystem_line(folder):
 		'it changed since is not on the disk it began on')
 
 
+def moved_recopy_line(target):
+	# from Task 15's fix round 3: after a move the summary says to run again only once the folder is back, where the claim's marker is (a
+	# run now would start afresh on the filesystem at its path); 9794879 said to run it again
+	return f'What {target} holds is not known to be on disk: once {target} is on its own filesystem again, run the same restore again, which copies everything again'
+
+
 def left_line(branch):
 	return f'FAILED proj: the disk {branch} left the pool while the restore ran: what was restored onto it is no longer in the pool'
 
@@ -800,7 +810,7 @@ def test_a_restore_whose_folder_changes_filesystem_fails(job, tmp_path, capsys, 
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
 	# the handle of the claim is synced all the same, once: nothing is handed over
 	assert errseq.synced()[backup_syncs:] == [(target + '.under', 0)]
-	assert f'What {target} holds is not known to be on disk: run the same restore again, which copies everything again' in stdout
+	assert moved_recopy_line(target) in stdout
 	# nothing is written by the folder's path onto the filesystem mounted over it: the marker there is the claim's, copied as it was, and
 	# the claim's own (under it) says what a run again needs
 	assert marker_bytes(other_filesystem) == marker_bytes(target + '.under') and marker_of(target + '.under').get('unsynced') is True
@@ -929,7 +939,7 @@ def test_a_branch_whose_disk_was_unmounted_lazily_fails_the_restore(job, tmp_pat
 	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
 	failed = [line for line in stdout.splitlines() if line.startswith('FAILED')]
 	if listed:
-		assert len(failed) == 1 and failed[0].startswith('FAILED proj: the disk ') and failed[0].endswith(' was unmounted, or another mounted in its place, while the restore ran: what was restored onto it is not known to be on disk'), failed
+		assert len(failed) == 1 and failed[0].startswith('FAILED proj: the disk ') and failed[0].endswith(' was unmounted, or another mounted at it or at a folder on it, while the restore ran: what was restored onto it is not known to be on disk'), failed
 	else:
 		assert failed == [left_line(branches['two'])]
 	assert marker_of(target).get('recopy') == 'sync failed'
@@ -954,7 +964,7 @@ def test_a_branch_the_user_could_not_open_that_leaves_the_pool_fails_the_restore
 
 
 def unmounted_line(branch):
-	return f'FAILED proj: the disk {branch} was unmounted, or another mounted in its place, while the restore ran: what was restored onto it is not known to be on disk'
+	return f'FAILED proj: the disk {branch} was unmounted, or another mounted at it or at a folder on it, while the restore ran: what was restored onto it is not known to be on disk'
 
 
 @pytest.mark.unit
@@ -1062,7 +1072,8 @@ def test_a_restore_whose_folder_changes_filesystem_while_it_syncs_fails(job, tmp
 @pytest.mark.unit
 @pytest.mark.parametrize('when', ['before the first sync', 'while it syncs'])
 def test_accept_on_a_folder_that_changed_filesystem_fails_and_changes_nothing(job, tmp_path, capsys, monkeypatch, errseq, other_filesystem, when):
-	# fails on 2f38564 for 'while it syncs': --accept finds the restore's folder on another filesystem
+	# pin: both cases pass on e456ade (fix round 2's base), whose --accept said the moved line as it reads now; 'while it syncs' failed
+	# on 2f38564. --accept finds the restore's folder on another filesystem
 	# than its claim's (a lazy unmount, or another mounted over it): it fails with that line and hands nothing over; nothing is written
 	# onto the other filesystem, and the marker on the claim's stays as it was, with no record of the failed sync (README, restore)
 	backed_up(job)
@@ -1957,7 +1968,7 @@ def test_a_restore_whose_folder_moves_stops_at_the_next_look(job, tmp_path, caps
 	assert len(made) == 2, made
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
 	assert errseq.synced()[backup_syncs:] == [(target + '.under', 0)]
-	assert f'What {target} holds is not known to be on disk: run the same restore again, which copies everything again' in stdout
+	assert moved_recopy_line(target) in stdout
 	assert marker_bytes(other_filesystem) == marker_bytes(target + '.under') and marker_of(target + '.under').get('unsynced') is True
 
 
@@ -2142,6 +2153,8 @@ def test_accept_whose_folder_moves_as_its_hand_over_starts_stops_before_its_firs
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
 	assert stdout.splitlines()[0].startswith(f'Did not keep {target} as it is')
 	assert marker_bytes(target + '.under') == before and marker_bytes(other_filesystem) == before
+	# and says how to finish it once the folder is back (from Task 15's fix round 3: 9794879 gave no such line)
+	assert stdout.splitlines()[-1] == f'Once {target} is on its own filesystem again, run the same restore again with --accept to finish it. {rv.unfinished_note(target)}'
 
 
 @pytest.mark.unit
@@ -2169,8 +2182,9 @@ def test_a_restore_whose_folder_moves_in_its_hand_over_stops_at_the_next_look(jo
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
 	assert marker_bytes(other_filesystem) == marker_bytes(target + '.under')
 	assert 'unsynced' not in marker_of(target + '.under') and 'recopy' not in marker_of(target + '.under')
-	if when == 'among_its_folders':
-		assert stdout.splitlines()[-1] == f'Once {target} is on its own filesystem again, run the same restore again with --accept to finish it. {rv.unfinished_note(target)}'
+	# the summary says how to finish it once the folder is back, stopped at the first look too (from Task 15's fix round 3: 9794879 gave
+	# as_it_starts no such line)
+	assert stdout.splitlines()[-1] == f'Once {target} is on its own filesystem again, run the same restore again with --accept to finish it. {rv.unfinished_note(target)}'
 	# the mount over it undone
 	os.unlink(target)
 	os.rename(target + '.under', target)
@@ -2183,7 +2197,8 @@ def test_a_restore_whose_folder_moves_in_its_hand_over_stops_at_the_next_look(jo
 
 @pytest.mark.unit
 def test_a_restore_whose_folder_a_look_found_moved_fails_its_sync_though_it_is_back(job, tmp_path, capsys, monkeypatch, errseq, other_filesystem):
-	# pin: Task 15's Calls to confirm 4, report.moved kept (on b041372, as the moved line read then). Another filesystem is mounted over
+	# Task 15's Calls to confirm 4, report.moved kept: it passed on b041372, and fails on e456ade by the moved line's wording alone, as the
+	# other wording tests do (on 9794879 by the summary's "once ... on its own filesystem again" alone). Another filesystem is mounted over
 	# the restore's folder as its second copy starts, the look after that batch finds it there and stops the restore, and the mount is
 	# undone as the sync begins: the folder is on the claim's filesystem again, but the copy made meanwhile landed on the other one. The
 	# sync fails all the same: the marker the claim wrote stays, saying its copies are not known to be on disk, and nothing is handed over
@@ -2208,7 +2223,7 @@ def test_a_restore_whose_folder_a_look_found_moved_fails_its_sync_though_it_is_b
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
 	assert handing == []
 	assert marker_of(target).get('unsynced') is True
-	assert f'What {target} holds is not known to be on disk: run the same restore again, which copies everything again' in stdout
+	assert moved_recopy_line(target) in stdout
 
 
 @pytest.mark.unit
@@ -2244,7 +2259,7 @@ def test_a_disk_a_look_listed_is_judged_at_the_sync_by_the_filesystem_that_look_
 @pytest.mark.unit
 @pytest.mark.parametrize('then', ['with_the_folder_under_it', 'without_the_folder', 'taken_out'])
 def test_a_branch_whose_disk_was_unmounted_lazily_onto_another_branchs_filesystem_fails_the_restore(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, then):
-	# fails on e456ade (says done): branch two's disk held the restore's folder at the claim, a copy landed on it, and then it was
+	# fails on e456ade (says done): branch two's disk held the restore's folder at the claim, and then it was
 	# unmounted lazily, its bare mount point a folder of the filesystem branch one is on (a pool with a branch on the root filesystem,
 	# its disks mounted under /mnt). While the pool still lists it, the folder the pool made under the bare mount point, or the mount
 	# point without it, is on a filesystem a handle is of, which e456ade took for synced by that handle; taken out of the pool too, its
@@ -2267,6 +2282,187 @@ def test_a_branch_whose_disk_was_unmounted_lazily_onto_another_branchs_filesyste
 	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [left_line(branches['two']) if then == 'taken_out' else unmounted_line(branches['two'])]
 	assert marker_of(target).get('recopy') == 'sync failed'
+
+
+# ---- Task 15's fix round 3: a place is told by its identity, (st_dev, the unique mount id) from 6.8 (R30); a branch not there when the
+# claim or a look listed it has none, and is judged as a branch the pool lists since; a place that cannot be looked at says so
+
+# whether this kernel gives unique mount ids (6.8 on), read before any test patches statx: before, a place is told by its st_dev alone
+UNIQUE_MOUNT_IDS = rv.statx_mount('/') is not None
+
+
+def mounted_again(monkeypatch, mount):
+	'''
+	What runs to unmount the disk at mount (a fake disk's mount point) lazily and mount it again at the same point: from then on statx of
+	any path at or under mount reports another unique mount id, its st_dev the same, as the remount reuses the superblock a restore's
+	handle keeps alive (or the block device names it). A stand-in for libc's statx, around the real one; os.stat() sees no change.
+	'''
+	real = rv.LIBC_STATX
+	done = []
+
+	def statx(dirfd, path, flags, mask, buffer):
+		result = real(dirfd, path, flags, mask, buffer)
+		if result == 0 and done and path:
+			place = os.path.realpath(os.fsdecode(path))
+			if place == mount or place.startswith(mount + os.sep):
+				mount_id = int.from_bytes(buffer.raw[144:152], sys.byteorder) + 1
+				ctypes.memmove(ctypes.addressof(buffer) + 144, mount_id.to_bytes(8, sys.byteorder), 8)
+		return result
+	monkeypatch.setattr(rv, 'LIBC_STATX', statx)
+	return lambda: done.append(True)
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(not UNIQUE_MOUNT_IDS, reason='needs unique mount ids (a kernel of 6.8 or later): before, a place is told by its st_dev alone')
+def test_a_branch_whose_disk_was_mounted_again_at_its_place_fails_the_restore(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# fails on 9794879 (says done): branch two's disk held the restore's folder at the claim, and as the first copy starts it is unmounted
+	# lazily and mounted again at the same point, which keeps its st_dev: what the pool put in its bare mount point meanwhile is hidden
+	# under it, out of the pool's view. A stand-in for statx gives every path on that disk another unique mount id from then on. Each
+	# place is told by its st_dev and its mount (R30): it fails as unmounted, named by its branch
+	backed_up(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
+	target = os.path.join(out, 'proj')
+	os.makedirs(os.path.join(branches['two'], 'out', 'proj'))
+	ran = at_the_first_copy(monkeypatch, mounted_again(monkeypatch, os.path.dirname(branches['two'])))
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: None)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [unmounted_line(branches['two'])]
+	assert marker_of(target).get('recopy') == 'sync failed'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('holds', [False, True], ids=['without_the_folder', 'with_the_folder'])
+def test_a_branch_not_there_at_the_claim_that_comes_on_a_handles_filesystem_is_synced(job, tmp_path, capsys, monkeypatch, fake_pool, holds):
+	# fails on 9794879 (FAILED, was unmounted): the pool lists branch two, whose folder is not there at the claim (mergerfs keeps listing a
+	# branch whose folder was removed, as the VM probe of fix round 2 saw), so the claim opens nothing there and has nothing to judge it
+	# by. As the first copy starts the folder is made again on the filesystem branch one's handle is of, with the restore's folder or
+	# without, as a copy may land there: the sync judges it as a branch the pool lists since, synced through that handle
+	backed_up(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
+	os.rmdir(branches['two'])
+	ran = at_the_first_copy(monkeypatch, lambda: os.makedirs(os.path.join(branches['two'], 'out', 'proj') if holds else branches['two']))
+	synced = []
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: synced.append(os.fstat(fd).st_ino))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and (code, err) == (0, ''), stdout
+	assert 'FAILED' not in stdout and 'WARNING' not in stdout
+	# the one filesystem both are on, through branch one's handle, before the hand-over and after
+	assert synced == [os.lstat(branches['one']).st_ino] * 2
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('then', ['still_listed', 'taken_out'])
+@pytest.mark.parametrize('listed_by', ['the_claim', 'a_look'])
+def test_a_branch_the_pool_lists_whose_folder_is_not_there_is_passed_over(job, tmp_path, capsys, monkeypatch, fake_pool, listed_by, then):
+	# fails on 9794879 (FAILED, was unmounted, or left the pool): a pool lists a branch whose folder is not there (removed, as a missing
+	# disk's empty mount point can be: real mergerfs keeps listing it), at the claim or from the look after the first batch, and still
+	# at the sync or taken out of the list before it. Nothing can land on it, and the whole tree is on branch one: the restore is done,
+	# as off that branch. 9794879 failed every such restore at its sync, run again or not
+	backed_up(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
+	target = os.path.join(out, 'proj')
+	pool = str(tmp_path / 'pool')
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	gone = branches['two']
+	if listed_by == 'the_claim':
+		os.rmdir(gone)
+	else:
+		fake_pool.leave(pool, gone)
+		os.rmdir(gone)
+		at_the_first_copy(monkeypatch, lambda: fake_pool.come_back(pool, gone))
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: None)
+	ran = syncing_once_then(monkeypatch, lambda: fake_pool.leave(pool, gone) if then == 'taken_out' else None)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and (code, err) == (0, ''), stdout
+	assert (gone in fake_pool.read(pool)) == (then == 'still_listed')
+	assert 'FAILED' not in stdout and 'WARNING' not in stdout
+	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+def test_a_branch_whose_folder_goes_during_the_restore_fails_it_and_a_run_again_finishes(job, tmp_path, capsys, monkeypatch, fake_pool):
+	# the folder of branch two, there at the claim, is removed as the first copy starts (its disk unmounted and the mount point removed,
+	# say; the pool keeps listing it): copies may have landed there and gone with it, so the sync fails it as unmounted (as on 9794879,
+	# but for the line's words). The run again finds no branch there at its claim, judges it as a branch the pool lists since, and
+	# finishes (fails on 9794879: every run after failed the same)
+	backed_up(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
+	target = os.path.join(out, 'proj')
+	ran = at_the_first_copy(monkeypatch, lambda: os.rmdir(branches['two']))
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: None)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [unmounted_line(branches['two'])]
+	assert marker_of(target).get('recopy') == 'sync failed'
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('what', ['its_folder', 'its_branch'])
+def test_a_place_that_cannot_be_looked_at_at_the_sync_fails_the_restore_saying_so(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, what):
+	# fails on 9794879 (named as a disk that joined the pool, or as one unmounted): branch two held the restore's folder at the claim, and
+	# from the first copy on a look at its folder there (its_folder), or at anything on the branch (its_branch: stat and statx), fails
+	# with EIO, a disk failing. Whether that place is still on the disk the claim found cannot be told: the restore fails, saying so
+	backed_up(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
+	held = os.path.join(branches['two'], 'out', 'proj')
+	os.makedirs(held)
+	broken = held if what == 'its_folder' else branches['two']
+	failing = []
+
+	def under(path):
+		place = os.path.realpath(os.fsdecode(path))
+		return failing and (place == broken or (what == 'its_branch' and place.startswith(broken + os.sep)))
+	real_stat, real_statx = os.stat, rv.LIBC_STATX
+
+	def looking(path, *args, **kwargs):
+		if not isinstance(path, int) and under(path):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_stat(path, *args, **kwargs)
+
+	def statx(dirfd, path, flags, mask, buffer):
+		if path and what == 'its_branch' and under(path):
+			ctypes.set_errno(errno.EIO)
+			return -1
+		return real_statx(dirfd, path, flags, mask, buffer)
+	monkeypatch.setattr(os, 'stat', looking)
+	monkeypatch.setattr(rv, 'LIBC_STATX', statx)
+	ran = at_the_first_copy(monkeypatch, lambda: failing.append(True))
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: None)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
+	error = OSError(errno.EIO, os.strerror(errno.EIO), broken)
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [f'FAILED proj: it cannot be told whether {held} is on the disk {branches["two"]}: {error}']
+
+
+@pytest.mark.unit
+def test_a_restore_stopped_by_its_pool_list_whose_folder_then_moves_says_to_run_again_once_it_is_back(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# the pool's list cannot be read at the look after the first batch (the walk stops, a failure a run again may fix), and another
+	# filesystem is mounted over the restore's folder as the sync after the stop runs. The claim's marker still says its copies are not
+	# known to be on disk, so the summary's line is the one that says a run again copies everything again, never the walk's stop line
+	# ("go on") or --accept; from Task 15's fix round 3 it says to run it once the folder is back, where that marker is, as a run now
+	# would start afresh on the filesystem at its path (fails on 9794879 by that alone)
+	backed_up(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one']})
+	target = os.path.join(out, 'proj')
+	pool = os.path.realpath(str(tmp_path / 'pool'))
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	made = at_the_copy(monkeypatch, 1, lambda: fake_pool.unreadable(pool, errno.EIO))
+
+	def moving():
+		fake_pool.unreadable_pools.pop(pool)
+		mounted_over(target, other_filesystem)()
+	ran = syncing_once_then(monkeypatch, moving)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and len(made) == 1 and code == rv.EXIT_COMMAND_FAILED, stdout
+	error = OSError(errno.EIO, os.strerror(errno.EIO), os.path.join(pool, '.mergerfs'))
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [unlisted_line(pool, error), filesystem_line(target)]
+	assert stdout.splitlines()[-1] == f'{moved_recopy_line(target)}. {way_out(target, True)} {rv.unfinished_note(target)}'
+	assert 'stopped before it finished' not in stdout and '--accept' not in stdout
+	assert marker_of(target + '.under').get('unsynced') is True
 
 
 # the same on real disks (the test VM): a real mergerfs, a branch added and taken out through its control file, a loop disk unmounted
@@ -2397,3 +2593,87 @@ def test_accept_on_a_loop_disk_unmounted_lazily_ends_at_its_first_look(job, tmp_
 	assert cleared == []
 	assert stdout.splitlines()[0].startswith(f'Did not keep {target} as it is')
 	assert sorted(os.listdir(target)) == ['sub'] and os.listdir(os.path.join(target, 'sub')) == []
+
+
+@contextlib.contextmanager
+def a_real_pool(tmp_path, branches):
+	'''A real mergerfs at tmp_path/pool over branches (folders), with the pool tests' options (category.create=pfrd); its mount point.'''
+	pool = str(tmp_path / 'pool')
+	os.makedirs(pool)
+	subprocess.run(['mergerfs', ':'.join(str(branch) for branch in branches), pool, '-o', MERGERFS_OPTIONS], check=True)
+	try:
+		yield pool
+	finally:
+		subprocess.run(['fusermount3', '-u', '-z', pool], check=False)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@needs_ext4
+@pytest.mark.skipif(not UNIQUE_MOUNT_IDS, reason='needs unique mount ids (a kernel of 6.8 or later): before, a place is told by its st_dev alone')
+def test_a_real_branch_unmounted_lazily_and_mounted_again_during_the_restore_fails_it(job, tmp_path, capsys, monkeypatch):
+	# R30 on the real thing, test_a_branch_whose_disk_was_mounted_again_at_its_place_fails_the_restore's case: a real mergerfs over a folder
+	# of the basetemp's filesystem (a) and an ext4 loop disk mounted at another folder of it (b). As the second copy starts b is unmounted
+	# lazily (umount -l; the restore's handle keeps it alive), and a file is put where the pool puts one then, under b's bare mount point;
+	# as the third starts b is mounted again at the same point: the same superblock, its st_dev the same, hiding what went there in the
+	# gap. 9794879 says done (it told a place by st_dev alone); the mount id differs, so the restore fails as unmounted, named by b
+	backed_up_more(job)
+	branch_a, branch_b = tmp_path / 'a', tmp_path / 'b'
+	os.makedirs(branch_a / 'out')
+	with LoopImage(os.path.join(SCRATCH, 'remount'), 64, mount_point=str(branch_b), filesystem='ext4') as disk:
+		os.makedirs(branch_b / 'out')
+		with a_real_pool(tmp_path, [branch_a, branch_b]) as pool:
+			listed = [branch for branch in rv.read_pool_branches(pool) if os.path.realpath(branch) == os.path.realpath(branch_b)]
+			out = os.path.join(pool, 'out')
+			made = []
+			copy_command = rv.copy_command
+
+			def copying(source, dest):
+				made.append(source)
+				if len(made) == 2:
+					subprocess.run(['umount', '-l', str(branch_b)], check=True)
+					os.makedirs(branch_b / 'out' / 'proj', exist_ok=True)
+					(branch_b / 'out' / 'proj' / 'placed.txt').write_text('placed')
+				elif len(made) == 3:
+					disk.mount()
+				return copy_command(source, dest)
+			monkeypatch.setattr(rv, 'copy_command', copying)
+			code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+			# the gap's file is hidden under the disk mounted again
+			hidden = not os.path.lexists(branch_b / 'out' / 'proj' / 'placed.txt')
+	assert len(made) > 3 and len(listed) == 1 and hidden, made
+	assert code == rv.EXIT_COMMAND_FAILED, stdout
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [unmounted_line(listed[0])]
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('when', ['before_the_restore', 'at_the_first_copy'])
+def test_a_real_pool_listing_a_branch_whose_folder_is_gone(job, tmp_path, capsys, monkeypatch, when):
+	# the VM probe of fix round 2's P2: real mergerfs keeps listing a branch whose folder was removed. A pool of two folders of the
+	# basetemp's filesystem, the restore's out on a alone, b removed before the restore: the whole tree is on a, nothing can land on b,
+	# and the restore is done (fails on 9794879: was unmounted, at every run). b removed as the first copy starts, there at the claim:
+	# copies may have landed there and gone with it (pfrd clones out/proj where it writes, so rmdir can find b not empty), so the restore
+	# fails as unmounted, and the run again, which finds no b at its claim, finishes
+	backed_up(job)
+	branch_a, branch_b = tmp_path / 'a', tmp_path / 'b'
+	os.makedirs(branch_a / 'out')
+	branch_b.mkdir()
+	with a_real_pool(tmp_path, [branch_a, branch_b]) as pool:
+		listed = [branch for branch in rv.read_pool_branches(pool) if os.path.realpath(branch) == os.path.realpath(branch_b)]
+		out = os.path.join(pool, 'out')
+		target = os.path.join(out, 'proj')
+		if when == 'before_the_restore':
+			os.rmdir(branch_b)
+		else:
+			at_the_first_copy(monkeypatch, lambda: shutil.rmtree(branch_b))
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+		still = rv.read_pool_branches(pool)
+		if when == 'at_the_first_copy':
+			assert code == rv.EXIT_COMMAND_FAILED, stdout
+			assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [unmounted_line(listed[0])]
+			code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+		assert len(listed) == 1 and listed[0] in still, still
+		assert (code, err) == (0, ''), stdout
+		assert 'FAILED' not in stdout
+		assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
