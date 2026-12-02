@@ -3270,9 +3270,8 @@ def beyond_a_shut_folder(tmp_path, fake_pool, other_filesystem, linked=False):
 	A pool of two disks on two filesystems whose branch two holds out, the folder above the restore's places there, and out/deep in it;
 	the restore goes into the pool's out/deep: (into, branches, shut: out on branch two, deep: out/deep there). The caller makes shut
 	mode 000, its owner's (the restoring user can neither read nor search it), and a mount at deep in the fake table. With linked, out
-	on branch two is a symlink to a folder of its disk outside the branch (out-real), as mergerfs follows a symlink on the way inside a
-	branch, which the pool's path does not resolve while another branch has a real folder of that name (the pool's out): the places
-	there are spelled through it, their mounts by their real paths.
+	on branch two is a symlink to a folder of its disk outside the branch (out-real), a shape a real pool may hold (by reading, not
+	run; the fake pool stands for one): the places there are spelled through it, their mounts by their real paths.
 	'''
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
 	into = os.path.join(out, 'deep')
@@ -3314,10 +3313,11 @@ def test_a_mount_beyond_a_folder_the_user_cannot_search_at_the_claim_is_warned_o
 	# refused a look (EACCES), makes the place one the user cannot open, warned of naming the mount, its record None (each look and the
 	# sync leave it to that warning), no handle named by it, exit 0. Fails on 4bbdb22 too: [as_is-folder] by its lines, as the marker's
 	# own sync of the restore's folder there said it again (from fix round 10 a folder of a place the claim warned of is said once, by
-	# the claim: F2); [through_a_symlink] by its lines (none at all), as the pool lists branch two through a symlink and the mount point
-	# the table names (a real path) was compared with the nearest folder spelled through it, so it never lay below it (from fix round 10
-	# the folder's real path is compared: R46). [a_symlink_on_the_way] (fix round 11, B) is the shape R46 meets on a real pool, out on
-	# branch two a symlink (mergerfs lists real paths; the fake list above builds the same effect): a pin, it passes on c6b86a0
+	# the claim: F2); [through_a_symlink] by its lines (none at all), as the fake pool lists branch two through a symlink and the mount
+	# point the table names (a real path) was compared with the nearest folder spelled through it, so it never lay below it (from fix
+	# round 10 the folder's real path is compared: R46). [a_symlink_on_the_way] (fix round 11, B) is the shape R46 would meet on a real
+	# pool, by reading, not run, out on branch two a symlink (mergerfs lists real paths: the fake list above stands for it): a pin, it
+	# passes on c6b86a0
 	backed_up(job)
 	into, branches, shut, deep = beyond_a_shut_folder(tmp_path, fake_pool, other_filesystem, linked=listed == 'a_symlink_on_the_way')
 	branch = listed_through_a_symlink(tmp_path, fake_pool, branches['two']) if listed == 'through_a_symlink' else branches['two']
@@ -3353,9 +3353,9 @@ def test_a_mount_made_beyond_a_folder_the_user_cannot_search_during_the_restore_
 	# 15's fix round 9 (R43) the sync passes it over only while the mount table it reads anyway names no mount below the nearest folder
 	# the user can look at: here the cannot-tell line, exit 1, and the marker says the run again copies everything again. Fails on
 	# 4bbdb22 too: [as_is] by its line, which named the branch (from fix round 10 the mount that kept the line: R47);
-	# [through_a_symlink] says done, exit 0, the branch listed through a symlink (from fix round 10 the folder's real path is compared
-	# with the mount point: R46). [a_symlink_on_the_way] (fix round 11, B) is the shape R46 meets on a real pool, out on branch two a
-	# symlink: a pin, it passes on c6b86a0
+	# [through_a_symlink] says done, exit 0, the fake pool listing the branch through a symlink (from fix round 10 the folder's real
+	# path is compared with the mount point: R46). [a_symlink_on_the_way] (fix round 11, B) is the shape R46 would meet on a real pool,
+	# by reading, not run, out on branch two a symlink: a pin, it passes on c6b86a0
 	backed_up(job)
 	into, branches, shut, deep = beyond_a_shut_folder(tmp_path, fake_pool, other_filesystem, linked=listed == 'a_symlink_on_the_way')
 	branch = listed_through_a_symlink(tmp_path, fake_pool, branches['two']) if listed == 'through_a_symlink' else branches['two']

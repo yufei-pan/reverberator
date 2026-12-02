@@ -17996,7 +17996,8 @@ class RestoreReport:
 		Whether the target is the whole job's monitored path, restored into in place: rel empty, and no restore made it
 		(check_target()'s 'into root', as recopy_way_out() tells a target by made). It is not moved aside, as it is often a mount
 		point, and a plain run there takes it only empty (require_empty_root()); a whole job restored into a folder, or into a
-		monitored path that was not there, is a folder the restore made, which is.
+		monitored path that was not there, is a folder the restore made, which is. A marker written before 0.55.2 has no made, so
+		a whole job such a run restored into a folder, picked up now, reads as this too (rare; the lines' first way still holds).
 		'''
 		return not self.rel and not self.made
 
@@ -18693,11 +18694,10 @@ def open_restore_disks(folder:str, fd:int, report:RestoreReport, rel:str) -> Res
 		place = nearest_existing_folder(branch, os.path.relpath(held, branch))
 		if lies_below(disk, os.path.realpath(place)):
 			# the mount table names, for the place, a mount beyond the nearest folder the user could look at (by its real path, as the
-			# table's mount points are: a folder on the way inside a branch may be a symlink, which mergerfs follows and the pool's path
-			# does not resolve where another branch has a real folder of that name; never so for root on a sane layout): the place is on
-			# that mount's filesystem, not on place's. Refused a look at it (a folder on the way the user cannot search, or a mount that
-			# refuses the user), it is a place the user cannot open, named by that mount, so no handle of the filesystem above is kept
-			# in its name; any other answer keeps place, as before
+			# table's mount points are: a folder on the way inside a branch may be a symlink, by reading, not run on a real pool; never
+			# so for root on a sane layout): the place is on that mount's filesystem, not on place's. Refused a look at it (a folder on
+			# the way the user cannot search, or a mount that refuses the user), it is a place the user cannot open, named by that
+			# mount, so no handle of the filesystem above is kept in its name; any other answer keeps place, as before
 			try:
 				os.stat(disk)
 			except OSError as e:
@@ -19202,10 +19202,12 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	rewritten without it, before anything is handed over. A run stopped by a signal before that sync first says so on
 	stderr and syncs through the same handles, which waits for the disk, as no signal cuts a sync short: once that
 	succeeds the marker is rewritten without it, so a run again keeps what is there; a failure records recopy 'sync
-	failed'. A rewrite of the marker after the claim's whose step fails (before its rename, or its folders' sync after it)
-	fails the restore and records the same. A sync that fails at any point writes "recopy": 'sync failed' in its place,
-	or where that cannot be written leaves the record the claim wrote, which a run again copies everything again over all
-	the same. "unsynced", whatever its value, is left only by a run killed, crashed or cut before its sync, which
+	failed'. A rewrite of the marker after the claim's that fails (before its rename, or at its folders' sync after it)
+	fails the restore and records the same. A sync that fails at any point writes "recopy": 'sync failed' in its place;
+	where that cannot be written either, the marker keeps the last record renamed into place: the claim's, which a run
+	again copies everything again over all the same, or that of a rewrite whose rename went through before its folders'
+	sync failed, which after a sync says synced, the copies written out by it (fix round 10's Call 4, by reading, not
+	run). "unsynced", whatever its value, is left only by a run killed, crashed or cut before its sync, which
 	may have lost bytes of what was copied, and no run can tell afterwards: it reads as recopy 'cut'. A run that finds a
 	recopy keeps nothing already there, copies everything again, and keeps the recopy in the marker until every entry
 	was copied again and a sync of them succeeded: a stop, which then needs no sync, any failure a run again may fix, or a
@@ -19261,8 +19263,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		report.record = (unsynced, recopy)
 
 	def write_error():
-		# a sync failed: what is there may not be on disk. unrecorded, the marker still holds the "unsynced" or the recopy of
-		# the claim, so a run again copies everything again all the same
+		# a sync failed: what is there may not be on disk. unrecorded, the marker keeps the last record renamed into place: the
+		# claim's "unsynced" or recopy, so a run again copies everything again all the same, or, after a rewrite whose rename went
+		# through before its folders' sync failed, what that rewrite wrote, synced after a sync (fix round 10's Call 4, by reading)
 		with contextlib.suppress(OSError):
 			mark(recopy='sync failed')
 
