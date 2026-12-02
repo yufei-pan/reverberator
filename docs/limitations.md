@@ -703,8 +703,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the
     job's backups until the vault's path is short enough to hold it again`; its delete leaves it in the newest version, with
     its line ending `this version keeps it`, and makes no version of its own; and a change reaching
-    its folder, or the roll-forward of a batch cut after its hand-over, can fail every backup of the job, a change elsewhere
-    among them once one attempt has failed, until the vault's path is short enough to hold the entry again: whether a given
+    its folder, the roll-forward of a batch cut after its hand-over, or a backup that looks for growth and leaves out an
+    entry sharing a folder with it (`recording ... failed: [Errno 36] File name too long`, after the line naming the entry
+    already past), can fail every backup of the job, a change elsewhere among them once one attempt has failed, until the
+    vault's path is short enough to hold the entry again: whether a given
     change does so depends on the change (a rename or a delete of a folder above it, a delete or a change inside one), on the
     vault (two renames, or one) and on the longest link its filesystem takes. The way out is the inverse of the cause: move
     the vault back or to a shorter path, or, off a mergerfs pool (where the path on the pool's disks counts, so the vault has
@@ -731,7 +733,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     no entry and no row is past the limit then, every version reads whole again, the failed backup's next attempt goes on
     from what it left, and the entry is backed up like any other (run on XFS and on tmpfs, on commit d24d79c, in the states found
     stuck: named only, after failed attempts, the older release's case, a vault really moved and moved back or left there
-    behind a shorter link; not run on a real pool). Where the path cannot be made shorter, what works is removing the
+    behind a shorter link; not run on a real pool). Removing only the entry from the vault by hand does not reliably let
+    the job go on: its row stays in the vault database, and the kernel refuses every look by a path past the limit,
+    whether anything is there or not (run on 0.55.7: the job still fails at a rename of the entry's folder when the entry
+    was removed before any attempt failed, where 0.55.6 went on, and on XFS at a change in its folder after a failed
+    attempt; it went on in the other states run). Where the path cannot be made shorter, what works is removing the
     entry from every version (through its folder: `rm` takes no path that long) together with the vault database file
     `.reverberator_manifest.sqlite`: the next backup lists the newest version again and compares every file with the
     vault's copy, once. This loses the entry in every version that shares its copy. Run off a pool, on XFS and on tmpfs,
@@ -767,7 +773,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   was backed up, left out before it grows, with the two cases a version already holds past it named and left (Q22, option
   (a), "Leave it out before it grows", in place of the handle fix the deferred entry "An entry past the path limit inside
   a version fails the job's backups when its folder changes" had planned): chief's decision, 2026-11-22, under the user's
-  pick of 2026-11-09.
+  pick of 2026-11-09. Widened to a backup that leaves out, at a growth, an entry beside one already past, and to a
+  removal of that entry by hand not letting the job go on (Q29 (a), "Known limitation (Recommended)"): chief's decision,
+  2026-12-01.
 
 ### A killed restore copies everything again
 
@@ -1020,16 +1028,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   gets. Files and other folders are not affected. What decides is the write's error (no space, too big), whatever the
   filesystem: an XFS vault's folders take more than ext4's one block, so there only a top folder with attributes past what
   XFS gives is left out. From 0.55.7 the inner mount points are not in the record (they are in the vault database and the job
-  vault's .reverberator_inner_mounts), so they take none of its room.
+  vault's .reverberator_inner_mounts), so they take none of its room. While the record leaves them out, a change of those
+  attributes alone (a `setfattr` of the top folder, or the removal that makes them fit again) changes nothing the record
+  is compared by: no version is made for it and none names it, and the next version made for any other reason records
+  the top folder as it is then (with its attributes once they fit). A chmod, chown or touch of it still makes its
+  version.
 - **Why:** top folders with that many attributes are rare (ACLs and security labels take tens of bytes). Keeping them
   would take the root's attributes stored raw, one attribute each beside the record: room up to about 4 KiB of them on
   ext4 and f2fs, and as much as XFS takes on an XFS vault, through a second record form, read and restored for good,
-  for that case.
+  for that case. A version made for a change of those attributes alone would restore none of them; noticing one would
+  take a digest of them in a record that leaves them out (a new field and a hash).
 - **Revisit when:** a top folder with more attributes than that is backed up, or a whole-job restore is found missing
   them.
 - **Approved:** chief's decision, 2026-11-22 (Q20 (a), "Known limitation (Recommended)"), the part of the round's
   deferred entry "A top folder with many inner disks loses its own extended attributes from its record" that 0.55.7 keeps;
-  that entry was in the round after 0.55.6 by "Fixes round (Recommended)" (2026-11-14).
+  that entry was in the round after 0.55.6 by "Fixes round (Recommended)" (2026-11-14). Widened to a change of those
+  attributes alone making no version (Q31 (a), "Known limitation (Recommended)"): chief's decision, 2026-12-01.
 
 ### A vault pool that answers a cross-disk link or rename with a symlink breaks the pool
 
@@ -1107,3 +1121,67 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   writes nothing (the file's boot and the pool's mount id checked as the daemon's start does), and warns, as for a
   disk not mounted, for each disk the file holds for the vault's pool that the pool no longer lists (the commands then
   exit 1, and a restore keeps a dangling chain for a run again, as for a disk not mounted).
+
+### A folder deleted and made again beside a run of failed opens is taken as there
+
+- **Kind:** known limitation.
+- **What the operator sees:** a walk of the monitored tree (the watcher's, at a start or for a folder made or moved in,
+  and a full comparison's) judges a run of subfolders whose open failed by one listing of their parent, taken when the
+  run ends (0.55.6 listed the parent at each failed open). Each folder is handed on before it is opened, so the run lasts
+  as long as the walk's own work on the folders before it (the watcher's watches, a comparison's reads). A folder whose
+  open failed because it was just deleted, and which is made again under the same name before that listing (`rm -rf
+  out/*; mkdir out/obj` while a walk inside `out` lags behind the deletion), is taken as there though it could not be
+  opened: `Error scanning <folder>: [Errno 2] ...` (an error line, which alerts), and in the watcher `Not watching
+  unreadable folder <folder>: ...` until the folder's own create event watches it; in a comparison its UNREADABLE line,
+  and the job's matched time held until the next comparison. No row is lost and no version is wrong. Reasoned from the
+  code, not run.
+- **Why:** it takes a delete and a create of one name in the same moments as a run of deletions, and it heals by
+  itself. Opening such a name once more at that listing, and taking a folder that then opens for gone (0.55.6's verdict
+  for a folder made again), would take a folder whose open fails once and then works (FUSE name trouble) for gone too,
+  and a comparison would record its files deleted.
+- **Revisit when:** an `Error scanning ... [Errno 2]` line names a folder that exists.
+- **Approved:** chief's decision, 2026-12-01 (Q28 (a), "Known limitation (Recommended)").
+
+### A job vault path past about 474 bytes stops every backup at the vault database
+
+- **Kind:** known limitation.
+- **What the operator sees:** the vault database is `.reverberator_manifest.sqlite` in the job vault, and SQLite refuses
+  a database path past about 504 bytes, so a job vault path (the Vault Path and the job's folder) past about 474 bytes
+  fails every backup of the job at the database's open, with SQLite's `unable to open database file`, which does not say
+  why. history and restore of that job open the same database (reasoned, not run). Measured with SQLite 3.46.1, the
+  version Python 3.13 ships (2026-12-01): a link to the folder, a relative path after a `chdir` and a
+  `/proc/self/fd/<n>/` path each failed the same. As old as the database (0.55).
+- **Why:** the limit is SQLite's, set when it is built (its unix file layer's path limit), and Python's `sqlite3` cannot
+  pick another file layer. Moving the database out of the job vault to a short path would change a stored format (the
+  database travels with the vault) for a rare case: vault paths are mostly tens of bytes.
+- **Revisit when:** a job's vault path has to be longer than that.
+- **Approved:** chief's decision, 2026-12-01 (Q30 (a), "Known limitation (Recommended)").
+
+### The failure line of a job vault path too long for SQLite does not name the limit
+
+- **Kind:** deferred.
+- **What the operator sees:** a job whose vault path is past about 474 bytes (the entry above) fails each backup with
+  SQLite's `unable to open database file` alone: nothing says the path is too long, nor by how much.
+- **Why:** found by round 0.55.7's build (Task 14's builder), outside that round's spec, and planned with the entry above
+  (Q30 (a), chief's decision, 2026-12-01).
+- **Revisit when:** the round after 0.55.7: when the database's open fails and the job vault path is past the limit, the
+  failure line says so, with the path's length in bytes and the limit.
+
+### A touch of the top folder just before a backup reads it is kept but not named
+
+- **Kind:** known limitation.
+- **What the operator sees:** a backup reads the monitored folder's own owner, mode, times and extended attributes once,
+  at its look under the locks (or at its commit when the look could not read them), and that one reading is both the
+  version's record of the top folder and what names it in the version's change list. A change of only the top folder's
+  mtime (a `touch`) made from the moment the backup took its events to that reading (the waits for the disks, any
+  comparison before the locks, the wait for the locks, which a restore can lengthen, and, for a reading at the commit,
+  the copies), in a backup that is neither a full comparison nor a roll-forward and holds no event of the top folder
+  itself, is in that version's record, so a restore of the version gives it, but no version names it: `history` of the
+  top folder shows no row for it, and the backup its own event brings finds the record already holding it and makes no
+  version. A chmod, chown or setfattr of the top folder in that window is named (those are compared in every backup).
+  Read from the code and seen in a probe in the test container (2026-12-01).
+- **Why:** naming it would take either the top folder's mtime compared in every backup, which names the top folder in
+  every backup that creates, deletes or renames anything in it (its mtime moves then), or a version made on the top
+  folder's own event when its record already holds the change, which makes versions that change nothing.
+- **Revisit when:** a top folder's `history` is found missing a change its versions hold.
+- **Approved:** chief's decision, 2026-12-01 (Q32 (a), "Known limitation (Recommended)").
