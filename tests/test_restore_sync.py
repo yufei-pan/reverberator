@@ -3011,6 +3011,38 @@ def test_the_syncs_look_for_a_joined_disk_cannot_tell_an_eacces_at_a_place_not_r
 	assert marker_of(os.path.join(out, 'proj')).get('recopy') == 'sync failed'
 
 
+@pytest.mark.unit
+@needs_unreadable
+def test_a_disk_that_joined_with_a_folder_the_user_cannot_search_above_the_place_fails_the_restore(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# fails on f16593b (says done): a disk joins the pool as the first copy starts, holding out/proj under out of mode 000, its owner's
+	# (the restoring user can neither read nor search it). The look after that copy (a batch of 1) records the nearest existing folder at
+	# the place there, out (isdir() passes over the EACCES of out/proj), on a filesystem no handle is of; each later look and the sync's
+	# place_replaced() find it as recorded, and the sync's look for a joined disk stats the place itself, which answers EACCES. Fix round
+	# 6 (R38) passed that over as a place judged as it was, so copies mergerfs put there, as root, were never synced. From Task 15's
+	# fix round 7 (R41) only a place recorded on a filesystem a handle is of is passed over: here the cannot-tell line, as on 861b551
+	backed_up(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one']})
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	joined = []
+
+	def joining():
+		disk, branch = a_disk_joins(fake_pool, tmp_path, other_filesystem)
+		joined.append(branch)
+		os.chmod(os.path.join(branch, 'out'), 0)
+	made = at_the_copy(monkeypatch, 1, joining)
+	try:
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	finally:
+		for branch in joined:
+			os.chmod(os.path.join(branch, 'out'), 0o755)
+	branch, = joined
+	held = os.path.join(branch, 'out', 'proj')
+	error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), held)
+	assert [said for said in stdout.splitlines() if said.startswith('FAILED')] == [f'FAILED proj: it cannot be told whether {held} is on the disk {branch}: {error}'], stdout
+	assert len(made) == len(FILES) and code == rv.EXIT_COMMAND_FAILED, stdout
+	assert marker_of(os.path.join(out, 'proj')).get('recopy') == 'sync failed'
+
+
 # the same on real disks (the test VM): a real mergerfs, a branch added and taken out through its control file, a loop disk unmounted
 # lazily. These run as root in the VM gate, and are skipped in the container
 

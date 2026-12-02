@@ -18859,8 +18859,9 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 	judged by the folder above it, fails it, saying so, and so does one that could not be looked at when the claim or the look listed it and can now; a line a look
 	said already (restore_look(), which stopped the walk there) is not said again, the sync failing all the same. A branch whose
 	place is reached as it was is judged by the pool's list (its folder there, under a folder on the way the user cannot search,
-	EACCES, is passed over: judged as that folder was when the claim or the look recorded it; a disk that refuses the user,
-	mounted at the place or at a folder on the way to it during the restore, goes unseen so while it stays), as is one
+	EACCES, is passed over when recorded on a filesystem a handle is of: judged as that folder was when the claim or the look
+	recorded it; a disk that refuses the user, mounted at the place or at a folder on the way to it during the restore, goes
+	unseen so while it stays), as is one
 	whose branch was not there at the claim nor at any look since (BRANCH_ABSENT: the branch itself not there, its own folder
 	removed or a disk's mount point not made yet, which a pool keeps listing), which has nothing to be judged by. One the pool
 	added since, or a look listed on a filesystem no handle is of, whose folder is there now (os.stat()) on a filesystem no
@@ -18965,11 +18966,12 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 					# nothing can have landed there
 					continue
 				except OSError as e:
-					if e.errno == errno.EACCES and isinstance(found.get(held), tuple):
+					if e.errno == errno.EACCES and isinstance(found.get(held), tuple) and found[held][0] in disks.devs:
 						# a folder on the way the user cannot search, at a place place_replaced() judged by the nearest existing folder
-						# and found as the claim or the look recorded it: judged as that folder was. A disk that refuses the user, mounted
-						# at the place or at a folder on the way to it during the restore, goes unseen so while it stays (copies made into
-						# it after it was mounted fail with their own error)
+						# and found as the claim or the look recorded it, on a filesystem a handle is of, which syncs what landed under it:
+						# judged as that folder was. One a look recorded on a filesystem no handle is of (a disk that joined) keeps the
+						# line. A disk that refuses the user, mounted at the place or at a folder on the way to it during the restore,
+						# goes unseen so while it stays (copies made into it after it was mounted fail with their own error)
 						continue
 					# whether it holds the folder cannot be told: counted as holding it
 					line = f'it cannot be told whether {held} is on the disk {placed.get(held, disk)}: {e}'
