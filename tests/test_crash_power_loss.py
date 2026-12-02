@@ -15,6 +15,7 @@ import re
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from collections import Counter, deque
@@ -26,7 +27,7 @@ from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests import scratch_images, version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, build_base, prepare, raw_events, restore
 from tests.crash_child import in_child, kill_run, retry, run_do_backup
-from tests.harness import create_job
+from tests.harness import committed_versions, create_job
 from tests.scratch_images import flush_scratch, LoopImage, needs_ext4, needs_f2fs, needs_xfs, NotOurLoopImage, our_mount_point, SCRATCH, shut_down_scratch
 from tests.test_crash_harness import kill_points
 from tests.vault_oracle import check_vault, rows_match_vault, snapshot_tree, version_number
@@ -303,6 +304,93 @@ def test_a_power_loss_that_keeps_the_placement_and_loses_the_rename_is_finished(
 			manifest.close()
 		assert old_list not in os.listdir(job.job_vault)
 		assert check_vault(job.job_vault, vault.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+
+
+def two_renames(module):
+	'''flushing_for_real(), on a vault whose records take two renames (TreeWriter.exchange_in()), as a pool's or a filesystem's with no exchange do.'''
+	flushing_for_real(module)
+	module.exchanged = lambda a, b: False
+
+
+def cut_between_the_renames(job_vault):
+	'''A fault for batch 3: two_renames(), and the child dies right after the first rename of a forward link of the version before into staging.'''
+	def fault(module):
+		two_renames(module)
+		staging = os.path.normpath(module.staging_path(job_vault))
+		real_rename = module.os.rename
+		def rename(source, dest, *args, **kwargs):
+			real_rename(source, dest, *args, **kwargs)
+			moved = os.path.normpath(os.fspath(dest))
+			if os.path.dirname(moved) == staging and os.path.islink(moved):
+				os.killpg(0, signal.SIGKILL)
+		module.os.rename = rename
+	return fault
+
+
+def power_goes_after_the_put_back(mount, link, checkpoint):
+	'''
+	A fault for the retry: two_renames(), and the power goes between the link the scan gives back (put_back_forward_links() or
+	put_back_staged_links()) and its flush (the first flush_or_fail() of prepare_roll_forward()); with checkpoint, after a checkpoint
+	(flush_scratch()) that took the link's write.
+	'''
+	def fault(module):
+		two_renames(module)
+		real = module.flush_or_fail
+		def flush(*args, **kwargs):
+			if sys._getframe(1).f_code.co_name == 'prepare_roll_forward':
+				assert os.path.islink(link), f'the scan gave no link back at {link}'
+				if checkpoint:
+					flush_scratch(mount)
+				shut_down_scratch(mount)
+				os.killpg(0, signal.SIGKILL)
+			return real(*args, **kwargs)
+		module.flush_or_fail = flush
+	return fault
+
+
+@pytest.mark.privileged
+@needs_f2fs
+@pytest.mark.parametrize('checkpoint', [False, True], ids=['no_checkpoint', 'checkpoint_after_the_link'])
+@pytest.mark.parametrize('manifest', ['kept', 'lost'])
+def test_a_power_loss_between_the_link_given_back_and_its_flush(manifest, checkpoint):
+	# spec 5's kill point: batch 3 on a vault of two renames, cut between them (the forward link moved to staging, the folder not in its place);
+	# the next start gives the link back (by the rows, or over a lost manifest by the staged link's text), and the power goes before its
+	# flush. On f2fs a checkpoint inside symlink(2) can keep that link with no text, which the start after writes again (textless_link());
+	# this run cannot force that race, so it shows each state the remount leaves (the link gone, or there) taken up right: the start after
+	# commits, and every version reads right by the oracle
+	with LoopImage(os.path.join(SCRATCH, 'power-loss-put-back'), IMAGE_MIB) as image:
+		root = tempfile.mkdtemp(prefix='reverb-crash-', dir=image.mount_point)
+		vault = prepare(root)
+		job = vault.job
+		restore(vault)
+		flush_scratch(root)
+		cut = kill_run(job, fault=cut_between_the_renames(job.job_vault))
+		assert cut.killed, cut
+		# the cut's state on the disk: the power loss below takes only what the retry wrote
+		flush_scratch(root)
+		staging = rv.staging_path(job.job_vault)
+		# the cut batch's tree: the newest version folder, which no list commits
+		tree = max((name for name in os.listdir(job.job_vault) if version_number(name) is not None and os.path.isdir(os.path.join(job.job_vault, name))),
+			key=version_number)
+		previous = committed_versions(job)[-1]
+		assert os.path.basename(previous) != tree
+		rels = [rv.staged_forward_rel(os.readlink(os.path.join(staging, name)), tree) for name in os.listdir(staging) if os.path.islink(os.path.join(staging, name))]
+		assert len(rels) == 1 and rels[0] is not None, rels
+		link = os.path.join(previous, rels[0])
+		assert not os.path.lexists(link)
+		if manifest == 'lost':
+			for name in (rv.MANIFEST_FILE_NAME, rv.MANIFEST_FILE_NAME + '-journal'):
+				if os.path.lexists(os.path.join(job.job_vault, name)):
+					os.remove(os.path.join(job.job_vault, name))
+			flush_scratch(root)
+		lost = retry(job, fault=power_goes_after_the_put_back(image.mount_point, link, checkpoint))
+		assert lost.killed, lost
+		image.remount()
+		left = 'gone' if not os.path.lexists(link) else 'a link' if os.path.islink(link) else 'something else'
+		again = retry(job, fault=two_renames)
+		assert again.error is None and again.committed is True, (left, again)
+		problems = check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), {3}) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+		assert problems == [], (left, problems[:8])
 
 
 @pytest.mark.privileged
