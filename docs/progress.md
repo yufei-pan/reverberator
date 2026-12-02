@@ -312,7 +312,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 - **Q36.** A restore run by a user other than root, on a mergerfs pool, that cannot open its folder's place on one of the pool's disks
   says done, exit 0, with a warning (`could not sync <folder>: ...; what was restored there is not known to be on disk`), as it has since
   0.55.2 (a fix of 2026-11-09: before it, such a restore failed at every run). mergerfs runs as root, so the restore's copies can land on
-  that disk, and the user cannot sync them; the kernel writes them out within about half a minute, and a power cut before then loses them.
+  that disk, and the user cannot sync them; the kernel writes them out later on its own (when is not checked here; it depends on the
+  filesystem and its settings), and a power cut before then can lose them (on f2fs a copy can come back at its full size, all zeros).
   It has no entry in `docs/limitations.md` and no README line, which the agent rules ask for, with the user's OK, for a limit an operator
   meets (raised by Task 15's second design check, 2026-12-02, read from the code). Round 0.55.7's fix routes one more shape into it: a disk
   mounted below a folder on a pool's disk that the user cannot search, which today goes unsynced with no word for a file restore. Options:
