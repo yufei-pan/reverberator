@@ -990,9 +990,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a folder restore into a folder on a mergerfs pool reads the pool's list at its start, once
   each 1,000 copies are in place, and at its sync, and fails when a disk one of those looks listed has left the pool by the
   sync with the restore's folder on it, or was unmounted since. A disk added through mergerfs's control file and taken
-  out again between two of those looks, within one batch of copies, is still not seen: copies that landed on it are not
-  synced and are out of the pool's view, and the restore says done. It takes an operator adding a disk to the pool and
-  taking it out again within one batch of copies of a restore they run. Reasoned from the code, not run.
+  out again between two of those looks, within one batch of copies, is still not seen. Every entry but a folder is copied
+  under a temporary name and renamed into place at the end of its batch, just before the look, so an entry copied onto
+  that disk fails (FAILED, naming it) at its rename once the disk is out of the pool. What is lost with the restore
+  saying done: a folder made on that disk in between that holds no copied file, and the entries a batch put in place on
+  it when it is taken out in the moment between that batch's renames and its look (for the last batch, before the sync's
+  look): not synced, and out of the pool's view. It takes an operator adding a disk to the pool and taking it out again
+  within one batch of copies of a restore they run. Reasoned from the code, not run (a disk mounted over one of a pool's
+  disks and unmounted again within one batch, the same renames through the pool, was run on a real mergerfs: each file
+  copied onto it failed at its rename).
 - **Why:** a look per copy would narrow the window, not close it. Closing it would take, before the sync, a look through
   the pool at every entry the restore copied (one lstat each, mostly from cache: a million for a whole job of a million
   files), failing for any it cannot find.
