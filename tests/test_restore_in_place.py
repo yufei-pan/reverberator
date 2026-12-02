@@ -1732,7 +1732,7 @@ def test_a_failed_record_write_leaves_the_record_the_version_had(job, monkeypatc
 	newest = one_file_batch(job, 0)
 	assert rv.load_root_meta(newest) == first and first.mode != 0o750
 	failed = [line for line in lines if 'Cannot keep the metadata' in line]
-	assert len(failed) == 1 and 'the version keeps the record the version before had' in failed[0]
+	assert len(failed) == 1 and 'the version keeps the record its folder holds' in failed[0]
 
 
 @pytest.mark.parametrize('failure', ['EIO', 'a record that is no JSON', 'a record that is not ASCII', 'a record of another version'])
