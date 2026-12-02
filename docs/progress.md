@@ -309,6 +309,16 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   look); it needs an operator to mount and unmount a disk under a pool during a restore they run; (b) check every restored entry (Q23's
   own other option: a look at the disk of each copy and each folder the restore makes, about a stat each). Nothing waits on it; the
   user did not ask for it.
+- **Q36.** A restore run by a user other than root, on a mergerfs pool, that cannot open its folder's place on one of the pool's disks
+  says done, exit 0, with a warning (`could not sync <folder>: ...; what was restored there is not known to be on disk`), as it has since
+  0.55.2 (a fix of 2026-11-09: before it, such a restore failed at every run). mergerfs runs as root, so the restore's copies can land on
+  that disk, and the user cannot sync them; the kernel writes them out within about half a minute, and a power cut before then loses them.
+  It has no entry in `docs/limitations.md` and no README line, which the agent rules ask for, with the user's OK, for a limit an operator
+  meets (raised by Task 15's second design check, 2026-12-02, read from the code). Round 0.55.7's fix routes one more shape into it: a disk
+  mounted below a folder on a pool's disk that the user cannot search, which today goes unsynced with no word for a file restore. Options:
+  (a) a known limitation, recommended: one entry and one README line; it needs a restore run as a user who cannot open a folder on a
+  pool's disk; (b) such a restore fails, exit 1, saying to run it as a user who can open that folder, or as root (every run fails the same
+  until then). Nothing waits on it: (b) turns that one warning into a failure. The user did not ask for it.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
