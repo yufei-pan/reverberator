@@ -3766,6 +3766,39 @@ def test_the_marker_gone_at_the_targets_step_of_a_whole_job_in_place_says_what_a
 	assert (code, stdout) == (rv.EXIT_USAGE, '') and f'{target} is not empty: ' in err, err
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize('then', ['removed', 'a_file_in_its_place'])
+def test_a_folder_gone_at_the_hand_over_of_a_whole_job_in_place_says_what_a_run_there_takes(job, tmp_path, capsys, monkeypatch, then):
+	# fails on c6b86a0 (its line: `...: restore it again into another folder, or move <monitored path> aside and restore again`): the
+	# whole job restored in place into its emptied monitored path (a replaced disk), proj/empty removed as the hand-over starts, or a
+	# file put in its place, as test_a_folder_gone_at_its_hand_over_fails_the_restore does it. The monitored path is not moved aside (often
+	# a mount point), and a plain run there is refused while it is not empty (require_empty_root()). From Task 15's fix round 11 (R50's
+	# handling, by the same test: rel empty, a target no restore made) the line's second way says what that takes: the whole job into a
+	# folder instead, or in place once the monitored path is empty
+	seed_monitor(job, {'proj/a.txt': 'a' * 5000, 'proj/sub/b.txt': 'b', 'proj/empty/': None})
+	run_backup(job)
+	write_rule(job)
+	shutil.rmtree(job.monitor)
+	os.mkdir(job.monitor)
+	target = os.path.realpath(job.monitor)
+	gone = os.path.join(target, 'proj', 'empty')
+
+	def replacing():
+		os.rmdir(gone)
+		if then == 'a_file_in_its_place':
+			open(gone, 'w').close()
+	ran = at_the_hand_over(monkeypatch, replacing)
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
+	if then == 'removed':
+		seen = f'gone from where the restore made it, with what was restored in it ({FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), gone)})'
+	else:
+		seen = f'something else is in its place, not the folder the restore made with what was restored in it ({NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), gone)})'
+	line = f'FAILED proj/empty: {seen}: restore it again into another folder, or the whole job into a folder instead, or in place once {target} is empty'
+	assert [said for said in stdout.splitlines() if said.startswith(('FAILED', 'WARNING'))] == [line], stdout
+	assert stdout.splitlines()[-1] == line and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)), stdout
+
+
 # the same on real disks (the test VM): a real mergerfs, a branch added and taken out through its control file, a loop disk unmounted
 # lazily. These run as root in the VM gate, and are skipped in the container
 

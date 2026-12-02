@@ -17990,6 +17990,16 @@ class RestoreReport:
 		unsynced, recopy = self.record
 		return recopy or ('cut' if unsynced else None)
 
+	@property
+	def into_root(self) -> bool:
+		'''
+		Whether the target is the whole job's monitored path, restored into in place: rel empty, and no restore made it
+		(check_target()'s 'into root', as recopy_way_out() tells a target by made). It is not moved aside, as it is often a mount
+		point, and a plain run there takes it only empty (require_empty_root()); a whole job restored into a folder, or into a
+		monitored path that was not there, is a folder the restore made, which is.
+		'''
+		return not self.rel and not self.made
+
 	def note(self, word:str, rel:str, reason:str) -> None:
 		'''Write the line "word rel: reason" on stderr now (say()).'''
 		self.say(f'{word} {rel or "."}: {reason}')
@@ -18135,9 +18145,7 @@ class RestoreReport:
 			# its monitored path only empty; at a folder gone a plain run restores afresh)
 			note = unfinished_note(self.target)
 			if self.moved == 'marker':
-				# the whole job restored into its monitored path (one no restore made: check_target()'s 'into root', as recopy_way_out() tells
-				# it) is not moved aside, as it is often a mount point; one into a folder, or one the restore made, is
-				fresh = 'restore the whole job into a folder instead, or in place once it is empty' if not self.rel and not self.made else 'move it aside and restore again'
+				fresh = 'restore the whole job into a folder instead, or in place once it is empty' if self.into_root else 'move it aside and restore again'
 				way = f'If {self.target} was unmounted or mounted over, run the same restore again with --accept once it is on its own filesystem again; if its marker was removed, nothing is left that a run can finish: {fresh}. {note}'
 			elif self.moved == 'look':
 				# what stays private goes with the folder still there
@@ -19535,7 +19543,8 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None) -> 
 			# final, as every failure after the sync that cleared the marker's record is (RestoreReport.summary()): once the hand-over
 			# ends the marker is gone, and --accept passes over a folder that is not there
 			seen = 'gone from where the restore made it, with' if isinstance(e, FileNotFoundError) else 'something else is in its place, not the folder the restore made with'
-			report.fail(entry_rel, f'{seen} what was restored in it ({e}): restore it again into another folder, or move {report.target} aside and restore again', rerun=False)
+			afresh = f'the whole job into a folder instead, or in place once {report.target} is empty' if report.into_root else f'move {report.target} aside and restore again'
+			report.fail(entry_rel, f'{seen} what was restored in it ({e}): restore it again into another folder, or {afresh}', rerun=False)
 			if not report.accepted:
 				# counted as restored when it was made (restore_entry()); --accept counts none
 				report.restored -= 1
