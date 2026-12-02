@@ -86,7 +86,10 @@ reviewed and fixed. Task 12 (the inner mount set out of the root's record, 1fdbd
 built, reviewed and fixed. Task 13 (every mount table the monitor reads feeds the set, adfc068..b69e5dd) built,
 reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version, 70c40fa..8eb819b) built, reviewed,
 redesigned after a step back (the batch reads the root once, and that reading is the record and the row) and fixed. Task 15 (a
-restore's look, once per batch of copies) building. Then Tasks 16 to 20. The build's questions Q28 to Q32 are decided (chief's
+restore's look, once per batch of copies, 1849cb8..2f036a9) built, reviewed, fixed eleven times, with a design check after the seventh (a
+restore by a user other than root judges a place beyond a folder it cannot search by the mount table; the marker's refused folder sync goes
+through the claim's handle); its questions are Q33 to Q36 below. Task 16 (a textless link at a put-back place is written again) building.
+Then Tasks 17 to 20. The build's questions Q28 to Q32 are decided (chief's
 decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
