@@ -258,23 +258,26 @@ Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` sect
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
 - **Q33.** A mount over a restore's target folder, undone within one batch of copies, is not seen (round 0.55.7, Task 15, spec 6;
-  raised by its review, 2026-12-02, read from the code). A restore now looks at its folder's filesystem once per 1,000 copies and at
-  its sync. If a disk is mounted over the target folder (or a target that is itself a mount point is lazily unmounted) and the change is
-  undone before the next look, the copies made in between land on the other filesystem, under the mount, and the restore says done with
-  those entries missing from the target. A change still in place at a look, or at a copy's rename, stops the restore loudly. Options:
-  (a) a known limitation, recommended: the same shape as Q23 (a disk added to the pool and taken out between two looks), for the target
-  itself; it needs a mount over the folder being restored into, made and undone within about 1,000 copies; one entry and a README clause;
-  (b) a stat of the folder before each copy's rename: about 1 us a copy, which narrows the window to the rename and does not close it.
-  Nothing waits on it; the user did not ask for it.
-- **Q34.** On a kernel before 6.8, a disk of a pool unmounted lazily and mounted again at the same point during a restore is not seen
-  (round 0.55.7, Task 15, spec 6; raised by the re-read of its second fix round, 2026-12-02, read from the code). The remount reuses the
-  superblock the restore's open folder keeps alive, so its device number is the one the restore recorded; copies the pool put in the
-  bare mount point in between are hidden under the remounted disk, and the restore says done. On 6.8 or later the restore compares the
-  place's unique mount id too (Task 15's third fix round) and fails loudly; this host runs 7.0. Before 6.8 statx gives no unique mount id,
-  and mountinfo's ids are reused. Options: (a) a known limitation, recommended: one clause in the approved entry "Kernels before 6.8 and
-  the pool check" (it needs an older kernel and a disk unmounted and mounted again during a restore it runs); (b) read mountinfo's id at
-  the claim and at the sync as well (a reused id can still match, so it narrows the case and does not close it). Nothing waits on it;
-  the user did not ask for it.
+  raised by its review, 2026-12-02, read from the code). A restore now looks at its folder's filesystem and mount once per 1,000 copies,
+  at its sync, and just before the hand-over's last step. If a disk is mounted over the target folder and taken away again before the
+  next look, the copies made in between land on that disk, under the mount, and the restore says done with those entries missing from
+  the target. A change still in place at a look, or at a copy's rename, stops the restore loudly. A target that is itself a mount point,
+  unmounted lazily and mounted again at the same point, is seen on kernel 6.8 or later (Task 15's fourth fix round); before 6.8 it is
+  Q34. Options: (a) a known limitation, recommended: the same shape as Q23 (a disk added to the pool and taken out between two looks),
+  for the target itself; it needs a mount over the folder being restored into, made and undone within about 1,000 copies; one entry and
+  a README clause; (b) a stat of the folder before each copy's rename: about 1 us a copy, which narrows the window to the rename and
+  does not close it. Nothing waits on it; the user did not ask for it.
+- **Q34.** On a kernel before 6.8, a disk unmounted lazily during a restore can go unseen (round 0.55.7, Task 15, spec 6; raised by the
+  re-reads of its second and third fix rounds, 2026-12-02, read from the code). Three shapes: a disk of the pool, or the restore's own
+  target that is a mount point, unmounted lazily and mounted again at the same point (the remount reuses the superblock the restore's open
+  folder keeps alive, so its device number is the one the restore recorded); and a branch of the pool that is a bind mount, unmounted
+  lazily and left so (its bare mount point is on the filesystem it was bound from, with the same device number). The copies in between are
+  hidden or land in the bare folder, and the restore says done. On 6.8 or later the restore compares each place's and its own folder's
+  unique mount id too (Task 15's third and fourth fix rounds) and fails loudly; this host runs 7.0. Before 6.8 statx gives no unique mount
+  id, and mountinfo's ids are reused. Options: (a) a known limitation, recommended: one clause in the approved entry "Kernels before 6.8
+  and the pool check" (it needs an older kernel and a disk unmounted during a restore it runs); (b) read mountinfo's id at the claim and
+  at the sync as well (a reused id can still match, so it narrows the case and does not close it). Nothing waits on it; the user did not
+  ask for it.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
