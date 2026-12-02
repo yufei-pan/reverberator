@@ -1008,18 +1008,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   deferred entry "A disk that joins a pool and leaves it within one restore is not seen" that 0.55.7 keeps; that entry
   was in the round after 0.55.6 by "Fixes round (Recommended)" (2026-11-14).
 
-### A link given back after a cut can lose its text to a power cut on f2fs
-
-- **Kind:** deferred.
-- **What the operator sees:** after a backup cut between the two renames that record a folder (on a mergerfs pool, or
-  a vault whose filesystem has no exchange), the next start gives the version before its link back. A power cut between
-  that link's write and the flush right after it can leave, on f2fs, a link with no text (see "f2fs can keep a symlink
-  with no text"), which the start after reads as given back and never writes again: that version then holds a broken
-  link where its entry was. Found by round 0.55.6's review, reasoned from the code, not run.
-- **Why:** the flush after the put-back narrows the window to the write itself; the start's judgement takes a link that
-  is there as given back, whatever its text.
-- **Revisit when:** the round after 0.55.6: the judgement reads the link's text, and writes it again when it cannot.
-
 ### A top folder with more than about 2.9 KiB of extended attributes keeps them out of its record
 
 - **Kind:** known limitation.

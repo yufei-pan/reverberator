@@ -2294,6 +2294,103 @@ def test_a_link_probe_with_its_text_lost_does_not_fail_the_scan_over_a_lost_mani
 	assert not os.path.lexists(probe)
 
 
+def textless_at(patched, path):
+	'''
+	From here on os.readlink() of path answers ENOENT, as for an f2fs link whose text missed the checkpoint (a checkpoint inside symlink(2), then
+	a power cut), until a link is written there again (os.symlink() to path): the stand-in for that path alone, on patched. Returns the list
+	that gets path at each readlink it answered so.
+	'''
+	real_readlink, real_symlink, answered, written = os.readlink, os.symlink, [], []
+	def readlink(target, *args, **kwargs):
+		if not written and os.path.normpath(os.fspath(target)) == path:
+			answered.append(path)
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), os.fspath(target))
+		return real_readlink(target, *args, **kwargs)
+	def symlink(text, target, *args, **kwargs):
+		real_symlink(text, target, *args, **kwargs)
+		if os.path.normpath(os.fspath(target)) == path:
+			written.append(path)
+	patched.setattr(rv.os, 'readlink', readlink)
+	patched.setattr(rv.os, 'symlink', symlink)
+	return answered
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('manifest', ['kept', 'lost'])
+def test_a_link_given_back_whose_text_a_power_cut_lost_is_written_again(r_job, monkeypatch, manifest):
+	# spec 5: the scan gives the version before back the link a cut between the two renames moved to staging (by the rows, d's folder row, or
+	# over a lost manifest by the staged link's text), and the power goes before its flush: on f2fs that can keep the link with no text
+	# (readlink answers ENOENT, stood in here for that path alone). The next scan judged a link there given back, and the repair failed at
+	# every attempt where it reads the link (give_back_folder_times()). The link is written again, with the forward text, and the
+	# roll-forward commits, the version before reading as it did before the cut. Fails on 1dd5324: the scan fails, VaultScanError (cannot make
+	# the tree ... ready for its roll-forward: [Errno 2] No such file or directory)
+	monkeypatch.setattr(rv, 'exchanged', lambda a, b: False)
+	before = folder_backed_up(r_job)
+	os.remove(os.path.join(r_job.monitor, 'd', 'x.txt'))
+	previous = cut_between_the_renames(r_job, monkeypatch, 'd', [(False, 'delete', 'd/x.txt', None)])
+	tree = tree_of(r_job)
+	text = rv.forward_text('d', os.path.basename(tree))
+	if manifest == 'lost':
+		lose_the_manifest(r_job)
+	link = os.path.join(previous, 'd')
+	def power_goes(*args, **kwargs):
+		raise Cut()
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'flush_or_fail', power_goes)
+		with pytest.raises(Cut):
+			rv.get_vault_info(r_job.job_vault)
+	assert os.readlink(link) == text
+	with monkeypatch.context() as patched:
+		lost = textless_at(patched, link)
+		rv.get_vault_info(r_job.job_vault)
+		assert lost, 'the scan never read the link'
+	assert os.readlink(link) == text
+	roll_forward(r_job)
+	assert committed_versions(r_job) == [previous, tree]
+	assert read_view(r_job.job_vault, os.path.basename(previous)) == before
+	assert contents_of(tree) == contents_of(r_job.monitor)
+	assert rows_match_vault(r_job.job_vault) == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('row', ['file', 'link'])
+def test_a_textless_link_at_a_row_is_written_again_with_the_text_for_its_row(r_job, monkeypatch, row):
+	# spec 5, by the rows: a link of the version before with no text (a power cut on f2fs kept it so; readlink stood in for that path alone),
+	# under a real folder of it, where the tree holds the entry. At a file's row, d/y.txt, the forward link unfold() wrote as the cut batch
+	# made d real, it is written again with the forward text. At a link's row, d/ln, the user's link the cut batch recorded before it
+	# changed it (on a vault that refuses hard links, a copy, cp -af), with the row's own text: the forward text would name the tree's new
+	# link. The roll-forward commits, the version before reading as it did, but for the time of the link written anew at a link's row: a row
+	# records no time for a link (read_vault_record()), so it has the rewrite's. Fails on 1dd5324: the scan fails, VaultScanError (cannot
+	# make the tree ... ready for its roll-forward: [Errno 2] No such file or directory)
+	put_text(r_job.monitor, 'd/x.txt', 'x0')
+	put_text(r_job.monitor, 'd/y.txt', 'y0')
+	os.symlink('y.txt', os.path.join(r_job.monitor, 'd', 'ln'))
+	put_text(r_job.monitor, 'top.txt', 't0')
+	run_backup(r_job, **KEPT)
+	previous = committed_versions(r_job)[-1]
+	before = read_view(r_job.job_vault, os.path.basename(previous))
+	put_text(r_job.monitor, 'd/x.txt', 'x1')
+	os.remove(os.path.join(r_job.monitor, 'd', 'ln'))
+	os.symlink('x.txt', os.path.join(r_job.monitor, 'd', 'ln'))
+	cut_before_the_commit(r_job, [(False, 'modify', 'd/x.txt', None), (False, 'delete', 'd/ln', None), (False, 'create', 'd/ln', None)], monkeypatch)
+	tree = tree_of(r_job)
+	rel, text = {'file': ('d/y.txt', rv.forward_text('d/y.txt', os.path.basename(tree))), 'link': ('d/ln', 'y.txt')}[row]
+	place = os.path.join(previous, rel)
+	# as the cut left it: unfold()'s forward link, or version n's link recorded
+	assert os.readlink(place) == text and os.readlink(os.path.join(tree, 'd', 'ln')) == 'x.txt'
+	with monkeypatch.context() as patched:
+		lost = textless_at(patched, place)
+		rv.get_vault_info(r_job.job_vault)
+		assert lost, 'the scan never read the link'
+	assert os.readlink(place) == text
+	roll_forward(r_job)
+	assert committed_versions(r_job) == [previous, tree]
+	anew = [rel] if row == 'link' else []
+	assert timeless_at(read_view(r_job.job_vault, os.path.basename(previous)), anew) == timeless_at(before, anew)
+	assert contents_of(tree) == contents_of(r_job.monitor)
+	assert rows_match_vault(r_job.job_vault) == []
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize('answer', [errno.EIO, errno.ENOENT], ids=['EIO', 'ENOENT'])
 def test_empty_staging_keeps_a_link_it_cannot_read(r_job, monkeypatch, capsys, answer):
