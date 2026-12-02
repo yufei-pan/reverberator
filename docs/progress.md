@@ -296,7 +296,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   moment between the batch's renames and its look; and in the hand-over that ends every folder restore, whose own looks read no pool
   list, a folder's copy on a pool's disk that a disk stacked over it hides between the sync before the hand-over and the one after gets
   none of its metadata, and comes back into the pool's view with the restore's own owner and mode once that disk is unmounted (from
-  mergerfs's documented policies; not run). A restore run by a user other than root judges a place it is refused a look at (EACCES) by
+  mergerfs's documented policies; not run); the same for a disk taken out through the control file after the sync before the hand-over
+  and added back before the sync after (the re-read of Task 15's seventh fix round, by reading). A restore run by a user other than root judges a place it is refused a look at (EACCES) by
   the folder above it, as the claim recorded it (a folder on the way the user cannot search must not fail a healthy restore), so a disk
   mounted at the restore's folder on a pool's disk after copies landed there and refusing that user's look (a FUSE mount without
   allow_other) goes unseen even while it stays (read from the code, Task 15's sixth fix round's re-read). It is the shape of Q23's
