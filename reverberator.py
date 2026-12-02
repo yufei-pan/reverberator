@@ -17906,9 +17906,12 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 		print(f'Enter a number from 1 to {len(candidates)}, or q to cancel', file=stderr)
 
 def unfinished_note(target:str) -> str:
-	'''What a folder restore that did not complete leaves at target until it is run again, with or without --accept.'''
+	'''
+	What a folder restore that did not complete leaves at target until it is run again, with or without --accept: of its folders,
+	those not yet handed over (a hand-over stopped partway gave the others theirs).
+	'''
 	owner = 'root' if os.geteuid() == 0 else f'uid {os.geteuid()}'
-	return f'Until then {target} stays private (mode 0700) and its folders stay owned by {owner}, without their own modes and times'
+	return f'Until then {target} stays private (mode 0700), and its folders not yet given their own owners, modes and times stay owned by {owner}'
 
 def recopy_way_out(target:str, made:bool) -> str:
 	'''
@@ -18121,9 +18124,18 @@ class RestoreReport:
 			# and its marker stay. Or a move was found once a sync had cleared the marker's record (at a hand-over's first look, or
 			# --accept's before it), with nothing handed over; or the marker was not found at the target's step (ENOENT,
 			# hand_over_folders()). Another error removing it is a warning: the target is handed over, the marker stays, and the restore
-			# exits 0, as it did before such an ENOENT was taken as a move; none of these lines is said then
-			by_hand = ' (its marker removed by hand leaves nothing a run can finish: it holds what was restored, without its own metadata)' if self.moved == 'marker' else ''
-			lines.append(f'Once {self.target} {again}, run the same restore again with --accept to finish it{by_hand}. {unfinished_note(self.target)}')
+			# exits 0, as it did before such an ENOENT was taken as a move; none of these lines is said then. The marker not found, or a
+			# look that could not see the folder, cannot tell its causes apart, so each cause gets its way on: a folder unmounted or
+			# mounted over keeps its marker on its own filesystem; a marker removed (by hand, or the folder removed and made again), or a
+			# folder gone, leaves nothing a run can finish (a plain run and --accept are refused at a folder without the marker:
+			# target_exists(), check_target())
+			if self.moved == 'marker':
+				way = f'If {self.target} was unmounted or mounted over, run the same restore again with --accept once it is on its own filesystem again; if its marker was removed, nothing is left a run can finish (it holds what was restored, without its own metadata): move it aside and restore again'
+			elif self.moved == 'look':
+				way = f'Once {self.target} can be looked at again, run the same restore again with --accept to finish it; if it is gone, nothing is left to finish: run the same restore again'
+			else:
+				way = f'Once {self.target} {again}, run the same restore again with --accept to finish it'
+			lines.append(f'{way}. {unfinished_note(self.target)}')
 		elif self.left_private:
 			lines.append(f'Left {self.target} private (mode 0700), as not everything was restored')
 		# the paths, details and cp's messages can quote monitored names
@@ -18236,7 +18248,7 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 	folder's own and gets all its names, a copy of a vault inside the monitored tree included. All of it is done on dest as
 	opened, not followed if it is a symlink: once another user owns the folder they could rename it and put a symlink in
 	its place, and nothing may reach through that. None once all of it is done, else the error that stopped it, for the
-	warning, an error of the vault folder's own calls included; but dest not where the restore made it is raised, a failure of
+	warning (one of a call on dest's handle named by dest's path), an error of the vault folder's own calls included; but dest not where the restore made it is raised, a failure of
 	that folder (hand_over_folders()): its own open failing ENOENT or ENOTDIR (nothing there, or anything but a folder in its
 	place), or a call on it as opened failing ENOENT (a FUSE pool such as mergerfs answers the open of a folder already gone
 	from what it cached, and the next call ENOENT), that one raised as FileNotFoundError naming dest, as the open's would.
@@ -18294,7 +18306,8 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 		# dest's own, by its handle: gone from where it was made, as its open would have said
 		raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), dest) from None
 	except OSError as e:
-		return str(e)
+		# dest's own, by its handle, named by its path, not the fd's number
+		return str(OSError(e.errno, e.strerror, dest))
 	finally:
 		os.close(fd)
 
@@ -19443,8 +19456,9 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None) -> 
 	target's times. check_stop, when given, is called before each folder (so before the marker goes), with whether it is
 	the target (whose step, the marker's removal and its metadata, a look before it must see: folder_looks()), and may raise
 	to stop the run. A folder restore_folder_meta() finds not where it was made (gone, or anything but a folder in its place) is
-	a failure of that folder, as what the restore put in it is not where it was put, saying how to get it back, and is taken
-	back from report.restored, which counted it as made (restore_entry()); an error of any other step leaves a warning. The
+	a failure of that folder, as what the restore put in it is not where it was put, saying how to get it back, and outside
+	--accept (which counts none) is taken back from report.restored, which counted it as made (restore_entry()); an error of
+	any other step leaves a warning. The
 	marker not found at the target's step (ENOENT: it is this restore's own) means the target's path no longer leads to the
 	folder the restore made, or the marker was removed: taken as a move a look found (say_moved(), which says so,
 	RestoreStopped), the target's own metadata not written, as it would go to whatever is at the path now; any other error
@@ -19548,7 +19562,8 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 					st = os.lstat(dest)
 				except FileNotFoundError:
 					# not there: never made, so nothing under it was restored either, or gone since with all under it (an earlier run's
-					# hand-over that found it so failed it, saying so): nothing to hand over
+					# hand-over that found it so failed it, saying so; one removed while no run was going is said by none): nothing to hand
+					# over
 					refused.add(entry_rel)
 					continue
 				except OSError as e:

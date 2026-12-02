@@ -90,7 +90,7 @@ def mark(target, job, rel, version_name):
 def until_then(target):
 	'''What a folder restore that did not complete says it leaves until it is run again.'''
 	owner = 'root' if ROOT else f'uid {os.geteuid()}'
-	return f'Until then {target} stays private (mode 0700) and its folders stay owned by {owner}, without their own modes and times'
+	return f'Until then {target} stays private (mode 0700), and its folders not yet given their own owners, modes and times stay owned by {owner}'
 
 
 @pytest.fixture
