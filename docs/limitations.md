@@ -976,28 +976,23 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   version's own name, and the length rule measures every path in a version's folder, not in staging.
 - **Revisit when:** the next round: a prune's staged name no longer than a version folder's path.
 
-### A disk that joins a pool and leaves it within one restore is not seen
+### A disk that joins a pool and leaves it again within one batch of a restore's copies is not seen
 
-- **Kind:** deferred.
-- **What the operator sees:** a restore into a folder on a mergerfs pool fails, when it syncs, for a disk that joined
-  the pool since it began and for one that left; a disk that joins and leaves again between the restore's start and its
-  last sync is seen by neither: copies that landed on it are not synced and are no longer in the pool's view, and the
-  restore says done. Found by round 0.55.6's final review, reasoned from the code, not run.
-- **Why:** the look for a disk that joined reads the pool's list at the sync, and the look for one that left compares
-  it with the list at the restore's start; nothing reads it between.
-- **Revisit when:** the round after 0.55.6: read the pool's list once per batch of copies (one extended-attribute read),
-  keeping every disk seen.
-
-### A folder restore keeps copying after its target moved to another filesystem
-
-- **Kind:** deferred.
-- **What the operator sees:** when the target folder of a restore moves to another filesystem while the restore runs
-  (its disk unmounted lazily, or another filesystem mounted over it), the restore goes on copying by path into what is
-  there now (after a lazy unmount, the folder under the mount point, on the disk below it) until its walk ends, which
-  can fill that filesystem; it fails, naming the change of filesystem, only at its sync after the walk. `--accept`'s
-  walk does the same. Found by round 0.55.6's final review, reasoned from the code, not run.
-- **Why:** the restore looks at its target's filesystem once per sync, as round 0.55.6 chose (one stat a sync).
-- **Revisit when:** the round after 0.55.6: look at it once per batch of copies, and stop there.
+- **Kind:** known limitation.
+- **What the operator sees:** a folder restore into a folder on a mergerfs pool reads the pool's list at its start, once
+  each 1,000 copies are in place, and at its sync, and fails when a disk one of those looks listed has left the pool by the
+  sync with the restore's folder on it, or was unmounted since. A disk added through mergerfs's control file and taken
+  out again between two of those looks, within one batch of copies, is still not seen: copies that landed on it are not
+  synced and are out of the pool's view, and the restore says done. It takes an operator adding a disk to the pool and
+  taking it out again within one batch of copies of a restore they run. Reasoned from the code, not run.
+- **Why:** a look per copy would narrow the window, not close it. Closing it would take, before the sync, a look through
+  the pool at every entry the restore copied (one lstat each, mostly from cache: a million for a whole job of a million
+  files), failing for any it cannot find.
+- **Revisit when:** a restore is found to have left copies on a disk that joined and left the pool while it ran, or
+  disks are added to and taken out of a pool by a program while restores run.
+- **Approved:** chief's decision, 2026-11-22 (Q23 (a), "Known limitation (Recommended)"), the part of the round's
+  deferred entry "A disk that joins a pool and leaves it within one restore is not seen" that 0.55.7 keeps; that entry
+  was in the round after 0.55.6 by "Fixes round (Recommended)" (2026-11-14).
 
 ### A link given back after a cut can lose its text to a power cut on f2fs
 
