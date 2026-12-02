@@ -9,8 +9,9 @@ the run again copies everything again while --accept is refused. A run stopped b
 run again keeps what it copied; one killed before it leaves a record that a run again copies everything again over. A
 pool disk none of whose branches the user can open is a warning, once per restore. From 0.55.7 (spec 6) a folder restore looks at
 its folder's filesystem, and on a pool at the pool's list, once per batch of copies, and stops there when the folder moved or the
-list cannot be read; a disk a look listed that leaves the pool before the sync fails it. --accept looks at its folder's filesystem
-once per that many folders.
+list cannot be read; a disk a look listed fails the sync when it left the pool with the folder on it, or when the filesystem at its
+place is no longer the one that look found (its disk unmounted or replaced since). A folder restore's hand-over, and --accept's walk
+and hand-over, look at the folder's filesystem before the first folder they write in and once per that many folders after.
 '''
 import errno
 import json
@@ -188,6 +189,11 @@ def disk_of(path):
 def marker_of(target):
 	with open(os.path.join(target, rv.RESTORE_MARKER_NAME), encoding='utf-8') as f:
 		return json.load(f)
+
+
+def marker_bytes(target):
+	with open(os.path.join(target, rv.RESTORE_MARKER_NAME), 'rb') as f:
+		return f.read()
 
 
 @pytest.mark.unit
@@ -750,9 +756,10 @@ def test_a_mount_made_at_the_restore_folders_place_during_the_restore_fails_it(j
 # a pool no disk that held the folder at the claim may have left it. A symlink to a folder on /dev/shm stands in for a filesystem
 # mounted over a folder, as os.stat() follows it to another st_dev
 
-def filesystem_line(folder):
-	return (f'FAILED proj: the filesystem holding {folder} changed while the restore ran (unmounted, or another mounted over it): what was '
-		'restored since is not on the disk it began on')
+def filesystem_line(folder, accept=False):
+	# --accept restores nothing: what it changed is folders' metadata and partial files removed
+	return (f'FAILED proj: the filesystem holding {folder} changed while the restore ran (unmounted, or another mounted over it): what '
+		f'{"it changed" if accept else "was restored"} since is not on the disk it began on')
 
 
 def left_line(branch):
@@ -789,7 +796,7 @@ def test_a_restore_whose_folder_changes_filesystem_fails(job, tmp_path, capsys, 
 	assert f'What {target} holds is not known to be on disk: run the same restore again, which copies everything again' in stdout
 	# nothing is written by the folder's path onto the filesystem mounted over it: the marker there is the claim's, copied as it was, and
 	# the claim's own (under it) says what a run again needs
-	assert 'recopy' not in marker_of(other_filesystem) and marker_of(target + '.under').get('unsynced') is True
+	assert marker_bytes(other_filesystem) == marker_bytes(target + '.under') and marker_of(target + '.under').get('unsynced') is True
 
 
 @pytest.mark.unit
@@ -811,7 +818,7 @@ def test_a_restore_onto_a_pool_whose_mount_point_changes_filesystem_fails(job, t
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
 	assert errseq.synced()[backup_syncs:] == [(held, 0)]
 	# nothing is written by the folder's path onto the filesystem mounted there: its marker is the claim's, copied there as it was
-	assert 'recopy' not in marker_of(os.path.join(other_filesystem, 'out', 'proj'))
+	assert marker_bytes(os.path.join(other_filesystem, 'out', 'proj')) == marker_bytes(os.path.join(str(tmp_path / 'pool') + '.under', 'out', 'proj'))
 
 
 @pytest.mark.unit
@@ -1042,7 +1049,7 @@ def test_a_restore_whose_folder_changes_filesystem_while_it_syncs_fails(job, tmp
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
-	assert 'recopy' not in marker_of(other_filesystem) and marker_of(target + '.under').get('unsynced') is True
+	assert marker_bytes(other_filesystem) == marker_bytes(target + '.under') and marker_of(target + '.under').get('unsynced') is True
 
 
 @pytest.mark.unit
@@ -1072,11 +1079,9 @@ def test_accept_on_a_folder_that_changed_filesystem_fails_and_changes_nothing(jo
 		monkeypatch.setattr(rv, 'iter_version_entries', walking)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0', '--accept')
 	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout + err
-	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target, accept=True)]
 	assert handed == []
-	with open(os.path.join(target + '.under', rv.RESTORE_MARKER_NAME), 'rb') as f:
-		assert f.read() == before
-	assert 'recopy' not in marker_of(other_filesystem)
+	assert marker_bytes(target + '.under') == before and marker_bytes(other_filesystem) == before
 
 
 @pytest.mark.unit
@@ -1946,7 +1951,7 @@ def test_a_restore_whose_folder_moves_stops_at_the_next_look(job, tmp_path, caps
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
 	assert errseq.synced()[backup_syncs:] == [(target + '.under', 0)]
 	assert f'What {target} holds is not known to be on disk: run the same restore again, which copies everything again' in stdout
-	assert 'recopy' not in marker_of(other_filesystem) and marker_of(target + '.under').get('unsynced') is True
+	assert marker_bytes(other_filesystem) == marker_bytes(target + '.under') and marker_of(target + '.under').get('unsynced') is True
 
 
 @pytest.mark.unit
@@ -1999,8 +2004,9 @@ def test_a_disk_that_joins_the_pool_after_a_look_and_leaves_without_the_folder_i
 def test_a_pool_whose_disks_cannot_be_listed_at_a_look_stops_the_restore_and_a_run_again_goes_on(job, tmp_path, capsys, monkeypatch, fake_pool):
 	# fails on 1849cb8 (says done): the pool's control file cannot be read (EIO) at the look after the first batch, and can again by the
 	# sync: the restore stops there with its line, a failure a run again fixes, no copy starts after it, and its marker, synced, is
-	# written by the folder's path, as the folder is where it was. The run again lists the pool at its own claim, keeps the copy made,
-	# and finishes
+	# written by the folder's path, as the folder is where it was. The summary says it stopped before it finished, with no --accept to
+	# keep the result as it is, as that would hand over a part of the tree as the whole (fails on b041372: it offered one, as for a
+	# failed entry). The run again lists the pool at its own claim, keeps the copy made, and finishes
 	backed_up(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one']})
 	target = os.path.join(out, 'proj')
@@ -2015,7 +2021,8 @@ def test_a_pool_whose_disks_cannot_be_listed_at_a_look_stops_the_restore_and_a_r
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [unlisted_line(pool, error)]
 	assert err == unlisted_line(pool, error) + '\n'
 	assert 'unsynced' not in marker_of(target) and 'recopy' not in marker_of(target)
-	assert '1 failed: run the same restore again to retry them' in stdout
+	assert stdout.splitlines()[-1] == f'The restore stopped before it finished: run the same restore again to go on. {rv.unfinished_note(target)}'
+	assert '--accept' not in stdout
 	again = copies(monkeypatch)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert (code, err) == (0, ''), stdout
@@ -2024,25 +2031,26 @@ def test_a_pool_whose_disks_cannot_be_listed_at_a_look_stops_the_restore_and_a_r
 
 
 @pytest.mark.unit
-def test_accept_on_a_folder_that_moved_ends_at_its_first_look(job, tmp_path, capsys, monkeypatch, errseq, other_filesystem):
+@pytest.mark.parametrize('batch', [1, rv.RESTORE_COPY_BATCH], ids=['batch_of_1', 'batch_as_shipped'])
+def test_accept_on_a_folder_that_moved_ends_at_its_first_look(job, tmp_path, capsys, monkeypatch, errseq, other_filesystem, batch):
 	# fails on 1849cb8 (looks for partial files to remove in each folder on the filesystem now at the folder's path, then fails at its
-	# sync): another filesystem is mounted over the restore's folder as --accept begins its walk, its claim made. With
-	# RESTORE_COPY_BATCH at 1 its first look, before the target's own partial files are looked for, finds the folder there: it ends at
-	# that look, with the moved line, and writes nothing by the folder's path
+	# sync): another filesystem is mounted over the restore's folder as --accept begins its walk, its claim made. Its first look, before
+	# the target's own partial files are looked for, finds the folder there: it ends at that look, with the moved line, and writes
+	# nothing by the folder's path. batch_as_shipped (RESTORE_COPY_BATCH as it is, 1,000) fails on b041372 too: its first look came at
+	# the 1,000th folder, so a target with fewer had none before its writes
 	backed_up(job)
 	target = unfinished(job, tmp_path, capsys, monkeypatch)
 	with open(os.path.join(target, rv.RESTORE_MARKER_NAME), 'rb') as f:
 		before = f.read()
-	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', batch)
 	cleared = cleared_folders(monkeypatch)
 	ran = stopping_at_the_walk(monkeypatch, mounted_over(target, other_filesystem))
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0', '--accept')
 	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout + err
-	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
 	assert cleared == []
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target, accept=True)]
 	assert stdout.splitlines()[0].startswith(f'Did not keep {target} as it is')
-	with open(os.path.join(target + '.under', rv.RESTORE_MARKER_NAME), 'rb') as f:
-		assert f.read() == before
+	assert marker_bytes(target + '.under') == before and marker_bytes(other_filesystem) == before
 
 
 @pytest.mark.unit
@@ -2066,7 +2074,7 @@ def test_accept_whose_folder_moves_in_its_hand_over_stops_at_the_next_look(job, 
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0', '--accept')
 	assert code == rv.EXIT_COMMAND_FAILED, stdout + err
 	assert handed == [os.path.join(target, 'sub')]
-	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target, accept=True)]
 	assert os.path.lexists(os.path.join(other_filesystem, rv.RESTORE_MARKER_NAME))
 	assert os.path.lexists(os.path.join(target + '.under', rv.RESTORE_MARKER_NAME))
 	lines = stdout.splitlines()
@@ -2080,6 +2088,150 @@ def test_accept_whose_folder_moves_in_its_hand_over_stops_at_the_next_look(job, 
 	assert (code, err) == (0, ''), stdout
 	assert stdout.splitlines()[0].startswith(f'Kept {target} as it is')
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+def at_the_hand_over(monkeypatch, then):
+	'''then() runs once, as a hand-over of the folders starts (hand_over_folders()): the list returned holds True once it ran.'''
+	ran = []
+	hand_over_folders = rv.hand_over_folders
+
+	def handing(*args, **kwargs):
+		if not ran:
+			ran.append(True)
+			then()
+		return hand_over_folders(*args, **kwargs)
+	monkeypatch.setattr(rv, 'hand_over_folders', handing)
+	return ran
+
+
+def handed_folders(monkeypatch, then=None):
+	'''The folders given their metadata (restore_folder_meta()), in the list returned; then(), when given, runs as the first is.'''
+	handed = []
+	restore_folder_meta = rv.restore_folder_meta
+
+	def handing(source, dest, *args, **kwargs):
+		handed.append(dest)
+		if then is not None and len(handed) == 1:
+			then()
+		return restore_folder_meta(source, dest, *args, **kwargs)
+	monkeypatch.setattr(rv, 'restore_folder_meta', handing)
+	return handed
+
+
+@pytest.mark.unit
+def test_accept_whose_folder_moves_as_its_hand_over_starts_stops_before_its_first_folder(job, tmp_path, capsys, monkeypatch, errseq, other_filesystem):
+	# fails on b041372 (its walk and its hand-over counted folders together, the first look at the 1,000th: it hands both folders over
+	# by the folder's path, on the other filesystem, and removes the marker there): another filesystem is mounted over the restore's
+	# folder right after --accept's sync, as its hand-over starts. The hand-over counts its own folders and looks before the first:
+	# nothing is handed over, and the marker stays as it was on both filesystems
+	backed_up(job)
+	target = unfinished(job, tmp_path, capsys, monkeypatch)
+	before = marker_bytes(target)
+	ran = at_the_hand_over(monkeypatch, mounted_over(target, other_filesystem))
+	handed = handed_folders(monkeypatch)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0', '--accept')
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout + err
+	assert handed == []
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target, accept=True)]
+	assert stdout.splitlines()[0].startswith(f'Did not keep {target} as it is')
+	assert marker_bytes(target + '.under') == before and marker_bytes(other_filesystem) == before
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('when', ['as_it_starts', 'among_its_folders'])
+def test_a_restore_whose_folder_moves_in_its_hand_over_stops_at_the_next_look(job, tmp_path, capsys, monkeypatch, errseq, other_filesystem, when):
+	# fails on b041372 (its hand-over had no look: it hands every folder over by the folder's path, on the other filesystem, the target
+	# last, removes the marker there, and fails only at its sync after). Beyond spec 6, a folder restore's hand-over looks as --accept's
+	# does, before its first folder and every RESTORE_COPY_BATCH-th after. Another filesystem is mounted over the restore's folder right
+	# after its sync, as the hand-over starts (its first look stops it: nothing is handed over), or with a batch of 1 as its first folder
+	# (sub) is handed over (the look before the next one, the target, stops it). The target and the marker its sync wrote stay as they
+	# were, on both filesystems, and a later --accept, the folder its filesystem's again, finishes it
+	backed_up(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	restore_folder_meta = rv.restore_folder_meta
+	if when == 'as_it_starts':
+		ran = at_the_hand_over(monkeypatch, mounted_over(target, other_filesystem))
+		handed = handed_folders(monkeypatch)
+	else:
+		monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+		ran = handed = handed_folders(monkeypatch, mounted_over(target, other_filesystem))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout + err
+	assert handed == ([] if when == 'as_it_starts' else [os.path.join(target, 'sub')])
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
+	assert marker_bytes(other_filesystem) == marker_bytes(target + '.under')
+	assert 'unsynced' not in marker_of(target + '.under') and 'recopy' not in marker_of(target + '.under')
+	if when == 'among_its_folders':
+		assert stdout.splitlines()[-1] == f'Once {target} is on its own filesystem again, run the same restore again with --accept to finish it. {rv.unfinished_note(target)}'
+	# the mount over it undone
+	os.unlink(target)
+	os.rename(target + '.under', target)
+	monkeypatch.setattr(rv, 'restore_folder_meta', restore_folder_meta)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
+	assert (code, err) == (0, ''), stdout
+	assert stdout.splitlines()[0].startswith(f'Kept {target} as it is')
+	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+def test_a_restore_whose_folder_a_look_found_moved_fails_its_sync_though_it_is_back(job, tmp_path, capsys, monkeypatch, errseq, other_filesystem):
+	# pin (Task 15's Calls to confirm 4, report.moved kept): another filesystem is mounted over the restore's folder as its second copy
+	# starts, the look after that batch finds it there and stops the restore, and the mount is undone as the sync begins: the folder is
+	# on the claim's filesystem again, but the copy made meanwhile landed on the other one. The sync fails all the same: the marker the
+	# claim wrote stays, saying its copies are not known to be on disk, and nothing is handed over
+	backed_up_more(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	made = at_the_copy(monkeypatch, 2, mounted_over(target, other_filesystem))
+	undone = []
+	sync_restore = rv.sync_restore
+
+	def syncing(*args, **kwargs):
+		if not undone:
+			undone.append(True)
+			os.unlink(target)
+			os.rename(target + '.under', target)
+		return sync_restore(*args, **kwargs)
+	monkeypatch.setattr(rv, 'sync_restore', syncing)
+	handing = at_the_hand_over(monkeypatch, lambda: None)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert undone and len(made) == 2 and code == rv.EXIT_COMMAND_FAILED, stdout
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
+	assert handing == []
+	assert marker_of(target).get('unsynced') is True
+	assert f'What {target} holds is not known to be on disk: run the same restore again, which copies everything again' in stdout
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('then', ['unmounted_with_the_folder_under_it', 'still_there'])
+def test_a_disk_a_look_listed_is_judged_at_the_sync_by_the_filesystem_that_look_found(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, then):
+	# fails on b041372 for unmounted_with_the_folder_under_it (says done), pin for still_there: a disk joins the pool as the restore's
+	# second copy starts, with the restore's folder on it, and the look after that batch lists it. As the sync begins its disk is
+	# unmounted lazily while the pool still lists it, and the pool made the folder under its bare mount point, on the filesystem branch
+	# one is on: b041372 passed it over as synced by branch one's handle, and what was copied onto the disk is out of the pool's view.
+	# It fails as unmounted, named by its branch. Still there, it fails as any disk that joined, named by its disk (its branch is a
+	# folder of the disk, which a rule by the branch's place alone would call unmounted)
+	backed_up(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one']})
+	target = os.path.join(out, 'proj')
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	joined = []
+	made = at_the_copy(monkeypatch, 2, lambda: joined.append(a_disk_joins(fake_pool, tmp_path, other_filesystem)))
+	# what the mount point shows once its disk is out: the folders the pool's create policy made there, on branch one's filesystem
+	under = str(tmp_path / 'under')
+	os.makedirs(os.path.join(under, 'new', 'out', 'proj'))
+
+	def unmounting():
+		if then != 'still_there':
+			unmounted_lazily(joined[0][0], joined[0][1], False, under)()
+	ran = syncing_once_then(monkeypatch, unmounting)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and len(made) == 2 and code == rv.EXIT_COMMAND_FAILED, stdout
+	(disk, branch), = joined
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [joined_line(disk) if then == 'still_there' else unmounted_line(branch)]
+	assert marker_of(target).get('recopy') == 'sync failed'
 
 
 # the same on real disks (the test VM): a real mergerfs, a branch added and taken out through its control file, a loop disk unmounted
@@ -2206,7 +2358,7 @@ def test_accept_on_a_loop_disk_unmounted_lazily_ends_at_its_first_look(job, tmp_
 		ran = stopping_at_the_walk(monkeypatch, lambda: subprocess.run(['umount', '-l', out], check=True))
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
 	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout + err
-	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target)]
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [filesystem_line(target, accept=True)]
 	assert cleared == []
 	assert stdout.splitlines()[0].startswith(f'Did not keep {target} as it is')
 	assert sorted(os.listdir(target)) == ['sub'] and os.listdir(os.path.join(target, 'sub')) == []
