@@ -2670,7 +2670,9 @@ def test_a_place_on_a_branch_shut_to_the_user_stays_the_claims_warning(job, tmp_
 	# the restoring user can neither read nor search; 0700 would shut out nothing of its owner's), so the claim can open neither the
 	# folder's place on it nor the branch: warned of, as on 7dccd61. The look at the place itself answers EACCES, a folder on the way
 	# the user cannot search, never the place's own error: from Task 15's fix round 5 (R34) the nearest existing folder is judged, as
-	# the claim recorded it, the same, at each look (batch_of_1) and at the sync, and the restore is done with the claim's warning alone
+	# the claim recorded it, the same, at each look (batch_of_1) and at the sync, and the restore is done with the claim's warning alone.
+	# Fails on 4bbdb22 by its count of warnings: the marker's own syncs of its folders there by their path (write_restore_marker()), shut
+	# out the same, said two lines more of what the claim's line said; from fix round 10 (F2) a place the claim warned of is said once
 	backed_up(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
 	target = os.path.join(out, 'proj')
@@ -2685,9 +2687,7 @@ def test_a_place_on_a_branch_shut_to_the_user_stays_the_claims_warning(job, tmp_
 	assert code == 0, stdout
 	warnings = [line for line in stdout.splitlines() if line.startswith('WARNING')]
 	error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), shut)
-	assert warnings[0] == f'WARNING proj: could not sync {shut}: {error}; what was restored there is not known to be on disk', warnings
-	# and the marker's own syncs of its folder there (write_restore_marker()), shut out the same
-	assert all(line.startswith(f'WARNING proj: could not sync {shut}{os.sep}') for line in warnings[1:]), warnings
+	assert warnings == [f'WARNING proj: could not sync {shut}: {error}; what was restored there is not known to be on disk'], warnings
 	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
@@ -2963,7 +2963,9 @@ def test_the_marker_gone_at_the_targets_step_is_taken_as_a_move(job, tmp_path, c
 	# fix round 8 the line says what was seen (the marker not found: the folder unmounted or another mounted over it, or the marker
 	# removed), not that the filesystem changed, and the summary's way on adds that a marker removed by hand leaves nothing a run can
 	# finish. Fails on a425ec5 too, by its last line: from fix round 9 the way on gives each cause its own (unmounted or mounted over:
-	# --accept once it is back; the marker removed: nothing a run can finish, move it aside and restore again)
+	# --accept once it is back; the marker removed: nothing a run can finish, move it aside and restore again). Fails on 4bbdb22 too, by
+	# its last line: from fix round 10 it no longer says the folder holds what was restored, which a folder removed and made again does
+	# not
 	backed_up(job)
 	out = destination(tmp_path)
 	target = os.path.join(out, 'proj')
@@ -2987,7 +2989,7 @@ def test_the_marker_gone_at_the_targets_step_is_taken_as_a_move(job, tmp_path, c
 	line = f'FAILED proj: {rv.RESTORE_MARKER_NAME} was not found in {target} as the restore was to remove it (the folder unmounted, or another mounted over it, or the marker removed)'
 	assert [said for said in stdout.splitlines() if said.startswith(('FAILED', 'WARNING'))] == [line], stdout
 	assert stat.S_IMODE(os.lstat(target).st_mode) == 0o700
-	assert stdout.splitlines()[-1] == f'If {target} was unmounted or mounted over, run the same restore again with --accept once it is on its own filesystem again; if its marker was removed, nothing is left a run can finish (it holds what was restored, without its own metadata): move it aside and restore again. {rv.unfinished_note(target)}'
+	assert stdout.splitlines()[-1] == f'If {target} was unmounted or mounted over, run the same restore again with --accept once it is on its own filesystem again; if its marker was removed, nothing is left that a run can finish: move it aside and restore again. {rv.unfinished_note(target)}'
 	assert not os.path.lexists(marker)
 
 
@@ -3077,7 +3079,8 @@ def test_a_call_on_a_folders_handle_finding_it_gone_at_its_hand_over_fails_the_r
 	# fails on 190298b (WARNING proj/empty: restored without all of its metadata: [Errno 2] No such file or directory: <the fd>, exit
 	# 0): on a real mergerfs the open of a folder already gone from the pool succeeds from mergerfs's cache, and the next call on the
 	# fd answers ENOENT (the VM run of Task 15's fix round 7). A stand-in makes one of the calls on proj/empty's fd answer so at its
-	# hand-over (setxattr from fix round 9: an extended attribute on its vault folder, so the call is made). From fix round 8 (R42)
+	# hand-over (setxattr from fix round 9, a pin there: it passes on bdebb34, as R42 covers it; an extended attribute on its vault
+	# folder, so the call is made). From fix round 8 (R42)
 	# that is the folder gone, as its open's ENOENT is (R39): FAILED, named by its path, exit 1, the rest handed over (the target
 	# gets the monitored folder's mode) and the marker gone
 	seed_monitor(job, {'proj/a.txt': 'a' * 5000, 'proj/sub/b.txt': 'b', 'proj/empty/': None})
@@ -3193,7 +3196,10 @@ def test_a_look_that_cannot_look_at_the_restores_folder_says_its_own_error(job, 
 	# what was seen, the look's own error, and the summary's way on fits it: once the folder can be looked at again, run the same
 	# restore again, which copies everything again (a batch look's, before a sync cleared the marker's record), or with --accept to
 	# finish it (the hand-over's first look, after that). Fails on a425ec5 too, the_hand_over by its last line: from fix round 9 the
-	# --accept line also says that if the folder is gone, nothing is left to finish and the same restore can be run again
+	# --accept line also says that if the folder is gone, nothing is left to finish and the same restore can be run again. Fails on
+	# 4bbdb22 too, the_hand_over by its last line: the look's ENOENT is also what a lazy unmount of the folder's filesystem gives, so
+	# from fix round 10 (F3) that case says "removed (not just unmounted)", and the note of what stays private comes with the case
+	# where the folder is still there, before it
 	backed_up(job)
 	out = destination(tmp_path)
 	target = os.path.join(out, 'proj')
@@ -3218,7 +3224,7 @@ def test_a_look_that_cannot_look_at_the_restores_folder_says_its_own_error(job, 
 	if at == 'a_batch_look':
 		assert stdout.splitlines()[-1] == f'What {target} holds is not known to be on disk: once {target} can be looked at again, run the same restore again, which copies everything again. {way_out(target, True)} {rv.unfinished_note(target)}'
 	else:
-		assert stdout.splitlines()[-1] == f'Once {target} can be looked at again, run the same restore again with --accept to finish it; if it is gone, nothing is left to finish: run the same restore again. {rv.unfinished_note(target)}'
+		assert stdout.splitlines()[-1] == f'Once {target} can be looked at again, run the same restore again with --accept to finish it. {rv.unfinished_note(target)}. If it was removed (not just unmounted), nothing is left to finish: run the same restore again'
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
@@ -3271,19 +3277,35 @@ def beyond_a_shut_folder(tmp_path, fake_pool, other_filesystem):
 	return into, branches, shut, deep
 
 
+def listed_through_a_symlink(tmp_path, fake_pool, branch):
+	'''The pool lists branch through a symlink to it (a branch list may name a branch so), in its place, last: the symlink's path.'''
+	link = str(tmp_path / 'links' / os.path.basename(branch))
+	os.makedirs(os.path.dirname(link), exist_ok=True)
+	os.symlink(branch, link)
+	fake_pool.leave(str(tmp_path / 'pool'), branch)
+	fake_pool.come_back(str(tmp_path / 'pool'), link)
+	return link
+
+
 @pytest.mark.unit
 @needs_unreadable
+@pytest.mark.parametrize('listed', ['as_is', 'through_a_symlink'])
 @pytest.mark.parametrize('kind', ['folder', 'file'])
-def test_a_mount_beyond_a_folder_the_user_cannot_search_at_the_claim_is_warned_of(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, kind):
+def test_a_mount_beyond_a_folder_the_user_cannot_search_at_the_claim_is_warned_of(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, kind, listed):
 	# fails on bdebb34 (folder: the marker's two warnings, not the claim's; file: no warning at all; exit 0 both): branch two's out is
 	# mode 000, its owner's, the branch's root readable, and the mount table names a mount at out/deep, beyond out: the restore's place
 	# there (out/deep/proj, or out/deep for a file's folder) is on that mount's filesystem, which the user cannot look at. bdebb34 opened
 	# the branch, out being on its filesystem, and kept that handle named by the mount, saying nothing for a file restore. From Task 15's
 	# fix round 9 (R43) the claim asks the mount table it reads anyway: a mount it names below the nearest folder the user could look at,
 	# refused a look (EACCES), makes the place one the user cannot open, warned of naming the mount, its record None (each look and the
-	# sync leave it to that warning), no handle named by it, exit 0
+	# sync leave it to that warning), no handle named by it, exit 0. Fails on 4bbdb22 too: [as_is-folder] by its lines, as the marker's
+	# own sync of the restore's folder there said it again (from fix round 10 a folder of a place the claim warned of is said once, by
+	# the claim: F2); [through_a_symlink] by its lines (none at all), as the pool lists branch two through a symlink and the mount point
+	# the table names (a real path) was compared with the nearest folder spelled through it, so it never lay below it (from fix round 10
+	# the folder's real path is compared: R46)
 	backed_up(job)
 	into, branches, shut, deep = beyond_a_shut_folder(tmp_path, fake_pool, other_filesystem)
+	branch = branches['two'] if listed == 'as_is' else listed_through_a_symlink(tmp_path, fake_pool, branches['two'])
 	inner = fake_pool.add_mount(deep)
 	claimed = claimed_disks(monkeypatch)
 	rel = 'proj' if kind == 'folder' else 'proj/a.txt'
@@ -3294,14 +3316,12 @@ def test_a_mount_beyond_a_folder_the_user_cannot_search_at_the_claim_is_warned_o
 		os.chmod(shut, 0o755)
 	assert code == 0 and 'FAILED' not in stdout, stdout
 	error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), inner)
+	# the claim's line alone: a folder restore's marker, whose syncs of its folders there by their path are refused, says nothing more of
+	# a place the claim warned of
 	warned = [f'WARNING {rel}: could not sync {inner}: {error}; what was restored there is not known to be on disk']
-	held = os.path.join(inner, 'proj') if kind == 'folder' else inner
-	if kind == 'folder':
-		# and the marker's own sync of the restore's folder there, which the user cannot open by its path, on a filesystem no handle is
-		# of (the folder holding it, with the first marker, is the mount, said already)
-		error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), held)
-		warned.append(f'WARNING proj: could not sync {held}: {error}; what was restored there is not known to be on disk')
 	assert [line for line in stdout.splitlines() if line.startswith('WARNING')] == warned, stdout
+	# the place as the pool's list spells it
+	held = os.path.join(branch, 'out', 'deep', 'proj') if kind == 'folder' else os.path.join(branch, 'out', 'deep')
 	disks, = claimed
 	assert disks.found[held] is None and held in disks.denied, disks.found
 	assert inner not in [disk for disk, _ in disks.handles], disks.handles
@@ -3309,21 +3329,27 @@ def test_a_mount_beyond_a_folder_the_user_cannot_search_at_the_claim_is_warned_o
 
 @pytest.mark.unit
 @needs_unreadable
-def test_a_mount_made_beyond_a_folder_the_user_cannot_search_during_the_restore_fails_it(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+@pytest.mark.parametrize('listed', ['as_is', 'through_a_symlink'])
+def test_a_mount_made_beyond_a_folder_the_user_cannot_search_during_the_restore_fails_it(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, listed):
 	# fails on bdebb34 (says done, exit 0): the same shape with nothing mounted at out/deep at the claim, which opens branch two (out is
 	# on its filesystem: the healthy shape) and records out's identity; as the first copy starts a disk is mounted at out/deep (a mount
 	# in the fake table), beyond out, where mergerfs, running as root, would put the copies after it. Each look and the sync find out as
 	# recorded, and the sync's stat of the place answers EACCES, which bdebb34 passed over as on a filesystem a handle is of. From Task
 	# 15's fix round 9 (R43) the sync passes it over only while the mount table it reads anyway names no mount below the nearest folder
-	# the user can look at: here the cannot-tell line, exit 1, and the marker says the run again copies everything again
+	# the user can look at: here the cannot-tell line, exit 1, and the marker says the run again copies everything again. Fails on
+	# 4bbdb22 too: [as_is] by its line, which named the branch (from fix round 10 the mount that kept the line: R47);
+	# [through_a_symlink] says done, exit 0, the branch listed through a symlink (from fix round 10 the folder's real path is compared
+	# with the mount point: R46)
 	backed_up(job)
 	into, branches, shut, deep = beyond_a_shut_folder(tmp_path, fake_pool, other_filesystem)
+	branch = branches['two'] if listed == 'as_is' else listed_through_a_symlink(tmp_path, fake_pool, branches['two'])
+	mounted = []
 
 	def mounting():
 		# out opened for a moment, as the fake table's mount point is made when missing, and resolved
 		os.chmod(shut, 0o755)
 		try:
-			fake_pool.add_mount(deep)
+			mounted.append(fake_pool.add_mount(deep))
 		finally:
 			os.chmod(shut, 0)
 	ran = at_the_first_copy(monkeypatch, mounting)
@@ -3332,10 +3358,46 @@ def test_a_mount_made_beyond_a_folder_the_user_cannot_search_during_the_restore_
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', into, '--version', '0')
 	finally:
 		os.chmod(shut, 0o755)
-	held = os.path.join(deep, 'proj')
+	held = os.path.join(branch, 'out', 'deep', 'proj')
 	error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), held)
-	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [f'FAILED proj: it cannot be told whether {held} is on the disk {branches["two"]}: {error}'], stdout
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [f'FAILED proj: it cannot be told whether {held} is on the disk {mounted[0]}: {error}'], stdout
 	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
+	assert marker_of(os.path.join(into, 'proj')).get('recopy') == 'sync failed'
+
+
+@pytest.mark.unit
+@needs_unreadable
+def test_an_eperm_at_the_claims_look_at_a_mount_beyond_a_folder_the_user_cannot_search_keeps_the_folder(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# pin: passes on 4bbdb22. Test 1's shape (a mount the table names at out/deep, beyond branch two's out of mode 000), the claim's
+	# stat of that mount point answering EPERM (a stand-in: an LSM's answer, say). Only an EACCES there makes the place one the user
+	# cannot open (R43, by errno as R37), so any other answer keeps the nearest folder: the claim opens the branch and records out,
+	# saying nothing, and the sync's stat of the place, refused, finds the table naming a mount beyond out, so it cannot tell: FAILED
+	# with the cannot-tell line, exit 1, the marker `sync failed`. A mutant taking an EPERM (or any error) there into the places the user
+	# cannot open warns, exit 0, and fails this
+	backed_up(job)
+	into, branches, shut, deep = beyond_a_shut_folder(tmp_path, fake_pool, other_filesystem)
+	inner = fake_pool.add_mount(deep)
+	real_stat = os.stat
+	refused = []
+
+	def looking(path, *args, **kwargs):
+		if not isinstance(path, int) and os.fsdecode(path) == inner:
+			refused.append(path)
+			raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), path)
+		return real_stat(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'stat', looking)
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: None)
+	os.chmod(shut, 0)
+	try:
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', into, '--version', '0')
+	finally:
+		os.chmod(shut, 0o755)
+	held = os.path.join(inner, 'proj')
+	error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), held)
+	failed = [line for line in stdout.splitlines() if line.startswith('FAILED')]
+	assert refused and len(failed) == 1, stdout
+	assert failed[0].startswith(f'FAILED proj: it cannot be told whether {held} is on the disk ') and failed[0].endswith(f': {error}'), stdout
+	assert code == rv.EXIT_COMMAND_FAILED and 'WARNING' not in stdout, stdout
 	assert marker_of(os.path.join(into, 'proj')).get('recopy') == 'sync failed'
 
 
@@ -3374,33 +3436,149 @@ def test_a_restore_under_a_folder_the_user_cannot_search_syncs_its_markers_folde
 
 @pytest.mark.unit
 @needs_unreadable
-def test_a_failed_sync_of_the_markers_folders_through_the_claims_handle_keeps_their_warning(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
-	# pin: passes on bdebb34, where the marker's syncs of its folders on branch two by their path are refused (EACCES). The same healthy
-	# shape, every sync but the restore's own (of its folder) failing EIO: from Task 15's fix round 9 (R44) the marker's folders there
-	# are synced through the claim's handle of branch two, and that sync's failure keeps the warning that what was restored there is
-	# not known to be on disk, with its error; the restore's own syncs pass, and it is done. A mutant saying nothing of a failed syncfs
-	# there fails it
+@pytest.mark.parametrize('at', ['the_claim', 'after_the_sync'])
+def test_a_failed_sync_of_the_markers_folders_through_the_claims_handle_fails_the_restore(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, at):
+	# fails on 4bbdb22 (the warning that what was restored there is not known to be on disk, exit 0, done; it was a pin of that from
+	# fix round 9): the healthy shape of R44's test, whose marker's folders on branch two are synced through the claim's handle of it
+	# (named by its disk), that syncfs failing EIO (a stand-in; the restore's own syncs, named by its folder, pass), at the claim's
+	# marker, or only at the marker rewritten after the restore's sync succeeded. That syncfs goes through the handle the restore's later
+	# syncs go through, which will not report the error again, and a folder the user can open is fsynced by its path, whose error fails
+	# the marker's step. From Task 15's fix round 10 (R45) it fails that step alike: at the claim "cannot write its marker and make it
+	# durable", the claim's marker saying a run again copies everything again; after the sync "its marker could not be rewritten after
+	# the sync", and the marker then records a failed sync, as a sync's own error does (its rewrite's syncfs passes: the kernel reports
+	# an error once to a handle). Exit 1, nothing handed over
 	backed_up(job)
 	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']}, other_filesystem)
 	target = os.path.join(out, 'proj')
 	shut = os.path.join(branches['two'], 'out')
 	os.makedirs(shut)
+	disk = os.path.dirname(branches['two'])
+	marked = []
 
 	def syncing(fd, path=None):
 		if path != target:
-			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+			# the marker's: the claim's first, the one rewritten after the sync second
+			marked.append(path)
+			if len(marked) == (1 if at == 'the_claim' else 2):
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 	monkeypatch.setattr(rv, 'syncfs_fd', syncing)
 	os.chmod(shut, 0)
 	try:
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	finally:
 		os.chmod(shut, 0o755)
-	assert code == 0 and 'FAILED' not in stdout, stdout
-	warnings = [line for line in stdout.splitlines() if line.startswith('WARNING')]
-	folders = [os.path.join(shut, 'proj'), shut]
-	assert len(warnings) == len(folders), warnings
-	for line, folder in zip(warnings, folders):
-		assert line.startswith(f'WARNING proj: could not sync {folder}: ') and line.endswith('; what was restored there is not known to be on disk'), warnings
+	error = OSError(errno.EIO, os.strerror(errno.EIO), disk)
+	step = 'cannot write its marker and make it durable' if at == 'the_claim' else 'its marker could not be rewritten after the sync'
+	assert [line for line in stdout.splitlines() if line.startswith(('FAILED', 'WARNING'))] == [f'FAILED proj: {step}: {error}'], stdout
+	assert code == rv.EXIT_COMMAND_FAILED and set(marked) == {disk}, (marked, stdout)
+	assert stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+	if at == 'the_claim':
+		# as when the folder's own fsync fails there: the claim's record stands, and nothing was copied
+		assert marker_of(target).get('unsynced') is True and 'recopy' not in marker_of(target)
+		assert stdout.splitlines()[-1] == f'Left {target} private (mode 0700), as not everything was restored', stdout
+	else:
+		assert marker_of(target).get('recopy') == 'sync failed' and whole(target)
+		assert stdout.splitlines()[-1] == f'What {target} holds is not known to be on disk: run the same restore again, which copies everything again. {way_out(target, True)} {rv.unfinished_note(target)}', stdout
+
+
+@pytest.mark.unit
+def test_a_failed_fsync_of_the_markers_folder_after_the_sync_records_a_failed_sync(job, tmp_path, capsys, monkeypatch):
+	# fails on 4bbdb22 (the marker left saying its copies are on disk): the marker rewritten after the restore's sync succeeded is
+	# renamed into place before its folder's fsync, which fails EIO here (a stand-in, once). The restore fails, "its marker could not be
+	# rewritten after the sync", and its summary says a run again copies everything again, but the marker said synced, so a run again
+	# would keep what is there and --accept would hand it over, though the error was reported once, to this run. From Task 15's fix
+	# round 10 (R45, as for the same error through a handle) the marker records a failed sync, as a sync's own error does
+	backed_up(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	synced = []
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: synced.append(path))
+	fsync_vault_folder = rv.fsync_vault_folder
+	failed = []
+
+	def fsyncing(path, denied=None):
+		if synced and not failed:
+			failed.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return fsync_vault_folder(path, denied)
+	monkeypatch.setattr(rv, 'fsync_vault_folder', fsyncing)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert failed == [target] and code == rv.EXIT_COMMAND_FAILED, stdout
+	error = OSError(errno.EIO, os.strerror(errno.EIO), target)
+	assert [line for line in stdout.splitlines() if line.startswith(('FAILED', 'WARNING'))] == [f'FAILED proj: its marker could not be rewritten after the sync: {error}'], stdout
+	assert marker_of(target).get('recopy') == 'sync failed'
+	assert stdout.splitlines()[-1] == f'What {target} holds is not known to be on disk: run the same restore again, which copies everything again. {way_out(target, True)} {rv.unfinished_note(target)}', stdout
+
+
+@pytest.mark.unit
+@needs_unreadable
+def test_a_mount_made_beyond_a_shut_branch_whose_filesystem_another_branchs_handle_syncs_fails_the_restore(job, tmp_path, capsys, monkeypatch, fake_pool):
+	# fails on 4bbdb22 (says done, exit 0): disk one's branches one-a and one-b, one filesystem; one-a's root is mode 000, its owner's, so
+	# the claim can open neither the restore's place on it nor the branch, and records the branch's identity (the nearest existing
+	# folder) on the filesystem one-b's handle is of: a place the user could not open, synced by that handle, not warned of. As the first
+	# copy starts a disk is mounted at one-a/out (a mount in the fake table), beyond one-a, where mergerfs, running as root, would put the
+	# copies after it. 4bbdb22's sync passed over every place the user could not open that place_replaced() found as it was, before its
+	# EACCES rule; from Task 15's fix round 10 (code-3 3) one synced by another branch's handle is judged as any place, so the mount the
+	# table names beyond the nearest folder the user can look at fails it: the cannot-tell line naming that mount, exit 1, the marker
+	# `sync failed`. One the claim warned of stays the warning it was (test_a_place_on_a_branch_shut_to_the_user_stays_the_claims_warning)
+	backed_up(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one-a', 'one-b']})
+	shut = branches['one-a']
+	mounted = []
+
+	def mounting():
+		os.chmod(shut, 0o755)
+		try:
+			mounted.append(fake_pool.add_mount(os.path.join(shut, 'out')))
+		finally:
+			os.chmod(shut, 0)
+	ran = at_the_first_copy(monkeypatch, mounting)
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: None)
+	claimed = claimed_disks(monkeypatch)
+	os.chmod(shut, 0)
+	try:
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	finally:
+		os.chmod(shut, 0o755)
+	held = os.path.join(shut, 'out', 'proj')
+	disks, = claimed
+	# a place the user could not open, recorded on the filesystem a handle is of
+	assert held in disks.denied and disks.found[held][0] in disks.devs, disks
+	error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), held)
+	assert [line for line in stdout.splitlines() if line.startswith(('FAILED', 'WARNING'))] == [f'FAILED proj: it cannot be told whether {held} is on the disk {mounted[0]}: {error}'], stdout
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
+	assert marker_of(os.path.join(out, 'proj')).get('recopy') == 'sync failed'
+
+
+@pytest.mark.unit
+@needs_unreadable
+def test_a_folder_the_user_cannot_search_on_a_branch_a_look_listed_has_its_markers_folder_synced_through_a_handle(job, tmp_path, capsys, monkeypatch, fake_pool):
+	# fails on 4bbdb22 (WARNING proj: could not sync <one-b>/out/proj: [Errno 13] ..., exit 0): a branch of disk one, one-b, holding out
+	# of mode 000, its owner's, joins the pool as the first copy starts, and the look after it (a batch of 1) records out, the nearest
+	# existing folder at the restore's place there, on the filesystem the claim's handle of branch one is of. The sync judges the place by
+	# that record (R38, R41, R43: on a handle's filesystem, no mount beyond out) and passes it, but the marker rewritten after the sync,
+	# whose sync of its folder there by path is refused, looked only at the claim's records and warned that what was restored there is
+	# not known to be on disk. From Task 15's fix round 10 (code-2 5) the marker's folders are judged by the records the sync judges by,
+	# so that folder is synced through the handle of its filesystem (named by its disk), saying nothing: done, exit 0
+	backed_up(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one']})
+	target = os.path.join(out, 'proj')
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	joining = os.path.join(os.path.dirname(branches['one']), 'one-b')
+	shut = os.path.join(joining, 'out')
+	os.makedirs(shut)
+	synced = []
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: synced.append(path))
+	ran = at_the_first_copy(monkeypatch, lambda: fake_pool.come_back(str(tmp_path / 'pool'), joining))
+	os.chmod(shut, 0)
+	try:
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	finally:
+		os.chmod(shut, 0o755)
+	assert ran and (code, [line for line in stdout.splitlines() if line.startswith(('FAILED', 'WARNING'))]) == (0, []), stdout
+	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+	# besides the restore's own syncs (named by its folder), the marker's folder there through the claim's handle of branch one
+	assert os.path.dirname(branches['one']) in synced, synced
 
 
 # the same on real disks (the test VM): a real mergerfs, a branch added and taken out through its control file, a loop disk unmounted
