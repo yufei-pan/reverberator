@@ -361,7 +361,8 @@ def wrong_contents(rv):
 
 
 def no_root_record(rv):
-	rv.record_root_meta = lambda monitor_path, version_path, meta=None: True
+	# the record never written, answered as the real function answers a write that fails: the version keeps the old record
+	rv.record_root_meta = lambda monitor_path, version_path, meta=None: False
 
 
 def no_list_placed(rv):

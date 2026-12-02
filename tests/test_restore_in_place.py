@@ -2579,9 +2579,9 @@ def test_a_version_for_the_root_pushes_the_oldest_out_under_keep_n_versions(job,
 
 
 def test_the_check_takes_the_batchs_reading_and_the_record_keeps_it(job, monkeypatch):
-	# design check: root_meta_changed() given the batch's reading of the root compares that reading and reads nothing again; the mtime
-	# counts only where the caller says the batch compares it; and record_root_meta() keeps the reading it is given, not the root as it is
-	# by then, so the record and the answer are of one reading
+	# design check (fails on c169d14, whose record_root_meta() answered a pair, (True, False)): root_meta_changed() given the batch's reading
+	# of the root compares that reading and reads nothing again; the mtime counts only where the caller says the batch compares it; and
+	# record_root_meta() keeps the reading it is given, not the root as it is by then, so the record and the answer are of one reading
 	store, writes = root_meta_store(monkeypatch)
 	version = a_version_folder(job)
 	assert rv.record_root_meta(job.monitor, version) is True
@@ -2654,7 +2654,8 @@ def test_a_cut_after_the_roots_record_was_written_leaves_the_roll_forward_to_nam
 def test_a_root_put_back_while_the_locks_are_waited_for_makes_no_version(job, monkeypatch, poll_fast):
 	# design check (fails on c169d14: a version with no rows): a chmod of the root alone, put back while the batch waits for the locks
 	# (behind a restore, say). The check before the locks saw the change; the batch's reading under them sees the root as its record holds
-	# it, so no version is made, where the commit's own second read made one that changed and named nothing
+	# it, so no version is made, where c169d14 made one on the check before the locks alone, whose commit then found the root as its
+	# record held it: a version that changed nothing and named nothing
 	from tests.test_restore_lock import _logged_lines
 	store, writes = root_meta_store(monkeypatch)
 	seed_monitor(job, {'a.txt': 'a'})
@@ -2677,10 +2678,11 @@ def test_a_root_put_back_while_the_locks_are_waited_for_makes_no_version(job, mo
 @pytest.mark.parametrize('change,event', [('chmod', False), ('chmod', True), ('touch', True), ('touch', False)],
 	ids=['a chmod, no root event', "a chmod, the root's event in the batch", "a touch, the root's event in the batch", 'a touch, no root event'])
 def test_a_change_of_the_root_that_lands_while_a_batch_copies_is_left_to_the_batch_its_event_brings(job, monkeypatch, poll_fast, change, event):
-	# design check (on c169d14 the commit read the root again: the version whose copies the change landed in recorded it, and named it
-	# but for the touch with no root event, which no version named). The batch reads the root once, at its look: a chmod or a touch that
-	# lands after it is in neither that version's record nor its list, as with any folder, and the change's own event brings the batch
-	# that reads it: one more version, which records and names it, the touch too; the batch after that makes none
+	# design check (fails on c169d14 in all four cases: its commit read the root again, so the version whose copies the change landed in
+	# recorded it, and named it but for the touch with no root event, which no version named). The batch reads the root once, at its
+	# look: a chmod or a touch that lands after it is in neither that version's record nor its list, as with any folder, and the
+	# change's own event brings the batch that reads it: one more version, which records and names it, the touch too; the batch after
+	# that makes none
 	from tests.test_restore_lock import _logged_lines
 	store, writes = root_meta_store(monkeypatch)
 	seed_monitor(job, {'a.txt': 'a'})
@@ -2845,21 +2847,95 @@ def test_a_commit_that_fails_logs_no_line_of_a_changed_root(job, monkeypatch, po
 	os.chmod(job.monitor, a_mode_other_than(job.monitor))
 	write(job, 'a.txt', 'a1')
 	lines = _logged_lines(monkeypatch)
-	real_commit = rv.VaultManifest.commit
-	def commit(self, folder=None, *args, **kwargs):
-		# the version's commit names its folder; the commit of a batch that makes no version does not
-		if folder is None:
-			return real_commit(self, folder, *args, **kwargs)
+	real_commit, hits = rv.VaultManifest.commit, []
+	def commit(self, *args, **kwargs):
+		# the version's commit point, the one do_backup() calls itself: every other commit (the vault scan's, a comparison's) works
+		if sys._getframe(1).f_code.co_name != 'do_backup':
+			return real_commit(self, *args, **kwargs)
+		hits.append(1)
 		raise rv.JobFailure('cut for the test, at the commit point')
 	with monkeypatch.context() as patched:
 		patched.setattr(rv.VaultManifest, 'commit', commit)
 		with pytest.raises(rv.JobFailure):
 			run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
+	assert len(hits) == 1
 	assert len(versions(job)) == 1 and ROOT_CHANGED not in lines
 	assert len(run_backup(job)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
 	assert lines.count(ROOT_CHANGED) == 1
 	assert change_rows(versions(job)[-1]) == [('modify', job.monitor + '/a.txt'), ('attrib', job.monitor + '/')]
 	assert len(run_backup(job)) == 2 and lines.count(ROOT_CHANGED) == 1
+
+
+def failing_root_reads(monkeypatch, job, failing):
+	'''
+	rv.root_meta_now() stood in for: the calls failing(caller, n) says fail raise EIO (a flaky disk, a FUSE or network root), caller being
+	the name of the function that calls it and n the count of that caller's calls so far, this one included; every other call reads the
+	root. Returns the callers in order.
+	'''
+	real, callers = rv.root_meta_now, []
+	def root_meta_now(*args, **kwargs):
+		caller = sys._getframe(1).f_code.co_name
+		callers.append(caller)
+		if failing(caller, callers.count(caller)):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), job.monitor)
+		return real(*args, **kwargs)
+	monkeypatch.setattr(rv, 'root_meta_now', root_meta_now)
+	return callers
+
+
+def test_a_look_that_cannot_read_the_root_leaves_the_batchs_one_reading_to_the_commit_which_judges_it(job, monkeypatch, poll_fast):
+	# fails on 9817523 (R28: the commit's record_root_meta() read the root again and wrote a reading no comparison judged, so the record held
+	# the chmod and no row or line named it): a chmod of the root and a file's write in one batch, and the look's reading of the root fails
+	# once (do_backup()'s first read). The commit takes the batch's one reading instead and judges it by the same rule: the version's record
+	# holds the chmod, its list ends with the root's row, and the line comes once, after the commit; the batch the chmod's own event brings
+	# then makes none
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
+	write(job, 'a.txt', 'a1')
+	lines = _logged_lines(monkeypatch)
+	real_commit = rv.VaultManifest.commit
+	def commit(self, *args, **kwargs):
+		result = real_commit(self, *args, **kwargs)
+		if sys._getframe(1).f_code.co_name == 'do_backup':
+			lines.append('(the version committed)')
+		return result
+	with monkeypatch.context() as patched:
+		callers = failing_root_reads(patched, job, lambda caller, n: caller == 'do_backup' and n == 1)
+		patched.setattr(rv.VaultManifest, 'commit', commit)
+		assert len(run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))) == 2
+	newest = versions(job)[-1]
+	assert rv.load_root_meta(newest.path).mode == mode
+	assert change_rows(newest) == [('modify', job.monitor + '/a.txt'), ('attrib', job.monitor + '/')]
+	assert lines.count(ROOT_CHANGED) == 1 and lines.index('(the version committed)') < lines.index(ROOT_CHANGED)
+	assert callers == ['do_backup', 'do_backup'] and not any('Cannot keep the metadata' in line for line in lines)
+	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2 and lines.count(ROOT_CHANGED) == 1
+
+
+def test_a_root_that_cannot_be_read_at_all_keeps_the_old_record_names_nothing_and_says_the_error_once(job, monkeypatch, poll_fast):
+	# pin: every read of the root fails (EIO), at the look, at the commit and in record_root_meta(), over two batches of a file's write after
+	# a chmod of the root: each makes its version for the file, which keeps the record the version before had (the hand-over's copy), names
+	# nothing of the root and logs no line of a change, and the error is said once while it lasts (passes on 9817523 too)
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	before = rv.load_root_meta(versions(job)[0].path)
+	os.chmod(job.monitor, a_mode_other_than(job.monitor))
+	lines = _logged_lines(monkeypatch)
+	with monkeypatch.context() as patched:
+		callers = failing_root_reads(patched, job, lambda caller, n: True)
+		for content, count in (('a1', 2), ('a2', 3)):
+			write(job, 'a.txt', content)
+			assert len(run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))) == count
+			newest = versions(job)[-1]
+			assert rv.load_root_meta(newest.path) == before
+			assert change_rows(newest) == [('modify', job.monitor + '/a.txt')]
+	assert 'record_root_meta' in callers and set(callers) <= {'do_backup', 'record_root_meta'}
+	assert ROOT_CHANGED not in lines and len([line for line in lines if 'Cannot keep the metadata' in line]) == 1
 
 
 def test_a_batch_that_creates_a_file_in_the_root_makes_a_version_with_no_row_for_the_root(job, monkeypatch, poll_fast):
