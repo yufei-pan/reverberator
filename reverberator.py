@@ -2028,9 +2028,10 @@ def nearest_existing_folder(branch:str, rel:str) -> str:
 def lies_below(path:str, folder:str) -> bool:
 	'''
 	Whether path lies strictly below folder, by their text alone (both absolute, normal and without symlinks: a mount point
-	as the mount table names it, and a folder through os.path.realpath(), so a branch a pool lists through a symlink or with
-	a doubled slash compares too): what tells a mount point beyond the nearest folder a user other than root could look at
-	(open_restore_disks(), sync_restore()). folder may be / or end with one.
+	as the mount table names it, and a folder through os.path.realpath(), so a folder reached through a symlink on the way
+	inside a branch compares too; mergerfs lists its branches by their real paths): what tells a mount point beyond the
+	nearest folder a user other than root could look at (open_restore_disks(), sync_restore()). folder may be / or end with
+	one.
 
 	Examples:
 		>>> lies_below('/mnt/disk1/out/deep', '/mnt/disk1/out'), lies_below('/mnt/disk1/out', '/mnt/disk1/out')
@@ -18130,10 +18131,14 @@ class RestoreReport:
 			# its causes apart, so each cause gets its way on: a folder unmounted or mounted over keeps its marker on its own
 			# filesystem; a marker removed (by hand, or the folder removed and made again), or a folder removed, leaves nothing a run can
 			# finish (check_target(): --accept is refused at a folder there without the marker, nothing_to_accept(), and so is a plain
-			# run, target_exists(), but in place, which moves it aside; at a folder gone a plain run restores afresh)
+			# run, target_exists(), but in place, which moves it aside, and for the whole job in place, require_empty_root(), which takes
+			# its monitored path only empty; at a folder gone a plain run restores afresh)
 			note = unfinished_note(self.target)
 			if self.moved == 'marker':
-				way = f'If {self.target} was unmounted or mounted over, run the same restore again with --accept once it is on its own filesystem again; if its marker was removed, nothing is left that a run can finish: move it aside and restore again. {note}'
+				# the whole job restored into its monitored path (one no restore made: check_target()'s 'into root', as recopy_way_out() tells
+				# it) is not moved aside, as it is often a mount point; one into a folder, or one the restore made, is
+				fresh = 'restore the whole job into a folder instead, or in place once it is empty' if not self.rel and not self.made else 'move it aside and restore again'
+				way = f'If {self.target} was unmounted or mounted over, run the same restore again with --accept once it is on its own filesystem again; if its marker was removed, nothing is left that a run can finish: {fresh}. {note}'
 			elif self.moved == 'look':
 				# what stays private goes with the folder still there
 				way = f'Once {self.target} can be looked at again, run the same restore again with --accept to finish it. {note}. If it was removed (not just unmounted), nothing is left to finish: run the same restore again'
@@ -18680,7 +18685,8 @@ def open_restore_disks(folder:str, fd:int, report:RestoreReport, rel:str) -> Res
 		place = nearest_existing_folder(branch, os.path.relpath(held, branch))
 		if lies_below(disk, os.path.realpath(place)):
 			# the mount table names, for the place, a mount beyond the nearest folder the user could look at (by its real path, as the
-			# table's mount points are: a branch may be listed through a symlink; never so for root on a sane layout): the place is on
+			# table's mount points are: a folder on the way inside a branch may be a symlink, which mergerfs follows and the pool's path
+			# does not resolve where another branch has a real folder of that name; never so for root on a sane layout): the place is on
 			# that mount's filesystem, not on place's. Refused a look at it (a folder on the way the user cannot search, or a mount that
 			# refuses the user), it is a place the user cannot open, named by that mount, so no handle of the filesystem above is kept
 			# in its name; any other answer keeps place, as before
@@ -18756,8 +18762,9 @@ def sync_denied_folders(disks:RestoreDisks, folder:str, denied:list, report:Rest
 	fstat's that finds the handle) is raised once every such handle was tried, as a folder's own fsync error is
 	(fsync_vault_folder()), for the caller to fail the marker's step with. One of a place the claim could not open and warned of
 	(disks.denied, on no handle's filesystem) was said by the claim, by that place or the mount beyond it: nothing more. Any
-	other is said with the error its open met (report.cannot_sync()). Nothing is done for an empty list; else each handle is
-	fstat'ed when one is to be synced, to find it.
+	other is said with the error its open met (report.cannot_sync()). A folder and a place are matched by their normal form
+	(os.path.normpath()), as vault_disks() spells the pool's root on a branch `<branch>/.`: the folder holding a target at the
+	pool's top. Nothing is done for an empty list; else each handle is fstat'ed when one is to be synced, to find it.
 	'''
 	if not denied:
 		return
@@ -18766,11 +18773,11 @@ def sync_denied_folders(disks:RestoreDisks, folder:str, denied:list, report:Rest
 	inside = os.path.relpath(os.path.realpath(folder), disks.pool) if disks.seen else None
 	records = {os.path.join(branch, inside): then for branch, then in disks.seen.items()} if inside is not None else {}
 	records.update(disks.found)
-	places = {os.path.dirname(place): place for place in records}
-	places.update((place, place) for place in records)
+	places = {os.path.normpath(os.path.dirname(place)): place for place in records}
+	places.update((os.path.normpath(place), place) for place in records)
 	covered = set()
 	for path, error in denied:
-		place = places.get(path)
+		place = places.get(os.path.normpath(path))
 		then = records.get(place)
 		if isinstance(then, tuple) and then[0] in disks.devs:
 			covered.add(then[0])
@@ -19187,9 +19194,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	rewritten without it, before anything is handed over. A run stopped by a signal before that sync first says so on
 	stderr and syncs through the same handles, which waits for the disk, as no signal cuts a sync short: once that
 	succeeds the marker is rewritten without it, so a run again keeps what is there; a failure records recopy 'sync
-	failed'. A sync that fails at any point writes "recopy": 'sync failed' in its place, or where that cannot be written
-	leaves the record the claim wrote, which a run again copies everything again over all the same. "unsynced", whatever
-	its value, is left only by a run killed, crashed or cut before its sync, which
+	failed'. A rewrite of the marker after the claim's whose step fails (before its rename, or its folders' sync after it)
+	fails the restore and records the same. A sync that fails at any point writes "recopy": 'sync failed' in its place,
+	or where that cannot be written leaves the record the claim wrote, which a run again copies everything again over all
+	the same. "unsynced", whatever its value, is left only by a run killed, crashed or cut before its sync, which
 	may have lost bytes of what was copied, and no run can tell afterwards: it reads as recopy 'cut'. A run that finds a
 	recopy keeps nothing already there, copies everything again, and keeps the recopy in the marker until every entry
 	was copied again and a sync of them succeeded: a stop, which then needs no sync, any failure a run again may fix, or a
@@ -19249,6 +19257,21 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		# the claim, so a run again copies everything again all the same
 		with contextlib.suppress(OSError):
 			mark(recopy='sync failed')
+
+	def rewrite(step:str, *record) -> bool:
+		# the marker rewritten after the claim's (after the sync, after a stop's own sync, or for the entries it names on the way out):
+		# an error of that step, before its rename or of its folders' sync after it (a folder's fsync, or the syncfs of a handle whose
+		# later syncs will not report it again: sync_denied_folders()), fails the restore, and a marker in place saying synced, though
+		# the error was reported once, to this run, records a failed sync, as a sync's own error does (write_error()), so a run again
+		# copies everything again. False when it failed
+		try:
+			mark(*record)
+		except OSError as e:
+			report.fail(rel, f'its marker could not be {step}: {e}', rerun=False)
+			write_error()
+			report.left_private = True
+			return False
+		return True
 
 	def check_stop():
 		if RESTORE_STOP.is_set():
@@ -19425,17 +19448,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			report.held_for_vault = True
 			report.left_private = True
 			return
-		if not recopy or report.failed == report.final:
-			try:
-				mark()
-			except OSError as e:
-				report.fail(rel, f'its marker could not be rewritten after the sync: {e}', rerun=False)
-				# when its folder's sync failed, it is in place saying synced, though the error was reported once, to this run (a
-				# folder's fsync, or the syncfs of a handle whose later syncs will not report it again): it records a failed sync, as a
-				# sync's own error does, so a run again copies everything again
-				write_error()
-				report.left_private = True
-				return
+		if (not recopy or report.failed == report.final) and not rewrite('rewritten and made durable after the sync'):
+			return
 		if report.failed > report.final:
 			# a folder handed to its owner now could be swapped for a symlink before a re-run writes into it
 			report.left_private = True
@@ -19466,14 +19480,13 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 					# its first copy, so a run again keeps it. no signal cuts the wait for the disk short, a second Ctrl-C included
 					report.say(f'Stopping: writing what was restored into {target} out to disk first, which takes as long as the disk needs')
 					if sync_restore(disks, target, report, rel):
-						with contextlib.suppress(OSError):
-							mark()
+						# its error fails the stop's step as it fails the step after a sync: an EIO is said, and recorded
+						rewrite('rewritten and made durable after the sync')
 					else:
 						write_error()
 				unset = list(report.unset) + [entry for entry in earlier if entry not in report.unset]
 				if unset != written:
-					with contextlib.suppress(OSError):
-						mark(*report.record)
+					rewrite('rewritten and made durable', *report.record)
 			for sig, handler in handlers.items():
 				# None: a handler set from outside Python, which cannot be set back
 				signal.signal(sig, signal.SIG_DFL if handler is None else handler)
