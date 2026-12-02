@@ -257,6 +257,15 @@ it backed up).
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
+- **Q33.** A mount over a restore's target folder, undone within one batch of copies, is not seen (round 0.55.7, Task 15, spec 6;
+  raised by its review, 2026-12-02, read from the code). A restore now looks at its folder's filesystem once per 1,000 copies and at
+  its sync. If a disk is mounted over the target folder (or a target that is itself a mount point is lazily unmounted) and the change is
+  undone before the next look, the copies made in between land on the other filesystem, under the mount, and the restore says done with
+  those entries missing from the target. A change still in place at a look, or at a copy's rename, stops the restore loudly. Options:
+  (a) a known limitation, recommended: the same shape as Q23 (a disk added to the pool and taken out between two looks), for the target
+  itself; it needs a mount over the folder being restored into, made and undone within about 1,000 copies; one entry and a README clause;
+  (b) a stat of the folder before each copy's rename: about 1 us a copy, which narrows the window to the rename and does not close it.
+  Nothing waits on it; the user did not ask for it.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
