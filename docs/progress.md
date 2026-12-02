@@ -278,6 +278,18 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   and the pool check" (it needs an older kernel and a disk unmounted during a restore it runs); (b) read mountinfo's id at the claim and
   at the sync as well (a reused id can still match, so it narrows the case and does not close it). Nothing waits on it; the user did not
   ask for it.
+- **Q35.** A disk mounted at a disk the pool lists, and unmounted again between two of a restore's looks, is not seen (round 0.55.7,
+  Task 15, spec 6; raised by the re-read of its fourth fix round, 2026-12-02, read from the code). A restore on a mergerfs pool looks at
+  the pool and at the place of each of its disks once per 1,000 copies and at its sync (from its fifth fix round, a look also judges the
+  disks it found there before). If a disk is mounted over one of the pool's disks, or at a disk the pool lists that was not mounted at
+  the start, and unmounted again before the next look, the copies made in between land on it and the restore says done with those
+  entries missing from the pool. It is the shape of Q23's approved entry ("A disk added through mergerfs's control file and taken out
+  again between two of those looks"), reached by a mount in place of the control file, and the same one-batch window; the entry's words
+  do not cover it, so widening them needs an OK. Options: (a) a known limitation, recommended: Q23's entry and its README line widened
+  to "a disk added to the pool through its control file, or mounted at a disk the pool lists, and taken out or unmounted again between
+  two looks"; it needs an operator to mount and unmount a disk under a pool within about 1,000 copies of a restore they run; (b) check
+  every restored entry (Q23's own other option: a look at each copy's disk, about a stat a copy). Nothing waits on it; the user did not
+  ask for it.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
