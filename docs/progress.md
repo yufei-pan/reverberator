@@ -88,8 +88,10 @@ reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version
 redesigned after a step back (the batch reads the root once, and that reading is the record and the row) and fixed. Task 15 (a
 restore's look, once per batch of copies, 1849cb8..2f036a9) built, reviewed, fixed eleven times, with a design check after the seventh (a
 restore by a user other than root judges a place beyond a folder it cannot search by the mount table; the marker's refused folder sync goes
-through the claim's handle); its questions are Q33 to Q36 below. Task 16 (a textless link at a put-back place is written again, e6581e9 and d364d95) built,
-in review; paused from 2026-12-02 14:57 PST, with nothing running, until the word to go on (other work takes the shared usage first).
+through the claim's handle); its questions are Q33 to Q36 below. Task 16 (a textless link at a put-back place is written again, e6581e9 and d364d95) built
+and reviewed: on a mergerfs pool the start still fails before the fix runs, and a row with no record is left failing, so its first fix round is
+written and not started; its question is Q37. Paused from 2026-12-02 14:57 PST, with nothing running, until the word to go on (other work takes the
+shared usage first); then that fix round, the test VM run of its power-loss case, and a re-read.
 Then Tasks 17 to 20. The build's questions Q28 to Q32 are decided (chief's
 decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
@@ -326,6 +328,16 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (a) a known limitation, recommended: one entry and one README line; it needs a restore run as a user who cannot open a folder on a
   pool's disk; (b) such a restore fails, exit 1, saying to run it as a user who can open that folder, or as root (every run fails the same
   until then). Nothing waits on it: (b) turns that one warning into a failure. The user did not ask for it.
+- **Q37.** A user's link in an older version, written again after a power cut left it with no text, has the wrong owner and time (round
+  0.55.7, Task 16, spec 5; raised by its build and review, 2026-12-02, read from the code, not run). On a vault on a mergerfs pool that
+  refuses hard links across its disks, a batch records a user's link into the version before as a copy; if the power goes while f2fs
+  writes that copy (a checkpoint inside symlink(2)), the link stays with no text. From Task 16, the next start writes it again with the text
+  its manifest row records, so the version reads the right target; the link then has the daemon's owner (root) and the time of that start,
+  as a row records no time for a link. The version after ends right. Options: (a) a known limitation, recommended: it needs that pool, a
+  user's link recorded as a copy and a power cut inside that one call; the target is right, and a link's own owner and time matter almost
+  nowhere on Linux; one entry, no README line beyond the f2fs one; (b) set the owner the row records (one lchown); the time stays the
+  start's, so (b) still needs the entry for the time. Nothing waits on it: Task 16's fix round writes nothing for it. The user did not ask
+  for it.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
