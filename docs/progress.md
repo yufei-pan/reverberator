@@ -258,20 +258,21 @@ Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` sect
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
 - **Q33.** A mount over a restore's target folder, undone within one batch of copies, is not seen (round 0.55.7, Task 15, spec 6;
-  raised by its review, 2026-12-02, read from the code; narrowed by the VM run of its fifth fix round). A restore looks at its folder's
-  filesystem and mount once per 1,000 copies, at its sync, and just before the hand-over's last step. Every entry but a folder (files,
-  symlinks, special files) is copied under a temporary name and renamed at the end of its batch, just before the look, so an entry copied
-  while a disk is mounted over the target folder fails loudly at its rename once the mount is gone, and the look fails the restore while
-  it is still there (run in the VM for Q35's shape; the same path here, by reading). What is lost silently if the disk is taken away
-  again before the next look: a folder the restore made in between that holds no copied file (it is on that disk, missing from the
-  target, and the restore says done); the entries put in place on that disk, if it is taken away in the moment between the batch's
-  renames and its look; and in the hand-over that ends every folder restore (the folders' own metadata set, the marker removed), the
-  folders' metadata written between two of its looks, the target's own in the moment just after its last look, the sync after failing the restore only while the mount is still there. A target that is itself a mount point, unmounted lazily
-  and mounted again at the same point, is seen on kernel 6.8 or later (Task 15's fourth fix round); before 6.8 it is Q34. Options: (a)
-  a known limitation, recommended: the same shape as Q23 (a disk added to the pool and taken out between two looks), for the target
-  itself; it needs a mount over the folder being restored into, made and undone within about 1,000 copies; one entry and a README
-  clause; (b) check every restored entry: a look at the target with each folder the restore makes and each metadata write of a
-  hand-over (about a statx each). Nothing waits on it; the user did not ask for it.
+  raised by its review, 2026-12-02, read from the code; narrowed by the VM run of its fifth fix round and by its seventh fix round). A
+  restore looks at its folder's filesystem and mount once per 1,000 copies, at its sync, and just before the hand-over's last step (the
+  hand-over ends every folder restore: each folder's own metadata set, the marker removed). Every entry but a folder (files, symlinks,
+  special files) is copied under a temporary name and renamed at the end of its batch, just before the look, so an entry copied while a
+  disk is mounted over the target folder fails loudly at its rename once the mount is gone, and the look fails the restore while it is
+  still there (run in the VM for Q35's shape; the same path here, by reading). From the seventh fix round, a folder the restore made
+  that is gone at its hand-over fails the restore, and so does the marker gone at the target's step. What is still lost with the restore
+  saying done, by reading: the entries put in place on that disk if it is taken away in the moment between the batch's renames and its
+  look (for the last batch, the sync's look); and the target's own metadata, if a disk is mounted over the target in the moment between
+  the marker's removal and that write and taken away before the sync after. A target that is itself a mount point, unmounted lazily and
+  mounted again at the same point, is seen on kernel 6.8 or later (Task 15's fourth fix round); before 6.8 it is Q34. Options: (a) a
+  known limitation, recommended: the same shape as Q23 (a disk added to the pool and taken out between two looks), for the target
+  itself; it needs a mount over the folder being restored into, made and undone within those moments; one entry and a README clause;
+  (b) a look at the target after each entry's rename and after the target's own metadata write (about a statx each): it narrows the
+  moments to a system call's gap and cannot close them. Nothing waits on it; the user did not ask for it.
 - **Q34.** On a kernel before 6.8, a disk unmounted lazily during a restore can go unseen (round 0.55.7, Task 15, spec 6; raised by the
   re-reads of its second and third fix rounds, 2026-12-02, read from the code). Three shapes: a disk of the pool, or the restore's own
   target that is a mount point, unmounted lazily and mounted again at the same point (the remount reuses the superblock the restore's open
@@ -285,27 +286,28 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   ask for it.
 - **Q35.** A disk mounted at one of a pool's disks, or over the restore's folder on it, and unmounted again between two of a restore's
   looks, is not seen (round 0.55.7, Task 15, spec 6; raised by the re-read of its fourth fix round, 2026-12-02, read from the code; run
-  in the VM at its fifth fix round). A restore on a mergerfs pool looks at the pool and at the place of each of its disks once per 1,000
-  copies and at its sync, and from its fifth fix round each such look also judges the disks it found there before. If a disk is mounted
-  over one of the pool's disks, at a disk the pool lists that was not mounted at the start, or over the restore's folder on one of them,
-  and unmounted again before the next look, the restore's work in between lands on it. The VM run: each file copied there fails loudly
-  at its batch's rename, just before the look (every entry but a folder is copied under a temporary name and renamed at each batch's
-  end); what is lost silently is a folder made there that holds no copied file, missing from the pool when the restore says done, and
-  (by reading) the entries put in place there if the disk goes in the moment between the batch's renames and its look. In the hand-over
-  that ends every folder restore on a pool, the hand-over's own looks read no pool list, so a disk stacked over a pool's disk is judged only by the
-  sync before the hand-over and the one after it: the folders' metadata written onto it between those two syncs is lost too, and the
-  restore says done (read from the code, Task 15's sixth fix round). A restore run by a user other than root judges a place it is
-  refused a look at (EACCES) by the folder above it, as the claim recorded it (a folder on the way the user cannot search must not
-  fail a healthy restore), so a disk mounted at the restore's folder on a pool's disk after copies landed there and refusing that
-  user's look (a FUSE mount without allow_other) goes unseen even while it stays (read from the code, Task 15's sixth fix round's
-  re-read). It is the shape of Q23's
+  in the VM at its fifth fix round; narrowed by its seventh). A restore on a mergerfs pool looks at the pool and at the place of each of
+  its disks once per 1,000 copies and at its sync, and from its fifth fix round each such look also judges the disks it found there
+  before. If a disk is mounted over one of the pool's disks, at a disk the pool lists that was not mounted at the start, or over the
+  restore's folder on one of them, and unmounted again before the next look, the restore's work in between lands on it. The VM run: each
+  file copied there fails loudly at its batch's rename, just before the look (every entry but a folder is copied under a temporary name
+  and renamed at each batch's end); from the seventh fix round, a folder made there and gone from the pool's view at the hand-over fails
+  the restore too. What is still lost with the restore saying done, by reading: the entries put in place there if the disk goes in the
+  moment between the batch's renames and its look; and in the hand-over that ends every folder restore, whose own looks read no pool
+  list, a folder's copy on a pool's disk that a disk stacked over it hides between the sync before the hand-over and the one after gets
+  none of its metadata, and comes back into the pool's view with the restore's own owner and mode once that disk is unmounted (from
+  mergerfs's documented policies; not run). A restore run by a user other than root judges a place it is refused a look at (EACCES) by
+  the folder above it, as the claim recorded it (a folder on the way the user cannot search must not fail a healthy restore), so a disk
+  mounted at the restore's folder on a pool's disk after copies landed there and refusing that user's look (a FUSE mount without
+  allow_other) goes unseen even while it stays (read from the code, Task 15's sixth fix round's re-read). It is the shape of Q23's
   approved entry ("A disk added through mergerfs's control file and taken out again between two of those looks"), reached by a mount in
   place of the control file, and the same one-batch window; the entry's words do not cover it, so widening them needs an OK. Options:
   (a) a known limitation, recommended: Q23's entry and its README line widened to "a disk added to the pool through its control file, or
   mounted at a disk the pool lists or over the restore's folder on it, and taken out or unmounted again between two looks", saying what
-  is lost (folders that hold no copied file, and what a batch put in place in the moment before its look); it needs an operator to mount and unmount a disk under a pool within about 1,000 copies of
-  a restore they run; (b) check every restored entry (Q23's own other option: a look at the disk of each copy and each folder the restore
-  makes, about a stat each). Nothing waits on it; the user did not ask for it.
+  is lost (what a batch put in place in the moment before its look, a hidden folder's metadata during the hand-over, and the refused
+  look); it needs an operator to mount and unmount a disk under a pool during a restore they run; (b) check every restored entry (Q23's
+  own other option: a look at the disk of each copy and each folder the restore makes, about a stat each). Nothing waits on it; the
+  user did not ask for it.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
