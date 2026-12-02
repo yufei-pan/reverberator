@@ -84,7 +84,8 @@ Task 9 (that record kept across a restart, 8d3f2ed..8310b8d) built, reviewed and
 built, reviewed and fixed. Task 11 (a paused inner disk looked for on each disk of a pool, 74aac91..744c7e9) built,
 reviewed and fixed. Task 12 (the inner mount set out of the root's record, 1fdbdd6..7471c35)
 built, reviewed and fixed. Task 13 (every mount table the monitor reads feeds the set, adfc068..b69e5dd) built,
-reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version) building (its fourth, small fix round next). Then Tasks 15 to 20. Open from the build: Q28 to Q32. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
+reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version) building (its fourth, small fix round next). Then Tasks 15 to 20. The build's questions Q28 to Q32 are decided (chief's
+decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -254,79 +255,6 @@ it backed up).
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
-- **Q29.** A growth scan leave-out beside an entry already past the path limit (round 0.55.7, Task 3, spec 1; run in the
-  test container on 5d936d2). At a growth of the version's path (V99, V999, or a vault moved or spelled longer at a digit),
-  when an entry already past the 4,095-byte limit (one an older release wrote at a digit, or a vault moved longer) shares
-  folders with an entry the scan leaves out, every attempt of that job then fails (`recording ... failed: [Errno 36] File
-  name too long`) after the scan's line naming the entry already past, until the vault's path is short enough to hold that
-  entry again (moved back or to a shorter path, or, off a pool, given through a shorter link; nothing is removed, and the job
-  goes on: run on XFS and tmpfs, 2026-11-30); 0.55.6 made that version and failed only at a change in that folder. Options:
-  (a) a known limitation, recommended: widen the approved entry "A symlink or a path the vault can't hold is left out" (its
-  sentence that a change in such an entry's folder fails every backup) to "and so does a growth that leaves out an entry
-  beside it"; it needs an entry already past, which 0.55.7 no longer writes, the failure is loud, and the scan's line already
-  names the entry and the way out. (a) also writes into that entry that removing such an entry from the vault by hand does
-  not reliably let the job go on (its row stays in the vault database, and the kernel refuses every look by its path): run on
-  0.55.7, it fails for a rename of the entry's folder when the entry is removed before any failed attempt, where 0.55.6 went on,
-  and on XFS for a change in its folder after a failed attempt; it goes on in the other states run. The way out is the vault's
-  path, short enough again (a design check found every fix of the removal adds a state or a wrong answer). Until this is
-  answered, the repo's docs give the way out and say nothing of a removal by hand; (b) keep a leave-out candidate whole when
-  it shares a top-level folder with an entry already past (about 6 lines): those entries then pass the limit at the next
-  version with no line of their own, in a part of the tree that already fails at a change, so it spreads the state the round
-  removes; and (b) holds only until a batch is cut or fails after its hand-over, whose roll-forward then measures the
-  whole tree by path and fails on the entry already past at every attempt (Task 3's reviewer, who also supports (a)).
-  The same shape, from a second opinion: a folder the scan would leave out is kept whole when a row under it is already
-  past, so the folder (when it sits at the limit's edge itself) and its other entries pass the limit at the next version with no
-  line of their own (the PAST line names only the
-  entry already past); either option leaves that as built, and naming them would need a third line ending.
-  Nothing waits on it; Task 3 is built as (a). The user's words it touches: "Accept: leave it out, warn
-  (Recommended)" (2026-11-09).
-- **Q30.** A long Vault Path stops every backup at the vault database's open (found by round 0.55.7's Task 14 builder; measured
-  2026-12-01 with SQLite 3.46.1, the version Python 3.13 ships). SQLite's unix layer refuses a database path past about 504 bytes
-  (its 512-byte path limit, less room for the `-journal` name), and the database is `.reverberator_manifest.sqlite` in the job vault,
-  so a job vault path past about 474 bytes (the Vault Path and the job's folder together) fails every backup with `unable to open
-  database file`, which does not say why. As old as the database (0.55; 0.55.6 the same). Options: (a) a known limitation,
-  recommended: one README line and a limitations entry, and the round after 0.55.7 names the limit in that failure line (a deferral);
-  vault paths that long are rare (the live ones are tens of bytes), and the limit is SQLite's, fixed when it is built: Python's
-  `sqlite3` cannot pick another file layer, and a link to the folder, a relative path after `chdir` and a `/proc/self/fd/<n>/` path
-  each failed the same (run); (b) move the
-  database out of the job vault to a short path: a stored-format change (the database travels with the vault today) for a rare
-  case. Nothing waits on it; the user did not ask for it.
-- **Q31.** A top folder whose record leaves its extended attributes out makes no version for a change of those attributes alone
-  (round 0.55.7, Task 14, spec 8; found by the design check of Task 14's step back, 2026-12-01; read, the same on every design
-  weighed). While the top folder holds more than about 2.9 KiB of its own extended attributes on an ext4 or f2fs vault, its record
-  keeps none of them (Q20 (a)), so a `setfattr` of the top folder alone, or the removal that makes them fit again, changes nothing
-  the record can be compared by: no version is made for it and none names it; the next version made for any other reason records
-  the top folder as it is then (with its attributes once they fit). A chmod, chown or touch of it still makes its version. Options:
-  (a) a known limitation, recommended: one sentence in the approved entry "A top folder with more than about 2.9 KiB of extended
-  attributes keeps them out of its record"; such top folders are rare (ACLs and security labels take tens of bytes), and a
-  whole-job restore gives such a top folder none of those attributes anyway, so a version made for them would restore nothing new;
-  (b) keep a digest of the attributes in a record that leaves them out (a new field of the record and a hash), so a change of them
-  makes a version, which still restores none of them. It widens an entry approved by chief's decision (2026-11-22), so it needs that
-  OK again. Nothing waits on it; the user did not ask for it.
-- **Q32.** A touch of the top folder in one window is kept but not named (round 0.55.7, Task 14, spec 8; raised by the re-read of its
-  third fix round, 2026-12-01, read from the code and a probe). A change of only the top folder's mtime (`touch`), made after a batch
-  has taken its events and before its look under the locks (that span includes any wait for the locks), in a batch of other changes
-  with no event of the top folder itself, is in that batch's version (its record holds the new mtime, so a restore gives it), but no
-  version names it: `history` of the top folder shows no row for it, and the batch its own event brings finds the record equal and
-  makes nothing. A chmod, chown or setfattr in that window is named (those are compared in every batch). Options: (a) a known
-  limitation, recommended: one sentence in the spec and a limitations entry; it needs an mtime-only change of the top folder in a
-  window of moments, the version holds it, and both fixes do worse: (b) count the top folder's mtime in every batch, which names the
-  top folder in every batch that creates, deletes or renames anything in it (its mtime moves then), or (c) name the top folder on its
-  own event even when its record already holds the change, which makes versions that change nothing. Nothing waits on it; the user
-  did not ask for it.
-- **Q28.** A folder deleted and made again while a walk passes a run of failed opens in its parent (round 0.55.7, Task 1,
-  spec 10: the walk now judges a run of failed opens with one listing, taken when the run ends). Since the walk yields each
-  folder before it opens it, the run can last as long as its consumer's work on those folders (the watcher's watches, a
-  comparison's reads), not the moments 0.55.6's at-once listing took. What the operator sees, from the code (not run): with
-  `rm -rf out/*; mkdir out/obj` while a walk inside `out` lags behind the deletion, `obj` is judged present: an ERROR
-  `Error scanning ...: [Errno 2]` (an alert), and in the watcher `Not watching unreadable folder` until `obj`'s own create
-  event watches it again; in a comparison an UNREADABLE line and the matched time held until the next comparison. No row is
-  lost and no version is wrong. Options: (a) a known limitation, recommended: it needs a delete and a create of one name in
-  the same moments as a run of deletions, it heals by itself, and the fix below can make a version wrong; (b) open such a
-  name once more at the judgement and take a folder that opens for gone (0.55.6's verdict for a folder made again): a
-  folder whose open fails once and then works (FUSE name trouble) would then be taken for gone, and a comparison would
-  record its files deleted. Revisit when an `Error scanning ... [Errno 2]` line names a folder that exists. Nothing waits on
-  it; the user did not ask for it. Three reviewers raised it (2026-11-28).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -374,6 +302,21 @@ Kept so they are not lost; none is planned until the user picks it.
   - P18, lines for the shared lessons file: written in `docs/lessons.md` and in the shared file's own repo, where they
     stay (the user's pick 2026-11-26, through chief, "The session's own call (Recommended)", for who decides a new
     shared line).
+- Q28 to Q32, the questions round 0.55.7's build raised, each decided on its recommended option (a), a known limitation: chief's
+  decisions, 2026-12-01 (C380 to C384). The plan's Task 18 writes their entries, approved "chief's decision, 2026-12-01".
+  - Q28 (C380): a folder deleted and made again while a walk passes a run of failed opens in its parent is judged present (a false
+    `Error scanning ... [Errno 2]`, a watch missed until the folder's own event; it heals, no row lost). Reversed by "open such a folder
+    once more at the judgement".
+  - Q29 (C381): the entry "A symlink or a path the vault can't hold is left out" (2026-11-09) widened: a growth that leaves out an entry
+    beside one already past the limit fails every attempt until the vault's path is short enough again, and removing such an entry by
+    hand does not reliably let the job go on. Reversed by "keep the leave-out candidate whole beside an entry already past".
+  - Q30 (C382): a job vault path past about 474 bytes fails every backup at the vault database's open (SQLite's path limit): a README
+    line and an entry; the failure line naming the limit is deferred to the round after 0.55.7. Reversed by "move the database to a
+    short path".
+  - Q31 (C383): one sentence in the entry "A top folder with more than about 2.9 KiB of extended attributes keeps them out of its
+    record" (2026-11-22): a change of those attributes alone makes no version. Reversed by "keep a digest of the attributes".
+  - Q32 (C384): a touch of the top folder made after a batch took its events and before its look, in a batch with no event of the top
+    folder, is kept in that version and named by none. Reversed by "name the top folder on its own event".
 - Q26, a report to mergerfs (P19: with a path-preserving create policy and a symlink mode of `link-exdev` or
   `rename-exdev`, mergerfs 2.42.0 aborts on a link or a rename across its disks, `ugid.hpp:87: Assertion 'newuid_ !=
   FUSE_INVALID_UIDGID' failed`): (a), post it. The user's pick 2026-11-26 (through chief), "Post it (Recommended)": the
