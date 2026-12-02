@@ -758,12 +758,14 @@ def test_restore_folder_meta_hands_the_folder_over_last(tmp_path, monkeypatch):
 	assert (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, st.st_mtime_ns) == (stat.S_IMODE(held.st_mode), held.st_uid, held.st_gid, held.st_mtime_ns)
 	if xattrs:
 		assert os.getxattr(dest, 'user.note') == b'kept'
-	# a symlink in the folder's place is not followed
+	# a symlink in the folder's place is not followed: the folder is gone from where it was made, raised for the hand-over to fail it
+	# (from Task 15's fix round 7, R39; a warning's reason before)
 	elsewhere = tmp_path / 'elsewhere'
 	elsewhere.mkdir()
 	before = os.lstat(elsewhere)
 	os.symlink(elsewhere, tmp_path / 'swapped')
-	assert 'Not a directory' in rv.restore_folder_meta(str(source), str(tmp_path / 'swapped'))
+	with pytest.raises(NotADirectoryError):
+		rv.restore_folder_meta(str(source), str(tmp_path / 'swapped'))
 	after = os.lstat(elsewhere)
 	assert (after.st_mode, after.st_uid, after.st_mtime_ns) == (before.st_mode, before.st_uid, before.st_mtime_ns)
 
@@ -887,8 +889,10 @@ def test_a_folder_that_could_not_get_its_metadata_says_why(job, tmp_path, capsys
 def test_restore_folder_meta_names_what_failed(tmp_path):
 	source = tmp_path / 'source'
 	source.mkdir()
-	reason = rv.restore_folder_meta(str(source), str(tmp_path / 'absent'))
-	assert reason is not None and 'No such file' in reason
+	# the folder itself gone is raised, for the hand-over to fail it (from Task 15's fix round 7, R39); the vault folder's own error is
+	# the warning's reason
+	with pytest.raises(FileNotFoundError):
+		rv.restore_folder_meta(str(source), str(tmp_path / 'absent'))
 	reason = rv.restore_folder_meta(str(tmp_path / 'absent'), str(tmp_path))
 	assert reason is not None and 'No such file' in reason
 

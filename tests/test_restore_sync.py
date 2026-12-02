@@ -2721,8 +2721,8 @@ def test_a_disk_stacked_over_a_listed_place_and_unmounted_before_the_sync_stops_
 	# fails on d33df21 (says done): branch two holds the restore's folder at the claim. As the second copy starts a disk is mounted over
 	# the branch (its_branch), or over the folder's place on it (its_folder), stacked over the disk the claim found (stacked_over(): a
 	# symlink to a folder on /dev/shm stands in; it changes the place's identity only, the copies going to the fake pool's folder, where
-	# mergerfs would put some on the stacked disk); as the sync begins it is unmounted again. The sync finds the place on the disk the claim found, so d33df21 said done, and what landed on the stacked disk
-	# is out of the pool's view. From Task 15's fix round 5 (R35) each batch look judges every place the claim recorded as the sync
+	# mergerfs would put some on the stacked disk); as the sync begins it is unmounted again. The sync finds the place on the disk the claim found, so d33df21 said done, where on a real pool
+	# what landed on the stacked disk would be out of the pool's view. From Task 15's fix round 5 (R35) each batch look judges every place the claim recorded as the sync
 	# does: the look after that batch finds it replaced and stops the restore with the sync's line, named by the branch, no copy
 	# starting after it. The sync after the stop finds the place as the claim did, so its marker, synced, is written by the folder's
 	# path as after any failure, the summary says it stopped before it finished, and the run again, which makes its own claim, goes on
@@ -2825,7 +2825,7 @@ def test_a_place_the_user_could_not_open_that_went_before_the_claim_looked_at_it
 
 
 # ---- Task 15's fix round 6: an EPERM at a place is its look's own error, not a folder on the way the user cannot search (R37); the
-# sync's look for a joined disk takes an EACCES at a place judged as it was by R34's rule (R38); a statx answering EPERM with no probe
+# sync's look for a joined disk takes an EACCES at a place judged as it was by R34's rule (R38)
 
 @pytest.mark.unit
 @pytest.mark.parametrize('at', ['a_batch_look', 'the_sync_of_a_place_the_user_could_not_open'])
@@ -2836,8 +2836,8 @@ def test_a_place_whose_look_answers_eperm_cannot_be_told(job, tmp_path, capsys, 
 	# EPERM too, for a folder on the way the user cannot search and judged the folder above it, on the same filesystem and mount: the
 	# same. From Task 15's fix round 6 (R37) only an EACCES goes to the folder above, and an EPERM gives the cannot-tell line: at the
 	# look after the first copy (a batch of 1), which stops the restore there; and at the sync, for a place the claim could not open
-	# for the user (deny(), here with another branch's handle of its filesystem, so no warning), which the sync's look for a joined
-	# disk passes over once place_replaced() finds it as it was
+	# for the user (deny(), here with another branch's handle of its filesystem, so the claim warns of nothing; the marker's own sync
+	# of the place still warns), which 861b551's sync passed over once place_replaced() found it as it was
 	if at == 'a_batch_look':
 		backed_up_more(job)
 	else:
@@ -2909,15 +2909,106 @@ def test_a_place_under_a_folder_the_user_cannot_search_on_a_branch_it_opened_is_
 	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
+# ---- Task 15's fix round 7: a folder its hand-over finds gone from where the restore made it fails the restore (R39); the marker not
+# found at the target's step is a move found there (R40); the sync's look for a joined disk keeps the cannot-tell line for an EACCES at
+# a place no claim or look recorded with an identity, and for an EPERM
+
 @pytest.mark.unit
-def test_a_statx_answering_eperm_with_no_probe_is_each_looks_own_error(tmp_path, monkeypatch):
-	# pin: passes on 861b551 (fails on d33df21, which read every EPERM as no statx, call by call, and gave (st_dev, None)): with no
-	# probe (LIBC_STATX set to a statx answering EPERM on every call, as the probe would have refused), statx_unique() raises EPERM
-	# like any other error, so place_identity() raises PermissionError. The probe's own case, EPERM at load giving None, is
-	# test_statx_is_probed_once_at_load_and_a_later_eperm_is_that_looks_own[at_the_probe]
-	monkeypatch.setattr(rv, 'LIBC_STATX', blocked_statx)
-	with pytest.raises(PermissionError):
-		rv.place_identity(str(tmp_path))
+def test_a_folder_gone_at_its_hand_over_fails_the_restore(job, tmp_path, capsys, monkeypatch):
+	# fails on e4b386d (WARNING proj/empty: restored without all of its metadata: [Errno 2] ..., and exit 0): the restore made
+	# proj/empty, a folder holding no copied file, and it is removed as the hand-over starts (before its first look), as a folder made
+	# on a mount or a disk that is gone by then is. From Task 15's fix round 7 (R39) a folder whose own open at its hand-over finds it
+	# gone is a failure of that folder, named in the summary, exit 1; the rest is handed over and the marker goes, as nothing a run
+	# again of the same restore does can bring it back
+	seed_monitor(job, {'proj/a.txt': 'a' * 5000, 'proj/sub/b.txt': 'b', 'proj/empty/': None})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	gone = os.path.join(target, 'empty')
+	ran = at_the_hand_over(monkeypatch, lambda: os.rmdir(gone))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout
+	error = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), gone)
+	line = f'FAILED proj/empty: gone from where the restore made it, with what was restored in it: {error}'
+	assert [said for said in stdout.splitlines() if said.startswith(('FAILED', 'WARNING'))] == [line], stdout
+	assert stdout.splitlines()[-1] == line
+	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.unit
+def test_the_marker_gone_at_the_targets_step_is_taken_as_a_move(job, tmp_path, capsys, monkeypatch):
+	# fails on e4b386d (WARNING proj: .reverberator-restore could not be removed: [Errno 2] ..., exit 0, and the target's own metadata
+	# written by its path): the marker is removed right after the hand-over's look before the target's own step, as it is not there
+	# when the target's path leads to another filesystem mounted over it in that moment. From Task 15's fix round 7 (R40) the marker,
+	# this restore's own, not found at that step means the path no longer leads to the folder the restore made: taken as a move found
+	# there (the moved line; report.moved, so nothing more is written by the path), the target's own metadata not written (it stays
+	# 0700), exit 1, and the summary says to finish it with --accept once the folder is back
+	backed_up(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	marker = os.path.join(target, rv.RESTORE_MARKER_NAME)
+	assert stat.S_IMODE(os.lstat(os.path.join(job.monitor, 'proj')).st_mode) != 0o700
+	folder_looks = rv.folder_looks
+	removed = []
+
+	def looks(*args, **kwargs):
+		look = folder_looks(*args, **kwargs)
+
+		def looking(at_target=False):
+			look(at_target)
+			if at_target:
+				removed.append(True)
+				os.unlink(marker)
+		return looking
+	monkeypatch.setattr(rv, 'folder_looks', looks)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert removed and code == rv.EXIT_COMMAND_FAILED, stdout
+	assert [said for said in stdout.splitlines() if said.startswith(('FAILED', 'WARNING'))] == [filesystem_line(target)], stdout
+	assert stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+	assert stdout.splitlines()[-1] == f'Once {target} is on its own filesystem again, run the same restore again with --accept to finish it. {rv.unfinished_note(target)}'
+	assert not os.path.lexists(marker)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('at', ['eacces_at_a_branch_the_pool_added_since', 'eperm_at_a_place_the_claim_recorded'])
+def test_the_syncs_look_for_a_joined_disk_cannot_tell_an_eacces_at_a_place_not_recorded_nor_an_eperm(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem, at):
+	# pin: passes on e4b386d. The sync's look for a joined disk stats (os.stat()) each place found as it was and each place of a branch
+	# the pool added since; an error there is the cannot-tell line, but for an EACCES at a place the claim or a look recorded with an
+	# identity, judged as the folder above it was (R38). An os.stat() stand-in answers, for one place only, from the first copy on:
+	# EACCES at the restore's folder's place on a disk that joined the pool as the first copy started (recorded by nothing: with the
+	# batch as shipped no look reads the pool), or EPERM at the place on branch two, which the claim recorded and place_replaced() (a
+	# statx) finds as it was. Each gives the cannot-tell line: a mutant passing over any EACCES there fails the first case, one passing
+	# over an EPERM there the second
+	if at.startswith('eperm') and rv.LIBC_STATX is None:
+		pytest.skip('needs statx: without it place_replaced() looks by os.stat() too, and says the line before the look for a joined disk')
+	backed_up(job)
+	if at.startswith('eacces'):
+		out, branches = pooled(tmp_path, fake_pool, {'one': ['one']})
+		joined = joining_at_the_first_copy(monkeypatch, fake_pool, tmp_path, other_filesystem)
+		code_of, place = errno.EACCES, lambda: joined and os.path.join(joined[0][1], 'out', 'proj')
+	else:
+		out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
+		held = os.path.join(branches['two'], 'out', 'proj')
+		os.makedirs(held)
+		ran = at_the_first_copy(monkeypatch, lambda: None)
+		code_of, place = errno.EPERM, lambda: ran and held
+	real_stat = os.stat
+
+	def looking(path, *args, **kwargs):
+		refused = place()
+		if refused and not isinstance(path, int) and os.path.realpath(os.fsdecode(path)) == refused:
+			raise OSError(code_of, os.strerror(code_of), path)
+		return real_stat(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'stat', looking)
+	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: None)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	refused = place()
+	disk = joined[0][0] if at.startswith('eacces') else branches['two']
+	error = OSError(code_of, os.strerror(code_of), refused)
+	assert [said for said in stdout.splitlines() if said.startswith('FAILED')] == [f'FAILED proj: it cannot be told whether {refused} is on the disk {disk}: {error}'], stdout
+	assert code == rv.EXIT_COMMAND_FAILED, stdout
+	assert marker_of(os.path.join(out, 'proj')).get('recopy') == 'sync failed'
 
 
 # the same on real disks (the test VM): a real mergerfs, a branch added and taken out through its control file, a loop disk unmounted
