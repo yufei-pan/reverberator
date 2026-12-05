@@ -656,11 +656,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### f2fs can keep a symlink with no text
 
 - **Kind:** deferred.
-- **What the operator sees:** nothing, today: `is_skeleton()` passes over a link `readlink` cannot read. A checkpoint
-  inside symlink(2) followed by a power cut keeps a link that lstat lists and readlink answers ENOENT for, and
-  fsck.f2fs does not see it. A later checkpoint heals it.
+- **What the operator sees:** nothing wrong, today. A checkpoint inside symlink(2) followed by a power cut keeps a
+  link that lstat lists and readlink answers ENOENT for, and fsck.f2fs does not see it; a checkpoint after the
+  symlink(2) and before the cut writes the text. Where a cut can leave one, the daemon takes it for what it is:
+  `is_skeleton()` passes over it; in the version a cut batch was recording into, the start's put-back writes it again
+  at a place it judges (`textless_link()`), and on a pool `remove_shadowed_links()` counts it as a forward link
+  before that; a link probe left so in staging is passed over, with one "Cannot read ... for now" line at each scan
+  until the cut batch's tree commits.
 - **Why:** the proper fix is in the kernel; a report is drafted for the f2fs list.
-- **Revisit when:** a kernel carries the fix: then that tolerance in `is_skeleton()` can go.
+- **Revisit when:** a kernel carries the fix: then the tolerances can go: `is_skeleton()`'s, `textless_link()` with
+  the put-backs' rewrite, and `remove_shadowed_links()` counting such a link as a forward link.
 
 ### A symlink or a path the vault can't hold is left out
 
