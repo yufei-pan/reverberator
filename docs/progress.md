@@ -302,6 +302,18 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (3) Q38's entry: a plain disk's mount point behaves as a pool's; (4) "Kernels before 6.8 and the pool check": it holds on any
   kernel where a seccomp filter blocks statx. Options: (a) recommended: widen each entry, a clause each, approved as chief's
   decision; (b) leave them out (the docs then say less than the code does). Nothing waits on them.
+- **Q43.** Three narrow cases where Q39's fix (P20) leaves an older version missing an entry, which the option the user picked ("the
+  job stops before it writes ... nothing is written and every version reads whole", 2026-12-05) did not name (round 0.55.8, P20's
+  reviews, 2026-12-05; each reasoned from the code, not run): (1) a disk with a longer path joining the pool during a batch: up to
+  about a second of that batch's writes before the pool check fails the attempt; (2) a batch cut while the longer disk was out of the
+  pool and rolled forward after it came back (the roll-forward compares the whole tree again, so likely narrower than this); (3) a
+  pool disk mounted at a path shorter than the pool's own mount point, at a version number's new digit, holding an entry exactly at
+  the limit: the new version names and keeps it past the limit (the approved entry of Q22), and a later write in its folder can put
+  it out of reach in older versions, as on 0.55.7. No vault is on a pool. Options: (a) recommended: a known limitation, the three in
+  the new entry's "not seen" lines (as written there now, the third added); (b) more checks for each (a look at the pool's disks
+  during a batch, a scan at every roll-forward, a check of a disk shorter than the mount point), each for a case that needs an
+  operator to change a pool's disks during or around a backup. Nothing waits on it: 0.55.8 can be built and reviewed meanwhile.
+  The user's words it narrows: "every version reads whole" (the option's text, 2026-12-05).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
