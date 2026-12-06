@@ -164,15 +164,21 @@ def test_status_shows_a_detail_with_control_characters_escaped(job, tmp_path, ca
 
 
 @pytest.mark.unit
-def test_status_numbers_match_the_vault(job, tmp_path):
+def test_status_numbers_match_the_vault(job, tmp_path, monkeypatch):
 	two_versions(job, keep='4')
 	rules = rv.parse_rules(job.rule_path, read_only=True)
 	rules[0] = rules[0]._replace(backup_size_limit='5%,i5%')
+	# the limits are checked against the one answer vault_numbers() got: a second statvfs can differ, as other tests write
+	# on the same filesystem and XFS's inode total moves with its free space
+	asked = []
+	real = rv.get_path_fs_info
+	monkeypatch.setattr(rv, 'get_path_fs_info', lambda path: asked.append((path, real(path))) or asked[-1][1])
 	numbers = rv.vault_numbers(rules[0])
 	versions = rv.list_versions(job.job_vault)
 	assert numbers.present and numbers.versions == 2 and numbers.keep_n == 4
 	assert numbers.size == sum(v.size for v in versions) and numbers.inodes == sum(v.inodes for v in versions)
-	assert (numbers.size_limit, numbers.inode_limit) == rv.get_backup_limits_from_str('5%,i5%', *rv.get_path_fs_info(job.vault))
+	assert [path for path, _ in asked] == [job.vault]
+	assert (numbers.size_limit, numbers.inode_limit) == rv.get_backup_limits_from_str('5%,i5%', *asked[0][1])
 
 
 @pytest.mark.unit
