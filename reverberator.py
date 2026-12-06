@@ -14561,10 +14561,10 @@ RootMeta = namedtuple('RootMeta', ['uid', 'gid', 'mode', 'atime_ns', 'mtime_ns',
 def encode_root_meta(meta:RootMeta) -> bytes:
 	'''
 	The value of ROOT_META_XATTR: one line of JSON, ASCII, {"v": 1, "uid", "gid", "mode", "atime_ns", "mtime_ns" (whole
-	numbers), "xattrs": {name: base64 of the value}}, then "xattrs_left_out": true or false when meta says, and "inner_mounts":
-	[folder rel ending with /] when meta has them (a record 0.55.6 wrote; record_root_meta() gives none), each as the manifest
-	stores it (storable_name()). A name that is not UTF-8 is written as Python's surrogateescape reads it (a \\udcXX escape).
-	Fields may be added under "v": 1; "v" changes only when a reader of 1 would misread it.
+	numbers), "xattrs": {name: base64 of the value}}, then "xattrs_left_out": true or false when meta says. A name that is not
+	UTF-8 is written as Python's surrogateescape reads it (a \\udcXX escape). meta's inner mounts are not written: from 0.55.7 the
+	set lives in the vault database and the job vault's file (keep_inner_mounts_file()); decode_root_meta() still reads the
+	"inner_mounts" a record 0.55.6 wrote. Fields may be added under "v": 1; "v" changes only when a reader of 1 would misread it.
 
 	Examples:
 		>>> meta = RootMeta(1, 2, 0o2750, 3, 4, {'user.a': b'\\x00b'})
@@ -14579,8 +14579,6 @@ def encode_root_meta(meta:RootMeta) -> bytes:
 		'xattrs': {name: base64.b64encode(value).decode('ascii') for name, value in meta.xattrs.items()}}
 	if meta.xattrs_left_out is not None:
 		record['xattrs_left_out'] = meta.xattrs_left_out
-	if meta.inner_mounts is not None:
-		record['inner_mounts'] = [storable_name(rel) for rel in meta.inner_mounts]
 	return json.dumps(record, separators=(',', ':')).encode('ascii')
 
 def decode_root_meta(data:bytes) -> RootMeta:
@@ -16235,19 +16233,17 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		except OSError:
 			return False
 	def wait_for_async_commands(mcae):
-		# returns the rels of the copies put in place, which leave queued
+		# the copies it puts in place leave queued
 		while GREEN_LIGHT.is_set() and mcae.runningThreads:
 			poll_pools()
 			mcae.wait(timeout=POLL_WAIT_SECONDS)
 		if not GREEN_LIGHT.is_set():
-			return []
+			return
 		reason = failed_removal(removals)
 		# what was copied takes its place before anything renames, removes or records it
-		copied = finish_copies(pending,manifest,backup_folder,monitor_path if job_name is None else job_name,reported,unsynced,writer=writer)
-		queued.difference_update(copied)
+		queued.difference_update(finish_copies(pending,manifest,backup_folder,monitor_path if job_name is None else job_name,reported,unsynced,writer=writer))
 		if reason is not None:
 			raise JobFailure(reason)
-		return copied
 	def recheck_moved_folder(folder_rel,mcae):
 		# a location-dependent pattern may judge the moved contents differently at the new place
 		under = list(manifest.iter_under(folder_rel))

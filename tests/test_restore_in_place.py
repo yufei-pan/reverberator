@@ -1595,18 +1595,19 @@ def test_a_skip_ends_a_failed_state_with_its_line(job, monkeypatch):
 
 # ---- D3, item 1: a version's root-meta record carries its inner mounts ------------------------------------------------------
 
-def test_the_record_carries_the_inner_mounts_and_reads_them_back():
-	# fails on main (no field): the set a commit remembers, stored as the manifest stores it (storable_name()), so a name that is
-	# not UTF-8 reads back as it was; an empty set is written too, and reads back empty, not as never recorded
+def test_a_0556_record_reads_its_inner_mounts_back_and_none_is_written_from_0557_on():
+	# fails on 8746d84 at its last line (encode_root_meta() still wrote the field when given a set, which no caller gives since Task 12; the
+	# final fix wave's FW9 took that branch out): a record 0.55.6 wrote, by hand, holds the set its commit remembered, each name as the
+	# manifest stores it (storable_name()), so a name that is not UTF-8 reads back as it was, and an empty set reads back empty, not as never
+	# recorded. A record encoded from 0.55.7 on holds no set, whatever the meta given says
 	mounts = ['disk/', 'a b/', 'bad\udcff/']
-	meta = rv.RootMeta(1, 2, 0o750, 3, 4, {'user.a': b'b'}, mounts)
-	record = rv.encode_root_meta(meta)
-	assert record.isascii() and json.loads(record)['inner_mounts'] == [rv.storable_name(rel) for rel in mounts]
-	assert list(json.loads(record))[-1] == 'inner_mounts'
-	assert rv.decode_root_meta(record) == meta
-	assert rv.decode_root_meta(rv.encode_root_meta(meta._replace(inner_mounts=[]))).inner_mounts == []
-	# a record made with no set has no field
-	assert 'inner_mounts' not in json.loads(rv.encode_root_meta(meta._replace(inner_mounts=None)))
+	record = {'v': 1, 'uid': 1, 'gid': 2, 'mode': 0o750, 'atime_ns': 3, 'mtime_ns': 4, 'xattrs': {'user.a': 'Yg=='},
+		'inner_mounts': [rv.storable_name(rel) for rel in mounts]}
+	meta = rv.decode_root_meta(json.dumps(record).encode('ascii'))
+	assert meta == rv.RootMeta(1, 2, 0o750, 3, 4, {'user.a': b'b'}, mounts)
+	record['inner_mounts'] = []
+	assert rv.decode_root_meta(json.dumps(record).encode('ascii')).inner_mounts == []
+	assert 'inner_mounts' not in json.loads(rv.encode_root_meta(meta))
 
 
 @pytest.mark.parametrize('field', ['absent', 5, ['disk/', 5], 'disk/', None], ids=['absent', 'a number', 'a list holding a number', 'a string', 'null'])
