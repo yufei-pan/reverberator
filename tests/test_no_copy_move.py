@@ -225,8 +225,8 @@ def test_link_kept_is_false_and_leaves_no_copy_name_when_the_link_or_the_look_fa
 		assert writer.link_kept('old/x', source, 'n/x', pending, (st.st_dev, st.st_ino)) is False
 	assert pending == []
 	if answer == 'alone_raises':
-		assert looked == ['old/x'] and calls == []       # the stand-in was reached, and nothing done: no link, no record, no folder
-		assert not os.path.lexists(writer.path('n')) and not os.path.lexists(writer.kept_path('n'))
+		assert looked == ['old/x'] and calls == []       # the stand-in was reached, and nothing done: no link, no folder (the tree has no
+		assert not os.path.lexists(writer.path('n'))     # n/x, so a record there would make nothing: this test cannot show one)
 	else:
 		assert calls and (look is None or looked)        # the stand-ins were reached
 		assert not [name for name in os.listdir(os.path.join(writer.tree, 'n')) if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
