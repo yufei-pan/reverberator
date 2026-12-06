@@ -93,8 +93,8 @@ reviewed and fixed (Q37 withdrawn), Task 17 (the small items), Task 18 (the deci
 Task 20 (the test VM gates) done; the final whole-branch review (2026-12-05: ready to merge with fixes), its one fix wave, a residual pass
 and their re-reads are done (to dba36a9). The round is built and gated: the whole suite in the container matches main's, and in the test
 VM as root it passes, with the pool, crash and power-loss runs (the record: `docs/progress/r0557.md`). Q33 to Q36 and Q38 are decided
-(chief's decisions, 2026-12-05: Closed); their entries are written on `r0557` before the merge. Next: the roll-out, Q40, the
-user's pick; Q39's fix is built after its answer, as its own change. The build's questions Q28 to Q32 are decided (chief's
+(chief's decisions, 2026-12-05: Closed); their entries are written on `r0557` and reach main before the push. Q40 answered (the
+user, 2026-12-05: Closed): rolling out by the runbook. Q39 answered (a): its fix is P20. The build's questions Q28 to Q32 are decided (chief's
 decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
@@ -262,34 +262,21 @@ Q26 is answered (the user posts the report: Closed); its fixes ride the round af
 the source's. No vault is on a pool today. Behind it: the main session's call, on the goal (a version must hold the bytes
 it backed up).
 
+**P20. A disk with a longer mount path joining a vault's pool: the job stops before it writes (Q39 (a)).** Source: Q39 (Closed),
+round 0.55.7's design check of 2026-12-05 (its report and prototype in the git-ignored `.superpowers/sdd/2026-11-22-r0557/` of
+the `r0557` worktree: `design-surplus-report.md`, `prototype.diff`, `ds-probe-surplus2.py`). While the newest version holds an
+entry within the path limit on the pool's shorter disks and past it on the longest, every backup of the job fails before it
+writes, with a line naming the entry, the disk and how many bytes to take off; it goes on by itself once the disk is mounted at
+a short enough path (about 14 lines), with a known-limitation entry and a README line asking for pool disks mounted at paths of
+the same length. State: not started. Next: built as its own change after 0.55.7's roll-out, as the first task on `r0558`,
+reviewed on its own and released with 0.55.8 (the main session's call). Behind it: the user's answer 2026-12-05 (through chief),
+"do the recommended option"; "Support pools with a limitation" (2026-11-04).
+
 ## Questions waiting for the user
 
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
-- **Q39.** A disk with a longer mount path joining a vault's mergerfs pool can make an entry unreadable in older versions (round 0.55.7,
-  spec 1; found by the test VM run of 2026-12-05, checked by a design check the same day; 0.55.6 does the same, as the cause is older than
-  this round). An entry within the 4,095-byte limit on the pool's disks is past it on a disk whose mount path is longer; when a later backup
-  writes in that entry's folder and mergerfs puts the write on the longer disk, the version before's folder (built under a short name and
-  renamed into place) lands there, and its link to the entry cannot be looked up through the pool: older versions then read the entry as
-  missing, with no log line (every run whose write landed on the longer disk). Spec 1's planned answer (count the pool's extra length when
-  deciding to scan) only names the entry and does not stop it. No vault is on a pool today. Options: (a) recommended: the job stops before
-  it writes while its newest version holds such an entry (about 14 lines; a known limitation with a README line asking for pool disks
-  mounted at paths of the same length): every backup fails with a line naming the entry, the disk and how many bytes to take off, nothing
-  is written and every version reads whole, and the job goes on by itself once the disk is mounted at a short enough path; (b) keep backing
-  up: such an entry is held in the version before by a hard link instead of a link, and the scan leaves it out of new versions at the join
-  (more code, and it rests on how mergerfs places writes, which a path-preserving policy breaks; an empty folder there can still be lost).
-  The VM run of the way out (2026-12-05, 7 of 7 stranded cases; the same disk at 0 bytes longer, 9 of 9 clean): mounting the longer disk
-  at a path as long as the others' makes every stranded entry readable again, before any backup, so nothing is lost, only hidden, and
-  silently. (c) A known limitation only, with a README line: cheapest, but the operator is told nothing when it happens, which the rules
-  count as a wrong result. The fix is built after the answer; the round can merge before it, as it changes nothing that 0.55.6 does right. The user did not ask for it; "Support pools with a limitation" (2026-11-04).
-- **Q40.** Roll out 0.55.7 (P1; round 0.55.7 built and gated on branch `r0557`, dba36a9, 2026-12-05; its record
-  `docs/progress/r0557.md`). Options: (a) recommended: roll out now by the runbook: merge into main, back up the rule file, restart the
-  live backup service, health check; then the push after a healthy restart, with chief's OK after the scrub check. At the first start each
-  job runs the growth scan once and writes its inner mounts file once, and a job whose top folder's metadata differs from its 0.55.6
-  record makes one version naming it (under Keep N it pushes the oldest out). (b) wait for Q39's fix (no live vault is on a pool, so it
-  changes nothing live). What waits on it: the merge and the push. P3's round builds meanwhile on its own branch from `r0557`
-  (chief's decision, 2026-12-05; P3).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -340,6 +327,14 @@ Kept so they are not lost; none is planned until the user picks it.
   - P18, lines for the shared lessons file: written in `docs/lessons.md` and in the shared file's own repo, where they
     stay (the user's pick 2026-11-26, through chief, "The session's own call (Recommended)", for who decides a new
     shared line).
+- Q40, roll out 0.55.7 (P1): (a), roll out now by the runbook: merge into main, back up the rule file, restart the live backup
+  service, health check; then the push after a healthy restart, with chief's OK after the scrub check. The user's answer
+  2026-12-05 21:56 PST (through chief, to a text listing Q40 and Q39 with the recommended option first), "do the recommended
+  option".
+- Q39, a disk with a longer mount path joining a vault's pool (round 0.55.7, spec 1; the full question in this file at 56560ac):
+  (a), the job stops before it writes while its newest version holds such an entry, with a known limitation and a README line;
+  built as its own change after the roll-out (P20). The user's answer 2026-12-05 21:56 PST (through chief), "do the recommended
+  option"; the question quoted "Support pools with a limitation" (2026-11-04).
 - Q33 to Q36 and Q38, round 0.55.7's questions on rare restore and pool shapes (its Task 15 and final review; each written out in
   full in this file at 56560ac), each decided on its recommended option (a), a known limitation: chief's decisions, 2026-12-05. Their
   entries are written before the merge, approved "chief's decision, 2026-12-05".
