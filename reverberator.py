@@ -14477,7 +14477,10 @@ class WrittenFolders:
 		monitored folder is the bare mount point. poll, when given, is called before each folder (a pool guard's: a
 		disk that drops stops it with PoolNotReady). Each folder given the monitored one's times is kept in settled, as
 		( mtime_ns, its folder row ), for its row to record ( VaultManifest.set_folder_mtimes() ). Returns the rels whose
-		whole copy failed. writer is the version's TreeWriter, by default one on version_path.
+		whole copy failed. writer is the version's TreeWriter, by default one on version_path. A look at the version that fails
+		otherwise than as an absence or a path past the limit is a VersionLookError (look_in_version()), and a record in the version before that fails once it
+		has begun to change it (TreeWriter.unfold()'s exchange) a JobFailure: both fail the attempt, never logged as a folder's times
+		that failed, as the batch would commit what the look did not see, or an older version missing what the record moved.
 		'''
 		if writer is None:
 			writer = TreeWriter(version_path)
@@ -14492,8 +14495,11 @@ class WrittenFolders:
 				known = real.get(rel)
 			for rel in reversed(unknown):
 				if known:
+					# by look_in_version()'s rule: nothing there (gone since), or a path past the limit (one the length rule left out, or one a
+					# version already holds past it, spec 1), is no real folder to give times; a look that fails otherwise is a VersionLookError
+					# (spec 7), which fails the attempt, never "not real"
 					try:
-						known = stat.S_ISDIR(os.lstat(os.path.join(version_path, rel)).st_mode)
+						known = stat.S_ISDIR(look_in_version(os.lstat, os.path.join(version_path, rel)).st_mode)
 					except OSError:
 						known = False
 				real[rel] = known
@@ -15239,38 +15245,53 @@ class TreeWriter:
 		for a link (ENAMETOOLONG; about 800 levels down on f2fs, a fifth of that on xfs) is held real: a file or a link by a
 		hard link, a folder made real and unfolded in turn. The tree's folder is looked at and listed through look_in_version(): a look that
 		fails otherwise than as an absence or a path past the limit is a VersionLookError, which record() lets through as itself (spec 7).
+		Everything up to the exchange is in the tree or in staging, and an error there leaves the previous version as it was: what it raises,
+		its caller's to judge. From the exchange on the previous version changes (on two renames its link goes to staging first), so an error
+		of exchange_in() is a JobFailure wherever the unfold runs, as record() makes one: the attempt fails, and the next one's scan puts the
+		link back (put_back_forward_links()) where a half rename took it, never a batch going on to commit an older version missing it. The
+		sizes (BatchSizes) told of the folder built are taken back on any error, as nothing was exchanged in that the batch's counts can name.
 		'''
 		rel = rel.rstrip('/')
-		st = look_in_version(os.lstat, self.path(rel))
-		built = self.staged()
-		folders = []
-		# a list, as a tree may be deeper than the interpreter's stack
-		pending = [(rel, built)]
-		while pending:
-			here, dest = pending.pop()
-			os.mkdir(dest)
-			folders.append((self.path(here), dest))
-			links = 0
-			with look_in_version(os.scandir, self.path(here)) as entries:
-				for entry in entries:
-					entry_rel, entry_dest = f'{here}/{entry.name}', os.path.join(dest, entry.name)
-					try:
-						os.symlink(forward_text(entry_rel, self.tree_name), entry_dest)
-						links += 1
-					except OSError as e:
-						if e.errno != errno.ENAMETOOLONG:
-							raise
-						if entry.is_dir(follow_symlinks=False):
-							pending.append((entry_rel, entry_dest))
-						else:
-							self.keep_entry(entry.path, entry_dest, entry_rel)
-			self.sizes.folder_made(links)
-		# the innermost first, as an entry made in a folder bumps its times
-		for folder, dest in reversed(folders):
-			self.copy_folder_meta_onto(folder, dest)
-		self.exchange_in(rel, st, built)
+		sizes = self.sizes
+		before = (sizes.size, sizes.inodes, len(sizes.shared))
+		try:
+			st = look_in_version(os.lstat, self.path(rel))
+			built = self.staged()
+			folders = []
+			# a list, as a tree may be deeper than the interpreter's stack
+			pending = [(rel, built)]
+			while pending:
+				here, dest = pending.pop()
+				os.mkdir(dest)
+				folders.append((self.path(here), dest))
+				links = 0
+				with look_in_version(os.scandir, self.path(here)) as entries:
+					for entry in entries:
+						entry_rel, entry_dest = f'{here}/{entry.name}', os.path.join(dest, entry.name)
+						try:
+							os.symlink(forward_text(entry_rel, self.tree_name), entry_dest)
+							links += 1
+						except OSError as e:
+							if e.errno != errno.ENAMETOOLONG:
+								raise
+							if entry.is_dir(follow_symlinks=False):
+								pending.append((entry_rel, entry_dest))
+							else:
+								self.keep_entry(entry.path, entry_dest, entry_rel)
+				sizes.folder_made(links)
+			# the innermost first, as an entry made in a folder bumps its times
+			for folder, dest in reversed(folders):
+				self.copy_folder_meta_onto(folder, dest)
+			try:
+				self.exchange_in(rel, st, built)
+			except OSError as e:
+				raise JobFailure(f'recording {rel} in {self.previous} failed: {e}') from e
+		except BaseException:
+			sizes.size, sizes.inodes = before[:2]
+			del sizes.shared[before[2]:]
+			raise
 		# the forward link that stood there
-		self.sizes.record_dropped(0, -1)
+		sizes.record_dropped(0, -1)
 
 	def hard_link_tree(self, source:str, dest:str, rel:str) -> None:
 		'''A new folder at dest, on its way to rel in the previous version, holding what the folder at source holds, its folders made anew with their metadata, everything else hard linked.'''

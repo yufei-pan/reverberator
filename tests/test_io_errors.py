@@ -3165,6 +3165,65 @@ def test_a_tree_folder_that_is_gone_or_past_the_limit_at_the_unfold_of_the_settl
 	assert folders.settled == []
 
 
+@pytest.mark.parametrize('whole', [False, True], ids=['times', 'whole'])
+def test_a_record_at_the_settle_that_fails_between_its_two_renames_fails_the_attempt_and_the_scan_puts_the_link_back(tmp_path, monkeypatch, capsys, whole):
+	# fails on 8746d84 (the final review's F2, its probe of S1 and R17; times: DID NOT RAISE, the settle logged "Failed to copy the times" and
+	# the batch went on to commit the version before missing d; whole: a raw OSError): on two renames (a pool, or a filesystem with no
+	# RENAME_EXCHANGE) the settle's unfold of d, whose entry in the version before is a forward link, moves that link to staging, then the
+	# rename of the folder built in staging into its place fails (EIO). The version before then holds nothing at d: a JobFailure naming the
+	# record, whichever way the settle reached it, so the attempt fails; the counts told of the folder built are taken back (R17: 8746d84 kept
+	# a folder and its link, (4096, 2), with nothing exchanged in); and the scan's put-back gives the link back from staging
+	job_vault = tmp_path / 'vault' / 'job'
+	previous, tree, monitor = job_vault / 'V1--old', job_vault / 'V2--new', tmp_path / 'monitor'
+	for folder in (previous, tree / 'd', monitor / 'd'):
+		folder.mkdir(parents=True)
+	(tree / 'd' / 'f').write_text('f')
+	os.symlink(rv.forward_text('d', 'V2--new'), previous / 'd')
+	writer = rv.TreeWriter(str(tree), previous=str(previous), job_vault=str(job_vault), pooled=True)
+	# a unit of the writer: no vault to flush
+	monkeypatch.setattr(writer, 'flush', lambda: None)
+	folders = rv.WrittenFolders()
+	folders.add('d', whole=whole)
+	real_rename = os.rename
+	def rename(src, dst, *args, **kwargs):
+		if os.fsdecode(dst) == str(previous / 'd'):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
+		return real_rename(src, dst, *args, **kwargs)
+	before = (writer.sizes.size, writer.sizes.inodes, list(writer.sizes.shared))
+	with monkeypatch.context() as failing:
+		failing.setattr(os, 'rename', rename)
+		with pytest.raises(rv.JobFailure) as failed:
+			folders.settle(str(tree), str(monitor), [], writer=writer)
+	assert failed.value.reason.startswith(f'recording d in {previous} failed: ') and 'Input/output error' in failed.value.reason
+	assert (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared) == before
+	out = capsys.readouterr()
+	assert 'Failed to copy the times' not in out.out + out.err and folders.settled == []
+	assert not os.path.lexists(previous / 'd')
+	assert rv.put_back_staged_links(str(previous), str(tree), str(job_vault), rv.PoolGuard([]))
+	assert os.readlink(previous / 'd') == rv.forward_text('d', 'V2--new') and os.listdir(previous / 'd') == ['f']
+
+
+@pytest.mark.parametrize('error', [errno.EIO, errno.ENOENT, errno.ENAMETOOLONG], ids=['EIO', 'ENOENT', 'ENAMETOOLONG'])
+def test_the_settles_look_at_a_folder_of_the_version_that_fails_fails_the_attempt(tmp_path, monkeypatch, error):
+	# fails on 8746d84 at EIO (the final review's S2; DID NOT RAISE: the settle's is_real() took any error of its lstat for "no real folder",
+	# and the folder got no times and no line): the settle's look at the version's folder d fails otherwise than as an absence or a path
+	# past the limit: a VersionLookError naming it, which fails the attempt (spec 7). ENOENT (a race: d went since) and ENAMETOOLONG (a
+	# folder the length rule left out, which the batch touched, as test_long_paths.py's touched folder past the limit is) are no real
+	# folder, passed over as before (pins)
+	version, monitor = tmp_path / 'V1--x', tmp_path / 'monitor'
+	for folder in (version / 'd', monitor / 'd'):
+		folder.mkdir(parents=True)
+	folders = rv.WrittenFolders()
+	folders.add('d')
+	_fail_lstat(monkeypatch, str(version / 'd'), error)
+	if error != errno.EIO:
+		assert folders.settle(str(version), str(monitor), []) == [] and folders.settled == []
+		return
+	with pytest.raises(rv.VersionLookError) as failed:
+		folders.settle(str(version), str(monitor), [])
+	assert failed.value.path == str(version / 'd') and failed.value.error.errno == errno.EIO and folders.settled == []
+
+
 @pytest.mark.parametrize('shape', ['path', 'wide_path', 'name', 'name_at_the_limit'])
 @pytest.mark.parametrize('look', ['kind', 'kind_follow', 'lstat', 'forwards'])
 def test_a_look_at_a_path_the_kernel_refuses_as_too_long_fails_the_attempt_with_a_line_that_says_no_attempt_can_look_at_it(tmp_path, look, shape):
