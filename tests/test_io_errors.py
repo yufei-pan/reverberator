@@ -553,7 +553,7 @@ def test_failed_removal_shows_the_first_line_and_counts_the_rest():
 
 # ---- F4: a batch whose every entry drops out (an unreadable file, a path gone, a link the vault refuses) is compared as one
 # with none, and commits nothing when that finds nothing else. As uid 65534 a mode-000 file is unreadable; as root it reads,
-# so the VM gate deselects these by name
+# so these skip there (needs_unreadable)
 
 needs_unreadable = pytest.mark.skipif(os.geteuid() == 0, reason='as root a mode-000 file reads: Docker runs this as uid 65534')
 KEPT = dict(only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0')

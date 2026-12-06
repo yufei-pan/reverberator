@@ -30,6 +30,8 @@ from tests import version_view_ground_truth as view_truth
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, snapshot_tree, version_number
 
 KEPT = {'keep_n_versions': 0}
+# a source the test makes mode 000 to be unreadable at a retry: as root it reads, so the test skips there (the VM gate runs as root)
+needs_unreadable = pytest.mark.skipif(os.geteuid() == 0, reason='as root a mode-000 file reads: Docker runs this as uid 65534')
 # past f2fs's inline size and past the 64 KiB tail a comparison reads back: a loss before the tail is what no read-back sees
 BIG = 256 * 1024
 TAIL = 64 * 1024
@@ -1514,9 +1516,10 @@ def test_a_folder_moved_under_a_paused_mount_and_cut_comes_back_where_it_was(r_j
 
 
 @pytest.mark.unit
+@needs_unreadable
 def test_a_cut_create_unreadable_at_the_retry_is_left_out_with_its_line(r_job, monkeypatch, capsys):
 	# the design re-check's run N4, the manifest standing: a file the cut batch made, its copy's middle lost (a stand-in writes it
-	# damaged), and its source mode 000 at the retry (uid 65534 only, as root reads it; the VM gate deselects it by name). The scan
+	# damaged), and its source mode 000 at the retry (uid 65534 only, as root reads it: needs_unreadable). The scan
 	# removes what the batch made, so the newest version holds nothing there, with one UNREADABLE line, and once the file can be read
 	# the next full comparison copies it. Fails on 82732dd: the newest version keeps the damaged copy, through both comparisons
 	base(r_job)
@@ -2687,9 +2690,10 @@ def test_a_name_in_staging_that_is_taken_is_never_given_out_again(tmp_path, monk
 
 
 @pytest.mark.unit
+@needs_unreadable
 def test_a_cut_create_unreadable_at_the_retry_over_a_lost_manifest_is_left_out(r_job, monkeypatch, capsys):
 	# case 2 of spec section 6: the design re-check's run N4 over a lost manifest off a pool. A file the cut batch made, its copy's middle lost (a
-	# stand-in writes it damaged), its source mode 000 at the retry (uid 65534 only, as root reads it; the VM gate deselects it by name), the
+	# stand-in writes it damaged), its source mode 000 at the retry (uid 65534 only, as root reads it: needs_unreadable), the
 	# manifest removed. The put-back's pass 2 runs off a pool whatever the manifest, so the scan removes what the batch made: the newest version
 	# holds nothing there, with one UNREADABLE line, and once the file can be read the next full comparison copies it. Fails on 102cf04: the
 	# newest version keeps the damaged copy (pass 2 stays off over a lost manifest, new_in_tree() lists the copy, and copying it again fails)
@@ -2745,11 +2749,12 @@ def test_a_users_link_in_staging_naming_another_versions_folder_is_not_put_back(
 
 
 @pytest.mark.unit
+@needs_unreadable
 def test_on_a_pool_a_cut_copy_over_a_lost_manifest_is_kept(r_job, fake_pool, monkeypatch, capsys):
 	# pin: the case above on a pool, where pass 2 stays off over a lost manifest, as on 102cf04: a cut can leave a folder's record on one disk and
 	# not another, and with no rows the repair cannot tell a removed entry from a new one (the approved limitation "A manifest lost in the same
 	# cut as a split on a pool", widened by Q2's answer). The newest version keeps the cut copy, damaged, with its UNREADABLE line. uid 65534
-	# only, as root reads the source; the VM gate deselects it by name
+	# only, as root reads the source (needs_unreadable)
 	pool_vault(r_job, fake_pool)
 	base(r_job)
 	path = os.path.join(r_job.monitor, 'new.bin')
