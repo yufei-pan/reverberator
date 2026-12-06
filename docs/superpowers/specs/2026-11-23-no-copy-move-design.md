@@ -148,10 +148,11 @@ deleted, made on disk in the version before only where a part of the file's path
 **Where.**
 - `released_names(backup_entries, monitor_path) -> dict`, a module function beside `order_backup_entries_for_replay()`, right
   after `prepare_backup_entries_for_replay()`: the rels of the batch's delete entries (a folder's without its trailing `/`) that
-  lie under no other delete entry and at or above no move's source (each move entry's `source_path`), each keyed by its last
-  name; a name two of them share maps to a marker that stands for "ambiguous". `prepare_backup_entries_for_replay()` keeps
-  every delete and move (`prune_entries_covered_by_dir_creates()` drops only creates, modifies and attribs), so the replay meets
-  every delete the names come from.
+  lie under no deleted folder (a delete entry keyed with its trailing `/`, as the watcher and the full comparison key a
+  folder's) and at or above no move's source (each move entry's `source_path`), each keyed by its last name; a name two of
+  them share maps to a marker that stands for "ambiguous". `prepare_backup_entries_for_replay()` keeps every delete and move
+  (`prune_entries_covered_by_dir_creates()` drops only creates, modifies and attribs), so the replay meets every delete the
+  names come from.
 - `old_copy(names, rel, st, version_path) -> 'str | None'`, a module function beside it: for each part of `rel` that is a name,
   outermost first, the old path is that delete's rel followed by the parts after it (`P/new/big/sub/a`, with `big` the name of
   the deleted `P/big`, gives `P/big/sub/a`; a moved file is the entry itself: `n/top.iso` gives `top.iso`). An ambiguous name,
@@ -193,6 +194,9 @@ is section 7's list.
 100 names as with none, and no look on disk; a part that is a name costs `old_copy()`'s looks, a hit about 4 µs before the
 compare; the names of 110,100 delete entries (a full comparison's per-row deletes of 100 folders) took about 40 ms, measured
 in the test container, warm, with each rel the path past `monitor_path` (`os.path.relpath()` for the rels took about 160 ms).
+It keeps one rel a deleted folder (only a folder lies above another delete) and one a name, each delete's rel a temporary: on a
+full comparison's 1,000,000 per-row deletes of 10,000 folders the call took 0.28 s and raised the process's peak 0.3 MiB, where a
+set of every delete's rel took 0.47 s and 108 MiB (the test container, medians of three fresh processes).
 No SQL, no index, no bound; at most one compare a file.
 
 **State.** The names, per batch. Nothing at rest.

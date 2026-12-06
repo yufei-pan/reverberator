@@ -8935,14 +8935,19 @@ def prepare_backup_entries_for_replay(backup_entries:dict) -> OrderedDict:
 def released_names(backup_entries:dict, monitor_path:str) -> dict:
 	'''
 	The names old_copy() looks up (no-copy move spec, section 2): {last name: rel} of the batch's delete entries that lie under no
-	other delete and at or above no move's source_path, a rel the path past monitor_path (a folder's without its trailing /); a
-	name two of them share maps to None, "ambiguous", and gives no old copy (both are copied, as before).
+	deleted folder (a delete keyed with its trailing /) and at or above no move's source_path, a rel the path past monitor_path (a
+	folder's without its trailing /); a name two of them share maps to None, "ambiguous", and gives no old copy (both are copied, as
+	before).
 
 	A delete names what left the tree, and its record put that into the version before at the same path, where old_copy() looks. One
-	under another adds no old place (a full comparison lists a delete for each row it did not see, so a moved folder is one name however
-	many rows it had). One at or above a move's source can replay behind that move ( mv d/g y; rm -r d, order_backup_entries_for_replay()'s
-	exception ), so it gives no name whichever way it replays. Two passes, no sort: the first takes the deletes' rels and every folder at
-	or above a move's source, the second keeps a delete by set lookups of the folders above it: the cost is the depth of each delete and move.
+	under a deleted folder adds no old place (a full comparison lists a delete for each row it did not see, so a moved folder is one name
+	however many rows it had); only a folder lies above another entry, and the watcher and the full comparison key a folder's delete
+	with its trailing /, so a delete under a file's delete comes of no batch they give (one that came would add its name: a look, at most
+	a compare, or a name made ambiguous, a copy). One at or above a move's source can replay behind that move ( mv d/g y; rm -r d,
+	order_backup_entries_for_replay()'s exception ), so it gives no name whichever way it replays. Two passes over the entries, no sort:
+	the first takes the deleted folders' rels and every folder at or above a move's source, the second keeps a delete by set lookups of
+	the folders above it, its rel a temporary: the cost is the depth of each delete and move, and what is kept one rel a deleted folder
+	and one a name.
 
 	Examples:
 		>>> sorted(released_names(OrderedDict([('/m/P/big/a', BackupEntryValues('t', 'delete', None)),
@@ -8957,11 +8962,15 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 	# against 160 ms on 110,100 deletes). under a monitor_path kept as written, a rel that names another place costs a look and at
 	# most a compare, as any wrong name does (spec 1)
 	cut = len(monitor_path.rstrip('/')) + 1
-	# the deletes' rels, a file's and a folder's at one path one rel, and each move source's rel with every folder above it
-	deleted, blocked = set(), set()
+	# the deleted folders' rels, as only a folder lies above another delete ( the watcher and the full comparison key a folder's
+	# delete with its trailing / ), and each move source's rel with every folder above it. one rel a deleted folder, not one a
+	# delete: on a full comparison's 1,000,000 per-row deletes of 10,000 folders the call's peak rose 0.3 MiB, where a set of every
+	# delete's rel rose it 108 MiB ( in the test container )
+	folders, blocked = set(), set()
 	for path, values in backup_entries.items():
 		if values.event == 'delete':
-			deleted.add(path[cut:].rstrip('/'))
+			if path.endswith('/'):
+				folders.add(path[cut:].rstrip('/'))
 		elif values.event == 'move':
 			folder = values.source_path[cut:].rstrip('/')
 			# the folders above one already taken are taken too
@@ -8969,17 +8978,22 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 				blocked.add(folder)
 				folder = folder.rpartition('/')[0]
 	names = {}
-	for rel in deleted:
+	for path, values in backup_entries.items():
+		if values.event != 'delete':
+			continue
+		# a temporary, kept only as a name's
+		rel = path[cut:].rstrip('/')
 		if rel in blocked:
 			continue
 		folder = rel.rpartition('/')[0]
-		while folder and folder not in deleted:
+		while folder and folder not in folders:
 			folder = folder.rpartition('/')[0]
 		if folder:
-			# under another delete
+			# under a deleted folder
 			continue
 		name = rel.rpartition('/')[2]
-		names[name] = None if name in names else rel
+		# a file's and a folder's delete at one path are one old place; two places of one name, ambiguous
+		names[name] = rel if names.get(name, rel) == rel else None
 	return names
 
 def old_copy(names:dict, rel:str, st, version_path:str) -> 'str | None':
