@@ -88,9 +88,10 @@ reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version
 redesigned after a step back (the batch reads the root once, and that reading is the record and the row) and fixed. Task 15 (a
 restore's look, once per batch of copies, 1849cb8..2f036a9) built, reviewed, fixed eleven times, with a design check after the seventh (a
 restore by a user other than root judges a place beyond a folder it cannot search by the mount table; the marker's refused folder sync goes
-through the claim's handle); its questions are Q33 to Q36 below. Task 16 (a textless link at a put-back place is written again, e6581e9..9753bd2) built, reviewed and fixed twice (resumed
-2026-12-05 after a pause from 2026-12-02): the fix reaches a mergerfs pool, and a link with no text at a version's place, which only a
-start's own put-back can leave, gets the forward link whatever its row, so Q37 is withdrawn (Closed); its second re-read is running.
+through the claim's handle); its questions are Q33 to Q36 below. Task 16 (a textless link at a put-back place is written again, e6581e9..80b44e7) built, reviewed, fixed twice and given a
+wording pass (resumed 2026-12-05 after a pause from 2026-12-02): the fix reaches a mergerfs pool, and a link with no text at a version's
+place, which only a start's own put-back can leave, gets the forward link whatever its row, so Q37 is withdrawn (Closed); its power-loss
+case and the pool cut cases ran in the test VM. Task 17 (the small items) is building.
 Then Tasks 17 to 20. The build's questions Q28 to Q32 are decided (chief's
 decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
