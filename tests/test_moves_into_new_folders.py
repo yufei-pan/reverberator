@@ -1,9 +1,10 @@
 '''
-A folder or file moved into a folder made in the same batch is copied once with that folder, as on 0.55, and every batch of such
-moves ends as the tree, driven through the real watchFolder on real inotify: hand-built events are why 0.55 and before went wrong
-here with nobody seeing it. (0.55.1 tried to record such a move as a move and gave it up: each way of pairing it found another
-order of events that kept wrong bytes; the move into a new folder waits for its own design.)
-Each batch runs as the backuper runs it: collapsed, replayed, compared with what it touched.
+A folder or file moved into a folder made in the same batch reaches the backup as that folder's create and its source's delete: an
+unchanged file of such a move is linked to its old copy, a changed one copied (the no-copy move), and every batch of such moves ends
+as the tree, driven through the real watchFolder on real inotify: hand-built events are why 0.55 and before went wrong here with
+nobody seeing it. (0.55.1 tried to record such a move as a move and gave it up: each way of pairing it found another order of events
+that kept wrong bytes; the no-copy move pairs no events: it finds the old copy by the name of the batch's delete and compares every
+byte.) Each batch runs as the backuper runs it: collapsed, replayed, compared with what it touched.
 '''
 import contextlib
 import ctypes
@@ -20,7 +21,7 @@ import pytest
 import reverberator as rv
 from tests.harness import get_path_size, committed_versions, latest_version, on_folder_open, run_backup, seed_monitor, wait_until
 from tests.test_no_copy_move import raising
-from tests.vault_oracle import read_view, snapshot_tree
+from tests.vault_oracle import paths_sharing_an_inode, read_view, snapshot_tree
 
 pytestmark = pytest.mark.inotify
 
@@ -228,10 +229,34 @@ def inodes_of(job) -> dict:
 	return found
 
 
+def assert_linked_and_copied(job, inodes: dict, linked: dict, copied=()) -> None:
+	'''
+	Each rel of linked is, in the newest version, the inode its old rel was in inodes (inodes_of() before the batch): a link of the
+	no-copy move. Each rel of copied is no inode of inodes: a copy.
+	'''
+	after = inodes_of(job)
+	assert {new: after[new] for new in linked} == {new: inodes[old] for new, old in linked.items()}
+	assert not {after[rel] for rel in copied} & set(inodes.values())
+
+
 def assert_held_as_the_tree(job, before: dict, previous: str) -> None:
-	'''The newest version is the tree, and the version before it holds what it held: under Only Sync Attributes a chmod reaches a file's shared inode there.'''
+	'''
+	The newest version is the tree, and the version before it holds what it held: under Only Sync Attributes a chmod reaches a file's
+	shared inode there. Neither holds two paths on one inode (assert_one_path_per_inode()).
+	'''
 	assert version_view(job) == live_view(job)
 	assert {rel: view[:2] for rel, view in version_view(job, previous).items()} == {rel: view[:2] for rel, view in before.items()}
+	assert_one_path_per_inode(job, previous)
+
+
+def assert_one_path_per_inode(job, previous: str) -> None:
+	'''
+	No two paths of the newest version, nor of previous (the version before, a full path as latest_version() gives it), are one inode:
+	a link of the no-copy move joins a new path to an old one across two versions, never two of one, where a change synced onto one
+	would reach the other.
+	'''
+	for version in (latest_version(job).path, previous):
+		assert paths_sharing_an_inode(job.job_vault, os.path.basename(version)) == [], version
 
 
 def vault_bytes(job) -> int:
@@ -279,7 +304,8 @@ SHAPES = [
 	('folder_chmod_in', [('mkdir', 'n'), ('mv', 'big', 'n/big'), ('chmod', 'n/big', 0o700), ('chmod', 'n/big/a', 0o600)]),
 	('folder_removed_from', [('mkdir', 'n'), ('mv', 'big', 'n/big'), ('rm', 'n/big/a')]),
 	('changed_before', [('append', 'big/a', 'more'), ('mkdir', 'n'), ('mv', 'big', 'n/big')]),
-	# a same-size write with its mtime kept: only its event shows it, and the copy of the folder must be made after it
+	# a same-size write with its mtime kept, which no size or mtime shows: the poked file is compared in full and copied, its neighbours
+	# linked
 	('changed_between', [('mkdir', 'n'), ('poke', 'big/a'), ('mv', 'big', 'n/big')]),
 	('file_written_after', [('mkdir', 'n'), ('mv', 'f.txt', 'n/f.txt'), ('append', 'n/f.txt', 'more')]),
 	('file_chmod_after', [('mkdir', 'n'), ('mv', 'f.txt', 'n/f.txt'), ('chmod', 'n/f.txt', 0o600)]),
@@ -334,6 +360,31 @@ def test_a_batch_of_moves_into_new_folders_ends_as_the_tree(session, job, tmp_pa
 	assert version_view(job) == live_view(job)
 
 
+# its_own_old_place: the real watcher's batch holds one delete of big and no move, and the verification's copy of the new big links
+# each file below big/big by that name (big/big/a's second part), to the file's own old copy
+LINKS = {   # shape: (rels linked, each to its old rel; rels copied)
+	'folder': ({'n/big/a': 'big/a', 'n/big/sub/b': 'big/sub/b'}, ()), 'file': ({'n/f.txt': 'f.txt'}, ()),
+	'nested': ({'p/q/r/big/a': 'big/a', 'p/q/r/big/sub/b': 'big/sub/b'}, ()), 'file_renamed': ({}, ('n/renamed',)),
+	'changed_before': ({'n/big/sub/b': 'big/sub/b'}, ('n/big/a',)), 'changed_between': ({'n/big/sub/b': 'big/sub/b'}, ('n/big/a',)),
+	'folder_chmod_in': ({'n/big/sub/b': 'big/sub/b'}, ('n/big/a',)), 'its_own_old_place': ({'big/big/a': 'big/a', 'big/big/sub/b': 'big/sub/b'}, ()),
+	'a_file_made_in_the_batch': ({}, ('n/made',)),
+}
+
+
+@pytest.mark.parametrize('timing', TIMINGS)
+@pytest.mark.parametrize('name', list(LINKS))
+def test_what_a_move_into_a_new_folder_links(session, job, name, timing):
+	# pin: Task 4's links on the real watcher: each batch is taken quiet, so it holds the delete of what moved, and an unchanged file
+	# below that name is linked to its old copy; a file no such name finds (renamed, made in the batch), or finds changed (its size, its
+	# bytes, its mode), is copied
+	linked, copied = LINKS[name]
+	one = session()                                    # the MATRIX test's way: the session's default seed, Only Sync Attributes on
+	inodes = inodes_of(job)
+	one.run(dict(SHAPES)[name], timing)
+	one.back_up_next()
+	assert_linked_and_copied(job, inodes, linked, copied)
+
+
 def test_moves_into_new_folders_as_fast_as_they_go_end_as_the_tree(session, job):
 	# at_once is a race between the two paths: a new folder is watched in time for the move into it or it is not. sixty of each shape in one
 	# batch, in the order of one tool, and whatever the race gave must end as the tree, and in a watch for what changes after
@@ -343,13 +394,17 @@ def test_moves_into_new_folders_as_fast_as_they_go_end_as_the_tree(session, job)
 	for i in range(count):
 		steps += [('mkdir', f'n{i}'), ('mv', f'src{i}', f'n{i}/src{i}'), ('mv', f'f{i}', f'n{i}/f{i}'), ('write', f'n{i}/src{i}/z', 'z'), ('mkdir', f'm{i}'),
 			('mv', f'n{i}/src{i}', f'm{i}/src{i}'), ('append', f'n{i}/f{i}', 'more')]
+	previous = latest_version(job).path
 	one.run(steps, 'at_once')
 	one.back_up_next()
 	assert version_view(job) == live_view(job)
+	assert_one_path_per_inode(job, previous)
+	previous = latest_version(job).path
 	for i in range(count):
 		one.apply(('write', f'm{i}/src{i}/after', 'after'))
 	one.back_up_next()
 	assert version_view(job) == live_view(job)
+	assert_one_path_per_inode(job, previous)
 
 
 @pytest.mark.parametrize('timing', TIMINGS)
@@ -369,10 +424,12 @@ def test_a_file_written_in_a_moved_in_folder_right_after_the_move_is_in_a_versio
 	assert version_view(job) == live_view(job)
 
 
-def test_a_move_in_that_the_walk_saw_and_whose_event_comes_is_a_copy(session, job, monkeypatch):
+def test_a_move_in_that_the_walk_saw_and_whose_event_comes_is_linked(session, job, monkeypatch):
 	# the new folder has its watch and the walk has not listed it when the move comes: the walk finds it and re-points its watches, and
-	# its MOVED_TO comes too. the walk got there first, so the copy of the new folder holds it, as on 0.55: the event is discarded
+	# its MOVED_TO comes too. the walk got there first and the event is discarded; the new folder's unchanged files link to their old
+	# copies
 	one = session()
+	inodes = inodes_of(job)
 	new, big = os.path.join(job.monitor, 'n'), os.path.join(job.monitor, 'big')
 	real = rv.iter_tree_entries
 	def walk(path, *args, **kwargs):
@@ -387,6 +444,7 @@ def test_a_move_in_that_the_walk_saw_and_whose_event_comes_is_a_copy(session, jo
 	assert [(e.event, os.path.relpath(e.path, job.monitor)) for e in batch if e.event != 'attrib' and '.probe' not in e.path and e.event != 'delete'] == [('create', 'n')]
 	one.back_up(batch)
 	assert_held_as_the_tree(job, before, previous)
+	assert_linked_and_copied(job, inodes, {'n/big/a': 'big/a', 'n/big/sub/b': 'big/sub/b'})
 	written_after(one, job, 'n/big/after')
 
 
@@ -395,11 +453,13 @@ TAIL = 'T' * 70000
 
 @pytest.mark.parametrize('only_sync_attributes', [True, False], ids=['osa', 'no_osa'])
 def test_a_file_moved_out_is_not_taken_for_a_new_folders_file_of_its_name(session, job, tmp_path, only_sync_attributes):
-	# same name, size, mtime and last 64 KiB, other bytes before: no comparison tells them apart, so the version must get the new file's
-	# bytes from a copy, not from the old file by a guess of the name ( mkdir stage; cp -p fw.img stage; mv fw.img /archive )
+	# same name, size, mtime and last 64 KiB, other bytes before: the name pairs them and the compare of every byte tells them apart, so
+	# the version gets the new file's bytes from a copy, not from the old file by a guess of the name ( mkdir stage; cp -p fw.img stage;
+	# mv fw.img /archive )
 	one = session({**SEED, 'f.bin': 'A' * 4096 + TAIL}, only_sync_attributes=only_sync_attributes)
 	before = version_view(job)
 	previous = latest_version(job).path
+	inodes = inodes_of(job)
 	old = os.path.join(job.monitor, 'f.bin')
 	stat = os.lstat(old)
 	with one.unread():
@@ -411,11 +471,12 @@ def test_a_file_moved_out_is_not_taken_for_a_new_folders_file_of_its_name(sessio
 		os.utime(new, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 	one.back_up_next()
 	assert_held_as_the_tree(job, before, previous)
+	assert inodes_of(job)['n/f.bin'] != inodes['f.bin']
 
 
 @pytest.mark.parametrize('where', ['file_moved_in_at_gap_0', 'folder_moved_in_at_gap_0'])
 def test_a_write_with_its_mtime_set_back_in_a_moved_in_file_is_in_a_version(session, job, where):
-	# nothing tells a comparison of this write but the event, so what holds the file must be a copy made after it
+	# the write keeps the file's size and mtime: the compare of every byte tells it, so the file is copied and the version holds it
 	one = session({**SEED, 'f.bin': 'A' * 4096 + TAIL, 'd/f.bin': 'A' * 4096 + TAIL})
 	rel = 'n/f.bin' if where == 'file_moved_in_at_gap_0' else 'n/d/f.bin'
 	with one.unread():
@@ -593,8 +654,9 @@ TWICE_SHAPES = {
 @pytest.mark.parametrize('name', TWICE_SHAPES)
 def test_a_folder_renamed_twice_in_a_new_folder_before_the_walk_lists_it_keeps_its_changed_bytes(session, job, name):
 	# the walk of the new folder lists the folder at its last name and re-points its own watch there, so the change's event is
-	# discarded with the new folder's and the copy holds it: the first move, read after that walk, is no move to keep, whatever name
-	# the folder had when it landed
+	# discarded with the new folder's: the first move, read after that walk, is no move to keep, whatever name the folder had when it
+	# landed. in a new folder the folder is copied, its changed file among it, as it landed under a name (app) no delete of the batch
+	# gives; keep's k, moved in under its own name, is linked
 	one = session(TWICE_TREE)
 	with one.unread():
 		for step in TWICE_SHAPES[name]:
@@ -638,7 +700,8 @@ def test_a_folder_moved_into_a_new_folder_from_the_place_a_folder_once_left_the_
 def test_another_folders_move_out_among_a_folders_rename_events_is_never_its_move(session, job, tmp_path, monkeypatch, order):
 	# mkdir n; mv big n/big before the watcher reads n, and on another CPU mv other/y outside/y, which takes no lock of the two folders
 	# big's rename holds: its MOVED_FROM and MOVE_SELF can land anywhere among big's. nothing pairs big with a move-out by its
-	# MOVE_SELF: in every order the move-out of big is a delete and n is copied, never a move from other/y
+	# MOVE_SELF: in every order the move-out of big is a delete, and n's unchanged files link to big's old copies, never a move from
+	# other/y
 	one = session({**SEED, 'other/y/z': 'z' * 100})
 	before = version_view(job)
 	previous = latest_version(job).path
@@ -669,8 +732,9 @@ def test_another_folders_move_out_among_a_folders_rename_events_is_never_its_mov
 
 def test_a_write_kept_at_its_size_and_mtime_in_a_folder_the_walk_found_moved_in_is_in_a_version(session, job, monkeypatch):
 	# a/b is made and big moved into it while a is walked: that walk finds big under its old watch, and a's next read, the create of
-	# a/b, walks a/b again. a's copy holds big, and a write in it, made so that only its event can show it (inside the file, its mtime
-	# set back), is in that copy: its events are discarded until the copy runs
+	# a/b, walks a/b again. a's walk holds big, and a write in it, made so that no size or mtime shows it (inside the file, its mtime
+	# set back), is in the version: its events are discarded until the replay runs, whose compare of every byte copies the written
+	# file; the rest is linked
 	one = session({**SEED, 'big/a': 'A' * 4096 + TAIL})
 	new, big = os.path.join(job.monitor, 'a'), os.path.join(job.monitor, 'big')
 	real = rv.iter_tree_entries
@@ -695,11 +759,13 @@ def test_a_write_kept_at_its_size_and_mtime_in_a_folder_the_walk_found_moved_in_
 
 
 @pytest.mark.parametrize('into', ['m/big', 'm/s/big'])
-def test_a_folder_moved_into_a_folder_from_outside_while_it_is_walked_is_copied(session, job, tmp_path, monkeypatch, into):
+def test_a_folder_moved_into_a_folder_from_outside_while_it_is_walked_links_its_unchanged_files(session, job, tmp_path, monkeypatch, into):
 	# mv /out/d m; mv big m/big, the second after the watch of m (or m/s) and before m is listed: the walk of a move-in with no known
-	# source finds big under its old watch, and the move's own MOVED_TO is discarded, as the walk got there first. m's copy holds big,
-	# and a write in it made so that only its event can show it (inside the file, its mtime set back) is in that copy
+	# source finds big under its old watch, and the move's own MOVED_TO is discarded, as the walk got there first. m's walk holds big:
+	# its unchanged files link to their old copies by the name of big's delete, and the one written so that no size or mtime shows it
+	# (inside the file, its mtime set back) is copied, as the compare of every byte tells it; m's own x, from outside, is copied
 	one = session({**SEED, 'big/a': 'A' * 4096 + TAIL})
+	inodes = inodes_of(job)
 	outside = tmp_path / 'd'
 	os.makedirs(outside / 's')
 	(outside / 'x').write_text('x')
@@ -733,13 +799,15 @@ def test_a_folder_moved_into_a_folder_from_outside_while_it_is_walked_is_copied(
 	assert not [e for e in batch if e.event == 'move']
 	one.back_up(batch)
 	assert version_view(job) == live_view(job)
+	assert_linked_and_copied(job, inodes, {f'{into}/sub/b': 'big/sub/b'}, (f'{into}/a', 'm/x'))
 
 
-def test_a_folder_moved_into_a_new_folder_made_after_its_parents_walk_listed_it_is_copied(session, job, monkeypatch):
+def test_a_folder_moved_into_a_new_folder_made_after_its_parents_walk_listed_it_is_linked(session, job, monkeypatch):
 	# mkdir -p p/q; mv big p/q/big, with p walked before q exists: q's create is read after that walk, and q's own walk, in the
-	# discard of a folder p's copy holds, is the one that finds big under its old watch. no MOVED_TO comes, as q had no watch: p's copy
-	# holds big, as on 0.55
+	# discard of a folder p's walk holds, is the one that finds big under its old watch. no MOVED_TO comes, as q had no watch: p's walk
+	# holds big, its files linked to their old copies by the name of big's delete
 	one = session({**SEED, **{f'big/f{i}': f'{i}' * 100000 for i in range(4)}})
+	inodes = inodes_of(job)
 	new, big = os.path.join(job.monitor, 'p'), os.path.join(job.monitor, 'big')
 	real = rv.iter_tree_entries
 	def walk(path, *args, **kwargs):
@@ -756,12 +824,15 @@ def test_a_folder_moved_into_a_new_folder_made_after_its_parents_walk_listed_it_
 	assert not [e for e in batch if e.event == 'move']
 	one.back_up(batch)
 	assert_held_as_the_tree(job, before, previous)
+	assert_linked_and_copied(job, inodes, {f'p/q/big/f{i}': f'big/f{i}' for i in range(4)})
 	written_after(one, job, 'p/q/big/after')
 
 
 def test_a_folder_the_walk_found_moved_in_and_moved_on_in_a_later_read_ends_as_the_tree(session, job, monkeypatch):
-	# the walk of n finds big under its old watch, and it is moved on later, out of the new folder n whose copy holds it
+	# the walk of n finds big under its old watch, and it is moved on later, out of the new folder n whose walk holds it, its files
+	# linked to their old copies
 	one = session()
+	inodes = inodes_of(job)
 	new, big = os.path.join(job.monitor, 'n'), os.path.join(job.monitor, 'big')
 	one.apply(('mkdir', 'n2'))
 	real = rv.iter_tree_entries
@@ -777,13 +848,16 @@ def test_a_folder_the_walk_found_moved_in_and_moved_on_in_a_later_read_ends_as_t
 	one.apply(('mv', 'n/big', 'n2/big'))
 	one.back_up_next()
 	assert_held_as_the_tree(job, before, previous)
+	assert_linked_and_copied(job, inodes, {'n2/big/a': 'big/a', 'n2/big/sub/b': 'big/sub/b'})
 	written_after(one, job, 'n2/big/after')
 
 
-def test_a_folder_moved_into_a_folder_from_outside_before_its_subfolder_is_listed_is_copied(session, job, tmp_path, monkeypatch):
+def test_a_folder_moved_into_a_folder_from_outside_before_its_subfolder_is_listed_is_linked(session, job, tmp_path, monkeypatch):
 	# mv /out/d m; mv big m/s/big, the second after m is listed and before m/s is watched: the walk of a move-in with no known source finds
-	# big under its old watch and records nothing, so big is copied with m, as on 0.55, and its move-out is its delete
+	# big under its old watch and records nothing, so big is walked with m, its move-out is its delete, and its files are linked to their
+	# old copies by the name of that delete
 	one = session()
+	inodes = inodes_of(job)
 	outside = tmp_path / 'd'
 	os.makedirs(outside / 's')
 	m, big = os.path.join(job.monitor, 'm'), os.path.join(job.monitor, 'big')
@@ -799,12 +873,14 @@ def test_a_folder_moved_into_a_folder_from_outside_before_its_subfolder_is_liste
 	assert not [e for e in batch if e.event == 'move']
 	one.back_up(batch)
 	assert version_view(job) == live_view(job)
+	assert_linked_and_copied(job, inodes, {'m/s/big/a': 'big/a', 'm/s/big/sub/b': 'big/sub/b'})
 	written_after(one, job, 'm/s/big/after')
 
 
 def test_a_move_out_waiting_at_the_place_a_folder_is_moved_to_is_its_delete_first(session, job, tmp_path):
 	# n/big leaves the tree and n is renamed away, a new n is made and big moved into it, before the watcher reads any: the move-out
-	# of the old n/big waits for a pair, and its delete, expiring after the folder landed on that name, must not remove the copied one
+	# of the old n/big waits for a pair, and its delete, expiring after the folder landed on that name, must not remove the one that
+	# landed there (copied: the batch deletes two entries named big, so the name points two ways)
 	one = session({**SEED, 'n/big/old': 'old'})
 	before = version_view(job)
 	previous = latest_version(job).path
@@ -884,7 +960,8 @@ def test_a_take_before_the_watcher_reads_the_mkdir(session, job):
 
 
 def test_a_take_and_its_copy_between_the_mv_and_its_read(session, job):
-	# the copy holds the folder, and the take's read says so: the move replaces what the copy put there
+	# the copy holds the folder (this batch holds no delete of big, so nothing of it is linked), and the take's read says so: the move
+	# replaces what the copy put there
 	one = session()
 	one.apply(('mkdir', 'n'))
 	wait_until(lambda: any(e.event == 'create' for e in one.events()), message='no create')
@@ -971,6 +1048,7 @@ def test_a_batch_read_before_the_first_version_is_right(job, poll_fast, monkeypa
 
 @pytest.mark.parametrize('timing', TIMINGS)
 def test_on_a_filesystem_with_no_exchange(session, job, monkeypatch, timing):
+	# the reach on two renames: big's files and f.txt are linked to their old copies, n/big/z, new, copied
 	tried = []
 	def no_exchange(*args):
 		tried.append(args)
@@ -979,10 +1057,12 @@ def test_on_a_filesystem_with_no_exchange(session, job, monkeypatch, timing):
 	one = session()
 	before = version_view(job)
 	previous = latest_version(job).path
+	inodes = inodes_of(job)
 	one.run([('mkdir', 'n'), ('mv', 'big', 'n/big'), ('mv', 'f.txt', 'n/f.txt'), ('write', 'n/big/z', 'z')], timing)
 	one.back_up_next()
 	assert_held_as_the_tree(job, before, previous)
 	assert tried
+	assert_linked_and_copied(job, inodes, {'n/big/a': 'big/a', 'n/big/sub/b': 'big/sub/b', 'n/f.txt': 'f.txt'}, ('n/big/z',))
 
 
 @pytest.mark.parametrize('timing', TIMINGS)
