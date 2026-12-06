@@ -38,6 +38,7 @@ from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_child import in_child, KillPoints, retry, run_do_backup
 from tests.harness import committed_versions, create_job, run_backup, seed_monitor, wait_until, write_rule
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
+from tests.test_crash_harness import lose_the_manifest
 from tests.test_migration import cli_differences, expected as views_by_number, folders_of, migrate, plain_links, SMALL
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
@@ -795,6 +796,8 @@ class Shape:
 class MixedBatch(Shape):
 	'''The mixed batch of spec section 9, with its prune.'''
 	batch = 'mixed'
+	# whether the oracle reads folder times
+	folder_times = True
 
 	def build(self, job, fixture) -> dict:
 		base = build_base(job, **self.options)
@@ -811,11 +814,30 @@ class MixedBatch(Shape):
 		return retry(job, fault=fault, options=self.options)
 
 	def wrong(self, job) -> tuple:
-		'''(what is wrong, as lines; {version number: view} of the versions kept.)'''
+		'''(what is wrong, as lines; {version number: view} of the versions kept.) The lists, and the shape of the links (link_shape_wrong()), too.'''
+		from tests.crash_batches import link_shape_wrong
 		job_vault = job.job_vault
 		wanted = after_retries(job_vault, self.wanted)
-		lines = check_vault(job_vault, wanted, set(), free_file_meta=bool(self.options.get('only_sync_attributes'))) + view_truth.wrong_lists(job_vault)
+		lines = (check_vault(job_vault, wanted, set(), folder_times=self.folder_times, free_file_meta=bool(self.options.get('only_sync_attributes')))
+			+ view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault))
 		return lines, wanted
+
+
+class MixedBatchManifestLost(MixedBatch):
+	'''
+	# pin: its sweeps pass on Task 4's code, and run only in the VM (root, mergerfs). The mixed batch, its links among it, cut with each disk
+	put back at its own point, over a lost manifest (spec section 1, item 6): the start after the cut finds no vault database, as
+	tests/test_crash_harness.py's lose_the_manifest() leaves it, so the roll-forward copies a placed link again, and its comparison
+	removes a copy name not placed. Folder times are left out of the oracle's read, as test_every_kill_point_on_r() leaves them out over a
+	lost manifest: no row records the time to give back (the approved limitation "After a crash, a folder whose row holds no record can
+	keep the backup's time").
+	'''
+	batch = 'mixed-manifest-lost'
+	folder_times = False
+
+	def again(self, job, fault):
+		lose_the_manifest(job)
+		return super().again(job, fault)
 
 
 class Conversion(Shape):
@@ -1043,7 +1065,8 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 
 # the two batches on two and on three disks; the live jobs run with Only Sync Attributes, section 9's batch without
 SHAPES = {'mixed-2': (MixedBatch, 2), 'mixed-3': (MixedBatch, 3), 'mixed-2-only-sync-attributes': (MixedBatch, 2, {'only_sync_attributes': True}),
-	'mixed-3-only-sync-attributes': (MixedBatch, 3, {'only_sync_attributes': True}), 'conversion-2': (Conversion, 2), 'conversion-3': (Conversion, 3)}
+	'mixed-3-only-sync-attributes': (MixedBatch, 3, {'only_sync_attributes': True}), 'conversion-2': (Conversion, 2), 'conversion-3': (Conversion, 3),
+	'mixed-manifest-lost-2': (MixedBatchManifestLost, 2)}
 
 
 # the shape of the test of one state, not swept

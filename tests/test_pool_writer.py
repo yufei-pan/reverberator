@@ -83,9 +83,14 @@ def forget_the_vaults():
 
 
 def wrong_after_retry(vault):
-	'''What is wrong with the vault once a batch or a retry ended: every version read by the oracle, and each list against what the oracle counts.'''
+	'''
+	What is wrong with the vault once a batch or a retry ended: every version read by the oracle, each list against what the oracle counts, and the
+	shape of the links (link_shape_wrong()).
+	'''
+	from tests.crash_batches import link_shape_wrong
 	job_vault = vault.job.job_vault
-	return check_vault(job_vault, after_retries(job_vault, vault.expected), {3}, free_file_meta=bool(vault.options.get('only_sync_attributes'))) + view_truth.wrong_lists(job_vault)
+	return (check_vault(job_vault, after_retries(job_vault, vault.expected), {3}, free_file_meta=bool(vault.options.get('only_sync_attributes')))
+		+ view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault))
 
 
 def sweep(vault, fault=None, default=DEFAULT_KILL_POINTS):
@@ -735,9 +740,9 @@ def test_a_prunes_list_with_no_folder_makes_no_reader_wait(job, monkeypatch):
 # --- a real pool ---
 
 @contextlib.contextmanager
-def real_pool(size_mib=256):
+def real_pool(size_mib=256, options=MERGERFS_OPTIONS):
 	"""
-	A folder under REVERB_SCRATCH to make a job in, its vault a mergerfs over two new f2fs images, with the options the pool tests run with. The
+	A folder under REVERB_SCRATCH to make a job in, its vault a mergerfs over two new f2fs images, with options, by default those the pool tests run with. The
 	monitored tree stays off the pool unless a test puts it on (create_job()'s own folder is beside the vault): a pool moves the mtime of folders
 	above a new entry, and no event says so. test_a_tmpfs_under_a_real_branch_is_paused_when_unmounted() monitors a folder of the pool.
 	"""
@@ -747,7 +752,7 @@ def real_pool(size_mib=256):
 	os.mkdir(vault)
 	try:
 		with LoopImage(os.path.join(root, 'a'), size_mib) as first, LoopImage(os.path.join(root, 'b'), size_mib) as second:
-			subprocess.run(['mergerfs', f'{first.mount_point}:{second.mount_point}', vault, '-o', MERGERFS_OPTIONS], check=True)
+			subprocess.run(['mergerfs', f'{first.mount_point}:{second.mount_point}', vault, '-o', options], check=True)
 			try:
 				yield root
 			finally:
@@ -795,6 +800,98 @@ def test_hard_links_on_a_pool_read_as_one_inode_and_their_count_as_it_is():
 		os.remove(first)
 		# the count an lstat would show for a second is 2: mergerfs keeps each name's attributes that long
 		assert rv.links_now(second) == 1
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('answer', ['linked', 'exdev'])
+def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answers(answer, monkeypatch):
+	# pin: its two runs pass on Task 4's code, in the VM. The no-copy move on a real mergerfs pool (spec section 9, The pool): kept.bin moved into a
+	# new folder, its old copy on one disk (old) and the new folder made on the other (new), and each outcome mergerfs 2.42.0 gives that link
+	# without aborting forced by its own settings, each named here:
+	# - 'linked': MERGERFS_OPTIONS as they are, category.create=pfrd, which preserves no path: mergerfs makes the folder on the old copy's disk
+	#   too, and the link there, one inode across the two versions. For the batch the old copy's disk is under minfreespace (set through the
+	#   control file, user.mergerfs.minfreespace, between the two disks' free space), so pfrd puts every new entry on the other disk, the new
+	#   folder among them; a link or a rename, and the folders mergerfs makes for it, still go to the disk of their source
+	# - 'exdev': category.create=epmfs and link-exdev=passthrough in pfrd's place, as P19 ran them on mergerfs 2.42.0 (2026-11-23): epmfs preserves
+	#   paths, so a link into a folder that only the other disk holds answers EXDEV, and the file is copied there. The version's folder is on both
+	#   disks (as a pool that ran pfrd before, or mergerfs.balance, leaves it) and the old copy's disk is the fuller, so epmfs makes the new
+	#   folder on the other; staging is on the old copy's disk alone, so the hand-over and the record stay there
+	# No run sets a link-exdev symlink mode: on 2.42.0 each aborts mergerfs at a link across disks under epmfs (P19), so such a run could only kill
+	# the pool. The symlink is forced by the unit stand-ins at the copy name, and link_kept()'s inode check stays the guard for a mergerfs that
+	# fixes the abort
+	options = MERGERFS_OPTIONS
+	if answer == 'exdev':
+		assert 'category.create=pfrd' in options
+		options = options.replace('category.create=pfrd', 'category.create=epmfs') + ',link-exdev=passthrough'
+	with real_pool(options=options) as root:
+		job = create_job(root)
+		put_text(job.monitor, 'kept.bin', past_inline('KB'))
+		run_backup(job, only_sync_attributes=False)
+		expected = {0: snapshot_tree(job.monitor)}
+		v0 = os.path.basename(committed_versions(job)[0])
+		branches = rv.read_pool_branches(job.vault)
+		def on(branch, *rels):
+			return os.path.join(branch, job.job_name, *rels)
+		def free(branch):
+			st = os.statvfs(branch)
+			return st.f_bavail * st.f_frsize
+		[old] = [branch for branch in branches if os.path.lexists(on(branch, v0, 'kept.bin'))]
+		[new] = [branch for branch in branches if branch != old]
+		# the old copy's disk the fuller, by a quarter of its image, at its top, outside the job
+		with open(os.path.join(old, 'filler'), 'wb') as f:
+			os.posix_fallocate(f.fileno(), 0, 64 << 20)
+		assert free(old) + (32 << 20) < free(new), (free(old), free(new))
+		if answer == 'linked':
+			os.setxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.minfreespace', str((free(old) + free(new)) // 2).encode())
+		else:
+			# the job's folder and the version's on the other disk too, with the attributes they have on the old copy's
+			for rels in ((), (v0,)):
+				os.makedirs(on(new, *rels), exist_ok=True)
+				shutil.copystat(on(old, *rels), on(new, *rels))
+		# what each link into a folder new answers: 0 when made, else its errno
+		answers = []
+		real_link = os.link
+		def link(source, dest, *args, **kwargs):
+			into_new = os.path.basename(os.path.dirname(os.fspath(dest))) == 'new'
+			try:
+				real_link(source, dest, *args, **kwargs)
+			except OSError as e:
+				if into_new:
+					answers.append(e.errno)
+				raise
+			if into_new:
+				answers.append(0)
+		monkeypatch.setattr(os, 'link', link)
+		os.mkdir(os.path.join(job.monitor, 'new'))
+		os.rename(os.path.join(job.monitor, 'kept.bin'), os.path.join(job.monitor, 'new', 'kept.bin'))
+		expected[1] = snapshot_tree(job.monitor)
+		# as the watcher records a move into a folder new to the batch: the source's delete, and the new folder's create
+		backup_events(job, [(False, 'delete', 'kept.bin', None), (True, 'create', 'new', None)])
+		monkeypatch.setattr(os, 'link', real_link)
+		v1 = os.path.basename(committed_versions(job)[1])
+		newest, before = {}, {}
+		read_view(job.job_vault, v1, newest)
+		read_view(job.job_vault, v0, before)
+		# the old copy on its disk, and the new folder made on the other
+		assert os.path.isfile(on(old, v0, 'kept.bin')) and os.path.isdir(on(new, v1, 'new'))
+		if answer == 'linked':
+			# the link, made on the old copy's disk, in a folder mergerfs made there for it
+			assert answers == [0]
+			assert newest['new/kept.bin'] == before['kept.bin']
+			assert os.path.samefile(on(old, v1, 'new', 'kept.bin'), on(old, v0, 'kept.bin'))
+		else:
+			# EXDEV, then a copy on the new folder's disk, and nothing made for the link on the old copy's
+			assert answers == [errno.EXDEV]
+			assert newest['new/kept.bin'] != before['kept.bin']
+			assert os.path.isfile(on(new, v1, 'new', 'kept.bin')) and not os.path.lexists(on(old, v1, 'new'))
+		assert check_vault(job.job_vault, expected, set()) == []
+		assert view_truth.wrong_lists(job.job_vault) == []
+		# the new folder on each disk that holds it, the one mergerfs made for the link among them, with the times the batch gave it
+		made = [branch for branch in branches if os.path.lexists(on(branch, v1, 'new'))]
+		assert made == (branches if answer == 'linked' else [new])
+		for branch in made:
+			assert os.lstat(on(branch, v1, 'new')).st_mtime_ns == expected[1]['new'].mtime_ns, branch
 
 
 @pytest.mark.privileged

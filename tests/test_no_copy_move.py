@@ -19,7 +19,7 @@ from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import attempt_events, raw_events
 from tests.harness import committed_versions, run_backup
 from tests.test_r_readers import needs_root
-from tests.vault_oracle import check_vault, paths_sharing_an_inode, read_view, sizes_by_newest_holder, snapshot_tree
+from tests.vault_oracle import check_vault, forward_text, paths_sharing_an_inode, read_view, sizes_by_newest_holder, snapshot_tree
 
 pytestmark = pytest.mark.unit
 
@@ -277,6 +277,38 @@ def test_paths_sharing_an_inode_gives_each_group_of_names_of_one_inode(tmp_path,
 	with pytest.raises(ValueError, match=r"\['y'\]"):
 		paths_sharing_an_inode(job_vault, V1)
 	assert paths_sharing_an_inode(job_vault, V2) == [('a', 'c'), ('d/x', 'w')]
+
+
+def test_link_shape_wrong_names_a_version_holding_two_paths_of_one_inode(tmp_path, monkeypatch):
+	# FAILS: no link_shape_wrong() (an ImportError on tests/crash_batches.py's parent). The checker the crash, power-loss and pool judgements
+	# gain (spec section 9), seen to find each thing it checks on a vault built by hand, as test_the_newest_holder_counts_each_inode_once builds
+	# one: two committed versions, the older holding a file of its own and a forward link
+	from tests.crash_batches import link_shape_wrong
+	job_vault = str(tmp_path / 'hand')
+	old, new = 'V1--2021-01-01_00-00-00_-0800', 'V2--2021-01-02_00-00-00_-0800'
+	def at(*parts):
+		return os.path.join(job_vault, *parts)
+	for name in (old, new):
+		os.makedirs(at(name, 'd'))
+		with open(at(f'{name}--1_B-1_ino.modified_contents.nsv'), 'w') as f:
+			f.write('path\n')
+	made(at(new), 'd/x', 'x')
+	made(at(new), 'only.txt', '123')
+	made(at(old), 'd/mine.txt', '1234567')
+	os.symlink(forward_text('only.txt', new), at(old, 'only.txt'))
+	os.link(at(new, 'd/x'), at(new, 'y'))                # the newest holds d/x and y as one inode
+	lines = link_shape_wrong(job_vault)
+	assert len(lines) == 1 and lines[0].startswith('V2:') and "'d/x'" in lines[0] and "'y'" in lines[0], lines
+	os.remove(at(new, 'y'))
+	made(at(new), 'y', 'y')                               # y its own file
+	assert link_shape_wrong(job_vault) == []
+	# the size line, which no real batch shows while the daemon is right: what measure_previous() counts of the version before, against the
+	# oracle's count of it (a folder, a file of 7 bytes and a link: 4096 + 7 bytes, 3 inodes)
+	calls = []
+	monkeypatch.setattr(rv, 'measure_previous', lambda previous, tree: calls.append((previous, tree)) or (1, 1))
+	lines = link_shape_wrong(job_vault)
+	assert calls == [(at(old), at(new))]
+	assert len(lines) == 1 and lines[0].startswith('V1:') and '(1, 1)' in lines[0] and '(4103, 3)' in lines[0], lines
 
 
 def test_link_kept_does_nothing_for_a_file_the_tree_still_holds(tmp_path, monkeypatch):     # FAILS: no link_kept()

@@ -11,7 +11,8 @@ from collections import deque, namedtuple, OrderedDict
 
 import reverberator as rv
 from tests.harness import create_job
-from tests.vault_oracle import snapshot_tree, version_number
+from tests.vault_oracle import paths_sharing_an_inode, sizes_by_newest_holder, snapshot_tree, version_number
+from tests.version_view_ground_truth import committed_folders
 
 KEEP = 3
 # every batch of a crash run, as a rule row gives them. no Only Sync Attributes, so batch 3's chmod of a file is copied (spec
@@ -67,7 +68,10 @@ def seed_base(monitor: str) -> None:
 		'f1.txt': past_inline('F1'), 'f2.txt': past_inline('F2'), 'q.txt': 'q0', 'r.txt': 'r0', 'rr/inside.txt': 'rr0', 'chain1.txt': 'c0', 'top.txt': 't0',
 		'g/h/i/j.txt': 'j0', 'g/h/i/gone.txt': 'gone0', 'g/h/other.txt': 'o0', 'g/top.txt': 'gt0',
 		'w/old.txt': 'o0', f'w/x{UNREADABLE}': 'b0', 'w/sub/s.txt': 's0', 'attrs.txt': 'attrs0', 'owned.txt': 'owned0',
-		'in1/k.txt': 'k0', 'in1/sub/l.txt': 'l0', 'in2.txt': 'i0'}
+		'in1/k.txt': 'k0', 'in1/sub/l.txt': 'l0', 'in2.txt': 'i0',
+		# past the inline size too, as batch 3 moves both into a new folder and links them there (the no-copy move): a link and its placement
+		# that a cut after the commit loses read as a copy the disk never got, at its right size
+		'kept.bin': past_inline('KB'), 'keptdir/k.bin': past_inline('KD')}
 	for i in range(6):
 		files[f'big/f{i}.txt'] = f'big{i}'
 	files['big/inner/f.txt'] = 'bi'
@@ -184,6 +188,12 @@ def change_batch3(monitor: str) -> list:
 	put_text(monitor, 'w/new.txt', 'wn')
 	put_text(monitor, BAD_NAME, 'bad name')
 	put_text(monitor, NEWLINE_NAME, 'newline name')
+	# the no-copy move: a file and a folder moved into a folder of the batch, unchanged. The watcher keeps no move into a folder new to the
+	# batch: each source's move-out expires into its delete, and the new folder's create takes what it holds. The deletes give the names
+	# (released_names()), so the copy step links both files to their old copies in the version before (copy_or_link(), link_kept())
+	os.mkdir(at('reused'))
+	os.rename(at('kept.bin'), at('reused/kept.bin'))
+	os.rename(at('keptdir'), at('reused/keptdir'))
 	return [(True, 'create', 'w', None), (True, 'create', 'movein', None), (True, 'move', 'movein/in1', 'in1'), (False, 'move', 'movein/in2.txt', 'in2.txt'),
 		(False, 'modify', 'g/h/i/j.txt', None), (False, 'delete', 'g/h/i/gone.txt', None), (False, 'create', 'g/h/i/new.txt', None),
 		(False, 'delete', 'c/z.txt', None), (True, 'delete', 'big', None),
@@ -198,7 +208,8 @@ def change_batch3(monitor: str) -> list:
 		(True, 'delete', 'rr', None), (False, 'create', 'rr', None),
 		(False, 'create', 'n1.txt', None), (True, 'create', 'newf', None), (False, 'modify', 'a/x.txt', None), (False, 'modify', 'b/y.txt', None), (False, 'modify', 'b/y.txt', None),
 		(False, 'delete', 'lnk', None), (False, 'create', 'lnk', None), (False, 'attrib', 'top.txt', None),
-		(False, 'create', BAD_NAME, None), (False, 'create', NEWLINE_NAME, None)]
+		(False, 'create', BAD_NAME, None), (False, 'create', NEWLINE_NAME, None),
+		(False, 'delete', 'kept.bin', None), (True, 'delete', 'keptdir', None), (True, 'create', 'reused', None)]
 
 
 def apply_batch3(job) -> OrderedDict:
@@ -230,6 +241,36 @@ def after_retries(job_vault: str, expected: dict) -> dict:
 	if newest <= 3:
 		return expected
 	return {number: expected[min(number, 3)] for number in range(newest - KEEP + 1, newest + 1)}
+
+
+def link_shape_wrong(job_vault: str) -> list:
+	'''
+	What is wrong with the shape the no-copy move's links leave in job_vault (spec section 9), as lines; [] when right. A line for each
+	committed version that holds two paths on one inode (paths_sharing_an_inode()): no move leaves one, so neither may a link, as a change
+	synced onto one would reach the other. One for a version holding a link the look cannot read to its end (the ValueError of
+	paths_sharing_an_inode(): one that leads nowhere, or one whose text a power cut lost), as what it would reach is unread, never "no
+	sharing": check_vault() names such a link of a version too, so a line here fails no state it passes. And one when what
+	rv.measure_previous() counts of the version before, from the two newest committed versions' folders as a roll-forward counts it,
+	differs from the oracle's count of it (sizes_by_newest_holder()). The checks of check_vault() and view_truth.wrong_lists() are theirs.
+	'''
+	lines = []
+	# the newest first
+	folders = committed_folders(job_vault)
+	for name in folders:
+		try:
+			shared = paths_sharing_an_inode(job_vault, name)
+		except ValueError as e:
+			lines.append(f'V{version_number(name)}: {e}')
+			continue
+		if shared:
+			lines.append(f'V{version_number(name)}: paths of one inode: {shared}')
+	if len(folders) > 1:
+		before = version_number(folders[1])
+		measured = rv.measure_previous(os.path.join(job_vault, folders[1]), os.path.join(job_vault, folders[0]))
+		counted = sizes_by_newest_holder(job_vault)[before]
+		if measured != counted:
+			lines.append(f'V{before}: measure_previous() counts {measured} (bytes, inodes) of what it alone holds, the oracle {counted}')
+	return lines
 
 
 # options: what every batch of this vault runs with, over OPTIONS

@@ -11,6 +11,7 @@ places the job on a given mount.
 '''
 import datetime
 import fcntl
+import functools
 import json
 import os
 import random
@@ -377,12 +378,71 @@ def test_a_daemon_gone_wrong_is_caught(crash_vault, fault):
 	assert check_vault(job.job_vault, crash_vault.expected, set()) != []
 
 
+# two faults of the no-copy move's own, each a function of the crash child's module, as wrong_contents() is, bound by functools.partial to a
+# file the test names: the child is a fork, so a line written there is how the test learns its fault fired
+
+def second_name_of_the_kept_inode(rv, fired):
+	real = rv.TreeWriter.link_kept
+	def link_kept(self, kept_rel, source, rel, pending, kept):
+		linked = real(self, kept_rel, source, rel, pending, kept)
+		twin = os.path.join(self.previous, 'kept_twin')
+		# once, for the batch's first link (batch 3 links two files, and a second os.link to one name answers EEXIST): a second name of
+		# the kept file in the version before, which the batch never sweeps (sweep_version_folder() removes what no row tracks under the
+		# newest version's touched subtrees, where a second name beside the link would go)
+		if linked and not os.path.lexists(twin):
+			os.link(self.kept_path(kept_rel), twin)
+			with open(fired, 'a') as f:
+				f.write('x\n')
+		return linked
+	rv.TreeWriter.link_kept = link_kept
+
+
+def sizes_not_told(rv, fired):
+	real = rv.BatchSizes.linked
+	def linked(self, rel, size, links):
+		# what linked() took off the version before put back: it is counted as holding the file alone, beside the newest; shared keeps
+		# the entry, which copy_or_link() reads (a no-op linked() would leave it out, and copy_or_link()'s shared[old] answer KeyError)
+		told = rel in self.shared
+		real(self, rel, size, links)
+		if not told:
+			self.size += size
+			self.inodes += 1
+		with open(fired, 'a') as f:
+			f.write('x\n')
+	rv.BatchSizes.linked = linked
+
+
+def test_a_daemon_that_makes_a_second_name_of_a_kept_inode_is_caught(plain_r_vault, tmp_path):
+	# FAILS: no link_shape_wrong() (an ImportError on tests/crash_batches.py's parent). The whole way, as test_a_daemon_gone_wrong_is_caught():
+	# a real batch 3 in the child, whose first link also leaves a second name of the kept file in the version before, and the checker the
+	# judgements gain finds that version holding two paths of one inode
+	from tests.crash_batches import link_shape_wrong
+	fired = str(tmp_path / 'fired')
+	outcome = cut_batch(plain_r_vault, fault=functools.partial(second_name_of_the_kept_inode, fired=fired))
+	assert outcome.error is None, outcome
+	assert os.path.getsize(fired) > 0
+	assert link_shape_wrong(plain_r_vault.job.job_vault) != []
+
+
+def test_a_daemon_that_does_not_tell_the_books_of_its_links_is_caught(plain_r_vault, tmp_path):
+	# pin: what it checks, the lists check every sweep runs (view_truth.wrong_lists()), exists already, and on Task 4's code batch 3's moves
+	# link, so the stand-in is reached (fired written, which no batch that links nothing writes). On plain_r_vault (one rename) both linked
+	# files came into the version before by their deletes' rename and exchange, not into shared, so the stand-in puts back what linked()
+	# took off it, and the version before's list names more than it alone holds
+	fired = str(tmp_path / 'fired')
+	outcome = cut_batch(plain_r_vault, fault=functools.partial(sizes_not_told, fired=fired))
+	assert outcome.error is None, outcome
+	assert os.path.getsize(fired) > 0
+	assert view_truth.wrong_lists(plain_r_vault.job.job_vault) != []
+
+
 def test_the_uncut_batch_is_exact(crash_vault):
+	from tests.crash_batches import link_shape_wrong
 	job = crash_vault.job
 	outcome = kill_run(job)
 	assert outcome.error is None and outcome.committed is True
-	# the prune of version 0 has no kill here, and gives back every folder time
-	assert check_vault(job.job_vault, crash_vault.expected, set()) == []
+	# the prune of version 0 has no kill here, and gives back every folder time; and the links' shape (link_shape_wrong())
+	assert check_vault(job.job_vault, crash_vault.expected, set()) + link_shape_wrong(job.job_vault) == []
 	# what the batch's copy failures were to do
 	folder = folder_of(job.job_vault, 3)
 	view = read_view(job.job_vault, folder)
@@ -396,7 +456,7 @@ def test_the_kill_points_cover_every_kind_of_call(crash_vault):
 	outcome = kill_run(crash_vault.job)
 	assert outcome.error is None
 	assert outcome.steps == sum(outcome.counts.values())
-	for kind in ('rename', 'mkdir', 'symlink', 'remove', 'commit', 'Popen'):
+	for kind in ('rename', 'mkdir', 'symlink', 'link', 'remove', 'commit', 'Popen'):
 		assert outcome.counts.get(kind, 0) >= 1, (kind, outcome.counts)
 
 
@@ -410,6 +470,7 @@ def kill_points(total, default=DEFAULT_KILL_POINTS):
 
 
 def test_every_kill_point_on_the_054_layout(crash_vault):
+	from tests.crash_batches import link_shape_wrong
 	job = crash_vault.job
 	total = kill_run(job).steps
 	assert total > 0
@@ -431,8 +492,8 @@ def test_every_kill_point_on_the_054_layout(crash_vault):
 		if max(version_number(name) or 0 for name in os.listdir(job.job_vault)) < 3:
 			wrong.append((point, 'no version 3 after the retry'))
 			continue
-		# 0.54 keeps its approved limitation: a prune killed leaves bumped folder times
-		problems = check_vault(job.job_vault, after_retries(job.job_vault, crash_vault.expected), {3}, folder_times=False)
+		# 0.54 keeps its approved limitation: a prune killed leaves bumped folder times. Batch 3 runs after the conversion, so it links too
+		problems = check_vault(job.job_vault, after_retries(job.job_vault, crash_vault.expected), {3}, folder_times=False) + link_shape_wrong(job.job_vault)
 		if problems:
 			wrong.append((point, problems[:8]))
 	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
@@ -454,12 +515,14 @@ def retried(vault, point=None, fault=None):
 def wrong_after_retry(vault, expected=None, allowed_new=frozenset({3}), folder_times=True):
 	'''
 	What is wrong with the vault once a retry ran: every version read by the oracle, each list against what the oracle counts,
-	and each checked row's record against the entry it names (rows_match_vault()). folder_times False leaves folder mtimes out.
+	each checked row's record against the entry it names (rows_match_vault()), and the shape of the links (link_shape_wrong()).
+	folder_times False leaves folder mtimes out.
 	'''
+	from tests.crash_batches import link_shape_wrong
 	job_vault = vault.job.job_vault
 	want = after_retries(job_vault, vault.expected) if expected is None else expected
 	return (check_vault(job_vault, want, set(allowed_new), folder_times=folder_times, free_file_meta=free_meta(vault)) + view_truth.wrong_lists(job_vault)
-		+ rows_match_vault(job_vault))
+		+ rows_match_vault(job_vault) + link_shape_wrong(job_vault))
 
 
 def lose_the_manifest(job):
@@ -497,6 +560,19 @@ def test_batch_3_has_an_attribute_change_on_a_shared_inode(r_vault):
 	else:
 		assert not os.path.islink(os.path.join(previous, 'top.txt'))
 		assert read_view(job_vault, folder_of(job_vault, 2))['top.txt'].mode == r_vault.base[2]['top.txt'].mode
+
+
+def test_batch_3_links_its_two_moves_into_a_new_folder(r_vault):
+	# pin: on Task 4's code batch 3 links both files it moves into its new folder reused (spec section 9, Crash), so the sweeps cut through
+	# link_kept(), the placement and the commit: the uncut batch commits, and V3's reused/kept.bin and reused/keptdir/k.bin are one inode
+	# with V2's kept.bin and keptdir/k.bin
+	job_vault = r_vault.job.job_vault
+	assert cut_batch(r_vault).committed is True
+	newest, previous = {}, {}
+	read_view(job_vault, folder_of(job_vault, 3), newest)
+	read_view(job_vault, folder_of(job_vault, 2), previous)
+	for new, old in (('reused/kept.bin', 'kept.bin'), ('reused/keptdir/k.bin', 'keptdir/k.bin')):
+		assert newest[new] == previous[old], (new, old)
 
 
 @LOST_MANIFEST

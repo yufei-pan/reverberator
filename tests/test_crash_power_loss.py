@@ -213,6 +213,7 @@ def sweep(only_sync, tmp_name, flush_step=None, filesystem='f2fs'):
 	step before which the filesystem was last checkpointed (synced), None to have none: with none, most steps only roll back to
 	before the batch.
 	"""
+	from tests.crash_batches import link_shape_wrong
 	options = {'only_sync_attributes': only_sync}
 	with LoopImage(os.path.join(SCRATCH, tmp_name), IMAGE_MIB, filesystem=filesystem) as image:
 		root = tempfile.mkdtemp(prefix='reverb-crash-', dir=image.mount_point)
@@ -243,7 +244,7 @@ def sweep(only_sync, tmp_name, flush_step=None, filesystem='f2fs'):
 				wrong.append((point, state, cut, again))
 				continue
 			problems = (check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), {3}, free_file_meta=only_sync) + view_truth.wrong_lists(job.job_vault)
-				+ rows_match_vault(job.job_vault))
+				+ rows_match_vault(job.job_vault) + link_shape_wrong(job.job_vault))
 			if problems:
 				wrong.append((point, state, problems[:8]))
 		print(f'power loss on {filesystem}: {len(points)} of {total} steps run, {len(wrong)} wrong; what the remount left: {dict(states)}')
@@ -281,6 +282,7 @@ def keeping_the_placement_and_losing_the_rename(job_vault):
 @pytest.mark.parametrize('filesystem', FILESYSTEMS)
 def test_a_power_loss_that_keeps_the_placement_and_loses_the_rename_is_finished(filesystem):
 	# a kernel may keep them in either order, as nothing syncs between them: this f2fs never showed this one by itself
+	from tests.crash_batches import link_shape_wrong
 	with LoopImage(os.path.join(SCRATCH, 'power-loss-order'), IMAGE_MIB, filesystem=filesystem) as image:
 		root = tempfile.mkdtemp(prefix='reverb-crash-', dir=image.mount_point)
 		vault = prepare(root)
@@ -303,7 +305,7 @@ def test_a_power_loss_that_keeps_the_placement_and_loses_the_rename_is_finished(
 		finally:
 			manifest.close()
 		assert old_list not in os.listdir(job.job_vault)
-		assert check_vault(job.job_vault, vault.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		assert check_vault(job.job_vault, vault.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == [] and link_shape_wrong(job.job_vault) == []
 
 
 def two_renames(module):
@@ -357,7 +359,10 @@ def test_a_power_loss_between_the_link_given_back_and_its_flush(manifest, checkp
 	# the next start gives the link back (by the rows, or over a lost manifest by the staged link's text), and the power goes before its
 	# flush. On f2fs a checkpoint inside symlink(2) can keep that link with no text, which the start after writes again (textless_link());
 	# this run cannot force that race, so it shows each state the remount leaves (the link gone, or there) taken up right: the start after
-	# commits, and every version reads right by the oracle
+	# commits, and every version reads right by the oracle. No run here links (link_shape_wrong() reads [] all the same): two_renames() has batch 3
+	# record its ops in pre_record() before its replay, and the cut is at the first forward link those records move into staging, before any
+	# link_kept(); the first retry dies at prepare_roll_forward()'s first flush, and the last rolls the cut tree forward, which has no names
+	from tests.crash_batches import link_shape_wrong
 	with LoopImage(os.path.join(SCRATCH, 'power-loss-put-back'), IMAGE_MIB) as image:
 		root = tempfile.mkdtemp(prefix='reverb-crash-', dir=image.mount_point)
 		vault = prepare(root)
@@ -389,7 +394,8 @@ def test_a_power_loss_between_the_link_given_back_and_its_flush(manifest, checkp
 		left = 'gone' if not os.path.lexists(link) else 'a link' if os.path.islink(link) else 'something else'
 		again = retry(job, fault=two_renames)
 		assert again.error is None and again.committed is True, (left, again)
-		problems = check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), {3}) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+		problems = (check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), {3}) + view_truth.wrong_lists(job.job_vault) + rows_match_vault(job.job_vault)
+			+ link_shape_wrong(job.job_vault))
 		assert problems == [], (left, problems[:8])
 
 
