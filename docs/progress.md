@@ -94,7 +94,11 @@ place, which only a start's own put-back can leave, gets the forward link whatev
 case and the pool cut cases ran in the test VM. Task 17 (the small items: placeholders for the real pool disk names, the test oracle's
 verdict for a link with no text, d4e74a3..61756bb) built, reviewed and fixed once (with a flaky status test fixed at its source). Task 18's
 entries for Q28 to Q32 are written (d551dce); Q33 to Q36 wait for their answers. Task 19 (version 0.55.7, 0f12513) is done. Task 20 (the
-test VM gates and probes) is running.
+test VM gates and probes): the gate passed but for three tests of the unreadable kind that need a skip mark (the whole suite as root, the pool
+cut, queue, long-link, crash and power-loss runs); spec 1's run on a real pool failed: after a disk with a longer path joins, a write in the
+folder of an entry at the old limit leaves that entry unreadable in older versions, so a design check answers what to do before a fix or a
+question. The final review (2026-12-05: ready to merge with fixes) is triaged; its one fix wave is building (findings, rulings and the deferred
+entries it writes: the git-ignored final-triage.md of the ledger folder).
 Then the final review. The build's questions Q28 to Q32 are decided (chief's
 decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
@@ -281,7 +285,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   known limitation, recommended: the same shape as Q23 (a disk added to the pool and taken out between two looks), for the target
   itself; it needs a mount over the folder being restored into, made and undone within those moments; one entry and a README clause;
   (b) a look at the target after each entry's rename and after the target's own metadata write (about a statx each): it narrows the
-  moments to a system call's gap and cannot close them. Nothing waits on it; the user did not ask for it.
+  moments to a system call's gap and cannot close them. Nothing waits on it; the user did not ask for it. The final review (2026-12-05) found the same
+  shape one level down: a disk mounted over a folder inside the restored tree is never looked at or synced; (a)'s entry would say so too.
 - **Q34.** On a kernel before 6.8, a disk unmounted lazily during a restore can go unseen (round 0.55.7, Task 15, spec 6; raised by the
   re-reads of its second and third fix rounds, 2026-12-02, read from the code). Three shapes: a disk of the pool, or the restore's own
   target that is a mount point, unmounted lazily and mounted again at the same point (the remount reuses the superblock the restore's open
@@ -331,6 +336,15 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (a) a known limitation, recommended: one entry and one README line; it needs a restore run as a user who cannot open a folder on a
   pool's disk; (b) such a restore fails, exit 1, saying to run it as a user who can open that folder, or as root (every run fails the same
   until then). Nothing waits on it: (b) turns that one warning into a failure. The user did not ask for it.
+- **Q38.** A monitored folder that is a pool's mount point mounted outside fstab, with an N/A monitoring signature, whose pool stays
+  unmounted past the job's first retry (about a minute) while reverberator runs (round 0.55.7's final review, 2026-12-05, read from the code;
+  0.55.6 does the same). The next attempt takes the bare folder under the mount point for the monitored folder, and its full comparison
+  records every entry deleted; once the pool is mounted again everything is copied back whole (no older version is lost, but one version
+  shows all of it deleted and the copies cost the space). A quick unmount and mount fails the attempt and records nothing. The README says to
+  stop reverberator before such a change, and the approved entry "Vault disks mounted outside fstab" names the vault only. Options: (a) a
+  known limitation, recommended: that entry widened by one clause for a monitored folder (it needs a pool mounted by hand, an N/A signature
+  and a minute of it unmounted while the daemon runs); (b) the start and each attempt refuse a monitored folder whose mount point is
+  outside fstab with an N/A signature, waiting as for a disk out of its pool. Nothing waits on it; the user did not ask for it.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -354,6 +368,9 @@ Kept so they are not lost; none is planned until the user picks it.
   about an inode write per unchanged entry per version.
 - Two mergerfs oddities round 22's first design saw on a scratch pool and did not run down: a folder mtime a few ms
   off, and `add_watch` through an open parent making the pool list folders that were not there.
+- The monitor thread wakes every 3 seconds (POLL_WAIT_SECONDS) to run a pass that is due once a minute (round 0.55.7's final review,
+  2026-12-05; 0.55.6 does the same): waiting for the time left would wake it once a minute on an idle daemon.
+- The pool restore tests could put the real syncfs back, as tests/test_restore_power_loss.py does (round 0.55.7's final review).
 - Cases round 22 reasoned about and never ran: a mount below a new folder whose parent moved out, the overflow
   restart's walk meeting a folder made in the batch, the settle's placement window.
 
