@@ -2777,6 +2777,28 @@ def test_a_disk_stacked_over_a_listed_branch_still_there_at_the_sync_fails_it_on
 
 
 @pytest.mark.unit
+def test_a_disk_stacked_over_a_listed_branch_is_said_once_when_the_summarys_list_of_failures_is_full(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
+	# fails on 8746d84 (Haiku s-22 2, s-23 1, s-24 3: the line said twice, and counted twice): the case above with the summary's list of
+	# failures full already (RESTORE_SUMMARY_LINES 0 stands in for the 20 lines a restore of a damaged vault fills before its look). The
+	# sync read the lines already said from that list, which keeps the first lines alone: the look's line, not in it, was said again. The
+	# lines a look said are kept apart (RestoreReport.look_lines)
+	backed_up_more(job)
+	out, branches = pooled(tmp_path, fake_pool, {'one': ['one'], 'two': ['two']})
+	target = os.path.join(out, 'proj')
+	os.makedirs(os.path.join(branches['two'], 'out', 'proj'))
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	monkeypatch.setattr(rv, 'RESTORE_SUMMARY_LINES', 0)
+	disk = os.path.join(other_filesystem, 'stacked')
+	os.makedirs(os.path.join(disk, 'out', 'proj'))
+	mount, _ = stacked_over(branches['two'], disk)
+	made = at_the_copy(monkeypatch, 2, mount)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert len(made) == 2 and code == rv.EXIT_COMMAND_FAILED, (made, stdout)
+	assert err.count('FAILED') == 1 and unmounted_line(branches['two']) in err, err
+	assert '1 more failed: shown above as they happened' in stdout, stdout
+
+
+@pytest.mark.unit
 def test_a_pool_restore_whose_folder_comes_on_its_disks_during_it_is_done_with_a_look_after_each_copy(job, tmp_path, capsys, monkeypatch, fake_pool, other_filesystem):
 	# pin: a healthy restore onto a pool of two disks on two filesystems, the restore's folder on neither at the claim (it records each
 	# branch's identity, the nearest existing folder at the folder's place there), made on disk one as the first copy starts and on disk

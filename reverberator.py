@@ -18078,6 +18078,10 @@ class RestoreReport:
 		self.failed = 0
 		# of those, the ones no run again can fix, which hold no folder target private for one
 		self.final = 0
+		# the failure lines ( rel, reason ) a look said on a place of a pool's disk ( restore_look() ), which the sync after it judges again
+		# and says none of twice ( sync_restore() ): apart from failures, which keeps the first RESTORE_SUMMARY_LINES alone. A look says at
+		# most one, as it stops the walk there
+		self.look_lines = set()
 		self.warnings = []
 		self.warned = 0
 		# the entries (rels, in the order they came) kept or restored without all of their metadata, as far as a marker records
@@ -19071,6 +19075,7 @@ def restore_look(disks:RestoreDisks, folder:str, report:RestoreReport, rel:str) 
 			line = place_replaced(held, branch, then)
 			if line is not None:
 				report.fail(rel, line, rerun=True)
+				report.look_lines.add((rel, line))
 				raise RestoreStopped
 			continue
 		# not yet seen: looked at again, its identity recorded once its branch is there
@@ -19214,7 +19219,7 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 		# place still so fails this sync, unsaid), a disk that joined (a branch the pool added since) by the disk holding the folder on
 		# it (two branches of it are one line), a branch the claim or a look listed that was unmounted or replaced by the branch itself
 		# (place_replaced()), a place that cannot be looked at by itself
-		said = {reason for failed, reason in report.failures if failed == rel}
+		said = {reason for failed, reason in report.look_lines if failed == rel}
 		for disk, held in now if pooled else ():
 			if held in disks.passed and (held not in disks.denied or found[held] is None):
 				# left out at the claim: its handle failed, which failed the restore already, or the user could not open its place and the
