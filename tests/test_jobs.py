@@ -861,7 +861,7 @@ def test_firewatcher_patterns_match_every_alerting_marker_and_not_recovered(pref
 		rv.job_log('j', "NOT BACKED UP: /m/l: a symlink whose text or path is longer than the vault's filesystem takes; left out of this version"),
 		rv.job_log('j', 'NOT BACKED UP: /m/d/f: its path in the vault would be longer than Linux takes (4,095 bytes); left out of this version'),
 		rv.job_log('j', 'NOT BACKED UP: /m/d/f: its path in the vault would be longer than Linux takes (4,095 bytes); this version keeps it'),
-		# pin (the pattern matches any FAILED line): a vault on a pool holding an entry only its shorter disks can hold (Q39 (a), do_reverb_backup()'s scan)
+		# pin (the pattern matches any FAILED line): a vault on a pool holding an entry only its shorter disks can hold (Q39 (a), growth_check(), naming the newest version)
 		rv.job_log('j', "FAILED: 2 entries of /mnt/pool/backups/j/V12--2026-12-05_10-00-00_-0800 are within Linux's path limit (4,095 bytes) on the pool disk that "
 			"holds them but past it on the pool's longest disk (/mnt/disk10), where a write of this backup could put them out of reach; the first is /srv/data/d/f. "
 			"No backup is made until that disk is mounted at a path at least 6 bytes shorter, or the vault's path is that much shorter; retrying in 60s"),
