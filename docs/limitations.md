@@ -442,7 +442,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the cell is set back to auto. A monitored folder that is itself the mount point of a mergerfs pool mounted outside
   fstab, with an N/A Monitoring File System Signature, is not checked either. Unmounted while reverberator runs, it fails
   the job's attempt (`the monitored filesystem changed under <folder>`) at the job's next batch: about the job's minimum
-  snapshot delay (60 s by default) after a plain unmount; after a lazy one, with the disk still in use, not until a change
+  snapshot delay (its rule's Minium snapshot interval, 60 s by default) after a plain unmount; after a lazy one, with the disk still in use, not until a change
   the job hears on that disk, its last user letting it go, or a full comparison. Still unmounted when the next attempt
   starts (60 s after a first failure), or at a start, the attempt takes the bare folder under the mount point for the
   monitored folder, and its full comparison records every entry that folder lacks as deleted, in a new version; older
