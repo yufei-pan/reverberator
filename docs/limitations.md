@@ -767,8 +767,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     folder (with its error line), or where a folder above it in the version is not a real folder (with its `Not removing
     <path>: a folder above it in the version is not a real folder` line), and the sweep that next meets it fails every
     attempt (`removing <path> from the
-    version failed: <the error>`, here File name too long). A full comparison runs no sweep, so such an entry waits for
-    the next batch that touches its folder.
+    version failed: <the error>`, here File name too long) until the vault's path is short enough to hold it again, as for
+    an entry a version holds past the limit (reasoned from the same code, not run). A full comparison runs no sweep, so such
+    an entry waits for the next batch that touches its folder.
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
   another way (its text in a file with a marker) would add code, and browsing would show a file where the link was.
   Linux refuses a path past 4,095 bytes on every filesystem, so no version can hold such an entry by its path. A shorter
@@ -1101,6 +1102,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   0.55.6 failed the same way, with `recording <entry> in <version> failed: [Errno 36] File name too long: '<path>'`, on
   every filesystem, for an entry in a folder the version before holds (reasoned from `record()` and `forwards()` of
   0.55.6, not run): the looks of 0.55.7 come first, so that line is not expected on 0.55.7 (reasoned from the code, not
+  run). A first version (V0) that meets such a name fails otherwise, at every attempt: its walk's copy looks at the
+  destination with `kind_at()`, and its folders are made with `os.makedirs()`, which raise a plain OSError, so the job fails
+  with a traceback ending `OSError: [Errno 36] File name too long: '<path>'` and no `cannot look at` line (by reading, not
   run).
 - **Why:** outside round 0.55.7's spec; found by the re-read of its fix round 4 of Task 5. `vault_path_too_long()` counts
   a path's bytes, and no rule counts a name's.
@@ -1178,6 +1182,87 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (Q30 (a), chief's decision, 2026-12-01).
 - **Revisit when:** the round after 0.55.7: when the database's open fails and the job vault path is past the limit, the
   failure line says so, with the path's length in bytes and the limit.
+
+### A backup of the top folder alone whose record cannot be written makes a version that changes nothing
+
+- **Kind:** deferred.
+- **What the operator sees:** a backup with nothing to back up but the monitored folder's own owner, mode, times or
+  extended attributes, which its reading finds changed, prunes as every version does (the oldest version goes first under
+  Keep N Versions or a size limit, once at it), and then, when the version folder's record of the top folder cannot be written (an
+  error writing trusted.reverberator.root other than no room: EIO, a quota, say), commits a version whose change list is
+  empty: it changes nothing, its record is the version before's, and it names nothing, with the record's error line
+  (`Cannot keep the metadata of <folder> on <version folder>: <error>; ...`), said once while it lasts. At most one such
+  version a daemon run, as the check before the locks takes a job whose record could not be kept as unchanged.
+  Reasoned from the code (`do_backup()`'s prunes run before its commit writes the record), not run.
+- **Why:** found by round 0.55.7's final review (Haiku s-7 3, s-8 2, s-15 1), outside its spec's tests; a record that cannot
+  be written is a vault disk failing or full.
+- **Revisit when:** the round after 0.55.7: the record written before the prunes, or no version when it cannot be and the
+  batch has nothing else.
+
+### A folder that cannot be listed beside a created or changed entry makes a version that changes nothing
+
+- **Kind:** deferred.
+- **What the operator sees:** a backup whose only entries are the creation or change of a folder the version already
+  holds, which the monitored tree then will not let it list (an UNREADABLE line, the vault keeping what it holds of it),
+  commits a version that changes nothing, and under Keep N Versions that version pushes the oldest one out. The check that
+  keeps a batch whose entries all drop out from committing counts a folder that can be looked at as a change, without
+  listing it. 0.55.6 did the same. Read from the code, not run.
+- **Why:** found by round 0.55.7's build (Task 6, a Haiku re-read) and its final review (F3); listing the folder in the check
+  costs a listing per such folder in every batch.
+- **Revisit when:** the round after 0.55.7: the check lists a folder the version holds before counting it as a change (the
+  same class as "A batch whose only changes are left out can still commit a version").
+
+### A path deleted and then given new attributes in one backup is listed as an attribute change
+
+- **Kind:** deferred.
+- **What the operator sees:** when one backup's events delete a path and then change its attributes (a folder replaced by
+  one moved in from outside the monitored tree, then a chmod of a file in it, say), the version's change list, and so
+  `history`, name that path's change as an attribute change ('attrib'), though its contents may have changed with it. The
+  version itself holds what the tree holds: the new folder is copied whole. 0.55.6 did the same. Read from the code (the
+  batch's collapse, `change_events_to_backup_entries()`, drops a delete an attrib follows), not run.
+- **Why:** found by round 0.55.7's build (Task 7's re-read, O1) and its final review (F4); a history label, no wrong
+  version.
+- **Revisit when:** the round after 0.55.7: the collapse makes such an attrib a modify.
+
+### Files under a folder that could not be listed wait for a full comparison once it can be
+
+- **Kind:** deferred.
+- **What the operator sees:** a folder a backup cannot list (its UNREADABLE line: the vault keeps what it holds of it, and a
+  new folder is made empty in the version) that is made readable again by a chmod gets an attribute change alone: the next
+  backup copies its metadata, but lists nothing under it, so files under it that were never backed up, and that do not
+  change again, are missing from the versions until the next full comparison (at the next start, after a failed attempt,
+  or at the job's Full Comparison Interval). The matched time is held while the UNREADABLE line stands, so that comparison
+  takes them. 0.55.6 did the same. Read from the code (`touched_scopes()` compares a folder whose attributes changed alone),
+  not run.
+- **Why:** found by round 0.55.7's build (Task 6) and weighed by its final review (lead 6); a rescan of a folder on each of its
+  attribute changes would list large folders for a chmod.
+- **Revisit when:** the round after 0.55.7: a folder that a backup logged as unreadable is compared whole at the first
+  backup that can list it.
+
+### A file restore stopped during its copy leaves its partial copy
+
+- **Kind:** deferred.
+- **What the operator sees:** a restore of a file (not a folder) stopped while its copy runs (Ctrl-C, SIGTERM or SIGHUP, or
+  any error in that wait; a kill or a power cut too) leaves the copy it was writing beside the target, a hidden file named
+  `.<32 hex digits>.reverberator-partial`, as large as the copy got. No later run removes it: the clean-up of a stopped
+  copy keeps to the restore's own folder, which a file target's partial file is beside, and the clean-up of an earlier run's
+  partial files runs for a folder target only. A restore of the folder holding it may remove it. 0.55.6 did the same.
+  Read from the code (`discard_copies()`, `clear_partials()`), not run.
+- **Why:** found by round 0.55.7's final review (Haiku s-13 1), outside its spec.
+- **Revisit when:** the round after 0.55.7: a file restore's stop discards its own partial file, as one with no version does
+  (`finish_restore_copies()`).
+
+### A run again right after a failed restore on a mergerfs pool can be refused as already there
+
+- **Kind:** deferred.
+- **What the operator sees:** on a real mergerfs pool with a random create policy (pfrd), a folder restore that failed
+  because a disk holding its folder was taken out of the pool, run again within about a second, can exit 2 with `<folder>
+  already exists: restore into another folder, or move it out of the way first`, though the folder is no longer in the pool's
+  view; run again a few seconds later, it finishes (seen in the test VM: 5 to 8 of 25 runs at once, none of 25 after a 3 s
+  pause). Nothing is written by the refused run. The cause is thought to be mergerfs's entry cache showing the removed
+  disk's folder for about a second; not checked.
+- **Why:** seen in round 0.55.7's VM run of Task 15 (lead 14 of its final review), not judged: it needs a real mergerfs.
+- **Revisit when:** the round after 0.55.7: find the cause on a real pool, and make the run again wait it out or say so.
 
 ### A touch of the top folder just before a backup reads it is kept but not named
 

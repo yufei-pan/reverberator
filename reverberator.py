@@ -19157,8 +19157,10 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 	by the folder's path, and the failure alone says so; for a hand-over's look see restore_entry(), for --accept accept_restore()).
 	A folder found so once, by a look before (restore_look()) too, fails every sync
 	after, whether it is back or not: what was restored meanwhile is not on the filesystem the handles are of. A handle whose sync failed, or that could not be opened, a disk that joined or left, a folder on another
-	filesystem, or disks that could not be listed, is a failure of rel that no run again fixes as it is, as a run again
-	opens that disk at its own claim; False then, once every handle was tried. after_hand_over is the sync once the files
+	filesystem, or disks that could not be listed, is a failure of rel that a run again may fix, as restore_look() says of a list
+	it cannot read, but only by copying everything again, which the marker then says (write_error()): a run again opens that disk,
+	and lists the pool, at its own claim. Its line is passed rerun=False: what a run again does is said by the summary's line that
+	it copies everything again, not by the count of failures a run again retries; False then, once every handle was tried. after_hand_over is the sync once the files
 	were synced and the folders handed over, so what it failed to write is their folders' owners, modes and times and the
 	marker's removal, which its failure says.
 	'''
