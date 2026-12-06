@@ -399,10 +399,12 @@ from its handle's `fstat()`, when the two are equal; else None.
 - It answers None at the first block that differs, at a length that differs, at any OSError, and when `GREEN_LIGHT` is clear,
   looked at before each block. The opener and `read_block()` are the seams the tests stand in for.
 
-A compare reads both files' data where a copy reads one and writes it; one large file, or one under another process's write
-lease (up to the lease-break time, and a stop waits for it), holds the replay's queueing behind it while it reads, as the
-copies queued before it run on (a copy waits for a lease in its own process); the build measures it against today's copy
-(section 9).
+A compare reads both files' data where a copy reads one and writes it, and where `cp --reflink=auto` clones (a vault on the
+monitored tree's own filesystem, when that filesystem clones: XFS with reflink, btrfs) the copy reads and writes no data, so
+there the compare is the slower (the build's measurement, section 9: a 1 GiB file compared in 74 ms from the page cache and in
+0.7 s with its old copy on the disk, cloned in 3 ms); one large file, or one under another process's write lease (up to the
+lease-break time, and a stop waits for it), holds the replay's queueing behind it while it reads, as the copies queued before it
+run on (a copy waits for a lease in its own process); the build measures it against today's copy (section 9).
 
 **State.** Per batch: the two block buffers, whether a compare has raised (the one error line), and the links made (section 6);
 `links_refused` is the writer's (section 5). No set of claimed or held old copies: `alone()` at the link is the claim. Nothing
