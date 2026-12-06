@@ -84,15 +84,24 @@ def checking_do_backup(backup_entries, job_name, monitor_path, vault_path, *args
 		return _wrapped(backup_entries, job_name, monitor_path, vault_path, *args, **kwargs)
 	before = views_of(job_vault)
 	only_sync_attributes = args[1] if len(args) > 1 else kwargs.get('only_sync_attributes')
+	result = None
 	try:
-		result = _wrapped(backup_entries, job_name, monitor_path, vault_path, *args, **kwargs)
-		if before is not None and result[2]:
-			WRONG.extend(wrong_lists(job_vault))
-		return result
-	finally:
-		if before is not None:
-			TOTALS['batches'] += 1
-			WRONG.extend(differences(job_vault, before, bool(only_sync_attributes)))
+		try:
+			result = _wrapped(backup_entries, job_name, monitor_path, vault_path, *args, **kwargs)
+			if before is not None and result[2]:
+				WRONG.extend(wrong_lists(job_vault))
+		finally:
+			if before is not None:
+				TOTALS['batches'] += 1
+				WRONG.extend(differences(job_vault, before, bool(only_sync_attributes)))
+	except BaseException:
+		# a check that raises once do_backup() returned keeps its result from the caller, who closes the manifest do_backup() opened when
+		# it was given none: closed here instead, so no vault database is left open (a loop or pool vault then could not be unmounted at the
+		# test's end, "target is busy"). One the caller gave is the caller's to close (do_backup()'s tenth positional parameter)
+		if result is not None and result[1] is not None and kwargs.get('manifest', args[5] if len(args) > 5 else None) is None:
+			result[1].close()
+		raise
+	return result
 
 
 @pytest.fixture(autouse=True)
