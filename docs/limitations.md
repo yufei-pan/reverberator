@@ -814,27 +814,32 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   before it writes anything in the vault's versions, with `reverberator job <name> FAILED: <n> entries of <version> are
   within Linux's path limit (4,095 bytes) on the pool disk that holds them but past it on the pool's longest disk
   (<disk>), where a write of this backup could put them out of reach; the first is <path>. No backup is made until that
-  disk is mounted at a path at least <k> bytes shorter, or the vault's path is that much shorter; retrying in <N>s` (one
-  entry: `1 entry of <version> is within ... on the pool disk that holds it but past it ..., where a write of this backup
-  could put it out of reach; the entry is <path>. ...`). <version> is the newest version, and k is the bytes the longest
-  such entry passes the limit by on that disk, and one more for the next digit. No version is written or removed (Keep N
-  Versions and the size limits wait), and the newest version is not handed over, so the stop puts no entry out of reach.
-  It looks at the newest version only, and mends none: where a backup an earlier release made while that disk was in the
-  pool already left older versions reading such an entry as missing, with no line, the stop leaves them so (that disk
-  mounted at a path as long as the others' brought every such entry back in the run under Why). The stop makes no tree, so
-  each retry (60 s after the first failure, doubling to an hour) is an ordinary attempt, the start's comparison of the
-  whole tree (or the roll-forward of a tree a cut backup left before, as it stands), and fails the same way, and the job
-  goes on at the first one after that disk is mounted at a path that much shorter (as long as the others' is enough), the
-  vault's path is that much shorter, or the disk is taken out of the pool. Where another disk is as long as the one the
-  line names, the next attempt names that one: each disk of that length has to be that much shorter, or out of the pool. A
+  disk is mounted at a path at least <k> bytes shorter, or the vault's path below the pool's mount point is that much
+  shorter; retrying in <N>s` (one entry: `1 entry of <version> is within ... on the pool disk that holds it but past it
+  ..., where a write of this backup could put it out of reach; the entry is <path>. ...`; where more than one disk has
+  the longest path, it names them all: `... past it on the pool's longest disks (<disk>, <disk>, ...), ... No backup is
+  made until each of those disks is mounted at a path at least <k> bytes shorter, or ...`). <version> is the newest
+  version, and k is the bytes the longest such entry passes the limit by on the longest disk, and one more for the next
+  digit. Only the vault's path below the pool's mount point counts there: a shorter link to the vault, or the pool
+  mounted at a shorter path, changes nothing (the count on a disk is that disk's path and the vault's path below the
+  mount point, `pool_surplus()`). No version is written or removed (Keep N Versions and the size limits wait), and the
+  newest version is not handed over, so the stop puts no entry out of reach. It looks at the newest version only, and
+  mends none: where a backup an earlier release made while that disk was in the pool already left older versions reading
+  such an entry as missing, with no line, the stop leaves them so (that disk mounted at a path as long as the others'
+  brought every such entry back in the run under Why). The stop makes no tree, so each retry (60 s after the first
+  failure, doubling to an hour) is an ordinary attempt, the start's comparison of the whole tree (or the roll-forward of a
+  tree a cut backup left before, as it stands), and fails the same way, and the job goes on at the first one after each
+  disk the line names is mounted at a path that much shorter or taken out of the pool, or the vault's path below the
+  pool's mount point is that much shorter. On a pool whose disks' paths differ in length, a disk the line does not name,
+  shorter than those by fewer than k bytes, can then be the longest, and the next attempt can stop again, naming it. A
   backup with nothing to back up makes no version, with its usual line, and so does one whose every change is left out (a
   change or delete of only that entry), with its NOT BACKED UP line, as before. A vault off a pool never meets it, nor
   does a pool whose disks' paths are no longer than its mount point (with a Vault Path that does not go through a link
   into it). On a pool whose disks' paths are equally long, and longer than its mount point (or with a Vault Path through a
   link into it), only a backup that writes V10 (V100, ...) can meet it, the first after the upgrade, say, and the way out
-  then takes every disk shorter, or the vault's path; on any other pool, any backup that looks can. An entry past the
-  limit on every disk of the pool reaches no path, and is named and kept as "A symlink or a path the vault can't hold is
-  left out" says.
+  then takes every disk shorter, or the vault's path below the pool's mount point; on any other pool, any backup that
+  looks can. An entry past the limit on every disk of the pool reaches no path, and is named and kept as "A symlink or a
+  path the vault can't hold is left out" says.
 - **Why:** mergerfs puts a new folder or link on whichever disk its create policy picks, and a backup that writes in an
   entry's folder makes the version before's folder there (built under a short name in staging, then renamed in) with a
   link to the entry, a path the length rule never measured on that disk. Run on 2026-12-05 on a pool of three f2fs disks

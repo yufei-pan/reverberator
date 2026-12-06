@@ -9217,12 +9217,18 @@ def growth_check(manifest:'VaultManifest', newest_path:str, tree_path:str, versi
 	if within:
 		# the bytes the longest row passes the limit by on that disk, and one more for the next digit
 		shorter = max(kept_bytes + 1 + len(os.fsencode(rel.rstrip('/'))) for rel in within) - PATH_LIMIT + 1
-		disk = max((branch for branch, _ in pool_guard.state_of(job_vault).ids), key=lambda branch: len(os.fsencode(branch)))
+		# every disk at the longest length, so a pool of disks of one length is named whole at once, not a disk an attempt. The vault's path
+		# the remedy names is the one below the pool's mount point: with pool_surplus() the count on a disk is the disk's path and that one,
+		# the Vault Path as spelled (through a link or not) and the mount point cancelling out
+		branches = [branch for branch, _ in pool_guard.state_of(job_vault).ids]
+		longest = max(len(os.fsencode(branch)) for branch in branches)
+		disks = [branch for branch in branches if len(os.fsencode(branch)) == longest]
 		these = ('1 entry', 'is', 'it', 'the entry is') if len(within) == 1 else (f'{len(within)} entries', 'are', 'them', 'the first is')
+		named = ('disk', 'that disk') if len(disks) == 1 else ('disks', 'each of those disks')
 		raise JobFailure(f"{these[0]} of {newest_path} {these[1]} within Linux's path limit ({PATH_LIMIT:,} bytes) on the pool disk that holds {these[2]} "
-			f"but past it on the pool's longest disk ({disk}), where a write of this backup could put {these[2]} out of reach; {these[3]} "
-			f"{os.path.join(monitor_path, within[0].rstrip('/'))}. No backup is made until that disk is mounted at a path at least {shorter} bytes "
-			"shorter, or the vault's path is that much shorter")
+			f"but past it on the pool's longest {named[0]} ({', '.join(disks)}), where a write of this backup could put {these[2]} out of reach; {these[3]} "
+			f"{os.path.join(monitor_path, within[0].rstrip('/'))}. No backup is made until {named[1]} is mounted at a path at least {shorter} bytes "
+			"shorter, or the vault's path below the pool's mount point is that much shorter")
 	return selection
 
 def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:bool = False) -> None:

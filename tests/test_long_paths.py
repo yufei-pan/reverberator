@@ -1267,7 +1267,7 @@ def test_on_a_pool_a_longer_branch_added_between_batches_runs_the_scan_and_fails
 		backup(job, ('a', 'modify'))
 	assert str(failure.value) == (f"2 entries of {versions[-1]} are within Linux's path limit (4,095 bytes) on the pool disk that holds them but past it on "
 		f"the pool's longest disk ({disk}), where a write of this backup could put them out of reach; the first is {file}. No backup is made until that "
-		"disk is mounted at a path at least 41 bytes shorter, or the vault's path is that much shorter")
+		"disk is mounted at a path at least 41 bytes shorter, or the vault's path below the pool's mount point is that much shorter")
 	assert _firewatcher_matches(rv.job_log(job.job_name, f'FAILED: {failure.value.reason}; retrying in 60s'))
 	assert len(calls) == 1 and not_backed_up(capsys) == {}
 	assert wrote_nothing(job, before, versions, folder, names)
@@ -1280,6 +1280,43 @@ def test_on_a_pool_a_longer_branch_added_between_batches_runs_the_scan_and_fails
 	versions = run_backup(job)
 	assert len(versions) == 3 and not_backed_up(capsys) == {} and read(os.path.join(versions[-1], 'a')) == 'a2'
 	assert all(read_in(version, job, folder, name) == 'kept' for version in versions for name in names)
+
+
+def test_on_a_pool_two_disks_tied_for_the_longest_are_both_named_and_the_stop_lasts_while_either_is_in(job, fake_pool, tmp_path, capsys):
+	# fails on 6de4819 (the line named max()'s first disk alone, so an operator who mounted it shorter met the twin at the next attempt, one
+	# retry cycle a disk on a pool of disks of one length): two disks as long as each other, 40 bytes longer than the pool's two, join it.
+	# The next batch stops before it writes, naming both, each to be mounted 41 bytes shorter; with one out of the pool the next attempt
+	# stops the same way, naming the other in the one-disk form; with both out it commits and every version reads the file
+	from tests.test_jobs import _firewatcher_matches
+	folder, file, disk, longer = joined(job, fake_pool, tmp_path)
+	mnt = os.path.join(str(tmp_path), 'mnt', '')
+	twin = fake_pool.add_mount(mnt + 'm' * (len(os.fsencode(disk)) - len(os.fsencode(mnt))))
+	assert len(os.fsencode(twin)) == len(os.fsencode(disk))
+	fake_pool.pools[os.path.realpath(job.vault)].append(twin)
+	fake_pool.write()
+	versions = committed_versions(job)
+	before = vault_state(job)
+	write(os.path.join(job.monitor, 'a'), 'a2')
+	capsys.readouterr()
+	with pytest.raises(rv.JobFailure) as failure:
+		backup(job, ('a', 'modify'))
+	assert str(failure.value) == (f"1 entry of {versions[-1]} is within Linux's path limit (4,095 bytes) on the pool disk that holds it but past it on the "
+		f"pool's longest disks ({disk}, {twin}), where a write of this backup could put it out of reach; the entry is {file}. No backup is made until each "
+		"of those disks is mounted at a path at least 41 bytes shorter, or the vault's path below the pool's mount point is that much shorter")
+	assert _firewatcher_matches(rv.job_log(job.job_name, f'FAILED: {failure.value.reason}; retrying in 60s'))
+	assert not_backed_up(capsys) == {} and wrote_nothing(job, before, versions, folder)
+	the_way_out(job, fake_pool, disk)
+	with pytest.raises(rv.JobFailure) as again:
+		run_backup(job)
+	assert str(again.value) == (f"1 entry of {versions[-1]} is within Linux's path limit (4,095 bytes) on the pool disk that holds it but past it on the "
+		f"pool's longest disk ({twin}), where a write of this backup could put it out of reach; the entry is {file}. No backup is made until that disk is "
+		"mounted at a path at least 41 bytes shorter, or the vault's path below the pool's mount point is that much shorter")
+	assert wrote_nothing(job, before, versions, folder)
+	the_way_out(job, fake_pool, twin)
+	capsys.readouterr()
+	versions = run_backup(job)
+	assert len(versions) == 3 and not_backed_up(capsys) == {} and read(os.path.join(versions[-1], 'a')) == 'a2'
+	assert all(read_in(version, job, folder, 'f' * 100) == 'kept' for version in versions)
 
 
 def test_on_a_pool_a_folder_renamed_longer_after_a_longer_disk_joined_fails_at_the_scan_before_its_bound(job, fake_pool, tmp_path, monkeypatch, capsys):
@@ -1300,7 +1337,7 @@ def test_on_a_pool_a_folder_renamed_longer_after_a_longer_disk_joined_fails_at_t
 		as_daemon(job, (target + '/', folder))
 	assert str(failure.value) == (f"1 entry of {versions[-1]} is within Linux's path limit (4,095 bytes) on the pool disk that holds it but past it on the "
 		f"pool's longest disk ({disk}), where a write of this backup could put it out of reach; the entry is {file}. No backup is made until that disk is "
-		"mounted at a path at least 41 bytes shorter, or the vault's path is that much shorter")
+		"mounted at a path at least 41 bytes shorter, or the vault's path below the pool's mount point is that much shorter")
 	assert from_bound == [] and not_backed_up(capsys) == {}
 	assert wrote_nothing(job, before, versions, folder)
 	the_way_out(job, fake_pool, disk)
