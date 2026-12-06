@@ -6983,10 +6983,13 @@ def do_backup(backup_entries:dict,
 			# keeps it; a change made after this reading is left whole to the batch its own event brings
 			try:
 				root_now = root_meta_now(monitor_path)
-			except OSError:
+			except OSError as e:
+				if tree is None and not backup_entries:
+					# a batch with nothing else left has only the root to judge: a read that fails fails the attempt, never a commit of no
+					# differences, and the next attempt, a full comparison, reads it again
+					raise JobFailure(f"cannot read {monitor_path}'s own metadata: {e.strerror or e}; the next attempt reads it again") from e
 				# not read (a flaky disk, a FUSE or network root): the commit takes the batch's one reading instead, and judges it by the
-				# same rule, so a change made until then is in it. A batch with nothing else left has nothing to judge, and makes no
-				# version below: a change of the root it held waits for the next batch that reads the root
+				# same rule, so a change made until then is in it
 				root_now = None
 			root_changed = root_now is not None and root_meta_changed(monitor_path,latest_version_info.path,job_vault,root_now,root_mtime)
 			if tree is None and not backup_entries and not root_changed:
@@ -14668,10 +14671,14 @@ def root_meta_changed(monitor_path:str, version_path:str, job_vault:str, now:Roo
 	one that can read the root at neither its look nor its commit names nothing, whatever record its folder then holds. A change made
 	after the reading is in no record yet: its own event brings the batch that reads it (or, when that batch has nothing else and
 	cannot read the root, the next batch that does).
-	False when the record is not there or cannot be read or decoded (a vault filesystem without extended attributes), and when the
-	root's own cannot be read here (an error other than ENODATA for a name removed since its listing): only the question before the
-	locks reads it here, saying nothing, as its batch then makes no version; record_root_meta() says an error reading the root, at a
-	commit. The question before the locks (no reading given) is also False while the job's last record could not be kept
+	False when the record is not there (ENODATA; ENOTSUP, a vault filesystem without extended attributes). True when it is there and
+	cannot be decoded: the batch names the root, and its record replaces the bad one. An error reading it otherwise (EIO) is a
+	JobFailure, naming the version folder and the error, when a reading is given (under the locks): the attempt fails, as a record
+	that cannot be read says nothing of whether the root changed, and the commit would write the new reading over it for good, so a
+	change in between would be in no version's list. The question before the locks (no reading given) answers False for it instead,
+	and for a root whose own metadata cannot be read here (an error other than ENODATA for a name removed since its listing): it only
+	decides whether the batch takes the locks, and nothing is written from its answer, so the record stays as it was and the batch
+	that next reads it under the locks judges the root. It is also False while the job's last record could not be kept
 	(ROOT_META_TROUBLE 'failed': record_root_meta() could not write it, or read the root for it; keyed by monitor_path and job_vault as
 	record_root_meta() keys it): the newest record is then older than the root for that reason alone, so a batch with nothing else to
 	back up does not go for the locks: such batches make at most one version per daemon run while the record cannot be kept. A batch
@@ -14683,8 +14690,13 @@ def root_meta_changed(monitor_path:str, version_path:str, job_vault:str, now:Roo
 		return False
 	try:
 		kept = load_root_meta(version_path)
-	except (OSError, ValueError):
-		return False
+	except ValueError:
+		return True
+	except OSError as e:
+		# ENOTSUP is EOPNOTSUPP on Linux
+		if e.errno in (errno.ENODATA, errno.ENOTSUP) or now is None:
+			return False
+		raise JobFailure(f"cannot read the record of {monitor_path}'s own metadata on {version_path} ({ROOT_META_XATTR}): {e.strerror or e}; the next attempt goes on with it") from e
 	if now is None:
 		try:
 			now = root_meta_now(monitor_path, xattrs=not kept.xattrs_left_out)

@@ -2287,8 +2287,9 @@ def change_rows(version):
 def test_the_check_compares_the_roots_owner_mode_mtime_and_attributes_with_the_record(job, monkeypatch):
 	# fails on 68cdc43 (no root_meta_changed()): the root's own owner, mode, mtime and extended attributes against the record a version folder
 	# keeps, never its atime; read through a link to it as the record is; the attributes left out when the record says so, and counted for a
-	# 0.55.6 record, which says nothing; and no difference with no record, an undecodable one, a root that cannot be read, or while the job's
-	# last record write failed (spec 8)
+	# 0.55.6 record, which says nothing; no difference with no record, a root that cannot be read, or while the job's last record write
+	# failed; and a difference with an undecodable record, whose batch then names the root and replaces it (from the final fix wave, FW3)
+	# (spec 8)
 	from tests.test_moves_then_changes import user_xattrs_or_skip
 	user_xattrs_or_skip(job.monitor)
 	store, writes = root_meta_store(monkeypatch)
@@ -2329,7 +2330,7 @@ def test_the_check_compares_the_roots_owner_mode_mtime_and_attributes_with_the_r
 	assert not changed() and changed(link)
 	del rv.ROOT_META_TROUBLE[(job.monitor, job.root)]
 	store[os.path.realpath(version)] = b'{"v": 1,'
-	assert not changed()
+	assert changed()
 	del store[os.path.realpath(version)]
 	assert not changed()
 	store[os.path.realpath(version)] = rv.encode_root_meta(kept)
@@ -2936,6 +2937,113 @@ def test_a_root_that_cannot_be_read_at_all_keeps_the_old_record_names_nothing_an
 			assert change_rows(newest) == [('modify', job.monitor + '/a.txt')]
 	assert 'record_root_meta' in callers and set(callers) <= {'do_backup', 'record_root_meta'}
 	assert ROOT_CHANGED not in lines and len([line for line in lines if 'Cannot keep the metadata' in line]) == 1
+
+
+# ---- the final fix wave, FW3: a record or a root that cannot be read under the locks fails the attempt; an undecodable record is a difference
+
+
+def failing_record_reads(monkeypatch, version_path, error, once=False):
+	'''
+	os.getxattr() of ROOT_META_XATTR at version_path (by its real path) raises error from now on: every read of it (a disk that keeps
+	failing), or with once the first that load_root_meta() makes (a flaky one: the oracle's reads, and the hand-over's copy, go on as they
+	did); every other read goes on as it did.
+	'''
+	real_get, failed = os.getxattr, []
+	def getxattr(path, name, *args, **kwargs):
+		if name == rv.ROOT_META_XATTR and os.path.realpath(path) == os.path.realpath(version_path):
+			if not once or (not failed and sys._getframe(1).f_code.co_name == 'load_root_meta'):
+				failed.append(path)
+				raise OSError(error, os.strerror(error), path)
+		return real_get(path, name, *args, **kwargs)
+	monkeypatch.setattr(os, 'getxattr', getxattr)
+
+
+def test_a_record_that_cannot_be_read_fails_the_check_under_the_locks(job, monkeypatch):
+	# fails on 8746d84 (DID NOT RAISE: root_meta_changed() took any error reading the newest version's record for "no difference", and the
+	# commit then wrote the batch's reading over it, so a change between the two records was in no version's list): given the batch's
+	# reading (under the locks), an error reading the record other than "no record" (ENODATA, ENOTSUP, which is EOPNOTSUPP) is a JobFailure
+	# naming the version folder and the error. The question before the locks (no reading given) answers no difference for it: it only
+	# decides whether the batch takes the locks, and writes nothing
+	store, writes = root_meta_store(monkeypatch)
+	version = a_version_folder(job)
+	assert rv.record_root_meta(job.monitor, version)
+	reading = rv.root_meta_now(job.monitor)._replace(mode=a_mode_other_than(job.monitor))
+	assert rv.root_meta_changed(job.monitor, version, job.root, reading)
+	for error in (errno.ENODATA, errno.ENOTSUP, errno.EIO):
+		with monkeypatch.context() as failing:
+			failing_record_reads(failing, version, error)
+			assert not rv.root_meta_changed(job.monitor, version, job.root)
+			if error != errno.EIO:
+				assert not rv.root_meta_changed(job.monitor, version, job.root, reading)
+				continue
+			with pytest.raises(rv.JobFailure) as failed:
+				rv.root_meta_changed(job.monitor, version, job.root, reading)
+	assert failed.value.reason == f"cannot read the record of {job.monitor}'s own metadata on {version} ({rv.ROOT_META_XATTR}): Input/output error; the next attempt goes on with it"
+
+
+def test_a_batch_whose_newest_record_cannot_be_read_fails_and_the_next_names_the_root(job, monkeypatch, poll_fast):
+	# fails on 8746d84 (DID NOT RAISE: the version of the file's write was made with no row for the root, and its record took the new mode,
+	# so no later version named the chmod): a chmod of the root and a file's write in one batch, and the newest version's record cannot be
+	# read (EIO, once, by the look's check under the locks: a flaky disk; one that keeps failing failed 8746d84's hand-over too, with a
+	# traceback, at its copy of the record): the attempt fails, naming the version folder, with no version and no line of a change; once it
+	# reads, the next batch makes the version, naming the file's write and the root
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	v0 = versions(job)[0].path
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
+	write(job, 'a.txt', 'a1')
+	lines = _logged_lines(monkeypatch)
+	with monkeypatch.context() as failing:
+		failing_record_reads(failing, v0, errno.EIO, once=True)
+		with pytest.raises(rv.JobFailure) as failed:
+			run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
+	assert failed.value.reason.startswith(f"cannot read the record of {job.monitor}'s own metadata on {v0} ") and 'Input/output error' in failed.value.reason
+	assert len(versions(job)) == 1 and ROOT_CHANGED not in lines
+	assert len(run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))) == 2
+	newest = versions(job)[-1]
+	assert rv.load_root_meta(newest.path).mode == mode and lines.count(ROOT_CHANGED) == 1
+	assert change_rows(newest) == [('modify', job.monitor + '/a.txt'), ('attrib', job.monitor + '/')]
+
+
+def test_an_undecodable_record_makes_a_version_that_names_the_root_and_replaces_it(job, monkeypatch, poll_fast):
+	# fails on 8746d84 (no version: an undecodable record read as no difference, before the locks and under them): the newest version's
+	# record cannot be decoded, and a batch holds the root's own event alone: a difference, so the batch makes a version that names the root,
+	# with its line, and whose record, the batch's reading, replaces the bad one; the next such batch makes none
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	store[os.path.realpath(versions(job)[0].path)] = b'{"v": 1,'
+	lines = _logged_lines(monkeypatch)
+	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2
+	newest = versions(job)[-1]
+	assert rv.load_root_meta(newest.path)[:6] == root_now(job.monitor)[:6] and change_rows(newest) == [('attrib', job.monitor + '/')]
+	assert lines.count(ROOT_CHANGED) == 1
+	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2 and lines.count(ROOT_CHANGED) == 1
+
+
+def test_a_batch_of_the_roots_event_alone_whose_look_cannot_read_the_root_fails_the_attempt(job, monkeypatch, poll_fast):
+	# fails on 8746d84 (DID NOT RAISE: it committed no differences, and the chmod waited for the next batch that reads the root, which a quiet
+	# tree may not bring for long): a chmod of the root and a batch of the root's own event alone. The check before the locks reads the root
+	# and finds it changed; the look's one reading under the locks fails (EIO): the attempt fails, with no version and no line of a change.
+	# The next batch reads it and makes the version, naming the root
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	os.chmod(job.monitor, a_mode_other_than(job.monitor))
+	lines = _logged_lines(monkeypatch)
+	with monkeypatch.context() as patched:
+		callers = failing_root_reads(patched, job, lambda caller, n: caller == 'do_backup')
+		with pytest.raises(rv.JobFailure) as failed:
+			run_backup(job, touched=rv.TouchedScopes([], [], root=True))
+	assert failed.value.reason == f"cannot read {job.monitor}'s own metadata: Input/output error; the next attempt reads it again"
+	assert callers == ['root_meta_changed', 'do_backup'] and len(versions(job)) == 1 and ROOT_CHANGED not in lines
+	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2 and lines.count(ROOT_CHANGED) == 1
+	assert change_rows(versions(job)[-1]) == [('attrib', job.monitor + '/')]
 
 
 def test_a_batch_that_creates_a_file_in_the_root_makes_a_version_with_no_row_for_the_root(job, monkeypatch, poll_fast):
