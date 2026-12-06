@@ -385,7 +385,7 @@ from its handle's `fstat()`, when the two are equal; else None.
   its data, as `cp --sparse=always` copies it; a dense file costs no seek, and one that reads as sparse with no hole (a
   compressed or an inline file) a seek pair a block.
 - It answers None at the first block that differs, at a length that differs, at any OSError, and when `GREEN_LIGHT` is clear,
-  looked at between blocks. The opener and `read_block()` are the seams the tests stand in for.
+  looked at before each block. The opener and `read_block()` are the seams the tests stand in for.
 
 A compare reads both files' data where a copy reads one and writes it; one large file, or one under another process's write
 lease (up to the lease-break time, and a stop waits for it), holds the replay's queueing behind it while it reads, as the

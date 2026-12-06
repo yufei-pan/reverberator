@@ -10386,7 +10386,7 @@ def in_row_order(pool:ThreadPoolExecutor, rows, work, handled, stop:threading.Ev
 
 def entry_metadata(path:'str | int') -> tuple:
 	'''
-	What copy_file_meta() copies of the entry at path, by lstat, never followed, but its access time: ('link', uid, gid,
+	What copy_file_meta() copies, except its access time, of the entry at path, by lstat, never followed: ('link', uid, gid,
 	mtime_ns) for a symlink, else (st_mode, uid, gid, mtime_ns, its extended attributes as sorted (name, value) pairs), so
 	two entries with equal ones need no copy between them. The access time is left out on purpose: a renamed move keeps the
 	old inode's, and a vault entry kept as it is, or linked, for equal ones keeps its own as that move does. A filesystem
@@ -13063,7 +13063,7 @@ def same_file(source:str, kept:str, blocks:tuple) -> 'tuple | None':
 	The kept file's (st_dev, st_ino), from the handle the compare read, when source and kept are regular files equal in
 	entry_metadata(), in size and in every byte; else None, as at any OSError (a file gone, not a regular file, a link, one
 	that cannot be read) and when the daemon is stopping (GREEN_LIGHT clear, looked at before the permit's wait, after each of
-	its tenth-of-a-second timeouts and between blocks). Any other exception goes up. blocks is two bytearrays of
+	its tenth-of-a-second timeouts and before each block). Any other exception goes up. blocks is two bytearrays of
 	COMPARE_BLOCK_BYTES, the caller's to reuse.
 
 	Each file is opened once, and its metadata and then its bytes are read through that handle, as cp reads a file: a change

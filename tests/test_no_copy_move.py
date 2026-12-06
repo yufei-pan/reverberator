@@ -611,6 +611,9 @@ def test_same_file_reads_two_sparse_files_by_their_data(tmp_path, monkeypatch, s
 	filled(source, size, source_pieces, source_dense)
 	filled(kept, size, kept_pieces, kept_dense)
 	assert [os.stat(path).st_blocks * 512 < size for path in (source, kept)] == [not source_dense, not kept_dense]   # each made as the shape says: a filesystem that stores written zeros as a hole fails here, not silently
+	if shape == 'zeros_written_in_the_kept_hole':                         # its zeros kept as data, not stored as a hole (else the shape is data_at_both_ends and pins nothing)
+		with open(source, 'rb') as f:
+			assert os.lseek(f.fileno(), 1 * MiB, os.SEEK_DATA) == 1 * MiB
 	real_read, read = rv.read_block, []
 	def counting(f, buffer):                                                # read_block() as it is, each call's bytes counted
 		got = real_read(f, buffer)
@@ -674,10 +677,13 @@ def test_a_compare_holds_a_threads_permit(tmp_path, monkeypatch):            # F
 	monkeypatch.setattr(rv, 'read_block', real_read)
 	seen['opens'] = []
 	assert sem.acquire(blocking=False) is True                              # the test holds the permit; GREEN_LIGHT is cleared below, before the call
-	before = sem.calls
+	before, answer = sem.calls, []
 	rv.GREEN_LIGHT.clear()
 	try:
-		assert rv.same_file(source, kept, buffers()) is None
+		worker = threading.Thread(target=lambda: answer.append(rv.same_file(source, kept, buffers())), daemon=True)
+		worker.start()
+		worker.join(5)                                                      # on a thread: a regression that waits for the permit fails here, never hangs the run
+		assert not worker.is_alive() and answer == [None]
 	finally:
 		rv.GREEN_LIGHT.set()
 	assert sem.calls == before and seen['opens'] == []                      # no acquire, no open: the stop is looked at first
