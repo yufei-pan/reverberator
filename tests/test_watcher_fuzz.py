@@ -1,8 +1,9 @@
 '''
 Random batches through the real watcher on real inotify: folders made, files and folders moved (into new folders most of all),
-written, removed, moved out of the tree and back in, with takes landing anywhere. After each round everything settles, a marker
-goes into every folder (one with no working watch shows then), and the newest version must equal the tree. The tests behind it
-are hand-picked orders; this found what they did not.
+written, removed, moved out of the tree and back in, files copied into a new folder under their own names and then removed (a
+twin, poked one time in two), with takes landing anywhere. After each round everything settles, a marker goes into every folder
+(one with no working watch shows then), and the newest version must equal the tree. The tests behind it are hand-picked orders;
+this found what they did not.
 
 The sample that runs with the suite is small, so it cannot rot. REVERB_WATCH_FUZZ=<seeds> runs that many, from seed
 REVERB_WATCH_FUZZ_FROM (0 by default). A failure prints its seed and every step and batch before it: to run it alone,
@@ -10,7 +11,8 @@ REVERB_WATCH_FUZZ=1 REVERB_WATCH_FUZZ_FROM=<seed>. The same seed gives the same 
 watcher, so a failure may need several runs to show again.
 
 Besides the version equalling the tree, the suite's ground truth plugin (tests/version_view_ground_truth.py) checks that no
-older version changed, and each change list's size record.
+older version changed, and each change list's size record; and after each round no version holds two paths on one inode
+(paths_sharing_an_inode()), where a change synced onto one would reach the other.
 '''
 import os
 import random
@@ -20,7 +22,9 @@ import time
 import pytest
 
 import reverberator as rv
+from tests.harness import committed_versions
 from tests.test_moves_into_new_folders import live_view, session, version_view  # session is the fixture
+from tests.vault_oracle import paths_sharing_an_inode
 
 pytestmark = pytest.mark.inotify
 
@@ -47,7 +51,7 @@ def step(r, monitor, outside, log):
 	folders, files = folders_of(monitor), files_of(monitor)
 	where = lambda: r.choice(['.'] + folders)
 	at = lambda rel: os.path.normpath(os.path.join(monitor, rel))
-	kind = r.choices(['mkdir', 'mvd', 'mvf', 'write', 'append', 'rm', 'rmtree', 'out', 'in', 'mvd_new', 'mvf_new'], [4, 6, 4, 2, 1, 1, 1, 2, 2, 8, 5])[0]
+	kind = r.choices(['mkdir', 'mvd', 'mvf', 'write', 'append', 'rm', 'rmtree', 'out', 'in', 'mvd_new', 'mvf_new', 'twin'], [4, 6, 4, 2, 1, 1, 1, 2, 2, 8, 5, 3])[0]
 	try:
 		if kind == 'mkdir':
 			path = os.path.normpath(os.path.join(where(), r.choice(FOLDER_NAMES)))
@@ -72,6 +76,23 @@ def step(r, monitor, outside, log):
 				os.makedirs(at(new))
 				log.append(('mv', source, os.path.join(new, os.path.basename(source))))
 				os.rename(at(source), at(os.path.join(new, os.path.basename(source))))
+		elif kind == 'twin' and files:
+			# pin: the no-copy move's links (Task 4) under random batches, so it passes on the code it checks: cp -p of a file into a new
+			# folder under its own name, then the file removed, so the batch deletes the name the twin's path holds; unpoked, the twin is
+			# the old copy's bytes and metadata (linked), poked, other bytes at the same size and mtime (copied: only the compare tells)
+			source = r.choice(files)
+			new = os.path.normpath(os.path.join(where(), 'n%d' % r.randrange(3)))
+			copy, poked = os.path.join(new, os.path.basename(source)), r.random() < 0.5
+			log.append(('twin', source, copy, poked))
+			os.makedirs(at(new))
+			shutil.copy2(at(source), at(copy))
+			if poked:
+				# as test_moves_into_new_folders.py's Session.apply() pokes: a write inside the file, its times put back
+				st = os.lstat(at(copy))
+				with open(at(copy), 'r+b') as f:
+					f.write(b'POKED')
+				os.utime(at(copy), ns=(st.st_atime_ns, st.st_mtime_ns))
+			os.remove(at(source))
 		elif kind == 'write':
 			path = os.path.normpath(os.path.join(where(), r.choice(FILE_NAMES)))
 			log.append(('write', path))
@@ -188,4 +209,12 @@ def test_random_batches_end_as_the_tree(folders_removed, session, job, tmp_path,
 		if version != tree:
 			fail(f'round {rnd}: ' + str({rel: ('MISSING' if rel not in version else 'present', 'MISSING' if rel not in tree else 'present', version.get(rel, [None])[1:2] == tree.get(rel, [None])[1:2])
 				for rel in sorted(set(version) | set(tree)) if version.get(rel) != tree.get(rel)}))
+		# a link of the no-copy move joins a path of the newest version to one of the version before, never two paths of one version
+		for folder in map(os.path.basename, committed_versions(job)):
+			try:
+				shared = paths_sharing_an_inode(job.job_vault, folder)
+			except ValueError as e:
+				fail(f'round {rnd}: {e}')
+			if shared:
+				fail(f'round {rnd}: {folder} holds paths on one inode: {shared}')
 
