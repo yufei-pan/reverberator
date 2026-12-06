@@ -658,19 +658,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** deferred.
 - **What the operator sees:** a checkpoint inside symlink(2) followed by a power cut keeps a link that lstat lists and
   readlink answers ENOENT for, and fsck.f2fs does not see it; a checkpoint after the symlink(2) and before the cut
-  writes the text. Only a link written at its place can be left so, and the daemon writes one at its place in a
-  committed version only where a start gives the version before a link back after a cut (on a mergerfs pool, or a
-  vault whose filesystem has no exchange): every other link is made under a staging or temporary name and renamed in
-  after symlink(2) returned, or flushed before its version commits. A power cut before that start's flush can leave it
-  so. Until the job's next start writes it again (`textless_link()`; on a pool `remove_shadowed_links()` counts it as
-  a forward link before that), a restore or history reads the entry there, and all under it, as not in that version,
-  nor in an older one that forwards to it: a restore of a folder above it says `FAILED <path>: not in V<k>: <path> is
-  not in V<n>--<time>` for it (V<k> the version restored, V<n> the one holding the link; a run again after that start
-  restores it), one of the path itself `V<k> does not hold that path; ...` (or `<path> was never backed up` when no
-  kept version holds its own copy), and history shows no copy there. Elsewhere the daemon takes such a link for what
-  it is: `is_skeleton()` passes over it, and a link probe left so in staging is passed over, with one error line,
-  `Cannot read <path> for now: [Errno 2] No such file or directory: ...`, at each scan until the cut batch's tree
-  commits or goes.
+  writes the text. In a version only a link written at its place can be left so, and the daemon writes one at its
+  place in a committed version only where a start gives the version before a link back after a cut (on a mergerfs
+  pool, or a vault whose filesystem has no exchange): every other link in a version is made under a staging or
+  temporary name and renamed in after symlink(2) returned, or flushed before its version commits. A power cut before
+  that start's flush can leave it so. Until the job's next start writes it again (`textless_link()`; on a pool
+  `remove_shadowed_links()` counts it as a forward link before that), a restore or history reads the entry there, and
+  all under it, as not in that version, nor in an older one that forwards to it: a restore of a folder above it says
+  `FAILED <path>: not in V<k>: <path> is not in V<n>--<time>` for it (V<k> the version restored, V<n> the one holding
+  the link; a run again after that start restores it), one of the path itself `V<k> does not hold that path; ...` (or
+  `<path> was never backed up` when no kept version holds its own copy), and `history` of it shows it `deleted` at the
+  oldest of those versions when an older kept version holds its own copy (else `<path> was never backed up`).
+  Elsewhere the daemon takes such a link for what it is: `is_skeleton()` passes over it; one left so at the top of
+  staging (a record's copy of a link, made there where hard links are refused) is kept while the cut batch's tree
+  stands, with one error line, `Cannot read <path> for now: [Errno 2] No such file or directory: ...`, at each scan
+  until that tree commits or goes; and a link probe left so (made only in a batch with no such tree) goes with staging
+  at the next scan, with no line.
 - **Why:** the proper fix is in the kernel; a report is drafted for the f2fs list.
 - **Revisit when:** a kernel carries the fix: then the tolerances can go: `is_skeleton()`'s, `textless_link()` with
   the put-backs' rewrite, `remove_shadowed_links()` counting such a link as a forward link,
