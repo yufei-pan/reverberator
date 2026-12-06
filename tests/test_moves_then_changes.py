@@ -501,6 +501,43 @@ def test_the_estimate_leaves_out_a_moved_file_the_replay_copies(job, monkeypatch
 	assert estimates == [(0, 0)]
 
 
+def test_a_moved_file_whose_source_goes_before_its_copy_keeps_its_row_and_record(job, monkeypatch):
+	# fails on 8746d84 (Haiku s-19 2: the move's copy made its row dirty whatever writer.copy() returned, so the commit read the version's
+	# copy of the moved file back and hashed it, as for a copy it wrote): without Only Sync Attributes a moved file whose mode changed is
+	# copied at its new place; its source goes in the moment between the replay's look at it and its copy, so no copy is queued. The moved
+	# entry keeps the row and record the move carried, and the commit reads nothing of it
+	seed_monitor(job, {'f': 'f' * 10000, 'k': 'k'})
+	run_backup(job, only_sync_attributes=False)
+	m = job.monitor
+	os.chmod(f'{m}/f', 0o600)
+	os.rename(f'{m}/f', f'{m}/g')
+	real_same = rv.same_contents
+	def same_contents(source, path):
+		# the replay's look at the moved file (only_attributes_differ()), then the source gone before its copy
+		same = real_same(source, path)
+		if source == f'{m}/g' and os.path.lexists(source):
+			os.remove(source)
+		return same
+	monkeypatch.setattr(rv, 'same_contents', same_contents)
+	read, real_read = [], rv.read_vault_record
+	monkeypatch.setattr(rv, 'read_vault_record', lambda version_path, rel, known=None: read.append(rel) or real_read(version_path, rel, known))
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		before = manifest.lookup('f')
+	finally:
+		manifest.close()
+	copies = copies_made(monkeypatch)
+	v1 = run_backup(job, batch(job, (False, 'attrib', 'f', None), (False, 'move', 'g', 'f')), only_sync_attributes=False)[-1]
+	assert copies == [os.path.join(v1, 'g')] and not os.path.lexists(f'{m}/g')
+	assert read == []
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		assert manifest.lookup('g') == before and manifest.lookup('f') is None
+	finally:
+		manifest.close()
+	assert open(os.path.join(v1, 'g')).read() == 'f' * 10000
+
+
 def estimates_made(monkeypatch):
 	'''The (bytes, inodes) of each size estimate the backuper makes from now on.'''
 	estimates = []

@@ -16461,9 +16461,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 							# its contents are the monitored file's: the commit reads the new metadata and keeps the hash
 							manifest.mark_vouched(link_target_relative_path)
 						elif not left_out(link_target_relative_path,False):
-							# ( a copy left out keeps the moved entry and its row, as the version holds it )
-							writer.copy(event_source_real_path,link_target_relative_path,mcae,pending)
-							manifest.add(link_target_relative_path,dirty=True)
+							# ( a copy left out keeps the moved entry and its row, as the version holds it ). the row is made only once the copy is
+							# queued: none is when its source went since the look above, and then the moved entry keeps its row and record
+							if writer.copy(event_source_real_path,link_target_relative_path,mcae,pending):
+								manifest.add(link_target_relative_path,dirty=True)
 				except NotARealFolder as e:
 					backuperTeeLogToTl(path=monitor_path,error=True,message=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: {e}; doing delete & copy instead')
 					# its own target is copied now, by a folder above it too ( copy_untracked_folder() )
