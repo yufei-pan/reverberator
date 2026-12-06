@@ -427,6 +427,20 @@ def sizes_by_newest_holder(job_vault: str) -> dict:
 	return sizes
 
 
+def paths_sharing_an_inode(job_vault: str, folder_name: str) -> list:
+	'''
+	Each group of two or more rels of the version in folder_name that are one inode, read through its daemon links (read_view()), as a
+	sorted list of sorted tuples; [] when none. A move never leaves two paths of a version on one inode, so neither may a link of the
+	no-copy move: a change synced onto one would reach the other.
+	'''
+	inodes = {}
+	read_view(job_vault, folder_name, inodes)
+	groups = {}
+	for rel, inode in inodes.items():
+		groups.setdefault(inode, []).append(rel)
+	return sorted(tuple(sorted(rels)) for rels in groups.values() if len(rels) > 1)
+
+
 def rows_match_vault(job_vault: str) -> list:
 	'''
 	The rows of the manifest's version whose record does not describe the entry at their path in it, one line each: of the

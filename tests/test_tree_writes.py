@@ -126,12 +126,13 @@ def test_helpers_that_write_the_tree_are_used_only_by_named_functions():
 
 def test_the_writer_is_where_the_writes_are():
 	writer = {name: node for name, node in module_functions(source_tree()).items() if name.startswith('TreeWriter.')}
-	verbs = ('make_folders', 'make_folder', 'copy', 'place', 'discard_temp', 'remove_now', 'remove_queued', 'rename',
+	verbs = ('make_folders', 'make_folder', 'copy', 'link_kept', 'place', 'discard_temp', 'remove_now', 'remove_queued', 'rename',
 		'folder_times', 'folder_meta', 'file_meta')
 	assert [verb for verb in verbs if f'TreeWriter.{verb}' not in writer] == []
 	# the writes are here, so the lists above hold because they moved, not because a reading missed them
 	assert names_used(writer['TreeWriter.rename']) >= {'os.rename', 'os.remove', 'remove_entry'}
 	assert 'mcae.run_command' in names_used(writer['TreeWriter.remove_queued'])
+	assert 'os.link' in names_used(writer['TreeWriter.link_kept'])
 
 
 def test_each_kind_of_write_put_back_is_found():

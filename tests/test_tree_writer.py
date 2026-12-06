@@ -56,11 +56,11 @@ def a_vault(tmp, entries):
 	return job_vault, newest
 
 
-def handed_over(tmp, entries):
-	'''(writer, job_vault, version 1's view), the tree handed over from V1 to V2.'''
+def handed_over(tmp, entries, pooled=None):
+	'''(writer, job_vault, version 1's view), the tree handed over from V1 to V2; pooled passed to rv.hand_over() as it takes it.'''
 	job_vault, newest = a_vault(tmp, entries)
 	before = read_view(job_vault, V1)
-	writer = rv.hand_over(job_vault, newest, os.path.join(job_vault, V2))
+	writer = rv.hand_over(job_vault, newest, os.path.join(job_vault, V2), pooled=pooled)
 	return writer, job_vault, before
 
 
@@ -404,6 +404,22 @@ def test_a_move_records_by_hard_link(tmp_path):
 	assert os.lstat(os.path.join(previous, 'd', 'x')).st_ino == inode
 	assert read_view(job_vault, V1) == before
 	assert not os.path.lexists(os.path.join(previous, 'e'))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('pooled', [None, True], ids=['one_rename', 'two_renames'])
+def test_link_kept_records_its_place_and_queues_a_finished_copy(tmp_path, pooled):     # FAILS: no link_kept()
+	writer, job_vault, before = handed_over(str(tmp_path), {'old/x': 'x', 'n/x': 'other'}, pooled)
+	writer.remove_now('old')                             # the version before alone holds old/x
+	st = os.lstat(writer.kept_path('old/x'))
+	kept, source, pending = (st.st_dev, st.st_ino), source_file(str(tmp_path)), []     # source: the monitored file
+	assert writer.link_kept('old/x', source, 'n/x', pending, kept) is True
+	assert read_view(job_vault, V1)['n/x'] == before['n/x']                       # n/x's old entry recorded first
+	record = os.lstat(writer.kept_path('n/x'))           # V1's own n/x: a regular file, on the inode the tree still holds at n/x until the link is placed
+	assert stat.S_ISREG(record.st_mode) and record.st_ino == os.lstat(writer.path('n/x')).st_ino
+	assert pending == [rv.PendingCopy(None, source, pending[0].temp_path, writer.path('n/x'))]
+	assert (os.lstat(pending[0].temp_path).st_dev, os.lstat(pending[0].temp_path).st_ino) == kept
+	assert writer.sizes.alone('old/x', writer.two_renames) is False
 
 
 @pytest.mark.unit

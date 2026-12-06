@@ -10020,7 +10020,8 @@ def link_too_long(source_path:str, temp_path:str, lines:list) -> bool:
 
 def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_name:str, reported:set = None, unsynced:list = None, writer:'TreeWriter' = None) -> list:
 	'''
-	Put the copies of pending in place once the executor has finished them, and empty pending.
+	Put the copies of pending in place once the executor has finished them, and empty pending. An entry with no task is a link already
+	made (TreeWriter.link_kept()): it has no lines and succeeded, and is put in place, or left, as a finished copy is.
 
 	A copy that succeeded takes its destination's place, as does one for which cp only reported metadata of its partial
 	file it could not keep (a warning says so): a failed read or write of the contents gets a line of its own. One that
@@ -10042,9 +10043,13 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	copied = []
 	try:
 		for copy in pending:
-			lines = [line.strip() for line in copy.task.stderr if line.strip()]
-			error = '; '.join(lines)
-			succeeded = copy.task.returncode == 0
+			if copy.task is None:
+				# a link already made (TreeWriter.link_kept()): placed, or left, as a finished copy is
+				lines, error, succeeded = [], '', True
+			else:
+				lines = [line.strip() for line in copy.task.stderr if line.strip()]
+				error = '; '.join(lines)
+				succeeded = copy.task.returncode == 0
 			temp_name = os.path.basename(copy.temp_path)
 			if not succeeded and lines and all(copy_metadata_failure(line, temp_name) for line in lines) and kind_in_version(copy.temp_path) is not None:
 				backuperTeeLogToTl(path=copy.source_path,warning=True,message=f'Copied {copy.source_path} to {copy.dest_path} without all of its metadata: {error}')
@@ -12259,8 +12264,9 @@ def read_vault_record(version_path:str, rel:str, known:'ManifestRecord' = None):
 def record_dirty_entries(manifest:VaultManifest, version_path:str):
 	'''
 	Record what version_path, the tree this backup is writing, holds for the rows it wrote, reading them on a compare pool
-	(read_vault_record()), each checked: the commit flushes every copy before its commit point (do_backup()), through handles
-	opened before the copy was written, so a read-back could find nothing that flush did not. A row the replay vouched for
+	(read_vault_record()), each checked: the commit flushes every copy, and every link put in place beside them (TreeWriter.link_kept(),
+	whose old file may hold bytes no flush has written yet), before its commit point (do_backup()), through handles opened before the copy
+	was written, so a read-back could find nothing that flush did not. A row the replay vouched for
 	(VaultManifest.mark_vouched()) is recorded from its kept record without reading the copy's data, and keeps that record's
 	unchecked flag (its new metadata is read from the file), but only while the file keeps the record's size and mtime:
 	otherwise the row is hashed, as any other.
@@ -14990,12 +14996,12 @@ class BatchSizes:
 	counts when the tree lets it go.
 
 	It starts from the links of the hand-over, and the writer tells it each change to the previous version. A file recorded by
-	a hard link (a move's source, a file about to be copied over) stays pending, with the link count that record left it
-	at: however the tree lets it go, by a copy put in its place, a removal, or a removal of a folder above its new path, that
-	count drops by one, and a failed copy leaves it. So one look at each one at the end tells them all, and no drop anywhere
-	in the tree needs to know. Going by a path would be wrong: mv x y, then a new x, replaces nothing the previous version
-	holds. Nothing but the record's own link and the tree's copy changes that count during a batch, as the prune runs before
-	the hand-over and a version's entry is recorded once.
+	a hard link (a move's source, a file about to be copied over) stays pending in shared, by its rel, with the link count that
+	record left it at: however the tree lets it go, by a copy put in its place, a removal, or a removal of a folder above its new
+	path, that count drops by one, and a failed copy leaves it. So one look at each one at the end tells them all, and no drop
+	anywhere in the tree needs to know. Going by a path would be wrong: mv x y, then a new x, replaces nothing the previous version
+	holds. Nothing but the record's own link, the tree's copy and the no-copy move's link (TreeWriter.link_kept(), which tells
+	linked()) changes that count during a batch, as the prune runs before the hand-over and a version's entry is recorded once.
 
 	A user's link kept by a hard link counts its inode in each version holding it, as measure_previous() and the oracle do.
 	'''
@@ -15003,7 +15009,8 @@ class BatchSizes:
 		self.previous = previous
 		self.size = 0
 		self.inodes = links
-		self.shared = []
+		# {rel: (size, links)}: a version's entry is recorded once, so no rel comes twice; a dict keeps the order they came in (unfold())
+		self.shared = {}
 
 	def record_dropped(self, size:int, inodes:int) -> None:
 		'''The previous version now holds size more bytes and inodes more inodes alone (a link that turned into a file holding its inode is 0 more).'''
@@ -15012,7 +15019,38 @@ class BatchSizes:
 
 	def pending(self, rel:str, size:int, links:int) -> None:
 		'''The file at rel in the previous version, of size bytes, is a hard link of the tree's, leaving it links links in all.'''
-		self.shared.append((rel, size, links))
+		self.shared[rel] = (size, links)
+
+	def linked(self, rel:str, size:int, links:int) -> None:
+		'''
+		The file at rel in the previous version, of size bytes, has a name in the tree again (TreeWriter.link_kept()), leaving it links links
+		in all: it counts nowhere while the tree holds that name, and in the previous version again if the tree lets it go in the batch. One
+		not pending (a record renamed it in, or exchanged its folder in whole) is taken back from the counts; one pending (a record by a hard
+		link) was never added to them. Told apart by shared itself, not by the writer's two_renames, which an exchange that fails can turn on
+		in the middle of a batch.
+		'''
+		if rel not in self.shared:
+			self.size -= size
+			self.inodes -= 1
+		self.shared[rel] = (size, links)
+
+	def names_now(self, rel:str, two_renames:bool) -> int:
+		'''
+		The count of names of the previous version's file at rel, read the way the record took it: links_now() on two renames, where the
+		attribute for a name can be a second old (a pool, a filesystem with no exchange), and an lstat, exact and less than half the cost,
+		elsewhere. Raises OSError.
+		'''
+		path = os.path.join(self.previous, rel)
+		return links_now(path) if two_renames else os.lstat(path).st_nlink
+
+	def alone(self, rel:str, two_renames:bool) -> bool:
+		'''
+		Whether the previous version alone holds its regular file at rel, reached through real folders: no path of the tree holds its inode
+		(spec section 5). So when rel is not pending (a record renamed it in, exchanged its folder in whole, or copied it where hard links
+		are refused), or its count of names now is below the one pending for it (the tree let its name go). two_renames is the writer's, as
+		for result(). Raises OSError.
+		'''
+		return rel not in self.shared or self.names_now(rel, two_renames) < self.shared[rel][1]
 
 	def folder_made(self, links:int) -> None:
 		'''The previous version has a new real folder holding links links.'''
@@ -15022,12 +15060,11 @@ class BatchSizes:
 	def result(self, two_renames:bool) -> tuple:
 		'''
 		(bytes, inodes) of the previous version, as of now: the files recorded by hard links the tree has let go count. Raises OSError.
-		two_renames is the writer's: a count is read the way the record took it, links_now() where the attribute for a name can be a second old
-		(a pool, a filesystem with no exchange), and an lstat, exact and less than half the cost, elsewhere.
+		two_renames is the writer's: a count is read the way the record took it (names_now()).
 		'''
 		size, inodes = self.size, self.inodes
-		for rel, bytes_, links in self.shared:
-			if (links_now(os.path.join(self.previous, rel)) if two_renames else os.lstat(os.path.join(self.previous, rel)).st_nlink) < links:
+		for rel, (bytes_, links) in self.shared.items():
+			if self.names_now(rel, two_renames) < links:
 				size += bytes_
 				inodes += 1
 		return size, inodes
@@ -15074,6 +15111,8 @@ class TreeWriter:
 		self.needs_flush = False
 		# the folders whose rm was queued, each recorded whole
 		self.removing = set()
+		# a link of link_kept() refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP, ENOSYS): the rest of the batch copies, with no compare
+		self.links_refused = False
 		if previous is not None:
 			self.tree_name = os.path.basename(os.path.normpath(tree))
 			self.job_vault = job_vault or os.path.dirname(os.path.normpath(tree))
@@ -15310,7 +15349,10 @@ class TreeWriter:
 				raise JobFailure(f'recording {rel} in {self.previous} failed: {e}') from e
 		except BaseException:
 			sizes.size, sizes.inodes = before[:2]
-			del sizes.shared[before[2]:]
+			# the last ones added are the unfold's: a dict keeps insertion order, and keep_entry() adds only rels shared did not hold, as a
+			# forward link stood at each
+			while len(sizes.shared) > before[2]:
+				sizes.shared.popitem()
 			raise
 		# the forward link that stood there
 		sizes.record_dropped(0, -1)
@@ -15451,6 +15493,58 @@ class TreeWriter:
 		self.flush_if_needed()
 		self._folders_for_copy(source, rel)
 		return cp_af_copy_path(source_path=source,dest_path=self.path(rel),mcae=mcae,pending=pending,look=kind_in_version)
+
+	def link_kept(self, kept_rel:str, source:str, rel:str, pending:list, kept:tuple) -> bool:
+		'''
+		The no-copy move (spec section 5): the previous version's file at kept_rel, whose bytes and metadata were just compared equal to the
+		monitored file source's, put at rel the way a copy of source is put there. kept is the (st_dev, st_ino) the compare read of it. Only
+		while the previous version alone holds it (BatchSizes.alone()), as a link to an inode the tree holds would give one version two
+		paths on it: else False, with nothing done. Then recorded and its folders made as copy() does, hard linked under a fresh copy name,
+		the books told (BatchSizes.linked()), and appended to pending as a PendingCopy with no task, a link already made, which
+		finish_copies() puts in place as a finished copy. True.
+
+		Any OSError of alone(), of the link or of the look after it, or a copy name that is not the kept inode (a mergerfs link-exdev
+		symlink mode, which its documentation says answers a link across the pool's disks with a symlink there and os.link() succeeding):
+		False, with whatever is at the copy name removed, and the caller copies. A link refused for want of hard links (EPERM, ENOTSUP,
+		EOPNOTSUPP, ENOSYS) also sets links_refused; EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file. Raises
+		JobFailure as copy() does (a record, a flush, the look for a copy name: VersionLookError), and when the copy name cannot be removed,
+		as that name of the kept inode would be committed beside the copy that follows; NotARealFolder as copy() does. Needs a previous
+		version: a first one has no names to link from.
+		'''
+		try:
+			if not self.sizes.alone(kept_rel, self.two_renames):
+				return False
+		except OSError:
+			return False
+		self.record(rel, True)
+		self.flush_if_needed()
+		self._folders_for_copy(source, rel)
+		dest = self.path(rel)
+		temp = partial_copy_path(dest)
+		while kind_in_version(temp) is not None:
+			# as cp_af_copy_path() takes one: never a path already there
+			temp = partial_copy_path(dest)
+		made = False
+		try:
+			os.link(self.kept_path(kept_rel), temp, follow_symlinks=False)
+			made = True
+			st = os.lstat(temp)
+			links = links_now(temp) if self.two_renames else st.st_nlink
+			same = (st.st_dev, st.st_ino) == kept
+		except OSError as e:
+			if not made and e.errno in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+				self.links_refused = True
+			same = False
+		if not same:
+			# whatever the link left there goes, made or not: a name of the kept inode left in the tree would be committed beside the copy
+			try:
+				self.discard_temp(temp)
+			except OSError as e:
+				raise JobFailure(f'removing {temp}, a name of {self.kept_path(kept_rel)}, from the version failed: {e}') from e
+			return False
+		self.sizes.linked(kept_rel, st.st_size, links)
+		pending.append(PendingCopy(None, source, temp, dest))
+		return True
 
 	def place(self, temp:str, dest_rel:str) -> None:
 		'''Put the finished copy at temp in the place of dest_rel (replace_entry()).'''
