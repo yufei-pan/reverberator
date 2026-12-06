@@ -149,7 +149,9 @@ on the base and on its task, the per-task reviews, the final review). Done as a 
 (Q24 and Q25 are answered: Closed) starts on 2026-12-05, before 0.55.7's roll-out, on chief's decision of that day: branch `r0558`
 (worktree `.worktrees/r0558`) from `r0557`, brought onto main again if the roll-out changes `r0557`; by subagent-driven development,
 its ledger the git-ignored `.superpowers/sdd/2026-11-23-no-copy-move/progress.md` there. First a check of the plan against 0.55.7's
-code, as the plan was written before 0.55.7 was built. Built as its own round, 0.55.8. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
+code, as the plan was written before 0.55.7 was built (done: the plan amended twice to the built code, cd2a5e1 and ce3f256).
+Task 1 (the size books by rel and the writer's link verb) built, reviewed and fixed (8b0b336..bd0dc3f); Task 2 building. Built as its
+own round, 0.55.8, with P20. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
 page that a compare sees).
 Behind it: 2026-11-12, "continue next phase please" and the pick "Fixes + lightness, one round (Recommended)", offered
@@ -268,8 +270,10 @@ the `r0557` worktree: `design-surplus-report.md`, `prototype.diff`, `ds-probe-su
 entry within the path limit on the pool's shorter disks and past it on the longest, every backup of the job fails before it
 writes, with a line naming the entry, the disk and how many bytes to take off; it goes on by itself once the disk is mounted at
 a short enough path (about 14 lines), with a known-limitation entry and a README line asking for pool disks mounted at paths of
-the same length. State: not started. Next: built as its own change after 0.55.7's roll-out, as the first task on `r0558`,
-reviewed on its own and released with 0.55.8 (the main session's call). Behind it: the user's answer 2026-12-05 (through chief),
+the same length. State: built on its own branch `q39` (worktree `.worktrees/q39`, from main 3c95127) and reviewed: its first review moved the
+stop before the prunes and the hand-over (nothing is written while stopped) and gave the count its own stored key; a VM run on a
+real pool shows the stop and the way out (18 of 18); its second fix round is under its re-read. Next: merged into `r0558`, released
+with 0.55.8 (the main session's call); Q43 asks about three narrow cases it does not cover. Behind it: the user's answer 2026-12-05 (through chief),
 "do the recommended option"; "Support pools with a limitation" (2026-11-04).
 
 ## Questions waiting for the user
