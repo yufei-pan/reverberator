@@ -70,7 +70,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   lacks them, older versions keep them, and they are copied again at the latest by the first full comparison after the
   disk is back (reasoned). And a restore on such a kernel does not see three lazy unmounts made while it runs: a disk of
   the pool, or the restore's own folder when that is a mount point, unmounted lazily and mounted again at the same point
-  between two of the restore's looks (once each 1,000 copies are in place, and at its syncs), as the disk mounted again
+  between two of the restore's looks (once each 1,000 copies are in place, at its syncs, and for its own folder in its
+  hand-over), as the disk mounted again
   keeps the device number the restore recorded (its superblock, which the restore's open folder keeps alive, is used
   again); and a disk of the pool that is a bind mount, unmounted lazily and left so, whose bare mount point is on the
   filesystem it was bound from. What the restore put at that place while the disk was out landed in its bare mount point,
@@ -440,15 +441,23 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the same as in 0.47; once the disk mounts, such a job waits on the wrong signature, with repeated FAILED alerts, until
   the cell is set back to auto. A monitored folder that is itself the mount point of a disk or a mergerfs pool mounted
   outside fstab, with an N/A Monitoring File System Signature, is not checked either. Unmounted while reverberator runs,
-  it fails the job's attempt (`the monitored filesystem changed under <folder>`, say); still unmounted when the next
-  attempt starts (60 s later after a first failure), or at a start, the attempt takes the bare folder under the mount
-  point for the monitored folder, and its full comparison records every entry that folder lacks as deleted, in a new
-  version. Once it is mounted again, the job still watches the folder under it, so nothing more is backed up until the
-  job's next full comparison: at a restart, or at its Full Comparison Interval when one is set, which fails that attempt
-  (the monitored filesystem changed) and the attempt after it compares the mount. That comparison copies everything back
-  whole. No older version loses anything, but one version shows it all deleted, the changes made after the mount wait
-  for that comparison, and the vault holds the files twice until the versions from before the deletion are pruned.
-  Unmounted and mounted again before the next attempt starts, nothing is recorded. Read from the code, not run.
+  it fails the job's attempt (`the monitored filesystem changed under <folder>`) at the job's next batch: about the
+  job's minimum snapshot delay after a plain unmount (60 s by default); after a lazy one, with the disk still in use,
+  not until a change the job hears on that disk, the disk let go, or a full comparison. Still unmounted when the next
+  attempt starts (60 s after a first failure), or at a start, the attempt takes the bare folder under the mount point
+  for the monitored folder, and its full comparison records every entry that folder lacks as deleted, in a new version;
+  older versions keep it all. Once it is mounted again, the job still watches the folder under it, so nothing more is
+  backed up, with no line and no failure, until reverberator is restarted, or the job's Full Comparison Interval (off by
+  default) fails an attempt (the monitored filesystem changed): the next attempt's comparison then copies everything
+  back whole, and the vault holds the files twice until the versions from before the deletion are pruned. Unmounted and
+  mounted again before that batch, nothing is recorded as deleted; but mounted again once the job's watch has moved to
+  the folder under it (a moment after the unmount), with the mount id and device number the mount table showed before
+  (the kernel hands both out again: the test VM got them back after every quick remount), no attempt fails either, and
+  nothing more is backed up the same way, with no line that says so (in the test VM, on a pool and on a disk: after a
+  gap of 1 s, not with none). Stop reverberator before such a disk or pool is unmounted, and start it once it is mounted
+  again; after one unmounted while reverberator ran, restart it once it is mounted again. Seen in the test VM with a
+  plain unmount, on a pool and on a disk; the lazy unmount and the Full Comparison Interval are read from the code, not
+  run.
 - **Why:** such mounts are not known to reverberator without reading systemd units or autofs maps, and an N/A signature
   asks for no check of the filesystem at the path.
 - **Revisit when:** a host keeps a vault, or a monitored folder at its mount point, on such a disk or pool.
@@ -1039,21 +1048,23 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   looks, within one batch of copies, is still not seen. Every entry but a folder is copied under a temporary name and
   renamed into place at the end of its batch, just before the look, so an entry copied onto that disk fails (FAILED,
   naming it) at its rename once the disk is gone, and a folder made on it, gone from the pool's view with it, fails the
-  restore at its hand-over. What is lost with the restore saying done: the entries a batch put in place on it when it goes
-  in the moment between that batch's renames and its look (for the last batch, before the sync's look): not synced, and
-  out of the pool's view; and in the hand-over that ends a folder restore, whose looks read no pool list, from the sync
-  before it to the one after: the folders' owner, mode and times go onto such a disk where it holds the folder (one
-  mounted over the restore's folder on a pool's disk holds the target), and a folder's copy on the disk it covers, or on a
-  disk out of the pool's list then, gets none, and is back in the pool's view with the owner and mode the restore made it
-  with once that disk is unmounted or listed again (by mergerfs's documented policies, not run). For a restore run by a
-  user other than root, a disk mounted beyond a folder on a pool's disk that the user cannot search, or at the restore's
-  folder there and refusing that user (a FUSE mount without allow_other), is told by the mount table alone, which the
-  restore reads at its start (a warning: "A restore that cannot open its folder's place on a pool's disk says done with a
-  warning") and at its sync (a failure, while it is still there): one mounted after the start and unmounted again before
-  the sync is not seen, however many batches it stayed, and what the restore put in place on it is lost the same way. It
-  takes an operator adding or mounting a disk under the pool and taking it out or unmounting it again during a restore
-  they run. Reasoned from the code, not run (a disk mounted over one of a pool's disks and unmounted again within one
-  batch, the same renames through the pool, was run on a real mergerfs: each file copied onto it failed at its rename).
+  restore at its hand-over. What is lost with the restore saying done: the entries a batch put in place on it when it is
+  taken out or unmounted in the moment between that batch's renames and its look (for the last batch, before the sync's
+  look): not synced, and out of the pool's view; and in the hand-over that ends a folder restore, whose looks read no
+  pool list, from the sync before it to the one after: the folders' owner, mode and times go onto such a disk where it
+  holds the folder (one mounted over the restore's folder on a pool's disk holds the target), and a folder's copy on the
+  disk it covers, or on a disk out of the pool's list then, gets none, and is back in the pool's view with the owner and
+  mode the restore made it with once that disk is unmounted or listed again (by mergerfs's documented policies, not run).
+  For a restore run by a user other than root, a disk mounted beyond a folder on a pool's disk that the user cannot
+  search, or at the restore's folder there and refusing that user (a FUSE mount another user made without allow_other),
+  is told by the mount table alone, which the restore reads at its start and at its sync: one there at the start gets
+  the start's warning alone, and the restore says done, exit 0 ("A restore that cannot open its folder's place on a
+  pool's disk says done with a warning"); one mounted after the start and still there at the sync fails it; one mounted
+  after the start and unmounted again before the sync is not seen, however many batches it stayed, and what the restore
+  put in place on it is lost the same way. It takes an operator adding or mounting a disk under the pool and taking it
+  out or unmounting it again during a restore they run. Reasoned from the code, not run (a disk mounted over one of a
+  pool's disks and unmounted again within one batch, the same renames through the pool, was run on a real mergerfs: each
+  file copied onto it failed at its rename).
 - **Why:** a look per copy would narrow the window, not close it, and a user other than root cannot look beyond a folder
   they cannot search, so only the mount table, read at the start and the sync, tells a disk mounted there. Closing it
   would take, before the sync, a look through the pool at every entry the restore copied (one lstat each, mostly from
@@ -1084,14 +1095,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   target's own owner, mode and times, when the disk is mounted in the moment between the marker's removal and that write
   and unmounted before the sync after (the target keeps the restoring user's owner and mode 0700); and a folder's own
   owner, mode and times, written onto that disk where it holds a folder at that path, when it comes and goes between two
-  of the hand-over's looks. A disk mounted over a folder inside the restored tree is never looked at or synced, as the looks and the syncs
-  are of the restore's folder and the disks holding it: what the restore put on that disk is not known to be on disk when
-  it says done (a power cut before the kernel writes it out can lose it), and once the disk is unmounted, what the
-  restore put in place there is out of view (a folder it made there fails the hand-over when the disk is gone by then). A
-  restore's folder that is itself a mount point, unmounted lazily and mounted again at the same point, is seen on kernel
-  6.8 or later; before 6.8 see "Kernels before 6.8 and the pool check". It takes a disk mounted, while a restore runs,
-  over the folder it restores into or inside it, which a folder restore keeps private (mode 0700) until it ends.
-  Reasoned from the code, not run (the same renames, through a pool onto a disk mounted over one of its disks and
+  of the hand-over's looks. A disk mounted over a folder inside the restored tree is never looked at or synced, as the
+  looks and the syncs are of the restore's folder and the disks holding it: what the restore put on that disk is not
+  known to be on disk when it says done (a power cut before the kernel writes it out can lose it), and once the disk is
+  unmounted, what the restore put in place there is out of view (a folder it made there fails the hand-over when the
+  disk is gone by then); and while it is mounted over a folder at the hand-over, that folder's owner, mode and times go
+  onto the disk's top folder, and the folder keeps the owner and mode the restore made it with once the disk is
+  unmounted. A restore's folder that is itself a mount point, unmounted lazily and mounted again at the same point, is
+  seen on kernel 6.8 or later; before 6.8 see "Kernels before 6.8 and the pool check". It takes a disk mounted, while a
+  restore runs, over the folder it restores into or inside it, which a folder restore keeps private (mode 0700) until it
+  ends. Reasoned from the code, not run (the same renames, through a pool onto a disk mounted over one of its disks and
   unmounted again within one batch, were run on a real mergerfs: each file copied onto it failed at its rename).
 - **Why:** a look after each entry's rename and after the target's own metadata (about a statx each) would narrow those
   moments to a system call's gap, not close them; and a look at every folder of the tree, or at the mount table, at each
@@ -1111,14 +1124,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (the top folder of the disk holding that place shut to that user, mode 000 say; a FUSE mount at the place or on the way to it that refuses them,
   as one without allow_other refuses every user but the one who mounted it, root included; or, for a user other than
   root, a disk mounted below a folder on that disk that they cannot search, which the mount table names), the restore
-  says so once, at its start, and goes on: `WARNING <path>: could not sync <place or mount point>: <error>; what was
-  restored there is not known to be on disk`. The pool (mergerfs runs as root) can put the restore's copies on that
-  disk, which the restore cannot sync, and it says done, exit 0 when nothing else failed. The kernel writes those copies
-  out later on its own (when depends on the filesystem and its settings, and is not checked here): a power cut before
-  then can lose them, or on f2fs leave a copy at its full size, all zeros, after a restore that said done. Run by a user
-  who can open that place (root, but for such a FUSE mount), the restore syncs it. So it has been since 0.55.2, which
-  made restores sync what they write. Read from the code (the warning for a disk mounted below such a folder was seen in
-  the test VM).
+  says so at its start, once for each place it cannot open, and goes on:
+  `WARNING <path>: could not sync <place or mount point>: <error>; what was restored there is not known to be on disk`.
+  The pool (mergerfs runs as root) can put the restore's copies on that disk, which the restore cannot sync, and it says
+  done, exit 0 when nothing else failed. The kernel writes those copies out later on its own (when depends on the
+  filesystem and its settings, and is not checked here): a power cut before then can lose them, or on f2fs leave a copy
+  at its full size, all zeros, after a restore that said done. Run by a user who can open that place (root, but for such
+  a FUSE mount), the restore syncs it. So it has been since 0.55.2, which made restores sync what they write. Read from
+  the code (the warning for a disk mounted below such a folder was seen in the test VM).
 - **Why:** the restore cannot open a handle of that disk for its user, and a sync through one opened later, by anyone,
   would not report a write error another sync met first. Failing such a restore instead (exit 1, saying to run it as a
   user who can open that place, or as root) would fail every run of it the same until then.
