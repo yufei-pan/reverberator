@@ -9021,7 +9021,7 @@ def length_rule_bytes(version_path:str, pool_guard:'PoolGuard', job_vault:str, a
 	version's folder (V9's 4,095 bytes are V10's 4,096); a delete counts the version it writes, where it reaches the entry
 	now. One place for the sites that ask the rule: the first version's walk, the estimate and the growth scan's check
 	(growth_check()), the check before the hand-over, the replay, and the version commit, which records the count
-	(VaultManifest.rule_count()).
+	(VaultManifest.set_rule_count()).
 
 	Examples:
 		>>> [length_rule_bytes('/v/job/V9--2026-11-06_04-58-06_-0800', None, '/v/job', after) for after in (0, 1)]
@@ -9077,8 +9077,8 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	(VaultManifest.paths_longer_than()), then vault_path_too_long(version_bytes, rel, False) on each, which counts a name's bytes and
 	not its stored form.
 	- past: each topmost candidate already past the limit at kept_bytes, the version written itself (a folder's covering all below it):
-	  it can be neither recorded nor removed by path, so it stays, named. One a path still reaches, held by a disk of the vault's pool
-	  shorter than its longest, stops the batch before it writes anything, at the check that looks at each of them (growth_check(), Q39
+	  it can be neither recorded nor removed by path, so it stays, named. One a path still reaches, within the limit on the disk of the
+	  vault's pool that holds it, stops the batch before it writes anything, at the check that looks at each of them (growth_check(), Q39
 	  (a)), which takes the selection with no gone: a row past under a folder the batch deletes is looked at too.
 	- leave: each other topmost candidate with no row of past at or under it, to be left out of the version written before the
 	  replay. A candidate subtree holding a row of past stays whole, as its record would walk that row (hard_link_tree() on two
@@ -9195,8 +9195,9 @@ def growth_check(manifest:'VaultManifest', newest_path:str, tree_path:str, versi
 	of reach: mergerfs can make a folder of the batch, the version before's unfolded among them, on the longest disk, where its link to the
 	row is past the limit and no path reaches it. An absence, or a path the kernel refuses, is no path reaching it (the row is named and
 	stays); any other error fails the attempt (VersionLookError). A row past the limit as the version written spells it is not looked at:
-	the kernel refuses that path, so no path reaches it there, as off a pool, where every row of past is such a row (at a digit, tree_path
-	spells it a byte shorter, where a look would reach it).
+	the kernel refuses that path, so no path reaches it there, as off a pool, where every row of past is such a row (at a digit, the newest
+	version's tree, before the hand-over, spells it a byte shorter, where a look would reach it; a cut batch's tree spells it as the version
+	written does).
 	'''
 	number = vault_version_number(os.path.basename(os.path.normpath(newest_path))) + 1
 	if not growth_due(manifest, number, version_bytes):
@@ -16686,7 +16687,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# a folder's move ( touched_scopes() ) and logs the line of each entry the version lacks at the target, from the tree as it
 		# stands. a rename with room costs one range query: the bound, the longest row under the source at the target ( a stored path
 		# is never shorter than its bytes, so it bounds them ). a row under the source the version already holds past the limit meets what
-		# growth_selection() says of such a row: one a disk of the vault's pool shorter than its longest still holds stopped the batch
+		# growth_selection() says of such a row: one a path still reaches, within the limit on the disk that holds it, stopped the batch
 		# before it wrote anything, at the check due whenever the longest disk's path grew ( growth_check(), Q39 (a) ). returns the rels it
 		# left out
 		source, target = as_folder_entry(source_rel), as_folder_entry(target_rel)

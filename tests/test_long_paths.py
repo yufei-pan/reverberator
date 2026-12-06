@@ -387,9 +387,10 @@ def drop_rule_count(job):
 def as_0556(patch):
 	'''
 	Backups made as 0.55.6 made them, through patch (a monkeypatch context): the length rule counting the version written (length_rule_bytes()
-	one number short, never below none), and no growth scan (growth_check() finds none due). Under the patched rule the count from the newest
-	version (V9 one number on: V9's own length) and the one from the version written (V10 with none on, never below none: V10's) differ at a
-	digit, so a scan under it would count other rows past than its replay does; 0.55.6 ran none.
+	one number short, never below none), and no growth scan (growth_check() finds none due). Under the patched rule the check, counting from the
+	newest version, takes V9's own length for the version written (one number on, made none), and the replay, counting from the version written,
+	takes V10's (none on, kept at none): at a digit they differ, so a scan under it would count other rows past than its replay does; 0.55.6 ran
+	none.
 	'''
 	real_rule = rv.length_rule_bytes
 	patch.setattr(rv, 'length_rule_bytes', lambda version_path, pool_guard, job_vault, after=0: real_rule(version_path, pool_guard, job_vault, max(after - 1, 0)))
@@ -1216,9 +1217,14 @@ def joined(job, fake_pool, tmp_path, extra=40, room=0, names=('f' * 100,)):
 
 
 def vault_state(job):
-	'''Each entry under the job vault but its database's files: its rel, kind, link text and mtime. A batch that writes nothing leaves it as it was.'''
+	'''
+	Each entry under the job vault but its database's files: its rel, kind, link text and mtime. A batch that writes nothing leaves it as it was.
+	A folder the walk cannot list raises its error, so a failed listing never reads as no change.
+	'''
+	def raise_it(error):
+		raise error
 	state = {}
-	for root, folders, files in os.walk(job.job_vault):
+	for root, folders, files in os.walk(job.job_vault, onerror=raise_it):
 		for name in folders + files:
 			path = os.path.join(root, name)
 			rel = os.path.relpath(path, job.job_vault)
@@ -1248,7 +1254,7 @@ def test_on_a_pool_a_longer_branch_added_between_batches_runs_the_scan_and_fails
 	# joins it, which puts two files past the limit on that disk while the shorter disks hold them: the next batch, a change elsewhere, scans
 	# once and stops before it writes anything (the vault as it was, no prune, no hand-over), with a line naming the count, the newest version,
 	# the first file, the disk and the bytes to take off (40 past, and one for the next digit), in the form the alerts match. The next attempt,
-	# the start's full comparison, scans and stops the same way. With the disk out of the pool it commits and every version reads
+	# the start's full comparison, scans and stops the same way. With the disk out of the pool it commits and every version reads both files
 	from tests.test_jobs import _firewatcher_matches
 	names = ('f' * 100, 'g' * 100)
 	folder, file, disk, longer = joined(job, fake_pool, tmp_path, names=names)
@@ -1306,14 +1312,16 @@ def test_on_a_pool_a_folder_renamed_longer_after_a_longer_disk_joined_fails_at_t
 	assert not tracked(job, rel_of(job, file)) and not tracked(job, rel_of(job, os.path.join(target, 'f' * 100)))
 
 
-@pytest.mark.parametrize('change', ['sibling', 'folder_deleted', 'entry_deleted'])
+@pytest.mark.parametrize('change', ['sibling', 'folder_deleted', 'entry_deleted', 'entry_deleted_with_a_change'])
 def test_on_a_pool_after_a_longer_disk_joined_a_change_in_the_files_folder_fails_before_any_record_until_the_disk_is_out(job, fake_pool, tmp_path, capsys, change):
 	# fails on 6b877be (the stop came after the hand-over, which wrote a folder of links at V1's name and moved its tree to V2's); on 3c95127
 	# (no scan: the sibling's and the delete's batches commit, a record of each unfolding V1's folders, which a real pool can put on the longer
-	# disk, out of reach): after the join, a sibling made beside the file, its folder deleted, or the file's own delete alone (which drops out
-	# before the stop, as before: the version keeps it, so nothing is written) and then a change elsewhere, each stop the batch before it writes
-	# anything, whatever the batch deletes (a delete's record is a write too); the next attempt stops the same way; with the disk out of the pool
-	# it commits, the versions before read the file, and the newest holds it unless the batch deleted it
+	# disk, out of reach): after the join, a sibling made beside the file, its folder deleted, the file's own delete alone (which drops out
+	# before the stop, as before: the version keeps it, so nothing is written) and then a change elsewhere, or the file's delete and a change
+	# elsewhere in one batch (a pin of 88de213's stop: beside the change the delete does not drop out, and the check, which takes no deletes,
+	# looks at the file all the same), each stop the batch before it writes anything, whatever the batch deletes (a delete's record is a write
+	# too); the next attempt stops the same way; with the disk out of the pool it commits, the versions before read the file, and the newest
+	# holds it unless the batch deleted it
 	folder, file, disk, longer = joined(job, fake_pool, tmp_path)
 	versions = committed_versions(job)
 	capsys.readouterr()
@@ -1328,9 +1336,13 @@ def test_on_a_pool_after_a_longer_disk_joined_a_change_in_the_files_folder_fails
 		elif change == 'folder_deleted':
 			shutil.rmtree(folder)
 			as_daemon(job, (folder + '/', None))
-		else:
+		elif change == 'entry_deleted':
 			write(os.path.join(job.monitor, 'a'), 'a2')
 			backup(job, ('a', 'modify'))
+		else:
+			os.remove(file)
+			write(os.path.join(job.monitor, 'a'), 'a2')
+			backup(job, (rel_of(job, file), 'delete'), ('a', 'modify'))
 	assert 'No backup is made until that disk is mounted at a path at least 41 bytes shorter' in str(failure.value) and file in str(failure.value)
 	assert not_backed_up(capsys) == {} and wrote_nothing(job, before, versions, folder)
 	with pytest.raises(rv.JobFailure) as again:
