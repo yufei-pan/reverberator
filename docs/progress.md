@@ -357,9 +357,10 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   is written and every version reads whole, and the job goes on by itself once the disk is mounted at a short enough path; (b) keep backing
   up: such an entry is held in the version before by a hard link instead of a link, and the scan leaves it out of new versions at the join
   (more code, and it rests on how mergerfs places writes, which a path-preserving policy breaks; an empty folder there can still be lost).
-  Leaving it as it is would keep a wrong older version, which the rules always fix. A VM run is checking that mounting the disk at a shorter
-  path makes the entry readable again (the way out (a)'s text names). The fix is built after the answer; the round can merge before it, as
-  it changes nothing that 0.55.6 does right. The user did not ask for it; "Support pools with a limitation" (2026-11-04).
+  The VM run of the way out (2026-12-05, 7 of 7 stranded cases; the same disk at 0 bytes longer, 9 of 9 clean): mounting the longer disk
+  at a path as long as the others' makes every stranded entry readable again, before any backup, so nothing is lost, only hidden, and
+  silently. (c) A known limitation only, with a README line: cheapest, but the operator is told nothing when it happens, which the rules
+  count as a wrong result. The fix is built after the answer; the round can merge before it, as it changes nothing that 0.55.6 does right. The user did not ask for it; "Support pools with a limitation" (2026-11-04).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
