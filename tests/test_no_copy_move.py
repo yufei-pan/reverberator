@@ -280,9 +280,10 @@ def test_paths_sharing_an_inode_gives_each_group_of_names_of_one_inode(tmp_path,
 
 
 def test_link_shape_wrong_names_a_version_holding_two_paths_of_one_inode(tmp_path, monkeypatch):
-	# FAILS: no link_shape_wrong() (an ImportError on tests/crash_batches.py's parent). The checker the crash, power-loss and pool judgements
-	# gain (spec section 9), seen to find each thing it checks on a vault built by hand, as test_the_newest_holder_counts_each_inode_once builds
-	# one: three committed versions, the version before the newest holding a file of its own and a forward link, the oldest a file of its own
+	# FAILS: ImportError of link_shape_wrong, the test's own import of it (the parent's tests/crash_batches.py has none). The checker the crash,
+	# power-loss and pool judgements gain (spec section 9), seen to find each thing it checks on a vault built by hand, as
+	# test_the_newest_holder_counts_each_inode_once builds one: three committed versions, the version before the newest holding a file of its own
+	# and a forward link, the oldest a file of its own
 	from tests.crash_batches import link_shape_wrong
 	job_vault = str(tmp_path / 'hand')
 	oldest, old, new = 'V0--2020-12-31_00-00-00_-0800', 'V1--2021-01-01_00-00-00_-0800', 'V2--2021-01-02_00-00-00_-0800'
@@ -314,6 +315,12 @@ def test_link_shape_wrong_names_a_version_holding_two_paths_of_one_inode(tmp_pat
 	lines = link_shape_wrong(job_vault)
 	assert len(lines) == 1 and lines[0].startswith('V1:') and "'gone.txt'" in lines[0], lines
 	os.remove(at(old, 'gone.txt'))
+	assert link_shape_wrong(job_vault) == []
+	# a cut batch's tree, no version yet (no change list), holding the version before's own file by an inode the two newest versions do not
+	# share, as an earlier batch's no-copy move into the tree the cut batch's hand-over renamed leaves it: right, so no line, and the size line
+	# counts the committed versions alone (counting the tree, the oracle would read 4096 bytes and 2 inodes of the version before)
+	os.makedirs(at('V3--2021-01-03_00-00-00_-0800', 'n'))
+	os.link(at(old, 'd/mine.txt'), at('V3--2021-01-03_00-00-00_-0800', 'n/mine.txt'))
 	assert link_shape_wrong(job_vault) == []
 	# the size line, which no real batch shows while the daemon is right: what measure_previous() counts of the version before, against the
 	# oracle's count of it (a folder, a file of 7 bytes and a link: 4096 + 7 bytes, 3 inodes)

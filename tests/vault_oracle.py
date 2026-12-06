@@ -405,13 +405,13 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	return problems
 
 
-def sizes_by_newest_holder(job_vault: str) -> dict:
+def sizes_by_newest_holder(job_vault: str, names: list = None) -> dict:
 	'''
 	{version number: (size, inodes)} as spec section 6 defines them: every inode counted once, in the newest version that
 	holds it. A file counts its size and one inode, a real folder 4 KiB and one inode, a link no bytes and one inode.
-	A version's root folder is no row of it and is not counted.
+	A version's root folder is no row of it and is not counted. Of the version folders named in names; by default, every one in job_vault.
 	'''
-	folders = {version_number(name): name for name in os.listdir(job_vault) if version_number(name) is not None}
+	folders = {version_number(name): name for name in (os.listdir(job_vault) if names is None else names) if version_number(name) is not None}
 	seen = set()
 	sizes = {}
 	for number in sorted(folders, reverse=True):

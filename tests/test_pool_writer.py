@@ -848,7 +848,8 @@ def test_hard_links_on_a_pool_read_as_one_inode_and_their_count_as_it_is():
 @needs_mergerfs
 @pytest.mark.parametrize('answer', ['linked', 'exdev'])
 def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answers(answer, monkeypatch):
-	# pin: its two runs pass on Task 4's code, in the VM (both passed in its whole run of f667358, 2026-12-06). The no-copy move on a real mergerfs pool (spec section 9, The pool): kept.bin moved into a
+	# pin: its two runs pass on Task 4's code, in the VM (both passed there at f1a39d5, the minfreespace readback and the probe of the create
+	# policy among them, 2026-12-06). The no-copy move on a real mergerfs pool (spec section 9, The pool): kept.bin moved into a
 	# new folder, its old copy on one disk (old) and the new folder made on the other (new), and each outcome mergerfs 2.42.0 gives that link
 	# without aborting forced by its own settings, each named here:
 	# - 'linked': MERGERFS_OPTIONS as they are, category.create=pfrd, which preserves no path: mergerfs makes the folder on the old copy's disk
@@ -892,7 +893,7 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 			os.setxattr(control, 'user.mergerfs.minfreespace', str(floor).encode())
 			# read back (mergerfs gives it as a count of bytes), and the create policy seen to take it: folders made at the pool's top, outside the job,
 			# each on the other disk alone. Were the floor not taken, pfrd would put each there with the chance of that disk's share of the free
-			# space, so they are as many as make all of them landing there by chance under one in a million: this runs a few times a round
+			# space, so they are as many as make all of them landing there by chance under one in a million
 			share = free(new) / (free(old) + free(new))
 			assert int(os.getxattr(control, 'user.mergerfs.minfreespace')) == floor
 			probes = [f'probe{number}' for number in range(math.ceil(math.log(1e-6) / math.log(share)))]

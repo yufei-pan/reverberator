@@ -251,7 +251,10 @@ def link_shape_wrong(job_vault: str) -> list:
 	paths_sharing_an_inode(): one that leads nowhere, or one whose text a power cut lost), as what it would reach is unread, never "no
 	sharing": check_vault() names such a link of a version too, so a line here fails no state it passes. And one when what
 	rv.measure_previous() counts of the version before, from the two newest committed versions' folders as a roll-forward counts it,
-	differs from the oracle's count of it (sizes_by_newest_holder()). The checks of check_vault() and view_truth.wrong_lists() are theirs.
+	differs from the oracle's count of it over the committed versions (sizes_by_newest_holder()). A cut batch's tree is no version yet, and is
+	left out of both: an inode the older of the two shares with that tree alone (an earlier batch's no-copy move linked it into the tree the
+	cut batch's hand-over renamed) would be the tree's to the oracle counting the tree, and is the older's to measure_previous() of the two, so a
+	right vault would differ. The checks of check_vault() and view_truth.wrong_lists() are theirs.
 	'''
 	lines = []
 	# the newest first
@@ -267,7 +270,7 @@ def link_shape_wrong(job_vault: str) -> list:
 	if len(folders) > 1:
 		before = version_number(folders[1])
 		measured = rv.measure_previous(os.path.join(job_vault, folders[1]), os.path.join(job_vault, folders[0]))
-		counted = sizes_by_newest_holder(job_vault)[before]
+		counted = sizes_by_newest_holder(job_vault, folders)[before]
 		if measured != counted:
 			lines.append(f'V{before}: measure_previous() counts {measured} (bytes, inodes) of what it alone holds, the oracle {counted}')
 	return lines
