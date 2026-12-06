@@ -802,7 +802,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** on a vault on a mergerfs pool, a disk whose mount path is longer than the others' and than
   the pool's mount point (with a Vault Path through a link into the pool: longer than the others', with the vault's path
-  on it longer than that Vault Path) joins the pool (or the vault's real path on the pool gets longer), so an entry the
+  on it longer than that Vault Path) joins the pool (or the vault's path below the pool's mount point gets longer), so an entry the
   newest version holds within Linux's 4,095-byte limit on the disk that holds it is past it on that longest disk; or, at
   the first backup after the upgrade from 0.55.7 or an older release, which looks once whatever the disks, an older
   release left such an entry on a pool with a disk whose path is longer than its mount point (with a Vault Path through a
