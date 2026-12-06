@@ -680,12 +680,10 @@ gives (section 2) and the file at its place below that delete's entry is the sam
    one batch; a folder found ahead of its events (its move came as a move); and the copy fallbacks of a move (a move another
    change of the batch outran, a move into its own old place, a path past the length limit), whose deletes give no name. Their
    entries stay as they are. A batch that holds all of the mkdir shape, as one taken quiet does, holds D's delete alone, and it
-   links (section 2's reach). A batch taken between the renames of either shape splits it; each outcome was seen on the real
-   watcher (a take right after the watcher queued a given event): plain renames, when that batch is backed up before the later
-   renames; the entry copied whole with the "not in the version" warning, when that batch's check ran after them and took the
-   moved source out of the version; the mkdir shape copied whole with no warning, taken after its first rename (the next batch
-   is D's create and x's delete, whose name `D/D` does not hold); and, taken inside the watcher's read of its first rename, the
-   move pair, its warning and the whole copy.
+   links (section 2's reach). A batch taken between the renames of either shape splits it: the entry can then be copied whole,
+   with or without a warning, or renamed, and the version ends as the tree either way (each outcome seen on the real watcher, a
+   take right after the watcher queued a given event; which one a take gives depends on the instant, so none is listed here by
+   its condition).
 7. **What the version does not hold:** a move into the tree from outside it, from a skipped path or from a paused inner disk;
    a file made in the batch and moved into a new folder (README line 17). (A part of a folder that left the tree in the batch,
    moved back below a folder of that folder's name, is not of these: the version before holds it, and it links, section 2.)
