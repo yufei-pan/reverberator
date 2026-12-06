@@ -6739,6 +6739,10 @@ def do_backup(backup_entries:dict,
 		# NOTE: intentionally not holding BACKUP_SEMAPHORE here: the AsyncExecutors below
 		# acquire permits from the same semaphore per command, and holding a permit while
 		# waiting for them deadlocks when permits are exhausted (e.g. --threads 1).
+		# The no-copy move's compare ( same_file() ) takes one of its own on the replay's thread, which holds none when it calls
+		# it, and no wait closes a circle (read in multiCMD 1.51): multiCMD takes a copy's permit on its dispatcher's thread and
+		# gives it back when the copy's command ends ( _HeldPermit.__exit__ ), not when a wait reaps it, and the replay's thread
+		# holds one only inside same_file(), which waits for nothing but its two files.
 		# do the actual backup
 		# get the latest current version path
 		vault_info_dict = vaultInfo.vault_info_dict
@@ -7008,7 +7012,21 @@ def do_backup(backup_entries:dict,
 			# stops the job's backups here, before the prunes and the hand-over, so nothing is written while it lasts ( Q39 (a) ). its
 			# answer goes to the replay's scan, so a batch reads the recorded count once
 			growth = growth_check(manifest,latest_version_info.path,tree_now,estimate_bytes,pool_guard,job_vault,monitor_path)
-			estimated_backup_size, estimated_backup_inode = get_backup_size_inode(backup_entries=backup_entries,only_sync_attributes=only_sync_attributes,last_vault_version_path = tree_now,monitor_path = monitor_path,skip_list = skip_list,copied = attrib_copies,version_bytes = estimate_bytes)
+			# the names of the batch's deletes, which the no-copy move looks up ( released_names(), spec section 2 ): only a batch that deletes
+			# and creates or modifies has a file to link, and a roll-forward has none ( its books start empty over the cut attempt's records )
+			events = {values.event for values in backup_entries.values()}
+			names = released_names(backup_entries,monitor_path) if tree is None and 'delete' in events and not events.isdisjoint(('create','modify')) else {}
+			leaving = None
+			if names:
+				def leaving(rel,st):
+					# whether the copy step will find the file's old copy, which the estimate then charges nothing ( spec section 3 ): the same
+					# names, path and key, in the version the deletes record into, which tree_now is until the hand-over leaves it there
+					try:
+						return old_copy(names,rel,st,tree_now) is not None
+					except (OSError, VersionLookError):
+						# a look that cannot answer: charged, as the copy step copies it
+						return False
+			estimated_backup_size, estimated_backup_inode = get_backup_size_inode(backup_entries=backup_entries,only_sync_attributes=only_sync_attributes,last_vault_version_path = tree_now,monitor_path = monitor_path,skip_list = skip_list,copied = attrib_copies,version_bytes = estimate_bytes,leaving = leaving)
 			backuperTeeLogToTl(job_name,f'Estimated backup size {estimated_backup_size} and estimated backup inodes {estimated_backup_inode}')
 			this_version_number = latest_version_info.version_number + 1
 			vault_fs_size, vault_fs_inode = get_path_fs_info(vault_path)
@@ -7059,7 +7077,7 @@ def do_backup(backup_entries:dict,
 			applied = []
 			do_reverb_backup(backup_entries,backup_folder,only_sync_attributes,manifest,monitor_path,writer,skip_list,job_name,reported,
 				touched=touched,paused=paused,verified=verified,recheck_mounts=recheck_mounts,pool_guard=pool_guard,unsynced=unsynced,unmarked=unmarked,
-				applied=applied,growth=growth)
+				applied=applied,growth=growth,names=names)
 		backup_finished = GREEN_LIGHT.is_set()
 		if not backup_finished:
 			manifest.rollback()
@@ -13158,7 +13176,7 @@ def vault_charge(st:os.stat_result, block:int) -> int:
 		return min(st.st_blocks * 512, -(-st.st_size // block) * block)
 	return st.st_blocks * 512
 
-def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor_path:str, version_bytes:int) -> tuple:
+def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor_path:str, version_bytes:int, leaving = None) -> tuple:
 	'''
 	What path takes once copied into a vault with blocks of block bytes (vault_charge()) and its inode count, and for a
 	folder (ending with /) those of what the skip list (None: nothing is skipped) leaves below it, for a copy that leaves
@@ -13166,8 +13184,14 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	counted, as the replay copies each name of a hard-linked file on its own. version_bytes is the length of the version
 	folder's path (the length rule is asked of monitor_path's entries): what the replay leaves out (vault_path_too_long()) is
 	left out too, nothing for an entry the rule leaves out, and a folder of them not descended into.
+	leaving(rel, st), when given (do_backup()'s, for a batch with names), says of a regular file, by its rel in monitor_path and
+	the lstat made here, whether the no-copy move will link it from its old copy (old_copy()): such a file is charged nothing,
+	no bytes and no inode, the entry itself when it is a file as each file of a folder's walk, as a hard link adds only a name
+	in its folder (no-copy move spec, section 3).
 	'''
-	if vault_path_too_long(version_bytes, os.path.relpath(path, monitor_path), not path.endswith('/')):
+	# the entry's rel, which the length rule and leaving() both read: one relpath() an entry, none a walked file
+	entry_rel = os.path.relpath(path, monitor_path)
+	if vault_path_too_long(version_bytes, entry_rel, not path.endswith('/')):
 		return 0, 0
 	try:
 		# by its name, never through a link put at a folder's place since the batch was taken, which the trailing / would follow: it is
@@ -13180,6 +13204,8 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 			return 0, 0
 	except OSError:
 		return 0, 0
+	if leaving is not None and stat.S_ISREG(st.st_mode) and leaving(entry_rel, st):
+		return 0, 0
 	size, inodes = vault_charge(st, block), 1
 	if not path.endswith('/'):
 		return size, inodes
@@ -13191,16 +13217,19 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	# them, as the walk (and what a test makes of one) yields them as it always did
 	base = '' if skip_list or path.rstrip('/') == monitor_path.rstrip('/') else os.path.relpath(path, monitor_path) + '/'
 	skip = lambda rel: (skips is not None and skips(rel)) or vault_path_too_long(version_bytes, base + rel, not rel.endswith('/'))
-	for entry_path, _, _ in iter_tree_entries(path, prefix, skip=skip, follow_root=False):
+	for entry_path, rel, _ in iter_tree_entries(path, prefix, skip=skip, follow_root=False):
 		try:
 			st = os.lstat(entry_path)
 		except OSError:
+			continue
+		# its rel in monitor_path as skip forms it
+		if leaving is not None and stat.S_ISREG(st.st_mode) and leaving(base + rel, st):
 			continue
 		size += vault_charge(st, block)
 		inodes += 1
 	return size, inodes
 
-def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vault_version_path:str,monitor_path:str,skip_list:'SkipList' = None,copied = frozenset(),*,version_bytes:int):
+def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vault_version_path:str,monitor_path:str,skip_list:'SkipList' = None,copied = frozenset(),*,version_bytes:int,leaving = None):
 	'''
 	What the vault grows by as the replay copies the backup entries, in bytes and in inodes: each regular file charged what
 	its copy takes in the vault (vault_charge(), with the block size of the vault's filesystem, read once), by one walk of
@@ -13223,6 +13252,12 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 		version_bytes (int): The bytes of the path of the version after the new one ( length_rule_bytes(): one number on from a
 			roll-forward's tree, two from the newest committed version ), plus a pool's surplus: what the replay leaves out because
 			its path in that version passes the limit ( vault_path_too_long() ) is not counted, a folder with all under it
+		leaving (callable): None, or for a batch with names ( do_backup(), released_names() ) leaving(rel, st), whether the no-copy
+			move will link a regular file from its old copy, which then is charged nothing ( get_unskipped_size_inodes() ). It is
+			asked by the walks of what copy_path() copies: a create's or a modify's in the main walk and in the add-back of what the
+			batch writes under a carried folder, and every walk of the carried_in subtraction, which takes back what a created
+			folder's walk charged through it too, so the two cancel. Never for an attrib, which the replay copies in its attrib
+			branch, where nothing is linked ( no-copy move spec, section 3 )
 
 	Returns:
 		tuple: The bytes and the inodes the batch adds to the vault
@@ -13245,9 +13280,9 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 	parents_from = len(monitor_path.rstrip('/'))
 	# a walk of a folder counts what is in it, so an entry inside a sized folder is not counted again
 	sized_folders = created_folders | {entry for entry, event in taken.items() if event == 'modify' and entry.endswith('/')}
-	for entry in taken:
+	for entry, event in taken.items():
 		if not inside_folders(entry, sized_folders, parents_from):
-			entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes)
+			entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes, leaving=None if event == 'attrib' else leaving)
 			total_size += entry_size
 			total_inodes += entry_inodes
 	# what a move lands on inside a created folder arrives by the move, and its create copies it not ( mkdir n; mv d n/d ),
@@ -13259,7 +13294,7 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 	carried_folders = {entry for entry in carried_in if entry.endswith('/')}
 	carried_in = [entry for entry in carried_in if not inside_folders(entry, carried_folders)]
 	for entry in carried_in:
-		entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes)
+		entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes, leaving=leaving)
 		total_size -= entry_size
 		total_inodes -= entry_inodes
 	# what the batch copies under a carried folder went out with the folder: the new folder's walk counted it, and so did the
@@ -13269,7 +13304,7 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 	written_folders = {entry for entry in written if entry.endswith('/')}
 	for entry in written:
 		if not inside_folders(entry, written_folders):
-			entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes)
+			entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes, leaving=None if taken[entry] == 'attrib' else leaving)
 			total_size += entry_size
 			total_inodes += entry_inodes
 	return total_size, total_inodes
@@ -16259,7 +16294,7 @@ def settle_ops(folders, sweep = (), version_bytes:int = None) -> list:
 def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:bool,manifest:VaultManifest,monitor_path:str,writer:TreeWriter,
 					 skip_list:'SkipList' = None,job_name:str = None,reported:set = None,touched:TouchedScopes = None,paused:set = frozenset(),verified:list = None,
 					 recheck_mounts = None,pool_guard:'PoolGuard' = None,unsynced:list = None,unmarked:set = None,applied:list = None,
-					 growth:tuple = None) -> VaultManifest:
+					 growth:tuple = None,names:dict = None) -> VaultManifest:
 	'''
 	Replay backup_entries onto backup_folder, which already holds the tree, the rows describing it, through writer, the one of
 	the batch (hand_over()): each change records first.
@@ -16312,6 +16347,12 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	gave them, judged as the verification's fixes are ( applied_fixes() ), each folder's move preceded by the delete of each row its bound
 	left out at the old place; a move not applied whose copy fallback removed a row at its source is the delete of its source, and a move
 	the fallback applied while the version still holds its source ( the length rule keeps it ) is the create of its target.
+	names, the batch's released_names() ( None and {} both mean none: a first version, a roll-forward, a batch with no delete or no create
+	or modify ), are what the no-copy move looks up (spec section 4): each regular file copy_path() is about to copy, the batch's own, a
+	created folder's walk's, a copy fallback's or the verification's, whose path holds a name, is hard-linked from its old copy in the
+	version before ( old_copy() ) in place of the copy, while the version before alone holds it ( BatchSizes.alone() ) and it compares
+	equal to the monitored file, metadata and bytes ( same_file() ); anything else is copied as before. Once the replay and the verification
+	ended with no stop, one line names the files the version holds by such links and their bytes.
 	manifest is updated to describe backup_folder inside a transaction the caller commits once the version is complete.
 	'''
 	global BACKUP_SEMAPHORE
@@ -16393,6 +16434,53 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# leave its other entries out of every version. its create is replayed instead, tracking and copying all of it
 		backuperTeeLogToTl(path=monitor_path,message=f'Copying {os.path.join(monitor_path,folder_rel)} whole: no row tracks it in the version')
 		return copy_path(isDir=True,monitor_path=monitor_path,source_real_path=os.path.join(monitor_path,folder_rel),source_relative_path=folder_rel,mcae=mcae)
+	def copy_or_link(source_path,rel,mcae):
+		# copy_path()'s copy of a file (spec section 4): its old copy hard-linked in its place ( TreeWriter.link_kept() ) when the batch's
+		# names find one ( old_copy() ) that the version before alone holds and that compares equal to source_path, metadata and bytes
+		# ( same_file() ); else writer.copy(), as before. answers as writer.copy() does, which copy_path() reads: True for a link
+		# made, the copy's task, False when nothing is queued, and False at a stop during the compare, with neither made
+		nonlocal blocks, compare_raised
+		# a first version, a roll-forward, or a vault that refused a link for want of hard links: no look
+		if not names or writer.links_refused:
+			return writer.copy(source_path,rel,mcae,pending)
+		# one dict lookup a part: a file whose path holds no name costs no look more than before
+		if not any(names.get(part) is not None for part in rel.split('/')):
+			return writer.copy(source_path,rel,mcae,pending)
+		try:
+			st = os.lstat(source_path)
+			if not stat.S_ISREG(st.st_mode):
+				return writer.copy(source_path,rel,mcae,pending)
+			old = old_copy(names,rel,st,writer.previous)
+			# old alone is what the books are asked of, and what link_kept() is given: the file old_copy() looked at
+			if old is None or not writer.sizes.alone(old,writer.two_renames):
+				return writer.copy(source_path,rel,mcae,pending)
+		except (OSError, VersionLookError):
+			# a look that cannot answer is never "there" ( spec 1, item 7 ): the copy, whose own failure says what it was
+			return writer.copy(source_path,rel,mcae,pending)
+		if blocks is None:
+			# the batch's two buffers, made at its first compare: one compare at a time uses them, on this thread
+			blocks = (bytearray(COMPARE_BLOCK_BYTES), bytearray(COMPARE_BLOCK_BYTES))
+		try:
+			# its own BACKUP_SEMAPHORE permit, which this thread does not hold when it calls it ( do_backup()'s note )
+			kept = same_file(source_path,writer.kept_path(old),blocks)
+		except Exception:
+			# a fault that would turn every link into a copy shows, once a batch, as the move branch's except shows its own
+			kept = None
+			if not compare_raised:
+				compare_raised = True
+				backuperTeeLogToTl(path=monitor_path,error=True,message=f'Comparing {source_path} with {writer.kept_path(old)} failed; copying it instead')
+				import traceback
+				backuperTeeLogToTl(path=monitor_path,error=True,message=traceback.format_exc())
+		# a pool disk that dropped during a long compare is found before the link or the copy writes
+		poll_pools()
+		if not GREEN_LIGHT.is_set():
+			# the daemon stopping, which the compare saw: neither a link nor a copy, and the batch ends as a stop does
+			return False
+		if kept is not None and writer.link_kept(old,source_path,rel,pending,kept):
+			# its size as the link's own lstat read it, for the line ( spec 6 ): one entry an old file, however often it is linked
+			linked[old] = writer.sizes.shared[old][0]
+			return True
+		return writer.copy(source_path,rel,mcae,pending)
 	def copy_path(isDir,monitor_path,source_real_path,source_relative_path,mcae):
 		# returns whether the entry is tracked and copied ( or queued ), as every write into the version goes through real
 		# folders of it only; for an entry under a folder no row tracks it is the folder's walk's answer, and the entry's own copy ( a file's ) lands
@@ -16455,16 +16543,16 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				if not monitored_there(subRealPath):
 					backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not tracking {subRelativePath}: source no longer exists')
 					continue
-				# the row is made only once the copy is queued ( nothing is queued when its source went since the look above: no copy comes to put
-				# it in the version, so no row is made for it, and one the version held stays as it is, with its record )
-				if writer.copy(subRealPath,subRelativePath,mcae,pending):
+				# the row is made only once the copy, or the link in its place, is queued ( nothing is queued when its source went since the look above:
+				# no copy comes to put it in the version, so no row is made for it, and one the version held stays as it is, with its record )
+				if copy_or_link(subRealPath,subRelativePath,mcae):
 					manifest.add(subRelativePath,dirty=True)
 			log_unreadable(monitor_path if job_name is None else job_name,monitor_path,walk_errors,reported)
 		else:
 			# we just copy the entire folder / file ( for recursive create purposes ). the row is made only once the copy is queued: nothing
 			# is when its source went since the look above ( no copy comes to put it in the version ), and then no row is made for it, and one the
-			# version held stays as it is, with its record and the version's last copy
-			if not writer.copy(source_real_path,source_relative_path,mcae,pending):
+			# version held stays as it is, with its record and the version's last copy. a link made in the copy's place is queued as a copy is
+			if not copy_or_link(source_real_path,source_relative_path,mcae):
 				return False
 			manifest.add(source_relative_path,dirty=True)
 			written.wrote_in(source_relative_path)
@@ -17006,6 +17094,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	# the rels ( no trailing / ) the batch deletes: the growth scan's, and delete_path()'s for its lines, with the verification's deletes
 	# once it finds them ( verify() )
 	gone = {os.path.relpath(path,monitor_path) for path, values in backup_entries.items() if values.event == 'delete'}
+	# the no-copy move's per batch ( copy_or_link() ): the compare's two block buffers, made at its first compare; whether a compare raised,
+	# which the batch's first logs; and {old rel: size} of each old file linked, for the line, which counts those the tree still holds
+	blocks = None
+	compare_raised = False
+	linked = {}
 	try:
 		manifest.begin()
 		backuperTeeLogToTl(path=monitor_path,message='Tracking {} files and {} folders'.format(*manifest.counts()))
@@ -17035,6 +17128,21 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	if mcae.runningThreads or not GREEN_LIGHT.is_set():
 		backuperTeeLogToTl(path=monitor_path,error=True,message='Reverb backup interrupted before copy threads finished')
 		return manifest
+	if linked:
+		# one line an attempt (spec section 6): the old files linked that the tree still holds a name of, by the books, as the commit's
+		# result() reads them. one never placed, or let go later in the batch, has dropped its count; a look that fails is not counted
+		count = size = 0
+		for old, bytes_ in linked.items():
+			try:
+				if writer.sizes.alone(old,writer.two_renames):
+					continue
+			except OSError:
+				continue
+			count += 1
+			size += bytes_
+		if count:
+			backuperTeeLogToTl(path=monitor_path,message=f'Reused {count} files, {format_bytes(size,use_1024_bytes=True,to_str=True)}B, from {writer.previous} by hard links in place of copies: '
+				'each had the bytes, mode, owner, group, mtime and extended attributes of a file this batch removed from the version')
 	# nothing more is written into the version: its folders the batch wrote into or changed take the monitored ones'
 	# metadata, the times among it, and so do those whose times the batch's events moved, at their places now. one whose
 	# copy failed is recorded from what the version holds, so a comparison of it tells it apart from the tree and copies

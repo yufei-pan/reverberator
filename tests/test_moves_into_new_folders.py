@@ -246,7 +246,10 @@ EXISTING = [('mv', 'big', 'other/big')]
 	([('mkdir', 'new'), ('mv', 'big', 'new/big')], {'big/a': 'new/big/a', 'big/sub/b': 'new/big/sub/b'}),
 	([('mkdir', 'p/q'), ('mv', 'big', 'p/q/big')], {'big/a': 'p/q/big/a', 'big/sub/b': 'p/q/big/sub/b'}),
 ], ids=['existing', 'new', 'nested'])
-def test_a_folder_moved_into_an_existing_folder_costs_no_copy_and_into_a_new_one_a_copy(session, job, steps, rels, gap):
+def test_a_folder_moved_into_an_existing_or_a_new_folder_costs_no_copy(session, job, steps, rels, gap):
+	# a move into an existing folder is renamed; one into a folder made in the same batch reaches the backup as a delete of big and a
+	# copy of the new folder, and each unchanged file of that copy is hard-linked from its old copy (the no-copy move): every moved file
+	# is its old inode, at either gap, as the batch is taken quiet and so holds big's delete
 	tree = {f'big/f{i}': f'{i}' * 100000 for i in range(4)}
 	one = session({**SEED, **tree})
 	rels = {**rels, **{rel: rels['big/a'].replace('/a', rel[3:]) for rel in tree}}
@@ -260,14 +263,9 @@ def test_a_folder_moved_into_an_existing_folder_costs_no_copy_and_into_a_new_one
 	one.back_up_next()
 	assert_held_as_the_tree(job, before, previous)
 	after = inodes_of(job)
-	if steps == EXISTING:
-		assert {new: after[new] for new in rels.values()} == {new: inodes[old] for old, new in rels.items()}
-		# 400 KB would be a copy; what a batch itself adds is a few folders, links and lists
-		assert vault_bytes(job) - size < 200000
-	else:
-		# a folder moved into a folder made in the same batch is copied with it, whatever the gap, as on 0.55
-		assert not {after[new] for new in rels.values()} & {inodes[old] for old in rels}
-		assert vault_bytes(job) - size >= 400000
+	assert {new: after[new] for new in rels.values()} == {new: inodes[old] for old, new in rels.items()}
+	# 400 KB would be a copy; what a batch itself adds is a few folders, links and lists
+	assert vault_bytes(job) - size < 200000
 
 
 # name and steps of a batch with moves into new folders: whatever the watcher read of it, the version must end as the tree
@@ -1051,7 +1049,8 @@ def names_in(top):
 @pytest.mark.parametrize('row,writes,written,made', ESTIMATE_ROWS, ids=[row[0] for row in ESTIMATE_ROWS])
 def test_the_size_estimate_counts_what_is_written_under_a_folder_moved_into_a_new_one(session, job, monkeypatch, patterns, row, writes, written, made):
 	# the folder is taken out of the new folder's size, with what is written in it: that is copied, and a limit would make no room.
-	# the watcher reads the move into the new n as part of n's create, so n is copied whole: its inodes are every name in it
+	# the watcher reads the move into the new n as part of n's create, and n's unchanged files are linked from their old copies (the
+	# no-copy move), which the estimate leaves out: its inodes are every name in n but those, which the row neither writes nor changes
 	one = session(patterns=patterns)
 	estimates = spy_on_estimates_and_probes(monkeypatch)
 	size = vault_bytes(job)
@@ -1061,7 +1060,9 @@ def test_the_size_estimate_counts_what_is_written_under_a_folder_moved_into_a_ne
 	(est_size, est_inodes), probes = estimates[0]
 	grew = vault_bytes(job) - size
 	assert written <= est_size <= grew
-	assert est_inodes == names_in(os.path.join(job.monitor, 'n')) + probes
+	# big's files the row neither writes nor changes: SEED's a and sub/b, but a where the row rewrites it
+	linked = len([rel for rel in ('n/big/a', 'n/big/sub/b') if not any(write[1] == rel for write in writes)])
+	assert est_inodes == names_in(os.path.join(job.monitor, 'n')) - linked + probes
 
 
 ATTRIB_ROWS = [
@@ -1075,7 +1076,8 @@ ATTRIB_ROWS = [
 	ids=[f'{row}-{"osa" if osa else "no_osa"}' for row, _, settings in ATTRIB_ROWS for osa in settings])
 def test_the_size_estimate_counts_the_attribute_copies_under_a_folder_moved_into_a_new_one(session, job, monkeypatch, patterns, row, changes, only_sync_attributes):
 	# an attrib that copies the file (a new mtime, or any change without Only Sync Attributes) is counted as the same change in an
-	# existing folder is: a limit makes room for the 15 MiB
+	# existing folder is: a limit makes room for the 15 MiB. big's files the row does not touch or chmod (SEED's a and sub/b) are linked
+	# from their old copies (the no-copy move), and the estimate leaves them out
 	one = session({**SEED, **{f'big/{name}': name * (5 << 19) for name in ('h1', 'h2', 'h3')}}, patterns=patterns, only_sync_attributes=only_sync_attributes)
 	estimates = spy_on_estimates_and_probes(monkeypatch)
 	size = vault_bytes(job)
@@ -1085,4 +1087,4 @@ def test_the_size_estimate_counts_the_attribute_copies_under_a_folder_moved_into
 	(est_size, est_inodes), probes = estimates[0]
 	grew = vault_bytes(job) - size
 	assert 15 << 20 <= est_size <= grew
-	assert est_inodes == names_in(os.path.join(job.monitor, 'n')) + probes
+	assert est_inodes == names_in(os.path.join(job.monitor, 'n')) - 2 + probes

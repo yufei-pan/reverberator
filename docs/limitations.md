@@ -189,15 +189,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   with X's parent renamed in between), is reported at X's old path: the entry named b in the folder now at X, if it has
   one, is copied whole once, with the same line. 0.55.1 renamed these. The version is right; the copy costs the moved
   entry's size once, and with a size limit it can prune older versions, as the copy of a move into a new folder can.
+  From 0.55.8, a part of the left folder moved back in the same batch to its own place below a folder of that name
+  (`mv X /out/X; mkdir -p Q/X; mv /out/X/sub Q/X/`) can instead be hard-linked from the version before, as the no-copy
+  move links a move into a new folder ("A folder or file moved into a new folder is copied where it cannot be linked").
 - **Why:** such a folder's watch can report its moves at a path another folder now has; trusting it is how a version
   kept a file's old bytes for good, and telling the two folders apart needs the watch tree of round 22's first design
   (about 815 more lines and 94 bytes a watch).
-- **Revisit when:** the log shows big copies from this route often. Also when the no-copy move into a new folder gets
-  its own design.
+- **Revisit when:** the log shows big copies from this route often.
 - **Approved:** 2026-11-09, the user's choice "Accept: copy (Recommended)"; then, with the window corrected to the pair
   timeout and the routes named, "Approve as corrected (Recommended)"; 2026-11-10, the rename inside a folder that left
   the tree after another took its place, "Add the sentence (Recommended)"; 2026-11-11, a folder renamed again (itself
-  or a folder above it) before the watcher read the first rename, "Widen the entry (Recommended)".
+  or a folder above it) before the watcher read the first rename, "Widen the entry (Recommended)". Narrowed by the
+  no-copy move's reach: 2026-11-26, "Build it (Recommended)".
 
 ### A folder found ahead of its events can reach the vault a version late
 
@@ -237,25 +240,36 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   3,030 folders passed a limit by 11.64 MiB on the real daemon) and the version's xattr blocks (a few KB), so a vault can
   go over its limit by that much until the next prune. It also leaves out, as 0.55.4 did, a moved file that the replay
   copies (with Only Sync Attributes off, one whose mode, owner or mtime changed, or only an extended attribute) and a move
-  that falls back to a copy, so a vault can pass its size and inode limits by those copies until the next prune. The links a batch makes are in no size record, so neither `status` nor the limit sees their bytes:
-  about 4 KiB each on f2fs, so one file changed in a folder of 5,000 entries took 20.6 MB of disk while the records
-  rose 4 KiB, until that version is pruned. With an
-  inode limit, the estimate leaves out the links the hand-over and unfolds make, so a batch can pass the limit by that
-  many until the next prune: a folder of 100K entries that changes makes 100K links in that version. The sizes
-  recorded after each backup are counted, each file by its size plus 4 KiB per folder, and each inode in the newest
-  version that holds it, so later prunes are right.
+  that falls back to a copy, so a vault can pass its size and inode limits by those copies until the next prune.
+  From 0.55.8 it also leaves out a file it expects the no-copy move to link: one whose place below an entry of the same
+  name the batch deletes holds a file of its size, mtime, mode, owner and group. The replay copies such a file after all
+  when its contents or extended attributes differ (a same-size rewrite with its mtime set back), or the file changed after
+  the estimate looked (then the estimate misses its whole size, where for a file it charged it misses only the growth),
+  when that delete removes nothing there (one the length rule keeps, or one whose place holds another kind), when it is
+  the second of two new files that match one removed file, or when its link, a look or the read of it fails: on a vault
+  that refuses hard links, or a pool that answers EXDEV between its disks, every such file. The forward links (symlinks)
+  a batch makes are in no size record, so neither `status` nor the limit sees their bytes: about 4 KiB each on f2fs, so
+  one file changed in a folder of 5,000 entries took 20.6 MB of disk while the records rose 4 KiB, until that version is
+  pruned. A hard link of the no-copy move adds a name, no inode or data block. With an inode limit, the estimate leaves
+  out the links the hand-over and unfolds make, so a batch can pass the limit by that many until the next prune: a folder
+  of 100K entries that changes makes 100K links in that version. The sizes recorded after each backup are counted, each
+  file by its size plus 4 KiB per folder, and each inode in the newest version that holds it, so later prunes are right.
 - **Why:** counting folders means working out before each batch which folders and parents become real, on every job,
   for an overshoot that lasts until the next prune. A link's bytes differ by filesystem, so counting them needs a
   figure for each one. Counting a moved file's copy needs each move's source followed through the batch's earlier moves
   to the row it had before the batch; read at the move's own path, the row can be another file's, which counted copies
   the replay never made and pruned versions for good (12 of 13 in a review's probe), where an estimate too low only
-  passes the limit until the next prune.
+  passes the limit until the next prune. Charging a file the no-copy move links would prune versions for good for a copy
+  never made, the harm that move removes; an estimate too low only exceeds the limit until the next prune.
 - **Revisit when:** a job sits at its limit and its batches touch thousands of folders, or a vault's disk fills ahead of
-  its limit.
+  its limit. Also when such files are copied after all often: a vault that refuses hard links, or a pool that answers
+  EXDEV.
 - **Approved:** 2026-10-26, "Known limitation (Recommended)"; 2026-11-05, "Extend the entry (Recommended)"; 2026-11-06,
   "Change the text (Recommended)", for the measured overshoot of the folders; 2026-11-06, "Correct the text
   (Recommended)", for the links' bytes; 2026-11-13, "Widen the entry (Recommended)", for the moved files the replay
-  copies and the moves that fall back to a copy.
+  copies and the moves that fall back to a copy. Widened to a file the estimate expects the no-copy move to link:
+  chief's decision, 2026-11-24 (Q25 (a)), in force since the user's pick of Q24 (a) on 2026-11-26, "Build it
+  (Recommended)".
 
 ### A vault down to its only version can pass its size limit
 
@@ -908,22 +922,42 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the proper fix is in mergerfs: upstream https://github.com/trapexit/mergerfs/issues/1693.
 - **Revisit when:** a mergerfs release carries the fix: then check whether `removing` is still worth keeping.
 
-### A folder or file moved into a new folder is copied whole
+### A folder or file moved into a new folder is copied where it cannot be linked
 
 - **Kind:** known limitation.
-- **What the operator sees:** `mkdir new; mv big new/` inside one quiet time copies what moved, with no line in the log,
-  though the vault already holds it: 102.44 MB for a 100 MB folder on the real daemon, at every gap between the two
-  commands, against 0.04 MB for a move into an existing folder; a 100 MB file costs 100.11 MB. With a size limit, the copy
-  can prune older versions to make room: after five small versions, such a move left only the newest of them. 0.55 and
-  0.54.2 do the same. A move into a folder made before the last backup was taken is a move and costs no copy.
+- **What the operator sees:** `mkdir new; mv big new/` inside one quiet time reaches the backup as a delete of `big` and a
+  copy of `new`, as nothing watched `new` when `big` arrived. From 0.55.8 each file of that copy is hard-linked from the
+  version before in place of a copy, after a read of both, when the batch deleted an entry named as one of the file's
+  folders, or as the file itself, and the file at the same place below that entry is the same, byte for byte and in its
+  mode, owner, group, mtime and extended attributes. That covers a move to the same or another parent folder anywhere in
+  the tree (`mkdir -p a/b; mv big a/b/` too), of a file as of a folder, a move made while reverberator was down that kept
+  the entry's name, and a tree deleted and unpacked elsewhere under its own name with its times kept. One line says so in
+  the log at each attempt of the batch, before its commit (`Reused <n> files, <size>, from <version> by hard links in
+  place of copies: ...`). An unchanged move linked so is expected to cost about what a move into an existing folder costs
+  (under 0.1 MB for a 100 MB folder of 1,000 files), and with a size limit the estimate charges nothing for its files, so
+  it prunes nothing for them. Still copied, with no line: an entry renamed in the move (`mv big new/other`); two entries of
+  one name deleted in one batch; an entry moved out of a folder the same batch deletes (`mkdir n; mv a/big n/; rm -r a`);
+  a file changed in the move's batch (its contents, mode, owner, group, mtime or an extended attribute); a file made in
+  the batch and then moved; a tree deleted and unpacked again at its own place (each file copied over its old copy, as
+  any change); every file of the move when its old place leaves the version after the copy (a batch the maximum delay
+  takes while the move-out still waits for its pair, a move landing in the instant a batch is taken, or a folder moved
+  into a new folder after a move out of it in the same batch, `mv d/g y; mkdir n; mv d n/d`), or in a batch cut before
+  its commit and finished at the next start; the second of two new files that match one removed file; and, on a vault
+  that refuses hard links or whose filesystem keeps other metadata than the monitored file has (an extended attribute it
+  refuses or sets itself, an owner it cannot keep), every such file. Such a copy costs its size (a 100 MB file 100.11
+  MB), and with a size limit it can prune older versions to make room, as on 0.55.7, where every such move is copied.
 - **Why:** the watcher drops the events in a folder made during the batch until the batch's copy of that folder runs, the
-  move's arrival with them, so the move becomes a delete of its old place and the copy. 0.55.1 was built to keep the
-  arrival as a move; four reviews and the fix passes after them each found an order of events where the version then
-  kept a file's old bytes for good where 0.55 is right (the last needs the stale watch of a folder that left the tree, at
-  the moved folder's old path), so 0.55.1 copies, as 0.55 does. A copy costs space and time; a wrong version loses a backup.
-- **Revisit when:** the no-copy move gets its own design; sooner if size limits start pruning because of it.
-- **Approved:** 2026-11-07, "Drop the feature (Recommended)": 0.55.1 ships with every move into a new folder copied, as
-  on 0.55, and the no-copy move gets its own design later.
+  move's arrival with them, and a program's `mkdir` and `rename`, one right after the other, leave no moment in which the
+  new folder has a watch. 0.55.1 was built to keep the arrival as a move; four reviews and the fix passes after them each
+  found an order of events where the version then kept a file's old bytes for good, so 0.55.1 copied, as 0.55 does. From
+  0.55.8 the copy proves each file's bytes and metadata by reading them, and links only what it proved, from a file the
+  version before alone holds; what it cannot prove, or what changed, it copies. A copy costs space and time; a wrong
+  version loses a backup.
+- **Revisit when:** a size-limited job's prunes follow such copies often, or moves that rename the entry show up in a real
+  vault.
+- **Approved:** 2026-11-07, "Drop the feature (Recommended)": 0.55.1 ships with every move into a new folder copied, as on
+  0.55, and the no-copy move gets its own design later. Narrowed to what the link cannot cover: 2026-11-26, "Build it
+  (Recommended)".
 
 ### A batch whose only changes are left out can still commit a version
 

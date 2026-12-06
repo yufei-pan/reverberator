@@ -40,13 +40,18 @@ def raw_events(monitor: str, events: list) -> deque:
 		for i, (is_dir, event, rel, source) in enumerate(events, 1))
 
 
-def backup_events(job, events: list, **kwargs) -> None:
-	'''One batch of raw events, as the backuper runs a fresh one: collapsed, then verified by what they touched.'''
+def attempt_events(job, events: list, **kwargs) -> bool:
+	'''One batch of raw events, as the backuper runs a fresh one: collapsed, then verified by what they touched. Whether it committed (a stop does not).'''
 	raw = raw_events(job.monitor, events)
 	_, manifest, committed = rv.do_backup(rv.change_events_to_backup_entries(deque(raw), job.monitor), job_name=job.job_name, monitor_path=job.monitor,
 		vault_path=job.vault, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns(), **{**OPTIONS, **kwargs})
 	manifest.close()
-	assert committed is True
+	return committed
+
+
+def backup_events(job, events: list, **kwargs) -> None:
+	'''attempt_events(), which must commit.'''
+	assert attempt_events(job, events, **kwargs) is True
 
 
 def past_inline(tag: str) -> str:

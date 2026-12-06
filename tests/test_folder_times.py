@@ -465,7 +465,7 @@ def test_a_full_comparison_gives_a_folder_whose_mtime_alone_moved_its_times(tmp_
 	monkeypatch.setattr(rv.WrittenFolders, 'settle', spy)
 	sized = []
 	real_size = rv.get_unskipped_size_inodes
-	monkeypatch.setattr(rv, 'get_unskipped_size_inodes', lambda path, *args: sized.append(path) or real_size(path, *args))
+	monkeypatch.setattr(rv, 'get_unskipped_size_inodes', lambda path, *args, **kwargs: sized.append(path) or real_size(path, *args, **kwargs))
 	versions = run_backup(job)
 	assert len(versions) == 2
 	# its times only, and nothing sized or copied for it
