@@ -432,7 +432,7 @@ def paths_sharing_an_inode(job_vault: str, folder_name: str) -> list:
 	Each group of two or more rels of the version in folder_name that are one inode, read through its daemon links (read_view()), as a
 	sorted list of sorted tuples; [] when none. A move never leaves two paths of a version on one inode, so neither may a link of the
 	no-copy move: a change synced onto one would reach the other. Raises ValueError naming each rel read_view() finds dangling (a
-	daemon link that leads nowhere): what it would reach is unread, and a look that failed is never "no sharing".
+	daemon link it cannot read to its end: one that leads nowhere, or crosses a user's link): what it would reach is unread, and a look that failed is never "no sharing".
 	'''
 	inodes = {}
 	dangling = sorted(rel for rel, entry in read_view(job_vault, folder_name, inodes).items() if entry.kind == 'dangling')

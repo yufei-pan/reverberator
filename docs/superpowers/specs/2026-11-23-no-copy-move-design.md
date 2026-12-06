@@ -555,7 +555,7 @@ pool, and reasoned in general; the test forces each:
   start empty over records the cut attempt made, so `alone()` would read wrong there; a roll-forward has no names and never
   asks it.
 - *Its test:* `test_alone_answers_for_each_kind_of_record` (tests/test_no_copy_move.py, `unit`), a TreeWriter from `hand_over()`
-  on a vault in the test's folder, off two renames and with `pooled=True`, one case per record kind: a folder deleted whole, a
+  on a vault in the test's folder, on one rename and on two (`pooled=True`), one case per record kind in each: a folder deleted whole, a
   top file deleted, a file deleted and then its folder, a copy queued over a file both before and after its placement, a renamed
   move of a file and of a folder, `mv D/g y; rm -r D`, `mv p q; mv other p; rm p`, an unfold's entry kept by a hard link (an
   `os.symlink` stand-in answering ENAMETOOLONG on one path), a record copied (an `os.link` stand-in answering EMLINK for the

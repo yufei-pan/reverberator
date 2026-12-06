@@ -4,7 +4,7 @@ copy is linked from its old copy only while the version before alone holds it, i
 copied as before. These are the writer's and the size books' side of it (spec section 5): BatchSizes.alone() and linked(),
 TreeWriter.link_kept(), finish_copies() placing a link already made.
 '''
-import errno, os, shutil, stat, threading, time
+import errno, os, shutil, stat, time
 
 import pytest
 
