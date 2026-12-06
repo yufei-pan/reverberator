@@ -381,19 +381,19 @@ Kept so they are not lost; none is planned until the user picks it.
   link, and it is written again as one, owner and time included. The rule that gave the row's own text, and with it the wrong owner and
   time, is gone. The user had not answered it.
 - Q28 to Q32, the questions round 0.55.7's build raised, each decided on its recommended option (a), a known limitation: chief's
-  decisions, 2026-12-01 (C380 to C384). The plan's Task 18 writes their entries, approved "chief's decision, 2026-12-01".
-  - Q28 (C380): a folder deleted and made again while a walk passes a run of failed opens in its parent is judged present (a false
+  decisions, 2026-12-01. The plan's Task 18 writes their entries, approved "chief's decision, 2026-12-01".
+  - Q28: a folder deleted and made again while a walk passes a run of failed opens in its parent is judged present (a false
     `Error scanning ... [Errno 2]`, a watch missed until the folder's own event; it heals, no row lost). Reversed by "open such a folder
     once more at the judgement".
-  - Q29 (C381): the entry "A symlink or a path the vault can't hold is left out" (2026-11-09) widened: a growth that leaves out an entry
+  - Q29: the entry "A symlink or a path the vault can't hold is left out" (2026-11-09) widened: a growth that leaves out an entry
     beside one already past the limit fails every attempt until the vault's path is short enough again, and removing such an entry by
     hand does not reliably let the job go on. Reversed by "keep the leave-out candidate whole beside an entry already past".
-  - Q30 (C382): a job vault path past about 474 bytes fails every backup at the vault database's open (SQLite's path limit): a README
+  - Q30: a job vault path past about 474 bytes fails every backup at the vault database's open (SQLite's path limit): a README
     line and an entry; the failure line naming the limit is deferred to the round after 0.55.7. Reversed by "move the database to a
     short path".
-  - Q31 (C383): one sentence in the entry "A top folder with more than about 2.9 KiB of extended attributes keeps them out of its
+  - Q31: one sentence in the entry "A top folder with more than about 2.9 KiB of extended attributes keeps them out of its
     record" (2026-11-22): a change of those attributes alone makes no version. Reversed by "keep a digest of the attributes".
-  - Q32 (C384): a touch of the top folder made after a batch took its events and before its look, in a batch with no event of the top
+  - Q32: a touch of the top folder made after a batch took its events and before its look, in a batch with no event of the top
     folder, is kept in that version and named by none. Reversed by "name the top folder on its own event".
 - Q26, a report to mergerfs (P19: with a path-preserving create policy and a symlink mode of `link-exdev` or
   `rename-exdev`, mergerfs 2.42.0 aborts on a link or a rename across its disks, `ugid.hpp:87: Assertion 'newuid_ !=
