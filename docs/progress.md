@@ -152,7 +152,8 @@ its ledger the git-ignored `.superpowers/sdd/2026-11-23-no-copy-move/progress.md
 code, as the plan was written before 0.55.7 was built (done: the plan amended twice to the built code, cd2a5e1 and ce3f256).
 Tasks 1 to 3 (the size books by rel and the writer's link verb; the names of a batch's deletes and the look for the old copy; the
 full compare) built, reviewed and fixed (8b0b336..c08b028); Task 4 (the copy step links, the estimate leaves those files out, one
-line a batch, the docs) built (d465a00), under review and its root run in the test VM. Built as its
+line a batch, the docs) built, reviewed, fixed and run as root in the test VM (d465a00..a96ca3f); Task 5 (the real watcher's
+batches link what the spec says) building. Built as its
 own round, 0.55.8, with P20. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
 page that a compare sees).
