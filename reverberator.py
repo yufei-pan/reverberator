@@ -5135,7 +5135,7 @@ def inner_folder_look(folder:str):
 	except OSError as e:
 		return e
 
-def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, skip = None, *, pool:'PoolState | None', alerts:dict = None) -> set:
+def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, skip = None, *, pool:'PoolState | None', alerts:dict = None, alone:set = frozenset()) -> set:
 	'''
 	The remembered inner mount points (folder rels of monitor_path) that are paused: not mounted in mount_table, with
 	their folder there and empty, as an unmounted disk leaves it, or a folder that cannot be looked at (inner_folder_look()).
@@ -5152,6 +5152,9 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 	in a filesystem mounted over the pool's own path has no place on any disk. alerts, when given (the batch's start,
 	do_backup()), gets for each folder its places paused, rel: [(the place's folder, None when it is empty or the OSError
 	it gave), ...] in the pool's order: the pool shows entries there that the pause hides (report_paused_places()).
+	A rel of alone is judged by the look through monitor_path alone, entries there ending it: one only the monitor's tables
+	showed (drop_unmounted_entries()), which no commit remembered, so no file of it is known to be in the vault, and the look
+	at each disk's place, which is for such a disk, would pause a plain folder with another disk's files for good.
 	'''
 	mounted = inner_mount_rels(mount_table, monitor_path, pool=pool)
 	places = None
@@ -5165,6 +5168,8 @@ def paused_inner_mounts(monitor_path:str, remembered:list, mount_table:list, ski
 		if through is not False:
 			# empty, or whether its disk is back cannot be told: it stays paused, and remembered, until it can
 			paused.add(rel)
+			continue
+		if rel in alone:
 			continue
 		# entries through the pool, which another disk's folder of that name can hold: the folder on each disk. The places are worked
 		# out at the first need, once, and of the monitored path resolved, as inner_mount_rels() does: one given through a link would
@@ -6562,12 +6567,14 @@ def drop_unmounted_entries(backup_entries:dict, job_name:str, monitor_path:str, 
 	the pool's disks (inner_mount_points()), and the look at each disk's place (paused_inner_mounts()), whose NOT BACKED UP
 	line the next batch's start logs. seen, the inner mounts the monitor's tables showed the job since the batch's waits
 	(JobControl.inner_mounts_seen()), are looked at too: a disk mounted during the walk and gone by this look is in neither
-	table. Returns (paused with the inner mounts that went away added, the table read now).
+	table. One of seen alone, neither remembered nor in mount_table, is judged by the look through monitor_path alone
+	(paused_inner_mounts()'s alone): its folder empty or unreadable pauses it, entries there end it, another disk's among them.
+	Returns (paused with the inner mounts that went away added, the table read now).
 	'''
 	walked_table = current_mount_table()
 	check_monitored_mount(monitor_path,walked_table,root_mount)
-	seen_mounts = sorted(set(remembered_mounts) | inner_mount_rels(mount_table,monitor_path,skip,pool=pool) | seen)
-	unmounted = paused_inner_mounts(monitor_path,seen_mounts,walked_table,skip,pool=pool) - paused
+	listed = set(remembered_mounts) | inner_mount_rels(mount_table,monitor_path,skip,pool=pool)
+	unmounted = paused_inner_mounts(monitor_path,sorted(listed | seen),walked_table,skip,pool=pool,alone=seen - listed) - paused
 	if unmounted:
 		dropped = drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in unmounted])
 		if first_version:
@@ -6707,16 +6714,22 @@ def do_backup(backup_entries:dict,
 			return frozenset() if job is None else job.inner_mounts_seen()
 		def to_remember(*tables) -> list:
 			# the inner mounts the commit records ( inner_mounts_to_remember() ), with the set. a mount only the set holds, in no table here
-			# and not remembered, whether as itself or as the folder a look paused for it, is kept only where the manifest, as this commit
-			# leaves it, holds a row under it: a walk or copy met its disk, and the version holds its files, which the next batch keeps by
-			# pausing its empty folder; one no walk met (a stick in and out during a wait) is not paused for good with the matched time held
+			# and not remembered, whether as itself or as the folder a look paused for it, is kept only where its folder reads empty or
+			# cannot be looked at through the monitored path now ( inner_folder_look() ), as a disk gone leaves it, and the manifest, as
+			# this commit leaves it, holds a row under it: a walk or copy met its disk, and the version holds its files, which the next
+			# batch keeps by pausing its empty folder. one no walk met (a stick in and out during a wait) has no rows, and is not paused
+			# for good with the matched time held; and rows alone are no proof, as they can be the folder's own or, on a pool, another
+			# disk's: a folder with entries now is no disk gone, and is backed up as what it is
 			seen = mounts_seen()
 			lone = (seen | paused) - set(remembered_mounts)
 			if lone:
 				for table in tables:
 					lone -= inner_mount_rels(table,monitor_path,skip,pool=pool)
-				# one query each, of those left (usually none)
-				lone = {rel for rel in lone if not manifest.has_rows_under(rel)}
+				def gone_with_rows(rel) -> bool:
+					look = inner_folder_look(os.path.join(monitor_path,rel.rstrip('/')))
+					return (look is True or isinstance(look,OSError)) and manifest.has_rows_under(rel)
+				# one look and at most one query each, of those left (usually none)
+				lone = {rel for rel in lone if not gone_with_rows(rel)}
 			return inner_mounts_to_remember(monitor_path,remembered_mounts,paused - lone,*tables,skip=skip,pool=pool,seen=seen - lone)
 		if log_journal:
 			journalPath = os.path.join(job_vault,'journal.tsv')

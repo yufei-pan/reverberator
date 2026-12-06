@@ -1343,21 +1343,34 @@ def test_the_backuper_empties_the_set_right_before_a_batchs_waits(job, poll_fast
 	assert at_the_batch == [{'during/'}]
 
 
+def _the_disk_gone_at_the_look(monkeypatch, *folders):
+	'''The files of each folder removed right before each look after a walk or a wait (drop_unmounted_entries()), as a disk gone from its mount point leaves it empty.'''
+	real_look = rv.drop_unmounted_entries
+	def look(*args, **kwargs):
+		for folder in folders:
+			for name in os.listdir(folder):
+				os.remove(os.path.join(folder, name))
+		return real_look(*args, **kwargs)
+	monkeypatch.setattr(rv, 'drop_unmounted_entries', look)
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize('commit', ['first version', 'version', 'no differences'])
-def test_a_mount_only_the_set_holds_is_remembered_where_the_version_holds_rows_under_it(job, poll_fast, monkeypatch, commit):
+def test_a_mount_only_the_set_holds_is_remembered_where_its_folder_is_empty_and_the_version_holds_rows_under_it(job, poll_fast, monkeypatch, commit):
 	# fails on eebe41e (no JobControl.note_inner_mounts): the job's set holds disk/ and stick/, which the monitor's tables showed during the
-	# batch, and neither table the batch reads (its look's, its commit's) nor the vault database. The commit remembers disk/, under which the
-	# version holds rows (a walk or a copy met its files while it was mounted), and not stick/, under which it holds none (no walk met it: a
-	# stick in and out during a wait), so stick/ is not paused for good with the matched time held. stick/'s empty folder, which the batch's
-	# look pauses for the batch (the look after the walk; in the version case, which has no walk, the look after the wait for the locks),
-	# does not keep it either. The job vault's file holds what the vault database does
+	# batch, and neither table the batch reads (its look's, its commit's) nor the vault database. disk/'s files are gone by the look (its disk
+	# went, its mount point empty), and the version holds rows under it (a walk or a copy met its files while it was mounted): the commit
+	# remembers it. Not stick/, under which it holds none (no walk met it: a stick in and out during a wait), so stick/ is not paused for good
+	# with the matched time held. stick/'s empty folder, which the batch's look pauses for the batch (the look after the walk; in the version
+	# case, which has no walk, the look after the wait for the locks), does not keep it either. The job vault's file holds what the vault
+	# database does
 	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f', 'stick/': None})
 	control = rv.JobControl(job.job_name)
 	# running, as its backups' wait for the locks ends when it stops
 	control.start_attempt()
 	if commit == 'first version':
 		# a first version empties the set before its look, after its scan: the monitor's tables showed both while its walk met disk/
+		_the_disk_gone_at_the_look(monkeypatch, os.path.join(job.monitor, 'disk'))
 		with monkeypatch.context() as walking:
 			on_folder_open(walking, os.path.join(job.monitor, 'disk'), lambda: control.note_inner_mounts({'disk/', 'stick/'}))
 			versions = _a_backup_for(job, control)
@@ -1365,6 +1378,7 @@ def test_a_mount_only_the_set_holds_is_remembered_where_the_version_holds_rows_u
 	else:
 		versions = run_backup(job)
 		control.note_inner_mounts({'disk/', 'stick/'})
+		_the_disk_gone_at_the_look(monkeypatch, os.path.join(job.monitor, 'disk'))
 		entries = None
 		if commit == 'version':
 			seed_monitor(job, {'a.txt': 'changed'})
@@ -1379,11 +1393,13 @@ def test_a_mount_only_the_set_holds_is_remembered_where_the_version_holds_rows_u
 def test_a_first_version_empties_the_set_after_its_scan_right_before_its_look(job, poll_fast, monkeypatch):
 	# fails on eebe41e (no JobControl.note_inner_mounts): a first version takes its locks and scans the vault, then reads the mount table again
 	# (its look): what the set got before that read (before/ before the backup, scan/ during the vault scan) was seen and gone before any walk
-	# of the version could meet it, so it is not remembered though the version holds rows under it (plain folders' files); walk/, which the
-	# set gets while the walk meets it, is
+	# of the version could meet it, so it is not remembered though the version holds rows under it (plain folders' files) and its folder is
+	# empty at the commit; walk/, which the set gets while the walk meets it, is. The three folders' files are gone by the look after the walk,
+	# as a disk gone leaves its mount point, so the folder's look at the commit keeps walk/ (to_remember())
 	seed_monitor(job, {'a.txt': 'a', 'before/f.txt': 'f', 'scan/f.txt': 'f', 'walk/f.txt': 'f'})
 	control = rv.JobControl(job.job_name)
 	control.start_attempt()
+	_the_disk_gone_at_the_look(monkeypatch, *(os.path.join(job.monitor, name) for name in ('before', 'scan', 'walk')))
 	control.note_inner_mounts({'before/'})
 	real_scan = rv.get_vault_info
 	def scan(*args, **kwargs):
@@ -1394,6 +1410,36 @@ def test_a_first_version_empties_the_set_after_its_scan_right_before_its_look(jo
 		on_folder_open(walking, os.path.join(job.monitor, 'walk'), lambda: control.note_inner_mounts({'walk/'}))
 		_a_backup_for(job, control)
 	assert tracked_inner_mounts(job) == ['walk/']
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('batch', ['a change under it', 'a change elsewhere'])
+def test_a_mount_only_the_set_holds_over_a_folder_that_holds_entries_at_the_commit_is_not_remembered(job, poll_fast, monkeypatch, batch):
+	# fails on 8746d84 (the final review's F1, its probes 1 and 4; remembered on the rows under it alone, which are the folder's own): sub/ is a
+	# plain folder with a file, and the monitor's tables showed a mount at sub/ during a batch (made and undone over the folder within the
+	# batch, in neither table it reads), so the job's set holds sub/. Its folder holds entries at the commit: no disk is gone from it, so the
+	# commit does not remember it, whether the batch changed a file under it or not. Then sub/x.txt is deleted: the next batch takes it as
+	# deleted (8746d84 paused sub/ for good, the newest version keeping x.txt with the matched time held and an info line alone)
+	seed_monitor(job, {'a.txt': 'a', 'sub/x.txt': 'x0'})
+	run_backup(job)
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	control.note_inner_mounts({'sub/'})
+	seed_monitor(job, {'a.txt': 'a1'})
+	entries = OrderedDict([event_entry(job, 'a.txt', 'modify')])
+	if batch == 'a change under it':
+		seed_monitor(job, {'sub/x.txt': 'x1'})
+		entries.update([event_entry(job, 'sub/x.txt', 'modify')])
+	versions = _a_backup_for(job, control, entries, vaultInfo=rv.get_vault_info(job.job_vault))
+	assert len(versions) == 2 and _read(os.path.join(versions[1], 'sub', 'x.txt')) == ('x1' if batch == 'a change under it' else 'x0')
+	assert tracked_inner_mounts(job) == [] and rv.read_inner_mounts_file(job.job_vault) == []
+	os.remove(os.path.join(job.monitor, 'sub', 'x.txt'))
+	seed_monitor(job, {'a.txt': 'a2'})
+	lines = _lines(monkeypatch)
+	versions = run_backup(job)
+	assert len(versions) == 3 and _read(os.path.join(versions[2], 'a.txt')) == 'a2'
+	assert not os.path.lexists(os.path.join(versions[2], 'sub', 'x.txt')) and os.path.isdir(os.path.join(versions[2], 'sub'))
+	assert not any('nner mount' in line for line in lines) and tracked_inner_mounts(job) == []
 
 
 @pytest.mark.unit

@@ -1445,6 +1445,42 @@ def test_a_file_into_the_inner_disks_place_retires_it_while_disk_2_keeps_its_fil
 	assert sorted(os.listdir(os.path.join(newest, 'sub'))) == ['x.txt', 'y.txt'] and said == [] and _recorded(job)[1] == []
 
 
+@pytest.mark.unit
+def test_a_mount_only_the_set_holds_over_a_folder_with_another_disks_files_is_neither_paused_nor_remembered(job, tmp_path, fake_pool, monkeypatch, poll_fast):
+	# fails on 8746d84 (the final review's F1, its probe 1: V1 kept sub/x.txt as x0, and every later batch kept the folder paused with its NOT
+	# BACKED UP line): a pool of d1 and d2, monitored <pool>/data, where sub/ is a plain folder holding a file on d2 and an empty folder on d1
+	# (a bare mount point, say). The monitor's tables showed a mount at sub/ during a batch (made and undone within it, in neither table the
+	# batch reads), so the job's set holds sub/. The look after the locks judges it by the look through the pool alone, which finds the file:
+	# not paused, so the batch's change under it is backed up; the commit finds the folder holding entries and does not remember it; the next
+	# batches back up sub/x.txt as it changes, with no NOT BACKED UP line
+	from tests.test_inner_mounts import _a_backup_for, _read, _recorded
+	from tests.harness import event_entry
+	pool = os.path.realpath(tmp_path / 'pool')
+	d1, d2 = fake_pool.add(pool, ['d1', 'd2'])
+	job = job._replace(monitor=os.path.join(pool, 'data'))
+	seed_monitor(job, {'a.txt': 'a', 'sub/x.txt': 'x0'})
+	os.makedirs(os.path.join(d1, 'data', 'sub'))
+	_write(os.path.join(d2, 'data'), 'sub/x.txt', 'x0')
+	run_backup(job)
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	control.note_inner_mounts({'sub/'})
+	for folder in (job.monitor, os.path.join(d2, 'data')):
+		_write(folder, 'sub/x.txt', 'x1')
+	_write(job.monitor, 'a.txt', 'a1')
+	said = _told(monkeypatch)
+	entries = OrderedDict([event_entry(job, 'a.txt', 'modify'), event_entry(job, 'sub/x.txt', 'modify')])
+	versions = _a_backup_for(job, control, entries, vaultInfo=rv.get_vault_info(job.job_vault))
+	assert len(versions) == 2 and _read(os.path.join(versions[1], 'sub', 'x.txt')) == 'x1'
+	assert _recorded(job)[1] == [] and rv.read_inner_mounts_file(job.job_vault) == []
+	for text in ('x2', 'x3'):
+		for folder in (job.monitor, os.path.join(d2, 'data')):
+			_write(folder, 'sub/x.txt', text)
+		versions = run_backup(job)
+		assert _read(os.path.join(versions[-1], 'sub', 'x.txt')) == text and _recorded(job)[1] == []
+	assert said == []
+
+
 @pytest.mark.privileged
 @needs_mergerfs
 def test_an_inner_disk_under_one_disk_of_a_real_pool_stays_paused_while_its_place_there_is_empty(monkeypatch):
