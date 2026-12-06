@@ -439,25 +439,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   unmounted at start, the job backs up into the bare folder on the disk below until the disk mounts: those versions are
   hidden then and use that disk's space, and an auto signature filled from such a folder is the disk below's. This is
   the same as in 0.47; once the disk mounts, such a job waits on the wrong signature, with repeated FAILED alerts, until
-  the cell is set back to auto. A monitored folder that is itself the mount point of a disk or a mergerfs pool mounted
-  outside fstab, with an N/A Monitoring File System Signature, is not checked either. Unmounted while reverberator runs,
-  it fails the job's attempt (`the monitored filesystem changed under <folder>`) at the job's next batch: about the
-  job's minimum snapshot delay after a plain unmount (60 s by default); after a lazy one, with the disk still in use,
-  not until a change the job hears on that disk, the disk let go, or a full comparison. Still unmounted when the next
-  attempt starts (60 s after a first failure), or at a start, the attempt takes the bare folder under the mount point
-  for the monitored folder, and its full comparison records every entry that folder lacks as deleted, in a new version;
-  older versions keep it all. Once it is mounted again, the job still watches the folder under it, so nothing more is
-  backed up, with no line and no failure, until reverberator is restarted, or the job's Full Comparison Interval (off by
-  default) fails an attempt (the monitored filesystem changed): the next attempt's comparison then copies everything
-  back whole, and the vault holds the files twice until the versions from before the deletion are pruned. Unmounted and
-  mounted again before that batch, nothing is recorded as deleted; but mounted again once the job's watch has moved to
-  the folder under it (a moment after the unmount), with the mount id and device number the mount table showed before
-  (the kernel hands both out again: the test VM got them back after every quick remount), no attempt fails either, and
-  nothing more is backed up the same way, with no line that says so (in the test VM, on a pool and on a disk: after a
-  gap of 1 s, not with none). Stop reverberator before such a disk or pool is unmounted, and start it once it is mounted
-  again; after one unmounted while reverberator ran, restart it once it is mounted again. Seen in the test VM with a
-  plain unmount, on a pool and on a disk; the lazy unmount and the Full Comparison Interval are read from the code, not
-  run.
+  the cell is set back to auto. A monitored folder that is itself the mount point of a mergerfs pool mounted outside
+  fstab, with an N/A Monitoring File System Signature, is not checked either. Unmounted while reverberator runs, it fails
+  the job's attempt (`the monitored filesystem changed under <folder>`) at the job's next batch: about the job's minimum
+  snapshot delay (60 s by default) after a plain unmount; after a lazy one, with the disk still in use, not until a change
+  the job hears on that disk, its last user letting it go, or a full comparison. Still unmounted when the next attempt
+  starts (60 s after a first failure), or at a start, the attempt takes the bare folder under the mount point for the
+  monitored folder, and its full comparison records every entry that folder lacks as deleted, in a new version; older
+  versions keep it all. Stop reverberator before such a pool is unmounted, and start it once it is mounted again; after
+  one unmounted while reverberator ran, restart it once it is mounted again. Seen in the test VM with a plain unmount;
+  the lazy unmount is read from the code, not run.
 - **Why:** such mounts are not known to reverberator without reading systemd units or autofs maps, and an N/A signature
   asks for no check of the filesystem at the path.
 - **Revisit when:** a host keeps a vault, or a monitored folder at its mount point, on such a disk or pool.
