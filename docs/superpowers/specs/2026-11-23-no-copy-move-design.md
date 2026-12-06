@@ -225,7 +225,8 @@ file the copy step will find, so the prune makes no room for a copy that is not 
   what `copy_path()` copies: the main walk's call for a create or a modify entry of `taken`, every call of the `carried_in`
   subtraction (it takes back what a created folder's walk charged, through `leaving` too, so the two cancel), and the `written`
   add-back's call for a create or a modify entry. Never for an attrib entry, in `taken` or in `written`: the replay copies it in
-  its attrib branch, which never links.
+  its attrib branch, which never links, but for an attrib below a folder no row tracks (an error state), whose folder's create the
+  replay makes again (`copy_untracked_folder()`), and that walk can link the file: it is then charged whole, the estimate high by it.
 - `get_unskipped_size_inodes(..., leaving=None)`: a regular file (`S_ISREG` of the lstat it makes already) for which
   `leaving(rel, st)` is true is charged nothing, no bytes and no inode: the entry itself when it is a file, and each file of a
   folder's walk. `rel` is the one the function already forms, so no `os.path.relpath()` runs per file: the entry's own
