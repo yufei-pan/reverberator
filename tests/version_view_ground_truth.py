@@ -83,7 +83,7 @@ def checking_do_backup(backup_entries, job_name, monitor_path, vault_path, *args
 	if tracemalloc.is_tracing() or not os.path.lexists(os.path.join(job_vault, STAGING)):
 		return _wrapped(backup_entries, job_name, monitor_path, vault_path, *args, **kwargs)
 	before = views_of(job_vault)
-	only_sync_attributes = args[1] if len(args) > 1 else kwargs.get('only_sync_attributes')
+	only_sync_attributes = args[0] if args else kwargs.get('only_sync_attributes')
 	result = None
 	try:
 		try:

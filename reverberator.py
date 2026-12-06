@@ -7147,8 +7147,8 @@ def do_backup(backup_entries:dict,
 			pool_guard.require()
 			# the inner mounts it remembers go into the job vault's file, which a manifest lost later is read with ( remembered_inner_mounts() ),
 			# once that check passed: a folder a disk out of the pool only hid looks gone, and its mount, dropped from the set, would be read
-			# from the file over a lost manifest by the next attempt, its folder then walked as emptied. Before the commit, so the newest
-			# committed version's record, which leaves the set to the file, always has it (an attempt that fails after this leaves the file one
+			# from the file over a lost manifest by the next attempt, its folder then walked as emptied. Before the commit, so once the version
+			# is committed the file holds its set, which its record does not (an attempt that fails after this leaves the file one
 			# attempt ahead: harmless, spec section 4.1); the file syncs its own folder when it is written ( keep_inner_mounts_file() ), as the
 			# commit's flush runs only when the batch placed a copy, rolls a cut batch forward or makes two renames
 			keep_inner_mounts_file(job_vault,remember)
@@ -9059,7 +9059,7 @@ def growth_due(manifest:'VaultManifest', version_path:str) -> bool:
 	number, path_bytes = recorded
 	return number != vault_version_number(os.path.basename(os.path.normpath(version_path))) - 1 or next_version_bytes(version_path) > path_bytes
 
-def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int, gone:set = frozenset(), paused = frozenset()) -> tuple:
+def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int, gone:set = frozenset()) -> tuple:
 	'''
 	(leave, past), two lists of rels (a folder's ending with /) in stored path order: what the growth scan of a batch (growth_due())
 	does with the rows whose own path passes the limit at version_bytes, the replay's length rule (the version after the one written,
@@ -9081,9 +9081,6 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	target is copied where that fits; a change reaching a folder holding one can fail the batch at a record that reaches it, naming the
 	path (whether a given change does so depends on the change, the vault and the longest link its filesystem takes). The bound
 	has no rule of its own for a row already past: no byte count tells a row a pool's disk still reaches from one it does not.
-	paused is the batch's paused inner mounts (folder rels ending with /): a row at or under one is neither left out nor dropped, as the
-	pause keeps what the vault holds there (a row of past among them is named all the same), and a candidate folder above one stays whole,
-	as a folder holding a row of past does (leave_or_stay()).
 
 	Examples:
 		>>> a, b, c, g, n, p = 'a' * 95, 'b' * 95 + '/', 'c/', 'g/', 'n/', 'p' * 96 + '/'
@@ -9116,15 +9113,14 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 				if rel in gone:
 					return True
 		candidates = [rel for rel in candidates if not below_gone(rel)]
-	return leave_or_stay(candidates, kept_bytes, gone, paused)
+	return leave_or_stay(candidates, kept_bytes, gone)
 
-def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset(), paused = frozenset()) -> tuple:
+def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset()) -> tuple:
 	'''
 	(leave, past) of candidates, the rels (a folder's ending with /) of a length rule's rows, in stored path order: growth_selection()'s
 	rule. past is each topmost candidate already past the limit at kept_bytes (the version written), named and staying; leave is each
 	other topmost candidate with no row of past at or under it, a folder holding one staying whole. A topmost candidate of gone, which
-	is not itself past, is in neither list, nor is one at or under a folder of paused (rels ending with /), which stays as the pause
-	keeps it, a folder holding one staying whole.
+	is not itself past, is in neither list.
 
 	Examples:
 		>>> # at 4,090 bytes a name of 5 is past the limit, one of 4 is not: a/ holds a past row, so it stays whole
@@ -9132,15 +9128,9 @@ def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset(), pause
 		(['f/', 'hhhh'], ['a/bcde'])
 		>>> leave_or_stay(['a/', 'a/bcde', 'f/', 'f/g', 'hhhh'], 4090, {'hhhh'})
 		(['f/'], ['a/bcde'])
-		>>> # f/ is a paused inner mount, and so is e/f/, below e/: each stays whole, and hhhh is left out
-		>>> leave_or_stay(['a/', 'a/bcde', 'e/', 'e/f/', 'f/', 'f/g', 'hhhh'], 4090, paused={'e/f/', 'f/'})
-		(['hhhh'], ['a/bcde'])
 	'''
 	def under(rel, folder):
 		return folder is not None and folder.endswith('/') and rel.startswith(folder)
-	def kept(rel):
-		# a row of past, or one at or under a paused inner mount
-		return rel in past_rows or any(rel.startswith(folder) for folder in paused)
 	past = []
 	for rel in candidates:
 		if past and under(rel, past[-1]):
@@ -9157,7 +9147,7 @@ def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset(), pause
 	for rel in candidates:
 		while open_folders and not rel.startswith(open_folders[-1]):
 			open_folders.pop()
-		if kept(rel):
+		if rel in past_rows:
 			holding.update(open_folders)
 		if rel.endswith('/'):
 			open_folders.append(rel)
@@ -9167,7 +9157,7 @@ def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset(), pause
 	for rel in candidates:
 		if under(rel, whole):
 			continue
-		if kept(rel) or rel in holding:
+		if rel in past_rows or rel in holding:
 			whole = rel
 			continue
 		if rel.rstrip('/') in gone:
@@ -14490,7 +14480,11 @@ class WrittenFolders:
 		whole copy failed. writer is the version's TreeWriter, by default one on version_path. A look at the version that fails
 		otherwise than as an absence, a path past the limit or a folder on the way it cannot search is a VersionLookError, and a record in the version before that fails once it
 		has begun to change it (TreeWriter.unfold()'s exchange) a JobFailure: both fail the attempt, never logged as a folder's times
-		that failed, as the batch would commit what the look did not see, or an older version missing what the record moved.
+		that failed, as the batch would commit what the look did not see, or an older version missing what the record moved. Any
+		other error of that record, before its exchange (its listing of the tree's folder failing partway through, or a look at an
+		entry listed), leaves the version before as it was: for a folder given its times it is logged as the folder's times that
+		failed, and the batch goes on, the folder keeping the times the replay left it; for one given all of its metadata it is
+		raised.
 		'''
 		if writer is None:
 			writer = TreeWriter(version_path)
@@ -14684,13 +14678,15 @@ def root_meta_changed(monitor_path:str, version_path:str, job_vault:str, now:Roo
 	cannot be decoded: the batch names the root, and its record replaces the bad one. An error reading it otherwise (EIO) is a
 	JobFailure, naming the version folder and the error, when a reading is given (under the locks): the attempt fails, as a record
 	that cannot be read says nothing of whether the root changed, and the commit would write the new reading over it for good, so a
-	change in between would be in no version's list. The question before the locks (no reading given) answers False for it instead,
-	and for a root whose own metadata cannot be read here (an error other than ENODATA for a name removed since its listing): it only
-	decides whether the batch takes the locks, and nothing is written from its answer, so the record stays as it was and the batch
-	that next reads it under the locks judges the root. It is also False while the job's last record could not be kept
+	change in between would be in no version's list. The question before the locks (no reading given) answers True for it instead,
+	and for a root whose own metadata cannot be read here (an error other than ENODATA for a name removed since its listing): a read
+	that fails says nothing of whether the root changed, so the batch takes the locks, where its reading of the root, or of the
+	record, fails the attempt should it fail again (a batch with nothing else has only the root to judge: do_backup()), and judges
+	the root should it work; nothing is written from this answer. It is also False while the job's last record could not be kept
 	(ROOT_META_TROUBLE 'failed': record_root_meta() could not write it, or read the root for it; keyed by monitor_path and job_vault as
 	record_root_meta() keys it): the newest record is then older than the root for that reason alone, so a batch with nothing else to
-	back up does not go for the locks: such batches make at most one version per daemon run while the record cannot be kept. A batch
+	back up does not go for the locks: such batches make at most one version each time the record stops being kept (a write that
+	works again ends that, and a later failure starts it anew). A batch
 	that has a reading is past that: one that reached the locks with entries, which the look may all drop, makes its version when its
 	reading differs, and the version whose write works again names the root. Costs one getxattr of the record and its decoding, and with
 	no reading given one lstat and the root's attribute names and values.
@@ -14703,14 +14699,18 @@ def root_meta_changed(monitor_path:str, version_path:str, job_vault:str, now:Roo
 		return True
 	except OSError as e:
 		# ENOTSUP is EOPNOTSUPP on Linux
-		if e.errno in (errno.ENODATA, errno.ENOTSUP) or now is None:
+		if e.errno in (errno.ENODATA, errno.ENOTSUP):
 			return False
+		if now is None:
+			# before the locks: the batch takes them, and its reading under them fails the attempt here
+			return True
 		raise JobFailure(f"cannot read the record of {monitor_path}'s own metadata on {version_path} ({ROOT_META_XATTR}): {e.strerror or e}; the next attempt goes on with it") from e
 	if now is None:
 		try:
 			now = root_meta_now(monitor_path, xattrs=not kept.xattrs_left_out)
 		except OSError:
-			return False
+			# before the locks: the batch takes them, and its look under them reads the root again
+			return True
 	return root_meta_differs(kept, now, mtime)
 
 def record_root_meta(monitor_path:str, version_path:str, meta:RootMeta = None) -> bool:
@@ -15270,7 +15270,8 @@ class TreeWriter:
 		its caller's to judge. From the exchange on the previous version changes (on two renames its link goes to staging first), so an error
 		of exchange_in() is a JobFailure wherever the unfold runs, as record() makes one: the attempt fails, and the next one's scan puts the
 		link back (put_back_forward_links()) where a half rename took it, never a batch going on to commit an older version missing it. The
-		sizes (BatchSizes) told of the folder built are taken back on any error, as nothing was exchanged in that the batch's counts can name.
+		sizes (BatchSizes) told of the folder built are taken back on any error: one before the exchange leaves the previous version as it
+		was, and one from it on fails the attempt, whose counts go with it.
 		'''
 		rel = rel.rstrip('/')
 		sizes = self.sizes
@@ -15930,7 +15931,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	When the version's path grows (growth_due(): the next number gains a digit, the vault is moved or spelled longer, or no count or an
 	older release's is recorded), the growth scan runs first, in the manifest's transaction (growth_selection()): each topmost row the
 	version after backup_folder's could not hold is left out of backup_folder as a delete removes it, its record joining the replay's
-	first ones, with its NOT BACKED UP line (left out of this version) while the monitored tree holds something there, unless the batch
+	first ones, with its NOT BACKED UP line (left out of this version) while the monitored tree holds something there or it is at or
+	under a paused inner mount (paused: its folder, the bare mount point, says nothing of what the disk holds), unless the batch
 	deletes it; each topmost row backup_folder already holds past the limit stays, with its own line (this version keeps it, past the
 	limit), and so does all of a subtree holding one (spec section 1). The scan takes every row at its place in the version, whatever the
 	batch moves: a row it leaves out there, that the batch also moves, is measured again where it lands, by its move or by the
@@ -16578,18 +16580,18 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	def growth_scan():
 		# the rows the growth of the version's path puts past the limit: what this version can still reach is left out before the replay,
 		# what it already holds past it is named, at its place in the version, and stays ( growth_selection() ). the rows the batch deletes
-		# are its own entries' to take out, and those under a paused inner mount stay as the pause keeps them ( its folder is the bare mount
-		# point, so nothing there can be looked at for a line )
+		# are its own entries' to take out
 		if not growth_due(manifest,backup_folder):
 			return []
-		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone,paused)
+		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone)
 		for rel in past:
 			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,True,past=True)
 		for rel in leave:
 			# its line, unless the tree holds nothing there any more ( the batch moved it away: its place there is measured by the move, or
-			# by the verification )
+			# by the verification ). a row at or under a paused inner mount is left out as any other, and has its line whatever the look
+			# says: its folder is the bare mount point, which says nothing of what the disk holds there
 			path = os.path.join(monitor_path,rel.rstrip('/'))
-			if not monitored_there(path):
+			if not any(rel.startswith(folder) for folder in paused) and not monitored_there(path):
 				continue
 			report_path_too_long(monitor_path if job_name is None else job_name,path,reported,False)
 		return leave
@@ -19164,9 +19166,11 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 	filesystem, or disks that could not be listed, is a failure of rel that a run again may fix, as restore_look() says of a list
 	it cannot read, but only by copying everything again, which the marker then says (write_error()): a run again opens that disk,
 	and lists the pool, at its own claim. Its line is passed rerun=False: what a run again does is said by the summary's line that
-	it copies everything again, not by the count of failures a run again retries; False then, once every handle was tried. after_hand_over is the sync once the files
+	it copies everything again, not by the count of failures a run again retries; False then, once every handle was tried. That
+	holds for a sync before the hand-over, whose caller writes the marker. after_hand_over is the sync once the files
 	were synced and the folders handed over, so what it failed to write is their folders' owners, modes and times and the
-	marker's removal, which its failure says.
+	marker's removal, which its failure line says, alone: no marker is written after it, and the summary says no run again for
+	it.
 	'''
 	seen = restore_moved(disks, folder)
 	if seen is not False:

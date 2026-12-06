@@ -1593,7 +1593,7 @@ def test_a_skip_ends_a_failed_state_with_its_line(job, monkeypatch):
 	assert rv.ROOT_META_TROUBLE == {}
 
 
-# ---- D3, item 1: a version's root-meta record carries its inner mounts ------------------------------------------------------
+# ---- D3, item 1: a 0.55.6 root-meta record's inner mounts read back; from 0.55.7 on a record holds none ---------------------
 
 def test_a_0556_record_reads_its_inner_mounts_back_and_none_is_written_from_0557_on():
 	# fails on 8746d84 at its last line (encode_root_meta() still wrote the field when given a set, which no caller gives since Task 12; the
@@ -2324,9 +2324,10 @@ def change_rows(version):
 def test_the_check_compares_the_roots_owner_mode_mtime_and_attributes_with_the_record(job, monkeypatch):
 	# fails on 68cdc43 (no root_meta_changed()): the root's own owner, mode, mtime and extended attributes against the record a version folder
 	# keeps, never its atime; read through a link to it as the record is; the attributes left out when the record says so, and counted for a
-	# 0.55.6 record, which says nothing; no difference with no record, a root that cannot be read, or while the job's last record write
-	# failed; and a difference with an undecodable record, whose batch then names the root and replaces it (from the final fix wave, FW3)
-	# (spec 8)
+	# 0.55.6 record, which says nothing; no difference with no record, or while the job's last record write failed; and a difference with
+	# an undecodable record, whose batch then names the root and replaces it (from the final fix wave, FW3), and with a root that cannot be
+	# read, whose batch then takes the locks and reads it there (from the residual pass, RP2: fails on c02712e at the last line, no
+	# difference) (spec 8)
 	from tests.test_moves_then_changes import user_xattrs_or_skip
 	user_xattrs_or_skip(job.monitor)
 	store, writes = root_meta_store(monkeypatch)
@@ -2371,7 +2372,7 @@ def test_the_check_compares_the_roots_owner_mode_mtime_and_attributes_with_the_r
 	del store[os.path.realpath(version)]
 	assert not changed()
 	store[os.path.realpath(version)] = rv.encode_root_meta(kept)
-	assert not changed(os.path.join(job.root, 'gone'))
+	assert changed(os.path.join(job.root, 'gone'))
 
 
 def test_the_check_sees_a_changed_owner_a_lost_attribute_and_a_changed_value(job, monkeypatch):
@@ -2407,8 +2408,9 @@ def test_the_check_sees_a_changed_owner_a_lost_attribute_and_a_changed_value(job
 def test_the_checks_reading_of_the_root_leaves_out_the_records_own_names_and_a_name_removed_since_its_listing(job, monkeypatch):
 	# pin: a name under trusted.reverberator. on the root (the daemon's own, as root lists them; uid 65534 cannot set one, so os.listxattr
 	# and os.getxattr give it) is no attribute of the root: not in what root_meta_now() reads, so no difference, and not a record's. A name
-	# listed and gone before its read (ENODATA) is skipped, where any other error makes the check answer no difference: a chmod the
-	# check must still see with such a name listed
+	# listed and gone before its read (ENODATA) is skipped, where any other error is a read of the root that fails (the check then answers
+	# a difference, and the batch reads the root again under the locks): no difference with such a name listed, and a chmod the check
+	# must still see
 	store, writes = root_meta_store(monkeypatch)
 	version = a_version_folder(job)
 	changed = lambda: rv.root_meta_changed(job.monitor, version, job.root)
@@ -2999,8 +3001,9 @@ def test_a_record_that_cannot_be_read_fails_the_check_under_the_locks(job, monke
 	# fails on 8746d84 (DID NOT RAISE: root_meta_changed() took any error reading the newest version's record for "no difference", and the
 	# commit then wrote the batch's reading over it, so a change between the two records was in no version's list): given the batch's
 	# reading (under the locks), an error reading the record other than "no record" (ENODATA, ENOTSUP, which is EOPNOTSUPP) is a JobFailure
-	# naming the version folder and the error. The question before the locks (no reading given) answers no difference for it: it only
-	# decides whether the batch takes the locks, and writes nothing
+	# naming the version folder and the error. The question before the locks (no reading given) answers a difference for it, so the batch
+	# takes the locks, where that read fails the attempt; it writes nothing (fails on c02712e at EIO, whose question before the locks
+	# answered no difference, so a batch with nothing else committed no differences: the residual pass's RP2)
 	store, writes = root_meta_store(monkeypatch)
 	version = a_version_folder(job)
 	assert rv.record_root_meta(job.monitor, version)
@@ -3009,7 +3012,7 @@ def test_a_record_that_cannot_be_read_fails_the_check_under_the_locks(job, monke
 	for error in (errno.ENODATA, errno.ENOTSUP, errno.EIO):
 		with monkeypatch.context() as failing:
 			failing_record_reads(failing, version, error)
-			assert not rv.root_meta_changed(job.monitor, version, job.root)
+			assert rv.root_meta_changed(job.monitor, version, job.root) is (error == errno.EIO)
 			if error != errno.EIO:
 				assert not rv.root_meta_changed(job.monitor, version, job.root, reading)
 				continue
@@ -3080,6 +3083,39 @@ def test_a_batch_of_the_roots_event_alone_whose_look_cannot_read_the_root_fails_
 	assert failed.value.reason == f"cannot read {job.monitor}'s own metadata: Input/output error; the next attempt reads it again"
 	assert callers == ['root_meta_changed', 'do_backup'] and len(versions(job)) == 1 and ROOT_CHANGED not in lines
 	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2 and lines.count(ROOT_CHANGED) == 1
+	assert change_rows(versions(job)[-1]) == [('attrib', job.monitor + '/')]
+
+
+@pytest.mark.parametrize('batch', ['the roots event', 'a full comparison'])
+@pytest.mark.parametrize('unreadable', ['the root', 'its record'])
+def test_a_batch_with_only_the_root_to_judge_that_cannot_read_the_root_or_its_record_fails_the_attempt(job, monkeypatch, poll_fast, unreadable, batch):
+	# fails on c02712e (DID NOT RAISE: the check before the locks answered no difference for a root or a record it could not read, so the
+	# batch committed no differences, and the chmod waited, named by no version, for a later batch that reads both): a chmod of the root,
+	# then a batch with nothing else to back up (the root's own event alone, or a full comparison) whose every read of the root, or of the
+	# newest version's record, fails (EIO). The check before the locks takes a read that fails for a difference, so the batch takes the
+	# locks, where the same read fails the attempt with the final fix wave's text (FW3): no version and no line of a change. Once both
+	# read, the next such batch makes the version that names the root (the residual pass, RP2)
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	v0 = versions(job)[0].path
+	os.chmod(job.monitor, a_mode_other_than(job.monitor))
+	lines = _logged_lines(monkeypatch)
+	options = {} if batch == 'a full comparison' else {'touched': rv.TouchedScopes([], [], root=True)}
+	with monkeypatch.context() as failing:
+		if unreadable == 'the root':
+			failing_root_reads(failing, job, lambda caller, n: True)
+		else:
+			failing_record_reads(failing, v0, errno.EIO)
+		with pytest.raises(rv.JobFailure) as failed:
+			run_backup(job, **options)
+	if unreadable == 'the root':
+		assert failed.value.reason == f"cannot read {job.monitor}'s own metadata: Input/output error; the next attempt reads it again"
+	else:
+		assert failed.value.reason == f"cannot read the record of {job.monitor}'s own metadata on {v0} ({rv.ROOT_META_XATTR}): Input/output error; the next attempt goes on with it"
+	assert len(versions(job)) == 1 and ROOT_CHANGED not in lines
+	assert len(run_backup(job, **options)) == 2 and lines.count(ROOT_CHANGED) == 1
 	assert change_rows(versions(job)[-1]) == [('attrib', job.monitor + '/')]
 
 

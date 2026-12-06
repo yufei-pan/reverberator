@@ -1055,12 +1055,13 @@ def test_a_file_at_4095_bytes_up_to_v8_leaves_v9_with_its_line_and_v8_keeps_it(j
 	assert read_in(versions[8], job, folder, 'f' * 100) == 'kept'
 
 
-def test_a_row_under_a_paused_inner_mount_stays_at_a_growth_as_the_pause_keeps_it(job, monkeypatch, capsys):
-	# fails on 8746d84 (Haiku s-10 1: V9 lacks the file and its row is dropped, with no line, though the pause says it keeps the folder's
-	# last backed-up contents): the deep folder's top folder is an inner disk's mount point (the mount table stood in for), and the file
-	# under it is 4,095 bytes in V0 to V9 and 4,096 in V10. The disk is unmounted before V9's batch, its folder left empty: paused. The
-	# growth scan of V9's batch (a change elsewhere) neither leaves the file out nor drops its row: V9 and its rows hold it as the pause
-	# keeps it, with no NOT BACKED UP line, as it is not past in V9
+def test_a_row_under_a_paused_inner_mount_is_left_out_at_a_growth_with_its_line(job, monkeypatch, capsys):
+	# fails on c02712e (the final fix wave's FW4 kept the row, with no line, so V10 held the file at 4,096 bytes, past the limit) and on
+	# 8746d84 (left out with no line, as the look at its place, under the bare mount point, finds nothing): the deep folder's top folder is
+	# an inner disk's mount point (the mount table stood in for), and the file under it is 4,095 bytes in V0 to V9 and 4,096 in V10. The
+	# disk is unmounted before V9's batch, its folder left empty: paused. The growth scan of V9's batch (a change elsewhere) leaves the file
+	# out as the length rule leaves any row out, with its NOT BACKED UP line whatever that look says: V9 lacks it and names it deleted, its
+	# row is dropped, V8 keeps it, and V10, the next version, holds nothing there, so nothing past the limit (spec section 1)
 	from tests.test_inner_mounts import _fake_mounts
 	from tests.test_restore_lock import _logged_lines
 	top = 'd' * 200
@@ -1073,11 +1074,16 @@ def test_a_row_under_a_paused_inner_mount_stays_at_a_growth_as_the_pause_keeps_i
 	capsys.readouterr()
 	lines = _logged_lines(monkeypatch)
 	versions = backup(job, ('a', 'modify'))
-	out = capsys.readouterr()
 	assert f'Inner mounts not mounted, keeping their last backed-up contents: {top}/' in lines
-	assert len(versions) == 10 and read(os.path.join(versions[-1], 'a')) == 'a9' and not_backed_up_in(out.out + out.err) == {}
-	assert tracked(job, rel_of(job, file)) and read_in(versions[-1], job, folder, 'f' * 100) == 'kept'
+	assert not_backed_up(capsys) == {file: [LEFT_OUT]} and not tracked(job, rel_of(job, file))
+	assert len(versions) == 10 and read(os.path.join(versions[-1], 'a')) == 'a9' and listed(versions[-1], job, folder) == []
 	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+	row = rv.path_changes(rv.list_versions(job.job_vault)[-1].change_list, file).row
+	assert row is not None and row.event == 'delete'
+	write(os.path.join(job.monitor, 'a'), 'a10')
+	versions = backup(job, ('a', 'modify'))
+	assert len(versions) == 11 and read(os.path.join(versions[-1], 'a')) == 'a10' and listed(versions[-1], job, folder) == []
+	assert not_backed_up(capsys) == {}
 
 
 @pytest.mark.parametrize('error, line', [(errno.EIO, True), (errno.ENOENT, False), (errno.ENOTDIR, False)])

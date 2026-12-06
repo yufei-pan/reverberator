@@ -3204,7 +3204,7 @@ def test_a_record_at_the_settle_that_fails_between_its_two_renames_fails_the_att
 
 
 @pytest.mark.parametrize('error', [errno.EIO, errno.ENOENT, errno.ENAMETOOLONG, errno.EACCES], ids=['EIO', 'ENOENT', 'ENAMETOOLONG', 'EACCES'])
-def test_the_settles_look_at_a_folder_of_the_version_that_fails_fails_the_attempt(tmp_path, monkeypatch, error):
+def test_the_settles_look_at_a_folder_of_the_version_fails_the_attempt_on_eio_and_passes_over_no_real_folder(tmp_path, monkeypatch, error):
 	# fails on 8746d84 at EIO (the final review's S2; DID NOT RAISE: the settle's is_real() took any error of its lstat for "no real folder",
 	# and the folder got no times and no line): the settle's look at the version's folder d fails otherwise than as an absence, a path
 	# past the limit or a folder on the way it cannot search: a VersionLookError naming it, which fails the attempt (spec 7). ENOENT (a race:
