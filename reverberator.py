@@ -14481,7 +14481,7 @@ class WrittenFolders:
 		otherwise than as an absence, a path past the limit or a folder on the way it cannot search is a VersionLookError, and a record in the version before that fails once it
 		has begun to change it (TreeWriter.unfold()'s exchange) a JobFailure: both fail the attempt, never logged as a folder's times
 		that failed, as the batch would commit what the look did not see, or an older version missing what the record moved. Any
-		other error of that record, before its exchange (its listing of the tree's folder failing partway through, or a look at an
+		other OSError of that record, before its exchange (its listing of the tree's folder failing partway through, or a look at an
 		entry listed), leaves the version before as it was: for a folder given its times it is logged as the folder's times that
 		failed, and the batch goes on, the folder keeping the times the replay left it; for one given all of its metadata it is
 		raised.
@@ -14685,8 +14685,8 @@ def root_meta_changed(monitor_path:str, version_path:str, job_vault:str, now:Roo
 	the root should it work; nothing is written from this answer. It is also False while the job's last record could not be kept
 	(ROOT_META_TROUBLE 'failed': record_root_meta() could not write it, or read the root for it; keyed by monitor_path and job_vault as
 	record_root_meta() keys it): the newest record is then older than the root for that reason alone, so a batch with nothing else to
-	back up does not go for the locks: such batches make at most one version each time the record stops being kept (a write that
-	works again ends that, and a later failure starts it anew). A batch
+	back up does not go for the locks: such batches make at most one version each daemon run (the trouble is kept in memory only), and
+	one more each time a write that worked fails again. A batch
 	that has a reading is past that: one that reached the locks with entries, which the look may all drop, makes its version when its
 	reading differs, and the version whose write works again names the root. Costs one getxattr of the record and its decoding, and with
 	no reading given one lstat and the root's attribute names and values.

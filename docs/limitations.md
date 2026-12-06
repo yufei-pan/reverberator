@@ -1193,8 +1193,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   error writing trusted.reverberator.root other than no room: EIO, a quota, say), commits a version whose change list is
   empty: it changes nothing, its record is the version before's, and it names nothing, with the record's error line
   (`Cannot keep the metadata of <folder> on <version folder>: <error>; ...`), said once while it lasts. At most one such
-  version each time the record stops being kept, as the check before the locks takes a job whose record could not be kept
-  as unchanged until a write of it works again (a later failure then makes one more).
+  version each daemon run, as the check before the locks takes a job whose record could not be kept as unchanged until a
+  write of it works again (that trouble is kept in memory only, so a restart makes one more), and one more each time a write
+  that worked fails again.
   Reasoned from the code (`do_backup()`'s prunes run before its commit writes the record), not run.
 - **Why:** found by round 0.55.7's final review (Haiku s-7 3, s-8 2, s-15 1), outside its spec's tests; a record that cannot
   be written is a vault disk failing or full.

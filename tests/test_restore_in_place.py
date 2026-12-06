@@ -3002,7 +3002,7 @@ def test_a_record_that_cannot_be_read_fails_the_check_under_the_locks(job, monke
 	# commit then wrote the batch's reading over it, so a change between the two records was in no version's list): given the batch's
 	# reading (under the locks), an error reading the record other than "no record" (ENODATA, ENOTSUP, which is EOPNOTSUPP) is a JobFailure
 	# naming the version folder and the error. The question before the locks (no reading given) answers a difference for it, so the batch
-	# takes the locks, where that read fails the attempt; it writes nothing (fails on c02712e at EIO, whose question before the locks
+	# takes the locks, where that read fails the attempt (fails on c02712e at EIO, whose question before the locks
 	# answered no difference, so a batch with nothing else committed no differences: the residual pass's RP2)
 	store, writes = root_meta_store(monkeypatch)
 	version = a_version_folder(job)
