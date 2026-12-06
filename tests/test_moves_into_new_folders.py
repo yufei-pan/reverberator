@@ -1,10 +1,10 @@
 '''
 A folder or file moved into a folder made in the same batch reaches the backup as that folder's create and its source's delete: an
-unchanged file of such a move is linked to its old copy, a changed one copied (the no-copy move), and every batch of such moves ends
-as the tree, driven through the real watchFolder on real inotify: hand-built events are why 0.55 and before went wrong here with
-nobody seeing it. (0.55.1 tried to record such a move as a move and gave it up: each way of pairing it found another order of events
-that kept wrong bytes; the no-copy move pairs no events: it finds the old copy by the name of the batch's delete and compares every
-byte.) Each batch runs as the backuper runs it: collapsed, replayed, compared with what it touched.
+unchanged file of such a move that kept its name is linked to its old copy, a changed one copied (the no-copy move), and every batch
+of such moves ends as the tree, driven through the real watchFolder on real inotify: hand-built events are why 0.55 and before went
+wrong here with nobody seeing it. (0.55.1 tried to record such a move as a move and gave it up: each way of pairing it found another
+order of events that kept wrong bytes; the no-copy move pairs no events: it finds the old copy by the name of the batch's delete and
+compares every byte.) Each batch runs as the backuper runs it: collapsed, replayed, compared with what it touched.
 '''
 import contextlib
 import ctypes
@@ -360,8 +360,10 @@ def test_a_batch_of_moves_into_new_folders_ends_as_the_tree(session, job, tmp_pa
 	assert version_view(job) == live_view(job)
 
 
-# its_own_old_place: the real watcher's batch holds one delete of big and no move, and the verification's copy of the new big links
-# each file below big/big by that name (big/big/a's second part), to the file's own old copy
+# its_own_old_place: mkdir big makes big new to the batch, so the real watcher discards the MOVED_TO of mv x big/big (or never gets
+# it) and x's move-out expires into its delete: the batch collapses to one delete of big, with no move and no create. the replay
+# deletes big, the verification copies the new big it finds in the tree, and each file below big/big is linked by the name big
+# (big/big/a's second part; its first gives the file's own path) to its own old copy
 LINKS = {   # shape: (rels linked, each to its old rel; rels copied)
 	'folder': ({'n/big/a': 'big/a', 'n/big/sub/b': 'big/sub/b'}, ()), 'file': ({'n/f.txt': 'f.txt'}, ()),
 	'nested': ({'p/q/r/big/a': 'big/a', 'p/q/r/big/sub/b': 'big/sub/b'}, ()), 'file_renamed': ({}, ('n/renamed',)),
@@ -658,12 +660,15 @@ def test_a_folder_renamed_twice_in_a_new_folder_before_the_walk_lists_it_keeps_i
 	# landed. in a new folder the folder is copied, its changed file among it, as it landed under a name (app) no delete of the batch
 	# gives; keep's k, moved in under its own name, is linked
 	one = session(TWICE_TREE)
+	inodes = inodes_of(job)
 	with one.unread():
 		for step in TWICE_SHAPES[name]:
 			one.apply(step)
 	batch = one.take()
 	one.back_up(batch)
 	assert version_view(job) == live_view(job), [(e.event, os.path.relpath(e.path, job.monitor)) for e in batch if '.probe' not in e.path]
+	if ('mkdir', 'n') in TWICE_SHAPES[name]:
+		assert_linked_and_copied(job, inodes, {'n/keep/k': 'keep/k'}, ('n/keep/app/a', 'n/keep/app/sub/b'))
 
 
 def test_a_folder_moved_into_a_new_folder_from_the_place_a_folder_once_left_the_tree_from_keeps_its_changed_bytes(session, job, tmp_path, monkeypatch):
@@ -705,6 +710,7 @@ def test_another_folders_move_out_among_a_folders_rename_events_is_never_its_mov
 	one = session({**SEED, 'other/y/z': 'z' * 100})
 	before = version_view(job)
 	previous = latest_version(job).path
+	inodes = inodes_of(job)
 	real_read, flags = rv.inotify_simple.INotify.read, rv.inotify_simple.flags
 	waiting, go = threading.Event(), threading.Event()
 	def read(inotify, *args, **kwargs):
@@ -727,6 +733,7 @@ def test_another_folders_move_out_among_a_folders_rename_events_is_never_its_mov
 	assert moves == []
 	one.back_up(batch)
 	assert_held_as_the_tree(job, before, previous)
+	assert_linked_and_copied(job, inodes, {'n/big/a': 'big/a', 'n/big/sub/b': 'big/sub/b'})
 	written_after(one, job, 'n/big/after')
 
 
@@ -736,6 +743,7 @@ def test_a_write_kept_at_its_size_and_mtime_in_a_folder_the_walk_found_moved_in_
 	# set back), is in the version: its events are discarded until the replay runs, whose compare of every byte copies the written
 	# file; the rest is linked
 	one = session({**SEED, 'big/a': 'A' * 4096 + TAIL})
+	inodes = inodes_of(job)
 	new, big = os.path.join(job.monitor, 'a'), os.path.join(job.monitor, 'big')
 	real = rv.iter_tree_entries
 	def walk(path, *args, **kwargs):
@@ -756,6 +764,7 @@ def test_a_write_kept_at_its_size_and_mtime_in_a_folder_the_walk_found_moved_in_
 	assert not [e for e in batch if e.event == 'move']
 	one.back_up(batch)
 	assert version_view(job) == live_view(job)
+	assert_linked_and_copied(job, inodes, {'a/b/big/sub/b': 'big/sub/b'}, ('a/b/big/a',))
 
 
 @pytest.mark.parametrize('into', ['m/big', 'm/s/big'])
@@ -880,16 +889,19 @@ def test_a_folder_moved_into_a_folder_from_outside_before_its_subfolder_is_liste
 def test_a_move_out_waiting_at_the_place_a_folder_is_moved_to_is_its_delete_first(session, job, tmp_path):
 	# n/big leaves the tree and n is renamed away, a new n is made and big moved into it, before the watcher reads any: the move-out
 	# of the old n/big waits for a pair, and its delete, expiring after the folder landed on that name, must not remove the one that
-	# landed there (copied: the batch deletes two entries named big, so the name points two ways)
+	# landed there. that one is copied: mv n n_old, read with its pair in one read, is one move, so the old n/big's delete lies under no
+	# other delete and names big, as big's own delete does, and the name points two ways
 	one = session({**SEED, 'n/big/old': 'old'})
 	before = version_view(job)
 	previous = latest_version(job).path
+	inodes = inodes_of(job)
 	with one.unread():
 		os.rename(os.path.join(job.monitor, 'n', 'big'), tmp_path / 'oldbig')
 		one.run([('mv', 'n', 'n_old'), ('mkdir', 'n'), ('mv', 'big', 'n/big')], 'at_once')
 	batch = one.take()
 	one.back_up(batch)
 	assert_held_as_the_tree(job, before, previous)
+	assert_linked_and_copied(job, inodes, {}, ('n/big/a', 'n/big/sub/b'))
 
 
 def test_a_folder_found_moved_in_takes_its_unwatched_subfolder_off_the_old_path(session, job, monkeypatch):
@@ -972,6 +984,7 @@ def test_a_take_and_its_copy_between_the_mv_and_its_read(session, job):
 			batch = one.queue.take()
 		one.flag.clear()
 		one.back_up(batch)
+	assert_linked_and_copied(job, inodes, {}, ('n/big/a', 'n/big/sub/b'))
 	one.apply(('write', 'n/big/z', 'z'))
 	one.back_up_next()
 	assert version_view(job) == live_view(job)
@@ -1048,7 +1061,8 @@ def test_a_batch_read_before_the_first_version_is_right(job, poll_fast, monkeypa
 
 @pytest.mark.parametrize('timing', TIMINGS)
 def test_on_a_filesystem_with_no_exchange(session, job, monkeypatch, timing):
-	# the reach on two renames: big's files and f.txt are linked to their old copies, n/big/z, new, copied
+	# a vault whose filesystem has no RENAME_EXCHANGE (rename_exchange() refused, as on NFS): its writer records by two renames, and the
+	# no-copy move links as it does on one: big's files and f.txt are linked to their old copies; n/big/z, new, is copied
 	tried = []
 	def no_exchange(*args):
 		tried.append(args)

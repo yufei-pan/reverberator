@@ -482,16 +482,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a host mounts a vault or monitored disk that way.
 - **Approved:** 2026-10-29, the user's choice "Revert it, known limitation (Recommended)".
 
-### A move into its own old place is copied whole
+### A move into its own old place can be copied whole
 
 - **Kind:** known limitation.
-- **What the operator sees:** an entry moved into a new folder made at its own old place in one batch (`mv D x; mkdir D;
-  mv x D/D`, or `mv site site.old; mv site.new site; mv site.old site/old`) logs one warning, `Not renaming … to …: its new
-  place is inside its old one in the version; copying it instead`, and is copied: the next version holds full copies of
-  its files in full, so a big folder costs its full size in the vault once. In the swap shape the
-  folder that took its old place (site.new) is copied whole too, as the copy replaces all of the version's `site`: both
-  folders cost their size once, unless the replacing one was made in that batch (then it is copied anyway). The result is
-  right.
+- **What the operator sees:** an entry moved in one batch into a folder that took its old place by a rename (`mv site
+  site.old; mv site.new site; mv site.old site/old`) logs one warning, `Not renaming … to …: its new place is inside its old
+  one in the version; copying it instead`, and is copied: the next version holds full copies of its files in full, so a big
+  folder costs its full size in the vault once. The folder that took its old place (site.new) is copied whole too, as the
+  copy replaces all of the version's `site`: both folders cost their size once, unless the replacing one was made in that
+  batch (then it is copied anyway, and the batch, which reaches the backup as that folder's create, logs no warning).
+  Moved into a folder made there instead (`mv D x; mkdir D; mv x D/D`), the entry reaches the backup as D's delete, with no
+  warning, and from 0.55.8 each of its unchanged regular files is hard-linked from its old copy; only a batch taken in the
+  instant the watcher reads its first rename gives it the warning and the whole copy. The result is right.
 - **Why:** the version can never rename an entry into itself; keeping the links needs a replay that parks the entry under
   a temporary name and places it after the entries that make its new folder, a larger change for a shape never seen in
   the live logs.

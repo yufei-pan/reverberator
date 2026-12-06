@@ -12,6 +12,7 @@ rows_match_vault(), the row oracle, reads the rows' names and tail hashes with t
 its formats; nothing else here does.
 '''
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -168,9 +169,16 @@ def landing(job_vault: str, folder_name: str, rel: str, backward: bool = None):
 
 
 def xattrs_of(path: str, skip_prefix: str = None) -> tuple:
+	'''
+	The extended attributes of path itself, never followed, sorted. A filesystem without them (ENOTSUP, or ENOSYS as mergerfs with
+	xattr=nosys gives) has none, as reverberator's xattr_names() reads it; any other error of the list is raised, so a list that
+	cannot be read never reads as none.
+	'''
 	try:
 		names = os.listxattr(path, follow_symlinks=False)
-	except OSError:
+	except OSError as e:
+		if e.errno not in (errno.ENOTSUP, errno.ENOSYS):
+			raise
 		return ()
 	return tuple(sorted((name, os.getxattr(path, name, follow_symlinks=False)) for name in names
 		if skip_prefix is None or not name.startswith(skip_prefix)))
