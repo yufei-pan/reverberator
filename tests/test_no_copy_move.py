@@ -2,14 +2,18 @@
 P3, the no-copy move into a new folder (spec docs/superpowers/specs/2026-11-23-no-copy-move-design.md): a file the replay is about to
 copy is linked from its old copy only while the version before alone holds it, its bytes and metadata compared equal; else it is
 copied as before. These are the writer's and the size books' side of it (spec section 5): BatchSizes.alone() and linked(),
-TreeWriter.link_kept(), finish_copies() placing a link already made.
+TreeWriter.link_kept(), finish_copies() placing a link already made; and which old copy is looked at (spec section 2): released_names()
+and old_copy().
 '''
 import errno, os, shutil, stat, time
+from collections import deque
+from types import SimpleNamespace                       # old_copy()'s test below builds a key with it; Task 4's helpers use it too
 
 import pytest
 
 import reverberator as rv
 from tests import harness
+from tests.crash_batches import raw_events
 
 pytestmark = pytest.mark.unit
 
@@ -69,6 +73,38 @@ def monitored_as_kept(writer, kept_rel, path) -> str:
 	'''path, a monitored file made to hold the bytes, mode and times of the previous version's file at kept_rel (shutil.copy2()): link_kept()'s caller compared the two equal first.'''
 	os.makedirs(os.path.dirname(path), exist_ok=True)
 	shutil.copy2(writer.kept_path(kept_rel), path)
+	return path
+
+
+def entries(m, events) -> dict:
+	'''Backup entries as change_events_to_backup_entries() gives them (a folder's path ends with /), from events as raw_events() takes
+	them, (is_dir, event, rel, moved_from rel or None), the paths under the monitored folder m.'''
+	return rv.change_events_to_backup_entries(deque(raw_events(m, events)), m)
+
+
+def deletes(m, *rels) -> dict:            # a rel ending with / is a folder
+	return entries(m, [(rel.endswith('/'), 'delete', rel.rstrip('/'), None) for rel in rels])
+
+
+def per_row_deletes_of(m, folder, files, subfolders=()) -> dict:
+	'''A full comparison's deletes of a folder it did not see: the folder, each file and each subfolder, as one entry a row.'''
+	return entries(m, [*((False, 'delete', rel, None) for rel in files), *((True, 'delete', rel, None) for rel in subfolders), (True, 'delete', folder, None)])
+
+
+def moved(m, to, from_, is_dir=True) -> dict:
+	return entries(m, [(is_dir, 'move', to, from_)])
+
+
+SAME_MTIME_NS = 1_700_000_000_000_000_000
+
+
+def made(top, rel, text='same') -> str:
+	'''A file at top/rel, its folders made, holding text, its mtime_ns SAME_MTIME_NS: the files of one test then differ in no field old_copy() reads (st_size, st_mtime_ns, st_mode, st_uid, st_gid).'''
+	path = os.path.join(top, rel)
+	os.makedirs(os.path.dirname(path), exist_ok=True)
+	with open(path, 'w') as f:
+		f.write(text)
+	os.utime(path, ns=(SAME_MTIME_NS, SAME_MTIME_NS))
 	return path
 
 
@@ -262,3 +298,55 @@ def test_a_finished_link_is_placed_and_one_whose_folder_became_a_link_is_left(tm
 	finally:
 		manifest.rollback()
 		manifest.close()
+
+
+def test_released_names_keeps_the_top_most_deletes_by_their_last_name(tmp_path):     # FAILS: no released_names()
+	m = str(tmp_path)
+	assert rv.released_names(per_row_deletes_of(m, 'P/big', ['P/big/a', 'P/big/sub/b'], ['P/big/sub']), m) == {'big': 'P/big'}
+	assert rv.released_names(deletes(m, 'f.txt', 'd/'), m) == {'f.txt': 'f.txt', 'd': 'd'}
+	assert rv.released_names(deletes(m, 'x/src', 'y/src'), m) == {'src': None}
+	assert rv.released_names(deletes(m, 'e', 'e/'), m) == {'e': 'e'}        # a file's and a folder's delete at one path: one old place, no ambiguity
+	assert rv.released_names({**moved(m, 'y', 'd/g'), **deletes(m, 'd/')}, m) == {}        # mv d/g y; rm -r d
+	assert rv.released_names({**moved(m, 'b', 'a'), **deletes(m, 'a')}, m) == {}           # a delete at a move's source
+
+
+def test_old_copy_finds_the_file_below_the_deleted_entry_of_its_name(tmp_path, monkeypatch):     # FAILS: no old_copy()
+	version = str(tmp_path / 'version')
+	for rel in ('P/big/sub/a', 'big/sub/a', 'top.iso', 'notes'):
+		made(version, rel)
+	st = os.lstat(made(str(tmp_path), 'monitored'))                         # the monitored file: the same five fields as each file of the version
+	assert rv.old_copy({'big': 'P/big'}, 'P/new/big/sub/a', st, version) == 'P/big/sub/a'
+	assert rv.old_copy({'big': 'P/big'}, 'Q/n/big/sub/a', st, version) == 'P/big/sub/a'     # another parent
+	assert rv.old_copy({'big': 'big'}, 'a/b/big/sub/a', st, version) == 'big/sub/a'         # mkdir -p a/b
+	assert rv.old_copy({'top.iso': 'top.iso'}, 'n/top.iso', st, version) == 'top.iso'       # a moved file
+	assert rv.old_copy({'big': 'big'}, 'r/big/sub/a', st, version) == 'big/sub/a'           # unpacked elsewhere
+	for field, value in (('st_size', st.st_size + 1), ('st_mtime_ns', st.st_mtime_ns + 1), ('st_mode', st.st_mode ^ 0o001),
+			('st_uid', st.st_uid + 1), ('st_gid', st.st_gid + 1)):      # a key that differs in each of its five fields
+		five = {name: getattr(st, name) for name in ('st_size', 'st_mtime_ns', 'st_mode', 'st_uid', 'st_gid')}
+		assert rv.old_copy({'big': 'big'}, 'n/big/sub/a', SimpleNamespace(**{**five, field: value}), version) is None, field
+	assert rv.old_copy({'big': 'P/big'}, 'n/other/a', st, version) is None                   # a renamed move: no part of the path holds the name
+	assert rv.old_copy({'big': None}, 'n/big/sub/a', st, version) is None                    # ambiguous
+	assert rv.old_copy({'big': 'P/big'}, 'n/big/missing', st, version) is None               # no file below the entry: ENOENT is "not there"
+	assert rv.old_copy({'d': 'd'}, 'd/f', st, version) is None                               # the old path is the new one
+	assert rv.old_copy({'notes': 'notes'}, 'n/notes/x', st, version) is None                 # a deleted file's name as a folder of the new path
+	os.symlink('big', os.path.join(version, 'L'))
+	os.symlink('top.iso', os.path.join(version, 'ln'))
+	assert rv.old_copy({'big': 'L'}, 'n/big/sub/a', st, version) is None                     # the old path through a symlink to a folder
+	assert rv.old_copy({'top.iso': 'ln'}, 'n/top.iso', st, version) is None                  # the old path a symlink
+	real_lstat, reached = os.lstat, []
+	def failing(path_ending):                                               # os.lstat answering EIO for the one path
+		def lstat(path, *args, **kwargs):
+			if path == os.path.join(version, path_ending):
+				reached.append(path)
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+			return real_lstat(path, *args, **kwargs)
+		return lstat
+	monkeypatch.setattr(os, 'lstat', failing('P/big/sub/a'))
+	with pytest.raises(OSError) as raised:                                  # raised, not caught: the copy step chooses the copy for it
+		rv.old_copy({'big': 'P/big'}, 'n/big/sub/a', st, version)
+	assert reached and raised.value.errno == errno.EIO
+	reached.clear()
+	monkeypatch.setattr(os, 'lstat', failing('P/big'))
+	with pytest.raises(rv.VersionLookError):                                # the strict look at a folder above it (0.55.7)
+		rv.old_copy({'big': 'P/big'}, 'n/big/sub/a', st, version)
+	assert reached

@@ -8910,6 +8910,78 @@ def prepare_backup_entries_for_replay(backup_entries:dict) -> OrderedDict:
 	'''Prune redundant child ops under dir creates, then order for safe replay.'''
 	return order_backup_entries_for_replay(prune_entries_covered_by_dir_creates(backup_entries))
 
+def released_names(backup_entries:dict, monitor_path:str) -> dict:
+	'''
+	The names old_copy() looks up (no-copy move spec, section 2): {last name: rel} of the batch's delete entries that lie under no
+	other delete and at or above no move's source_path, a rel as os.path.relpath() gives it from monitor_path (a folder's without
+	its trailing /); a name two of them share maps to None, "ambiguous", and gives no old copy (both are copied, as before).
+
+	A delete names what left the tree, and its record put that into the version before at the same path, where old_copy() looks. One
+	under another adds no old place (a full comparison lists a delete for each row it did not see, so a moved folder is one name however
+	many rows it had). One at or above a move's source can replay behind that move ( mv d/g y; rm -r d, order_backup_entries_for_replay()'s
+	exception ), so it gives no name whichever way it replays. Two passes, no sort: the first takes the deletes' rels and every folder at
+	or above a move's source, the second keeps a delete by set lookups of the folders above it: the cost is the depth of each delete and move.
+
+	Examples:
+		>>> sorted(released_names(OrderedDict([('/m/P/big/a', BackupEntryValues('t', 'delete', None)),
+		...     ('/m/P/big/', BackupEntryValues('t', 'delete', None)), ('/m/x/src', BackupEntryValues('t', 'delete', None)),
+		...     ('/m/y/src/', BackupEntryValues('t', 'delete', None)), ('/m/e', BackupEntryValues('t', 'move', '/m/d/g')),
+		...     ('/m/d/', BackupEntryValues('t', 'delete', None))]), '/m').items())
+		[('big', 'P/big'), ('src', None)]
+	'''
+	# the deletes' rels, a file's and a folder's at one path one rel, and each move source's rel with every folder above it
+	deleted, blocked = set(), set()
+	for path, values in backup_entries.items():
+		if values.event == 'delete':
+			deleted.add(os.path.relpath(path, monitor_path))
+		elif values.event == 'move':
+			folder = os.path.relpath(values.source_path, monitor_path)
+			# the folders above one already taken are taken too
+			while folder and folder not in blocked:
+				blocked.add(folder)
+				folder = folder.rpartition('/')[0]
+	names = {}
+	for rel in deleted:
+		if rel in blocked:
+			continue
+		folder = rel.rpartition('/')[0]
+		while folder and folder not in deleted:
+			folder = folder.rpartition('/')[0]
+		if folder:
+			# under another delete
+			continue
+		name = rel.rpartition('/')[2]
+		names[name] = None if name in names else rel
+	return names
+
+def old_copy(names:dict, rel:str, st, version_path:str) -> 'str | None':
+	'''
+	The rel of the old copy in version_path (the version before) that the monitored file at rel may be linked from (no-copy move spec,
+	section 2), or None. For each part of rel that names a delete in names (released_names()), outermost first, the old path is that
+	delete's rel followed by the parts after the name: P/new/big/sub/a, with big the name of the deleted P/big, gives P/big/sub/a; a
+	moved file is the entry itself, n/top.iso giving top.iso. An ambiguous name (None), and an old path equal to rel, are passed
+	over. The first old path whose folders are real (real_folders_to(), strict) and whose own lstat() is a regular file with st's
+	size, mtime (ns), mode, owner and group is returned: st is read for those five fields only. ENOENT and ENOTDIR of the old path are
+	"not there"; any other error of a look is raised, the old path's OSError or the folder look's VersionLookError, never taken for
+	"not there" or "there" (spec 1, item 7): each caller takes either as no old copy, as a copy.
+	'''
+	parts = rel.split('/')
+	for i, part in enumerate(parts):
+		deleted = names.get(part)
+		if deleted is None:
+			continue
+		old = '/'.join([deleted, *parts[i + 1:]])
+		if old == rel or not real_folders_to(version_path, old, strict=True):
+			continue
+		try:
+			found = os.lstat(os.path.join(version_path, old))
+		except (FileNotFoundError, NotADirectoryError):
+			continue
+		if stat.S_ISREG(found.st_mode) and (found.st_size, found.st_mtime_ns, found.st_mode, found.st_uid, found.st_gid) == (
+				st.st_size, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid):
+			return old
+	return None
+
 # the longest path Linux takes, in bytes: PATH_MAX, 4,096 with its terminating NUL, whatever the filesystem
 PATH_LIMIT = 4095
 # what partial_copy_path() adds to its folder's path: a slash, a dot, 32 hex digits and PARTIAL_COPY_SUFFIX
