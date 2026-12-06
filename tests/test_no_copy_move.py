@@ -251,7 +251,7 @@ def test_alone_answers_for_each_kind_of_record(tmp_path, monkeypatch, kind, pool
 	assert paths_sharing_an_inode(job_vault, V1) == paths_sharing_an_inode(job_vault, V2) == []
 
 
-def test_paths_sharing_an_inode_gives_each_group_of_names_of_one_inode(tmp_path):
+def test_paths_sharing_an_inode_gives_each_group_of_names_of_one_inode(tmp_path, monkeypatch):
 	# FAILS: ImportError of paths_sharing_an_inode (the base's tests/vault_oracle.py has none)
 	from tests.vault_oracle import paths_sharing_an_inode
 	writer, job_vault, _ = a_writer(tmp_path, {'d/x': 'x', 'y': 'y'})
@@ -261,6 +261,18 @@ def test_paths_sharing_an_inode_gives_each_group_of_names_of_one_inode(tmp_path)
 	os.link(writer.path('y'), writer.path('a'))
 	assert paths_sharing_an_inode(job_vault, V2) == [('a', 'c', 'y'), ('d/x', 'w')]      # each group sorted, the groups sorted
 	assert paths_sharing_an_inode(job_vault, V1) == []
+	# V1's link y with no text to read (an f2fs link whose text missed the checkpoint answers ENOENT): read as a user's link, on its own
+	# inode, it may be a daemon link to a shared inode, so a look that failed, never "no sharing"
+	unreadable, real_readlink = os.path.join(job_vault, V1, 'y'), os.readlink
+	assert os.path.islink(unreadable)
+	def readlink(path, *args, **kwargs):
+		if os.fspath(path) == unreadable:
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+		return real_readlink(path, *args, **kwargs)
+	with monkeypatch.context() as patch:
+		patch.setattr(os, 'readlink', readlink)
+		with pytest.raises(ValueError, match=r"\['y'\]"):
+			paths_sharing_an_inode(job_vault, V1)
 	os.remove(writer.path('y'))                           # V1's forward link to y leads nowhere now: a look that failed, never "no sharing"
 	with pytest.raises(ValueError, match=r"\['y'\]"):
 		paths_sharing_an_inode(job_vault, V1)
