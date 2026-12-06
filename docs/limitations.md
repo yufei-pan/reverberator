@@ -936,16 +936,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   place of copies: ...`). An unchanged move linked so is expected to cost about what a move into an existing folder costs
   (under 0.1 MB for a 100 MB folder of 1,000 files), and with a size limit the estimate charges nothing for its files, so
   it prunes nothing for them. Still copied, with no line: an entry renamed in the move (`mv big new/other`); two entries of
-  one name deleted in one batch; an entry moved out of a folder the same batch deletes (`mkdir n; mv a/big n/; rm -r a`);
-  a file changed in the move's batch (its contents, mode, owner, group, mtime or an extended attribute); a file made in
-  the batch and then moved, unless it is the same as the file the rule above finds (`cp -p big tmp; rm big; mv tmp n/big`
-  links it); a tree deleted and unpacked again at its own place (each file copied over its old copy, as any change); every
-  file of the move when its old place leaves the version after the copy (a batch the maximum delay takes while the
-  move-out still waits for its pair, a move landing in the instant a batch is taken, or a folder moved into a new folder
-  after a move out of it in the same batch, `mv d/g y; mkdir n; mv d n/d`), or in a batch cut before
-  its commit and finished at the next start; the second of two new files that match one removed file; and, on a vault
-  that refuses hard links or whose filesystem keeps other metadata than the monitored file has (an extended attribute it
-  refuses or sets itself, an owner it cannot keep), every such file. Such a copy costs its size (a 100 MB file 100.11
+  one name deleted in one batch; an entry moved or copied out of a folder the same batch deletes
+  (`mkdir n; mv a/big n/; rm -r a`); a file changed in the move's batch (its contents, mode, owner, group, mtime or an
+  extended attribute); a file made in the batch and then moved, unless it is the same as the file the rule above finds
+  (`cp -p big tmp; rm big; mv tmp n/big` links it); a tree deleted and unpacked again at its own place (each file copied
+  over its old copy, as any change); every file of the move when its old place leaves the version after the copy (a batch
+  the maximum delay takes while the move-out still waits for its pair, a move landing in the instant a batch is taken, or a
+  folder moved into a new folder after a move out of it in the same batch, `mv d/g y; mkdir n; mv d n/d`), or in a batch
+  cut before its commit and finished at the next start; the second of two new files that match one removed file; and, on a
+  vault that refuses hard links or whose filesystem keeps other metadata than the monitored file has (an extended attribute
+  it refuses or sets itself, an owner it cannot keep), every such file. Such a copy costs its size (a 100 MB file 100.11
   MB), and with a size limit it can prune older versions to make room, as on 0.55.7, where every such move is copied.
 - **Why:** the watcher drops the events in a folder made during the batch until the batch's copy of that folder runs, the
   move's arrival with them, and a program's `mkdir` and `rename`, one right after the other, leave no moment in which the

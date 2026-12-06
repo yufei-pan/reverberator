@@ -1720,9 +1720,9 @@ def test_a_vault_that_refuses_links_copies_the_rest_without_a_compare(job, monke
 
 
 @pytest.mark.parametrize('code', [errno.EXDEV, errno.EMLINK])
-def test_a_link_refused_for_one_file_leaves_the_others_their_compares(job, monkeypatch, code):
-	# FAILS: the compares() spy sees 0 calls on the base. EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file: each file is
-	# compared, 3 compares, and copied
+def test_a_link_refused_file_by_file_leaves_each_file_its_compare(job, monkeypatch, code):
+	# FAILS: the compares() spy sees 0 calls on the base. EXDEV (a pool's disks) and EMLINK (one file's limit) refuse one file's link and
+	# leave links_refused False, so the stand-in, which refuses every link, refuses each file in turn: each is compared, then copied, 3 compares
 	assert refused_links(job, monkeypatch, code) == 3
 
 
@@ -2021,10 +2021,11 @@ def test_a_roll_forward_links_nothing(job, monkeypatch):
 
 
 def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatch):
-	# pin: spec 4 step 2. A batch with names (big deleted, n/ created holding it) and a new file fresh.txt whose path holds no name:
-	# copy_or_link() makes no lstat of fresh.txt (an os.lstat stand-in counts those whose caller is copy_or_link()), as in the same batch
-	# whose names are none (rv.released_names() answering {}), in another job; the first batch's names are not empty, the second's
-	# stand-in was asked, and the lstat that copy_path() and the rest make of fresh.txt is the same in both
+	# FAILS: the base's do_backup() never asks rv.released_names(), so its stand-in is not asked (len(asked) == 1). Spec 4 step 2. A
+	# batch with names (big deleted, n/ created holding it) and a new file fresh.txt whose path holds no name: copy_or_link() makes no
+	# lstat or stat of fresh.txt (os.lstat and os.stat stand-ins count those whose caller is copy_or_link()), as in the same batch whose
+	# names are none (rv.released_names() answering {}), in another job; the first batch's names are not empty, the second's stand-in
+	# was asked, and the lstat that copy_path() and the rest make of fresh.txt is the same in both
 	import sys
 	counts = []
 	for names in (True, False):
@@ -2032,18 +2033,23 @@ def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatc
 		first_version(one, {'big/a': os.urandom(5000)})
 		mv(one, 'big', 'n/big')
 		put(one.monitor, 'fresh.txt', b'fresh')
-		fresh, looks, own, real, asked, real_names = at(one, 'fresh.txt'), [], [], os.lstat, [], rv.released_names
+		fresh, looks, own, real, real_stat, asked, real_names = at(one, 'fresh.txt'), [], [], os.lstat, os.stat, [], rv.released_names
 		def lstat(path, *args, **kwargs):
 			if path == fresh:
 				looks.append(path)
 				if sys._getframe(1).f_code.co_name == 'copy_or_link':
 					own.append(path)
 			return real(path, *args, **kwargs)
+		def stat_(path, *args, **kwargs):
+			if path == fresh and sys._getframe(1).f_code.co_name == 'copy_or_link':
+				own.append(path)
+			return real_stat(path, *args, **kwargs)
 		def released(*args):
 			asked.append(real_names(*args) if names else {})
 			return asked[-1]
 		with monkeypatch.context() as patch:
 			patch.setattr(os, 'lstat', lstat)
+			patch.setattr(os, 'stat', stat_)
 			patch.setattr(rv, 'released_names', released)
 			assert attempt_events(one, into_new('big', 'n') + [(False, 'create', 'fresh.txt', None)], **BATCH)
 		assert own == [] and len(asked) == 1 and bool(asked[0]) is names

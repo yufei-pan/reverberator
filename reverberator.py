@@ -13188,8 +13188,8 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	the lstat made here, whether the copy step will find its old copy (old_copy()), which it then links: such a file is charged
 	nothing, no bytes and no inode, the entry itself when it is a file as each file of a folder's walk, as a hard link adds only
 	a name in its folder (no-copy move spec, section 3). The copy step copies such a file after all when by then its old copy
-	is not there, is no longer the version before's alone, compares unequal, or is refused a link by the vault: the estimate
-	is low by each (Q25's causes).
+	is not there, is no longer the version before's alone, compares unequal, cannot be looked at, or is refused a link by the
+	vault: the estimate is low by each (Q25's causes).
 	'''
 	# the entry's rel, which the length rule and leaving() both read: one relpath() an entry, none a walked file
 	entry_rel = os.path.relpath(path, monitor_path)

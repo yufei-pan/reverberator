@@ -446,9 +446,10 @@ and a create of the new, unless said; each ends with the oracle of section 9):
   and `rm -rf d; tar x` at `d`'s own place.
 - `test_a_true_stand_in_below_a_deleted_entry_of_its_name_is_linked`: section 2's saved copy put back and part of a left
   folder moved back, each linked.
-- `test_a_vault_that_refuses_links_copies_the_rest_without_a_compare`, over EPERM, ENOTSUP, EOPNOTSUPP and ENOSYS and, as pins,
-  EXDEV and EMLINK (an `os.link` stand-in on the copy names, a spy on `same_file()`, three files of a moved folder): the first
-  four, one compare and three copies; EXDEV and EMLINK, three compares and three copies.
+- `test_a_vault_that_refuses_links_copies_the_rest_without_a_compare`, over EPERM, ENOTSUP, EOPNOTSUPP and ENOSYS, and, as pins,
+  `test_a_link_refused_file_by_file_leaves_each_file_its_compare`, over EXDEV and EMLINK (each an `os.link` stand-in on the copy
+  names, a spy on `same_file()`, three files of a moved folder): the first, one compare and three copies; the second, three
+  compares and three copies.
 - `test_a_pool_disk_gone_during_a_compare_fails_before_the_link` (a `same_file()` stand-in makes the `PoolGuard` find a disk
   gone at its next poll) and `test_a_failed_record_at_the_link_fails_the_attempt` (a `TreeWriter.record` stand-in raising
   JobFailure for the link's rel): the attempt fails, with no link and no copy for the file.
@@ -875,25 +876,26 @@ where it lands, by its bytes, not by the events that say it moved".
 
 - **Kind:** known limitation.
 - **What the operator sees:** `mkdir new; mv big new/` inside one quiet time reaches the backup as a delete of `big` and a
-  copy of `new`, as nothing watched `new` when `big` arrived. From 0.55.8 each file of that copy is hard-linked from the
-  version before in place of a copy, after a read of both, when the batch deleted an entry named as one of the file's
-  folders, or as the file itself, and the file at the same place below that entry is the same, byte for byte and in its
-  mode, owner, group, mtime and extended attributes. That covers a move to the same or another parent folder anywhere in
+  copy of `new`, as nothing watched `new` when `big` arrived. From 0.55.8 each regular file of that copy is hard-linked
+  from the version before in place of a copy, after a read of both, when the batch deleted an entry named as one of the
+  file's folders, or as the file itself, and the file at the same place below that entry is the same, byte for byte and in
+  its mode, owner, group, mtime and extended attributes. That covers a move to the same or another parent folder anywhere in
   the tree (`mkdir -p a/b; mv big a/b/` too), of a file as of a folder, a move made while reverberator was down that kept
   the entry's name, and a tree deleted and unpacked elsewhere under its own name with its times kept. One line says so in
   the log at each attempt of the batch, before its commit (`Reused <n> files, <size>, from <version> by hard links in
   place of copies: ...`). An unchanged move linked so is expected to cost about what a move into an existing folder costs
   (under 0.1 MB for a 100 MB folder of 1,000 files), and with a size limit the estimate charges nothing for its files, so
   it prunes nothing for them. Still copied, with no line: an entry renamed in the move (`mv big new/other`); two entries of
-  one name deleted in one batch; an entry moved out of a folder the same batch deletes (`mkdir n; mv a/big n/; rm -r a`);
-  a file changed in the move's batch (its contents, mode, owner, group, mtime or an extended attribute); a file made in
-  the batch and then moved; a tree deleted and unpacked again at its own place (each file copied over its old copy, as
-  any change); every file of the move when its old place leaves the version after the copy (a batch the maximum delay
-  takes while the move-out still waits for its pair, a move landing in the instant a batch is taken, or a folder moved
-  into a new folder after a move out of it in the same batch, `mv d/g y; mkdir n; mv d n/d`), or in a batch cut before
-  its commit and finished at the next start; the second of two new files that match one removed file; and, on a vault
-  that refuses hard links or whose filesystem keeps other metadata than the monitored file has (an extended attribute it
-  refuses or sets itself, an owner it cannot keep), every such file. Such a copy costs its size (a 100 MB file 100.11
+  one name deleted in one batch; an entry moved or copied out of a folder the same batch deletes
+  (`mkdir n; mv a/big n/; rm -r a`); a file changed in the move's batch (its contents, mode, owner, group, mtime or an
+  extended attribute); a file made in the batch and then moved, unless it is the same as the file the rule above finds
+  (`cp -p big tmp; rm big; mv tmp n/big` links it); a tree deleted and unpacked again at its own place (each file copied
+  over its old copy, as any change); every file of the move when its old place leaves the version after the copy (a batch
+  the maximum delay takes while the move-out still waits for its pair, a move landing in the instant a batch is taken, or a
+  folder moved into a new folder after a move out of it in the same batch, `mv d/g y; mkdir n; mv d n/d`), or in a batch
+  cut before its commit and finished at the next start; the second of two new files that match one removed file; and, on a
+  vault that refuses hard links or whose filesystem keeps other metadata than the monitored file has (an extended attribute
+  it refuses or sets itself, an owner it cannot keep), every such file. Such a copy costs its size (a 100 MB file 100.11
   MB), and with a size limit it can prune older versions to make room, as on 0.55.7, where every such move is copied.
 - **Why:** the watcher drops the events in a folder made during the batch until the batch's copy of that folder runs, the
   move's arrival with them, and a program's `mkdir` and `rename`, one right after the other, leave no moment in which the
@@ -946,20 +948,21 @@ the links sentences, and "Revisit when" and "Approved" are as they were.
 - **Line 15**, its last clause "and moves made since the last backup before a stop are copied once instead of renamed." becomes
   "and a move made since the last backup before a stop is a delete and a copy: each file of the copy that is, byte for byte and
   in its metadata, the file at its place below the deleted entry of the same name is hard-linked from the version before (both
-  read once, and only a name written), so a move that kept the entry's name costs no copy, and the rest (a rename, say) is
-  copied once."
+  read once, and only a name written), so a move that kept the entry's name costs no copy, and the rest is copied once: a
+  rename, say, two deleted entries of one name, or a move in a batch cut before its commit and finished at the next start
+  (docs/limitations.md lists them under "A folder or file moved into a new folder is copied where it cannot be linked")."
 - **Line 22**, its last sentence becomes: "A folder or file moved into a folder made in the same batch reaches the backup as a
   delete of its old place and a copy of the new folder, as nothing watched the folder when it arrived: each file of that copy
   that is, byte for byte and in its mode, owner, group, mtime and extended attributes, the file at its place below the deleted
   entry of the same name is hard-linked from the version before in place of a copy, after a read of both (one line a batch:
   Reused <n> files, <size>, from <version> by hard links in place of copies). An unchanged move linked so writes no copy, and
   under a size limit the estimate charges nothing for its files; each file not linked is copied whole: a file changed in the
-  move's batch, an entry renamed in the move, a file made in the batch (line 17), and the rest docs/limitations.md lists under
-  "A folder or file moved into a new folder is copied where it cannot be linked"." **[Q25]** (b): "and under a size limit the
-  estimate charges nothing for its files" is left out.
+  move's batch, an entry renamed in the move, a file made in the batch (line 17) that is not the same as the file at its place
+  below the deleted entry, and the rest docs/limitations.md lists under "A folder or file moved into a new folder is copied
+  where it cannot be linked"." **[Q25]** (b): "and under a size limit the estimate charges nothing for its files" is left out.
 - **Line 43**, before its last sentence ("The result is right."), comes, as 10.4 says: "From 0.55.8, a part of the left folder
-  moved back in the same batch to its own place below a folder of that name (mv X /out/X; mkdir -p Q/X; mv /out/X/sub Q/X/) can
-  instead be hard-linked from the version before, as the no-copy move links a move into a new folder."
+  moved back in the same batch to the same path below a folder of that name (mv X /out/X; mkdir -p Q/X; mv /out/X/sub Q/X/)
+  can instead be hard-linked from the version before, as the no-copy move links a move into a new folder."
 - **Line 31.** "The links a backup makes are in no size record:" becomes "The forward links (symlinks) a backup makes are in no
   size record:", and after that sentence comes "A hard link of the no-copy move adds a name, no inode or data block." On Q25's
   (a), "and of moves that fall back to a copy, which the estimate leaves out." becomes "and of moves that fall back to a copy,
@@ -976,7 +979,7 @@ the links sentences, and "Revisit when" and "Approved" are as they were.
 At the end of "What the operator sees", after "... as the copy of a move into a new folder can.", insert:
 
 ```
-  From 0.55.8, a part of the left folder moved back in the same batch to its own place below a folder of that name
+  From 0.55.8, a part of the left folder moved back in the same batch to the same path below a folder of that name
   (`mv X /out/X; mkdir -p Q/X; mv /out/X/sub Q/X/`) can instead be hard-linked from the version before, as the no-copy
   move links a move into a new folder ("A folder or file moved into a new folder is copied where it cannot be linked").
 ```

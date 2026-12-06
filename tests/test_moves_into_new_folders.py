@@ -19,6 +19,7 @@ import pytest
 
 import reverberator as rv
 from tests.harness import get_path_size, committed_versions, latest_version, on_folder_open, run_backup, seed_monitor, wait_until
+from tests.test_no_copy_move import raising
 from tests.vault_oracle import read_view, snapshot_tree
 
 pytestmark = pytest.mark.inotify
@@ -1041,8 +1042,8 @@ def spy_on_estimates_and_probes(monkeypatch):
 
 
 def names_in(top):
-	'''top and every name below it: what the estimate's walk of a created folder counts, an inode each, before it leaves out the files the no-copy move links (which its callers take off).'''
-	return 1 + sum(len(folders) + len(files) for _, folders, files in os.walk(top))
+	'''top and every name below it: what the estimate's walk of a created folder counts, an inode each, before it leaves out the files the no-copy move links (which its callers take off). A folder it cannot list raises.'''
+	return 1 + sum(len(folders) + len(files) for _, folders, files in os.walk(top, onerror=raising))
 
 
 @pytest.mark.parametrize('patterns', [(), ('no_such_folder/',)], ids=['no_skip_list', 'skip_list'])
