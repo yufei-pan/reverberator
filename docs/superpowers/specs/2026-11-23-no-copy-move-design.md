@@ -514,7 +514,8 @@ the size books that the file is the tree's again; the books answer whether the v
 - `BatchSizes` (13736): `shared` becomes a dict by rel (`pending()` sets `shared[rel] = (size, links)`; a version's entry is
   recorded once, so no rel comes twice); `result()` iterates `self.shared.items()` (`for rel, (bytes_, links) in ...`; today it
   unpacks the list's triples); new `linked(rel, size, links)` and `alone(rel, two_renames)`. Its docstring's "Nothing but the
-  record's own link and the tree's copy changes that count during a batch" names the no-copy move's link (`link_kept()`) too.
+  record's own link and the tree's copy changes that count during a batch" names the no-copy move's link (`link_kept()`) too, and
+  every way the tree lets its name go, as its paragraph above says: a copy put in its place, a removal of it or of a folder above it.
 
 **The size books.** `BatchSizes` counts what the version before alone holds, each inode in the newest version that holds it.
 `link_kept()` calls `self.sizes.linked(kept_rel, size, links)` from one `lstat()` of the copy name right after the link: `size`

@@ -15000,8 +15000,9 @@ class BatchSizes:
 	record left it at: however the tree lets it go, by a copy put in its place, a removal, or a removal of a folder above its new
 	path, that count drops by one, and a failed copy leaves it. So one look at each one at the end tells them all, and no drop
 	anywhere in the tree needs to know. Going by a path would be wrong: mv x y, then a new x, replaces nothing the previous version
-	holds. Nothing but the record's own link, the tree's copy and the no-copy move's link (TreeWriter.link_kept(), which tells
-	linked()) changes that count during a batch, as the prune runs before the hand-over and a version's entry is recorded once.
+	holds. Nothing but the record's own link, the tree letting its name go (a copy put in its place, a removal of it or of a folder
+	above it) and the no-copy move's link (TreeWriter.link_kept(), which tells linked()) changes that count during a batch, as the
+	prune runs before the hand-over and a version's entry is recorded once.
 
 	A user's link kept by a hard link counts its inode in each version holding it, as measure_previous() and the oracle do.
 	'''
@@ -15025,9 +15026,9 @@ class BatchSizes:
 		'''
 		The file at rel in the previous version, of size bytes, has a name in the tree again (TreeWriter.link_kept()), leaving it links links
 		in all: it counts nowhere while the tree holds that name, and in the previous version again if the tree lets it go in the batch. One
-		not pending (a record renamed it in, or exchanged its folder in whole) is taken back from the counts; one pending (a record by a hard
-		link) was never added to them. Told apart by shared itself, not by the writer's two_renames, which an exchange that fails can turn on
-		in the middle of a batch.
+		not pending (a record renamed it in, exchanged its folder in whole, or copied it where hard links are refused) is taken back from the
+		counts; one pending (a record by a hard link) was never added to them. Told apart by shared itself, not by the writer's two_renames,
+		which an exchange that fails can turn on in the middle of a batch.
 		'''
 		if rel not in self.shared:
 			self.size -= size
@@ -15503,13 +15504,13 @@ class TreeWriter:
 		the books told (BatchSizes.linked()), and appended to pending as a PendingCopy with no task, a link already made, which
 		finish_copies() puts in place as a finished copy. True.
 
-		Any OSError of alone(), of the link or of the look after it, or a copy name that is not the kept inode (a mergerfs link-exdev
-		symlink mode, which its documentation says answers a link across the pool's disks with a symlink there and os.link() succeeding):
-		False, with whatever is at the copy name removed, and the caller copies. A link refused for want of hard links (EPERM, ENOTSUP,
-		EOPNOTSUPP, ENOSYS) also sets links_refused; EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file. Raises
-		JobFailure as copy() does (a record, a flush, the look for a copy name: VersionLookError), and when the copy name cannot be removed,
-		as that name of the kept inode would be committed beside the copy that follows; NotARealFolder as copy() does. Needs a previous
-		version: a first one has no names to link from.
+		An OSError of alone(): False, with nothing done, and the caller copies. Any OSError of the link or of the look after it, or a copy
+		name that is not the kept inode (a mergerfs link-exdev symlink mode, which its documentation says answers a link across the pool's
+		disks with a symlink there and os.link() succeeding): False, with whatever is at the copy name removed, and the caller copies. A
+		link refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP, ENOSYS) also sets links_refused; EXDEV (a pool's disks) and EMLINK
+		(one file's limit) stay per file. Raises JobFailure as copy() does (a record, a flush, the look for a copy name: VersionLookError),
+		and when the copy name cannot be removed, as that name of the kept inode would be committed beside the copy that follows;
+		NotARealFolder as copy() does. Needs a previous version: a first one has no names to link from.
 		'''
 		try:
 			if not self.sizes.alone(kept_rel, self.two_renames):
