@@ -320,6 +320,12 @@ def test_old_copy_finds_the_file_below_the_deleted_entry_of_its_name(tmp_path, m
 	assert rv.old_copy({'big': 'big'}, 'a/b/big/sub/a', st, version) == 'big/sub/a'         # mkdir -p a/b
 	assert rv.old_copy({'top.iso': 'top.iso'}, 'n/top.iso', st, version) == 'top.iso'       # a moved file
 	assert rv.old_copy({'big': 'big'}, 'r/big/sub/a', st, version) == 'big/sub/a'           # unpacked elsewhere
+	made(version, 'Q/sub/a')
+	assert rv.old_copy({'big': 'P/big', 'sub': 'Q/sub'}, 'n/big/sub/a', st, version) == 'P/big/sub/a'     # two names, both old files equal: the outermost first
+	other = str(tmp_path / 'other')                                         # a version before whose outer candidate differs (in its size)
+	made(other, 'P/big/sub/a', 'differs')
+	made(other, 'Q/sub/a')
+	assert rv.old_copy({'big': 'P/big', 'sub': 'Q/sub'}, 'n/big/sub/a', st, other) == 'Q/sub/a'           # the next candidate when the outer one is not equal
 	for field, value in (('st_size', st.st_size + 1), ('st_mtime_ns', st.st_mtime_ns + 1), ('st_mode', st.st_mode ^ 0o001),
 			('st_uid', st.st_uid + 1), ('st_gid', st.st_gid + 1)):      # a key that differs in each of its five fields
 		five = {name: getattr(st, name) for name in ('st_size', 'st_mtime_ns', 'st_mode', 'st_uid', 'st_gid')}
@@ -327,6 +333,7 @@ def test_old_copy_finds_the_file_below_the_deleted_entry_of_its_name(tmp_path, m
 	assert rv.old_copy({'big': 'P/big'}, 'n/other/a', st, version) is None                   # a renamed move: no part of the path holds the name
 	assert rv.old_copy({'big': None}, 'n/big/sub/a', st, version) is None                    # ambiguous
 	assert rv.old_copy({'big': 'P/big'}, 'n/big/missing', st, version) is None               # no file below the entry: ENOENT is "not there"
+	made(version, 'd/f')                                                    # there and equal: only the old == rel guard passes it over
 	assert rv.old_copy({'d': 'd'}, 'd/f', st, version) is None                               # the old path is the new one
 	assert rv.old_copy({'notes': 'notes'}, 'n/notes/x', st, version) is None                 # a deleted file's name as a folder of the new path
 	os.symlink('big', os.path.join(version, 'L'))
