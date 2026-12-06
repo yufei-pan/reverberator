@@ -176,19 +176,44 @@ def planned_runs(trace: list, disks: int) -> list:
 CALL_KINDS = {kind for kind, _ in MUTATING_EVENTS.values()} | {'open'}
 
 
-def records_flushed(trace: list) -> int:
+def skeleton_renamed(trace: list) -> tuple:
+	'''(the number of the hand-over's step that renames the skeleton to the version before, the version before's name).'''
+	[(number, previous)] = [(number, step[2]) for number, step in enumerate(trace, 1) if step[0] == 'rename' and len(step) == 3 and step[1].startswith(f'{rv.STAGING_NAME}/{rv.SKELETON_PREFIX}')]
+	return number, previous
+
+
+def changes_before_the_list(trace: list) -> list:
 	'''
-	The position after the flush that follows a batch's last record (spec section 5: on two renames a phase's records, then every disk flushed):
-	after its last step, before the change list, that changes the version before or staging, a link changing its target (its last path), the
-	version before being the name the hand-over renames the skeleton to. From there every disk holds the prune, the hand-over and every record,
-	whatever point it is put back at: what the batch changes past it is the tree's and the change lists'.
+	The numbers of a batch's steps before its change list that change the version before or staging, a link changing its target (its last
+	path), the version before being the name the hand-over renames the skeleton to: the prune's and the hand-over's, then the records (spec
+	section 5: on two renames a phase's records, then every disk flushed). A flush, a commit, an exchange and the end carry the last call's
+	paths, and change nothing.
 	'''
 	listed = next(number for number, step in enumerate(trace, 1) if step[0] == 'mkdir' and step[1].startswith(rv.CHANGE_LIST_FOLDER_PREFIX))
-	[previous] = {step[2] for step in trace if step[0] == 'rename' and len(step) == 3 and step[1].startswith(f'{rv.STAGING_NAME}/{rv.SKELETON_PREFIX}')}
-	def records(step):
+	_, previous = skeleton_renamed(trace)
+	def changes(step):
 		changed = step[-1:] if step[0] == 'link' else step[1:]
 		return step[0] in CALL_KINDS and any(path in (previous, rv.STAGING_NAME) or path.startswith((previous + '/', rv.STAGING_NAME + '/')) for path in changed)
-	last = max(number for number, step in enumerate(trace[:listed - 1], 1) if records(step))
+	return [number for number, step in enumerate(trace[:listed - 1], 1) if changes(step)]
+
+
+def records_begun(trace: list) -> int:
+	'''
+	The position before a batch's first record: its first step past the hand-over's flush (the first after the skeleton's rename) that changes
+	the version before or staging (changes_before_the_list()), less one. Up to there no disk holds a record, whatever point it is put back at.
+	'''
+	renamed, _ = skeleton_renamed(trace)
+	flushed = next(position for position in flushes_of(trace) if position > renamed)
+	return min(number for number in changes_before_the_list(trace) if number > flushed) - 1
+
+
+def records_flushed(trace: list) -> int:
+	'''
+	The position after the flush that follows a batch's last record: its last step before the change list that changes the version before or
+	staging (changes_before_the_list()). From there every disk holds the prune, the hand-over and every record, whatever point it is put back
+	at: what the batch changes past it is the tree's and the change lists'.
+	'''
+	last = max(changes_before_the_list(trace))
 	return next(position for position in flushes_of(trace) if position > last)
 
 
@@ -673,16 +698,26 @@ def test_the_plan_of_a_batch():
 
 @pytest.mark.unit
 def test_the_flush_after_the_last_record_of_a_batch():
-	# FAILS: the parent has no records_flushed(), and with either rule of its broken (a link's source read as what the link changes, or the paths a
-	# flush carries as a record's) it answers 17, as run on a copy. The prune, the hand-over (its skeleton, a flush after each rename), a record by
-	# a hard link through staging, the folder's times, then the copy step (a link from the version before into the tree) and the change list: the
-	# last record is step 12, so its flush is 13. A flush, a commit and the end carry the last call's paths, which no record is, nor a link's source
+	# FAILS: the parent has no records_begun(), and with any rule of records_flushed()'s or records_begun()'s broken it fails, as run on copies.
+	# The prune, the hand-over (its skeleton, a flush after each rename, the version before's own times given back before the last), a record by a
+	# hard link through staging, the folder's times, then the copy step (a link from the version before into the tree) and the change list: the
+	# first record is step 11, the first change past the hand-over's flush (10; past its rename alone it would be 9), and the last 13, so its
+	# flush is 14. A flush, a commit and the end carry the last call's paths, which no record is, nor a link's source: either read as a record's,
+	# the answer is 18
 	trace = [['rename', 'V0--a', f'{rv.STAGING_NAME}/V0--a'], ['flush'], ['mkdir', f'{rv.STAGING_NAME}/{rv.SKELETON_PREFIX}V2--a'],
 		['symlink', f'{rv.STAGING_NAME}/{rv.SKELETON_PREFIX}V2--a/d'], ['flush'], ['rename', 'V2--a', 'V3--a'], ['flush'],
-		['rename', f'{rv.STAGING_NAME}/{rv.SKELETON_PREFIX}V2--a', 'V2--a'], ['flush'], ['link', 'V3--a/d/x', f'{rv.STAGING_NAME}/1'],
+		['rename', f'{rv.STAGING_NAME}/{rv.SKELETON_PREFIX}V2--a', 'V2--a'], ['utime', 'V2--a'], ['flush', 'V2--a'], ['link', 'V3--a/d/x', f'{rv.STAGING_NAME}/1'],
 		['rename', f'{rv.STAGING_NAME}/1', 'V2--a/d/x'], ['utime', 'V2--a/d'], ['flush', 'V2--a/d'], ['Popen'], ['link', 'V2--a/kept', 'V3--a/n/.p'],
 		['rename', 'V3--a/n/.p', 'V3--a/n/kept'], ['flush'], ['mkdir', f'{rv.CHANGE_LIST_FOLDER_PREFIX}x'], ['commit', 'V2--a/d'], ['end', 'V2--a/d']]
-	assert records_flushed(trace) == 13
+	assert records_begun(trace) == 10
+	assert records_flushed(trace) == 14
+	# each rule of what a record changes, alone among the records: the version before's own folder (its times), a path in it, staging itself (made
+	# before the first record) and a path in it (a record's hard link). With that rule broken, the last change is the hand-over's: 10, not 12
+	head, tail = trace[:10], [['flush'], ['Popen'], ['link', 'V2--a/kept', 'V3--a/n/.p'], ['flush'], ['mkdir', f'{rv.CHANGE_LIST_FOLDER_PREFIX}x'], ['commit'], ['end']]
+	for record in (['utime', 'V2--a'], ['utime', 'V2--a/d'], ['mkdir', rv.STAGING_NAME], ['link', 'V3--a/d/x', f'{rv.STAGING_NAME}/1']):
+		assert records_flushed(head + [record] + tail) == 12, record
+	# a step past the change list is the commit's, whatever it names (a removal in staging here), never a record
+	assert records_flushed(head + [['utime', 'V2--a/d']] + tail[:5] + [['remove', f'{rv.STAGING_NAME}/1']] + tail[5:]) == 12
 
 
 # --- a pool of images ---
@@ -863,25 +898,31 @@ class MixedBatch(Shape):
 
 class MixedBatchManifestLost(MixedBatch):
 	'''
-	# pin: the runs a lost manifest leaves exact on a pool, those past the batch's last record; in the VM only (root, mergerfs). The mixed batch,
+	# pin: the runs a lost manifest leaves exact on a pool, those outside the batch's records; in the VM only (root, mergerfs). The mixed batch,
 	its links among it, cut with each disk put back at its own point, over a lost manifest (spec section 1, item 6): the start after the cut
-	finds no vault database, as tests/test_crash_harness.py's lose_the_manifest() leaves it. Its runs are those whose every disk is put back
-	past the flush after the batch's last record (records_flushed()): the copy step, where the links are made, their placement, and the commit.
-	A run cut among the records, one disk put back before a record and another after it, is the approved limitation "A manifest lost after a
-	cut, on a pool": an older version can lose an entry, with no error, as it did in the test VM (2026-12-06), on 0.55.7's daemon as on this
-	one, with links or none. Past the last record the version before is whole on every disk and the cut tree is rolled forward: over a lost
-	manifest on a pool the start copies again what the batch made (new_in_tree()), a placed link among it, and the rows rebuilt from the tree
-	name a partial copy the cut left, which the comparison removes, as the monitored tree holds no such name. Folder times are left out of the
-	oracle's read, as test_every_kill_point_on_r() leaves them out over a lost manifest: no row records the time to give back (the approved
-	limitation "After a crash, a folder whose row holds no record can keep the backup's time").
+	finds no vault database, as tests/test_crash_harness.py's lose_the_manifest() leaves it. Its runs are those killed before the batch's first
+	record (records_begun()), every disk put back in the prune or the hand-over, whose states the limitation below does not name; and those
+	whose every disk is put back past the flush after its last record (records_flushed()): the copy step, where the links are made, their
+	placement, and the commit. A run killed among the records, one disk put back before a record and another after it, is the approved
+	limitation "A manifest lost after a cut, on a pool": an older version can lose an entry, with no error, as it did in the test VM
+	(2026-12-06), on 0.55.7's daemon as on this one, with links or none. Past the last record the version before is whole on every disk and
+	the cut tree is rolled forward: over a lost manifest on a pool the start copies again what the batch made (new_in_tree()), a placed link
+	among it, and the rows rebuilt from the tree name a partial copy the cut left, which the comparison removes, as the monitored tree holds no
+	such name. Folder times are left out of the oracle's read, as test_every_kill_point_on_r() leaves them out over a lost manifest: no row
+	records the time to give back (the approved limitation "After a crash, a folder whose row holds no record can keep the backup's time").
 	'''
 	batch = 'mixed-manifest-lost'
 	folder_times = False
 
 	def planned(self, trace: list) -> list:
-		# a kill past the last record's flush has every disk put back there or later (each lies between the last flush and the kill)
-		start = records_flushed(trace)
-		return [run for run in super().planned(trace) if run[0] >= start]
+		# each disk lies between the last flush and the kill: a kill before the first record has every disk put back before it, and one past the
+		# last record's flush every disk there or later
+		begun, start = records_begun(trace), records_flushed(trace)
+		# the copy step's links (a link that changes neither the version before nor staging) lie past the last record, or the shape cuts none of
+		# them; 0.55.7's daemon, which the VM runs it on too, makes none
+		changes = set(changes_before_the_list(trace))
+		assert all(number > start for number, step in enumerate(trace, 1) if step[0] == 'link' and number not in changes), 'a link of the copy step lies before the last record'
+		return [run for run in super().planned(trace) if run[0] <= begun or run[0] >= start]
 
 	def again(self, job, fault):
 		lose_the_manifest(job)

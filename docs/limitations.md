@@ -639,13 +639,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** on a pool, if the manifest is lost in the same power cut that left a folder record or a
   conversion's rename on one disk and not on another, the repair cannot tell a removed entry from a new one. An older
   version can lose an entry, or part of a version being converted can go with staging, with no error. Two faults at
-  once. Run in the test VM on 2026-12-06 (the pool cut sweep's lost-manifest shape): 4 of 5 sampled cuts among a batch's
-  records left an older version missing entries, or holding forward links that lead nowhere in their place, the same
-  on 0.55.7's daemon. And when the database is lost after a backup was cut (a kill or a power loss), a file that backup
-  had just copied in new, whose source cannot be read at the retry, keeps the cut copy as its backed-up copy, wrong
-  bytes if the cut damaged it, until the file changes again; its UNREADABLE line ends "keeping the copy a cut backup
-  made of it, which may be damaged". Run on a stand-in pool. Off a pool the start removes such a copy whatever the
-  database, and the file is left out of the version with its line.
+  once. Run in the test VM on 2026-12-06 (the pool cut sweep's lost-manifest shape): each of the 4 sampled cuts that
+  fell among a batch's records (of 5 sampled over the batch; the fifth, before the first record, was right) left an
+  older version missing entries, or holding forward links that lead nowhere in their place, the same on 0.55.7's daemon.
+  And when the database is lost after a backup was cut (a kill or a power loss), a file that backup had just copied in
+  new, whose source cannot be read at the retry, keeps the cut copy as its backed-up copy, wrong bytes if the cut
+  damaged it, until the file changes again; its UNREADABLE line ends "keeping the copy a cut backup made of it, which
+  may be damaged". Run on a stand-in pool. Off a pool the start removes such a copy whatever the database, and the file
+  is left out of the version with its line.
 - **Why:** a fix would need staged links that carry their path, a new format for a layout no vault here uses. Over a lost
   database on a pool the start cannot tell what the cut backup made from an entry of a version whose record is on
   another disk (the split above), so it removes neither, and a copy it keeps is copied again only when its source reads.
