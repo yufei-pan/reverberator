@@ -2635,6 +2635,41 @@ def test_the_vault_oracle_passes_over_a_link_in_staging_it_cannot_read(r_job, mo
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('where', ['older', 'newest'])
+def test_the_oracle_gives_a_verdict_for_a_textless_link(r_job, monkeypatch, where):
+	# spec 11: a link of a version whose text cannot be read (an f2fs link whose text missed the checkpoint answers ENOENT; textless_at() stands
+	# in for that path alone) is never what a test expects, so check_vault() returns a line naming its path, and raises nothing. [older] the
+	# forward link of the version before for an entry the newest kept, which landing() reads, then entry_view(); [newest] a user's link in the
+	# newest version of a design R vault, which daemon_links() reads first, then the same two, and which the row oracle (rows_match_vault())
+	# names too. Fails on b5c4902: FileNotFoundError, the oracle reads the link's text with no guard
+	put_text(r_job.monitor, 'small.txt', 's0')
+	put_text(r_job.monitor, 'kept.txt', 'k0')
+	os.symlink('small.txt', os.path.join(r_job.monitor, 'ln'))
+	expected = {0: snapshot_tree(r_job.monitor)}
+	run_backup(r_job, **KEPT)
+	put_text(r_job.monitor, 'small.txt', 's1')
+	expected[1] = snapshot_tree(r_job.monitor)
+	run_backup(r_job, **KEPT)
+	older, newest = committed_versions(r_job)
+	# as uid 65534 the oracle names each version's root record, a trusted.* attribute this user cannot write; nothing else
+	before = check_vault(r_job.job_vault, expected, set())
+	assert [line for line in before if not line.startswith(("V0:'':", "V1:'':"))] == [] and rows_match_vault(r_job.job_vault) == []
+	folder, rel = (older, 'kept.txt') if where == 'older' else (newest, 'ln')
+	path = os.path.join(folder, rel)
+	assert os.readlink(path) == (rv.forward_text(rel, os.path.basename(newest)) if where == 'older' else 'small.txt')
+	lost = textless_at(monkeypatch, path)
+	problems = check_vault(r_job.job_vault, expected, set())
+	assert lost, 'the oracle never read the link'
+	# the version's own line, and for [newest] the version before's too, whose forward link leads to it: each a link holding the error
+	added = [line for line in problems if line not in before]
+	assert any(line.startswith(f'V{version_number(os.path.basename(folder))}:{rel!r}:') for line in added), problems
+	assert all(re.match(rf"V[01]:{re.escape(repr(rel))}: the vault holds EntryView\(kind='l', data=FileNotFoundError\(", line) for line in added), added
+	if where == 'newest':
+		rows = rows_match_vault(r_job.job_vault)
+		assert any(line.startswith(f'{rel!r}:') for line in rows), rows
+
+
+@pytest.mark.unit
 def test_a_name_in_staging_that_is_taken_is_never_given_out_again(tmp_path, monkeypatch):
 	# a link a cut left in staging stays there until the scan after the tree's commit (empty_staging()), the entry's only record over a lost
 	# manifest, and the 6 hex characters TreeWriter.staged() draws at random can be its name: the rename that comes to that name replaces a link.

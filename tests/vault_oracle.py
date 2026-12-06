@@ -22,7 +22,8 @@ from collections import Counter, namedtuple
 from sqlite3 import Error as SqliteError, connect as sqlite_connect
 
 # what a version holds at a path, or the monitored tree. kind: 'f', 'd', 'l', 'special', 'root', or 'dangling' for a daemon
-# link that leads nowhere. data: a file's sha256, a link's text, a dangling link's text, a special file's (type, device number). xattrs: sorted (name, value)
+# link that leads nowhere. data: a file's sha256, a link's text (or the error reading it, link_text()), a dangling link's text, a
+# special file's (type, device number). xattrs: sorted (name, value)
 EntryView = namedtuple('EntryView', ['kind', 'data', 'mode', 'uid', 'gid', 'mtime_ns', 'xattrs'])
 
 ROOT_RECORD = 'trusted.reverberator.root'
@@ -116,6 +117,17 @@ def kept_staging_link(path: str, folder_name: str) -> bool:
 	return kept_in_staging(text, folder_name)
 
 
+def link_text(path: str):
+	'''
+	The text of the link at path, or the OSError its readlink raised, as for an f2fs link whose text missed the checkpoint (ENOENT): no
+	text equals the error, so a view or a row holding it is reported, never passed, and no such link is taken for a daemon link.
+	'''
+	try:
+		return os.readlink(path)
+	except OSError as e:
+		return e
+
+
 def landing(job_vault: str, folder_name: str, rel: str, backward: bool = None):
 	'''
 	(version folder name, path in it) that holds rel of folder_name once every daemon link on the way is followed, one
@@ -138,7 +150,9 @@ def landing(job_vault: str, folder_name: str, rel: str, backward: bool = None):
 			except (FileNotFoundError, NotADirectoryError):
 				return None
 			if stat.S_ISLNK(mode):
-				place = linked_place(folder_name, here, os.readlink(path), backward)
+				text = link_text(path)
+				# a link whose text cannot be read is no daemon link (only its text makes one): read as a user's, which entry_view() reports
+				place = linked_place(folder_name, here, text, backward) if isinstance(text, str) else None
 				if place is None:
 					if count == len(parts):
 						return folder_name, rel
@@ -176,8 +190,8 @@ def entry_view(path: str) -> EntryView:
 	if stat.S_ISDIR(st.st_mode):
 		kind, data = 'd', None
 	elif stat.S_ISLNK(st.st_mode):
-		# a link's mode means nothing
-		kind, data, mode = 'l', os.readlink(path), None
+		# a link's mode means nothing; one whose text cannot be read holds the error (link_text())
+		kind, data, mode = 'l', link_text(path), None
 	elif stat.S_ISREG(st.st_mode):
 		kind, data = 'f', sha256_of(path)
 	else:
@@ -270,8 +284,9 @@ def daemon_links(job_vault: str, folder_name: str) -> list:
 			path = os.path.join(folder, name)
 			if os.path.islink(path):
 				rel = os.path.relpath(path, top)
-				text = os.readlink(path)
-				if linked_place(folder_name, rel, text) is not None:
+				text = link_text(path)
+				# one with no text to read is no daemon link: read_view() reports it
+				if isinstance(text, str) and linked_place(folder_name, rel, text) is not None:
 					found.append((rel, text))
 	return found
 
@@ -296,6 +311,8 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	newest version folder (kept_in_staging()), and a link whose text cannot be read, which the daemon keeps while an orphan stands
 	(kept_staging_link()). That is accepted whatever the state: the folder is a cut tree until its commit, which the scan keeps the
 	link for, and the newest version after it, where the scan after the commit removes the link, which this check cannot say it did.
+	A version's link whose text cannot be read is read as a user's link holding the error (link_text()), which no expected view
+	equals: a line names its path.
 	'''
 	problems = []
 	folders, lists = {}, {}
@@ -458,7 +475,7 @@ def rows_match_vault(job_vault: str) -> list:
 			held += (st.st_size, st.st_mtime_ns, rv.hash_file(entry, st.st_size) if kind == 'f' and (st.st_size, st.st_mtime_ns) == (size, mtime_ns) else None)
 		elif found == 'l':
 			wanted += (link,)
-			held += (os.readlink(entry),)
+			held += (link_text(entry),)
 		if wanted != held:
 			lines.append(f'{rel!r}: its row records {wanted}, the version holds {held}')
 	return lines
