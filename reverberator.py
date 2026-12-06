@@ -18524,7 +18524,7 @@ class RestoreReport:
 		self.note('WARNING', rel, reason)
 
 	def cannot_sync(self, rel:str, folder:str, error:OSError) -> None:
-		'''Warn, once per restore, that folder, a pool's branch or the restore's folder on one, could not be opened to sync it, or its sync failed.'''
+		'''Warn, once for each folder in a restore, that folder, a pool's branch or the restore's folder on one, could not be opened to sync it, or its sync failed.'''
 		if folder not in self.unsynced_folders:
 			self.unsynced_folders.add(folder)
 			self.warn(rel, f'could not sync {folder}: {error}; what was restored there is not known to be on disk')
@@ -19139,7 +19139,7 @@ def open_restore_disks(folder:str, fd:int, report:RestoreReport, rel:str) -> Res
 	table (vault_disks(), read anyway) names for it a mount below that folder (its real path, one os.path.realpath() a
 	branch): then a look at that mount refused (EACCES)
 	makes it a place the user cannot open, named by that mount, and any other answer keeps the folder. One the
-	restoring user cannot open is left out: a warning naming it, once per restore (report.cannot_sync()), unless its
+	restoring user cannot open is left out: a warning naming it, once for each such place (report.cannot_sync()), unless its
 	place is on a filesystem another branch's handle is of, which syncs it. One that fails to open otherwise keeps that
 	OSError, for its syncs to fail with. .handles
 	is the OSError when the disks cannot be listed, for the syncs to fail with too. .devs is the filesystems the handles
