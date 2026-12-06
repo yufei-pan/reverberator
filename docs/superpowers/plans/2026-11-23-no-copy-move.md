@@ -131,11 +131,11 @@ Reviewers also go through the spec's section for the task line by line, its Fail
 Nothing links yet: no caller of `link_kept()` until Task 4.
 
 **Files:**
-- Modify: `reverberator.py`: `BatchSizes` (13736: `shared` a dict, `pending()`, `result()`, new `linked()` and `alone()`, the
+- Modify: `reverberator.py`: `BatchSizes` (14986 on r0558: `shared` a dict, `pending()`, `result()`, new `linked()` and `alone()`, the
   docstring's "Nothing but the record's own link and the tree's copy changes that count during a batch" names `link_kept()`'s
   link too); `TreeWriter.__init__()` (`links_refused`) and new `TreeWriter.link_kept()` beside `copy()` (14170); `finish_copies()`
-  (8946, its loop before `copy.task.stderr`, 8969); `record_dirty_entries()`'s docstring (11116: a placed link beside the copies
-  the commit flushed).
+  (10021 on r0558, its loop before `copy.task.stderr`, 10045 on r0558); `record_dirty_entries()`'s docstring (12259 on r0558: a placed
+  link beside the copies the commit flushed).
 - Modify: `reverberator.py`: `TreeWriter.unfold()` (15261 on r0558). Its rollback of the sizes on an error (`before = (sizes.size,
   sizes.inodes, len(sizes.shared))`, then, in its `except BaseException`, `del sizes.shared[before[2]:]`, which a dict answers with
   KeyError in place of the error being raised) becomes, for the dict, `while len(sizes.shared) > before[2]:
@@ -146,10 +146,12 @@ Nothing links yet: no caller of `link_kept()` until Task 4.
 - Modify: `tests/test_tree_writer.py` (its module skips unless root: **main session: VM gate**; `handed_over()` gains `pooled=None`,
   passed to `rv.hand_over()`), `tests/test_tree_writes.py`.
 - Modify: `tests/test_io_errors.py`: `test_a_record_at_the_settle_that_fails_between_its_two_renames_fails_the_attempt_and_the_scan_puts_the_link_back`
-  takes `dict(writer.sizes.shared)` where it takes `list(writer.sizes.shared)` (3192 on r0558). It gains a case (`# pin:` the
-  rollback of an unfold that kept an entry by a hard link, with `shared` a dict): an `os.symlink` stand-in answers ENAMETOOLONG for
-  one entry's forward text (asserted reached), so the unfold keeps that entry by a hard link before the exchange fails, and
-  `shared` comes back to what it was.
+  takes `writer.sizes.shared.copy()` where it takes `list(writer.sizes.shared)` (3192 on r0558): a list's copy on the base and a
+  dict's after this task, so its two cases compare alike on both. A new pin beside it,
+  `test_an_unfold_that_kept_an_entry_by_a_hard_link_and_failed_takes_back_only_its_own_shared_entries` (Step 1 writes it, `# pin:`
+  the rollback of an unfold that kept an entry by a hard link, with `shared` a dict): `shared` holds one entry before the unfold
+  (`pending()`), an `os.symlink` stand-in answers ENAMETOOLONG for one entry's forward text (asserted reached), so the unfold keeps
+  that entry by a hard link before the exchange fails, and `shared` comes back to its copy taken before, the first entry kept.
 
 **Interfaces:**
 - Produces:
@@ -237,7 +239,8 @@ def rm(writer, rel, is_dir=False) -> None:
 
 @pytest.mark.parametrize('pooled', [None, True], ids=['one_rename', 'two_renames'])
 @pytest.mark.parametrize('kind', RECORD_CASES)
-def test_alone_answers_for_each_kind_of_record(tmp_path, monkeypatch, kind, pooled):     # FAILS: no alone()
+def test_alone_answers_for_each_kind_of_record(tmp_path, monkeypatch, kind, pooled):
+	# FAILS: ImportError of paths_sharing_an_inode, its first line (the base's tests/vault_oracle.py has none); past it, no alone()
 	from tests.vault_oracle import paths_sharing_an_inode
 	source = str(tmp_path / 'monitored')                 # a file, made first: copy_after_placement copies it, and link_kept() asks whether it is there
 	open(source, 'w').close()
@@ -283,6 +286,17 @@ def test_alone_answers_for_each_kind_of_record(tmp_path, monkeypatch, kind, pool
 			assert writer.sizes.alone(rel, writer.two_renames) is False
 	assert paths_sharing_an_inode(job_vault, V1) == paths_sharing_an_inode(job_vault, V2) == []
 
+def test_paths_sharing_an_inode_gives_each_group_of_names_of_one_inode(tmp_path):
+	# FAILS: ImportError of paths_sharing_an_inode (the base's tests/vault_oracle.py has none)
+	from tests.vault_oracle import paths_sharing_an_inode
+	writer, job_vault, _ = a_writer(tmp_path, {'d/x': 'x', 'y': 'y'})
+	assert paths_sharing_an_inode(job_vault, V1) == paths_sharing_an_inode(job_vault, V2) == []
+	os.link(writer.path('d/x'), writer.path('w'))         # more names of V2's files, in V2 alone: V1's forward links lead to d and y,
+	os.link(writer.path('y'), writer.path('c'))           # never to w, c or a
+	os.link(writer.path('y'), writer.path('a'))
+	assert paths_sharing_an_inode(job_vault, V2) == [('a', 'c', 'y'), ('d/x', 'w')]      # each group sorted, the groups sorted
+	assert paths_sharing_an_inode(job_vault, V1) == []
+
 def test_link_kept_does_nothing_for_a_file_the_tree_still_holds(tmp_path, monkeypatch):     # FAILS: no link_kept()
 	writer, job_vault, _ = a_writer(tmp_path, {'f': 'f'})
 	writer.record('f', True)                             # V1's f is a hard link of the tree's f now: not alone
@@ -307,7 +321,7 @@ def test_link_kept_is_false_and_leaves_no_copy_name_when_the_link_or_the_look_fa
 		if not b.endswith(rv.PARTIAL_COPY_SUFFIX):
 			return real_link(a, b, **kwargs)
 		calls.append(b)
-		if answer == 'symlink_at_the_copy_name':         # mergerfs's link-exdev=rel-symlink: os.link() succeeds, with a symlink at b
+		if answer == 'symlink_at_the_copy_name':         # as mergerfs's documentation says a link-exdev symlink mode does (2.42.0 aborts there instead, P19): os.link() succeeds, with a symlink at b
 			return os.symlink(a, b)
 		raise OSError(answer, os.strerror(answer), a, None, b)
 	monkeypatch.setattr(os, 'link', link)
@@ -364,19 +378,60 @@ def test_link_kept_records_its_place_and_queues_a_finished_copy(tmp_path, pooled
 ```
 
   `tests/test_tree_writes.py`: `test_the_writer_is_where_the_writes_are`'s verbs gain `'link_kept'`, and it asserts
-  `'os.link' in names_used(writer['TreeWriter.link_kept'])` (FAILS: no `link_kept`).
+  `'os.link' in names_used(writer['TreeWriter.link_kept'])` (FAILS on the base with an AssertionError: its verbs check,
+  `[verb for verb in verbs if ...] == []`, finds `['link_kept']`).
 
   `tests/test_io_errors.py`: `test_a_record_at_the_settle_that_fails_between_its_two_renames_fails_the_attempt_and_the_scan_puts_the_link_back`
-  takes `dict(writer.sizes.shared)` and gains its `# pin:` case of an unfold that kept an entry by a hard link, as the Files block
-  says: the `os.symlink` stand-in answers ENAMETOOLONG for `rv.forward_text('d/f', 'V2--new')`, the one entry of the test's `d`, so
-  the unfold keeps `d/f` by a hard link and `shared` gains it; it appends to a list asserted not empty, and after the JobFailure
-  `shared` is what it was (`{}`). Without `unfold()`'s new rollback the dict answers its `del` with KeyError, which replaces the
-  JobFailure.
+  takes `before = (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared.copy())` in place of its `list(writer.sizes.shared)`
+  (3192 on r0558), and its assert after the JobFailure (3198 on r0558) stays as it is: both cases, `times` and `whole`, compare a
+  list with a list on the base and a dict with a dict after. The new pin after it:
+
+```python
+@pytest.mark.parametrize('whole', [False, True], ids=['times', 'whole'])
+def test_an_unfold_that_kept_an_entry_by_a_hard_link_and_failed_takes_back_only_its_own_shared_entries(tmp_path, monkeypatch, whole):
+	# pin: P3 Task 1's rollback of BatchSizes.shared, a dict there (popitem() to its length before), as the base's del of the list's tail:
+	# the test above's vault, writer and rename, with shared holding one entry before the unfold, and an os.symlink stand-in answering
+	# ENAMETOOLONG for d/f's forward link, so the unfold keeps d/f by a hard link (keep_entry(): shared gains it) before the rename into
+	# place fails. shared comes back to its copy, the first entry kept: the base's `del sizes.shared[before[2]:]` on a dict answers
+	# KeyError in place of the JobFailure, a rollback that clears shared loses the first entry, and none keeps d/f's
+	job_vault = tmp_path / 'vault' / 'job'
+	previous, tree, monitor = job_vault / 'V1--old', job_vault / 'V2--new', tmp_path / 'monitor'
+	for folder in (previous, tree / 'd', monitor / 'd'):
+		folder.mkdir(parents=True)
+	(tree / 'd' / 'f').write_text('f')
+	os.symlink(rv.forward_text('d', 'V2--new'), previous / 'd')
+	writer = rv.TreeWriter(str(tree), previous=str(previous), job_vault=str(job_vault), pooled=True)
+	# a unit of the writer: no vault to flush
+	monkeypatch.setattr(writer, 'flush', lambda: None)
+	folders = rv.WrittenFolders()
+	folders.add('d', whole=whole)
+	writer.sizes.pending('other', 1, 2)                 # an entry an earlier record of the batch left in shared
+	real_rename, real_symlink, reached = os.rename, os.symlink, []
+	def rename(src, dst, *args, **kwargs):
+		if os.fsdecode(dst) == str(previous / 'd'):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
+		return real_rename(src, dst, *args, **kwargs)
+	def symlink(text, path, *args, **kwargs):
+		if text == rv.forward_text('d/f', 'V2--new'):
+			reached.append(path)
+			raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), path)
+		return real_symlink(text, path, *args, **kwargs)
+	before = (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared.copy())
+	with monkeypatch.context() as failing:
+		failing.setattr(os, 'rename', rename)
+		failing.setattr(os, 'symlink', symlink)
+		with pytest.raises(rv.JobFailure):
+			folders.settle(str(tree), str(monitor), [], writer=writer)
+	assert reached                                       # the stand-in was reached: the unfold kept d/f by a hard link
+	assert (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared) == before
+```
 - [ ] **Step 2: Run them on the base.** `RUN t1 auto tests/test_no_copy_move.py tests/test_tree_writes.py`: each FAILS, with its own
-  first line: `ImportError` of `paths_sharing_an_inode` (the alone test), `AttributeError` of `alone`/`link_kept` (the others),
-  `AttributeError: 'NoneType' object has no attribute 'stderr'` (the finished-link test). The new case of tests/test_io_errors.py
-  is a pin: run by its id on the base, it passes there too. The new test of tests/test_tree_writer.py is root-only: the VM gate
-  shows it failing on the parent's `reverberator.py` (Global Constraints, Venues).
+  first line: `ImportError` of `paths_sharing_an_inode` (the alone test and
+  `test_paths_sharing_an_inode_gives_each_group_of_names_of_one_inode`, with the parent's tests/vault_oracle.py), `AttributeError`
+  of `link_kept` (the two `test_link_kept_...` tests), `AssertionError` (tests/test_tree_writes.py's verbs check),
+  `AttributeError: 'NoneType' object has no attribute 'stderr'` (the finished-link test). The new test of tests/test_io_errors.py is a pin, and its edited neighbour is no new test: run by their
+  names on the base, both pass there too. The new test of tests/test_tree_writer.py is root-only: the VM gate shows it failing on
+  the parent's `reverberator.py` (Global Constraints, Venues).
 - [ ] **Step 3: Implement** the names above, as their Interfaces say.
 - [ ] **Step 4: Run** the tests, then `RUN t1 auto tests/test_no_copy_move.py tests/test_tree_writes.py tests/test_io_errors.py
   tests/test_verify_replay.py` (tests/test_io_errors.py's unfold tests among them, which a dict `shared` breaks without `unfold()`'s
@@ -714,13 +769,14 @@ def test_same_file_opens_no_fifo_and_follows_no_link(tmp_path):              # F
 	assert rv.same_file(source, kept, buffers()) is None
 
 @pytest.mark.parametrize('shape', ['data_at_both_ends', 'hole_written_as_zeros', 'other_bytes_in_the_hole', 'sparse_alike_differing',
-	'dense_old_copy'])
+	'dense_old_copy', 'same_data_at_other_offsets'])
 def test_same_file_reads_two_sparse_files_by_their_data(tmp_path, monkeypatch, shape):       # FAILS: no same_file()
-	holes_or_skip(str(tmp_path))                                            # all five run, none skipped, in their venue: where holes are kept (the handback says which filesystem and the skip count)
+	holes_or_skip(str(tmp_path))                                            # all six run, none skipped, in their venue: where holes are kept (the handback says which filesystem and the skip count)
 	B, MiB = rv.COMPARE_BLOCK_BYTES, 1 << 20
 	size = 64 * MiB if shape == 'data_at_both_ends' else 4 * MiB
 	ends = [(0, os.urandom(4096)), (size - 4096, os.urandom(4096))]        # data in the first and last 4 KiB, a hole between
 	head = (0, os.urandom(256 << 10))
+	piece = os.urandom(4096)
 	source_pieces, kept_pieces, source_dense, kept_dense, equal = {
 		'data_at_both_ends': (ends, ends, False, False, True),             # both sparse alike: equal
 		'hole_written_as_zeros': (ends, ends, True, False, True),         # the source written with zeros where the kept has its hole: equal
@@ -728,6 +784,8 @@ def test_same_file_reads_two_sparse_files_by_their_data(tmp_path, monkeypatch, s
 		# both 256 KiB of equal data at 0, a hole to 2 MiB, 256 KiB at 2 MiB that differs, a hole to 4 MiB: None
 		'sparse_alike_differing': ([head, (2 * MiB, os.urandom(256 << 10))], [head, (2 * MiB, os.urandom(256 << 10))], False, False, False),
 		'dense_old_copy': (ends, ends, False, True, True),                # Review Focus 5: the kept written dense, the source sparse with the same bytes: equal
+		# one 4 KiB piece, at 1 MiB in the source and at 2 MiB in the kept, holes elsewhere: None (both seek to the nearer data; a handle seeking to its own would compare the two pieces as equal)
+		'same_data_at_other_offsets': ([(1 * MiB, piece)], [(2 * MiB, piece)], False, False, False),
 	}[shape]
 	source, kept = str(tmp_path / 'source'), str(tmp_path / 'kept')
 	filled(source, size, source_pieces, source_dense)
@@ -941,9 +999,14 @@ def test_an_unchanged_file_moved_into_a_new_folder_is_linked(job, renames, monke
 @pytest.mark.parametrize('osa', [True, False], ids=['osa', 'no_osa'])
 def test_an_unchanged_folder_moved_into_a_new_folder_is_linked(job, renames, monkeypatch, osa):     # FAILS: a copy is another inode
 	# big/a (300 KiB), big/sub/b, big/empty (0 bytes), big/x with user.x, big/l -> a: the four files one_inode; n/big/l a symlink, as today.
-	# As the copy's batch does: the manifest tracks each linked file of n (a row each, VaultManifest.lookup()), and the newest change list
-	# holds the create of n/ and the delete of big (rv.path_changes() of it, as tests/test_long_paths.py reads a row): a link read as not
-	# queued would leave them out (copy_path() tests copy_or_link()'s answer)
+	# As the copy's batch does: the manifest tracks each linked file of n (a row each, VaultManifest.lookup(): the walk makes it only on
+	# copy_or_link()'s True), and the newest change list holds the create of n/ and the delete of big (rv.path_changes() of it, as
+	# tests/test_long_paths.py reads a row; spec 8: a link's history is the events', as a copy's)
+def test_a_file_copied_into_an_existing_folder_and_removed_is_linked_and_listed(job, renames, monkeypatch):
+	# FAILS: a copy is another inode on the base. n/ in the first version; the batch `cp -p f.bin n/f.bin; rm f.bin`, its events the create of
+	# the file n/f.bin and the delete of f.bin (an entry of its own under a tracked folder: copy_path()'s file branch, not a walk): one_inode(job,
+	# 'f.bin', 'n/f.bin'), the manifest's row of n/f.bin, and the newest change list's row of n/f.bin a create (rv.path_changes()): applied only
+	# when copy_or_link() answers True and finish_copies() returns the link's rel out of queued (applied_fixes())
 @pytest.mark.parametrize('shape', ['P/big:P/new/big', 'P/big:P/a/b/big', 'P/big:Q/n/big'])
 def test_a_folder_moved_below_the_top_is_linked(job, shape): ...       # FAILS: every file one_inode with its own old copy
 def test_a_move_made_while_down_that_kept_its_name_is_linked(job): ... # FAILS: mkdir n; mv big n/ with no events, then run_backup()
@@ -1019,14 +1082,10 @@ def test_a_failed_flush_at_the_link_fails_the_attempt(job, monkeypatch):
 def test_an_old_place_with_no_file_is_copied(job, case): ...
 	# pin: the length rule's kept delete (as tests/test_long_paths.py builds one); a user's symlink big deleted
 def test_a_move_into_a_new_folder_past_the_path_limit_is_left_out_and_not_linked(job, monkeypatch, capsys): ...
-	# pin (a link goes through 0.55.7's length rule as the copy it replaces): rm -r big; mkdir <deep>/n; big's files under <deep>/n/big,
+	# pin: a link goes through 0.55.7's length rule as the copy it replaces. rm -r big; mkdir <deep>/n; big's files under <deep>/n/big,
 	# <deep> a folder whose vault path puts n/big/a past the limit (tests/test_long_paths.py's deep_folder()): n/big/a left out with its
-	# NOT BACKED UP line (that module's not_backed_up()), no row for it, no os.link to a copy name (an os.link spy), the batch commits
-def test_a_move_into_a_new_folder_under_a_paused_inner_mount_is_not_linked(job, monkeypatch): ...
-	# pin (a link goes through 0.55.7's pause as the copy it replaces): the new folder under an inner mount point (tests/test_inner_mounts.py's
-	# _fake_mounts()) that is paused when the batch is taken, its disk gone from the table and its folder left empty, as
-	# test_a_row_under_a_paused_inner_mount_is_left_out_at_a_growth_with_its_line (tests/test_long_paths.py) pauses one: the batch's entries under
-	# it are dropped, no os.link to a copy name (an os.link spy), the version keeps what it held there, the batch commits
+	# NOT BACKED UP line (that module's not_backed_up()), no row for it, no os.link to a copy name (an os.link spy that records each call
+	# whose destination ends with rv.PARTIAL_COPY_SUFFIX before the real call runs), the batch commits
 def test_a_stop_during_the_compare_links_nothing(job, monkeypatch):
 	# FAILS: the read_block() stand-in is never reached on the base, where attempt_events() commits. It clears GREEN_LIGHT:
 	# attempt_events() is False, no copy name under the tree; GREEN_LIGHT set, the next attempt (run_backup()) commits and assert_right()
@@ -1042,7 +1101,7 @@ def test_the_verification_links_too(job, monkeypatch): ...
 def test_a_roll_forward_links_nothing(job, monkeypatch): ...
 	# pin: cut as in test_a_roll_forward_charges_every_copy (the same Cut): n's files not one_inode, and its compares() spy sees no call (a roll-forward has no names)
 def test_a_file_whose_path_holds_no_name_costs_no_look(job, monkeypatch): ...
-	# pin (spec 4 step 2): a batch with names (big deleted, n/ created holding it) and a new file fresh.txt whose path holds no name; an
+	# pin: spec 4 step 2. A batch with names (big deleted, n/ created holding it) and a new file fresh.txt whose path holds no name; an
 	# os.lstat stand-in counts the calls on fresh.txt, and the same batch with rv.released_names patched to return {} counts the same
 def test_two_names_of_one_monitored_inode_each_link_their_own_old_copy(job): ...      # FAILS: Review Focus 1: big/a and big/a2 one inode in the tree
 def test_a_fifo_in_a_moved_folder_is_copied_and_never_opened(job, monkeypatch): ...
@@ -1078,7 +1137,8 @@ def test_a_link_refused_with_each_errno_is_a_copy(job, monkeypatch, code): ...
 def test_a_kept_file_swapped_after_its_compare_is_a_copy(job, monkeypatch, swap):
 	# FAILS: the os.link stand-in is never reached on the base (a counter above 0). The os.link stand-in acts on copy names only (a destination ending with
 	# rv.PARTIAL_COPY_SUFFIX), as the other stand-ins here do: on two renames the records link too. For the first case it renames over the kept path a cp -p of it, then
-	# links; for the second it makes a symlink to the kept file at the copy name and returns (mergerfs's link-exdev symlink modes): copied, no copy name left, the kept
+	# links; for the second it makes a symlink to the kept file at the copy name and returns (as mergerfs's documentation says a link-exdev symlink mode does; 2.42.0
+	# aborts there instead, P19): copied, no copy name left, the kept
 	# file's st_nlink as it was
 def test_a_copy_name_that_cannot_be_removed_fails_the_attempt(job, monkeypatch):
 	# FAILS: the stand-ins are never reached on the base, which commits. An os.lstat stand-in for the copy name that calls the real lstat
@@ -1118,7 +1178,8 @@ def test_one_old_file_linked_twice_counts_once(job, monkeypatch): ...
     and `nested`.
   - `test_the_size_estimate_counts_what_is_written_under_a_folder_moved_into_a_new_one`: `est_inodes == names_in(n) - linked +
     probes`, `linked` the files of `big` the row neither writes nor changes; its bound stays `written <= est_size <= grew`. FAILS
-    on the base (the estimate charges every file).
+    on the base (the estimate charges every file). Its comment's "so n is copied whole: its inodes are every name in it" (1054 on
+    r0558; spec 9's list) says what it now counts: n's unchanged files are linked, and the estimate leaves them out.
   - `test_the_size_estimate_counts_the_attribute_copies_under_a_folder_moved_into_a_new_one`: the same formula, `linked` the files of
     `big` the row does not touch or chmod (SEED's `big/a` and `big/sub/b`: only h1 to h3 are changed, and they are copied); its
     bound stays `15 << 20 <= est_size <= grew`. FAILS on the base for the same reason.
@@ -1233,7 +1294,8 @@ def test_what_a_move_into_a_new_folder_links(session, job, name, timing):
 | `test_a_file_moved_out_is_not_taken_for_a_new_folders_file_of_its_name` | "no comparison tells them apart, so the version must get the new file's bytes from a copy" | the name pairs them and the compare of every byte tells them apart, so the version gets the new file's bytes from a copy |
 | `test_a_write_with_its_mtime_set_back_in_a_moved_in_file_is_in_a_version` | "nothing tells a comparison of this write but the event, so what holds the file must be a copy made after it" | the compare of every byte tells this write, so the file is copied and the version holds it |
 
-  The comment of the test at 249 (the "whatever the gap, as on 0.55" line) is Task 4's: its branch is rewritten there.
+  The comment of the test at 249 (the "whatever the gap, as on 0.55" line) is Task 4's: its branch is rewritten there. So is the
+  estimate test's comment at 1054 on r0558 ("so n is copied whole"), which Task 4 rewrites with that test.
 - [ ] **Step 2: Run** `RUN t5 auto tests/test_moves_into_new_folders.py tests/test_watcher_fuzz.py`: all pass. A test that shows
   otherwise (a found folder copied, say) is a finding: report it, do not loosen the assert.
 - [ ] **Step 3: Run** the whole suite; commit.
@@ -1309,15 +1371,22 @@ gate's base run, Global Constraints).
     `test_the_uncut_batch_is_exact` (its `check_vault()` assert, the uncut batch), and test_crash_power_loss.py's
     `test_a_power_loss_that_keeps_the_placement_and_loses_the_rename_is_finished` (its `check_vault()` and `wrong_lists()` assert) and
     `test_a_power_loss_between_the_link_given_back_and_its_flush` (its `problems`), each `link_shape_wrong(job.job_vault)` beside
-    the oracle (cheap, and harmless where no link can be: that last one's cut falls inside `pre_record()` before any link). These are
-    edits of existing judgements: no new test, no mark.
+    the oracle (cheap, and harmless where no link is made: on a right vault `link_shape_wrong()` answers `[]`. In that last one no
+    run links: `two_renames()` makes `hand_over()` take two renames, so batch 3 records its ops in `pre_record()` before its replay,
+    and `cut_between_the_renames()` kills it there, at the first forward link those records move into staging (an unfold's or a
+    folder's `exchange_in()`), before any `link_kept()`; the first retry dies by the power loss at `prepare_roll_forward()`'s first `flush_or_fail()`; the last rolls the
+    cut tree forward, which has no names). These are edits of existing judgements: no new test, no mark. Each imports
+    `link_shape_wrong` inside its own function (`from tests.crash_batches import link_shape_wrong` in `wrong_after_retry()`, in
+    `MixedBatch.wrong()` or in the test), never in its module's top import from tests.crash_batches: the VM gate's base run swaps
+    tests/crash_batches.py for its parent's, where a top import fails the collection of the whole module, the new fault tests of
+    tests/test_crash_harness.py among them (Global Constraints).
   - `test_the_kill_points_cover_every_kind_of_call`: `'link'` among its kinds (an edit of an existing test: records link too, so it
     passes on the base; the batch-3 test below shows the batch links).
   - `test_batch_3_links_its_two_moves_into_a_new_folder(r_vault)`: # pin: the uncut batch commits, and V3's `reused/kept.bin` and
     `reused/keptdir/k.bin` are one inode with V2's `kept.bin` and `keptdir/k.bin`; so the sweeps cut through `link_kept()`, the
     placement and the commit.
   - The checker is seen to catch what it checks (the existing `test_a_daemon_gone_wrong_is_caught` does so for other faults). Each
-    `link_shape_wrong` import is inside its test (Global Constraints).
+    `link_shape_wrong` import is inside its test or judgement function (Global Constraints).
     - tests/test_no_copy_move.py, `test_link_shape_wrong_names_a_version_holding_two_paths_of_one_inode(tmp_path, monkeypatch)`
       (no root: a hand-built vault): # FAILS: no `link_shape_wrong()`. A vault of two versions as
       `test_the_newest_holder_counts_each_inode_once` builds one, the newest holding `d/x` and `y` as one inode (`os.link`):
@@ -1335,15 +1404,27 @@ gate's base run, Global Constraints).
       	real = rv.TreeWriter.link_kept
       	def link_kept(self, kept_rel, source, rel, pending, kept):
       		linked = real(self, kept_rel, source, rel, pending, kept)
-      		if linked:     # a second name of the kept file in the version before: the batch never sweeps it (sweep_version_folder() removes what no row tracks under the newest version's touched subtrees, where a second name beside the link would go)
-      			os.link(self.kept_path(kept_rel), os.path.join(self.previous, 'kept_twin'))
+      		twin = os.path.join(self.previous, 'kept_twin')
+      		# once, for the batch's first link (batch 3 links two files, and a second os.link to one name answers EEXIST): a second name of
+      		# the kept file in the version before, which the batch never sweeps (sweep_version_folder() removes what no row tracks under the
+      		# newest version's touched subtrees, where a second name beside the link would go)
+      		if linked and not os.path.lexists(twin):
+      			os.link(self.kept_path(kept_rel), twin)
       			with open(fired, 'a') as f:
       				f.write('x\n')
       		return linked
       	rv.TreeWriter.link_kept = link_kept
 
       def sizes_not_told(rv, fired):
-      	def linked(self, rel, size, links):      # BatchSizes.linked() a no-op: the version before is counted beside the newest
+      	real = rv.BatchSizes.linked
+      	def linked(self, rel, size, links):
+      		# what linked() took off the version before put back: it is counted as holding the file alone, beside the newest; shared keeps
+      		# the entry, which copy_or_link() reads (a no-op linked() would leave it out, and copy_or_link()'s shared[old] answer KeyError)
+      		told = rel in self.shared
+      		real(self, rel, size, links)
+      		if not told:
+      			self.size += size
+      			self.inodes += 1
       		with open(fired, 'a') as f:
       			f.write('x\n')
       	rv.BatchSizes.linked = linked
@@ -1352,8 +1433,10 @@ gate's base run, Global Constraints).
       `test_a_daemon_that_makes_a_second_name_of_a_kept_inode_is_caught(plain_r_vault, tmp_path)`: # FAILS: no `link_shape_wrong()`;
       `os.path.getsize(fired) > 0` and `link_shape_wrong(job_vault) != []`.
       `test_a_daemon_that_does_not_tell_the_books_of_its_links_is_caught(plain_r_vault, tmp_path)`: # pin: what it checks, the lists check
-      every sweep runs, exists already, and on Task 4's code batch 3's moves link, so the no-op is reached (`os.path.getsize(fired) > 0`,
-      which is 0 where nothing links); `view_truth.wrong_lists(job_vault) != []`.
+      every sweep runs, exists already, and on Task 4's code batch 3's moves link, so the stand-in is reached
+      (`os.path.getsize(fired) > 0`, which is 0 where nothing links); `view_truth.wrong_lists(job_vault) != []` (on `plain_r_vault`,
+      one rename, both linked files came by their deletes' rename and exchange, not into `shared`, so the stand-in puts back what
+      `linked()` took).
   - `class MixedBatchManifestLost(MixedBatch)`, `batch = 'mixed-manifest-lost'`: `again()` removes the vault database first, as
     tests/test_crash_harness.py's `lose_the_manifest()` does; `wrong()` leaves folder times out, as `test_every_kill_point_on_r`
     does over a lost manifest. `SHAPES['mixed-manifest-lost-2'] = (MixedBatchManifestLost, 2)`. Its class docstring says `# pin:` and why
@@ -1363,11 +1446,12 @@ gate's base run, Global Constraints).
     parametrized `['linked', 'exdev']`: the old copy on one branch, the new folder made on the other. 'linked' runs with
     `MERGERFS_OPTIONS` as they are (`category.create=pfrd`, not path-preserving: mergerfs makes the link on the old copy's branch);
     'exdev' with `category.create=epmfs` and `link-exdev=passthrough` in their place (path-preserving: the link answers EXDEV), as
-    P19's run on mergerfs 2.42.0 set them (2026-11-23; its probe is in the r0557 worktree's git-ignored `.superpowers/p19/`); each
-    option named in the test. Each asserts its own outcome (one inode across the two versions; a copy after the EXDEV), never
-    "linked or copied"; then `check_vault()`, the lists, and the times of the folders mergerfs made for the link as the batch gave
-    them. No run sets a `link-exdev` symlink mode: on 2.42.0 every one aborts mergerfs at a cross-disk link (P19), so such a run
-    could only kill the pool. The symlink answer is forced by the unit stand-ins (Task 1's `symlink_at_the_copy_name` case, Task
+    P19's run on mergerfs 2.42.0 set them (2026-11-23; its record is docs/progress.md's P19 row, and its probe is in r0558's
+    git-ignored `.superpowers/p19/`, copied from r0556's); each option named in the test. Each asserts its own outcome (one inode
+    across the two versions; a copy after the EXDEV), never "linked or copied"; then `check_vault()`, the lists, and the times of the
+    folders mergerfs made for the link as the batch gave them. No run sets a `link-exdev` symlink mode: on 2.42.0 every one aborts
+    mergerfs at a cross-disk link under epmfs, the path-preserving create policy P19 ran them under (P19), so such a run could only
+    kill the pool. The symlink answer is forced by the unit stand-ins (Task 1's `symlink_at_the_copy_name` case, Task
     4's `test_a_kept_file_swapped_after_its_compare_is_a_copy[symlink_at_the_copy_name]`), and `link_kept()`'s inode check stays as
     the guard for a mergerfs that fixes the abort (spec 5 step 4, spec 9).
 - [ ] **Step 2: Check the seed's consumers.** The seed and batch 3 feed every module that builds the crash vault: find them with
@@ -1466,8 +1550,13 @@ EXDEV), and the unit stand-ins the symlink its documentation describes.
     own tests (the spec's pins), a `VersionLookError` case, a name with no file below it and a deleted file's name as a folder in
     `old_copy()`'s test, the flush case of the failed-record test (a link that swallowed its JobFailure would copy where the record's
     flush never reached the disks), `test_a_file_whose_path_holds_no_name_costs_no_look` (spec 4 step 2 and the spec's Call 22: the goal
-    is lightness), the two tests of the crash checker (Task 7), each of which fails alone for its own fault, and Task 4's two pins that
-    a link goes through 0.55.7's length rule and pause as the copy it replaces (the plan check of 2026-12-05).
+    is lightness), the two tests of the crash checker (Task 7), each of which fails alone for its own fault, and Task 4's pin that a
+    link goes through 0.55.7's length rule as the copy it replaces (the plan check of 2026-12-05). From the re-read of that plan
+    check's amendment (2026-12-05): Task 1's `test_paths_sharing_an_inode_gives_each_group_of_names_of_one_inode` (the oracle's
+    first answer that is not `[]`) and tests/test_io_errors.py's pin of `unfold()`'s rollback of the dict, Task 3's
+    `same_data_at_other_offsets` case (a compare whose handles seek each on its own would link other bytes), and Task 4's
+    `test_a_file_copied_into_an_existing_folder_and_removed_is_linked_and_listed` (`copy_path()`'s file branch with a link that
+    commits).
 12. `test_alone_answers_for_each_kind_of_record` builds a vault with no root record, so it runs in the container; its twelve cases
     are the spec's ten kinds (the copy and the renamed move two cases each), deletes go by `rm()`, which waits for the removal as
     `stop_copies()` does, and `remove_now()` is its own kind. The spec's "a record copied" is made by `writer.record('f', True)` with
@@ -1479,7 +1568,7 @@ EXDEV), and the unit stand-ins the symlink its documentation describes.
 15. tests/test_tree_writer.py's `handed_over()` gains `pooled`; tests/test_pool_writer.py's `real_pool()` gains `options`.
 16. The fuzz's `twin` step has weight 3 of the choices, which changes the steps every seed draws.
 17. The release number is the main session's (Task 8); the texts say 0.55.8.
-18. Every new test carries `# FAILS` or `# pin` in its first comment line and a stand-in test asserts that its stand-in was reached
+18. Every new test carries `# FAILS:` or `# pin:` in its first comment line and a stand-in test asserts that its stand-in was reached
     (the Global Constraints): the spec says each outcome is forced by its own test; this keeps one from passing without the code.
     Tasks 5 and 7 and the fuzz step change no `reverberator.py`, so their tests of Task 4's links are pins, run on Task 4's code; the
     tests of Task 7's own helper `link_shape_wrong()` fail with its file swapped for its parent's, and the checker's fault test of the

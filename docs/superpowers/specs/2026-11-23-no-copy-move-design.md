@@ -474,20 +474,21 @@ the size books that the file is the tree's again; the books answer whether the v
   2. As `copy()` does: `record(rel, True)`, `flush_if_needed()`, `_folders_for_copy(source, rel)`; a record or flush that fails
      raises JobFailure, as in `copy()`, and `_folders_for_copy()`'s NotARealFolder (an OSError) propagates as `copy()`'s
      does: the rule for OSErrors below covers only `alone()`, the link and the look after it.
-  3. A fresh copy name, `partial_copy_path()` of `rel`'s path (8222), taken again while one is there as `cp_af_copy_path()` does;
-     `os.link(self.kept_path(kept_rel), temp, follow_symlinks=False)`, as `link_or_copy()` (13553) makes its links.
+  3. A fresh copy name, `partial_copy_path()` of `rel`'s path (8918 on r0558), taken again while one is there as `cp_af_copy_path()`
+     does; `os.link(self.kept_path(kept_rel), temp, follow_symlinks=False)`, as `link_or_copy()` (14803 on r0558) makes its links.
   4. One `lstat()` of the copy name, whose `(st_dev, st_ino)` must be `kept`, the inode the compare read through its handle;
      else the copy name is removed and False. The case it guards: mergerfs's documentation says its `link-exdev` symlink modes
      (`rel-symlink`, `abs-base-symlink`, `abs-pool-symlink`) answer a link across the pool's disks with a symlink at the copy
      name, and `os.link()` succeeds; unchecked, the version would hold a symlink to the version before's file, the books would
-     count it as that file, and a prune of the version before would break it. mergerfs 2.42.0 makes no such symlink: under a
-     path-preserving create policy every symlink mode aborts mergerfs at such a link, and the pool is gone until it is mounted
-     again (P19, run 2026-11-23; the deferred entry "A vault pool that answers a cross-disk link or rename with a symlink breaks
-     the pool", whose fix makes the job wait). So the check is the guard for a mergerfs that fixes the abort, forced by the unit
-     stand-ins at the copy name (section 9), as no pool run can make the symlink. On a pool it also rests on mergerfs's default
-     `inodecalc` giving both names one number (a branch's device and inode); one that numbers paths answers two, a copy
-     (reasoned; the pool gate's 'linked' run shows it, section 9). The link follows the compare on the replay's thread, so no
-     delete of the daemon's can free the kept inode for reuse in between; a hand edit is outside the claim.
+     count it as that file, and a prune of the version before would break it. mergerfs 2.42.0 made no such symlink in P19's run:
+     under epmfs, the path-preserving create policy P19 ran the symlink modes under, every one aborts mergerfs at such a link, and
+     the pool is gone until it is mounted again (P19, run 2026-11-23, recorded in docs/progress.md's P19 row, its probe in r0558's
+     git-ignored `.superpowers/p19/`, copied from r0556's; the deferred entry "A vault pool that answers a cross-disk link or rename
+     with a symlink breaks the pool", whose fix makes the job wait). So the check is the guard for a mergerfs that fixes the
+     abort, forced by the unit stand-ins at the copy name (section 9), as no pool run can make the symlink. On a pool it also
+     rests on mergerfs's default `inodecalc` giving both names one number (a branch's device and inode); one that numbers paths
+     answers two, a copy (reasoned; the pool gate's 'linked' run shows it, section 9). The link follows the compare on the
+     replay's thread, so no delete of the daemon's can free the kept inode for reuse in between; a hand edit is outside the claim.
   5. The size books told from that same lstat (below); `pending.append(PendingCopy(None, source, temp, self.path(rel)))`, a link
      already made. True.
 
@@ -502,14 +503,14 @@ the size books that the file is the tree's again; the books answer whether the v
   where a forward link still stands). The place `rel` never holds the old copy's inode (`alone()` just said no path of the
   tree holds it), so the placement (`os.replace`) is never a rename between two names of one inode, which would leave the copy
   name.
-- `finish_copies()` (8946): a pending entry whose task is None is a link already made. Its loop branches on that before it reads
-  `copy.task.stderr` (8969), which a link has none of: no lines, succeeded; it is put in place and returned among the entries put
-  in place, as a finished copy is (0.55.7's section 9 reads that list as what the replay applied), or, where a folder above its
-  place is no longer real, left with its row dropped, as a copy is, and not returned. Its `if copied: manifest.copies_unsynced =
-  True` (9026-9027) stays as it is (section 1, item 8). `discard_copies()` (8801) removes a link's copy name as a partial copy's,
-  from the two of its six call sites a backup reaches (restore's `finish_restore_copies()` holds the other four):
-  `stop_copies()` (a stop, and the replay's `finally` after a JobFailure) and `finish_copies()`'s `finally` (the entries an error
-  left unplaced), leaving the version before's file whole and its link count where it was.
+- `finish_copies()` (10021 on r0558): a pending entry whose task is None is a link already made. Its loop branches on that before it
+  reads `copy.task.stderr` (10045 on r0558), which a link has none of: no lines, succeeded; it is put in place and returned among
+  the entries put in place, as a finished copy is (0.55.7's section 9 reads that list as what the replay applied), or, where a
+  folder above its place is no longer real, left with its row dropped, as a copy is, and not returned. Its `if copied:
+  manifest.copies_unsynced = True` (9026-9027) stays as it is (section 1, item 8). `discard_copies()` (8801) removes a link's
+  copy name as a partial copy's, from the two of its six call sites a backup reaches (restore's `finish_restore_copies()` holds
+  the other four): `stop_copies()` (a stop, and the replay's `finally` after a JobFailure) and `finish_copies()`'s `finally` (the
+  entries an error left unplaced), leaving the version before's file whole and its link count where it was.
 - `BatchSizes` (13736): `shared` becomes a dict by rel (`pending()` sets `shared[rel] = (size, links)`; a version's entry is
   recorded once, so no rel comes twice); `result()` iterates `self.shared.items()` (`for rel, (bytes_, links) in ...`; today it
   unpacks the list's triples); new `linked(rel, size, links)` and `alone(rel, two_renames)`. Its docstring's "Nothing but the
@@ -594,7 +595,8 @@ dropped.
   path): copied, sizes right, no copy name left.
 - `test_a_kept_file_swapped_after_its_compare_is_a_copy`, two cases: an `os.link` stand-in that first puts another inode with
   the same bytes and metadata at the kept path, and one that makes a symlink to the kept file at the copy name and returns, as
-  a mergerfs `link-exdev` symlink mode does: copied, no copy name left, the kept file's count as it was.
+  mergerfs's documentation says a `link-exdev` symlink mode does (2.42.0 aborts there instead, P19): copied, no copy name left,
+  the kept file's count as it was.
 - `test_a_copy_name_that_cannot_be_removed_fails_the_attempt`: an `os.lstat` stand-in answering another inode for the copy
   name and an `os.remove` stand-in (what `remove_entry()` calls) failing on it: JobFailure; the next attempt commits right,
   and no two paths of a version share an inode.
@@ -704,11 +706,11 @@ tasks, `docs/superpowers/plans/2026-11-22-r0557.md`):
   pool the link is made through mergerfs from the branch that holds the old copy, and mergerfs either makes the folders above
   the new place on that branch, as it does for `hl_record()`'s links today (a create policy that is not path-preserving, pfrd,
   the pool tests' own), or answers EXDEV (a path-preserving one, epmfs, with `link-exdev=passthrough`), by its settings (P19's
-  run on mergerfs 2.42.0, 2026-11-23); EXDEV is a copy (section 5). Under a `link-exdev` symlink mode 2.42.0 aborts at such a
-  link (P19; the deferred entry "A vault pool that answers a cross-disk link or rename with a symlink breaks the pool"); the
-  symlink its documentation describes, which a mergerfs that fixes the abort may make, is a copy by `link_kept()`'s inode
-  check (section 5). The approved entry "On a mergerfs pool, a folder cloned to another disk can lose setgid" covers folders it
-  makes, as any the batch writes into. The VM's pool gate forces the link and the EXDEV, and the unit stand-ins the symlink
+  run on mergerfs 2.42.0, 2026-11-23); EXDEV is a copy (section 5). Under epmfs with a `link-exdev` symlink mode 2.42.0 aborts at
+  such a link (P19, which ran the symlink modes under epmfs, the path-preserving policy; the deferred entry "A vault pool that
+  answers a cross-disk link or rename with a symlink breaks the pool"); the symlink its documentation describes, which a
+  mergerfs that fixes the abort may make, is a copy by `link_kept()`'s inode check (section 5). The approved entry "On a
+  mergerfs pool, a folder cloned to another disk can lose setgid" covers folders it makes, as any the batch writes into. The VM's pool gate forces the link and the EXDEV, and the unit stand-ins the symlink
   (section 9).
 - **`BatchSizes`, `TreeWriter.record()`, `TreeWriter.pre_record()`, the estimate's walk:** 0.55.7 changes none of them beyond the
   above.
@@ -777,7 +779,8 @@ record first and its finished pending entry, off and on two renames.
   `f3`); `..._before_its_subfolder_is_listed_is_copied` (784) becomes `..._is_linked` (both); and
   `..._moved_on_in_a_later_read_ends_as_the_tree` gains the assert. Every comment that says such a move is copied, or held by
   the new folder's copy, "as on 0.55", says what its test now asserts: the module docstring (1-7) and the comments at 268, 283,
-  374-375, 597, 642, 673-674, 700-702, 740-742, 764, 785-786, 808 and 888. Those at 399 and 419 keep what their tests assert, a
+  374-375, 597, 642, 673-674, 700-702, 740-742, 764, 785-786, 808 and 888, and the estimate test's at 1054 ("so n is copied whole:
+  its inodes are every name in it", rewritten with that test, section 3). Those at 399 and 419 keep what their tests assert, a
   copy, and change their reason: "no comparison tells them apart" and "nothing tells a comparison of this write but the event"
   stop being true with the full compare, which tells those files from their old copies by every byte (section 4); each says so.
   A test that shows otherwise is a finding the builder reports.
@@ -814,8 +817,10 @@ mergerfs makes the link on the old copy's branch, and 'exdev', with `category.cr
 P19's run set them, so it answers EXDEV (the test names each option); each run asserts which happened (one inode across the two
 versions, or a copy after the EXDEV), never "linked or copied"; the oracle and the sizes each way; the folders mergerfs makes for
 the link read with their times as the batch gave them. No run sets a `link-exdev` symlink mode: on mergerfs 2.42.0 every symlink
-mode aborts mergerfs at a cross-disk link (P19, 2026-11-23), so such a run could only kill the pool, and no setting of that
-version answers a link with a symlink. The symlink answer stays forced by the unit stand-ins at the copy name (section 5's
+mode aborts mergerfs at a cross-disk link under epmfs, the path-preserving create policy P19 ran them under (P19, 2026-11-23,
+recorded in docs/progress.md's P19 row, its probe in r0558's git-ignored `.superpowers/p19/`, copied from r0556's), so such a run
+could only kill the pool, and no setting P19 ran answered a link with a symlink (under pfrd the link is made on the old copy's
+branch). The symlink answer stays forced by the unit stand-ins at the copy name (section 5's
 `test_a_kept_file_swapped_after_its_compare_is_a_copy`, and the `symlink_at_the_copy_name` case of the plan's
 `test_link_kept_is_false_and_leaves_no_copy_name_when_the_link_or_the_look_fails`), and `link_kept()`'s inode check stays as the
 guard for a mergerfs that fixes the abort (section 5).
