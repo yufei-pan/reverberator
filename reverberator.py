@@ -9062,7 +9062,7 @@ def growth_due(manifest:'VaultManifest', version_path:str) -> bool:
 	number, path_bytes = recorded
 	return number != vault_version_number(os.path.basename(os.path.normpath(version_path))) - 1 or next_version_bytes(version_path) > path_bytes
 
-def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int, gone:set = frozenset()) -> tuple:
+def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int, gone:set = frozenset(), paused = frozenset()) -> tuple:
 	'''
 	(leave, past), two lists of rels (a folder's ending with /) in stored path order: what the growth scan of a batch (growth_due())
 	does with the rows whose own path passes the limit at version_bytes, the replay's length rule (the version after the one written,
@@ -9084,6 +9084,9 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	target is copied where that fits; a change reaching a folder holding one can fail the batch at a record that reaches it, naming the
 	path (whether a given change does so depends on the change, the vault and the longest link its filesystem takes). The bound
 	has no rule of its own for a row already past: no byte count tells a row a pool's disk still reaches from one it does not.
+	paused is the batch's paused inner mounts (folder rels ending with /): a row at or under one is neither left out nor dropped, as the
+	pause keeps what the vault holds there (a row of past among them is named all the same), and a candidate folder above one stays whole,
+	as a folder holding a row of past does (leave_or_stay()).
 
 	Examples:
 		>>> a, b, c, g, n, p = 'a' * 95, 'b' * 95 + '/', 'c/', 'g/', 'n/', 'p' * 96 + '/'
@@ -9116,14 +9119,15 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 				if rel in gone:
 					return True
 		candidates = [rel for rel in candidates if not below_gone(rel)]
-	return leave_or_stay(candidates, kept_bytes, gone)
+	return leave_or_stay(candidates, kept_bytes, gone, paused)
 
-def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset()) -> tuple:
+def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset(), paused = frozenset()) -> tuple:
 	'''
 	(leave, past) of candidates, the rels (a folder's ending with /) of a length rule's rows, in stored path order: growth_selection()'s
 	rule. past is each topmost candidate already past the limit at kept_bytes (the version written), named and staying; leave is each
 	other topmost candidate with no row of past at or under it, a folder holding one staying whole. A topmost candidate of gone, which
-	is not itself past, is in neither list.
+	is not itself past, is in neither list, nor is one at or under a folder of paused (rels ending with /), which stays as the pause
+	keeps it, a folder holding one staying whole.
 
 	Examples:
 		>>> # at 4,090 bytes a name of 5 is past the limit, one of 4 is not: a/ holds a past row, so it stays whole
@@ -9131,9 +9135,15 @@ def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset()) -> tu
 		(['f/', 'hhhh'], ['a/bcde'])
 		>>> leave_or_stay(['a/', 'a/bcde', 'f/', 'f/g', 'hhhh'], 4090, {'hhhh'})
 		(['f/'], ['a/bcde'])
+		>>> # f/ is a paused inner mount, and so is e/f/, below e/: each stays whole, and hhhh is left out
+		>>> leave_or_stay(['a/', 'a/bcde', 'e/', 'e/f/', 'f/', 'f/g', 'hhhh'], 4090, paused={'e/f/', 'f/'})
+		(['hhhh'], ['a/bcde'])
 	'''
 	def under(rel, folder):
 		return folder is not None and folder.endswith('/') and rel.startswith(folder)
+	def kept(rel):
+		# a row of past, or one at or under a paused inner mount
+		return rel in past_rows or any(rel.startswith(folder) for folder in paused)
 	past = []
 	for rel in candidates:
 		if past and under(rel, past[-1]):
@@ -9150,7 +9160,7 @@ def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset()) -> tu
 	for rel in candidates:
 		while open_folders and not rel.startswith(open_folders[-1]):
 			open_folders.pop()
-		if rel in past_rows:
+		if kept(rel):
 			holding.update(open_folders)
 		if rel.endswith('/'):
 			open_folders.append(rel)
@@ -9160,7 +9170,7 @@ def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset()) -> tu
 	for rel in candidates:
 		if under(rel, whole):
 			continue
-		if rel in past_rows or rel in holding:
+		if kept(rel) or rel in holding:
 			whole = rel
 			continue
 		if rel.rstrip('/') in gone:
@@ -16570,10 +16580,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	def growth_scan():
 		# the rows the growth of the version's path puts past the limit: what this version can still reach is left out before the replay,
 		# what it already holds past it is named, at its place in the version, and stays ( growth_selection() ). the rows the batch deletes
-		# are its own entries' to take out
+		# are its own entries' to take out, and those under a paused inner mount stay as the pause keeps them ( its folder is the bare mount
+		# point, so nothing there can be looked at for a line )
 		if not growth_due(manifest,backup_folder):
 			return []
-		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone)
+		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone,paused)
 		for rel in past:
 			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,True,past=True)
 		for rel in leave:

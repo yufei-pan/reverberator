@@ -1055,6 +1055,31 @@ def test_a_file_at_4095_bytes_up_to_v8_leaves_v9_with_its_line_and_v8_keeps_it(j
 	assert read_in(versions[8], job, folder, 'f' * 100) == 'kept'
 
 
+def test_a_row_under_a_paused_inner_mount_stays_at_a_growth_as_the_pause_keeps_it(job, monkeypatch, capsys):
+	# fails on 8746d84 (Haiku s-10 1: V9 lacks the file and its row is dropped, with no line, though the pause says it keeps the folder's
+	# last backed-up contents): the deep folder's top folder is an inner disk's mount point (the mount table stood in for), and the file
+	# under it is 4,095 bytes in V0 to V9 and 4,096 in V10. The disk is unmounted before V9's batch, its folder left empty: paused. The
+	# growth scan of V9's batch (a change elsewhere) neither leaves the file out nor drops its row: V9 and its rows hold it as the pause
+	# keeps it, with no NOT BACKED UP line, as it is not past in V9
+	from tests.test_inner_mounts import _fake_mounts
+	from tests.test_restore_lock import _logged_lines
+	top = 'd' * 200
+	_fake_mounts(monkeypatch, job, [top + '/'])
+	folder, file = nine_versions(job, with_file=True)
+	for name in os.listdir(os.path.join(job.monitor, top)):
+		shutil.rmtree(os.path.join(job.monitor, top, name))
+	_fake_mounts(monkeypatch, job, [])
+	write(os.path.join(job.monitor, 'a'), 'a9')
+	capsys.readouterr()
+	lines = _logged_lines(monkeypatch)
+	versions = backup(job, ('a', 'modify'))
+	out = capsys.readouterr()
+	assert f'Inner mounts not mounted, keeping their last backed-up contents: {top}/' in lines
+	assert len(versions) == 10 and read(os.path.join(versions[-1], 'a')) == 'a9' and not_backed_up_in(out.out + out.err) == {}
+	assert tracked(job, rel_of(job, file)) and read_in(versions[-1], job, folder, 'f' * 100) == 'kept'
+	assert read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
+
+
 @pytest.mark.parametrize('error, line', [(errno.EIO, True), (errno.ENOENT, False), (errno.ENOTDIR, False)])
 def test_the_scans_look_at_a_left_out_row_logs_its_line_unless_the_tree_holds_nothing_there(job, monkeypatch, capsys, error, line):
 	# fails with `except OSError: continue` in the place of the strict look ( growth_scan() ), at EIO: a look that cannot tell is no proof
