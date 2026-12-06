@@ -361,9 +361,11 @@ def test_a_batch_of_moves_into_new_folders_ends_as_the_tree(session, job, tmp_pa
 
 
 # its_own_old_place: mkdir big makes big new to the batch, so the real watcher discards the MOVED_TO of mv x big/big (or never gets
-# it) and x's move-out expires into its delete: the batch collapses to one delete of big, with no move and no create. the replay
-# deletes big, the verification copies the new big it finds in the tree, and each file below big/big is linked by the name big
-# (big/big/a's second part; its first gives the file's own path) to its own old copy
+# it) and x's move-out expires into its delete: the shape collapses to one delete of big, with no move and no create (take()'s probe
+# adds its own create beside it). that delete gives the name big, and a batch that deletes has names with or without a create
+# (test_a_move_into_its_own_old_place_alone_in_its_batch_is_linked takes it with no probe). the replay deletes big, the
+# verification copies the new big it finds in the tree, and each file below big/big is linked by the name big (big/big/a's second
+# part; its first gives the file's own path) to its own old copy
 LINKS = {   # shape: (rels linked, each to its old rel; rels copied)
 	'folder': ({'n/big/a': 'big/a', 'n/big/sub/b': 'big/sub/b'}, ()), 'file': ({'n/f.txt': 'f.txt'}, ()),
 	'nested': ({'p/q/r/big/a': 'big/a', 'p/q/r/big/sub/b': 'big/sub/b'}, ()), 'file_renamed': ({}, ('n/renamed',)),
@@ -385,6 +387,28 @@ def test_what_a_move_into_a_new_folder_links(session, job, name, timing):
 	one.run(dict(SHAPES)[name], timing)
 	one.back_up_next()
 	assert_linked_and_copied(job, inodes, linked, copied)
+
+
+@pytest.mark.parametrize('timing', TIMINGS)
+def test_a_move_into_its_own_old_place_alone_in_its_batch_is_linked(session, job, timing):
+	# FAILS: a copy is another inode on a do_backup() that builds the names only for a batch that also creates or modifies. The
+	# batch is taken as the backuper takes it, with no probe of take() in it: once x's move-out expired into its delete (every step
+	# read by then) and the watcher signalled. it collapses to big's delete alone, and each file below big/big is linked (LINKS)
+	one = session()
+	before = version_view(job)
+	previous = latest_version(job).path
+	inodes = inodes_of(job)
+	one.run(dict(SHAPES)['its_own_old_place'], timing)
+	x = os.path.join(job.monitor, 'x')
+	wait_until(lambda: any(e.event == 'delete' and e.path == x for e in one.events()), message='no delete of x')
+	wait_until(one.flag.is_set, message='watcher did not signal the backuper')
+	with one.lock:
+		batch = one.queue.take()
+	one.flag.clear()
+	assert [(values.event, os.path.relpath(path, job.monitor)) for path, values in rv.change_events_to_backup_entries(batch, job.monitor).items()] == [('delete', 'big')]
+	one.back_up(batch)
+	assert_held_as_the_tree(job, before, previous)
+	assert_linked_and_copied(job, inodes, LINKS['its_own_old_place'][0])
 
 
 def test_moves_into_new_folders_as_fast_as_they_go_end_as_the_tree(session, job):

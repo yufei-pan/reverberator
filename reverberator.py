@@ -7012,10 +7012,10 @@ def do_backup(backup_entries:dict,
 			# stops the job's backups here, before the prunes and the hand-over, so nothing is written while it lasts ( Q39 (a) ). its
 			# answer goes to the replay's scan, so a batch reads the recorded count once
 			growth = growth_check(manifest,latest_version_info.path,tree_now,estimate_bytes,pool_guard,job_vault,monitor_path)
-			# the names of the batch's deletes, which the no-copy move looks up ( released_names(), spec section 2 ): only a batch that deletes
-			# and creates or modifies has a file to link, and a roll-forward has none ( its books start empty over the cut attempt's records )
-			events = {values.event for values in backup_entries.values()}
-			names = released_names(backup_entries,monitor_path) if tree is None and 'delete' in events and not events.isdisjoint(('create','modify')) else {}
+			# the names of the batch's deletes, which the no-copy move looks up ( released_names(), spec section 2 ): any batch that deletes has
+			# them, as the verification's copies and a move's copy fallback link too ( mv D x; mkdir D; mv x D/D reaches the backup as D's delete
+			# alone ), and a roll-forward has none ( its books start empty over the cut attempt's records )
+			names = released_names(backup_entries,monitor_path) if tree is None and any(values.event == 'delete' for values in backup_entries.values()) else {}
 			leaving = None
 			if names:
 				def leaving(rel,st):
@@ -10433,7 +10433,8 @@ def entry_metadata(path:'str | int') -> tuple:
 def xattr_names(path:'str | int') -> list:
 	'''
 	The names of the extended attributes of path itself, never followed, or of the file an open descriptor names. A
-	filesystem without them (ENOTSUP, or ENOSYS as mergerfs with xattr=nosys gives) has none. Raises OSError.
+	filesystem without them (ENOTSUP, which a mergerfs pool with xattr=nosys gives too, as the kernel's FUSE answers it for
+	mergerfs's ENOSYS; or ENOSYS) has none. Raises OSError.
 	'''
 	try:
 		# Python refuses follow_symlinks beside a descriptor (ValueError), which names its file anyway
@@ -10449,9 +10450,9 @@ def drop_xattrs_missing_from(source:str, dest:str):
 	without this an attribute removed from the monitored entry (setfattr -x, or an ACL by setfacl -b, which is
 	system.posix_acl_access) would stay on the vault's entry and come back on a restore. Every namespace is treated as
 	copystat() treats it, security.* and system.* too, and one this filesystem or user cannot remove is left as
-	copystat() leaves one it cannot set. A source whose filesystem keeps none (ENOTSUP, ENOSYS: a mergerfs pool switched
-	to xattr=nosys) says nothing of which it lacks, so dest keeps them all, as copystat() leaves them. Raises OSError
-	otherwise.
+	copystat() leaves one it cannot set. A source whose filesystem keeps none (ENOTSUP, as a mergerfs pool switched to
+	xattr=nosys answers through the kernel; ENOSYS) says nothing of which it lacks, so dest keeps them all, as copystat()
+	leaves them. Raises OSError otherwise.
 	'''
 	names = xattr_names(dest)
 	if not names:
@@ -16351,8 +16352,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	gave them, judged as the verification's fixes are ( applied_fixes() ), each folder's move preceded by the delete of each row its bound
 	left out at the old place; a move not applied whose copy fallback removed a row at its source is the delete of its source, and a move
 	the fallback applied while the version still holds its source ( the length rule keeps it ) is the create of its target.
-	names, the batch's released_names() ( None and {} both mean none: a first version, a roll-forward, a batch with no delete or no create
-	or modify ), are what the no-copy move looks up (spec section 4): each regular file copy_path() is about to copy, the batch's own, a
+	names, the batch's released_names() ( None and {} both mean none: a first version, a roll-forward, a batch with no delete ), are what
+	the no-copy move looks up (spec section 4): each regular file copy_path() is about to copy, the batch's own, a
 	created folder's walk's, a copy fallback's or the verification's, whose path holds a name, is hard-linked from its old copy in the
 	version before ( old_copy() ) in place of the copy, while the version before alone holds it ( BatchSizes.alone() ) and it compares
 	equal to the monitored file, metadata and bytes ( same_file() ); anything else is copied as before. Once the replay and the verification
@@ -16844,8 +16845,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
 					continue
 				if link_target_relative_path.startswith(link_source_relative_path.rstrip('/') + '/'):
-					# a new place inside the old one ( mv D x; mkdir D; mv x D/D ): the version can never rename an entry
-					# into itself, so it is not tried, and no rows move
+					# a new place inside the old one ( mv site site.old; mv site.new site; mv site.old site/old, or mv D x; mkdir D;
+					# mv x D/D when its batch holds the move ): the version can never rename an entry into itself, so it is not
+					# tried, and no rows move
 					backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: '
 						'its new place is inside its old one in the version; copying it instead')
 					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)

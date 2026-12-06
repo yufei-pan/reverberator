@@ -2009,6 +2009,23 @@ def test_the_verification_links_too(job, monkeypatch):
 	assert_right(job, expected)
 
 
+def test_a_batch_that_only_deletes_links_what_the_verification_copies(job, monkeypatch):
+	# FAILS: a copy is another inode on a do_backup() that builds the names only for a batch that also creates or modifies.
+	# mv D x; mkdir D; mv x D/D, as a real watcher sends it: D's delete alone (tests/test_moves_into_new_folders.py's
+	# test_a_move_into_its_own_old_place_alone_in_its_batch_is_linked). The replay deletes D, the verification copies the new D
+	# it finds in the tree, and each file below D/D is linked by the name D (D/D/a's second part; its first gives the file's own
+	# path) to its own old copy
+	expected = first_version(job, {'D/a': os.urandom(5000), 'D/sub/b': os.urandom(5000)})
+	mv(job, 'D', 'x')
+	os.mkdir(at(job, 'D'))
+	mv(job, 'x', 'D/D')
+	seen = compares(monkeypatch)
+	assert batch(job, expected, [(True, 'delete', 'D', None)])
+	assert one_inode(job, 'D/a', 'D/D/a') and one_inode(job, 'D/sub/b', 'D/D/sub/b')
+	assert sorted(source for source, _ in seen.calls) == [at(job, 'D/D/a'), at(job, 'D/D/sub/b')]
+	assert_right(job, expected)
+
+
 def test_a_roll_forward_links_nothing(job, monkeypatch):
 	# pin: a roll-forward has no names. Cut as in test_a_roll_forward_charges_every_copy: n's files copied, with no compare
 	expected = first_version(job, {'big/a': os.urandom(5000), 'big/sub/b': os.urandom(5000)})

@@ -162,9 +162,10 @@ deleted, made on disk in the version before only where a part of the file's path
   raised: OSError from the old path's `os.lstat()`, 0.55.7's `VersionLookError` from the folder look (section 8); each caller
   takes either as "none" (sections 3 and 4).
 - `do_backup()` builds the names once, right before its estimate (6399-6407), when the batch is not a roll-forward (`tree is
-  None`) and holds a delete and a create or a modify; otherwise they are empty. It passes them to the estimate (section 3) and
-  to `do_reverb_backup()`, which gains the keyword `names` (empty by default). **[Q25]** (b): they are built and passed to
-  `do_reverb_backup()` the same way, and not to the estimate.
+  None`) and holds a delete; otherwise they are empty. A batch that only deletes has them too: the verification's copies and a
+  move's copy fallback link (section 4), and a real watcher sends the mkdir shape of a move into its own old place as a delete
+  alone (Reach, below). It passes them to the estimate (section 3) and to `do_reverb_backup()`, which gains the keyword `names`
+  (empty by default). **[Q25]** (b): they are built and passed to `do_reverb_backup()` the same way, and not to the estimate.
 
 **Why the names, and which.** A delete entry names what left the tree, and its record put that into the version before at the
 same path (`TreeWriter.record()` renames a file in or exchanges a folder in whole, and on two renames hard-links it in before the
@@ -178,14 +179,15 @@ copied, as today.
 `mkdir -p a/b; mv big a/b/`, a move to another parent (`mkdir Q/n; mv P/big Q/n/`), a moved file as a moved folder; a move into
 a new folder made at its own old place (`mv D x; mkdir D; mv x D/D`), which a real watcher sends as D's delete alone (`mkdir D`
 makes D new to the batch, so `watchFolder()` discards the MOVED_TO of `mv x D/D`, or never gets it, and x's move-out expires
-into its delete): the verification copies the new D, and `old_copy()` passes over the first `D` of `D/D/a` (its old path is the
-rel itself) and takes the second, but for a batch taken inside the watcher's read of its first rename (section 7 item 6); a move
-made while reverberator was down that kept its name (the start's full comparison lists the deletes and the creates); and a tree
-deleted and unpacked elsewhere under its own name with its times kept. By the same rule it links any file whose path holds a
-deleted entry's name and that is the same as the file at its place below that entry, whatever brought it there: a part of a
-folder that left the tree, moved back in the same batch to its own place below a folder of that folder's name (`mv P/X /out/X;
-mkdir -p Q/X; mv /out/X/sub Q/X/`), or a saved copy put back under the name of a file the batch removed (`rm other; mkdir n;
-cp -a <saved copy of other> n/other`). Each is a true stand-in (section 1). What it does not find is section 7's list.
+into its delete): that delete gives the name D (Where, above), the verification copies the new D, and `old_copy()` passes over
+the first `D` of `D/D/a` (its old path is the rel itself) and takes the second, but for a batch taken between its renames
+(section 7 item 6); a move made while reverberator was down that kept its name (the start's full comparison lists the deletes
+and the creates); and a tree deleted and unpacked elsewhere under its own name with its times kept. By the same rule it links
+any file whose path holds a deleted entry's name and that is the same as the file at its place below that entry, whatever
+brought it there: a part of a folder that left the tree, moved back in the same batch to its own place below a folder of that
+folder's name (`mv P/X /out/X; mkdir -p Q/X; mv /out/X/sub Q/X/`), or a saved copy put back under the name of a file the batch
+removed (`rm other; mkdir n; cp -a <saved copy of other> n/other`). Each is a true stand-in (section 1). What it does not find
+is section 7's list.
 
 **Cost.** In the step back's probe (paths 8 deep): a file whose path holds no name costs one dict lookup a part, 0.25 µs, with
 100 names as with none, and no look on disk; a part that is a name costs `old_copy()`'s looks, a hit about 4 µs before the
@@ -277,8 +279,8 @@ it is. An owner the vault cannot keep shows in the vault's own file, so its key 
 **Failure cases.** A look that cannot answer charges the file, as the copy step will copy it. A file gone or changed between the
 estimate and the copy: the estimate is what the walk saw, as today (cause 1 for a file it left uncharged).
 
-**Cost.** Only in a batch that both deletes and creates or modifies: one dict lookup per part of each regular file's path the
-walk lstats already, and for each part that is a name the looks of `old_copy()`, found or not.
+**Cost.** Only where a batch with names (section 2) walks a create or a modify: one dict lookup per part of each regular file's
+path the walk lstats already, and for each part that is a name the looks of `old_copy()`, found or not.
 
 **Tests** (tests/test_no_copy_move.py, `unit`; tests/test_estimate_charge.py's helpers):
 - `test_the_estimate_charges_no_file_of_an_unchanged_move_into_a_new_folder`: a delete of `big` and a create of `n/` holding
@@ -465,6 +467,9 @@ and a create of the new, unless said; each ends with the oracle of section 9):
 - `test_a_failed_look_at_the_version_before_is_a_copy`: EIO from an `os.lstat` stand-in on the old path.
 - `test_the_verification_links_too`: a file of the moved folder that the replay's walk missed and the verification finds
   missing: linked.
+- `test_a_batch_that_only_deletes_links_what_the_verification_copies`: the mkdir shape of a move into its own old place as a
+  real watcher sends it, D's delete alone (section 2's reach): the verification's copy of the new D links each file below
+  `D/D` to its own old copy.
 - `test_a_roll_forward_links_nothing`: a batch cut after its hand-over and before its commit, rolled forward: `n`'s files
   copied.
 
@@ -669,13 +674,18 @@ gives (section 2) and the file at its place below that delete's entry is the sam
    only the top-most delete gives a name (`a`, `P`), and the new path does not hold it.
 6. **What the batch holds no delete entry for:** a delete and a create of one path (`rm -rf d; tar xpf d.tar` at `d`'s own
    place: they collapse into the create, `change_events_to_backup_entries()`, and each file is copied over its old copy); a move
-   into its own old place in its swap shape (`mv site site.old; mv site.new site; mv site.old site/old`: three moves, or, when
-   site.new was made in the batch, site's create), and in its mkdir shape (`mv D x; mkdir D; mv x D/D`) only when a batch is
-   taken inside the watcher's read of its first rename, before that move is queued, so that the next read pairs `mv x D/D`;
-   otherwise a real watcher sends the mkdir shape as D's delete, and it links (section 2's reach); swaps in one batch; a folder
-   found ahead of its events (its move came as a move); and the copy fallbacks of a move (a move another change of the batch
-   outran, a move into its own old place, a path past the length limit), whose deletes give no name. Their entries stay as
-   they are.
+   into its own old place in its swap shape (`mv site site.old; mv site.new site; mv site.old site/old`: two move entries, the
+   collapse joining the first and the third into `site` to `site/old`, or, when site.new was made in the batch, site's
+   create), and in its mkdir shape (`mv D x; mkdir D; mv x D/D`) when a batch is taken between its renames (below); swaps in
+   one batch; a folder found ahead of its events (its move came as a move); and the copy fallbacks of a move (a move another
+   change of the batch outran, a move into its own old place, a path past the length limit), whose deletes give no name. Their
+   entries stay as they are. A batch that holds all of the mkdir shape, as one taken quiet does, holds D's delete alone, and it
+   links (section 2's reach). A batch taken between the renames of either shape splits it; each outcome was seen on the real
+   watcher (a take right after the watcher queued a given event): plain renames, when that batch is backed up before the later
+   renames; the entry copied whole with the "not in the version" warning, when that batch's check ran after them and took the
+   moved source out of the version; the mkdir shape copied whole with no warning, taken after its first rename (the next batch
+   is D's create and x's delete, whose name `D/D` does not hold); and, taken inside the watcher's read of its first rename, the
+   move pair, its warning and the whole copy.
 7. **What the version does not hold:** a move into the tree from outside it, from a skipped path or from a paused inner disk;
    a file made in the batch and moved into a new folder (README line 17). (A part of a folder that left the tree in the batch,
    moved back below a folder of that folder's name, is not of these: the version before holds it, and it links, section 2.)
@@ -779,10 +789,13 @@ record first and its finished pending entry, off and on two renames.
   (copied); `changed_before` (`n/big/a` copied, `n/big/sub/b` linked); `changed_between` (the poke: `n/big/a` copied, the rest
   linked); `folder_chmod_in` (`n/big/a` copied for its mode, `n/big/sub/b` linked); `its_own_old_place` (linked: `mkdir big`
   makes big new to the batch, so the watcher discards the MOVED_TO of `mv x big/big`, or never gets it, and x's move-out expires
-  into its delete: the batch collapses to big's delete alone; the verification copies the new big, and `old_copy()` passes over
-  the first `big` of `big/big/a` (its old path is the rel itself) and takes the second: `big/big/a` from `big/a`, `big/big/sub/b`
-  from `big/sub/b`, the moved files' own old copies); `a_file_made_in_the_batch` (copied: no version before holds it, so no
-  other path of the vault shares its inode).
+  into its delete: the shape collapses to big's delete alone, beside the create of `take()`'s probe, which the names do not need
+  (the next test); the verification copies the new big, and `old_copy()` passes over the first `big` of `big/big/a` (its old
+  path is the rel itself) and takes the second: `big/big/a` from `big/a`, `big/big/sub/b` from `big/sub/b`, the moved files' own
+  old copies); `a_file_made_in_the_batch` (copied: no version before holds it, so no other path of the vault shares its inode).
+- New `test_a_move_into_its_own_old_place_alone_in_its_batch_is_linked`, at both timings: the mkdir shape's batch taken as the
+  backuper takes it, with no probe (once x's move-out expired into its delete and the watcher signalled), collapses to big's
+  delete alone, and each file below `big/big` is linked to its own old copy (section 2's names, built for a batch that deletes).
 - `assert_held_as_the_tree()` gains `paths_sharing_an_inode()` empty for the newest version and the version before, so its 13
   callers check the shape too, the MATRIX test of the 32 shapes of SHAPES at their timings among them. The `at_once` stress test
   (`test_moves_into_new_folders_as_fast_as_they_go_end_as_the_tree`), which compares `version_view()` with `live_view()` alone,
@@ -967,14 +980,15 @@ the links sentences, and "Revisit when" and "Approved" are as they were.
   rename, say, two deleted entries of one name, or a move in a batch cut before its commit and finished at the next start
   (docs/limitations.md lists them under "A folder or file moved into a new folder is copied where it cannot be linked")."
 - **Line 22**, its last sentence becomes: "A folder or file moved into a folder made in the same batch reaches the backup as a
-  delete of its old place and a copy of the new folder, as nothing watched the folder when it arrived: each file of that copy
-  that is, byte for byte and in its mode, owner, group, mtime and extended attributes, the file at its place below the deleted
-  entry of the same name is hard-linked from the version before in place of a copy, after a read of both (one line a batch:
-  Reused <n> files, <size>, from <version> by hard links in place of copies). An unchanged move linked so writes no copy, and
-  under a size limit the estimate charges nothing for its files; each file not linked is copied whole: a file changed in the
-  move's batch, an entry renamed in the move, a file made in the batch (line 17) that is not the same as the file at its place
-  below the deleted entry, and the rest docs/limitations.md lists under "A folder or file moved into a new folder is copied
-  where it cannot be linked"." **[Q25]** (b): "and under a size limit the estimate charges nothing for its files" is left out.
+  delete of its old place and a copy of the new folder, as the watcher drops the events in a folder made in the batch, the move
+  into it among them, until the batch's copy of that folder runs: each file of that copy that is, byte for byte and in its mode,
+  owner, group, mtime and extended attributes, the file at its place below the deleted entry of the same name is hard-linked
+  from the version before in place of a copy, after a read of both (one line a batch: Reused <n> files, <size>, from <version>
+  by hard links in place of copies). An unchanged move linked so writes no copy, and under a size limit the estimate charges
+  nothing for its files; each file not linked is copied whole: a file changed in the move's batch, an entry renamed in the move,
+  a file made in the batch (line 17) that is not the same as the file at its place below the deleted entry, and the rest
+  docs/limitations.md lists under "A folder or file moved into a new folder is copied where it cannot be linked"." **[Q25]**
+  (b): "and under a size limit the estimate charges nothing for its files" is left out.
 - **Line 43**, before its last sentence ("The result is right."), comes, as 10.4 says: "From 0.55.8, a part of the left folder
   moved back in the same batch to the same path below a folder of that name (mv X /out/X; mkdir -p Q/X; mv /out/X/sub Q/X/)
   can instead be hard-linked from the version before, as the no-copy move links a move into a new folder."
@@ -1006,32 +1020,34 @@ name rule does not reach the entry's own shapes; "the log shows big copies from 
 ### 10.5 docs/limitations.md: "A move into its own old place is copied whole" (narrowed)
 
 A real watcher sends the mkdir shape (`mv D x; mkdir D; mv x D/D`) as D's delete alone, which logs no warning (on 0.55.7 too)
-and from 0.55.8 links each unchanged regular file of the moved entry (section 2's reach); only a batch taken inside the watcher's
-read of its first rename gives the move pair, the warning and the whole copy (section 7 item 6). The swap shape keeps its moves,
-its warning and its copies, but when the replacing folder was made in the batch: the watcher then sends the batch as that
-folder's create, with no warning, and both are copied. Each was run on the real watcher. The heading becomes "A move into its own
-old place can be copied whole", and "What the operator sees" becomes:
+and from 0.55.8 links each unchanged regular file of the moved entry (section 2's reach). The swap shape keeps its moves, its
+warning and its copies, but when the replacing folder was made in the batch: the watcher then sends the batch as that folder's
+create, with no warning, and both are copied. Each was run on the real watcher. A batch taken between the renames of either
+shape can instead copy the entry whole, with or without a warning, or rename it (section 7 item 6), which the texts say in one
+clause. The heading becomes "A move into its own old place can be copied whole", and "What the operator sees" becomes:
 
 ```
 - **What the operator sees:** an entry moved in one batch into a folder that took its old place by a rename (`mv site
   site.old; mv site.new site; mv site.old site/old`) logs one warning, `Not renaming … to …: its new place is inside its old
   one in the version; copying it instead`, and is copied: the next version holds full copies of its files in full, so a big
   folder costs its full size in the vault once. The folder that took its old place (site.new) is copied whole too, as the
-  copy replaces all of the version's `site`: both folders cost their size once, unless the replacing one was made in that
-  batch (then it is copied anyway, and the batch, which reaches the backup as that folder's create, logs no warning).
-  Moved into a folder made there instead (`mv D x; mkdir D; mv x D/D`), the entry reaches the backup as D's delete, with no
-  warning, and from 0.55.8 each of its unchanged regular files is hard-linked from its old copy; only a batch taken in the
-  instant the watcher reads its first rename gives it the warning and the whole copy. The result is right.
+  copy replaces all of the version's `site`: both folders cost their size once. When the replacing one was made in that
+  batch, the batch reaches the backup as that folder's create, which copies both, with no warning. Moved into a folder made
+  there instead (`mv D x; mkdir D; mv x D/D`), the entry reaches the backup as D's delete, with no warning, and from 0.55.8
+  each of its unchanged regular files is hard-linked from its old copy. A batch taken between the renames can instead copy
+  the entry whole, with or without a warning, or rename it. The result is right either way.
 ```
 
 Kind, Why, Revisit when and Approved stay. In README line 19, "A move into a new folder made at its own old place (mv D x; mkdir
 D; mv x D/D) is not tried" becomes "A move into its own old place in one batch, into a folder that took that place by a rename
-(mv site site.old; mv site.new site; mv site.old site/old), is not tried"; line 45 becomes: "A folder moved in one batch into
-its own old place, into a folder that took that place by a rename (mv site site.old; mv site.new site; mv site.old site/old), is
-copied whole once, with one warning (none when the replacing folder was made in that batch), and the replacing folder is copied
-whole too. Moved into a folder made there instead (mv D x; mkdir D; mv x D/D), it reaches the backup as D's delete, with no
-warning, and from 0.55.8 its unchanged files are hard-linked from the version before; only a batch taken in the instant the
-watcher reads its first rename copies it whole once, with the warning."
+(mv site site.old; mv site.new site; mv site.old site/old), is not tried: it logs one warning (Not renaming <source> to
+<target>: its new place is inside its old one in the version; copying it instead) and is copied the same way (with no warning
+when the replacing folder was made in the batch: line 45)."; line 45 becomes: "A folder moved in one batch into its own old
+place, into a folder that took that place by a rename (mv site site.old; mv site.new site; mv site.old site/old), is copied
+whole once, with one warning (none when the replacing folder was made in that batch), and the replacing folder is copied whole
+too. Moved into a folder made there instead (mv D x; mkdir D; mv x D/D), it reaches the backup as D's delete, with no warning,
+and from 0.55.8 its unchanged files are hard-linked from the version before. A batch taken between the renames can instead copy
+the entry whole, with or without a warning, or rename it; the result is right either way."
 
 ## 11. Order of the build
 
@@ -1119,7 +1135,8 @@ Departures from the study (`.superpowers/p3/study-report.md`, read against e166b
    42 too); a copy of theirs or of the verification links only by another delete's name, a true stand-in (the main session's
    ruling), left out of the estimate or charged through the same lookup (sections 3, 7, 10). The mkdir shape of a move into its
    own old place, which a real watcher sends as D's delete, links by its own name (section 2's reach): its entry and README lines
-   19 and 45 are narrowed to what the code does (10.5; found by section 9's real-watcher test, the main session's call).
+   19 and 45 are narrowed to what the code does (10.5; found by section 9's real-watcher test, the main session's call), and
+   a batch taken between the renames of either shape is named in one clause (section 7 item 6).
 
 The step back's calls:
 10. The tree's letting go is read in the size books, not fed from the deletes (run in a probe for seven of its test's ten
@@ -1190,3 +1207,7 @@ The rest:
     test_job_startup.py keeps its copy assert for a rename made while down (section 9).
 41. The release is called 0.55.8 in the texts (the main session's number); the build starts from the merged 0.55.7 (sections 10,
     11).
+42. The names are built for any batch that deletes and is no roll-forward; the draft's "and a create or a modify" goes, as the
+    verification's copies and a move's copy fallback link too, and a real watcher sends the mkdir shape of a move into its own
+    old place as a delete alone (Task 5's re-read; the main session's call, 2026-12-06). The cost is `released_names()` on a
+    batch that only deletes, about 40 ms per 110,100 deletes (section 2).

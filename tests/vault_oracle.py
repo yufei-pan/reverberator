@@ -170,9 +170,9 @@ def landing(job_vault: str, folder_name: str, rel: str, backward: bool = None):
 
 def xattrs_of(path: str, skip_prefix: str = None) -> tuple:
 	'''
-	The extended attributes of path itself, never followed, sorted. A filesystem without them (ENOTSUP, or ENOSYS as mergerfs with
-	xattr=nosys gives) has none, as reverberator's xattr_names() reads it; any other error of the list is raised, so a list that
-	cannot be read never reads as none.
+	The extended attributes of path itself, never followed, sorted. A filesystem without them (ENOTSUP, which a mergerfs pool with
+	xattr=nosys gives too, as the kernel's FUSE answers it for mergerfs's ENOSYS; or ENOSYS) has none, as reverberator's
+	xattr_names() reads it; any other error of the list is raised, so a list that cannot be read never reads as none.
 	'''
 	try:
 		names = os.listxattr(path, follow_symlinks=False)
