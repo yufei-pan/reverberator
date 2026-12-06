@@ -14488,7 +14488,7 @@ class WrittenFolders:
 		disk that drops stops it with PoolNotReady). Each folder given the monitored one's times is kept in settled, as
 		( mtime_ns, its folder row ), for its row to record ( VaultManifest.set_folder_mtimes() ). Returns the rels whose
 		whole copy failed. writer is the version's TreeWriter, by default one on version_path. A look at the version that fails
-		otherwise than as an absence or a path past the limit is a VersionLookError (look_in_version()), and a record in the version before that fails once it
+		otherwise than as an absence, a path past the limit or a folder on the way it cannot search is a VersionLookError, and a record in the version before that fails once it
 		has begun to change it (TreeWriter.unfold()'s exchange) a JobFailure: both fail the attempt, never logged as a folder's times
 		that failed, as the batch would commit what the look did not see, or an older version missing what the record moved.
 		'''
@@ -14505,12 +14505,16 @@ class WrittenFolders:
 				known = real.get(rel)
 			for rel in reversed(unknown):
 				if known:
-					# by look_in_version()'s rule: nothing there (gone since), or a path past the limit (one the length rule left out, or one a
-					# version already holds past it, spec 1), is no real folder to give times; a look that fails otherwise is a VersionLookError
-					# (spec 7), which fails the attempt, never "not real"
+					# nothing there (gone since), a path past the limit (one the length rule left out, or one a version already holds past it,
+					# spec 1), or a folder on the way the daemon cannot search (EACCES: the version's copy of a monitored folder whose mode shuts
+					# out a daemon not run as root, which could not write the times there either) is no real folder to give times, as before;
+					# a look that fails otherwise (EIO) is a VersionLookError (spec 7), which fails the attempt, never "not real"
+					path = os.path.join(version_path, rel)
 					try:
-						known = stat.S_ISDIR(look_in_version(os.lstat, os.path.join(version_path, rel)).st_mode)
-					except OSError:
+						known = stat.S_ISDIR(os.lstat(path).st_mode)
+					except OSError as e:
+						if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG, errno.EACCES):
+							raise VersionLookError(path, e) from e
 						known = False
 				real[rel] = known
 			return known

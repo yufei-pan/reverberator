@@ -3203,13 +3203,14 @@ def test_a_record_at_the_settle_that_fails_between_its_two_renames_fails_the_att
 	assert os.readlink(previous / 'd') == rv.forward_text('d', 'V2--new') and os.listdir(previous / 'd') == ['f']
 
 
-@pytest.mark.parametrize('error', [errno.EIO, errno.ENOENT, errno.ENAMETOOLONG], ids=['EIO', 'ENOENT', 'ENAMETOOLONG'])
+@pytest.mark.parametrize('error', [errno.EIO, errno.ENOENT, errno.ENAMETOOLONG, errno.EACCES], ids=['EIO', 'ENOENT', 'ENAMETOOLONG', 'EACCES'])
 def test_the_settles_look_at_a_folder_of_the_version_that_fails_fails_the_attempt(tmp_path, monkeypatch, error):
 	# fails on 8746d84 at EIO (the final review's S2; DID NOT RAISE: the settle's is_real() took any error of its lstat for "no real folder",
-	# and the folder got no times and no line): the settle's look at the version's folder d fails otherwise than as an absence or a path
-	# past the limit: a VersionLookError naming it, which fails the attempt (spec 7). ENOENT (a race: d went since) and ENAMETOOLONG (a
-	# folder the length rule left out, which the batch touched, as test_long_paths.py's touched folder past the limit is) are no real
-	# folder, passed over as before (pins)
+	# and the folder got no times and no line): the settle's look at the version's folder d fails otherwise than as an absence, a path
+	# past the limit or a folder on the way it cannot search: a VersionLookError naming it, which fails the attempt (spec 7). ENOENT (a race:
+	# d went since), ENAMETOOLONG (a folder the length rule left out, which the batch touched, as test_long_paths.py's touched folder past the
+	# limit is) and EACCES (a version's copy of a mode-000 folder above it, which a daemon not run as root cannot search, as
+	# test_history.py's folder made again under an unreadable folder has it) are no real folder, passed over as before (pins)
 	version, monitor = tmp_path / 'V1--x', tmp_path / 'monitor'
 	for folder in (version / 'd', monitor / 'd'):
 		folder.mkdir(parents=True)
