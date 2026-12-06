@@ -155,7 +155,9 @@ full compare) built, reviewed and fixed (8b0b336..c08b028); Task 4 (the copy ste
 line a batch, the docs) built, reviewed, fixed and run as root in the test VM (d465a00..a96ca3f); Task 5 (the real watcher's
 batches link what the spec says; its review moved the batch's names to every batch that deletes, so a folder moved into its own
 old place links too, and corrected the docs of that shape) built, reviewed and fixed twice (715d1f7..4fbb276); Task 6 (the fuzz's
-twin step and the builder's measurements) building. Built as its
+twin step and the builder's measurements; its review made the batch's names lighter: a million deletes 0.3 MiB of peak in place of
+108 MiB) built, reviewed and fixed (4f9bf3e..ba27c59; its finding on a vault on the tree's own cloning filesystem is Q44); Task 7 (the
+crash, power-loss and pool tests) building. Built as its
 own round, 0.55.8, with P20. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
 page that a compare sees).
