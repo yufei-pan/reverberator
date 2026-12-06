@@ -7004,6 +7004,10 @@ def do_backup(backup_entries:dict,
 			# the new version's folder is the tree's when it is handed over already, else the next number after the newest's, and what the replay
 			# leaves out for its path's length ( vault_path_too_long(), in the version after the new one ) is not counted
 			estimate_bytes = length_rule_bytes(tree,pool_guard,job_vault,after=1) if tree is not None else length_rule_bytes(latest_version_info.path,pool_guard,job_vault,after=2)
+			# the growth scan's check, before the batch writes anything: a row a write of it could put out of reach, on a pool's longest disk,
+			# stops the job's backups here, before the prunes and the hand-over, so nothing is written while it lasts ( Q39 (a) ). its
+			# answer goes to the replay's scan, so a batch reads the recorded count once
+			growth = growth_check(manifest,latest_version_info.path,tree_now,estimate_bytes,pool_guard,job_vault,monitor_path)
 			estimated_backup_size, estimated_backup_inode = get_backup_size_inode(backup_entries=backup_entries,only_sync_attributes=only_sync_attributes,last_vault_version_path = tree_now,monitor_path = monitor_path,skip_list = skip_list,copied = attrib_copies,version_bytes = estimate_bytes)
 			backuperTeeLogToTl(job_name,f'Estimated backup size {estimated_backup_size} and estimated backup inodes {estimated_backup_inode}')
 			this_version_number = latest_version_info.version_number + 1
@@ -7055,7 +7059,7 @@ def do_backup(backup_entries:dict,
 			applied = []
 			do_reverb_backup(backup_entries,backup_folder,only_sync_attributes,manifest,monitor_path,writer,skip_list,job_name,reported,
 				touched=touched,paused=paused,verified=verified,recheck_mounts=recheck_mounts,pool_guard=pool_guard,unsynced=unsynced,unmarked=unmarked,
-				applied=applied)
+				applied=applied,growth=growth)
 		backup_finished = GREEN_LIGHT.is_set()
 		if not backup_finished:
 			manifest.rollback()
@@ -7166,9 +7170,9 @@ def do_backup(backup_entries:dict,
 		if writer is not None:
 			# named in the commit, so the scan can finish the rename of a commit cut off before it
 			manifest.set_previous_list(os.path.basename(previous_list),os.path.basename(previous_new_list))
-		# the version committed and the length of the next one's path as spelled, which the length rule counts this batch's writes in: a
-		# later batch tells from it whether its version's path grew since ( spec section 1 )
-		manifest.set_rule_bytes(this_version_number,next_version_bytes(backup_folder))
+		# the version committed and the length the length rule counted this batch's writes in, the next version's path and a pool's surplus:
+		# a later batch tells from it whether its version's path, or the pool's longest disk, grew since ( spec section 1; Q39 (a) )
+		manifest.set_rule_count(this_version_number,length_rule_bytes(backup_folder,pool_guard,job_vault,after=1))
 		manifest.commit(backup_folder)
 		if root_named:
 			# said from the commit point on, so never of an attempt that made no version
@@ -9093,8 +9097,9 @@ def length_rule_bytes(version_path:str, pool_guard:'PoolGuard', job_vault:str, a
 	(next_version_bytes()): its length in bytes, and a pool's surplus over it (pool_surplus()). Every write counts the
 	version after the one it writes, so an entry the rule takes still fits when the next hand-over moves the tree to that
 	version's folder (V9's 4,095 bytes are V10's 4,096); a delete counts the version it writes, where it reaches the entry
-	now. One place for the sites that ask the rule: the first version's walk, the estimate, the check before the hand-over
-	and the replay.
+	now. One place for the sites that ask the rule: the first version's walk, the estimate and the growth scan's check
+	(growth_check()), the check before the hand-over, the replay, and the version commit, which records the count
+	(VaultManifest.set_rule_count()).
 
 	Examples:
 		>>> [length_rule_bytes('/v/job/V9--2026-11-06_04-58-06_-0800', None, '/v/job', after) for after in (0, 1)]
@@ -9105,37 +9110,42 @@ def length_rule_bytes(version_path:str, pool_guard:'PoolGuard', job_vault:str, a
 	'''
 	return next_version_bytes(version_path, after) + pool_surplus(pool_guard, job_vault)
 
-def growth_due(manifest:'VaultManifest', version_path:str) -> bool:
+def growth_due(manifest:'VaultManifest', number:int, version_bytes:int) -> bool:
 	'''
-	Whether the batch writing version_path, a version's folder, runs the growth scan (growth_selection()): when the path of the
-	version after it, as spelled (next_version_bytes()), is longer in bytes than the one the last version commit recorded
-	(VaultManifest.rule_bytes(): the next number gains a digit, at V9, V99, ..., or the vault was moved or spelled longer), when
-	none is recorded (a vault an older release wrote), or when the number recorded is not the version before version_path's (an
-	older release committed since). A pool's surplus is out of it: a disk with a longer path joining the pool puts no entry already
-	there out of reach, as mergerfs looks an entry up disk by disk, and every write already counts the longest disk. Every other
-	batch compares two numbers.
+	Whether the batch writing the version numbered number runs the growth scan (growth_selection()): when version_bytes, the length its
+	length rule counts (length_rule_bytes(): the path of the version after it, and a pool's surplus), is above the one the last version
+	commit recorded (VaultManifest.rule_count(): the next number gains a digit, at V9, V99, ..., the vault was moved or spelled longer,
+	or a disk with a longer path joined the vault's pool), when none is recorded (a vault an older release wrote, 0.55.7 among them,
+	whose count, the path as spelled, is under a key of its own), or when the number recorded is not number - 1 (an older release
+	committed since). The pool's surplus is in it (Q39 (a), 2026-12-05): a disk with a longer path joining the pool puts an entry within
+	the limit on the other disks past it on that one, where a write of the batch could leave it out of reach, so the batch stops then,
+	before it writes (growth_check()). Every other batch compares two numbers.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
 		...     manifest = VaultManifest(job_vault)
-		...     due = [growth_due(manifest, os.path.join(job_vault, 'V9--2026-11-06_04-58-06_-0800'))]
+		...     version = lambda number: os.path.join(job_vault, f'V{number}--2026-11-06_04-58-06_-0800')
+		...     due = [growth_due(manifest, 9, next_version_bytes(version(9)))]
 		...     manifest.begin()
 		...     for number in (8, 9, 98, 99):
-		...         path = os.path.join(job_vault, f'V{number + 1}--2026-11-06_04-58-06_-0800')
-		...         manifest.set_rule_bytes(number, next_version_bytes(os.path.join(job_vault, f'V{number}--2026-11-06_04-58-06_-0800')))
-		...         due.append(growth_due(manifest, path))
-		...     manifest.set_rule_bytes(8, next_version_bytes(os.path.join(job_vault, 'V8--2026-11-06_04-58-06_-0800')))
-		...     due += [growth_due(manifest, os.path.join(job_vault, 'V10--2026-11-06_04-58-06_-0800')), growth_due(manifest, os.path.join(job_vault + 'x', 'V9--2026-11-06_04-58-06_-0800'))]
+		...         manifest.set_rule_count(number, next_version_bytes(version(number)))
+		...         due.append(growth_due(manifest, number + 1, next_version_bytes(version(number + 1))))
+		...     manifest.set_rule_count(8, next_version_bytes(version(8)))
+		...     longer = os.path.join(job_vault + 'x', 'V9--2026-11-06_04-58-06_-0800')
+		...     due += [growth_due(manifest, 10, next_version_bytes(version(10))), growth_due(manifest, 9, next_version_bytes(longer))]
+		...     manifest.set_rule_count(9, next_version_bytes(version(9)))
+		...     due.append(growth_due(manifest, 10, next_version_bytes(version(10)) + 5))
 		...     manifest.close()
-		>>> # none recorded; V9 and V99 gain a digit, V10 and V100 none; a newer number than the one after the recorded; a vault spelled longer
+		>>> # none recorded; V9 and V99 gain a digit, V10 and V100 none; a newer number than the one after the recorded; a vault spelled longer; at
+		>>> # V10, which gains no digit, a pool's surplus 5 bytes above the one recorded
 		>>> due
-		[True, True, False, True, False, True, True]
+		[True, True, False, True, False, True, True, True]
 	'''
-	recorded = manifest.rule_bytes()
+	recorded = manifest.rule_count()
 	if recorded is None:
 		return True
-	number, path_bytes = recorded
-	return number != vault_version_number(os.path.basename(os.path.normpath(version_path))) - 1 or next_version_bytes(version_path) > path_bytes
+	recorded_number, path_bytes = recorded
+	return recorded_number != number - 1 or version_bytes > path_bytes
 
 def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int, gone:set = frozenset()) -> tuple:
 	'''
@@ -9145,7 +9155,9 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	(VaultManifest.paths_longer_than()), then vault_path_too_long(version_bytes, rel, False) on each, which counts a name's bytes and
 	not its stored form.
 	- past: each topmost candidate already past the limit at kept_bytes, the version written itself (a folder's covering all below it):
-	  it can be neither recorded nor removed by path, so it stays, named.
+	  it can be neither recorded nor removed by path, so it stays, named. One a path still reaches, within the limit on the disk of the
+	  vault's pool that holds it, stops the batch before it writes anything, at the check that looks at each of them (growth_check(), Q39
+	  (a)), which takes the selection with no gone: a row past under a folder the batch deletes is looked at too.
 	- leave: each other topmost candidate with no row of past at or under it, to be left out of the version written before the
 	  replay. A candidate subtree holding a row of past stays whole, as its record would walk that row (hard_link_tree() on two
 	  renames).
@@ -9158,7 +9170,10 @@ def growth_selection(manifest:'VaultManifest', version_bytes:int, kept_bytes:int
 	batch moves itself is not renamed (its source is past: renamed_in_place() refuses), its delete keeps it with its line and its
 	target is copied where that fits; a change reaching a folder holding one can fail the batch at a record that reaches it, naming the
 	path (whether a given change does so depends on the change, the vault and the longest link its filesystem takes). The bound
-	has no rule of its own for a row already past: no byte count tells a row a pool's disk still reaches from one it does not.
+	has no rule of its own for a row already past: no byte count tells a row a pool's disk still reaches from one it does not, and the
+	check's look, due whenever the pool's longest disk grew, has stopped every batch while a path reaches one, so a row already past
+	that a later batch meets is one no path reaches, as long as nothing outside the daemon moves rows between the pool's disks (mergerfs's
+	moveonenospc, or a move by hand, which leaves the count as it was, so no look runs).
 
 	Examples:
 		>>> a, b, c, g, n, p = 'a' * 95, 'b' * 95 + '/', 'c/', 'g/', 'n/', 'p' * 96 + '/'
@@ -9244,6 +9259,55 @@ def leave_or_stay(candidates:list, kept_bytes:int, gone:set = frozenset()) -> tu
 		leave.append(rel)
 		whole = rel
 	return leave, past
+
+def growth_check(manifest:'VaultManifest', newest_path:str, tree_path:str, version_bytes:int, pool_guard:'PoolGuard', job_vault:str,
+		monitor_path:str) -> 'tuple | None':
+	'''
+	The growth scan's selection for the batch that writes the version after newest_path, the newest committed one, asked before the batch
+	writes anything (do_backup(): before the prunes and the hand-over): None when the scan is not due (growth_due(), at version_bytes, the
+	length the batch's rule counts), else growth_selection()'s (leave, past) with no gone, which the replay takes when the batch deletes
+	nothing (do_reverb_backup()). A cut batch's tree is that version's folder: one number on, a timestamp of the same width.
+	Raises JobFailure, the job's backups stopping with nothing written (Q39 (a), 2026-12-05), while a row of past, counted on the pool's
+	longest disk, is one a path still reaches: one look (look_in_version()) at its place in tree_path, the newest version's tree before
+	the hand-over (or a cut batch's), whatever the batch deletes (a delete's record is a write too). A write of the batch could put it out
+	of reach: mergerfs can make a folder of the batch, the version before's unfolded among them, on the longest disk, where its link to the
+	row is past the limit and no path reaches it. An absence, or a path the kernel refuses, is no path reaching it (the row is named and
+	stays); any other error fails the attempt (VersionLookError). A row past the limit as the version written spells it is not looked at:
+	the kernel refuses that path, so no path reaches it there, as off a pool, where every row of past is such a row (at a digit, the newest
+	version's tree, before the hand-over, spells it a byte shorter, where a look would reach it; a cut batch's tree spells it as the version
+	written does).
+	'''
+	number = vault_version_number(os.path.basename(os.path.normpath(newest_path))) + 1
+	if not growth_due(manifest, number, version_bytes):
+		return None
+	kept_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=1)
+	selection = growth_selection(manifest, version_bytes, kept_bytes)
+	spelled = next_version_bytes(newest_path)
+	def reached(rel):
+		if vault_path_too_long(spelled, rel, False):
+			return False
+		try:
+			look_in_version(os.lstat, os.path.join(tree_path, rel.rstrip('/')))
+		except OSError:
+			return False
+		return True
+	within = [rel for rel in selection[1] if reached(rel)]
+	if within:
+		# the bytes the longest row passes the limit by on that disk, and one more for the next digit
+		shorter = max(kept_bytes + 1 + len(os.fsencode(rel.rstrip('/'))) for rel in within) - PATH_LIMIT + 1
+		# every disk at the longest length, so a pool of disks of one length is named whole at once, not a disk an attempt. The vault's path
+		# the remedy names is the one below the pool's mount point: with pool_surplus() the count on a disk is the disk's path and that one,
+		# the Vault Path as spelled (through a link or not) and the mount point cancelling out
+		branches = [branch for branch, _ in pool_guard.state_of(job_vault).ids]
+		longest = max(len(os.fsencode(branch)) for branch in branches)
+		disks = [branch for branch in branches if len(os.fsencode(branch)) == longest]
+		these = ('1 entry', 'is', 'it', 'the entry is') if len(within) == 1 else (f'{len(within)} entries', 'are', 'them', 'the first is')
+		named = ('disk', 'that disk') if len(disks) == 1 else ('disks', 'each of those disks')
+		raise JobFailure(f"{these[0]} of {newest_path} {these[1]} within Linux's path limit ({PATH_LIMIT:,} bytes) on the pool disk that holds {these[2]} "
+			f"but past it on the pool's longest {named[0]} ({', '.join(disks)}), where a write of this backup could put {these[2]} out of reach; {these[3]} "
+			f"{os.path.join(monitor_path, within[0].rstrip('/'))}. No backup is made until {named[1]} is mounted at a path at least {shorter} bytes "
+			"shorter, or the vault's path below the pool's mount point is that much shorter")
+	return selection
 
 def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:bool = False) -> None:
 	'''
@@ -10873,31 +10937,37 @@ class VaultManifest:
 			since = recorded[1]
 		self._set_meta('matched', json.dumps([os.path.basename(os.path.normpath(version_path)), since]))
 
-	# rule_bytes, JSON [version number, bytes]: the number of the version the last version commit committed, and the length in bytes
-	# of the path of the version after it as spelled ( next_version_bytes(), without a pool's surplus ), which the length rule counts
-	# when the next batch writes ( length_rule_bytes() ). written only in the transaction of do_backup()'s version commits, a first
-	# version's, a later one's and a roll-forward's; a comparison that finds nothing to back up writes none ( spec section 1 )
-	def rule_bytes(self) -> 'tuple | None':
+	# rule_count, JSON [version number, bytes]: the number of the version the last version commit committed, and the length in bytes
+	# the length rule counted that batch's writes in ( length_rule_bytes(): the path of the version after it, and a pool's surplus ).
+	# written only in the transaction of do_backup()'s version commits, a first version's, a later one's and a roll-forward's; a
+	# comparison that finds nothing to back up writes none ( spec section 1 ). 0.55.7 recorded the path as spelled, without the surplus,
+	# under rule_bytes, which this release neither reads nor writes nor removes ( Q39 (a) ): a vault 0.55.7 wrote has no count here, so its
+	# first batch that replays scans once, and a downgraded 0.55.7 finds its rule_bytes naming the version it last committed, older than
+	# the newest once this release committed one, and scans once too
+	def rule_count(self) -> 'tuple | None':
 		'''
-		(version number, bytes) the rule_bytes key records, or None when it is absent or not two whole numbers.
+		(version number, bytes) the rule_count key records, or None when it is absent or not two whole numbers. 0.55.7's rule_bytes is
+		not read.
 
 		Examples:
 			>>> with tempfile.TemporaryDirectory() as job_vault:
 			...     manifest = VaultManifest(job_vault)
-			...     before = manifest.rule_bytes()
 			...     manifest.begin()
-			...     manifest.set_rule_bytes(9, 4040)
+			...     _ = manifest.conn.execute("INSERT INTO meta VALUES ('rule_bytes', '[9, 4040]')")
+			...     before = manifest.rule_count()
+			...     manifest.set_rule_count(9, 4045)
 			...     manifest.commit()
-			...     after = manifest.rule_bytes()
+			...     after = manifest.rule_count(), manifest.conn.execute("SELECT value FROM meta WHERE key = 'rule_bytes'").fetchone()[0]
 			...     broken = []
 			...     for value in ('[9, true]', '[9, -1]', '[9, 4040.0]', '[9]', '9', 'x'):
-			...         _ = manifest.conn.execute("UPDATE meta SET value = ? WHERE key = 'rule_bytes'", (value,))
-			...         broken.append(manifest.rule_bytes())
+			...         _ = manifest.conn.execute("UPDATE meta SET value = ? WHERE key = 'rule_count'", (value,))
+			...         broken.append(manifest.rule_count())
 			...     manifest.close()
+			>>> # 0.55.7's key alone reads as none, and stays as it was
 			>>> before, after, broken
-			(None, (9, 4040), [None, None, None, None, None, None])
+			(None, ((9, 4045), '[9, 4040]'), [None, None, None, None, None, None])
 		'''
-		row = self.conn.execute("SELECT value FROM meta WHERE key = 'rule_bytes'").fetchone()
+		row = self.conn.execute("SELECT value FROM meta WHERE key = 'rule_count'").fetchone()
 		if row is None:
 			return None
 		try:
@@ -10908,9 +10978,9 @@ class VaultManifest:
 			return None
 		return number, path_bytes
 
-	def set_rule_bytes(self, number:int, path_bytes:int):
-		'''Record rule_bytes: number, the version committed, and path_bytes, the bytes of the next version's path as spelled; the caller holds the transaction.'''
-		self._set_meta('rule_bytes', json.dumps([number, path_bytes]))
+	def set_rule_count(self, number:int, path_bytes:int):
+		'''Record rule_count: number, the version committed, and path_bytes, the length the length rule counted its writes in (length_rule_bytes()); the caller holds the transaction.'''
+		self._set_meta('rule_count', json.dumps([number, path_bytes]))
 
 	# goes with the 0.54 reader
 	@property
@@ -16088,7 +16158,8 @@ def settle_ops(folders, sweep = (), version_bytes:int = None) -> list:
 
 def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:bool,manifest:VaultManifest,monitor_path:str,writer:TreeWriter,
 					 skip_list:'SkipList' = None,job_name:str = None,reported:set = None,touched:TouchedScopes = None,paused:set = frozenset(),verified:list = None,
-					 recheck_mounts = None,pool_guard:'PoolGuard' = None,unsynced:list = None,unmarked:set = None,applied:list = None) -> VaultManifest:
+					 recheck_mounts = None,pool_guard:'PoolGuard' = None,unsynced:list = None,unmarked:set = None,applied:list = None,
+					 growth:tuple = None) -> VaultManifest:
 	'''
 	Replay backup_entries onto backup_folder, which already holds the tree, the rows describing it, through writer, the one of
 	the batch (hand_over()): each change records first.
@@ -16101,8 +16172,11 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	a delete whose path in backup_folder itself Linux would refuse leaves the entry and its row in the version, as its removal by path
 	would fail; and a move with a path past the limit, its source's in backup_folder, its target's in the version after it, is the
 	delete of its source and the copy to its target, each under the rule (spec section 1).
-	When the version's path grows (growth_due(): the next number gains a digit, the vault is moved or spelled longer, or no count or an
-	older release's is recorded), the growth scan runs first, in the manifest's transaction (growth_selection()): each topmost row the
+	When the version's path grows (growth_due(): the next number gains a digit, the vault is moved or spelled longer, a disk with a longer
+	path joins the vault's pool, or no count or an older release's is recorded), the growth scan runs first, in the manifest's transaction
+	(growth_selection()): growth is its selection with nothing deleted, from the check before the batch wrote anything (growth_check(),
+	in do_backup(), before the prunes and the hand-over, which stops the job's backups while a row backup_folder holds past the limit is
+	one a path still reaches, Q39 (a)), and None when the scan is not due. Each topmost row the
 	version after backup_folder's could not hold is left out of backup_folder as a delete removes it, its record joining the replay's
 	first ones, with its NOT BACKED UP line (left out of this version) while the monitored tree holds something there or it is at or
 	under a paused inner mount (paused: its folder, the bare mount point, says nothing of what the disk holds), unless the batch
@@ -16753,10 +16827,12 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	def growth_scan():
 		# the rows the growth of the version's path puts past the limit: what this version can still reach is left out before the replay,
 		# what it already holds past it is named, at its place in the version, and stays ( growth_selection() ). the rows the batch deletes
-		# are its own entries' to take out
-		if not growth_due(manifest,backup_folder):
+		# are its own entries' to take out. growth is the selection with nothing deleted, from the check before the batch wrote anything,
+		# which stopped it while a row past the limit was one a path still reaches ( growth_check(), Q39 (a) ), or None when the scan is
+		# not due: a batch that deletes asks again, its second query
+		if growth is None:
 			return []
-		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone)
+		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone) if gone else growth
 		for rel in past:
 			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,True,past=True)
 		for rel in leave:
@@ -16789,7 +16865,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# TreeWriter.rename() records the move's source after the bound. it logs no line: the batch's verification walks both ends of
 		# a folder's move ( touched_scopes() ) and logs the line of each entry the version lacks at the target, from the tree as it
 		# stands. a rename with room costs one range query: the bound, the longest row under the source at the target ( a stored path
-		# is never shorter than its bytes, so it bounds them ). returns the rels it left out
+		# is never shorter than its bytes, so it bounds them ). a row under the source the version already holds past the limit meets what
+		# growth_selection() says of such a row: one a path still reaches, within the limit on the disk that holds it, stopped the batch
+		# before it wrote anything, at the check due whenever the longest disk's path grew ( growth_check(), Q39 (a) ). returns the rels it
+		# left out
 		source, target = as_folder_entry(source_rel), as_folder_entry(target_rel)
 		if len(os.fsencode(target)) <= len(os.fsencode(source)):
 			return []
