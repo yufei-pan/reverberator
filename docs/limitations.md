@@ -802,23 +802,26 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** on a vault on a mergerfs pool, a disk whose mount path is longer than the others' joins the
   pool (or the vault's real path on the pool gets longer), so an entry the newest version holds within Linux's 4,095-byte
-  limit on the disk that holds it is past it on that longest disk. The first backup after that with something to back up
-  looks once at each entry past the limit on the longest disk, and while a shorter disk still holds one of them, every
-  backup of the job fails before it records or copies anything, with `reverberator job <name> FAILED: <n> entries of
-  <version> are within Linux's path limit (4,095 bytes) on the pool disk that holds them but past it on the pool's longest
-  disk (<disk>), where a write of this backup could put them out of reach; the first is <path>. No backup is made until
-  that disk is mounted at a path at least <k> bytes shorter, or the vault's path is that much shorter; retrying in <N>s`
-  (one entry: `1 entry of <version> is within ... on the pool disk that holds it but past it ..., where a write of this
-  backup could put it out of reach; the entry is <path>. ...`). k is the bytes the longest such entry passes the limit by
-  on that disk, and one more for the next digit. Every version reads whole. Each retry (60 s after the first failure,
-  doubling to an hour) fails the same way, and the job goes on at the first one after that disk is mounted at a path that
-  much shorter (as long as the others' is enough), or taken out of the pool, with nothing removed. The first failing
-  backup made room as any backup does (under Keep N Versions the oldest version went, the one its commit would have pushed
-  out; run), and the retries remove nothing more (a size limit only for what the monitored tree grows by meanwhile, as any
-  backup would; read from the code). A backup whose every change is left out (a change or delete of only that entry) makes
-  no version and writes nothing, with its NOT BACKED UP line, as before. A vault off a pool never meets it, nor does a pool
-  whose disks' paths are equally long. An entry past the limit on every disk of the pool reaches no path, and is named and
-  kept as "A symlink or a path the vault can't hold is left out" says.
+  limit on the disk that holds it is past it on that longest disk; or, at the first backup after the upgrade from 0.55.7
+  or an older release, which looks once whatever the disks, an older release left such an entry on a pool whose disks'
+  paths differ in length (one 0.55.6 wrote at the limit before a digit, say, or one already there when a longer disk joined
+  under 0.55.7). The first backup after that with something to back up looks once at each entry past the limit on the
+  longest disk, and while a shorter disk still holds one of them, every backup that would make a version fails before it
+  writes anything, with `reverberator job <name> FAILED: <n> entries of <version> are within Linux's path limit (4,095
+  bytes) on the pool disk that holds them but past it on the pool's longest disk (<disk>), where a write of this backup
+  could put them out of reach; the first is <path>. No backup is made until that disk is mounted at a path at least <k>
+  bytes shorter, or the vault's path is that much shorter; retrying in <N>s` (one entry: `1 entry of <version> is within
+  ... on the pool disk that holds it but past it ..., where a write of this backup could put it out of reach; the entry is
+  <path>. ...`). <version> is the newest version, and k is the bytes the longest such entry passes the limit by on that
+  disk, and one more for the next digit. Nothing is written: no version is removed (Keep N Versions and the size limits
+  wait), the newest version is not handed over, and every version reads whole. Each retry (60 s after the first failure,
+  doubling to an hour) is an ordinary attempt, the start's comparison of the whole tree, and fails the same way, and the
+  job goes on at the first one after that disk is mounted at a path that much shorter (as long as the others' is enough),
+  the vault's path is that much shorter, or the disk is taken out of the pool. A backup with nothing to back up makes no
+  version, with its usual line, and so does one whose every change is left out (a change or delete of only that entry),
+  with its NOT BACKED UP line, as before. A vault off a pool never meets it, nor does a pool whose disks' paths are equally
+  long. An entry past the limit on every disk of the pool reaches no path, and is named and kept as "A symlink or a path
+  the vault can't hold is left out" says.
 - **Why:** mergerfs puts a new folder or link on whichever disk its create policy picks, and a backup that writes in an
   entry's folder makes the version before's folder there (built under a short name in staging, then renamed in) with a
   link to the entry, a path the length rule never measured on that disk. Run on 2026-12-05 on a pool of three f2fs disks
@@ -826,8 +829,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   such an entry committed and left V0 and V1 reading the entry as missing, with no line, in 7 of 9 placements (whenever the
   write landed on the longer disk); that disk mounted at a path as long as the others' brought it back in all 7, before any
   backup. Keeping the job running would make the daemon depend on the pool's create policy and on where mergerfs puts a
-  rename. An ordinary backup pays nothing for the check: it runs only when the length the rule counts grew since the last
-  commit (a longer disk, a digit, a moved vault), one look per entry past the limit.
+  rename. An ordinary backup compares two numbers for the check, as before; the check runs only when the length the rule
+  counts grew since the last commit (a longer disk, a digit, a moved vault, the first backup after the upgrade), with one
+  look per entry past the limit on the longest disk, and a version commit on a pool adds one realpath of the job vault
+  (read from the code, not measured).
 - **Not seen, two windows (reasoned, not run):** a disk that joins while a backup runs (up to about a second of writes
   before the pool check fails the attempt); and a backup cut while the longer disk was out of the pool and rolled forward
   after it came back.
