@@ -2243,7 +2243,9 @@ def a_link_probe_with_its_text_lost(r_job, monkeypatch):
 	'''
 	A cut batch's tree (a modify of small.txt, and a create of new.txt that the version before does not hold) and, in staging, a link probe
 	(link_refused_by_vault()) a cut left, whose readlink answers ENOENT from the returned context's patch on: an f2fs link whose text missed the
-	checkpoint (is_skeleton() reads it so). Returns (version before, tree, the probe's path, the function that starts the stand-in).
+	checkpoint (is_skeleton() reads it so). Returns (version before, tree, the probe's path, the function that starts the stand-in). A stand-in
+	for any link left so at the top of staging while a tree stands, a record's copy of a link where hard links are refused: a probe left so
+	goes earlier, as link_refused_by_vault() runs only in a batch with no tree, and the next scan, finding none, empties staging.
 	'''
 	base(r_job)
 	put_text(r_job.monitor, 'small.txt', 's1')
@@ -2365,14 +2367,15 @@ def test_a_link_given_back_whose_text_a_power_cut_lost_is_written_again(r_job, m
 @pytest.mark.parametrize('row', ['file', 'no record', 'link'])
 def test_a_textless_link_at_a_row_is_written_again_with_the_forward_text(r_job, monkeypatch, row):
 	# spec 5, by the rows: a link of the version before with no text (a power cut on f2fs kept it so; readlink stood in for that path alone),
-	# under a real folder of it, where the tree holds the entry. Only a link symlink(2) wrote at its place can be left so, a put-back's own
-	# forward link (every other is made under a staging or temporary name and renamed in), so the tree's entry there is version n's: the forward
-	# link unfold() wrote as the cut batch made d real stands in for one here. It is written again with the forward text whatever the row: a
-	# file's, d/y.txt; the same row with no record, rare (a manifest listed again from a version, until a comparison records it); a link's,
-	# d/ln, whose forward link reads as version n's link in the tree. The roll-forward commits, the version before reading as it did, its
-	# times included. Fails on 1dd5324: the scan fails, VaultScanError (cannot make the tree ... ready for its roll-forward: [Errno 2] No such
-	# file or directory); [no record] fails on 735862f too, its link left as it is; [link] fails on 131d7c9, written again with the row's own
-	# text, a link of the daemon's owner and the scan's time
+	# under a real folder of it, where the tree holds the entry. In a version only a link symlink(2) wrote at its place can be left so, a
+	# put-back's own forward link (every other is made under a staging or temporary name and renamed in), so the tree's entry there is version
+	# n's: the forward link unfold() wrote as the cut batch made d real stands in for one here. It is written again with the forward text
+	# whatever the row: a file's, d/y.txt; the same row with no record, rare (a manifest listed again from a version, until a comparison
+	# records it); a link's, d/ln, whose forward link leads to version n's link in the tree. The roll-forward commits, and the version before
+	# reads as it did: the compare reads each entry the version's forward links lead to, its times included, never a forward link's own.
+	# [link] fails on 131d7c9 at the text, written again with the row's own ('y.txt'). [file] and [no record] are guards in this round, and
+	# pass on 131d7c9; they were RED at Task 16's earlier bases: both fail on 1dd5324 (the scan fails, VaultScanError: cannot make the tree
+	# ... ready for its roll-forward: [Errno 2] No such file or directory), [no record] on 735862f too, its link left as it is
 	put_text(r_job.monitor, 'd/x.txt', 'x0')
 	put_text(r_job.monitor, 'd/y.txt', 'y0')
 	os.symlink('y.txt', os.path.join(r_job.monitor, 'd', 'ln'))
@@ -2490,14 +2493,12 @@ def gone_at(patched, path):
 	return answered
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize('beside', ['real', 'forward'])
-def test_a_link_gone_since_the_listing_says_nothing_of_its_name(tmp_path, fake_pool, monkeypatch, beside):
-	# a disk out between remove_shadowed_links()'s listing and its readlink, back by its unlink: readlink and lstat answer ENOENT for its link
-	# (gone_at()), here a user's link with its text. It is no link with no text (an lstat no longer finds it) and says nothing of its name:
-	# beside a real entry on another disk it stays, and beside a forward link on another disk nothing goes either. Fails on 131d7c9 [real]: the
-	# user's link is removed, its ENOENT taken for no text. [forward] pin: passes on 131d7c9; fails with such a link counted real, the forward
-	# link beside it removed
+def a_users_link_beside(tmp_path, fake_pool, beside):
+	'''
+	A name of the version before, g, on two disks of a fake pool: on disk a a user's link with its text (y.txt), on disk b a real file (beside
+	'real', holding "held") or a forward link (beside 'forward'). Returns (the version before through the pool, the link, the entry beside it,
+	the tree's folder name).
+	'''
 	version, tree = 'V1--2026-01-01_00-00-00_-0800', 'V2--2026-01-02_00-00-00_-0800'
 	previous = os.path.join(str(tmp_path), 'pool', 'job', version)
 	os.makedirs(previous)
@@ -2510,15 +2511,52 @@ def test_a_link_gone_since_the_listing_says_nothing_of_its_name(tmp_path, fake_p
 	else:
 		os.makedirs(os.path.dirname(other))
 		os.symlink(rv.forward_text('g', tree), other)
+	return previous, link, other, tree
+
+
+@pytest.mark.unit
+def test_a_link_gone_since_the_listing_says_nothing_of_its_name(tmp_path, fake_pool, monkeypatch):
+	# a disk out between remove_shadowed_links()'s listing and its readlink, back by its unlink: readlink and lstat answer ENOENT for its link
+	# (gone_at()), here a user's link with its text. It is no link with no text (an lstat no longer finds it) and says nothing of its name:
+	# beside a real entry on another disk it stays. Fails on 131d7c9: the user's link is removed, its ENOENT taken for no text
+	previous, link, other, _ = a_users_link_beside(tmp_path, fake_pool, 'real')
 	with monkeypatch.context() as patched:
 		looked = gone_at(patched, link)
 		rv.remove_shadowed_links(previous)
 	assert looked
 	assert os.path.islink(link) and os.readlink(link) == 'y.txt'
-	if beside == 'real':
-		assert read_bytes(other) == b'held'
-	else:
-		assert os.path.islink(other) and os.readlink(other) == rv.forward_text('g', tree)
+	assert read_bytes(other) == b'held'
+
+
+@pytest.mark.unit
+def test_a_link_gone_since_the_listing_beside_a_forward_link_removes_nothing(tmp_path, fake_pool, monkeypatch):
+	# pin: the same link gone since the listing (gone_at()), beside a forward link on another disk: it says nothing of its name, so nothing goes,
+	# the forward link included, as a disk gone makes remove_shadowed_links() do less. Passes on 131d7c9; fails with such a link counted real,
+	# the forward link beside it removed
+	previous, link, other, tree = a_users_link_beside(tmp_path, fake_pool, 'forward')
+	with monkeypatch.context() as patched:
+		looked = gone_at(patched, link)
+		rv.remove_shadowed_links(previous)
+	assert looked
+	assert os.path.islink(link) and os.readlink(link) == 'y.txt'
+	assert os.path.islink(other) and os.readlink(other) == rv.forward_text('g', tree)
+
+
+@pytest.mark.unit
+def test_a_readlink_that_fails_at_a_disks_link_beside_a_real_entry_removes_nothing(tmp_path, fake_pool, monkeypatch):
+	# pin: remove_shadowed_links() takes a readlink's ENOENT alone for no text (or a link gone since the listing). One that fails otherwise
+	# (EIO, looks_fail(): a failing disk, or a pool for about a second for an entry replaced directly on a disk) at a disk's link, here a user's
+	# link with its text beside a real entry on another disk, is no answer: OSError, both entries kept (the scan fails, VaultScanError, and the
+	# next one looks again). Passes on 451d4a3; fails with any OSError taken as no text (the user's link counted a forward link and unlinked
+	# beside the real entry, nothing raised)
+	previous, link, other, _ = a_users_link_beside(tmp_path, fake_pool, 'real')
+	with monkeypatch.context() as patched:
+		failed = looks_fail(patched, 'remove_shadowed_links', link, look='readlink')
+		with pytest.raises(OSError) as refused:
+			rv.remove_shadowed_links(previous)
+	assert failed and refused.value.errno == errno.EIO, failed
+	assert os.path.islink(link) and os.readlink(link) == 'y.txt'
+	assert read_bytes(other) == b'held'
 
 
 @pytest.mark.unit

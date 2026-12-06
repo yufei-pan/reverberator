@@ -8108,7 +8108,9 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 			try:
 				text = os.readlink(entry.path)
 			except FileNotFoundError:
-				# a link probe a cut left (link_refused_by_vault()) whose text is lost: it records nothing, and must not fail every scan
+				# a link made here whose text a power cut on f2fs lost before its rename (a record's copy of a link, where hard links are refused):
+				# it records nothing, and must not fail every scan. A link probe left so is gone by then: link_refused_by_vault() runs only in a
+				# batch with no tree, and the next scan, finding none, empties staging
 				continue
 			rel = staged_forward_rel(text, name)
 			# the parent's folders first: a link above would lead the looks at rel out of the version. A look that fails is no absence (kind_at(),
@@ -15099,8 +15101,9 @@ class TreeWriter:
 
 	def pre_record(self, ops:list, poll = None) -> None:
 		'''
-		Before a phase's changes on two renames (spec section 5): ops, as replay_ops() and settle_ops() give them, recorded by hard links with the
-		tree left as it is, then every disk flushed, once, if anything was recorded. The same records made inline find nothing left to do.
+		Before a phase's changes on two renames (spec section 5): ops, as replay_ops() and settle_ops() give them, recorded by hard links, or a
+		copy where they are refused, with the tree left as it is, then every disk flushed, once, if anything was recorded. The same records made
+		inline find nothing left to do.
 		poll, when given, is called before each one (a pool guard's). A stop ends it early, leaving the flush to the first change that needs it.
 		Off two renames each record is made inline, as it costs no flush. Raises JobFailure when a record fails.
 		'''
