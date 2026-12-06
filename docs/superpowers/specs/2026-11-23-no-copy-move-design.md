@@ -170,8 +170,8 @@ deleted, made on disk in the version before only where a part of the file's path
 
 **Why the names, and which.** A delete entry names what left the tree, and its record put that into the version before at the
 same path (`TreeWriter.record()` renames a file in or exchanges a folder in whole, and on two renames hard-links it in before the
-rm), where an `lstat()` finds it. A delete under another adds no old place, and a full comparison lists a delete for each row
-it did not see, so only the top-most count: a moved folder is one name however many rows it had. A delete at or above a move's
+rm), where an `lstat()` finds it. A delete under a deleted folder adds no old place, and a full comparison lists a delete for each
+row it did not see, so only the top-most count: a moved folder is one name however many rows it had. A delete at or above a move's
 source can replay behind that move, after the creates (`order_backup_entries_for_replay()`'s exception); it gives no name
 whichever way it replays, so the estimate and the copy agree. A name two deleted entries share would point two ways: both are
 copied, as today.
@@ -194,7 +194,8 @@ is section 7's list.
 100 names as with none, and no look on disk; a part that is a name costs `old_copy()`'s looks, a hit about 4 µs before the
 compare; the names of 110,100 delete entries (a full comparison's per-row deletes of 100 folders) took about 40 ms, measured
 in the test container, warm, with each rel the path past `monitor_path` (`os.path.relpath()` for the rels took about 160 ms).
-It keeps one rel a deleted folder (only a folder lies above another delete) and one a name, each delete's rel a temporary: on a
+It keeps one rel a deleted folder (only a folder lies above another delete in the batch `do_backup()` hands it, after
+`drop_untracked_deletes()` has removed a delete no row tracks) and one a name, each delete's rel a temporary: on a
 full comparison's 1,000,000 per-row deletes of 10,000 folders the call took 0.28 s and raised the process's peak 0.3 MiB, where a
 set of every delete's rel took 0.47 s and 108 MiB (the test container, medians of three fresh processes).
 No SQL, no index, no bound; at most one compare a file.
