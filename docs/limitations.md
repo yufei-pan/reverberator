@@ -769,7 +769,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     attempt (`removing <path> from the
     version failed: <the error>`, here File name too long) until the vault's path is short enough to hold it again, as for
     an entry a version holds past the limit (reasoned from the same code, not run). A full comparison runs no sweep, so such
-    an entry waits for the next batch that touches its folder.
+    an entry waits for the next batch that touches its folder, or for the roll-forward of a batch cut after its hand-over,
+    whose sweep takes the whole version (read from the code, not run).
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
   another way (its text in a file with a marker) would add code, and browsing would show a file where the link was.
   Linux refuses a path past 4,095 bytes on every filesystem, so no version can hold such an entry by its path. A shorter
@@ -1192,7 +1193,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   error writing trusted.reverberator.root other than no room: EIO, a quota, say), commits a version whose change list is
   empty: it changes nothing, its record is the version before's, and it names nothing, with the record's error line
   (`Cannot keep the metadata of <folder> on <version folder>: <error>; ...`), said once while it lasts. At most one such
-  version a daemon run, as the check before the locks takes a job whose record could not be kept as unchanged.
+  version each time the record stops being kept, as the check before the locks takes a job whose record could not be kept
+  as unchanged until a write of it works again (a later failure then makes one more).
   Reasoned from the code (`do_backup()`'s prunes run before its commit writes the record), not run.
 - **Why:** found by round 0.55.7's final review (Haiku s-7 3, s-8 2, s-15 1), outside its spec's tests; a record that cannot
   be written is a vault disk failing or full.
@@ -1256,11 +1258,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** on a real mergerfs pool with a random create policy (pfrd), a folder restore that failed
-  because a disk holding its folder was taken out of the pool, run again within about a second, can exit 2 with `<folder>
+  because the branch holding its folder went while it ran (in the VM run its folder was removed while the pool still listed
+  it; the restore said the disk was unmounted or replaced), run again within about a second, can exit 2 with `<folder>
   already exists: restore into another folder, or move it out of the way first`, though the folder is no longer in the pool's
   view; run again a few seconds later, it finishes (seen in the test VM: 5 to 8 of 25 runs at once, none of 25 after a 3 s
   pause). Nothing is written by the refused run. The cause is thought to be mergerfs's entry cache showing the removed
-  disk's folder for about a second; not checked.
+  branch's folder for about a second; not checked.
 - **Why:** seen in round 0.55.7's VM run of Task 15 (lead 14 of its final review), not judged: it needs a real mergerfs.
 - **Revisit when:** the round after 0.55.7: find the cause on a real pool, and make the run again wait it out or say so.
 
