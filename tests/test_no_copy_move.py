@@ -421,10 +421,13 @@ def test_old_copy_finds_the_file_below_the_deleted_entry_of_its_name(tmp_path, m
 
 @pytest.mark.parametrize('blocks,extra', BLOCK_SIZES)
 def test_same_file_compares_at_block_boundaries(tmp_path, blocks, extra):          # Review Focus 3. FAILS: no same_file()
-	size = blocks * rv.COMPARE_BLOCK_BYTES + extra
+	B = rv.COMPARE_BLOCK_BYTES
+	size = blocks * B + extra
 	source, kept = a_pair(str(tmp_path / 'equal'), size)
 	assert rv.same_file(source, kept, buffers()) == inode_of(kept)
-	for offset in sorted({size - 1, 0}) if size else ():                   # its last byte changed, then its first, each with the mtime set back; size 0 has no byte to change
+	# the first and the last byte of every block changed, each in a pair of its own with the mtime set back (of three blocks: 0, B - 1,
+	# B, 2B - 1, 2B and 3B - 1), so a compare that skips a block, the middle one too, or a block's edge fails; size 0 has no byte to change
+	for offset in sorted({edge for start in range(0, size, B) for edge in (start, min(start + B, size) - 1)}):
 		source, kept = a_pair(str(tmp_path / f'at{offset}'), size)
 		poked(source, offset)
 		assert rv.same_file(source, kept, buffers()) is None, offset
@@ -442,19 +445,47 @@ def test_same_file_is_none_for_files_of_unequal_length(tmp_path, blocks, extra, 
 	assert rv.same_file(source, kept, buffers()) is None
 
 
-def test_same_file_opens_each_file_once_and_answers_the_inode_it_opened(tmp_path, monkeypatch):     # FAILS: no same_file(), no no_follow_opener()
+def test_same_file_is_none_for_a_source_cut_short_during_the_compare(tmp_path, monkeypatch):
+	# pin: each block's length is compared too, not only the sizes the opens read. A source cut to its first block, after that block
+	# compared equal, reads 0 bytes where the kept reads a block: a compare that took the 0 for the end of both would link a kept file
+	# whose bytes past the cut were compared with nothing
+	B = rv.COMPARE_BLOCK_BYTES
+	source, kept = a_pair(str(tmp_path), 3 * B)
+	real_read, reads = rv.read_block, []
+	def cutting(f, buffer):                                                 # read_block() as it is, the source cut to B before its second read
+		reads.append(f.name)
+		if f.name == source and reads.count(source) == 2:
+			os.truncate(source, B)
+		return real_read(f, buffer)
+	monkeypatch.setattr(rv, 'read_block', cutting)
+	assert rv.same_file(source, kept, buffers()) is None
+	assert reads.count(source) == 2 and os.path.getsize(source) == B        # the stand-in was reached, and the cut made
+
+
+@pytest.mark.parametrize('swap', ['after_the_kept_open', 'before_the_kept_open'])
+def test_same_file_opens_each_file_once_and_answers_the_inode_it_opened(tmp_path, monkeypatch, swap):     # FAILS: no same_file(), no no_follow_opener()
 	source, kept = a_pair(str(tmp_path), 3 * rv.COMPARE_BLOCK_BYTES)
 	first, opened, real = inode_of(kept), [], rv.no_follow_opener
+	def replace_kept(mode=None):                                            # the kept path replaced by another inode of the same bytes, mode and mtime, or of mode
+		shutil.copy2(kept, kept + '.other')
+		if mode is not None:
+			os.chmod(kept + '.other', mode)
+		os.replace(kept + '.other', kept)
 	def opener(file, flags):
+		if swap == 'before_the_kept_open' and file == source:              # in the source's open, so before the kept's: the new inode is the one opened, and equal
+			replace_kept()
 		fd = real(file, flags)
 		opened.append(file)
-		if file == kept:                                                    # the kept path is replaced, after its open, by another inode of the same bytes and metadata
-			shutil.copy2(kept, kept + '.other')
-			os.replace(kept + '.other', kept)
+		if swap == 'after_the_kept_open' and file == kept:                 # after the kept's open, by one of another mode (0o700, see the mode test): metadata read
+			replace_kept(0o700)                                             # at the path would differ, read through the handle it does not
 		return fd
 	monkeypatch.setattr(rv, 'no_follow_opener', opener)
-	assert rv.same_file(source, kept, buffers()) == first                  # the inode of the handle it read, not the one now at the path
+	answer = rv.same_file(source, kept, buffers())
 	assert inode_of(kept) != first and sorted(opened) == sorted([source, kept])      # the replacement happened; one open a path
+	if swap == 'after_the_kept_open':
+		assert stat.S_IMODE(os.stat(kept).st_mode) == 0o700 and answer == first    # the inode of the handle it read, not the one now at the path
+	else:
+		assert answer == inode_of(kept)                                     # the inode it opened, taken by handle, not by path before the opens
 
 
 @pytest.mark.parametrize('field', ['mode', 'mtime'])
@@ -462,7 +493,7 @@ def test_same_file_compares_the_mode_and_the_mtime_read_through_its_handles(tmp_
 	source, kept = a_pair(str(tmp_path), 4096)
 	assert rv.same_file(source, kept, buffers()) == inode_of(kept)
 	if field == 'mode':
-		os.chmod(source, 0o600)
+		os.chmod(source, 0o700)                                             # execute bits, which no file open() makes has: never the file's mode, whatever the umask (0o600 is its mode under 077)
 	else:
 		st = os.stat(source)
 		os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
@@ -521,7 +552,9 @@ def test_read_block_fills_its_buffer_from_short_reads():                      # 
 	assert buffer[:B // 2] == data[2 * B:]
 
 
-def test_same_file_opens_no_fifo_and_follows_no_link(tmp_path):              # FAILS: no same_file()
+def test_same_file_opens_no_fifo_and_follows_no_link(tmp_path, monkeypatch):              # FAILS: no same_file()
+	sem = threading.Semaphore(1)                                            # rv.BACKUP_SEMAPHORE for this test: after each case exactly one permit is free
+	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', sem)
 	source, kept = a_pair(str(tmp_path / 'fifo'), 4096)
 	os.remove(source)
 	os.mkfifo(source)                                                       # a FIFO with no writer at the source: a plain open would block for ever
@@ -530,16 +563,23 @@ def test_same_file_opens_no_fifo_and_follows_no_link(tmp_path):              # F
 	worker.start()
 	worker.join(5)
 	assert not worker.is_alive() and outcome == [None]
-	source, kept = a_pair(str(tmp_path / 'link'), 4096)
-	os.rename(kept, kept + '.real')
-	os.symlink(kept + '.real', kept)                                        # the kept path a symlink to a copy: never followed
-	assert rv.same_file(source, kept, buffers()) is None
+	assert sem.acquire(blocking=False) is True and sem.acquire(blocking=False) is False     # the permit back after a FIFO, not a regular file, once
+	sem.release()
+	for linked in ('kept', 'source'):                                       # the kept path, then the source path, a symlink to a copy of the same bytes and metadata: never followed
+		source, kept = a_pair(str(tmp_path / f'{linked}_link'), 4096)
+		path = kept if linked == 'kept' else source
+		os.rename(path, path + '.real')
+		os.symlink(path + '.real', path)
+		assert rv.same_file(source, kept, buffers()) is None, linked
+		assert sem.acquire(blocking=False) is True and sem.acquire(blocking=False) is False, linked     # the permit back after the open that failed (ELOOP), once
+		sem.release()
 
 
 @pytest.mark.parametrize('shape', ['data_at_both_ends', 'hole_written_as_zeros', 'other_bytes_in_the_hole', 'sparse_alike_differing',
-	'dense_old_copy', 'same_data_at_other_offsets'])
+	'dense_old_copy', 'same_data_at_other_offsets', 'kept_repeats_the_data_in_the_source_hole', 'source_repeats_the_data_in_the_kept_hole',
+	'zeros_written_in_the_kept_hole'])
 def test_same_file_reads_two_sparse_files_by_their_data(tmp_path, monkeypatch, shape):       # FAILS: no same_file()
-	holes_or_skip(str(tmp_path))                                            # all six run, none skipped, in their venue: where holes are kept (the handback says which filesystem and the skip count)
+	holes_or_skip(str(tmp_path))                                            # all nine run, none skipped, in their venue: where holes are kept (the handback says which filesystem and the skip count)
 	B, MiB = rv.COMPARE_BLOCK_BYTES, 1 << 20
 	size = 64 * MiB if shape == 'data_at_both_ends' else 4 * MiB
 	ends = [(0, os.urandom(4096)), (size - 4096, os.urandom(4096))]        # data in the first and last 4 KiB, a hole between
@@ -552,8 +592,20 @@ def test_same_file_reads_two_sparse_files_by_their_data(tmp_path, monkeypatch, s
 		# both 256 KiB of equal data at 0, a hole to 2 MiB, 256 KiB at 2 MiB that differs, a hole to 4 MiB: None
 		'sparse_alike_differing': ([head, (2 * MiB, os.urandom(256 << 10))], [head, (2 * MiB, os.urandom(256 << 10))], False, False, False),
 		'dense_old_copy': (ends, ends, False, True, True),                # Review Focus 5: the kept written dense, the source sparse with the same bytes: equal
-		# one 4 KiB piece, at 1 MiB in the source and at 2 MiB in the kept, holes elsewhere: None (both seek to the nearer data; a handle seeking to its own would compare the two pieces as equal)
+		# one 4 KiB piece, at 1 MiB in the source and at 2 MiB in the kept, holes elsewhere: None. It pins that both go on from the nearer
+		# of their next data (min): from the further (max) neither handle goes back, and the source's piece at 1 MiB is compared with the
+		# kept's at 2 MiB, equal. A handle left at its own next data is pulled back by the next SEEK_DATA from the shared pos, so this
+		# shape passes without either seek-back: the next two pin them
 		'same_data_at_other_offsets': ([(1 * MiB, piece)], [(2 * MiB, piece)], False, False, False),
+		# pin: the source's handle goes back to the nearer data (its seek to pos): the source's piece at 2 MiB, the kept's at 1 MiB and at
+		# 2 MiB, None; a source handle left at 2 MiB would compare its piece with the kept's at 1 MiB, then both at 2 MiB, as equal
+		'kept_repeats_the_data_in_the_source_hole': ([(2 * MiB, piece)], [(1 * MiB, piece), (2 * MiB, piece)], False, False, False),
+		# pin: the kept's handle goes back to the nearer data, the mirror of the shape above
+		'source_repeats_the_data_in_the_kept_hole': ([(1 * MiB, piece), (2 * MiB, piece)], [(2 * MiB, piece)], False, False, False),
+		# pin: 4 KiB of zeros written in the source at 1 MiB, where the kept keeps a hole, equal otherwise: equal. Handles that each went on
+		# to their own next data (no nearer-data merge) would read the source's zeros against the kept's last piece and answer None: a
+		# copy where a link was right
+		'zeros_written_in_the_kept_hole': (ends + [(1 * MiB, bytes(4096))], ends, False, False, True),
 	}[shape]
 	source, kept = str(tmp_path / 'source'), str(tmp_path / 'kept')
 	filled(source, size, source_pieces, source_dense)
@@ -572,22 +624,29 @@ def test_same_file_reads_two_sparse_files_by_their_data(tmp_path, monkeypatch, s
 
 
 def test_a_compare_holds_a_threads_permit(tmp_path, monkeypatch):            # FAILS: no same_file()
-	class Counting(threading.Semaphore):                                    # rv.BACKUP_SEMAPHORE for this test, counting its acquire calls
-		calls = 0
+	class Counting(threading.Semaphore):                                    # rv.BACKUP_SEMAPHORE for this test, counting its acquire calls, asked set at each
+		calls, asked = 0, threading.Event()
 		def acquire(self, *args, **kwargs):
 			self.calls += 1
+			self.asked.set()
 			return super().acquire(*args, **kwargs)
 	sem = Counting(1)
 	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', sem)
 	source, kept = a_pair(str(tmp_path), 3 * rv.COMPARE_BLOCK_BYTES)
-	real_read, seen = rv.read_block, {'reads': 0, 'held': []}
+	def held() -> bool:                                                     # whether the permit is held: none is free to take
+		free = sem.acquire(blocking=False)
+		if free:
+			sem.release()
+		return not free
+	real_read, real_opener, seen = rv.read_block, rv.no_follow_opener, {'reads': 0, 'held': [], 'opens': []}
+	def opening(file, flags):                                               # a no_follow_opener() stand-in: each open, and whether a permit was held while it opened
+		seen['opens'].append((file, held()))
+		return real_opener(file, flags)
+	monkeypatch.setattr(rv, 'no_follow_opener', opening)
 	def reading(how):                                                       # a read_block() stand-in: records whether a permit was held while it read
 		def read(f, buffer):
 			seen['reads'] += 1
-			free = sem.acquire(blocking=False)
-			if free:
-				sem.release()
-			seen['held'].append(not free)
+			seen['held'].append(held())
 			if how == 'ValueError':
 				raise ValueError('a stand-in')
 			if how == 'OSError':
@@ -598,7 +657,7 @@ def test_a_compare_holds_a_threads_permit(tmp_path, monkeypatch):            # F
 			return got
 		return read
 	for how, outcome in (('returns', inode_of(kept)), ('ValueError', ValueError), ('OSError', None), ('stop', None)):
-		seen['reads'], seen['held'] = 0, []
+		seen['reads'], seen['held'], seen['opens'] = 0, [], []
 		monkeypatch.setattr(rv, 'read_block', reading(how))
 		try:
 			if outcome is ValueError:
@@ -609,17 +668,30 @@ def test_a_compare_holds_a_threads_permit(tmp_path, monkeypatch):            # F
 		finally:
 			rv.GREEN_LIGHT.set()
 		assert seen['reads'] > 0 and all(seen['held']), how               # the stand-in was reached, with a permit held while it read
+		assert seen['opens'] == [(source, True), (kept, True)], how       # and each file opened once, with the permit held while it opened
 		assert sem.acquire(blocking=False) is True and sem.acquire(blocking=False) is False, how      # exactly one permit is there after: one given back twice would show as two
 		sem.release()
 	monkeypatch.setattr(rv, 'read_block', real_read)
-	opens, real_opener = [], rv.no_follow_opener
-	monkeypatch.setattr(rv, 'no_follow_opener', lambda file, flags: opens.append(file) or real_opener(file, flags))
-	assert sem.acquire(blocking=False) is True                              # the test holds the permit, and GREEN_LIGHT is clear
+	seen['opens'] = []
+	assert sem.acquire(blocking=False) is True                              # the test holds the permit; GREEN_LIGHT is cleared below, before the call
 	before = sem.calls
 	rv.GREEN_LIGHT.clear()
 	try:
 		assert rv.same_file(source, kept, buffers()) is None
 	finally:
 		rv.GREEN_LIGHT.set()
-	assert sem.calls == before and opens == []                              # no acquire, no open: the stop is looked at first
+	assert sem.calls == before and seen['opens'] == []                      # no acquire, no open: the stop is looked at first
+	# a stop that comes while the compare waits for the permit the test still holds, GREEN_LIGHT set when the compare started: seen
+	# when the wait's acquire(timeout=0.1) times out next, as multiCMD's dispatcher sees its own
+	outcome = []
+	worker = threading.Thread(target=lambda: outcome.append(rv.same_file(source, kept, buffers())), daemon=True)
+	sem.asked.clear()
+	worker.start()
+	try:
+		assert sem.asked.wait(5)                                            # the compare asked for the permit (5 s, the FIFO test's join)
+		rv.GREEN_LIGHT.clear()
+		worker.join(5)
+	finally:
+		rv.GREEN_LIGHT.set()
+	assert not worker.is_alive() and outcome == [None] and seen['opens'] == []    # it gave up, and opened nothing
 	assert sem.acquire(blocking=False) is False                             # and the test's permit is the one still held
