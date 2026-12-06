@@ -88,18 +88,12 @@ reviewed and fixed. Task 14 (the monitored folder's own metadata makes a version
 redesigned after a step back (the batch reads the root once, and that reading is the record and the row) and fixed. Task 15 (a
 restore's look, once per batch of copies, 1849cb8..2f036a9) built, reviewed, fixed eleven times, with a design check after the seventh (a
 restore by a user other than root judges a place beyond a folder it cannot search by the mount table; the marker's refused folder sync goes
-through the claim's handle); its questions are Q33 to Q36 below. Task 16 (a textless link at a put-back place is written again, e6581e9..80b44e7) built, reviewed, fixed twice and given a
-wording pass (resumed 2026-12-05 after a pause from 2026-12-02): the fix reaches a mergerfs pool, and a link with no text at a version's
-place, which only a start's own put-back can leave, gets the forward link whatever its row, so Q37 is withdrawn (Closed); its power-loss
-case and the pool cut cases ran in the test VM. Task 17 (the small items: placeholders for the real pool disk names, the test oracle's
-verdict for a link with no text, d4e74a3..61756bb) built, reviewed and fixed once (with a flaky status test fixed at its source). Task 18's
-entries for Q28 to Q32 are written (d551dce); Q33 to Q36 wait for their answers. Task 19 (version 0.55.7, 0f12513) is done. Task 20 (the
-test VM gates and probes): the gate passed but for three tests of the unreadable kind that need a skip mark (the whole suite as root, the pool
-cut, queue, long-link, crash and power-loss runs); spec 1's run on a real pool failed: after a disk with a longer path joins, a write in the
-folder of an entry at the old limit leaves that entry unreadable in older versions, so a design check answers what to do before a fix or a
-question. The final review (2026-12-05: ready to merge with fixes) is triaged; its one fix wave is building (findings, rulings and the deferred
-entries it writes: the git-ignored final-triage.md of the ledger folder).
-Then the final review. The build's questions Q28 to Q32 are decided (chief's
+through the claim's handle); its questions are Q33 to Q36 below. Task 16 (a textless link at a put-back place is written again) built,
+reviewed and fixed (Q37 withdrawn), Task 17 (the small items), Task 18 (the decided questions' entries), Task 19 (version 0.55.7) and
+Task 20 (the test VM gates) done; the final whole-branch review (2026-12-05: ready to merge with fixes), its one fix wave, a residual pass
+and their re-reads are done (to dba36a9). The round is built and gated: the whole suite in the container matches main's, and in the test
+VM as root it passes, with the pool, crash and power-loss runs (the record: `docs/progress/r0557.md`). Next: the roll-out, Q40, the
+user's pick; Q39's fix is built after its answer, as its own change. The build's questions Q28 to Q32 are decided (chief's
 decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
@@ -361,6 +355,12 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   at a path as long as the others' makes every stranded entry readable again, before any backup, so nothing is lost, only hidden, and
   silently. (c) A known limitation only, with a README line: cheapest, but the operator is told nothing when it happens, which the rules
   count as a wrong result. The fix is built after the answer; the round can merge before it, as it changes nothing that 0.55.6 does right. The user did not ask for it; "Support pools with a limitation" (2026-11-04).
+- **Q40.** Roll out 0.55.7 (P1; round 0.55.7 built and gated on branch `r0557`, dba36a9, 2026-12-05; its record
+  `docs/progress/r0557.md`). Options: (a) recommended: roll out now by the runbook: merge into main, back up the rule file, restart the
+  live backup service, health check; then the push after a healthy restart, with chief's OK after the scrub check. At the first start each
+  job runs the growth scan once and writes its inner mounts file once, and a job whose top folder's metadata differs from its 0.55.6
+  record makes one version naming it (under Keep N it pushes the oldest out). (b) wait for Q39's fix (no live vault is on a pool, so it
+  changes nothing live). What waits on it: the merge, the push, P3's round (built after 0.55.7's merge).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
