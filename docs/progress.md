@@ -153,7 +153,9 @@ code, as the plan was written before 0.55.7 was built (done: the plan amended tw
 Tasks 1 to 3 (the size books by rel and the writer's link verb; the names of a batch's deletes and the look for the old copy; the
 full compare) built, reviewed and fixed (8b0b336..c08b028); Task 4 (the copy step links, the estimate leaves those files out, one
 line a batch, the docs) built, reviewed, fixed and run as root in the test VM (d465a00..a96ca3f); Task 5 (the real watcher's
-batches link what the spec says) building. Built as its
+batches link what the spec says; its review moved the batch's names to every batch that deletes, so a folder moved into its own
+old place links too, and corrected the docs of that shape) built, reviewed and fixed twice (715d1f7..4fbb276); Task 6 (the fuzz's
+twin step and the builder's measurements) building. Built as its
 own round, 0.55.8, with P20. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
 page that a compare sees).
