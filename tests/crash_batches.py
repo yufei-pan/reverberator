@@ -250,8 +250,8 @@ def link_shape_wrong(job_vault: str) -> list:
 	synced onto one would reach the other. One for a version holding a link the look cannot read to its end (the ValueError of
 	paths_sharing_an_inode(): one that leads nowhere, or one whose text a power cut lost), as what it would reach is unread, never "no
 	sharing": check_vault() names such a link of a version too, so a line here fails no state it passes. And one when what
-	rv.measure_previous() counts of the version before, from the two newest committed versions' folders as a roll-forward counts it,
-	differs from the oracle's count of it over the committed versions (sizes_by_newest_holder()). A cut batch's tree is no version yet, and is
+	rv.measure_previous() counts of the older of the two newest committed versions, measured against the newer (as a roll-forward measures
+	the newest committed version against its cut tree), differs from the oracle's count of it over the committed versions (sizes_by_newest_holder()). A cut batch's tree is no version yet, and is
 	left out of both: an inode the older of the two shares with that tree alone (an earlier batch's no-copy move linked it into the tree the
 	cut batch's hand-over renamed) would be the tree's to the oracle counting the tree, and is the older's to measure_previous() of the two, so a
 	right vault would differ. The checks of check_vault() and view_truth.wrong_lists() are theirs.

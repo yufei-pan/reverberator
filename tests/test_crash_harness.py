@@ -545,7 +545,7 @@ def lose_the_manifest(job):
 # the kill-point runs with the vault database removed before each restart (spec section 6, test 6). Over a lost database a kill between
 # a change in a folder of the previous version and giving it its times back leaves the backup's time on it: no row records the time to
 # give back (the approved limitation "After a crash, a folder whose row holds no record can keep the backup's time"), so folder times
-# are left out of the oracle's read there, as the 0.54 layout's run leaves them out for its own approved limitation
+# are left out of the oracle's read there
 LOST_MANIFEST = pytest.mark.parametrize('lost_manifest', [False, True], ids=['manifest_kept', 'manifest_lost'])
 
 

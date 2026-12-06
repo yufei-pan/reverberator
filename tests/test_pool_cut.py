@@ -187,7 +187,7 @@ def changes_before_the_list(trace: list) -> list:
 	The numbers of a batch's steps before its change list that change the version before or staging, a link changing its target (its last
 	path), the version before being the name the hand-over renames the skeleton to: the prune's and the hand-over's, then the records (spec
 	section 5: on two renames a phase's records, then every disk flushed). A flush, a commit, an exchange and the end carry the last call's
-	paths, and change nothing.
+	paths, so their steps are no change of their own (no pool batch exchanges in the version before or staging: a pool takes two renames).
 	'''
 	listed = next(number for number, step in enumerate(trace, 1) if step[0] == 'mkdir' and step[1].startswith(rv.CHANGE_LIST_FOLDER_PREFIX))
 	_, previous = skeleton_renamed(trace)
@@ -921,7 +921,7 @@ class MixedBatchManifestLost(MixedBatch):
 		# the copy step's links (a link that changes neither the version before nor staging) lie past the last record, or the shape cuts none of
 		# them; 0.55.7's daemon, which the VM runs it on too, makes none
 		changes = set(changes_before_the_list(trace))
-		assert all(number > start for number, step in enumerate(trace, 1) if step[0] == 'link' and number not in changes), 'a link of the copy step lies before the last record'
+		assert all(number > start for number, step in enumerate(trace, 1) if step[0] == 'link' and number not in changes), 'a link of the copy step lies before the flush of the last record'
 		return [run for run in super().planned(trace) if run[0] <= begun or run[0] >= start]
 
 	def again(self, job, fault):
