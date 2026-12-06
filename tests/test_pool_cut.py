@@ -35,7 +35,7 @@ import reverberator as rv
 from tests import chain_ground_truth, version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
-from tests.crash_child import in_child, KillPoints, retry, run_do_backup
+from tests.crash_child import in_child, KillPoints, MUTATING_EVENTS, retry, run_do_backup
 from tests.harness import committed_versions, create_job, run_backup, seed_monitor, wait_until, write_rule
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
@@ -170,6 +170,26 @@ def planned_runs(trace: list, disks: int) -> list:
 		sampled.append((kill, *(sampler.randint(f, kill) for _ in range(disks))))
 	# one run may repeat another: the pool places each new entry on a disk at random, so it is another run
 	return sorted(runs) + sampled
+
+
+# the kinds of step whose paths are the call's own, an audit event's: a flush, the end, a commit and an exchange carry the last event's
+CALL_KINDS = {kind for kind, _ in MUTATING_EVENTS.values()} | {'open'}
+
+
+def records_flushed(trace: list) -> int:
+	'''
+	The position after the flush that follows a batch's last record (spec section 5: on two renames a phase's records, then every disk flushed):
+	after its last step, before the change list, that changes the version before or staging, a link changing its target (its last path), the
+	version before being the name the hand-over renames the skeleton to. From there every disk holds the prune, the hand-over and every record,
+	whatever point it is put back at: what the batch changes past it is the tree's and the change lists'.
+	'''
+	listed = next(number for number, step in enumerate(trace, 1) if step[0] == 'mkdir' and step[1].startswith(rv.CHANGE_LIST_FOLDER_PREFIX))
+	[previous] = {step[2] for step in trace if step[0] == 'rename' and len(step) == 3 and step[1].startswith(f'{rv.STAGING_NAME}/{rv.SKELETON_PREFIX}')}
+	def records(step):
+		changed = step[-1:] if step[0] == 'link' else step[1:]
+		return step[0] in CALL_KINDS and any(path in (previous, rv.STAGING_NAME) or path.startswith((previous + '/', rv.STAGING_NAME + '/')) for path in changed)
+	last = max(number for number, step in enumerate(trace[:listed - 1], 1) if records(step))
+	return next(position for position in flushes_of(trace) if position > last)
 
 
 # --- the repairs, by hand ---
@@ -651,6 +671,20 @@ def test_the_plan_of_a_batch():
 		assert all(f <= cut <= kill for cut in cuts)
 
 
+@pytest.mark.unit
+def test_the_flush_after_the_last_record_of_a_batch():
+	# FAILS: the parent has no records_flushed(), and with either rule of its broken (a link's source read as what the link changes, or the paths a
+	# flush carries as a record's) it answers 17, as run on a copy. The prune, the hand-over (its skeleton, a flush after each rename), a record by
+	# a hard link through staging, the folder's times, then the copy step (a link from the version before into the tree) and the change list: the
+	# last record is step 12, so its flush is 13. A flush, a commit and the end carry the last call's paths, which no record is, nor a link's source
+	trace = [['rename', 'V0--a', f'{rv.STAGING_NAME}/V0--a'], ['flush'], ['mkdir', f'{rv.STAGING_NAME}/{rv.SKELETON_PREFIX}V2--a'],
+		['symlink', f'{rv.STAGING_NAME}/{rv.SKELETON_PREFIX}V2--a/d'], ['flush'], ['rename', 'V2--a', 'V3--a'], ['flush'],
+		['rename', f'{rv.STAGING_NAME}/{rv.SKELETON_PREFIX}V2--a', 'V2--a'], ['flush'], ['link', 'V3--a/d/x', f'{rv.STAGING_NAME}/1'],
+		['rename', f'{rv.STAGING_NAME}/1', 'V2--a/d/x'], ['utime', 'V2--a/d'], ['flush', 'V2--a/d'], ['Popen'], ['link', 'V2--a/kept', 'V3--a/n/.p'],
+		['rename', 'V3--a/n/.p', 'V3--a/n/kept'], ['flush'], ['mkdir', f'{rv.CHANGE_LIST_FOLDER_PREFIX}x'], ['commit', 'V2--a/d'], ['end', 'V2--a/d']]
+	assert records_flushed(trace) == 13
+
+
 # --- a pool of images ---
 
 def private_mounts() -> None:
@@ -732,6 +766,10 @@ class Shape:
 
 	def job_paths(self):
 		return create_job(self.root)
+
+	def planned(self, trace: list) -> list:
+		'''The runs the sweep takes of a batch of these steps.'''
+		return planned_runs(trace, self.disks)
 
 	def keep_failed(self) -> bool:
 		'''True once: one failed run's images are kept.'''
@@ -825,15 +863,25 @@ class MixedBatch(Shape):
 
 class MixedBatchManifestLost(MixedBatch):
 	'''
-	# pin: its sweeps pass on Task 4's code, and run only in the VM (root, mergerfs). The mixed batch, its links among it, cut with each disk
-	put back at its own point, over a lost manifest (spec section 1, item 6): the start after the cut finds no vault database, as
-	tests/test_crash_harness.py's lose_the_manifest() leaves it, so the roll-forward copies a placed link again, and its comparison
-	removes a copy name not placed. Folder times are left out of the oracle's read, as test_every_kill_point_on_r() leaves them out over a
-	lost manifest: no row records the time to give back (the approved limitation "After a crash, a folder whose row holds no record can
-	keep the backup's time").
+	# pin: the runs a lost manifest leaves exact on a pool, those past the batch's last record; in the VM only (root, mergerfs). The mixed batch,
+	its links among it, cut with each disk put back at its own point, over a lost manifest (spec section 1, item 6): the start after the cut
+	finds no vault database, as tests/test_crash_harness.py's lose_the_manifest() leaves it. Its runs are those whose every disk is put back
+	past the flush after the batch's last record (records_flushed()): the copy step, where the links are made, their placement, and the commit.
+	A run cut among the records, one disk put back before a record and another after it, is the approved limitation "A manifest lost after a
+	cut, on a pool": an older version can lose an entry, with no error, as it did in the test VM (2026-12-06), on 0.55.7's daemon as on this
+	one, with links or none. Past the last record the version before is whole on every disk and the cut tree is rolled forward: over a lost
+	manifest on a pool the start copies again what the batch made (new_in_tree()), a placed link among it, and the rows rebuilt from the tree
+	name a partial copy the cut left, which the comparison removes, as the monitored tree holds no such name. Folder times are left out of the
+	oracle's read, as test_every_kill_point_on_r() leaves them out over a lost manifest: no row records the time to give back (the approved
+	limitation "After a crash, a folder whose row holds no record can keep the backup's time").
 	'''
 	batch = 'mixed-manifest-lost'
 	folder_times = False
+
+	def planned(self, trace: list) -> list:
+		# a kill past the last record's flush has every disk put back there or later (each lies between the last flush and the kill)
+		start = records_flushed(trace)
+		return [run for run in super().planned(trace) if run[0] >= start]
 
 	def again(self, job, fault):
 		lose_the_manifest(job)
@@ -1112,7 +1160,7 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 	shape = built_shape(name, request)
 	started = time.monotonic()
 	trace, held = steps_of(shape)
-	runs = planned_runs(trace, shape.disks)
+	runs = shape.planned(trace)
 	total = len(runs)
 	if not FULL:
 		runs = random.Random(SEED).sample(runs, -(-SAMPLE_RUNS // len(SHAPES)))
