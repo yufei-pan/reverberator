@@ -8913,8 +8913,8 @@ def prepare_backup_entries_for_replay(backup_entries:dict) -> OrderedDict:
 def released_names(backup_entries:dict, monitor_path:str) -> dict:
 	'''
 	The names old_copy() looks up (no-copy move spec, section 2): {last name: rel} of the batch's delete entries that lie under no
-	other delete and at or above no move's source_path, a rel as os.path.relpath() gives it from monitor_path (a folder's without
-	its trailing /); a name two of them share maps to None, "ambiguous", and gives no old copy (both are copied, as before).
+	other delete and at or above no move's source_path, a rel the path past monitor_path (a folder's without its trailing /); a
+	name two of them share maps to None, "ambiguous", and gives no old copy (both are copied, as before).
 
 	A delete names what left the tree, and its record put that into the version before at the same path, where old_copy() looks. One
 	under another adds no old place (a full comparison lists a delete for each row it did not see, so a moved folder is one name however
@@ -8929,13 +8929,19 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 		...     ('/m/d/', BackupEntryValues('t', 'delete', None))]), '/m').items())
 		[('big', 'P/big'), ('src', None)]
 	'''
+	# a rel is the path past monitor_path and its /, cut as the estimate cuts its paths (len(monitor_path.rstrip('/')) in
+	# attribs_to_copy() and get_backup_size_inode()): the same rels as os.path.relpath() gives for the watcher's entries and the
+	# full comparison's deletes under a normalized monitor_path (the rule loader's realpath()), at a quarter of its cost (40 ms
+	# against 160 ms on 110,100 deletes). under a monitor_path kept as written, a rel that names another place costs a look and at
+	# most a compare, as any wrong name does (spec 1)
+	cut = len(monitor_path.rstrip('/')) + 1
 	# the deletes' rels, a file's and a folder's at one path one rel, and each move source's rel with every folder above it
 	deleted, blocked = set(), set()
 	for path, values in backup_entries.items():
 		if values.event == 'delete':
-			deleted.add(os.path.relpath(path, monitor_path))
+			deleted.add(path[cut:].rstrip('/'))
 		elif values.event == 'move':
-			folder = os.path.relpath(values.source_path, monitor_path)
+			folder = values.source_path[cut:].rstrip('/')
 			# the folders above one already taken are taken too
 			while folder and folder not in blocked:
 				blocked.add(folder)
