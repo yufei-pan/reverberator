@@ -235,8 +235,8 @@ def test_history_shows_the_same_rows_while_a_batch_runs(crash_vault, monkeypatch
 
 def test_without_the_recheck_some_reads_are_wrong(crash_vault, monkeypatch):
 	monkeypatch.setattr(rv, 'followed_unchanged', lambda followed: True)
-	# few starts give a wrong read (9 of 330, measured), and a stride can pass them all: this one goes through them all, until
-	# it finds one in a default run
+	# few starts give a wrong read (21 wrong reads over 383 starts, measured in the test VM on 2026-12-06), and a stride can pass them all:
+	# this one goes through them all, until it finds one in a default run
 	full = bool(os.environ.get('REVERB_CRASH_FULL'))
 	wrong = runs = 0
 	for offset in range(batch_changes(crash_vault) + 1):

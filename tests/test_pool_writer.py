@@ -9,6 +9,7 @@ REVERB_CRASH_FULL=1 runs every kill point; by default a stride of them.
 '''
 import contextlib
 import errno
+import math
 import os
 import shutil
 import subprocess
@@ -23,7 +24,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_batches import after_retries, backup_events, batch3_of, OPTIONS, past_inline, prepare, put_text, restore
-from tests.crash_child import in_child, kill_run, retry
+from tests.crash_child import in_child, kill_run, KillPoints, retry, run_do_backup
 from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, write_rule
 from tests.scratch_images import LoopImage, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
@@ -149,13 +150,54 @@ def test_another_error_of_the_exchange_stops_the_hand_over(tmp_path, monkeypatch
 	assert os.path.isfile(os.path.join(newest, 'f'))
 
 
+class StepKinds(KillPoints):
+	'''
+	The steps of an uncut run, each numbered as KillPoints numbers it, written to path with its kind, a line a step, under the count's lock (a
+	copy's thread may take a step beside the batch's): a crash child is a fork, so the steps it took come back in a file.
+	'''
+	def __init__(self, job_vault: str, path: str):
+		super().__init__(job_vault)
+		self.path = path
+
+	def step(self, kind: str) -> None:
+		with self.lock:
+			number = next(self.steps)
+			self.counts[kind] += 1
+			with open(self.path, 'a') as f:
+				f.write(f'{number} {kind}\n')
+
+
 @pytest.mark.unit
-def test_a_roll_forward_finds_out_at_its_first_exchange(plain_vault):
-	# it makes no hand-over to find out by, so its writer starts on exchanges, and the first record of a folder turns it to two renames
+def test_a_roll_forward_finds_out_at_its_first_exchange(plain_vault, tmp_path):
+	# it makes no hand-over to find out by, so its writer starts on exchanges, and the first record of a folder turns it to two renames. The cut is
+	# right after batch 3's hand-over, its first exchange, read from an uncut run's steps: the tree stands, with every record still to make
 	job = plain_vault.job
-	cut = kill_run(job, 60, options=plain_vault.options)
+	kinds = str(tmp_path / 'kinds')
+	def batch():
+		entries, touched = batch3_of(job)
+		return run_do_backup(job, entries, plain_vault.options, touched=touched, matched_since=time.time_ns())
+	uncut = in_child(job, None, batch, points=StepKinds(job.job_vault, kinds))
+	assert uncut.error is None and uncut.committed is True, uncut.error
+	with open(kinds) as f:
+		exchange = min(int(number) for number, kind in map(str.split, f) if kind == 'exchange')
+	restore(plain_vault)
+	cut = kill_run(job, exchange + 1, options=plain_vault.options)
 	assert cut.killed
-	assert retry(job, fault=no_exchange, options=plain_vault.options).committed is True
+	assert rv.get_vault_info(job.job_vault).tree is not None
+	refused = str(tmp_path / 'refused')
+	def no_exchange_seen(module):
+		# no_exchange(), each refusal written to refused (the retry is a fork)
+		no_exchange(module)
+		refuse = module.rename_exchange
+		def exchange_refused(a, b):
+			with open(refused, 'a') as f:
+				f.write('x\n')
+			return refuse(a, b)
+		module.rename_exchange = exchange_refused
+	assert retry(job, fault=no_exchange_seen, options=plain_vault.options).committed is True
+	# its first exchange refused, and no other tried: the writer turned to two renames there
+	with open(refused) as f:
+		assert f.read() == 'x\n'
 	assert wrong_after_retry(plain_vault) == []
 
 
@@ -806,7 +848,7 @@ def test_hard_links_on_a_pool_read_as_one_inode_and_their_count_as_it_is():
 @needs_mergerfs
 @pytest.mark.parametrize('answer', ['linked', 'exdev'])
 def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answers(answer, monkeypatch):
-	# pin: its two runs pass on Task 4's code, in the VM. The no-copy move on a real mergerfs pool (spec section 9, The pool): kept.bin moved into a
+	# pin: its two runs pass on Task 4's code, in the VM (both passed in its whole run of f667358, 2026-12-06). The no-copy move on a real mergerfs pool (spec section 9, The pool): kept.bin moved into a
 	# new folder, its old copy on one disk (old) and the new folder made on the other (new), and each outcome mergerfs 2.42.0 gives that link
 	# without aborting forced by its own settings, each named here:
 	# - 'linked': MERGERFS_OPTIONS as they are, category.create=pfrd, which preserves no path: mergerfs makes the folder on the old copy's disk
@@ -833,17 +875,33 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 		branches = rv.read_pool_branches(job.vault)
 		def on(branch, *rels):
 			return os.path.join(branch, job.job_name, *rels)
+		def there(path):
+			# read on a disk directly: nothing there is ENOENT or ENOTDIR (None), any other failed look raises (VersionLookError), never "not there"
+			return rv.kind_in_version(path) is not None
 		def free(branch):
 			st = os.statvfs(branch)
 			return st.f_bavail * st.f_frsize
-		[old] = [branch for branch in branches if os.path.lexists(on(branch, v0, 'kept.bin'))]
+		[old] = [branch for branch in branches if there(on(branch, v0, 'kept.bin'))]
 		[new] = [branch for branch in branches if branch != old]
 		# the old copy's disk the fuller, by a quarter of its image, at its top, outside the job
 		with open(os.path.join(old, 'filler'), 'wb') as f:
 			os.posix_fallocate(f.fileno(), 0, 64 << 20)
 		assert free(old) + (32 << 20) < free(new), (free(old), free(new))
 		if answer == 'linked':
-			os.setxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.minfreespace', str((free(old) + free(new)) // 2).encode())
+			control, floor = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), (free(old) + free(new)) // 2
+			os.setxattr(control, 'user.mergerfs.minfreespace', str(floor).encode())
+			# read back (mergerfs gives it as a count of bytes), and the create policy seen to take it: folders made at the pool's top, outside the job,
+			# each on the other disk alone. Were the floor not taken, pfrd would put each there with the chance of that disk's share of the free
+			# space, so they are as many as make all of them landing there by chance under one in a million: this runs a few times a round
+			share = free(new) / (free(old) + free(new))
+			assert int(os.getxattr(control, 'user.mergerfs.minfreespace')) == floor
+			probes = [f'probe{number}' for number in range(math.ceil(math.log(1e-6) / math.log(share)))]
+			for name in probes:
+				os.mkdir(os.path.join(job.vault, name))
+			landed = {name: [branch for branch in branches if there(os.path.join(branch, name))] for name in probes}
+			for name in probes:
+				os.rmdir(os.path.join(job.vault, name))
+			assert all(disks == [new] for disks in landed.values()), landed
 		else:
 			# the job's folder and the version's on the other disk too, with the attributes they have on the old copy's
 			for rels in ((), (v0,)):
@@ -884,11 +942,11 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 			# EXDEV, then a copy on the new folder's disk, and nothing made for the link on the old copy's
 			assert answers == [errno.EXDEV]
 			assert newest['new/kept.bin'] != before['kept.bin']
-			assert os.path.isfile(on(new, v1, 'new', 'kept.bin')) and not os.path.lexists(on(old, v1, 'new'))
+			assert os.path.isfile(on(new, v1, 'new', 'kept.bin')) and not there(on(old, v1, 'new'))
 		assert check_vault(job.job_vault, expected, set()) == []
 		assert view_truth.wrong_lists(job.job_vault) == []
 		# the new folder on each disk that holds it, the one mergerfs made for the link among them, with the times the batch gave it
-		made = [branch for branch in branches if os.path.lexists(on(branch, v1, 'new'))]
+		made = [branch for branch in branches if there(on(branch, v1, 'new'))]
 		assert made == (branches if answer == 'linked' else [new])
 		for branch in made:
 			assert os.lstat(on(branch, v1, 'new')).st_mtime_ns == expected[1]['new'].mtime_ns, branch

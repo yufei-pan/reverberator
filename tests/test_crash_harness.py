@@ -192,10 +192,12 @@ def committed_osa(vault):
 
 
 def test_free_file_meta_leaves_out_only_the_metadata_of_a_shared_inode(osa_r_vault):
+	from tests.crash_batches import link_shape_wrong
 	job_vault = committed_osa(osa_r_vault)
 	expected = osa_r_vault.expected
 	assert check_vault(job_vault, expected, set()) != []
-	assert check_vault(job_vault, expected, set(), free_file_meta=True) == []
+	# what free_file_meta leaves out of a shared inode, a link between two names of equal bytes would pass: the links' shape is read too
+	assert check_vault(job_vault, expected, set(), free_file_meta=True) + link_shape_wrong(job_vault) == []
 	damage_content(job_vault)
 	assert check_vault(job_vault, expected, set(), free_file_meta=True) != []
 
@@ -204,6 +206,7 @@ def test_free_file_meta_leaves_out_only_the_metadata_of_a_shared_inode(osa_r_vau
 	lambda path: os.setxattr(path, 'user.tag', b'x')], ids=['mode', 'mtime', 'owner', 'xattr'])
 @pytest.mark.parametrize('where', ['newest', 'unshared'])
 def test_free_file_meta_still_compares_a_file_nothing_shares_and_the_newest_whole(osa_r_vault, where, tamper):
+	from tests.crash_batches import link_shape_wrong
 	job_vault = committed_osa(osa_r_vault)
 	if where == 'newest':
 		# top.txt of the newest version is the inode versions 1 and 2 read too: the newest is where it is told
@@ -212,7 +215,7 @@ def test_free_file_meta_still_compares_a_file_nothing_shares_and_the_newest_whol
 		# version 1's own copy of a file that later versions changed: no other version reads it
 		path = real_file(job_vault, 1, 'a/x.txt')
 		assert os.lstat(path).st_nlink == 1 and os.path.dirname(path).startswith(os.path.join(job_vault, folder_of(job_vault, 1)))
-	assert check_vault(job_vault, osa_r_vault.expected, set(), free_file_meta=True) == []
+	assert check_vault(job_vault, osa_r_vault.expected, set(), free_file_meta=True) + link_shape_wrong(job_vault) == []
 	tamper(path)
 	assert check_vault(job_vault, osa_r_vault.expected, set(), free_file_meta=True) != []
 
@@ -419,19 +422,19 @@ def test_a_daemon_that_makes_a_second_name_of_a_kept_inode_is_caught(plain_r_vau
 	from tests.crash_batches import link_shape_wrong
 	fired = str(tmp_path / 'fired')
 	outcome = cut_batch(plain_r_vault, fault=functools.partial(second_name_of_the_kept_inode, fired=fired))
-	assert outcome.error is None, outcome
+	assert outcome.error is None and outcome.committed is True, outcome
 	assert os.path.getsize(fired) > 0
 	assert link_shape_wrong(plain_r_vault.job.job_vault) != []
 
 
 def test_a_daemon_that_does_not_tell_the_books_of_its_links_is_caught(plain_r_vault, tmp_path):
-	# pin: what it checks, the lists check every sweep runs (view_truth.wrong_lists()), exists already, and on Task 4's code batch 3's moves
-	# link, so the stand-in is reached (fired written, which no batch that links nothing writes). On plain_r_vault (one rename) both linked
-	# files came into the version before by their deletes' rename and exchange, not into shared, so the stand-in puts back what linked()
-	# took off it, and the version before's list names more than it alone holds
+	# pin: what it checks, the lists check (view_truth.wrong_lists()) of wrong_after_retry()'s sweeps and of the 0.54 layout's, exists already,
+	# and on Task 4's code batch 3's moves link, so the stand-in is reached (fired written, which no batch that links nothing writes). On
+	# plain_r_vault (one rename) both linked files came into the version before by their deletes' rename and exchange, not into shared, so the
+	# stand-in puts back what linked() took off it, and the version before's list names more than it alone holds
 	fired = str(tmp_path / 'fired')
 	outcome = cut_batch(plain_r_vault, fault=functools.partial(sizes_not_told, fired=fired))
-	assert outcome.error is None, outcome
+	assert outcome.error is None and outcome.committed is True, outcome
 	assert os.path.getsize(fired) > 0
 	assert view_truth.wrong_lists(plain_r_vault.job.job_vault) != []
 
@@ -441,8 +444,9 @@ def test_the_uncut_batch_is_exact(crash_vault):
 	job = crash_vault.job
 	outcome = kill_run(job)
 	assert outcome.error is None and outcome.committed is True
-	# the prune of version 0 has no kill here, and gives back every folder time; and the links' shape (link_shape_wrong())
-	assert check_vault(job.job_vault, crash_vault.expected, set()) + link_shape_wrong(job.job_vault) == []
+	# the prune of version 0 has no kill here, and gives back every folder time; each list against what the oracle counts, and the links' shape
+	# (link_shape_wrong())
+	assert check_vault(job.job_vault, crash_vault.expected, set()) + view_truth.wrong_lists(job.job_vault) + link_shape_wrong(job.job_vault) == []
 	# what the batch's copy failures were to do
 	folder = folder_of(job.job_vault, 3)
 	view = read_view(job.job_vault, folder)
@@ -492,8 +496,10 @@ def test_every_kill_point_on_the_054_layout(crash_vault):
 		if max(version_number(name) or 0 for name in os.listdir(job.job_vault)) < 3:
 			wrong.append((point, 'no version 3 after the retry'))
 			continue
-		# 0.54 keeps its approved limitation: a prune killed leaves bumped folder times. Batch 3 runs after the conversion, so it links too
-		problems = check_vault(job.job_vault, after_retries(job.job_vault, crash_vault.expected), {3}, folder_times=False) + link_shape_wrong(job.job_vault)
+		# 0.54 keeps its approved limitation: a prune killed leaves bumped folder times. Batch 3 runs on design R here too (the fixture is design R
+		# from its first version, its name older), so it links, and each list is read against what the oracle counts
+		problems = (check_vault(job.job_vault, after_retries(job.job_vault, crash_vault.expected), {3}, folder_times=False) + view_truth.wrong_lists(job.job_vault)
+			+ link_shape_wrong(job.job_vault))
 		if problems:
 			wrong.append((point, problems[:8]))
 	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
@@ -724,6 +730,7 @@ def test_a_roll_forward_never_prunes_the_previous_version(tmp_path):
 
 
 def test_roll_forward_sizes_equal_a_clean_batch(plain_r_vault):
+	from tests.crash_batches import link_shape_wrong
 	vault = plain_r_vault
 	job_vault = vault.job.job_vault
 	# a clean batch: the counters named V2's list, and measuring gives the same
@@ -731,9 +738,10 @@ def test_roll_forward_sizes_equal_a_clean_batch(plain_r_vault):
 	assert outcome.error is None and outcome.committed is True
 	folders = {version_number(name): os.path.join(job_vault, name) for name in os.listdir(job_vault) if version_number(name) is not None}
 	sizes = sizes_by_newest_holder(job_vault)
-	assert view_truth.wrong_lists(job_vault) == []
+	assert view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault) == []
 	assert rv.measure_previous(folders[2], folders[3]) == sizes[2]
-	# at every moment a cut can leave
+	# at every moment a cut can leave; and the links' shape there (link_shape_wrong(): its size line reads V1 against V2 until V3 has its
+	# list, and batches 1 and 2 only modify and create, so V1 shares no inode with the tree and counts the same both ways)
 	total, points = sweep_points(vault)
 	measured = 0
 	for point in points[::4]:
@@ -743,6 +751,7 @@ def test_roll_forward_sizes_equal_a_clean_batch(plain_r_vault):
 		if 3 in folders and 2 in folders and not rv.is_skeleton(folders[3]):
 			measured += 1
 			assert rv.measure_previous(folders[2], folders[3]) == sizes_by_newest_holder(job_vault)[2], point
+			assert link_shape_wrong(job_vault) == [], point
 	assert measured > 0
 
 
@@ -1085,6 +1094,7 @@ def test_a_refused_commit_is_finished_once_the_manifest_is_removed(plain_r_vault
 
 @pytest.mark.parametrize('share', [3, 2], ids=['early', 'late'])
 def test_a_lost_manifest_in_a_cut_batch_finishes_it(plain_r_vault, share):
+	from tests.crash_batches import link_shape_wrong
 	vault = plain_r_vault
 	job_vault = vault.job.job_vault
 	total = cut_batch(vault).steps
@@ -1096,7 +1106,7 @@ def test_a_lost_manifest_in_a_cut_batch_finishes_it(plain_r_vault, share):
 	assert again.error is None and again.committed is True, again
 	# a row with no record keeps a folder's time: a cut in its one call can leave it with the batch's (spec section 3)
 	assert check_vault(job_vault, vault.expected, set(), folder_times=False) == []
-	assert view_truth.wrong_lists(job_vault) == []
+	assert view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault) == []
 
 
 def wrong_at(vault, point, fault=None, change=None):

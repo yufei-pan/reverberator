@@ -359,9 +359,10 @@ def test_a_power_loss_between_the_link_given_back_and_its_flush(manifest, checkp
 	# the next start gives the link back (by the rows, or over a lost manifest by the staged link's text), and the power goes before its
 	# flush. On f2fs a checkpoint inside symlink(2) can keep that link with no text, which the start after writes again (textless_link());
 	# this run cannot force that race, so it shows each state the remount leaves (the link gone, or there) taken up right: the start after
-	# commits, and every version reads right by the oracle. No run here links (link_shape_wrong() reads [] all the same): two_renames() has batch 3
-	# record its ops in pre_record() before its replay, and the cut is at the first forward link those records move into staging, before any
-	# link_kept(); the first retry dies at prepare_roll_forward()'s first flush, and the last rolls the cut tree forward, which has no names
+	# commits, and every version reads right by the oracle. No run here makes a no-copy link (link_kept(); link_shape_wrong() reads [] all the same):
+	# two_renames() has batch 3 record its ops in pre_record() before its replay, and the cut is at the first forward link those records move into
+	# staging, before any link_kept(); the first retry dies at prepare_roll_forward()'s first flush, and the last resumes the cut tree, a
+	# roll-forward, whose names are {}
 	from tests.crash_batches import link_shape_wrong
 	with LoopImage(os.path.join(SCRATCH, 'power-loss-put-back'), IMAGE_MIB) as image:
 		root = tempfile.mkdtemp(prefix='reverb-crash-', dir=image.mount_point)

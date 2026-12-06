@@ -282,25 +282,38 @@ def test_paths_sharing_an_inode_gives_each_group_of_names_of_one_inode(tmp_path,
 def test_link_shape_wrong_names_a_version_holding_two_paths_of_one_inode(tmp_path, monkeypatch):
 	# FAILS: no link_shape_wrong() (an ImportError on tests/crash_batches.py's parent). The checker the crash, power-loss and pool judgements
 	# gain (spec section 9), seen to find each thing it checks on a vault built by hand, as test_the_newest_holder_counts_each_inode_once builds
-	# one: two committed versions, the older holding a file of its own and a forward link
+	# one: three committed versions, the version before the newest holding a file of its own and a forward link, the oldest a file of its own
 	from tests.crash_batches import link_shape_wrong
 	job_vault = str(tmp_path / 'hand')
-	old, new = 'V1--2021-01-01_00-00-00_-0800', 'V2--2021-01-02_00-00-00_-0800'
+	oldest, old, new = 'V0--2020-12-31_00-00-00_-0800', 'V1--2021-01-01_00-00-00_-0800', 'V2--2021-01-02_00-00-00_-0800'
 	def at(*parts):
 		return os.path.join(job_vault, *parts)
-	for name in (old, new):
+	for name in (oldest, old, new):
 		os.makedirs(at(name, 'd'))
 		with open(at(f'{name}--1_B-1_ino.modified_contents.nsv'), 'w') as f:
 			f.write('path\n')
 	made(at(new), 'd/x', 'x')
 	made(at(new), 'only.txt', '123')
 	made(at(old), 'd/mine.txt', '1234567')
+	made(at(oldest), 'own.txt', '12')
 	os.symlink(forward_text('only.txt', new), at(old, 'only.txt'))
 	os.link(at(new, 'd/x'), at(new, 'y'))                # the newest holds d/x and y as one inode
 	lines = link_shape_wrong(job_vault)
 	assert len(lines) == 1 and lines[0].startswith('V2:') and "'d/x'" in lines[0] and "'y'" in lines[0], lines
 	os.remove(at(new, 'y'))
 	made(at(new), 'y', 'y')                               # y its own file
+	assert link_shape_wrong(job_vault) == []
+	# the oldest holding two names of one inode: every committed version is read, not the newest alone, nor the two the size line reads
+	os.link(at(oldest, 'own.txt'), at(oldest, 'twin'))
+	lines = link_shape_wrong(job_vault)
+	assert len(lines) == 1 and lines[0].startswith('V0:') and "'own.txt'" in lines[0] and "'twin'" in lines[0], lines
+	os.remove(at(oldest, 'twin'))
+	# a forward link of the version before that leads nowhere: what it would reach is unread, so a line (paths_sharing_an_inode()'s ValueError),
+	# never "no sharing"
+	os.symlink(forward_text('gone.txt', new), at(old, 'gone.txt'))
+	lines = link_shape_wrong(job_vault)
+	assert len(lines) == 1 and lines[0].startswith('V1:') and "'gone.txt'" in lines[0], lines
+	os.remove(at(old, 'gone.txt'))
 	assert link_shape_wrong(job_vault) == []
 	# the size line, which no real batch shows while the daemon is right: what measure_previous() counts of the version before, against the
 	# oracle's count of it (a folder, a file of 7 bytes and a link: 4096 + 7 bytes, 3 inodes)
