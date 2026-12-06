@@ -92,7 +92,8 @@ through the claim's handle); its questions are Q33 to Q36 below. Task 16 (a text
 reviewed and fixed (Q37 withdrawn), Task 17 (the small items), Task 18 (the decided questions' entries), Task 19 (version 0.55.7) and
 Task 20 (the test VM gates) done; the final whole-branch review (2026-12-05: ready to merge with fixes), its one fix wave, a residual pass
 and their re-reads are done (to dba36a9). The round is built and gated: the whole suite in the container matches main's, and in the test
-VM as root it passes, with the pool, crash and power-loss runs (the record: `docs/progress/r0557.md`). Next: the roll-out, Q40, the
+VM as root it passes, with the pool, crash and power-loss runs (the record: `docs/progress/r0557.md`). Q33 to Q36 and Q38 are decided
+(chief's decisions, 2026-12-05: Closed); their entries are written on `r0557` before the merge. Next: the roll-out, Q40, the
 user's pick; Q39's fix is built after its answer, as its own change. The build's questions Q28 to Q32 are decided (chief's
 decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
@@ -145,8 +146,10 @@ spec is settled. Its plan is written (`plans/2026-11-23-no-copy-move.md`, 6fdd36
 and [Q24]/[Q25] marks for what the other options change), checked twice (nothing that could give a wrong version; the findings on test strength, venues and buildability fixed
 in da6288c and ff87dd7, 114 KB, most of it test code); from here the build's own gates check its tests (each test's run
 on the base and on its task, the per-task reviews, the final review). Done as a design round (2026-11-23). The build
-waits for round 0.55.7's merge (Q24 and Q25 are answered: Closed), on its own branch, by subagent-driven development. Built as its
-own round after 0.55.7. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
+(Q24 and Q25 are answered: Closed) starts on 2026-12-05, before 0.55.7's roll-out, on chief's decision of that day: branch `r0558`
+(worktree `.worktrees/r0558`) from `r0557`, brought onto main again if the roll-out changes `r0557`; by subagent-driven development,
+its ledger the git-ignored `.superpowers/sdd/2026-11-23-no-copy-move/progress.md` there. First a check of the plan against 0.55.7's
+code, as the plan was written before 0.55.7 was built. Built as its own round, 0.55.8. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
 page that a compare sees).
 Behind it: 2026-11-12, "continue next phase please" and the pick "Fixes + lightness, one round (Recommended)", offered
@@ -264,81 +267,6 @@ it backed up).
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
-- **Q33.** A mount over a restore's target folder, undone within one batch of copies, is not seen (round 0.55.7, Task 15, spec 6;
-  raised by its review, 2026-12-02, read from the code; narrowed by the VM run of its fifth fix round and by its seventh fix round). A
-  restore looks at its folder's filesystem and mount once per 1,000 copies, at its sync, and just before the hand-over's last step (the
-  hand-over ends every folder restore: each folder's own metadata set, the marker removed). Every entry but a folder (files, symlinks,
-  special files) is copied under a temporary name and renamed at the end of its batch, just before the look, so an entry copied while a
-  disk is mounted over the target folder fails loudly at its rename once the mount is gone, and the look fails the restore while it is
-  still there (run in the VM for Q35's shape; the same path here, by reading). From the seventh fix round, a folder the restore made
-  that is gone at its hand-over fails the restore, and so does the marker gone at the target's step. What is still lost with the restore
-  saying done, by reading: the entries put in place on that disk if it is taken away in the moment between the batch's renames and its
-  look (for the last batch, the sync's look); and the target's own metadata, if a disk is mounted over the target in the moment between
-  the marker's removal and that write and taken away before the sync after. A target that is itself a mount point, unmounted lazily and
-  mounted again at the same point, is seen on kernel 6.8 or later (Task 15's fourth fix round); before 6.8 it is Q34. Options: (a) a
-  known limitation, recommended: the same shape as Q23 (a disk added to the pool and taken out between two looks), for the target
-  itself; it needs a mount over the folder being restored into, made and undone within those moments; one entry and a README clause;
-  (b) a look at the target after each entry's rename and after the target's own metadata write (about a statx each): it narrows the
-  moments to a system call's gap and cannot close them. Nothing waits on it; the user did not ask for it. The final review (2026-12-05) found the same
-  shape one level down: a disk mounted over a folder inside the restored tree is never looked at or synced; (a)'s entry would say so too.
-- **Q34.** On a kernel before 6.8, a disk unmounted lazily during a restore can go unseen (round 0.55.7, Task 15, spec 6; raised by the
-  re-reads of its second and third fix rounds, 2026-12-02, read from the code). Three shapes: a disk of the pool, or the restore's own
-  target that is a mount point, unmounted lazily and mounted again at the same point (the remount reuses the superblock the restore's open
-  folder keeps alive, so its device number is the one the restore recorded); and a branch of the pool that is a bind mount, unmounted
-  lazily and left so (its bare mount point is on the filesystem it was bound from, with the same device number). The copies in between are
-  hidden or land in the bare folder, and the restore says done. On 6.8 or later the restore compares each place's and its own folder's
-  unique mount id too (Task 15's third and fourth fix rounds) and fails loudly; this host runs 7.0. Before 6.8 statx gives no unique mount
-  id, and mountinfo's ids are reused. Options: (a) a known limitation, recommended: one clause in the approved entry "Kernels before 6.8
-  and the pool check" (it needs an older kernel and a disk unmounted during a restore it runs); (b) read mountinfo's id at the claim and
-  at the sync as well (a reused id can still match, so it narrows the case and does not close it). Nothing waits on it; the user did not
-  ask for it.
-- **Q35.** A disk mounted at one of a pool's disks, or over the restore's folder on it, and unmounted again between two of a restore's
-  looks, is not seen (round 0.55.7, Task 15, spec 6; raised by the re-read of its fourth fix round, 2026-12-02, read from the code; run
-  in the VM at its fifth fix round; narrowed by its seventh and ninth). A restore on a mergerfs pool looks at the pool and at the place of each of
-  its disks once per 1,000 copies and at its sync, and from its fifth fix round each such look also judges the disks it found there
-  before. If a disk is mounted over one of the pool's disks, at a disk the pool lists that was not mounted at the start, or over the
-  restore's folder on one of them, and unmounted again before the next look, the restore's work in between lands on it. The VM run: each
-  file copied there fails loudly at its batch's rename, just before the look (every entry but a folder is copied under a temporary name
-  and renamed at each batch's end); from the seventh fix round, a folder made there and gone from the pool's view at the hand-over fails
-  the restore too. What is still lost with the restore saying done, by reading: the entries put in place there if the disk goes in the
-  moment between the batch's renames and its look; and in the hand-over that ends every folder restore, whose own looks read no pool
-  list, a folder's copy on a pool's disk that a disk stacked over it hides between the sync before the hand-over and the one after gets
-  none of its metadata, and comes back into the pool's view with the restore's own owner and mode once that disk is unmounted (from
-  mergerfs's documented policies; not run); the same for a disk taken out through the control file after the sync before the hand-over
-  and added back before the sync after (the re-read of Task 15's seventh fix round, by reading). For a restore run by a user other than root, a
-  place beyond a folder on a pool's disk that the user cannot search is judged by the mount table, which the restore reads at its start
-  and at each sync (Task 15's ninth fix round, after a design check; run in the VM): a disk mounted there, or at the restore's folder and
-  refusing that user's look (a FUSE mount without allow_other), is warned of when it is there at the start (Q36) and fails the restore at
-  its sync when it was mounted during the restore and is still there; one mounted there and unmounted again before the sync is not seen,
-  however many batches it stayed, as a batch's look cannot see past that folder (by reading). It is the shape of Q23's
-  approved entry ("A disk added through mergerfs's control file and taken out again between two of those looks"), reached by a mount in
-  place of the control file, and the same one-batch window; the entry's words do not cover it, so widening them needs an OK. Options:
-  (a) a known limitation, recommended: Q23's entry and its README line widened to "a disk added to the pool through its control file, or
-  mounted at a disk the pool lists or over the restore's folder on it, and taken out or unmounted again between two looks", saying what
-  is lost (what a batch put in place in the moment before its look, a hidden folder's metadata during the hand-over, and, for a user other
-  than root, what went onto a disk mounted beyond a folder they cannot search and unmounted before the sync); it needs an operator to mount and unmount a disk under a pool during a restore they run; (b) check every restored entry (Q23's
-  own other option: a look at the disk of each copy and each folder the restore makes, about a stat each). Nothing waits on it; the
-  user did not ask for it.
-- **Q36.** A restore run by a user other than root, on a mergerfs pool, that cannot open its folder's place on one of the pool's disks
-  says done, exit 0, with a warning (`could not sync <folder>: ...; what was restored there is not known to be on disk`), as it has since
-  0.55.2 (a fix of 2026-11-09: before it, such a restore failed at every run). mergerfs runs as root, so the restore's copies can land on
-  that disk, and the user cannot sync them; the kernel writes them out later on its own (when is not checked here; it depends on the
-  filesystem and its settings), and a power cut before then can lose them (on f2fs a copy can come back at its full size, all zeros).
-  It has no entry in `docs/limitations.md` and no README line, which the agent rules ask for, with the user's OK, for a limit an operator
-  meets (raised by Task 15's second design check, 2026-12-02, read from the code). Round 0.55.7's fix routes one more shape into it: a disk
-  mounted below a folder on a pool's disk that the user cannot search, which today goes unsynced with no word for a file restore. Options:
-  (a) a known limitation, recommended: one entry and one README line; it needs a restore run as a user who cannot open a folder on a
-  pool's disk; (b) such a restore fails, exit 1, saying to run it as a user who can open that folder, or as root (every run fails the same
-  until then). Nothing waits on it: (b) turns that one warning into a failure. The user did not ask for it.
-- **Q38.** A monitored folder that is a pool's mount point mounted outside fstab, with an N/A monitoring signature, whose pool stays
-  unmounted past the job's first retry (about a minute) while reverberator runs (round 0.55.7's final review, 2026-12-05, read from the code;
-  0.55.6 does the same). The next attempt takes the bare folder under the mount point for the monitored folder, and its full comparison
-  records every entry deleted; once the pool is mounted again everything is copied back whole (no older version is lost, but one version
-  shows all of it deleted and the copies cost the space). A quick unmount and mount fails the attempt and records nothing. The README says to
-  stop reverberator before such a change, and the approved entry "Vault disks mounted outside fstab" names the vault only. Options: (a) a
-  known limitation, recommended: that entry widened by one clause for a monitored folder (it needs a pool mounted by hand, an N/A signature
-  and a minute of it unmounted while the daemon runs); (b) the start and each attempt refuse a monitored folder whose mount point is
-  outside fstab with an N/A signature, waiting as for a disk out of its pool. Nothing waits on it; the user did not ask for it.
 - **Q39.** A disk with a longer mount path joining a vault's mergerfs pool can make an entry unreadable in older versions (round 0.55.7,
   spec 1; found by the test VM run of 2026-12-05, checked by a design check the same day; 0.55.6 does the same, as the cause is older than
   this round). An entry within the 4,095-byte limit on the pool's disks is past it on a disk whose mount path is longer; when a later backup
@@ -360,7 +288,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   live backup service, health check; then the push after a healthy restart, with chief's OK after the scrub check. At the first start each
   job runs the growth scan once and writes its inner mounts file once, and a job whose top folder's metadata differs from its 0.55.6
   record makes one version naming it (under Keep N it pushes the oldest out). (b) wait for Q39's fix (no live vault is on a pool, so it
-  changes nothing live). What waits on it: the merge, the push, P3's round (built after 0.55.7's merge).
+  changes nothing live). What waits on it: the merge and the push. P3's round builds meanwhile on its own branch from `r0557`
+  (chief's decision, 2026-12-05; P3).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -411,6 +340,21 @@ Kept so they are not lost; none is planned until the user picks it.
   - P18, lines for the shared lessons file: written in `docs/lessons.md` and in the shared file's own repo, where they
     stay (the user's pick 2026-11-26, through chief, "The session's own call (Recommended)", for who decides a new
     shared line).
+- Q33 to Q36 and Q38, round 0.55.7's questions on rare restore and pool shapes (its Task 15 and final review; each written out in
+  full in this file at 56560ac), each decided on its recommended option (a), a known limitation: chief's decisions, 2026-12-05. Their
+  entries are written before the merge, approved "chief's decision, 2026-12-05".
+  - Q33: a mount over a restore's target folder, or over a folder inside the restored tree, made and undone within the moments
+    between a batch's renames and its look (or around the target's own metadata write) is not seen: one entry and a README clause.
+    Reversed by "look at the target after every entry".
+  - Q34: on a kernel before 6.8, a disk unmounted lazily during a restore can go unseen: one clause in the approved entry "Kernels
+    before 6.8 and the pool check". Reversed by "read mountinfo's id too".
+  - Q35: Q23's entry and its README line widened to a disk mounted at a disk the pool lists, or over the restore's folder on it, and
+    unmounted again between two looks. Reversed by "check every restored entry".
+  - Q36: a restore by a user other than root on a mergerfs pool that cannot sync its folder's place on one of the pool's disks says
+    done, with its warning: one entry and one README line. Reversed by "fail a restore that cannot sync".
+  - Q38: a monitored folder that is a pool's mount point mounted outside fstab, with an N/A signature, left unmounted past the job's
+    first retry: the approved entry "Vault disks mounted outside fstab" widened by one clause. Reversed by "refuse a monitored mount
+    point outside fstab".
 - Q37, the owner and time of a user's link written again after a power cut left it with no text (Task 16): withdrawn by the main
   session, 2026-12-05, Not an issue once Task 16's second fix round landed (7a39b23): only a start's own put-back writes a link at its place
   in a version (every other link is written under a staging or temporary name and renamed in), so a link with no text there is a forward
