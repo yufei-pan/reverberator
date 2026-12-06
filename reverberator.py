@@ -7959,33 +7959,37 @@ def remove_shadowed_links(previous:str) -> None:
 	'''
 	A rename on a pool lands on one disk and takes the name away on another, and each disk comes back from a cut at its own last checkpoint: a name of
 	the previous version can be a forward link on one disk and a real entry on another, its record cut half way, and which of them shows goes by the branch order.
-	The real entry is what a record put there, so the link goes, on its own disk. A link with no text (the listing says link, readlink answers ENOENT:
-	textless_link(), spec 5) counts as a forward link: only one written since the last flush can be left so, by the cut batch or by a put-back after it,
-	and the tree's entry at its rel is version n's (the put-back writes only where the record never ended; a link the batch wrote guards a change that
-	never landed, by the order the records keep, TreeWriter), so it stands for that entry. Beside a real entry it goes; alone it stays, and the put-back
-	judges it through the pool and writes it again. Never as real: the put-back's unlink through the pool would take the real entry on every disk. Off
-	a pool there is nothing to do. Raises OSError.
+	The real entry is what a record put there, so the link goes, on its own disk. A link with no text (readlink answers ENOENT and an lstat still says
+	link: textless_link(), spec 5) counts as a forward link: it is a put-back's own, written where the tree holds version n's entry (put_back_forward_links()
+	says why), so it stands for that entry. Beside a real entry it goes; alone it stays, and the put-back judges it through the pool and writes it again.
+	Never as real: the put-back's unlink through the pool would take the real entry on every disk. A link that an lstat no longer finds is gone since the
+	listing, a disk out: it says nothing of its name, which the others judge, so a disk gone makes this do less. Off a pool there is nothing to do.
+	Raises OSError.
 	'''
 	pooled, disks = vault_disks(previous)
 	if not pooled:
 		return
 	number = vault_version_number(os.path.basename(os.path.normpath(previous)))
-	def forwards(entry, rel:str) -> bool:
+	def forwards(entry, rel:str) -> 'bool | None':
+		'''Whether the entry the listing showed is a forward link, or one with no text; None for a link gone since.'''
+		if not entry.is_symlink():
+			return False
 		try:
 			return forwards_to_version(entry.path, rel, number + 1)
 		except FileNotFoundError:
-			return True
+			return True if kind_at(entry.path) == 'l' else None
 	removed = False
 	pending = ['']
 	while pending:
 		folder = pending.pop()
 		for name, found in entries_on_disks(disks, folder).items():
 			rel = os.path.join(folder, name)
-			links = [entry for entry in found if entry.is_symlink() and forwards(entry, rel)]
-			if len(links) < len(found):
-				for entry in links:
-					os.unlink(entry.path)
-					removed = True
+			judged = [forwards(entry, rel) for entry in found]
+			if False in judged:
+				for entry, forward in zip(found, judged):
+					if forward:
+						os.unlink(entry.path)
+						removed = True
 				if any(entry.is_dir(follow_symlinks=False) for entry in found):
 					pending.append(rel)
 	if removed:
@@ -8034,19 +8038,16 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 	is unchanged, as its record never ended. The folder's time is give_back_folder_times()'s. On a pool "no entry there" is an absence, which a
 	disk that is gone makes true of what it holds: a link written beside that entry stays when the check at the end of the repair then fails the
 	scan, and a restore run by hand while the disk is out follows it to the cut batch's bytes. So the links due are judged first, and
-	guard.require() runs before the first is written: PoolNotReady, with nothing written. A link with no text there (textless_link(): a power
-	cut on f2fs can keep the link this wrote so, or any link the cut batch wrote) is due too (spec 5): it is unlinked and written again, for a
-	link's row with the row's own text (version n's link, which a forward link to the unchanged tree reads the same; a user's link the batch
-	recorded as a copy, where hard links are refused, keeps its text, never a forward text naming the tree's newer entry), for any other row with
-	the forward text, as only a forward link stands where a row records no link; a row with no record (a manifest listed again from the tree,
-	until a comparison records it) gets the forward text too, as a place with nothing there does. Both rest on the tree's entry at such a
-	place being version n's, which a forward link reads as: this writes a link only where the record never ended, and a link the cut batch
-	wrote that a power cut left with no text guards a change that never landed, by the order the records keep (TreeWriter). By that order a
-	place that a kill, a power cut or a failed write leaves with nothing between the unlink and the write is safe, given the forward text at
-	the next scan, and a place with no text whose entry the tree lost cannot arise: a record is on every disk before the deletion it guards
-	(off two renames it is a hard link, with no text of its own to lose), and a forward link is replaced by its record first. A readlink per
-	link at a row's place. Whether a link was written: the caller flushes the vault then (prepare_roll_forward()). Raises OSError or
-	PoolNotReady.
+	guard.require() runs before the first is written: PoolNotReady, with nothing written. A link with no text there (textless_link(), spec 5)
+	is due too, whatever its row: it is unlinked and written again with the forward text. A power cut on f2fs can leave a link so only where
+	symlink(2) wrote it at its place (a checkpoint inside it, none after it): every other link that comes into the version before is made
+	under a staging or temporary name and renamed or exchanged in after symlink(2) returned (unfold(), a record's copy, hand_over(), a
+	conversion), so the checkpoint that keeps it there writes its text, or is a link the tree held committed, renamed or hard linked in. Such
+	a link is this put-back's own, or put_back_staged_links()'s, written where the record never ended and the tree held the entry: the tree's
+	entry there is version n's, which the forward text reads as, at a link's row and at a row with no record as at any other. A place that a
+	kill, a power cut or a failed write leaves with nothing between the unlink and the write is the same, given the forward text at the next
+	scan. A readlink per link at a row's place. Whether a link was written: the caller flushes the vault then (prepare_roll_forward()).
+	Raises OSError or PoolNotReady.
 	'''
 	errors = []
 	real = {''}
@@ -8061,21 +8062,14 @@ def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', gua
 			continue
 		place = os.path.join(previous, rel)
 		kind = kind_at(place)
-		if kind is None:
-			text = forward_text(rel, name)
-		elif kind == 'l' and textless_link(place):
-			record = manifest.lookup(row)
-			text = record.link if record.kind == 'l' else forward_text(rel, name)
-		else:
-			continue
-		if kind_at(os.path.join(tree, rel)) is not None:
-			due.append((rel, text, kind is not None))
+		if (kind is None or kind == 'l' and textless_link(place)) and kind_at(os.path.join(tree, rel)) is not None:
+			due.append((rel, kind is not None))
 	if due:
 		guard.require()
-		for rel, text, textless in due:
+		for rel, textless in due:
 			if textless:
 				os.unlink(os.path.join(previous, rel))
-			os.symlink(text, os.path.join(previous, rel))
+			os.symlink(forward_text(rel, name), os.path.join(previous, rel))
 		# a pool copying the folders above a link to another disk moves their mtimes, which an lstat would not show for a second, and they go unmended
 		forget_pool_cache(previous)
 	return bool(due)
@@ -8094,8 +8088,8 @@ def put_back_staged_links(previous:str, tree:str, job_vault:str, guard:PoolGuard
 	an absence (EIO) raises, at a folder above rel VersionLookError (real_folders_to( strict=True )), at the entry its OSError (kind_at()):
 	a link judged not due on it would let the scan roll the tree forward and commit it without the link. A link
 	there is no longer due, so a cut repeats it, unless it has no text (textless_link(): a power cut on f2fs can keep the link this wrote so):
-	that one is unlinked and written again with the forward text, as put_back_forward_links() does (spec 5, and safe there by the same order:
-	a cut between the unlink and the write leaves an absence, which the next scan writes the same). A link in staging with no text
+	that one is unlinked and written again with the forward text, as put_back_forward_links() does (spec 5, and safe there for the same
+	reason: a cut between the unlink and the write leaves an absence, which the next scan writes the same). A link in staging with no text
 	(readlink says ENOENT: f2fs can keep one whose text missed the checkpoint, as is_skeleton() reads it) names nothing, and is passed over. One
 	listing of staging, a readlink per link in it, and one per link at a rel it names. Whether a link was written, as
 	put_back_forward_links() says. Raises OSError, VersionLookError or PoolNotReady.
@@ -15010,13 +15004,16 @@ class TreeWriter:
 	subtree as previous's version had it, so a change at a path is preceded by moving the old state in there: its real
 	part is the set of records, no other list is kept, and a record only acts where a forward link still stands, so running
 	one again changes nothing. Without previous (V0, or a writer on a tree alone) nothing is recorded. An error of a record raises
-	before the tree changes.
+	before the tree changes. A link a verb makes for previous (unfold()'s, a record's copy) is made in staging and renamed or exchanged
+	into its place after symlink(2) returned, so a power cut that keeps it there keeps its text, on f2fs too (docs/limitations.md, "f2fs
+	can keep a symlink with no text"): only the scan's put-backs write one at its place there (put_back_forward_links()).
 
 	two_renames (spec section 5, plan S11): the vault is on a mergerfs pool, or its filesystem has no RENAME_EXCHANGE, which the first
-	exchange finds out. A folder goes into the previous version by two renames, and a record is always made by hard links, so the tree
-	keeps every entry until its apply phase. Each disk of a pool comes back from a power cut at its own last checkpoint, so a record
-	must be on every disk before the change it guards: pre_record() makes a phase's records and flushes once, and a record
-	made inline, when the phase turned out other than foreseen, is flushed by flush_if_needed() in the verb, before its change.
+	exchange finds out. A folder goes into the previous version by two renames, and a record always keeps the tree's entry (by hard
+	links, or a copy where they are refused), so the tree keeps every entry until its apply phase. Each disk of a pool comes back from
+	a power cut at its own last checkpoint, so a record must be on every disk before the change it guards: pre_record() makes a
+	phase's records and flushes once, and a record made inline, when the phase turned out other than foreseen, is flushed by
+	flush_if_needed() in the verb, before its change.
 
 	pooled, when given, is whether the vault is on a pool, asked once for the batch by do_backup(); a writer made alone asks. links is
 	the number of forward links the hand-over made, the start of the sizes (BatchSizes).
