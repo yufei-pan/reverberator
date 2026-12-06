@@ -2027,16 +2027,19 @@ def test_a_write_that_fails_after_the_temp_exists_leaves_no_temp_and_the_file_as
 	assert json.loads(file_bytes(job)) == {'v': 1, 'inner_mounts': ['disk/']}
 
 
-def test_the_file_holds_the_commits_set_when_its_record_is_written(job, monkeypatch, poll_fast):
-	# pin: the file is written before record_root_meta() runs, so no 0.55.7 record, which says the set lives in the file, is there before
-	# the file holds it: a vault's first commit (no file yet: the empty set), then one that mounts disk/, then one that leaves it as it is
+def test_the_file_holds_the_commits_set_when_its_commit_point_comes(job, monkeypatch, poll_fast):
+	# pin: the file is written before the version's commit point (the manifest's commit), so no committed version's record, which says the
+	# set lives in the file, is there before the file holds it (a lost manifest reads the newest committed version's record): a vault's
+	# first commit (no file yet: the empty set), then one that mounts disk/, then one that leaves it as it is. From the final fix wave (FW5)
+	# the file is written after the commit's pool check, so after record_root_meta(): an uncommitted tree's record is read by nothing
 	from tests.test_inner_mounts import _fake_mounts
 	root_meta_store(monkeypatch)
-	seen, real = [], rv.record_root_meta
-	def spy(*args):
-		seen.append(rv.read_inner_mounts_file(job.job_vault))
-		return real(*args)
-	monkeypatch.setattr(rv, 'record_root_meta', spy)
+	seen, real = [], rv.VaultManifest.commit
+	def spy(self, *args, **kwargs):
+		if sys._getframe(1).f_code.co_name == 'do_backup':
+			seen.append(rv.read_inner_mounts_file(job.job_vault))
+		return real(self, *args, **kwargs)
+	monkeypatch.setattr(rv.VaultManifest, 'commit', spy)
 	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f'})
 	run_backup(job)
 	_fake_mounts(monkeypatch, job, ['disk/'])
@@ -2045,6 +2048,39 @@ def test_the_file_holds_the_commits_set_when_its_record_is_written(job, monkeypa
 	write(job, 'a.txt', 'changed again')
 	run_backup(job)
 	assert seen == [[], ['disk/'], ['disk/']]
+
+
+def test_an_attempt_that_fails_at_the_commits_pool_check_leaves_the_file_as_it_was(job, monkeypatch, poll_fast):
+	# fails on 8746d84 (Haiku s-5 1: the file held the attempt's set, written before the commit's pool check): V0 remembers disk/ (an inner
+	# disk mounted, the mount table stood in for); the disk is then retired (unmounted, its folder removed), so the next version's set is
+	# empty, and the commit's pool check fails (a disk of the pool out, PoolNotReady stood in for: on a pool a folder that disk held looks
+	# gone the same way). The attempt commits nothing, and the file still holds disk/, as the vault database does: a set that a disk out of
+	# the pool may only have hidden is never written there. The next attempt rolls the batch forward, commits, and writes the empty set
+	from tests.test_inner_mounts import _fake_mounts
+	root_meta_store(monkeypatch)
+	seed_monitor(job, {'a.txt': 'a', 'disk/f.txt': 'f'})
+	_fake_mounts(monkeypatch, job, ['disk/'])
+	run_backup(job)
+	assert rv.read_inner_mounts_file(job.job_vault) == ['disk/']
+	_fake_mounts(monkeypatch, job, [])
+	shutil.rmtree(os.path.join(job.monitor, 'disk'))
+	write(job, 'a.txt', 'changed')
+	real_require, checks = rv.PoolGuard.require, []
+	def require(self):
+		if sys._getframe(1).f_code.co_name == 'do_backup':
+			checks.append(1)
+			if len(checks) == 1:
+				raise rv.PoolNotReady('a disk of the pool is out, for the test')
+		return real_require(self)
+	with monkeypatch.context() as out:
+		out.setattr(rv.PoolGuard, 'require', require)
+		with pytest.raises(rv.PoolNotReady):
+			run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
+	assert len(checks) == 1 and len(versions(job)) == 1
+	assert rv.read_inner_mounts_file(job.job_vault) == ['disk/']
+	committed = run_backup(job)
+	assert len(committed) == 2 and open(os.path.join(committed[1], 'a.txt')).read() == 'changed'
+	assert rv.read_inner_mounts_file(job.job_vault) == []
 
 
 def test_commits_that_leave_the_set_as_it_was_leave_the_file_as_it_is(job, monkeypatch, poll_fast):

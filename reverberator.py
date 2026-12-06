@@ -7101,16 +7101,6 @@ def do_backup(backup_entries:dict,
 		# a disk mounted while this backup copied is in the version and is remembered too, so the table is read now, after the
 		# copy phase ( a full comparison's verification does not run, so no read since the last walk would show it )
 		remember = to_remember(mount_table,current_mount_table())
-		# the inner mounts it remembers go into the job vault's file, which a manifest lost later is read with
-		# ( remembered_inner_mounts() ), and the version's folder keeps the monitored root's metadata in a record ( record_root_meta(),
-		# below ) that leaves the set to that file, so the file is written first. both are written before the commit, as the version's
-		# copies are; the file syncs its own folder when it is written ( keep_inner_mounts_file() ), as the commit's flush runs only
-		# when the batch placed a copy, rolls a cut batch forward or makes two renames
-		try:
-			keep_inner_mounts_file(job_vault,remember)
-		except JobFailure:
-			manifest.rollback()
-			raise
 		# the record is the batch's one reading of the root, and the version names the root when that reading differed from the version
 		# before's record by the batch's rule and is kept. A later version whose look could not read the root takes its one reading here
 		# instead, judged by the same rule against the same record ( the hand-over copied it onto the version before's folder ), so the
@@ -7155,6 +7145,13 @@ def do_backup(backup_entries:dict,
 		# committed: a copy may have landed on no disk of the vault, or a file of a missing monitored disk may read as deleted
 		try:
 			pool_guard.require()
+			# the inner mounts it remembers go into the job vault's file, which a manifest lost later is read with ( remembered_inner_mounts() ),
+			# once that check passed: a folder a disk out of the pool only hid looks gone, and its mount, dropped from the set, would be read
+			# from the file over a lost manifest by the next attempt, its folder then walked as emptied. Before the commit, so the newest
+			# committed version's record, which leaves the set to the file, always has it (an attempt that fails after this leaves the file one
+			# attempt ahead: harmless, spec section 4.1); the file syncs its own folder when it is written ( keep_inner_mounts_file() ), as the
+			# commit's flush runs only when the batch placed a copy, rolls a cut batch forward or makes two renames
+			keep_inner_mounts_file(job_vault,remember)
 		except JobFailure:
 			discard_change_list(prepared_list)
 			manifest.rollback()

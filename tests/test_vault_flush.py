@@ -498,21 +498,30 @@ def test_the_scan_and_a_restart_leave_the_journal_alone(tmp_path):
 
 def test_a_new_change_list_is_synced_and_off_a_pool_its_folder_is_not(job, monkeypatch):
 	seed_monitor(job, {'a': 'a'})
+	# each fsync's path, and ('placed', its path) for each os.replace(), the change list's placement among them, in order
 	synced = []
-	real_fsync = os.fsync
+	real_fsync, real_replace = os.fsync, os.replace
 	def recording_fsync(fd):
 		synced.append(os.path.realpath(f'/proc/self/fd/{fd}'))
 		return real_fsync(fd)
+	def recording_replace(source, dest, *args, **kwargs):
+		synced.append(('placed', os.path.realpath(dest)))
+		return real_replace(source, dest, *args, **kwargs)
 	monkeypatch.setattr(rv.os, 'fsync', recording_fsync)
+	monkeypatch.setattr(rv.os, 'replace', recording_replace)
 	run_backup(job)
 	change_list = rv.list_versions(job.job_vault)[-1].change_list
 	# the commit marker, synced in its private folder before it is renamed into place, then the folder holding its name
-	written = [path for path in synced if os.path.basename(path) == os.path.basename(change_list)
+	written = [path for path in synced if isinstance(path, str) and os.path.basename(path) == os.path.basename(change_list)
 		and os.path.basename(os.path.dirname(path)).startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
 	assert len(written) == 1
-	# off a pool the folder holding its name is not synced after it: one disk keeps its own order, and a power cut that loses
-	# the placement leaves it for the next start's scan (it is synced before, when the manifest's journal first appears)
-	assert not any(at > synced.index(written[0]) for at, path in enumerate(synced) if path == os.path.realpath(job.job_vault))
+	placed = synced.index(('placed', os.path.realpath(change_list)))
+	assert placed > synced.index(written[0])
+	# off a pool the folder holding its name is not synced after its placement: one disk keeps its own order, and a power cut that loses
+	# the placement leaves it for the next start's scan (it is synced before, when the manifest's journal first appears, and between the
+	# list's write and its placement when the job vault's file of inner mounts is written: its first write, at a vault's first commit,
+	# comes after the commit's pool check from the final fix wave, FW5)
+	assert not any(at > placed for at, path in enumerate(synced) if path == os.path.realpath(job.job_vault))
 
 
 def test_a_change_list_appears_whole_or_not_at_all(job, monkeypatch):
