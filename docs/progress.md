@@ -277,6 +277,31 @@ reviewed on its own and released with 0.55.8 (the main session's call). Behind i
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
+- **Q41.** Q38 reopened: a monitored folder that is itself a mount point, with an N/A monitoring signature, goes blind after its disk
+  is unmounted and mounted again, even for a second, and nothing says so (round 0.55.7's limitation texts, 2026-12-05: found by
+  their writer from the code, confirmed by a re-read and by a test VM run of the real daemon on a mergerfs pool and on a plain
+  ext4 disk; 0.55.6 does the same; no live job has this shape). Q38 was decided (chief's decision, 2026-12-05, Closed) on the reading
+  that the next attempt records everything deleted and everything is copied back whole once the disk is back. The run shows more:
+  (1) unmounted for a minute: the attempt fails, the retry records an empty version, and after the disk is mounted again nothing
+  more is backed up (new and changed files missed for over three minutes, no line, no failure) until reverberator is restarted
+  (or a Full Comparison Interval, off by default), whose version holds everything; (2) unmounted and mounted again within one or
+  two seconds: no attempt fails and no version is recorded, but the job is blind from then on, files written after it never
+  backed up, with no line at all (a gap of 0 s recovered). The cause, by reading: when the root watch is lost, the watcher sets it
+  again at once on the bare folder under the mount point, and nothing later notices the disk mounted over it (the mount checks
+  look only at mounts below the monitored folder). Options: (a) recommended: fix it (row P21, in 0.55.8): the monitor's minute
+  pass compares each job's monitored folder (its device and inode, one lstat a minute per job) with the one its root watch was
+  set on, and a difference fails the attempt, so the next attempt compares the tree and copies back what it missed, with its
+  usual lines; Q38's entry keeps only the empty version a long unmount records; (b) a known limitation, its text corrected to the
+  above (backups of such a job can stop silently after any unmount, until a restart). What waits on it: Q38's entry text, which
+  says what the code does either way. The user did not ask for it; a backup that stops without a word goes against the goal.
+- **Q42.** Four widenings of approved entries the re-read of the limitation texts found by reading (round 0.55.7, 2026-12-05;
+  each is how the code already behaves, so a widening writes the limit down): (1) Q35's entry: a FUSE mount that refuses the
+  restore's user (root too, when another user mounted it), at the restore's place on a pool's disk or on the way to it, made
+  after the start and gone before the sync, is unseen for the whole restore, not one batch; (2) Q35's entry: a file restore onto
+  a pool has no look between its start and its sync, so a disk added or mounted in that time and gone again is never judged;
+  (3) Q38's entry: a plain disk's mount point behaves as a pool's; (4) "Kernels before 6.8 and the pool check": it holds on any
+  kernel where a seccomp filter blocks statx. Options: (a) recommended: widen each entry, a clause each, approved as chief's
+  decision; (b) leave them out (the docs then say less than the code does). Nothing waits on them.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -356,19 +381,19 @@ Kept so they are not lost; none is planned until the user picks it.
   link, and it is written again as one, owner and time included. The rule that gave the row's own text, and with it the wrong owner and
   time, is gone. The user had not answered it.
 - Q28 to Q32, the questions round 0.55.7's build raised, each decided on its recommended option (a), a known limitation: chief's
-  decisions, 2026-12-01 (C380 to C384). The plan's Task 18 writes their entries, approved "chief's decision, 2026-12-01".
-  - Q28 (C380): a folder deleted and made again while a walk passes a run of failed opens in its parent is judged present (a false
+  decisions, 2026-12-01. The plan's Task 18 writes their entries, approved "chief's decision, 2026-12-01".
+  - Q28: a folder deleted and made again while a walk passes a run of failed opens in its parent is judged present (a false
     `Error scanning ... [Errno 2]`, a watch missed until the folder's own event; it heals, no row lost). Reversed by "open such a folder
     once more at the judgement".
-  - Q29 (C381): the entry "A symlink or a path the vault can't hold is left out" (2026-11-09) widened: a growth that leaves out an entry
+  - Q29: the entry "A symlink or a path the vault can't hold is left out" (2026-11-09) widened: a growth that leaves out an entry
     beside one already past the limit fails every attempt until the vault's path is short enough again, and removing such an entry by
     hand does not reliably let the job go on. Reversed by "keep the leave-out candidate whole beside an entry already past".
-  - Q30 (C382): a job vault path past about 474 bytes fails every backup at the vault database's open (SQLite's path limit): a README
+  - Q30: a job vault path past about 474 bytes fails every backup at the vault database's open (SQLite's path limit): a README
     line and an entry; the failure line naming the limit is deferred to the round after 0.55.7. Reversed by "move the database to a
     short path".
-  - Q31 (C383): one sentence in the entry "A top folder with more than about 2.9 KiB of extended attributes keeps them out of its
+  - Q31: one sentence in the entry "A top folder with more than about 2.9 KiB of extended attributes keeps them out of its
     record" (2026-11-22): a change of those attributes alone makes no version. Reversed by "keep a digest of the attributes".
-  - Q32 (C384): a touch of the top folder made after a batch took its events and before its look, in a batch with no event of the top
+  - Q32: a touch of the top folder made after a batch took its events and before its look, in a batch with no event of the top
     folder, is kept in that version and named by none. Reversed by "name the top folder on its own event".
 - Q26, a report to mergerfs (P19: with a path-preserving create policy and a symlink mode of `link-exdev` or
   `rename-exdev`, mergerfs 2.42.0 aborts on a link or a rename across its disks, `ugid.hpp:87: Assertion 'newuid_ !=
