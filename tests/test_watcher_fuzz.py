@@ -77,20 +77,30 @@ def step(r, monitor, outside, log):
 				log.append(('mv', source, os.path.join(new, os.path.basename(source))))
 				os.rename(at(source), at(os.path.join(new, os.path.basename(source))))
 		elif kind == 'twin' and files:
-			# pin: the no-copy move's links (Task 4) under random batches, so it passes on the code it checks: cp -p of a file into a new
-			# folder under its own name, then the file removed, so the batch deletes the name the twin's path holds; unpoked, the twin is
-			# the old copy's bytes and metadata (linked), poked, other bytes at the same size and mtime (copied: only the compare tells)
+			# pin: the no-copy move's links (Task 4) under random batches, so it passes on the code it checks: a copy of a file (shutil.copy2:
+			# its bytes, mode and times) into a new folder under its own name, then the file removed, so the batch deletes the name the
+			# twin's path holds. An unpoked twin can be linked to its source's old copy only when the source is unchanged since the version
+			# before and its delete and the copy land in one batch; a poked one (other bytes than its source's, the same size and times) only
+			# to an old copy that holds its very bytes, as only the compare tells (a twin of a poked twin, poked again, holds the first
+			# source's). The step asserts neither: the round's oracles below are the bytes and the shape
 			source = r.choice(files)
-			new = os.path.normpath(os.path.join(where(), 'n%d' % r.randrange(3)))
+			folder, k = where(), r.randrange(3)
+			# a free name, so the step is made: an earlier twin, mvd_new or mvf_new may have taken n<k> there
+			while os.path.lexists(at(os.path.join(folder, 'n%d' % k))):
+				k += 1
+			new = os.path.normpath(os.path.join(folder, 'n%d' % k))
 			copy, poked = os.path.join(new, os.path.basename(source)), r.random() < 0.5
 			log.append(('twin', source, copy, poked))
 			os.makedirs(at(new))
 			shutil.copy2(at(source), at(copy))
 			if poked:
-				# as test_moves_into_new_folders.py's Session.apply() pokes: a write inside the file, its times put back
+				# a byte inside the file flipped, its times put back, as test_moves_into_new_folders.py's Session.apply() pokes but always to
+				# other bytes (a twin of a poked twin already begins with what that poke writes); no file of the fuzz is empty
 				st = os.lstat(at(copy))
 				with open(at(copy), 'r+b') as f:
-					f.write(b'POKED')
+					first = f.read(1)
+					f.seek(0)
+					f.write(bytes([first[0] ^ 0xff]))
 				os.utime(at(copy), ns=(st.st_atime_ns, st.st_mtime_ns))
 			os.remove(at(source))
 		elif kind == 'write':
