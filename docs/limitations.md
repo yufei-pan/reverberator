@@ -189,7 +189,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   with X's parent renamed in between), is reported at X's old path: the entry named b in the folder now at X, if it has
   one, is copied whole once, with the same line. 0.55.1 renamed these. The version is right; the copy costs the moved
   entry's size once, and with a size limit it can prune older versions, as the copy of a move into a new folder can.
-  From 0.55.8, a part of the left folder moved back in the same batch to its own place below a folder of that name
+  From 0.55.8, a part of the left folder moved back in the same batch to the same path below a folder of that name
   (`mv X /out/X; mkdir -p Q/X; mv /out/X/sub Q/X/`) can instead be hard-linked from the version before, as the no-copy
   move links a move into a new folder ("A folder or file moved into a new folder is copied where it cannot be linked").
 - **Why:** such a folder's watch can report its moves at a path another folder now has; trusting it is how a version
@@ -926,10 +926,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** `mkdir new; mv big new/` inside one quiet time reaches the backup as a delete of `big` and a
-  copy of `new`, as nothing watched `new` when `big` arrived. From 0.55.8 each file of that copy is hard-linked from the
-  version before in place of a copy, after a read of both, when the batch deleted an entry named as one of the file's
-  folders, or as the file itself, and the file at the same place below that entry is the same, byte for byte and in its
-  mode, owner, group, mtime and extended attributes. That covers a move to the same or another parent folder anywhere in
+  copy of `new`, as nothing watched `new` when `big` arrived. From 0.55.8 each regular file of that copy is hard-linked
+  from the version before in place of a copy, after a read of both, when the batch deleted an entry named as one of the
+  file's folders, or as the file itself, and the file at the same place below that entry is the same, byte for byte and in
+  its mode, owner, group, mtime and extended attributes. That covers a move to the same or another parent folder anywhere in
   the tree (`mkdir -p a/b; mv big a/b/` too), of a file as of a folder, a move made while reverberator was down that kept
   the entry's name, and a tree deleted and unpacked elsewhere under its own name with its times kept. One line says so in
   the log at each attempt of the batch, before its commit (`Reused <n> files, <size>, from <version> by hard links in
@@ -938,10 +938,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   it prunes nothing for them. Still copied, with no line: an entry renamed in the move (`mv big new/other`); two entries of
   one name deleted in one batch; an entry moved out of a folder the same batch deletes (`mkdir n; mv a/big n/; rm -r a`);
   a file changed in the move's batch (its contents, mode, owner, group, mtime or an extended attribute); a file made in
-  the batch and then moved; a tree deleted and unpacked again at its own place (each file copied over its old copy, as
-  any change); every file of the move when its old place leaves the version after the copy (a batch the maximum delay
-  takes while the move-out still waits for its pair, a move landing in the instant a batch is taken, or a folder moved
-  into a new folder after a move out of it in the same batch, `mv d/g y; mkdir n; mv d n/d`), or in a batch cut before
+  the batch and then moved, unless it is the same as the file the rule above finds (`cp -p big tmp; rm big; mv tmp n/big`
+  links it); a tree deleted and unpacked again at its own place (each file copied over its old copy, as any change); every
+  file of the move when its old place leaves the version after the copy (a batch the maximum delay takes while the
+  move-out still waits for its pair, a move landing in the instant a batch is taken, or a folder moved into a new folder
+  after a move out of it in the same batch, `mv d/g y; mkdir n; mv d n/d`), or in a batch cut before
   its commit and finished at the next start; the second of two new files that match one removed file; and, on a vault
   that refuses hard links or whose filesystem keeps other metadata than the monitored file has (an extended attribute it
   refuses or sets itself, an owner it cannot keep), every such file. Such a copy costs its size (a 100 MB file 100.11

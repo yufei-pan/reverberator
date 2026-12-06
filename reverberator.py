@@ -13185,9 +13185,11 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	folder's path (the length rule is asked of monitor_path's entries): what the replay leaves out (vault_path_too_long()) is
 	left out too, nothing for an entry the rule leaves out, and a folder of them not descended into.
 	leaving(rel, st), when given (do_backup()'s, for a batch with names), says of a regular file, by its rel in monitor_path and
-	the lstat made here, whether the no-copy move will link it from its old copy (old_copy()): such a file is charged nothing,
-	no bytes and no inode, the entry itself when it is a file as each file of a folder's walk, as a hard link adds only a name
-	in its folder (no-copy move spec, section 3).
+	the lstat made here, whether the copy step will find its old copy (old_copy()), which it then links: such a file is charged
+	nothing, no bytes and no inode, the entry itself when it is a file as each file of a folder's walk, as a hard link adds only
+	a name in its folder (no-copy move spec, section 3). The copy step copies such a file after all when by then its old copy
+	is not there, is no longer the version before's alone, compares unequal, or is refused a link by the vault: the estimate
+	is low by each (Q25's causes).
 	'''
 	# the entry's rel, which the length rule and leaving() both read: one relpath() an entry, none a walked file
 	entry_rel = os.path.relpath(path, monitor_path)
@@ -13252,12 +13254,14 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 		version_bytes (int): The bytes of the path of the version after the new one ( length_rule_bytes(): one number on from a
 			roll-forward's tree, two from the newest committed version ), plus a pool's surplus: what the replay leaves out because
 			its path in that version passes the limit ( vault_path_too_long() ) is not counted, a folder with all under it
-		leaving (callable): None, or for a batch with names ( do_backup(), released_names() ) leaving(rel, st), whether the no-copy
-			move will link a regular file from its old copy, which then is charged nothing ( get_unskipped_size_inodes() ). It is
-			asked by the walks of what copy_path() copies: a create's or a modify's in the main walk and in the add-back of what the
-			batch writes under a carried folder, and every walk of the carried_in subtraction, which takes back what a created
-			folder's walk charged through it too, so the two cancel. Never for an attrib, which the replay copies in its attrib
-			branch, where nothing is linked ( no-copy move spec, section 3 )
+		leaving (callable): None, or for a batch with names ( do_backup(), released_names() ) leaving(rel, st), whether the copy
+			step will find a regular file's old copy, which it then links, so the file is charged nothing ( get_unskipped_size_inodes():
+			low by each such file the copy step copies after all ). It is asked by the walks of what copy_path() copies: a create's or
+			a modify's in the main walk and in the add-back of what the batch writes under a carried folder, and every walk of the
+			carried_in subtraction, which takes back what a created folder's walk charged through it too, so the two cancel. Never for
+			an attrib, which the replay copies in its attrib branch, where nothing is linked ( no-copy move spec, section 3 ); but an
+			attrib below a folder no row tracks ( an error state ) replays that folder's create ( copy_untracked_folder() ), whose
+			walk can link the file: it is then charged whole though linked, the estimate high by that file
 
 	Returns:
 		tuple: The bytes and the inodes the batch adds to the vault
@@ -16446,16 +16450,18 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# one dict lookup a part: a file whose path holds no name costs no look more than before
 		if not any(names.get(part) is not None for part in rel.split('/')):
 			return writer.copy(source_path,rel,mcae,pending)
+		# steps 3 to 5 decide, and their try holds the looks alone
 		try:
 			st = os.lstat(source_path)
-			if not stat.S_ISREG(st.st_mode):
-				return writer.copy(source_path,rel,mcae,pending)
-			old = old_copy(names,rel,st,writer.previous)
 			# old alone is what the books are asked of, and what link_kept() is given: the file old_copy() looked at
-			if old is None or not writer.sizes.alone(old,writer.two_renames):
-				return writer.copy(source_path,rel,mcae,pending)
+			old = old_copy(names,rel,st,writer.previous) if stat.S_ISREG(st.st_mode) else None
+			if old is not None and not writer.sizes.alone(old,writer.two_renames):
+				old = None
 		except (OSError, VersionLookError):
-			# a look that cannot answer is never "there" ( spec 1, item 7 ): the copy, whose own failure says what it was
+			# a look that cannot answer is never "there" ( spec 1, item 7 )
+			old = None
+		if old is None:
+			# the copy, outside that try: its own failure says what it was, and fails the attempt as every other copy's does
 			return writer.copy(source_path,rel,mcae,pending)
 		if blocks is None:
 			# the batch's two buffers, made at its first compare: one compare at a time uses them, on this thread

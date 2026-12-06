@@ -1041,7 +1041,7 @@ def spy_on_estimates_and_probes(monkeypatch):
 
 
 def names_in(top):
-	'''top and every name below it, as the replay copies a created folder: each name its own inode.'''
+	'''top and every name below it: what the estimate's walk of a created folder counts, an inode each, before it leaves out the files the no-copy move links (which its callers take off).'''
 	return 1 + sum(len(folders) + len(files) for _, folders, files in os.walk(top))
 
 

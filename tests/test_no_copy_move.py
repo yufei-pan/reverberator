@@ -711,7 +711,9 @@ def test_a_compare_holds_a_threads_permit(tmp_path, monkeypatch):            # F
 
 # ---- Task 4: the whole move through do_backup() with raw events (spec sections 3 to 6) ----
 
-BATCH = dict(keep_n_versions=0, backup_size_limit='0')   # over crash_batches.OPTIONS (no Only Sync Attributes, unless a test says)
+# a batch's options, over crash_batches.OPTIONS (no Only Sync Attributes, unless a test says). first_version() goes through
+# harness.run_backup(), whose own default turns Only Sync Attributes on
+BATCH = dict(keep_n_versions=0, backup_size_limit='0')
 KiB = 1 << 10
 
 
@@ -904,9 +906,15 @@ def plus(*charges) -> tuple:
 	return sum(c[0] for c in charges), sum(c[1] for c in charges)
 
 
+def raising(error):
+	'''os.walk()'s onerror: a folder it cannot list raises, never reads as empty.'''
+	raise error
+
+
 def copy_names(top) -> list:
-	'''The names under top that end with rv.PARTIAL_COPY_SUFFIX: copies and links not put in place.'''
-	return [os.path.join(folder, name) for folder, folders, files in os.walk(top) for name in folders + files if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+	'''The names under top that end with rv.PARTIAL_COPY_SUFFIX: copies and links not put in place. A folder it cannot list raises.'''
+	return [os.path.join(folder, name) for folder, folders, files in os.walk(top, onerror=raising) for name in folders + files
+		if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
 
 
 def linking(monkeypatch, answer=None) -> list:
@@ -928,6 +936,24 @@ def linking(monkeypatch, answer=None) -> list:
 def grown(before, after) -> tuple:
 	'''What the vault grew by in all, by sizes_by_newest_holder() before and after.'''
 	return tuple(sum(sizes[i] for sizes in after.values()) - sum(sizes[i] for sizes in before.values()) for i in (0, 1))
+
+
+def charges_held(job) -> int:
+	'''
+	What the committed versions take in the estimate's own units: rv.vault_charge() of each inode below a version's folder, once (the
+	version's folder itself left out, as sizes_by_newest_holder() leaves it). A folder takes its blocks, as the estimate charges a monitored
+	folder, whatever the filesystem gives it (XFS none for a small folder, ext4 one block); a file the smaller of its blocks and its size
+	rounded up to the block.
+	'''
+	block, seen, total = block_of(job), set(), 0
+	for version in committed_versions(job):
+		for folder, folders, files in os.walk(version, onerror=raising):
+			for name in folders + files:
+				st = os.lstat(os.path.join(folder, name))
+				if (st.st_dev, st.st_ino) not in seen:
+					seen.add((st.st_dev, st.st_ino))
+					total += rv.vault_charge(st, block)
+	return total
 
 
 # -- the estimate (spec section 3)
@@ -1009,14 +1035,18 @@ def test_the_estimate_is_never_above_what_the_batch_writes(job, renames, monkeyp
 	# marked case by case. FAILS: from_the_top, from_below, full_comparison (every file of the moved folder) and two_creates_one_old_file
 	# (one file): a copy is another inode on the base, where each also asserts one_inode(). pin: renamed, its_own_old_place,
 	# outrun_by_a_folder_move, delete_behind_a_move and two_deletes_one_name (the spec's), whose files no name reaches, or which the
-	# replay renames: the estimate is at most what the vault grew by, on the base too
+	# replay renames: the estimate is at most what the vault grew by, on the base too. Its bytes against the growth in its own units
+	# (charges_held(): blocks, a folder's as its filesystem gives them), its inodes against sizes_by_newest_holder()'s; against that
+	# one's bytes (a file's size, a folder 4 KiB) the bound holds only where small folders take no block (XFS): on ext4 a 5000-byte
+	# copy is charged 8 KiB and each new folder 4 KiB, over a growth of 5000 and 4 KiB, and renamed, its_own_old_place and
+	# delete_behind_a_move then fail (16384 against 13192 bytes)
 	five = b'x' * 5000
 	seed = {'from_the_top': {'big/a': five, 'big/sub/b': five}, 'from_below': {'P/big/a': five, 'P/big/sub/b': five},
 		'renamed': {'big/a': five}, 'full_comparison': {'big/a': five, 'big/sub/b': five}, 'its_own_old_place': {'D/x': five},
 		'outrun_by_a_folder_move': {'d/f': five, 'x': five}, 'delete_behind_a_move': {'d/g': five, 'd/h': five},
 		'two_creates_one_old_file': {'big/a': five}, 'two_deletes_one_name': {'x/src': five, 'y/src': b'y' * 5000}}[case]
 	expected = first_version(job, seed)
-	before = sizes_by_newest_holder(job.job_vault)
+	before, held = sizes_by_newest_holder(job.job_vault), charges_held(job)
 	seen = estimates(monkeypatch)
 	linked = []                                           # (old, new) of each file the case must link
 	if case == 'from_the_top':
@@ -1064,7 +1094,7 @@ def test_the_estimate_is_never_above_what_the_batch_writes(job, renames, monkeyp
 	else:
 		assert batch(job, expected, events)
 	est_bytes, est_inodes = seen[-1]
-	grown_bytes, grown_inodes = grown(before, sizes_by_newest_holder(job.job_vault))
+	grown_bytes, grown_inodes = charges_held(job) - held, grown(before, sizes_by_newest_holder(job.job_vault))[1]
 	assert est_bytes <= grown_bytes and est_inodes <= grown_inodes, (seen[-1], (grown_bytes, grown_inodes))
 	for old, new in linked:
 		assert one_inode(job, old, new), new
@@ -1120,6 +1150,18 @@ def kept_by_the_0556_length_rule(job, monkeypatch) -> tuple:
 	return file, 'n/' + 'f' * 100
 
 
+def assert_a_copy(job, rel) -> None:
+	'''
+	The newest version's rel is a copy of the monitored file at rel, where check_vault() cannot run (kept_by_the_0556_length_rule()'s V10
+	holds an entry no path names): a name of its own inode, the monitored file's bytes, mode and mtime.
+	'''
+	copy, monitored = os.path.join(committed_versions(job)[-1], rel), at(job, rel)
+	with open(copy, 'rb') as a, open(monitored, 'rb') as b:
+		assert a.read() == b.read()
+	st, want = os.lstat(copy), os.lstat(monitored)
+	assert (st.st_nlink, stat.S_IMODE(st.st_mode), st.st_mtime_ns) == (1, stat.S_IMODE(want.st_mode), want.st_mtime_ns)
+
+
 @pytest.mark.parametrize('case', ['kept_by_the_length_rule', 'folder_where_a_file_was', 'file_where_a_folder_was'])
 def test_a_predicted_link_whose_delete_removes_nothing_is_copied_uncharged(job, monkeypatch, case):
 	# FAILS: the base charges it. The estimate, before the hand-over, finds the old copy where the batch's delete names it; the replay's
@@ -1132,8 +1174,9 @@ def test_a_predicted_link_whose_delete_removes_nothing_is_copied_uncharged(job, 
 		events = into_new(os.path.relpath(file, job.monitor), 'n', is_dir=False)
 		assert attempt_events(job, events, **BATCH)
 		assert seen[-1] == folders_charge(job, 'n')
-		# a copy: a name of its own inode, where a link would share the version before's
-		assert len(committed_versions(job)) == 11 and os.lstat(os.path.join(committed_versions(job)[-1], new)).st_nlink == 1
+		# a copy: a name of its own inode, where a link would share the version before's, and the monitored file's bytes, mode and mtime
+		assert len(committed_versions(job)) == 11
+		assert_a_copy(job, new)
 		return
 	if case == 'folder_where_a_file_was':                 # the version and the tree hold the folder big; the batch says a file big was deleted
 		expected = first_version(job, {'big/a': os.urandom(5000)})
@@ -1377,8 +1420,8 @@ def test_a_write_during_the_compare(job, monkeypatch, into):
 
 def test_a_file_replaced_after_the_compare_opened_it_is_judged_as_opened(job, monkeypatch):
 	# FAILS: the stand-in is never reached on the base. A no_follow_opener() stand-in that, after opening the monitored n/big/a, renames over
-	# its path a copy of the old copy made mode 0o600: the compare reads the file it opened, equal, and links it; no version holds the old
-	# copy's bytes under mode 0o600 (the replacement's event is the next batch's)
+	# its path a copy of it (cp -p) made mode 0o600: the compare reads the file it opened, equal, and links it; no version holds those
+	# bytes under mode 0o600 (the replacement's event is the next batch's)
 	expected = first_version(job, {'big/a': os.urandom(5000)})
 	mv(job, 'big', 'n/big')
 	source, real, replaced = at(job, 'n/big/a'), rv.no_follow_opener, []
@@ -1404,8 +1447,8 @@ def test_a_file_replaced_after_the_compare_opened_it_is_judged_as_opened(job, mo
 
 def test_a_compare_that_raises_is_a_copy(job, monkeypatch):
 	# FAILS: no error line on the base. BACKUP_SEMAPHORE a Semaphore(1), so the copies and the compares share one permit; a read_block()
-	# stand-in raising ValueError for two files: both copied, one error line and one traceback line in all; the batch's later copies (c,
-	# linked, and a new file) finish; one permit there after; committed. The batch runs on a thread joined with a timeout: a compare
+	# stand-in raising ValueError for two files: both copied, one error line and one traceback line in all; the batch's later work (c
+	# linked, and z/new, a new file, copied) finishes; one permit there after; committed. The batch runs on a thread joined with a timeout: a compare
 	# whose caller held the one permit would wait for it for ever (carried from Task 3's review: the caller holds none)
 	sem = threading.Semaphore(1)
 	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', sem)
@@ -1442,8 +1485,10 @@ def test_a_compare_that_raises_is_a_copy(job, monkeypatch):
 @pytest.mark.parametrize('shape', ['data_at_both_ends', 'hole_written_as_zeros', 'other_bytes_in_the_hole', 'sparse_alike_differing'])
 def test_a_sparse_file_is_compared_by_its_data(job, monkeypatch, shape):
 	# FAILS: the read_block() stand-in, which counts the bytes read, is never reached on the base. Task 3's shapes, moved into a new folder
-	# (the old copy is the vault's, which cp --sparse=always keeps sparse): linked, linked, copied, copied; the first reads its data, under
-	# four blocks of 64 MiB
+	# (the old copy is the vault's, as sparse as the file it copied: a reflink clone or cp --sparse=always): linked, linked, copied, copied;
+	# the first reads its data, under four blocks (4 x COMPARE_BLOCK_BYTES) of its 64 MiB. hole_written_as_zeros: the file sparse in the
+	# first version, then written with zeros in its hole after the move, its mtime put back, so the old copy is sparse and the file dense
+	# (a dense file's copy is dense where cp clones it, as XFS with reflink does, and then the shape pins nothing): both asserted
 	holes_or_skip(job.monitor)
 	B, MiB = rv.COMPARE_BLOCK_BYTES, 1 << 20
 	size = 64 * MiB if shape == 'data_at_both_ends' else 4 * MiB
@@ -1454,7 +1499,7 @@ def test_a_sparse_file_is_compared_by_its_data(job, monkeypatch, shape):
 	if shape == 'sparse_alike_differing':
 		filled(path, size, [head, (2 * MiB, os.urandom(256 * KiB))])
 	else:
-		filled(path, size, ends, dense=shape == 'hole_written_as_zeros')
+		filled(path, size, ends)
 	expected = first_version(job, {})
 	mv(job, 'big', 'n/big')
 	path = at(job, 'n/big/a')
@@ -1462,6 +1507,10 @@ def test_a_sparse_file_is_compared_by_its_data(job, monkeypatch, shape):
 		filled_over(path, [(1 * MiB, os.urandom(4096))])
 	elif shape == 'sparse_alike_differing':
 		filled_over(path, [(2 * MiB, os.urandom(256 * KiB))])
+	elif shape == 'hole_written_as_zeros':
+		filled_over(path, [(4096, bytes(size - 8192))])
+		kept = os.path.join(committed_versions(job)[-1], 'big/a')
+		assert [os.stat(p).st_blocks * 512 < size for p in (path, kept)] == [False, True]      # the file dense, its old copy sparse
 	real, read = rv.read_block, []
 	def counting(f, buffer):
 		got = real(f, buffer)
@@ -1502,10 +1551,11 @@ def test_a_source_gone_before_the_compare_is_copied_as_today(job, monkeypatch):
 			removed.append(rel)
 		return real(names, rel, st, version_path)
 	monkeypatch.setattr(rv, 'old_copy', old_copy)
-	seen, made = lines(monkeypatch), linking(monkeypatch)
+	seen, made, compared = lines(monkeypatch), linking(monkeypatch), compares(monkeypatch)
 	assert batch(job, expected, into_new('big', 'n'))
 	assert removed
 	gone = at(job, removed[0])
+	assert [source for source, _ in compared.calls] == [gone]           # the compare was asked, and its open found no file
 	assert [message for message, _ in seen if message.startswith(f'Not copying {gone} to ') and message.endswith(': source no longer exists')]
 	assert not [message for message, _ in seen if message.startswith('Comparing')] and made == []
 	expected[1] = snapshot_tree(job.monitor)
@@ -1647,19 +1697,33 @@ def test_a_true_stand_in_below_a_deleted_entry_of_its_name_is_linked(job, case):
 	assert_right(job, expected)
 
 
-@pytest.mark.parametrize('code', [errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV, errno.EMLINK])
-def test_a_vault_that_refuses_links_copies_the_rest_without_a_compare(job, monkeypatch, code):
-	# FAILS: the compares() spy sees 0 calls on the base. An os.link stand-in answering code for the copy names, a moved folder of three
-	# files: after a refusal that holds for the whole filesystem (EPERM, ENOTSUP, EOPNOTSUPP, ENOSYS) the rest of the batch copies with no
-	# compare, 1 compare in all; EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file, 3; three copies either way
+def refused_links(job, monkeypatch, code) -> int:
+	'''
+	A moved folder of three files, each link to a copy name refused with code (an os.link stand-in): all three copied, the vault right. The
+	count of compares the batch made.
+	'''
 	expected = first_version(job, {f'big/{name}': os.urandom(5000) for name in 'abc'})
 	mv(job, 'big', 'n/big')
 	seen, made = compares(monkeypatch), linking(monkeypatch, code)
 	assert batch(job, expected, into_new('big', 'n'))
-	assert len(seen.calls) == (3 if code in (errno.EXDEV, errno.EMLINK) else 1)
 	assert made                                           # the stand-in was reached
 	assert not any(one_inode(job, f'big/{name}', f'n/big/{name}') for name in 'abc')
 	assert_right(job, expected)
+	return len(seen.calls)
+
+
+@pytest.mark.parametrize('code', [errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS])
+def test_a_vault_that_refuses_links_copies_the_rest_without_a_compare(job, monkeypatch, code):
+	# FAILS: the compares() spy sees 0 calls on the base. After a refusal that holds for the whole filesystem the rest of the batch copies
+	# with no compare: 1 compare in all
+	assert refused_links(job, monkeypatch, code) == 1
+
+
+@pytest.mark.parametrize('code', [errno.EXDEV, errno.EMLINK])
+def test_a_link_refused_for_one_file_leaves_the_others_their_compares(job, monkeypatch, code):
+	# FAILS: the compares() spy sees 0 calls on the base. EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file: each file is
+	# compared, 3 compares, and copied
+	assert refused_links(job, monkeypatch, code) == 3
 
 
 def test_a_pool_disk_gone_during_a_compare_fails_before_the_link(job, fake_pool, monkeypatch):
@@ -1725,6 +1789,7 @@ def test_a_failed_record_at_the_link_fails_the_attempt(job, renames, monkeypatch
 		with pytest.raises(rv.JobFailure, match='stood in for'):
 			attempt_events(job, into_new('f.bin', 'n', is_dir=False), **BATCH)
 	assert raised == ['n/f.bin'] and state.calls == 1 and made == []
+	# V1--: the attempt's tree, in the attempt's folder (the first version is V0--, the version before)
 	tree = [folder for folder in os.listdir(job.job_vault) if folder.startswith('V1--')]
 	assert len(tree) == 1 and not os.path.lexists(os.path.join(job.job_vault, tree[0], 'n/f.bin')) and copy_names(job.job_vault) == []
 	run_backup(job, **BATCH, only_sync_attributes=False)
@@ -1760,10 +1825,41 @@ def test_a_failed_flush_at_the_link_fails_the_attempt(job, monkeypatch):
 		with pytest.raises(rv.JobFailure, match='stood in for'):
 			attempt_events(job, [(False, 'delete', 'f.bin', None), (False, 'modify', 'n/f.bin', None)], **BATCH)
 	assert raised == [True] and state.calls == 1
+	# V1--: the attempt's tree, in the attempt's folder (the first version is V0--, the version before)
 	tree = [folder for folder in os.listdir(job.job_vault) if folder.startswith('V1--')]
 	with open(os.path.join(job.job_vault, tree[0], 'n/f.bin'), 'rb') as f:
 		assert f.read() == other                          # neither linked nor copied
 	assert copy_names(job.job_vault) == []
+	run_backup(job, **BATCH, only_sync_attributes=False)
+	expected[1] = snapshot_tree(job.monitor)
+	assert_right(job, expected)
+
+
+@pytest.mark.parametrize('error', ['oserror', 'version_look_error'])
+def test_a_copy_that_fails_after_the_looks_fails_the_attempt(job, monkeypatch, error):
+	# FAILS: on d465a00 (Task 4 as first built; the base before Task 4 copies outside any try and passes), whose copy_or_link() made the
+	# copy inside the try of its looks: the copy's own error was caught there and the copy made again, with no line, and the attempt
+	# committed. n/big/fresh, a file made in the moved folder, whose path holds the deleted name
+	# big and which has no old copy: a TreeWriter.copy stand-in raises error the first time it is asked for it (an OSError, EIO, as a look
+	# or a folder of the copy can; or a VersionLookError, a JobFailure): the attempt fails with it, as any other copy's failure fails it,
+	# the copy asked once, no copy name left. Stand-ins off, the next attempt rolls the batch forward
+	expected = first_version(job, {'big/a': os.urandom(5000)})
+	mv(job, 'big', 'n/big')
+	put(job.monitor, 'n/big/fresh', os.urandom(5000))
+	eio = OSError(errno.EIO, os.strerror(errno.EIO))
+	failure = eio if error == 'oserror' else rv.VersionLookError(os.path.join(job.job_vault, 'n/big'), eio)
+	asked, real = [], rv.TreeWriter.copy
+	def copy(self, source, rel, *args, **kwargs):
+		if rel == 'n/big/fresh':
+			asked.append(rel)
+			if len(asked) == 1:
+				raise failure
+		return real(self, source, rel, *args, **kwargs)
+	with monkeypatch.context() as failing:
+		failing.setattr(rv.TreeWriter, 'copy', copy)
+		with pytest.raises(type(failure)) as caught:
+			attempt_events(job, into_new('big', 'n'), **BATCH)
+	assert caught.value is failure and asked == ['n/big/fresh'] and copy_names(job.job_vault) == []
 	run_backup(job, **BATCH, only_sync_attributes=False)
 	expected[1] = snapshot_tree(job.monitor)
 	assert_right(job, expected)
@@ -1778,7 +1874,8 @@ def test_an_old_place_with_no_file_is_copied(job, monkeypatch, case):
 		file, new = kept_by_the_0556_length_rule(job, monkeypatch)
 		seen = compares(monkeypatch)
 		assert attempt_events(job, into_new(os.path.relpath(file, job.monitor), 'n', is_dir=False), **BATCH)
-		assert len(committed_versions(job)) == 11 and os.lstat(os.path.join(committed_versions(job)[-1], new)).st_nlink == 1
+		assert len(committed_versions(job)) == 11
+		assert_a_copy(job, new)
 		assert seen.calls == []
 		return
 	put(job.monitor, 't/a', os.urandom(5000))
@@ -1814,12 +1911,15 @@ def test_a_move_into_a_new_folder_past_the_path_limit_is_left_out_and_not_linked
 		assert manifest.lookup(os.path.relpath(moved, job.monitor)) is None
 	finally:
 		manifest.close()
+	# and the newest version's n/big holds nothing: no a, no name of it (the folder's own path fits; only a's copy name passes the limit)
+	assert os.listdir(os.path.join(committed_versions(job)[-1], os.path.relpath(os.path.join(deep, 'n/big'), job.monitor))) == []
 
 
 def test_a_stop_during_the_compare_links_nothing(job, monkeypatch):
 	# FAILS: the read_block() stand-in is never reached on the base, where attempt_events() commits. It clears GREEN_LIGHT during the
-	# compare: the attempt ends as a stop does (False), with no link and no copy name in the tree; GREEN_LIGHT set again, the next attempt
-	# rolls it forward and commits
+	# compare: the attempt ends as a stop does (False), with no link, no copy queued after the stop (a spy on TreeWriter.copy: without step
+	# 8 the stopped compare's None reaches writer.copy(), whose cp stop_copies() then kills, and no other check here tells) and no copy name
+	# in the tree; GREEN_LIGHT set again, the next attempt rolls it forward and commits
 	expected = first_version(job, {'big/a': os.urandom(3 * rv.COMPARE_BLOCK_BYTES)})
 	mv(job, 'big', 'n/big')
 	real, stopped = rv.read_block, []
@@ -1830,12 +1930,18 @@ def test_a_stop_during_the_compare_links_nothing(job, monkeypatch):
 			stopped.append(True)
 		return got
 	monkeypatch.setattr(rv, 'read_block', reading)
-	made = linking(monkeypatch)
-	try:
-		assert attempt_events(job, into_new('big', 'n'), **BATCH) is False
-	finally:
-		rv.GREEN_LIGHT.set()
-	assert stopped and made == [] and copy_names(job.job_vault) == []
+	made, copied, real_copy = linking(monkeypatch), [], rv.TreeWriter.copy
+	def copy(self, source, rel, *args, **kwargs):
+		if stopped:
+			copied.append(rel)
+		return real_copy(self, source, rel, *args, **kwargs)
+	with monkeypatch.context() as spying:
+		spying.setattr(rv.TreeWriter, 'copy', copy)
+		try:
+			assert attempt_events(job, into_new('big', 'n'), **BATCH) is False
+		finally:
+			rv.GREEN_LIGHT.set()
+	assert stopped and made == [] and copied == [] and copy_names(job.job_vault) == []
 	monkeypatch.setattr(rv, 'read_block', real)
 	run_backup(job, **BATCH, only_sync_attributes=False)
 	expected[1] = snapshot_tree(job.monitor)
@@ -1883,16 +1989,22 @@ def test_the_verification_links_too(job, monkeypatch):
 	# the hand-over) cannot take away; the verification, which lists n after it, finds the file missing and links it
 	expected = first_version(job, {'big/a': os.urandom(5000), 'big/sub/b': os.urandom(5000)})
 	mv(job, 'big', 'n/big')
-	state, real, left = replaying(monkeypatch), rv.iter_tree_entries, []
+	state, real, left, dropped = replaying(monkeypatch), rv.iter_tree_entries, [], []
+	def kept(entry):
+		if entry[0] == at(job, 'n/big/a'):
+			dropped.append(entry[0])
+			return False
+		return True
 	def walking(path, *args, **kwargs):
 		if state.on and not left and path.rstrip('/') == at(job, 'n'):
 			left.append(path)
-			return (entry for entry in real(path, *args, **kwargs) if entry[0] != at(job, 'n/big/a'))
+			return (entry for entry in real(path, *args, **kwargs) if kept(entry))
 		return real(path, *args, **kwargs)
 	monkeypatch.setattr(rv, 'iter_tree_entries', walking)
 	seen = compares(monkeypatch)
 	assert batch(job, expected, into_new('big', 'n'))
-	assert left and one_inode(job, 'big/a', 'n/big/a') and one_inode(job, 'big/sub/b', 'n/big/sub/b')
+	assert left and dropped == [at(job, 'n/big/a')]       # the replay's walk did not meet it, so the link below is the verification's
+	assert one_inode(job, 'big/a', 'n/big/a') and one_inode(job, 'big/sub/b', 'n/big/sub/b')
 	assert [source for source, _ in seen.calls].count(at(job, 'n/big/a')) == 1      # once: the replay's walk never met it
 	assert_right(job, expected)
 
@@ -1909,24 +2021,32 @@ def test_a_roll_forward_links_nothing(job, monkeypatch):
 
 
 def test_a_file_whose_path_holds_no_name_costs_no_look(job, tmp_path, monkeypatch):
-	# pin: spec 4 step 2. A batch with names (big deleted, n/ created holding it) and a new file fresh.txt whose path holds no name: the
-	# lstats of fresh.txt are those of the same batch whose names are none (rv.released_names() answering {}), in another job
+	# pin: spec 4 step 2. A batch with names (big deleted, n/ created holding it) and a new file fresh.txt whose path holds no name:
+	# copy_or_link() makes no lstat of fresh.txt (an os.lstat stand-in counts those whose caller is copy_or_link()), as in the same batch
+	# whose names are none (rv.released_names() answering {}), in another job; the first batch's names are not empty, the second's
+	# stand-in was asked, and the lstat that copy_path() and the rest make of fresh.txt is the same in both
+	import sys
 	counts = []
 	for names in (True, False):
 		one = harness.create_job(str(tmp_path / ('names' if names else 'none')))
 		first_version(one, {'big/a': os.urandom(5000)})
 		mv(one, 'big', 'n/big')
 		put(one.monitor, 'fresh.txt', b'fresh')
-		fresh, looks, real = at(one, 'fresh.txt'), [], os.lstat
+		fresh, looks, own, real, asked, real_names = at(one, 'fresh.txt'), [], [], os.lstat, [], rv.released_names
 		def lstat(path, *args, **kwargs):
 			if path == fresh:
 				looks.append(path)
+				if sys._getframe(1).f_code.co_name == 'copy_or_link':
+					own.append(path)
 			return real(path, *args, **kwargs)
+		def released(*args):
+			asked.append(real_names(*args) if names else {})
+			return asked[-1]
 		with monkeypatch.context() as patch:
 			patch.setattr(os, 'lstat', lstat)
-			if not names:
-				patch.setattr(rv, 'released_names', lambda *args: {})
+			patch.setattr(rv, 'released_names', released)
 			assert attempt_events(one, into_new('big', 'n') + [(False, 'create', 'fresh.txt', None)], **BATCH)
+		assert own == [] and len(asked) == 1 and bool(asked[0]) is names
 		counts.append(len(looks))
 	assert counts[0] > 0 and counts[0] == counts[1]
 
@@ -2174,7 +2294,7 @@ def test_a_stop_before_a_link_is_placed_leaves_no_copy_name(job, monkeypatch):
 	kept = os.path.join(committed_versions(job)[-1], 'big/a')
 	mv(job, 'big', 'n/big')
 	def stopping(writer, answer):
-		assert answer is True
+		assert answer is True and copy_names(job.job_vault) != []      # the link made, under its copy name, when the stop comes
 		rv.GREEN_LIGHT.clear()
 	state = link_kept_wrapped(monkeypatch, after=stopping)
 	try:
@@ -2211,7 +2331,7 @@ def test_no_reused_line_where_nothing_is_linked(job, monkeypatch):
 	mv(job, 'big', 'n/other')
 	seen = lines(monkeypatch)
 	assert batch(job, expected, into_new('big', 'n'))
-	assert reused(seen) == []
+	assert reused(seen) == [] and not one_inode(job, 'big/a', 'n/other/a')
 	assert_right(job, expected)
 
 
