@@ -325,6 +325,18 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   during a batch, a scan at every roll-forward, a check of a disk shorter than the mount point), each for a case that needs an
   operator to change a pool's disks during or around a backup. Nothing waits on it: 0.55.8 can be built and reviewed meanwhile.
   The user's words it narrows: "every version reads whole" (the option's text, 2026-12-05).
+- **Q44.** P3's link on a vault kept on the monitored tree's own filesystem, when that filesystem clones (XFS with reflink, btrfs):
+  measured in round 0.55.8's Task 6 (2026-12-06). There `cp --reflink=auto` clones a file in milliseconds (a 1 GiB file in 3 ms;
+  no data written), and from 0.55.8 a file moved into a new folder is instead compared in full, its two copies read once each
+  (about 0.07 s a GiB from the page cache, about 0.7 to 1.4 s a GiB from the disk), before its link. The result is right and
+  nothing is written either way; the link also spares the size limit the charge a clone gets for blocks it does not take, and on
+  any other layout (a vault on its own disk) the link is as fast as the copy or faster (1 GiB 74 ms against 81 ms; 10,000 small
+  files 1.3 s against 4.6 to 5.7 s). Options: (a) recommended: a known limitation, one sentence in the entry "A folder or file moved
+  into a new folder is copied where it cannot be linked" and in the README; (b) skip the read where the filesystem's extent map
+  shows both files on the same shared extents (about 30 to 40 lines, trusting the map over the bytes, which the design's "when
+  unsure, a copy" argues against); (c) clone in that layout instead of linking (gives back the size limit's charge for blocks a
+  clone does not take, and an inode a file). What waits: that sentence only; the build goes on. The user's words it bears on: "as
+  light and as fast as possible" (2026-11-03).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
