@@ -98,7 +98,7 @@ def test_the_helper_refuses_all_but_a_loop_image_of_this_test(tmp_path, monkeypa
 	scratch = tmp_path / 'scratch'
 	scratch.mkdir()
 	monkeypatch.setenv('REVERB_SCRATCH', str(scratch))
-	for path in ('/', '/mnt/pool_disks/254', '/mnt/fast2', str(tmp_path)):
+	for path in ('/', '/mnt/disk1', '/mnt/fast2', str(tmp_path)):
 		for call in (flush_scratch, shut_down_scratch):
 			with pytest.raises(NotOurLoopImage):
 				call(path)

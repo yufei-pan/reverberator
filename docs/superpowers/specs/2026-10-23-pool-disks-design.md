@@ -62,7 +62,7 @@ file from a deleted one, so:
   does not scan its vault while its vault pool has one.
   - It waits through the existing readiness flags and `wait_for_path`, logging the existing marker
     `reverberator job <name> FAILED: waiting <N> min for <path>: <reason>`. The reason names the pool and the missing
-    disk(s), for example `disk /mnt/vaults_data/a58 of pool /mnt/vaults is not mounted`.
+    disk(s), for example `disk /mnt/disk1 of pool /mnt/pool is not mounted`.
   - The pool state lives in the job's `vault_fs_flag` and `monitor_fs_flag`, so the watcher's own start waits too.
   - The watcher keeps queuing changes, and the job catches up once every disk is back.
   - When an alerted wait ends, one info line says the job goes on. RECOVERED stays for failed attempts only.
