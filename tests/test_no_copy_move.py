@@ -50,13 +50,26 @@ def regular_files(top) -> dict:
 
 
 def rm(writer, rel, is_dir=False) -> None:
-	'''writer.remove_queued() on an executor of its own, waited for as stop_copies() waits, with its deadline (wait_for_async_commands() is a closure of do_reverb_backup(), not callable here).'''
-	mcae = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True)
-	writer.remove_queued(rel, is_dir, mcae, [])
+	'''
+	writer.remove_queued() on an executor of its own, waited for as stop_copies() waits, with its deadline (wait_for_async_commands() is a
+	closure of do_reverb_backup(), not callable here), and seen to have worked: an rm that failed or never ran would leave the tree's name,
+	and a case would pass on "the tree still holds it" without reaching the branch it is for.
+	'''
+	mcae, removals = rv.multiCMD.AsyncExecutor(semaphore=rv.BACKUP_SEMAPHORE, quiet=True), []
+	writer.remove_queued(rel, is_dir, mcae, removals)
 	deadline = time.monotonic() + rv.COPY_STOP_WAIT_SECONDS
 	while mcae.runningThreads and time.monotonic() < deadline:
 		mcae.wait(timeout=rv.POLL_WAIT_SECONDS)
 	assert not mcae.runningThreads
+	# no rm is queued where the record took the entry out of the tree (one rename): the tree's name gone is the check either way
+	assert rv.failed_removal(removals) is None and not os.path.lexists(writer.path(rel)), rel
+
+
+def monitored_as_kept(writer, kept_rel, path) -> str:
+	'''path, a monitored file made to hold the bytes, mode and times of the previous version's file at kept_rel (shutil.copy2()): link_kept()'s caller compared the two equal first.'''
+	os.makedirs(os.path.dirname(path), exist_ok=True)
+	shutil.copy2(writer.kept_path(kept_rel), path)
+	return path
 
 
 @pytest.mark.parametrize('pooled', [None, True], ids=['one_rename', 'two_renames'])
@@ -64,7 +77,7 @@ def rm(writer, rel, is_dir=False) -> None:
 def test_alone_answers_for_each_kind_of_record(tmp_path, monkeypatch, kind, pooled):
 	# FAILS: ImportError of paths_sharing_an_inode, its first line (the base's tests/vault_oracle.py has none); past it, no alone()
 	from tests.vault_oracle import paths_sharing_an_inode
-	source = str(tmp_path / 'monitored')                 # a file, made first: copy_after_placement copies it, and link_kept() asks whether it is there
+	source = str(tmp_path / 'monitored')                 # a file, made first: copy_after_placement copies it over f (each link has a monitored file of its own, below)
 	open(source, 'w').close()
 	writer, job_vault, _ = a_writer(tmp_path, FILES_OF[kind], pooled)
 	reached = []                                         # what the two stand-ins below were asked
@@ -124,10 +137,16 @@ def test_alone_answers_for_each_kind_of_record(tmp_path, monkeypatch, kind, pool
 		assert writer.sizes.alone(rel, writer.two_renames) == ((st.st_dev, st.st_ino) not in in_tree), rel
 	for rel, st in before.items():
 		if writer.sizes.alone(rel, writer.two_renames):
-			pending = []
-			assert writer.link_kept(rel, source, 'new/' + rel, pending, (st.st_dev, st.st_ino)) is True
+			counts, counted, was_pending = (writer.sizes.size, writer.sizes.inodes), writer.sizes.result(writer.two_renames), rel in writer.sizes.shared
+			pending, linked_out = [], (counted[0] - st.st_size, counted[1] - 1)
+			assert writer.link_kept(rel, monitored_as_kept(writer, rel, str(tmp_path / 'monitor' / rel)), 'new/' + rel, pending, (st.st_dev, st.st_ino)) is True
+			# the books: the file counts nowhere while the tree holds the link, so result() is lower by its size and one inode, whether it
+			# counted in the counts (not pending: a record renamed it in, exchanged its folder in whole, or copied it) or by its dropped
+			# count (pending: a record by a hard link, the tree's name gone since); linked() takes it from the counts only when not pending
+			assert writer.sizes.result(writer.two_renames) == linked_out, rel
+			assert (writer.sizes.size, writer.sizes.inodes) == (counts if was_pending else (counts[0] - st.st_size, counts[1] - 1)), rel
 			writer.place(pending[-1].temp_path, 'new/' + rel)
-			assert writer.sizes.alone(rel, writer.two_renames) is False
+			assert writer.sizes.alone(rel, writer.two_renames) is False and writer.sizes.result(writer.two_renames) == linked_out, rel
 	assert paths_sharing_an_inode(job_vault, V1) == paths_sharing_an_inode(job_vault, V2) == []
 
 
@@ -141,14 +160,17 @@ def test_paths_sharing_an_inode_gives_each_group_of_names_of_one_inode(tmp_path)
 	os.link(writer.path('y'), writer.path('a'))
 	assert paths_sharing_an_inode(job_vault, V2) == [('a', 'c', 'y'), ('d/x', 'w')]      # each group sorted, the groups sorted
 	assert paths_sharing_an_inode(job_vault, V1) == []
+	os.remove(writer.path('y'))                           # V1's forward link to y leads nowhere now: a look that failed, never "no sharing"
+	with pytest.raises(ValueError, match=r"\['y'\]"):
+		paths_sharing_an_inode(job_vault, V1)
+	assert paths_sharing_an_inode(job_vault, V2) == [('a', 'c'), ('d/x', 'w')]
 
 
 def test_link_kept_does_nothing_for_a_file_the_tree_still_holds(tmp_path, monkeypatch):     # FAILS: no link_kept()
 	writer, job_vault, _ = a_writer(tmp_path, {'f': 'f'})
 	writer.record('f', True)                             # V1's f is a hard link of the tree's f now: not alone
 	st = os.lstat(writer.kept_path('f'))
-	source, pending, calls = str(tmp_path / 'monitored'), [], []
-	open(source, 'w').close()
+	source, pending, calls = monitored_as_kept(writer, 'f', str(tmp_path / 'monitored')), [], []
 	monkeypatch.setattr(os, 'link', lambda *args, **kwargs: calls.append(args))
 	assert writer.link_kept('f', source, 'n/f', pending, (st.st_dev, st.st_ino)) is False
 	assert calls == [] and pending == []                 # no link attempted, nothing queued
@@ -156,32 +178,67 @@ def test_link_kept_does_nothing_for_a_file_the_tree_still_holds(tmp_path, monkey
 	assert os.lstat(writer.kept_path('f')).st_nlink == st.st_nlink
 
 
+LOOK_FAILURES = {'lstat_EIO': ('lstat', errno.EIO), 'lstat_EPERM': ('lstat', errno.EPERM), 'links_now_EIO': ('links_now', errno.EIO)}
+
+
 @pytest.mark.parametrize('answer', [errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV, errno.EMLINK, errno.EIO,
-	'symlink_at_the_copy_name'])
+	'symlink_at_the_copy_name', *LOOK_FAILURES, 'alone_raises'])
 def test_link_kept_is_false_and_leaves_no_copy_name_when_the_link_or_the_look_fails(tmp_path, monkeypatch, answer):    # FAILS: no link_kept()
-	writer, job_vault, _ = a_writer(tmp_path, {'old/x': 'x'})
+	# an errno: os.link() answers it; LOOK_FAILURES: the link made for real, then the look after it fails once at the copy name (its lstat,
+	# or links_now() of it, read on two renames alone; EPERM there is no refusal of links); alone_raises: alone() raises, before anything
+	writer, job_vault, _ = a_writer(tmp_path, {'old/x': 'x'}, pooled=True if answer == 'links_now_EIO' else None)
 	writer.remove_now('old')                             # the version before alone holds old/x
+	assert stat.S_ISDIR(os.lstat(writer.kept_path('old')).st_mode)      # V1's old a real folder now, no forward link
 	st = os.lstat(writer.kept_path('old/x'))
-	source, pending, calls, real_link = str(tmp_path / 'monitored'), [], [], os.link
-	open(source, 'w').close()
+	source, pending, calls, made, looked = monitored_as_kept(writer, 'old/x', str(tmp_path / 'monitored')), [], [], [], []
+	books = (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared.copy())
+	real_link, (look, code) = os.link, LOOK_FAILURES.get(answer, (None, None))
 	def link(a, b, **kwargs):                            # an answer for copy names only: the record's own links go through
 		if not b.endswith(rv.PARTIAL_COPY_SUFFIX):
 			return real_link(a, b, **kwargs)
 		calls.append(b)
 		if answer == 'symlink_at_the_copy_name':         # as mergerfs's documentation says a link-exdev symlink mode does (2.42.0 aborts there instead, P19): os.link() succeeds, with a symlink at b
 			return os.symlink(a, b)
-		raise OSError(answer, os.strerror(answer), a, None, b)
-	monkeypatch.setattr(os, 'link', link)
-	assert writer.link_kept('old/x', source, 'n/x', pending, (st.st_dev, st.st_ino)) is False
-	assert calls and pending == []                       # the stand-in was reached
-	assert not [name for name in os.listdir(os.path.join(writer.tree, 'n')) if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
-	assert os.lstat(writer.kept_path('old/x')).st_nlink == 1 and writer.sizes.alone('old/x', writer.two_renames) is True
+		if look is None:
+			raise OSError(answer, os.strerror(answer), a, None, b)
+		real_link(a, b, **kwargs)
+		made.append(b)
+	def failing(real):
+		def look_fails(path, *args, **kwargs):           # code, once, at a copy name the link made
+			if path in made:
+				made.remove(path)
+				looked.append(path)
+				raise OSError(code, os.strerror(code), path)
+			return real(path, *args, **kwargs)
+		return look_fails
+	def alone(rel, two_renames):
+		looked.append(rel)
+		raise OSError(errno.EIO, os.strerror(errno.EIO), writer.kept_path(rel))
+	with monkeypatch.context() as failing_here:
+		failing_here.setattr(os, 'link', link)
+		if look == 'lstat':
+			failing_here.setattr(os, 'lstat', failing(os.lstat))
+		elif look == 'links_now':
+			failing_here.setattr(rv, 'links_now', failing(rv.links_now))
+		elif answer == 'alone_raises':
+			failing_here.setattr(writer.sizes, 'alone', alone)
+		assert writer.link_kept('old/x', source, 'n/x', pending, (st.st_dev, st.st_ino)) is False
+	assert pending == []
+	if answer == 'alone_raises':
+		assert looked == ['old/x'] and calls == []       # the stand-in was reached, and nothing done: no link, no record, no folder
+		assert not os.path.lexists(writer.path('n')) and not os.path.lexists(writer.kept_path('n'))
+	else:
+		assert calls and (look is None or looked)        # the stand-ins were reached
+		assert not [name for name in os.listdir(os.path.join(writer.tree, 'n')) if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+	assert os.lstat(writer.kept_path('old/x')).st_nlink == st.st_nlink and writer.sizes.alone('old/x', writer.two_renames) is True
+	assert (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared) == books
 	assert writer.links_refused == (answer in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS))
 
 
 def test_a_finished_link_is_placed_and_one_whose_folder_became_a_link_is_left(tmp_path):     # FAILS: finish_copies() reads None.stderr
 	writer, job_vault, _ = a_writer(tmp_path, {'old/a': 'a', 'old/b': 'b'})
 	writer.remove_now('old')                             # the version before alone holds old/a and old/b, at other paths than the places below
+	assert stat.S_ISDIR(os.lstat(writer.kept_path('old')).st_mode)      # V1's old a real folder now, no forward link
 	version, source = writer.tree, str(tmp_path / 'monitored')
 	open(source, 'w').close()
 	for folder in ('d1', 'd2'):

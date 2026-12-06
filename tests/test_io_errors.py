@@ -3206,15 +3206,18 @@ def test_a_record_at_the_settle_that_fails_between_its_two_renames_fails_the_att
 @pytest.mark.parametrize('whole', [False, True], ids=['times', 'whole'])
 def test_an_unfold_that_kept_an_entry_by_a_hard_link_and_failed_takes_back_only_its_own_shared_entries(tmp_path, monkeypatch, whole):
 	# pin: P3 Task 1's rollback of BatchSizes.shared, a dict there (popitem() to its length before), as the base's del of the list's tail:
-	# the test above's vault, writer and rename, with shared holding one entry before the unfold, and an os.symlink stand-in answering
-	# ENAMETOOLONG for d/f's forward link, so the unfold keeps d/f by a hard link (keep_entry(): shared gains it) before the rename into
-	# place fails. shared comes back to its copy, the first entry kept: the base's `del sizes.shared[before[2]:]` on a dict answers
-	# KeyError in place of the JobFailure, a rollback that clears shared loses the first entry, and none keeps d/f's
+	# the test above's vault, writer and rename, with d holding two files, shared holding one entry before the unfold, and an os.symlink
+	# stand-in answering ENAMETOOLONG for the forward links of d/f and d/g, so the unfold keeps both by hard links (keep_entry(): shared
+	# gains each, seen by a spy on pending()) before the rename into place fails. shared comes back to its copy, the first entry kept:
+	# the base's `del sizes.shared[before[2]:]` on a dict answers KeyError (TypeError before Python 3.12, where a slice is no dict key)
+	# in place of the JobFailure, a rollback that clears shared loses the first entry, one that takes back a single entry keeps one of
+	# d's, and none keeps both
 	job_vault = tmp_path / 'vault' / 'job'
 	previous, tree, monitor = job_vault / 'V1--old', job_vault / 'V2--new', tmp_path / 'monitor'
 	for folder in (previous, tree / 'd', monitor / 'd'):
 		folder.mkdir(parents=True)
 	(tree / 'd' / 'f').write_text('f')
+	(tree / 'd' / 'g').write_text('g')
 	os.symlink(rv.forward_text('d', 'V2--new'), previous / 'd')
 	writer = rv.TreeWriter(str(tree), previous=str(previous), job_vault=str(job_vault), pooled=True)
 	# a unit of the writer: no vault to flush
@@ -3222,14 +3225,19 @@ def test_an_unfold_that_kept_an_entry_by_a_hard_link_and_failed_takes_back_only_
 	folders = rv.WrittenFolders()
 	folders.add('d', whole=whole)
 	writer.sizes.pending('other', 1, 2)                 # an entry an earlier record of the batch left in shared
-	real_rename, real_symlink, reached = os.rename, os.symlink, []
+	real_pending, shared_seen = writer.sizes.pending, []
+	def pending(rel, size, links):                       # the spy: shared as each of the unfold's entries left it
+		real_pending(rel, size, links)
+		shared_seen.append(list(writer.sizes.shared))
+	monkeypatch.setattr(writer.sizes, 'pending', pending)
+	real_rename, real_symlink, reached, too_long = os.rename, os.symlink, [], [rv.forward_text(rel, 'V2--new') for rel in ('d/f', 'd/g')]
 	def rename(src, dst, *args, **kwargs):
 		if os.fsdecode(dst) == str(previous / 'd'):
 			raise OSError(errno.EIO, os.strerror(errno.EIO), dst)
 		return real_rename(src, dst, *args, **kwargs)
 	def symlink(text, path, *args, **kwargs):
-		if text == rv.forward_text('d/f', 'V2--new'):
-			reached.append(path)
+		if text in too_long:
+			reached.append(text)
 			raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), path)
 		return real_symlink(text, path, *args, **kwargs)
 	before = (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared.copy())
@@ -3238,7 +3246,8 @@ def test_an_unfold_that_kept_an_entry_by_a_hard_link_and_failed_takes_back_only_
 		failing.setattr(os, 'symlink', symlink)
 		with pytest.raises(rv.JobFailure):
 			folders.settle(str(tree), str(monitor), [], writer=writer)
-	assert reached                                       # the stand-in was reached: the unfold kept d/f by a hard link
+	assert sorted(reached) == sorted(too_long)           # the stand-in was reached for both: the unfold kept d/f and d/g by hard links
+	assert len(shared_seen) == 2 and sorted(shared_seen[-1]) == ['d/f', 'd/g', 'other']      # both in shared before the failure
 	assert (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared) == before
 
 
