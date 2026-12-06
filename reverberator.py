@@ -10384,11 +10384,12 @@ def in_row_order(pool:ThreadPoolExecutor, rows, work, handled, stop:threading.Ev
 		submit(chunk)
 	handle(0)
 
-def entry_metadata(path:str) -> tuple:
+def entry_metadata(path:'str | int') -> tuple:
 	'''
 	What copy_file_meta() copies of the entry at path, by lstat, never followed: ('link', uid, gid, mtime_ns) for a
 	symlink, else (st_mode, uid, gid, mtime_ns, its extended attributes as sorted (name, value) pairs), so two entries
-	with equal ones need no copy between them. A filesystem without extended attributes has none. Raises OSError.
+	with equal ones need no copy between them. A filesystem without extended attributes has none. path may be an open
+	file's descriptor: then the file it names, by fstat and through it. Raises OSError.
 
 	Examples:
 		>>> import tempfile
@@ -10398,20 +10399,25 @@ def entry_metadata(path:str) -> tuple:
 		...     entry_metadata(os.path.join(folder, 'l'))[0], entry_metadata(os.path.join(folder, 'a'))[0] == os.lstat(os.path.join(folder, 'a')).st_mode
 		('link', True)
 	'''
-	path = path.rstrip('/') or path
-	st = os.lstat(path)
+	if isinstance(path, int):
+		# a descriptor names its file, and Python refuses follow_symlinks beside one (ValueError)
+		st, no_follow = os.fstat(path), {}
+	else:
+		path = path.rstrip('/') or path
+		st, no_follow = os.lstat(path), {'follow_symlinks': False}
 	if stat.S_ISLNK(st.st_mode):
 		return ('link', st.st_uid, st.st_gid, st.st_mtime_ns)
 	return (st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns,
-		tuple(sorted((name, os.getxattr(path, name, follow_symlinks=False)) for name in xattr_names(path))))
+		tuple(sorted((name, os.getxattr(path, name, **no_follow)) for name in xattr_names(path))))
 
-def xattr_names(path:str) -> list:
+def xattr_names(path:'str | int') -> list:
 	'''
-	The names of the extended attributes of path itself, never followed. A filesystem without them (ENOTSUP, or ENOSYS as
-	mergerfs with xattr=nosys gives) has none. Raises OSError.
+	The names of the extended attributes of path itself, never followed, or of the file an open descriptor names. A
+	filesystem without them (ENOTSUP, or ENOSYS as mergerfs with xattr=nosys gives) has none. Raises OSError.
 	'''
 	try:
-		return os.listxattr(path, follow_symlinks=False)
+		# Python refuses follow_symlinks beside a descriptor (ValueError), which names its file anyway
+		return os.listxattr(path) if isinstance(path, int) else os.listxattr(path, follow_symlinks=False)
 	except OSError as e:
 		if e.errno not in (errno.ENOTSUP, errno.ENOSYS):
 			raise
@@ -12973,6 +12979,31 @@ def delta_generate_backup_entries(backupEntries:dict,latest_version_info:VaultEn
 	manifest.commit(version_path)
 	return manifest
 
+def no_follow_opener(file, flags):
+	'''The opener open() takes for hash_file() and same_file(): what os.open(file, flags) gives, through no link and never blocking
+	on what is not a regular file.'''
+	# a file swapped for a FIFO after its lstat would block a plain open forever with no writer, and one swapped for a link would
+	# have the file it leads to read, wherever that is: the open takes no link (ELOOP), an OSError every caller takes as a file
+	# not read
+	try:
+		return os.open(file, flags | os.O_NONBLOCK | os.O_NOCTTY | os.O_NOFOLLOW)
+	except BlockingIOError:
+		if not GREEN_LIGHT.is_set():
+			# the daemon is stopping: no wait for a lease to break (up to the lease-break time, 45 s by default, and the server's
+			# own period for a network filesystem), and no comparison still queued on the pool starts one. The caller takes it as
+			# a file that cannot be read, as before this open waited
+			raise
+		# another process's write lease (an NFS write delegation, Samba's oplocks) answers that open so too: the file is
+		# opened again through a handle that cannot block, and only a regular file is then opened blocking, through that
+		# handle's inode, which waits for the lease to break as cp's open does
+		handle = os.open(file, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
+		try:
+			if not stat.S_ISREG(os.fstat(handle).st_mode):
+				raise OSError(errno.EINVAL, 'Not a regular file', file)
+			return os.open(f'/proc/self/fd/{handle}', flags)
+		finally:
+			os.close(handle)
+
 def hash_file(path,size:int,full_hash=False):
 	'''
 	Hash file contents with xxhash (last HASH_SIZE bytes unless full_hash is True): size is the file's size as its caller's
@@ -12993,29 +13024,7 @@ def hash_file(path,size:int,full_hash=False):
 		# Do not hash
 		return ''
 	hasher = xxhash.xxh64()
-	def opener(file, flags):
-		# a file swapped for a FIFO after its lstat would block a plain open forever with no writer, and one swapped for a link would
-		# have the file it leads to read, wherever that is: the open takes no link (ELOOP), an OSError every caller takes as a file
-		# not read
-		try:
-			return os.open(file, flags | os.O_NONBLOCK | os.O_NOCTTY | os.O_NOFOLLOW)
-		except BlockingIOError:
-			if not GREEN_LIGHT.is_set():
-				# the daemon is stopping: no wait for a lease to break (up to the lease-break time, 45 s by default, and the server's
-				# own period for a network filesystem), and no comparison still queued on the pool starts one. The caller takes it as
-				# a file that cannot be read, as before this open waited
-				raise
-			# another process's write lease (an NFS write delegation, Samba's oplocks) answers that open so too: the file is
-			# opened again through a handle that cannot block, and only a regular file is then opened blocking, through that
-			# handle's inode, which waits for the lease to break as cp's open does
-			handle = os.open(file, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC)
-			try:
-				if not stat.S_ISREG(os.fstat(handle).st_mode):
-					raise OSError(errno.EINVAL, 'Not a regular file', file)
-				return os.open(f'/proc/self/fd/{handle}', flags)
-			finally:
-				os.close(handle)
-	with open(path, 'rb', opener=opener) as f:
+	with open(path, 'rb', opener=no_follow_opener) as f:
 		if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
 			raise OSError(errno.EINVAL, 'Not a regular file', path)
 		# regular files ignore O_NONBLOCK, but drop it in case a filesystem passes it on
@@ -13028,6 +13037,94 @@ def hash_file(path,size:int,full_hash=False):
 			for chunk in iter(lambda: f.read(1 << 20), b''):
 				hasher.update(chunk)
 	return hasher.hexdigest()
+
+# same_file()'s block: coreutils' read size (its IO_BUFSIZE: coreutils 9.7's cat reads 262,144 bytes at a time), so the compare
+# reads as cp's family does
+COMPARE_BLOCK_BYTES = 256 << 10
+
+def read_block(f, buffer:bytearray) -> int:
+	'''
+	The bytes f.readinto() put in buffer, called on the rest of it until it is full or a call returns 0 (the end of the file):
+	an unbuffered read may return short.
+	'''
+	got = 0
+	with memoryview(buffer) as view:
+		while got < len(view):
+			n = f.readinto(view[got:])
+			if n == 0:
+				break
+			got += n
+	return got
+
+def same_file(source:str, kept:str, blocks:tuple) -> 'tuple | None':
+	'''
+	The kept file's (st_dev, st_ino), from the handle the compare read, when source and kept are regular files equal in
+	entry_metadata(), in size and in every byte; else None, as at any OSError (a file gone, not a regular file, a link, one
+	that cannot be read) and when the daemon is stopping (GREEN_LIGHT clear, looked at before the permit's wait and between
+	blocks). Any other exception goes up. blocks is two bytearrays of COMPARE_BLOCK_BYTES, the caller's to reuse.
+
+	Each file is opened once, and its metadata and then its bytes are read through that handle, as cp reads a file: a change
+	after the open is one after the take, and a file replaced at its path after the open is not read. One BACKUP_SEMAPHORE
+	permit is held for the opens and reads, as a copy's cp holds one, so --threads bounds the compares as it bounds the
+	copies, and it is given back before this returns. Where both files are sparse, a range that is a hole in both is skipped,
+	as cp --sparse=always copies by data.
+	'''
+	permit = BACKUP_SEMAPHORE
+	if not GREEN_LIGHT.is_set():
+		return None
+	# waited for as multiCMD's dispatcher waits for a copy's permit (acquire(timeout=0.1) in a loop, looking at its stop between),
+	# so a stop is seen within a tenth of a second however long the commands holding the permits run
+	while not permit.acquire(timeout=0.1):
+		if not GREEN_LIGHT.is_set():
+			return None
+	try:
+		with open(source, 'rb', buffering=0, opener=no_follow_opener) as a, open(kept, 'rb', buffering=0, opener=no_follow_opener) as b:
+			stats = []
+			for f in (a, b):
+				st = os.fstat(f.fileno())
+				if not stat.S_ISREG(st.st_mode):
+					return None
+				# regular files ignore O_NONBLOCK, but drop it in case a filesystem passes it on to reads
+				fcntl.fcntl(f.fileno(), fcntl.F_SETFL, fcntl.fcntl(f.fileno(), fcntl.F_GETFL) & ~os.O_NONBLOCK)
+				stats.append(st)
+			if stats[0].st_size != stats[1].st_size or entry_metadata(a.fileno()) != entry_metadata(b.fileno()):
+				return None
+			sparse = all(st.st_blocks * 512 < st.st_size for st in stats)
+			def next_data(f, pos:int) -> int:
+				# the handle moved to its next data at or after pos; none to the end (ENXIO) is its end now, so a file that grew
+				# during the compare never sends both back over what they read
+				try:
+					return f.seek(pos, os.SEEK_DATA)
+				except OSError as e:
+					if e.errno != errno.ENXIO:
+						raise
+					return f.seek(0, os.SEEK_END)
+			source_block, kept_block = blocks
+			pos = 0
+			while GREEN_LIGHT.is_set():
+				n = read_block(a, source_block)
+				if read_block(b, kept_block) != n:
+					return None
+				if n == 0:
+					return stats[1].st_dev, stats[1].st_ino
+				# == of two bytearrays is a memcmp; a memoryview's goes item by item, about 70 times slower in a probe
+				if not (source_block == kept_block if n == len(source_block) else source_block[:n] == kept_block[:n]):
+					return None
+				pos += n
+				if sparse:
+					# both on to the nearer of their next data, the handle that went further back to it: the range between is a
+					# hole in both, zeros in both, so skipping it compares what reading it would
+					source_at, kept_at = next_data(a, pos), next_data(b, pos)
+					pos = min(source_at, kept_at)
+					if source_at > pos:
+						a.seek(pos)
+					elif kept_at > pos:
+						b.seek(pos)
+			return None
+	except OSError:
+		return None
+	finally:
+		permit.release()
 
 def inside_folders(path:str, folders:set, start:int = 0) -> bool:
 	'''

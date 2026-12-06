@@ -2,10 +2,10 @@
 P3, the no-copy move into a new folder (spec docs/superpowers/specs/2026-11-23-no-copy-move-design.md): a file the replay is about to
 copy is linked from its old copy only while the version before alone holds it, its bytes and metadata compared equal; else it is
 copied as before. These are the writer's and the size books' side of it (spec section 5): BatchSizes.alone() and linked(),
-TreeWriter.link_kept(), finish_copies() placing a link already made; and which old copy is looked at (spec section 2): released_names()
-and old_copy().
+TreeWriter.link_kept(), finish_copies() placing a link already made; which old copy is looked at (spec section 2): released_names()
+and old_copy(); and the full compare (spec section 4): same_file() and its seams, no_follow_opener() and read_block().
 '''
-import errno, os, shutil, stat, time
+import errno, os, shutil, stat, threading, time
 from collections import deque
 from types import SimpleNamespace                       # old_copy()'s test below builds a key with it; Task 4's helpers use it too
 
@@ -106,6 +106,65 @@ def made(top, rel, text='same') -> str:
 		f.write(text)
 	os.utime(path, ns=(SAME_MTIME_NS, SAME_MTIME_NS))
 	return path
+
+
+BLOCK_SIZES = [(0, 0), (0, 1), (1, -1), (1, 0), (1, 1), (3, 0)]          # (blocks, extra): 0, 1, B - 1, B, B + 1, 3 * B, B being rv.COMPARE_BLOCK_BYTES
+
+
+def buffers() -> tuple:
+	return bytearray(rv.COMPARE_BLOCK_BYTES), bytearray(rv.COMPARE_BLOCK_BYTES)     # made inside each test: a module-level read of the constant would fail the collection on the base
+
+
+def a_pair(folder, size) -> tuple:
+	'''(source, kept) in folder, made when missing (most callers pass tmp_path, which is there), `size` random bytes each, kept a
+	shutil.copy2 of source: the same bytes, mode and mtime_ns.'''
+	os.makedirs(folder, exist_ok=True)
+	source, kept = os.path.join(folder, 'source'), os.path.join(folder, 'kept')
+	with open(source, 'wb') as f:
+		f.write(os.urandom(size))
+	shutil.copy2(source, kept)
+	return source, kept
+
+
+def poked(path, offset) -> None:
+	'''The byte at offset flipped, atime and mtime put back.'''
+	before = os.stat(path)
+	with open(path, 'r+b') as f:
+		f.seek(offset)
+		byte = f.read(1)
+		f.seek(offset)
+		f.write(bytes([byte[0] ^ 0xFF]))
+	os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
+def inode_of(path) -> tuple:
+	st = os.stat(path)
+	return st.st_dev, st.st_ino
+
+
+def holes_or_skip(folder) -> None:
+	'''pytest.skip() when the filesystem under folder keeps no holes: a probe file truncated to 1 MiB there reads st_blocks * 512 >= st_size.'''
+	probe = os.path.join(folder, '.holes-probe')
+	with open(probe, 'wb') as f:
+		f.truncate(1 << 20)
+	st = os.stat(probe)
+	os.remove(probe)
+	if st.st_blocks * 512 >= st.st_size:
+		pytest.skip(f'the filesystem under {folder} keeps no holes')
+
+
+def filled(path, size, pieces, dense=False) -> None:
+	'''A file of size bytes at path holding each (offset, bytes) of pieces, the rest a hole, or zeros written there when dense, its
+	mtime_ns SAME_MTIME_NS (Task 2's): two such files differ in no metadata same_file() compares. The size is set before the pieces
+	are written, so no write extends the file (a filesystem may give an extending write blocks past its end for a while).'''
+	with open(path, 'wb') as f:
+		if dense:
+			f.write(bytes(size))
+		f.truncate(size)
+		for offset, data in pieces:
+			f.seek(offset)
+			f.write(data)
+	os.utime(path, ns=(SAME_MTIME_NS, SAME_MTIME_NS))
 
 
 @pytest.mark.parametrize('pooled', [None, True], ids=['one_rename', 'two_renames'])
@@ -358,3 +417,209 @@ def test_old_copy_finds_the_file_below_the_deleted_entry_of_its_name(tmp_path, m
 	with pytest.raises(rv.VersionLookError):                                # the strict look at a folder above it (0.55.7)
 		rv.old_copy({'big': 'P/big'}, 'n/big/sub/a', st, version)
 	assert reached
+
+
+@pytest.mark.parametrize('blocks,extra', BLOCK_SIZES)
+def test_same_file_compares_at_block_boundaries(tmp_path, blocks, extra):          # Review Focus 3. FAILS: no same_file()
+	size = blocks * rv.COMPARE_BLOCK_BYTES + extra
+	source, kept = a_pair(str(tmp_path / 'equal'), size)
+	assert rv.same_file(source, kept, buffers()) == inode_of(kept)
+	for offset in sorted({size - 1, 0}) if size else ():                   # its last byte changed, then its first, each with the mtime set back; size 0 has no byte to change
+		source, kept = a_pair(str(tmp_path / f'at{offset}'), size)
+		poked(source, offset)
+		assert rv.same_file(source, kept, buffers()) is None, offset
+
+
+@pytest.mark.parametrize('blocks,extra', [(0, 0), (1, -1), (1, 0)], ids=['0', 'B-1', 'B'])
+@pytest.mark.parametrize('longer', ['source', 'kept'])
+def test_same_file_is_none_for_files_of_unequal_length(tmp_path, blocks, extra, longer):     # FAILS: no same_file()
+	size = blocks * rv.COMPARE_BLOCK_BYTES + extra                          # the shorter file's size; the longer holds one byte more
+	source, kept = a_pair(str(tmp_path), size + 1)
+	long_one, short_one = (source, kept) if longer == 'source' else (kept, source)
+	os.truncate(short_one, size)                                            # the shorter is the longer one's first `size` bytes: only the length tells them apart,
+	st = os.stat(long_one)                                                  # and a compare that stopped at the first short read would link the longer one
+	os.utime(short_one, ns=(st.st_atime_ns, st.st_mtime_ns))
+	assert rv.same_file(source, kept, buffers()) is None
+
+
+def test_same_file_opens_each_file_once_and_answers_the_inode_it_opened(tmp_path, monkeypatch):     # FAILS: no same_file(), no no_follow_opener()
+	source, kept = a_pair(str(tmp_path), 3 * rv.COMPARE_BLOCK_BYTES)
+	first, opened, real = inode_of(kept), [], rv.no_follow_opener
+	def opener(file, flags):
+		fd = real(file, flags)
+		opened.append(file)
+		if file == kept:                                                    # the kept path is replaced, after its open, by another inode of the same bytes and metadata
+			shutil.copy2(kept, kept + '.other')
+			os.replace(kept + '.other', kept)
+		return fd
+	monkeypatch.setattr(rv, 'no_follow_opener', opener)
+	assert rv.same_file(source, kept, buffers()) == first                  # the inode of the handle it read, not the one now at the path
+	assert inode_of(kept) != first and sorted(opened) == sorted([source, kept])      # the replacement happened; one open a path
+
+
+@pytest.mark.parametrize('field', ['mode', 'mtime'])
+def test_same_file_compares_the_mode_and_the_mtime_read_through_its_handles(tmp_path, field):     # FAILS: no same_file()
+	source, kept = a_pair(str(tmp_path), 4096)
+	assert rv.same_file(source, kept, buffers()) == inode_of(kept)
+	if field == 'mode':
+		os.chmod(source, 0o600)
+	else:
+		st = os.stat(source)
+		os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
+	assert rv.same_file(source, kept, buffers()) is None
+
+
+def test_same_file_compares_the_user_attributes_read_through_its_handles(tmp_path):     # FAILS: no same_file()
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	source, kept = a_pair(str(tmp_path), 4096)
+	user_xattrs_or_skip(source)
+	os.setxattr(source, 'user.x', b'1')
+	assert rv.same_file(source, kept, buffers()) is None                    # on one side only
+	os.setxattr(kept, 'user.x', b'2')
+	assert rv.same_file(source, kept, buffers()) is None                    # another value
+	os.setxattr(kept, 'user.x', b'1')
+	assert rv.same_file(source, kept, buffers()) == inode_of(kept)
+
+
+def test_entry_metadata_and_xattr_names_take_an_open_fd(tmp_path, monkeypatch):     # FAILS: entry_metadata() calls .rstrip() on an int
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	source, _ = a_pair(str(tmp_path), 4096)
+	user_xattrs_or_skip(source)
+	os.setxattr(source, 'user.x', b'1')
+	real, calls = os.listxattr, []
+	def answering(code):                                                    # os.listxattr answering `code` for an fd, as itself for a path
+		def listxattr(path, *args, **kwargs):
+			if not isinstance(path, int):
+				return real(path, *args, **kwargs)
+			calls.append(path)
+			raise OSError(code, os.strerror(code))
+		return listxattr
+	with open(source, 'rb') as f:
+		assert rv.entry_metadata(f.fileno()) == rv.entry_metadata(source)
+		assert rv.xattr_names(f.fileno()) == rv.xattr_names(source) == ['user.x']
+		monkeypatch.setattr(os, 'listxattr', answering(errno.ENOTSUP))
+		assert rv.xattr_names(f.fileno()) == [] and calls
+		calls.clear()
+		monkeypatch.setattr(os, 'listxattr', answering(errno.EIO))
+		with pytest.raises(OSError):
+			rv.xattr_names(f.fileno())
+		assert calls
+
+
+def test_read_block_fills_its_buffer_from_short_reads():                      # FAILS: no read_block()
+	B = rv.COMPARE_BLOCK_BYTES
+	data = os.urandom(B * 5 // 2)                                           # 2.5 buffers
+	class Short:                                                            # readinto() gives at most 1000 bytes a call
+		at = 0
+		def readinto(self, view):
+			n = min(1000, len(view), len(data) - self.at)
+			view[:n] = data[self.at:self.at + n]
+			self.at += n
+			return n
+	f, buffer = Short(), bytearray(B)
+	assert [rv.read_block(f, buffer) for _ in range(4)] == [B, B, B // 2, 0]       # the third call's bytes are the tail: buffer[:B // 2] == data[2 * B:]
+	assert buffer[:B // 2] == data[2 * B:]
+
+
+def test_same_file_opens_no_fifo_and_follows_no_link(tmp_path):              # FAILS: no same_file()
+	source, kept = a_pair(str(tmp_path / 'fifo'), 4096)
+	os.remove(source)
+	os.mkfifo(source)                                                       # a FIFO with no writer at the source: a plain open would block for ever
+	outcome = []
+	worker = threading.Thread(target=lambda: outcome.append(rv.same_file(source, kept, buffers())), daemon=True)   # joined with a timeout, as test_hash_file_refuses_fifo_without_blocking is (tests/test_helpers_cli.py)
+	worker.start()
+	worker.join(5)
+	assert not worker.is_alive() and outcome == [None]
+	source, kept = a_pair(str(tmp_path / 'link'), 4096)
+	os.rename(kept, kept + '.real')
+	os.symlink(kept + '.real', kept)                                        # the kept path a symlink to a copy: never followed
+	assert rv.same_file(source, kept, buffers()) is None
+
+
+@pytest.mark.parametrize('shape', ['data_at_both_ends', 'hole_written_as_zeros', 'other_bytes_in_the_hole', 'sparse_alike_differing',
+	'dense_old_copy', 'same_data_at_other_offsets'])
+def test_same_file_reads_two_sparse_files_by_their_data(tmp_path, monkeypatch, shape):       # FAILS: no same_file()
+	holes_or_skip(str(tmp_path))                                            # all six run, none skipped, in their venue: where holes are kept (the handback says which filesystem and the skip count)
+	B, MiB = rv.COMPARE_BLOCK_BYTES, 1 << 20
+	size = 64 * MiB if shape == 'data_at_both_ends' else 4 * MiB
+	ends = [(0, os.urandom(4096)), (size - 4096, os.urandom(4096))]        # data in the first and last 4 KiB, a hole between
+	head = (0, os.urandom(256 << 10))
+	piece = os.urandom(4096)
+	source_pieces, kept_pieces, source_dense, kept_dense, equal = {
+		'data_at_both_ends': (ends, ends, False, False, True),             # both sparse alike: equal
+		'hole_written_as_zeros': (ends, ends, True, False, True),         # the source written with zeros where the kept has its hole: equal
+		'other_bytes_in_the_hole': (ends + [(1 * MiB, os.urandom(4096))], ends, False, False, False),   # the source with other bytes inside the kept's hole: None
+		# both 256 KiB of equal data at 0, a hole to 2 MiB, 256 KiB at 2 MiB that differs, a hole to 4 MiB: None
+		'sparse_alike_differing': ([head, (2 * MiB, os.urandom(256 << 10))], [head, (2 * MiB, os.urandom(256 << 10))], False, False, False),
+		'dense_old_copy': (ends, ends, False, True, True),                # Review Focus 5: the kept written dense, the source sparse with the same bytes: equal
+		# one 4 KiB piece, at 1 MiB in the source and at 2 MiB in the kept, holes elsewhere: None (both seek to the nearer data; a handle seeking to its own would compare the two pieces as equal)
+		'same_data_at_other_offsets': ([(1 * MiB, piece)], [(2 * MiB, piece)], False, False, False),
+	}[shape]
+	source, kept = str(tmp_path / 'source'), str(tmp_path / 'kept')
+	filled(source, size, source_pieces, source_dense)
+	filled(kept, size, kept_pieces, kept_dense)
+	assert [os.stat(path).st_blocks * 512 < size for path in (source, kept)] == [not source_dense, not kept_dense]   # each made as the shape says: a filesystem that stores written zeros as a hole fails here, not silently
+	real_read, read = rv.read_block, []
+	def counting(f, buffer):                                                # read_block() as it is, each call's bytes counted
+		got = real_read(f, buffer)
+		read.append(got)
+		return got
+	monkeypatch.setattr(rv, 'read_block', counting)
+	assert rv.same_file(source, kept, buffers()) == (inode_of(kept) if equal else None)
+	assert read                                                             # the stand-in was reached
+	if shape == 'data_at_both_ends':
+		assert sum(read) < 4 * B                                            # the data and the first block of each, not 64 MiB
+
+
+def test_a_compare_holds_a_threads_permit(tmp_path, monkeypatch):            # FAILS: no same_file()
+	class Counting(threading.Semaphore):                                    # rv.BACKUP_SEMAPHORE for this test, counting its acquire calls
+		calls = 0
+		def acquire(self, *args, **kwargs):
+			self.calls += 1
+			return super().acquire(*args, **kwargs)
+	sem = Counting(1)
+	monkeypatch.setattr(rv, 'BACKUP_SEMAPHORE', sem)
+	source, kept = a_pair(str(tmp_path), 3 * rv.COMPARE_BLOCK_BYTES)
+	real_read, seen = rv.read_block, {'reads': 0, 'held': []}
+	def reading(how):                                                       # a read_block() stand-in: records whether a permit was held while it read
+		def read(f, buffer):
+			seen['reads'] += 1
+			free = sem.acquire(blocking=False)
+			if free:
+				sem.release()
+			seen['held'].append(not free)
+			if how == 'ValueError':
+				raise ValueError('a stand-in')
+			if how == 'OSError':
+				raise OSError(errno.EIO, os.strerror(errno.EIO))
+			got = real_read(f, buffer)
+			if how == 'stop':
+				rv.GREEN_LIGHT.clear()                                     # after its first block of three
+			return got
+		return read
+	for how, outcome in (('returns', inode_of(kept)), ('ValueError', ValueError), ('OSError', None), ('stop', None)):
+		seen['reads'], seen['held'] = 0, []
+		monkeypatch.setattr(rv, 'read_block', reading(how))
+		try:
+			if outcome is ValueError:
+				with pytest.raises(ValueError):
+					rv.same_file(source, kept, buffers())
+			else:
+				assert rv.same_file(source, kept, buffers()) == outcome, how
+		finally:
+			rv.GREEN_LIGHT.set()
+		assert seen['reads'] > 0 and all(seen['held']), how               # the stand-in was reached, with a permit held while it read
+		assert sem.acquire(blocking=False) is True and sem.acquire(blocking=False) is False, how      # exactly one permit is there after: one given back twice would show as two
+		sem.release()
+	monkeypatch.setattr(rv, 'read_block', real_read)
+	opens, real_opener = [], rv.no_follow_opener
+	monkeypatch.setattr(rv, 'no_follow_opener', lambda file, flags: opens.append(file) or real_opener(file, flags))
+	assert sem.acquire(blocking=False) is True                              # the test holds the permit, and GREEN_LIGHT is clear
+	before = sem.calls
+	rv.GREEN_LIGHT.clear()
+	try:
+		assert rv.same_file(source, kept, buffers()) is None
+	finally:
+		rv.GREEN_LIGHT.set()
+	assert sem.calls == before and opens == []                              # no acquire, no open: the stop is looked at first
+	assert sem.acquire(blocking=False) is False                             # and the test's permit is the one still held
