@@ -345,6 +345,21 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   known limitation, recommended: that entry widened by one clause for a monitored folder (it needs a pool mounted by hand, an N/A signature
   and a minute of it unmounted while the daemon runs); (b) the start and each attempt refuse a monitored folder whose mount point is
   outside fstab with an N/A signature, waiting as for a disk out of its pool. Nothing waits on it; the user did not ask for it.
+- **Q39.** A disk with a longer mount path joining a vault's mergerfs pool can make an entry unreadable in older versions (round 0.55.7,
+  spec 1; found by the test VM run of 2026-12-05, checked by a design check the same day; 0.55.6 does the same, as the cause is older than
+  this round). An entry within the 4,095-byte limit on the pool's disks is past it on a disk whose mount path is longer; when a later backup
+  writes in that entry's folder and mergerfs puts the write on the longer disk, the version before's folder (built under a short name and
+  renamed into place) lands there, and its link to the entry cannot be looked up through the pool: older versions then read the entry as
+  missing, with no log line (every run whose write landed on the longer disk). Spec 1's planned answer (count the pool's extra length when
+  deciding to scan) only names the entry and does not stop it. No vault is on a pool today. Options: (a) recommended: the job stops before
+  it writes while its newest version holds such an entry (about 14 lines; a known limitation with a README line asking for pool disks
+  mounted at paths of the same length): every backup fails with a line naming the entry, the disk and how many bytes to take off, nothing
+  is written and every version reads whole, and the job goes on by itself once the disk is mounted at a short enough path; (b) keep backing
+  up: such an entry is held in the version before by a hard link instead of a link, and the scan leaves it out of new versions at the join
+  (more code, and it rests on how mergerfs places writes, which a path-preserving policy breaks; an empty folder there can still be lost).
+  Leaving it as it is would keep a wrong older version, which the rules always fix. A VM run is checking that mounting the disk at a shorter
+  path makes the entry readable again (the way out (a)'s text names). The fix is built after the answer; the round can merge before it, as
+  it changes nothing that 0.55.6 does right. The user did not ask for it; "Support pools with a limitation" (2026-11-04).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
