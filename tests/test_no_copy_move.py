@@ -99,7 +99,7 @@ SAME_MTIME_NS = 1_700_000_000_000_000_000
 
 
 def made(top, rel, text='same') -> str:
-	'''A file at top/rel, its folders made, holding text, its mtime_ns SAME_MTIME_NS: the files of one test then differ in no field old_copy() reads (st_size, st_mtime_ns, st_mode, st_uid, st_gid).'''
+	'''A file at top/rel, its folders made, holding text, its mtime_ns SAME_MTIME_NS: the files of one test then differ in no field old_copy() reads (st_size, st_mtime_ns, st_mode, st_uid, st_gid), unless given other text.'''
 	path = os.path.join(top, rel)
 	os.makedirs(os.path.dirname(path), exist_ok=True)
 	with open(path, 'w') as f:
@@ -304,6 +304,7 @@ def test_released_names_keeps_the_top_most_deletes_by_their_last_name(tmp_path):
 	m = str(tmp_path)
 	assert rv.released_names(per_row_deletes_of(m, 'P/big', ['P/big/a', 'P/big/sub/b'], ['P/big/sub']), m) == {'big': 'P/big'}
 	assert rv.released_names(deletes(m, 'f.txt', 'd/'), m) == {'f.txt': 'f.txt', 'd': 'd'}
+	assert rv.released_names(deletes(m, 'f.txt', 'd/'), m + '/') == {'f.txt': 'f.txt', 'd': 'd'}    # a monitored path given with its trailing /
 	assert rv.released_names(deletes(m, 'x/src', 'y/src'), m) == {'src': None}
 	assert rv.released_names(deletes(m, 'e', 'e/'), m) == {'e': 'e'}        # a file's and a folder's delete at one path: one old place, no ambiguity
 	assert rv.released_names({**moved(m, 'y', 'd/g'), **deletes(m, 'd/')}, m) == {}        # mv d/g y; rm -r d
