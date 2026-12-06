@@ -1173,69 +1173,260 @@ def test_held_at_4096_the_scan_names_the_entry_and_leaves_its_folder_whole(job, 
 	assert len(versions) == 13 and len(calls) == 1 and not_backed_up(capsys) == {}
 
 
-def test_on_a_pool_a_longer_branch_added_between_batches_runs_no_scan(job, fake_pool, tmp_path, monkeypatch, capsys):
-	# a regression guard (on 4496f29 it fails only at scans(), whose paths_longer_than is missing there: what it asserts, no line and the
-	# file kept, is the base's behaviour): the pool's surplus is out of the scan's trigger. A disk with a longer path joining the pool puts
-	# no entry already there out of reach, as mergerfs looks an entry up disk by disk, so the next batch scans nothing, and the file that
-	# the longer disk's path would put past the limit stays, with no line
+def joined(job, fake_pool, tmp_path, extra=40, room=0, names=('f' * 100,)):
+	'''
+	A pool of two disks, and V0 and V1 holding a file of each of names in a folder where its path on those disks is room bytes under the limit
+	(V1 made by a change elsewhere); then a disk whose path is extra bytes longer than theirs joins the pool, last: (the folder, the first
+	file, the new disk's real path, the bytes by which that disk's path is longer than the vault's real path). The stand-in pool holds every
+	entry at the path the vault names, so a look through the pool reaches it whatever the disks' lengths: it shows what the daemon decides, not
+	where mergerfs puts a write (on a real pool a write can then put an older version's link to the file on the longer disk, where no path
+	reaches it: the VM probe of 2026-12-05, 7 of 9 placements)
+	'''
 	branches = fake_pool.add(job.vault, ['a', 'b'])
 	surplus = max(len(os.fsencode(branch)) for branch in branches) - len(os.fsencode(os.path.realpath(job.vault)))
 	assert surplus > 0
 	seed_monitor(job, {'a': 'a'})
-	folder = deep_folder(job, 4095 - surplus - 101)
-	file = os.path.join(folder, 'f' * 100)
-	write(file, 'kept')
+	folder = deep_folder(job, 4095 - surplus - 101 - room)
+	for name in names:
+		write(os.path.join(folder, name), 'kept')
 	run_backup(job)
 	write(os.path.join(job.monitor, 'a'), 'a1')
 	versions = backup(job, ('a', 'modify'))
-	assert len(versions) == 2 and listed(versions[-1], job, folder) == ['f' * 100]
-	# a disk whose path is 40 bytes longer than the pool's longest joins it: the file's path on it would pass the limit
-	disk = fake_pool.add_mount(os.path.join(str(tmp_path), 'mnt', 'l' * 40))
+	assert len(versions) == 2 and listed(versions[-1], job, folder) == sorted(names)
+	longest = max(branches, key=lambda branch: len(os.fsencode(branch)))
+	mnt = os.path.join(str(tmp_path), 'mnt', '')
+	disk = fake_pool.add_mount(mnt + 'l' * (len(os.fsencode(longest)) + extra - len(os.fsencode(mnt))))
+	assert len(os.fsencode(disk)) == len(os.fsencode(longest)) + extra
 	fake_pool.pools[os.path.realpath(job.vault)].append(disk)
 	fake_pool.write()
-	longer = len(os.fsencode(disk)) - len(os.fsencode(os.path.realpath(job.vault)))
-	assert longer > surplus and len(os.fsencode(os.path.join(next_folder(versions[-1]), rel_of(job, file)))) + longer > 4095
+	return folder, os.path.join(folder, names[0]), disk, len(os.fsencode(disk)) - len(os.fsencode(os.path.realpath(job.vault)))
+
+
+def recorded_nothing(job, versions, folder, names=('f' * 100,)):
+	'''Whether the batch recorded nothing in the versions: the newest's top entry above folder is still its forward link (a record makes it a real folder), and every version reads each file of names.'''
+	top = rel_of(job, folder).split('/')[0]
+	return os.path.islink(os.path.join(versions[-1], top)) and all(read_in(version, job, folder, name) == 'kept' for version in versions for name in names)
+
+
+def the_way_out(job, fake_pool, disk):
+	'''The longer disk out of the pool's list and the pool mounted again: to the length rule the same as that disk mounted at a path no longer than the others.'''
+	fake_pool.leave(job.vault, disk)
+	fake_pool.mount(job.vault)
+
+
+def test_on_a_pool_a_longer_branch_added_between_batches_runs_the_scan_and_fails_each_attempt_before_any_record(job, fake_pool, tmp_path, monkeypatch, capsys):
+	# fails on 3c95127 (no scan: the batch commits, and on a real pool its write can put V1's link to the files on the longer disk, out of reach): the
+	# pool's surplus is in the scan's trigger (Q39 (a), 2026-12-05). A disk whose path is 40 bytes longer than the pool's two joins it, which puts
+	# two files past the limit on that disk while the shorter disks hold them: the next batch, a change elsewhere, scans once and fails before
+	# anything is recorded, with a line naming the count, the first file, the disk and the bytes to take off (40 past, and one for the next digit),
+	# in the form the alerts match; V1's top entry is still its forward link and both versions read the files. The next attempt, the roll-forward of
+	# the tree the first one handed over, scans and fails the same way. With the disk out of the pool, the roll-forward commits and every version reads
+	from tests.test_jobs import _firewatcher_matches
+	names = ('f' * 100, 'g' * 100)
+	folder, file, disk, longer = joined(job, fake_pool, tmp_path, names=names)
+	versions = committed_versions(job)
 	calls = scans(monkeypatch)
 	write(os.path.join(job.monitor, 'a'), 'a2')
 	capsys.readouterr()
-	versions = backup(job, ('a', 'modify'))
-	assert calls == [] and not_backed_up(capsys) == {}
-	assert len(versions) == 3 and read(os.path.join(versions[-1], 'a')) == 'a2' and listed(versions[-1], job, folder) == ['f' * 100]
+	with pytest.raises(rv.JobFailure) as failure:
+		backup(job, ('a', 'modify'))
+	tree = version_folders(job)[-1]
+	assert str(failure.value) == (f"2 entries of {tree} are within Linux's path limit (4,095 bytes) on the pool disk that holds them but past it on the pool's "
+		f"longest disk ({disk}), where a write of this backup could put them out of reach; the first is {file}. No backup is made until that disk is mounted "
+		"at a path at least 41 bytes shorter, or the vault's path is that much shorter")
+	assert _firewatcher_matches(rv.job_log(job.job_name, f'FAILED: {failure.value.reason}; retrying in 60s'))
+	assert len(calls) == 1 and not_backed_up(capsys) == {}
+	assert committed_versions(job) == versions and version_folders(job) == versions + [tree] and recorded_nothing(job, versions, folder, names)
+	with pytest.raises(rv.JobFailure) as again:
+		run_backup(job)
+	assert str(again.value) == str(failure.value) and len(calls) == 2
+	assert committed_versions(job) == versions and version_folders(job) == versions + [tree] and recorded_nothing(job, versions, folder, names)
+	the_way_out(job, fake_pool, disk)
+	capsys.readouterr()
+	versions = run_backup(job)
+	assert versions[-1] == tree and len(versions) == 3 and not_backed_up(capsys) == {} and read(os.path.join(tree, 'a')) == 'a2'
+	assert all(read_in(version, job, folder, name) == 'kept' for version in versions for name in names)
 
 
-def test_on_a_pool_a_row_past_only_by_the_pools_surplus_under_a_folder_renamed_longer_is_left_out_at_its_source_with_its_line_at_the_target(job, fake_pool, tmp_path, monkeypatch, capsys):
-	# fails with fix round 4's skip in leave_out_moved()'s loop ( 698b69e: a row past the limit at kept_bytes is passed over ): kept_bytes
-	# holds the pool's surplus, so the row, past only because a disk with a longer path joined the pool ( the vault still reaches it, as
-	# mergerfs looks an entry up disk by disk, and growth_due() leaves it out: no scan, no line ), was counted as already past; the rename
-	# took it to a path 4,096 bytes and more in the next version, and the batch committed it there with no line. The bound has no rule of its own
-	# for a row already past: it is left out at its source place like any row the target could not hold, the version holds nothing of it at
-	# the folder's source or its target, the version before keeps it, and the batch's verification logs its line at the target
-	branches = fake_pool.add(job.vault, ['a', 'b'])
-	surplus = max(len(os.fsencode(branch)) for branch in branches) - len(os.fsencode(os.path.realpath(job.vault)))
-	assert surplus > 0
-	seed_monitor(job, {'a': 'a'})
-	folder = deep_folder(job, 4095 - surplus - 101)
-	file = os.path.join(folder, 'f' * 100)
-	write(file, 'kept')
-	run_backup(job)
-	write(os.path.join(job.monitor, 'a'), 'a1')
-	versions = backup(job, ('a', 'modify'))
-	assert len(versions) == 2 and listed(versions[-1], job, folder) == ['f' * 100]
-	disk = fake_pool.add_mount(os.path.join(str(tmp_path), 'mnt', 'l' * 40))
-	fake_pool.pools[os.path.realpath(job.vault)].append(disk)
-	fake_pool.write()
-	longer = len(os.fsencode(disk)) - len(os.fsencode(os.path.realpath(job.vault)))
-	assert longer > surplus and len(os.fsencode(os.path.join(next_folder(versions[-1]), rel_of(job, file)))) + longer > 4095
+def test_on_a_pool_a_folder_renamed_longer_after_a_longer_disk_joined_fails_at_the_scan_before_its_bound(job, fake_pool, tmp_path, monkeypatch, capsys):
+	# fails on 3c95127 (no scan: the rename's bound leaves the file out and the batch commits, writing V1's folder on a real pool wherever mergerfs
+	# puts it): a folder whose file a longer disk's join put past the limit on that disk, while the shorter ones hold it, renamed one byte longer.
+	# The scan fails the batch before the bound or any record (Q39 (a)), naming the file at its place in the version; nothing is recorded. With the
+	# disk out of the pool, the roll-forward of the tree the failed attempt handed over commits the rename: the file, 4,096 bytes at its new
+	# place on the pool's disks, is left out there, with its line, and the version before keeps it at its old place
+	folder, file, disk, longer = joined(job, fake_pool, tmp_path)
+	versions = committed_versions(job)
 	target = folder + 'x'
 	os.rename(folder, target)
 	capsys.readouterr()
 	from_bound = bound_lines(monkeypatch)
+	with pytest.raises(rv.JobFailure) as failure:
+		as_daemon(job, (target + '/', folder))
+	tree = version_folders(job)[-1]
+	assert str(failure.value) == (f"1 entry of {tree} is within Linux's path limit (4,095 bytes) on the pool disk that holds it but past it on the pool's "
+		f"longest disk ({disk}), where a write of this backup could put it out of reach; the entry is {file}. No backup is made until that disk is mounted "
+		"at a path at least 41 bytes shorter, or the vault's path is that much shorter")
+	assert from_bound == [] and not_backed_up(capsys) == {}
+	assert committed_versions(job) == versions and recorded_nothing(job, versions, folder)
+	the_way_out(job, fake_pool, disk)
+	capsys.readouterr()
 	versions = as_daemon(job, (target + '/', folder))
-	assert from_bound == []
-	assert not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
+	assert from_bound == [] and not_backed_up(capsys) == {os.path.join(target, 'f' * 100): [LEFT_OUT]}
 	assert len(versions) == 3 and listed(versions[-1], job, target) == [] and read_in(versions[-2], job, folder, 'f' * 100) == 'kept'
 	assert not os.path.lexists(os.path.join(versions[-1], rel_of(job, folder)))
-	assert not tracked(job, rel_of(job, os.path.join(folder, 'f' * 100))) and not tracked(job, rel_of(job, os.path.join(target, 'f' * 100)))
+	assert not tracked(job, rel_of(job, file)) and not tracked(job, rel_of(job, os.path.join(target, 'f' * 100)))
+
+
+@pytest.mark.parametrize('change', ['sibling', 'folder_deleted', 'entry_deleted'])
+def test_on_a_pool_after_a_longer_disk_joined_a_change_in_the_files_folder_fails_before_any_record_until_the_disk_is_out(job, fake_pool, tmp_path, capsys, change):
+	# fails on 3c95127 (no scan: the sibling's and the delete's batches commit, a record of each unfolding V1's folders, which a real pool can put on
+	# the longer disk, out of reach): after the join, a sibling made beside the file, its folder deleted, or the file's own delete alone (which
+	# drops out before the hand-over, as before: the version keeps it, so nothing is written) and then a change elsewhere, each fail the batch at
+	# the scan before any record, whatever the batch deletes (a delete's record is a write too); the next attempt fails the same way; with the disk
+	# out of the pool the roll-forward commits, the versions before read the file, and the newest holds it unless the batch deleted it
+	folder, file, disk, longer = joined(job, fake_pool, tmp_path)
+	versions = committed_versions(job)
+	capsys.readouterr()
+	with pytest.raises(rv.JobFailure) as failure:
+		if change == 'sibling':
+			write(os.path.join(folder, 's'), 's1')
+			backup(job, (rel_of(job, os.path.join(folder, 's')), 'create'))
+		elif change == 'folder_deleted':
+			shutil.rmtree(folder)
+			as_daemon(job, (folder + '/', None))
+		else:
+			os.remove(file)
+			assert as_daemon(job, (file, None)) == versions and not_backed_up(capsys) == {file: [KEPT]}
+			write(os.path.join(job.monitor, 'a'), 'a2')
+			backup(job, ('a', 'modify'))
+	assert 'No backup is made until that disk is mounted at a path at least 41 bytes shorter' in str(failure.value) and file in str(failure.value)
+	assert not_backed_up(capsys) == {} and committed_versions(job) == versions and recorded_nothing(job, versions, folder)
+	with pytest.raises(rv.JobFailure) as again:
+		run_backup(job)
+	assert str(again.value) == str(failure.value) and committed_versions(job) == versions
+	the_way_out(job, fake_pool, disk)
+	capsys.readouterr()
+	after = run_backup(job)
+	assert len(after) == 3 and not_backed_up(capsys) == {}
+	assert [read_in(version, job, folder, 'f' * 100) for version in after[:2]] == ['kept', 'kept']
+	if change == 'sibling':
+		assert read_in(after[2], job, folder, 'f' * 100) == 'kept' and read_in(after[2], job, folder, 's') == 's1'
+	else:
+		assert not os.path.lexists(os.path.join(after[2], rel_of(job, file)))
+
+
+def test_on_a_pool_a_longer_disk_that_puts_no_row_past_the_limit_runs_the_scan_once_and_commits(job, fake_pool, tmp_path, monkeypatch, capsys):
+	# fails on 3c95127 (no scan): a disk 40 bytes longer joins beside a file 41 bytes under the limit on the pool's disks, so it fits that disk
+	# too: the next batch scans once, finds nothing past, commits and records the count with the new disk's surplus, and the batch after it
+	# compares two numbers
+	folder, file, disk, longer = joined(job, fake_pool, tmp_path, extra=40, room=41)
+	calls = scans(monkeypatch)
+	write(os.path.join(folder, 's'), 's1')
+	capsys.readouterr()
+	versions = backup(job, (rel_of(job, os.path.join(folder, 's')), 'create'))
+	assert len(calls) == 1 and not_backed_up(capsys) == {} and len(versions) == 3
+	assert rule_bytes(job) == (2, len(os.fsencode(next_folder(versions[-1]))) + longer)
+	write(os.path.join(folder, 's'), 's2')
+	versions = backup(job, (rel_of(job, os.path.join(folder, 's')), 'modify'))
+	assert len(calls) == 1 and len(versions) == 4 and listed(versions[-1], job, folder) == ['f' * 100, 's']
+
+
+def test_on_a_pool_a_disk_as_long_as_the_others_joining_runs_no_scan(job, fake_pool, tmp_path, monkeypatch, capsys):
+	# pin (3c95127 runs no scan either: its trigger leaves the surplus out): a disk whose path is as long as the pool's longest joins beside a file
+	# at the limit on the pool's disks: the rule's count does not change, so the next batch compares two numbers, scans nothing and commits
+	folder, file, disk, longer = joined(job, fake_pool, tmp_path, extra=0)
+	calls = scans(monkeypatch)
+	write(os.path.join(folder, 's'), 's1')
+	versions = backup(job, (rel_of(job, os.path.join(folder, 's')), 'create'))
+	assert calls == [] and len(versions) == 3 and not_backed_up(capsys) == {}
+
+
+@pytest.mark.parametrize('error', [errno.EIO, errno.ENOENT, errno.ENAMETOOLONG])
+def test_the_scans_look_at_a_row_past_the_limit_on_a_pools_longest_disk(job, fake_pool, tmp_path, monkeypatch, capsys, error):
+	# fails on 3c95127 (no scan: the batch commits with no line): the growth scan looks once at each row past the limit at the version written,
+	# counted on the pool's longest disk, at its place in the version. An absence (ENOENT) or a path the kernel refuses (ENAMETOOLONG) is no path
+	# reaching it: the row is named and kept, as an entry already past is off a pool, and the batch commits. Any other error is a failed look,
+	# never "not reached": it fails the attempt with the look's line (spec 7), before anything is recorded
+	folder, file, disk, longer = joined(job, fake_pool, tmp_path)
+	versions = committed_versions(job)
+	rel = rel_of(job, file)
+	real_look = rv.look_in_version
+	def looking(call, path):
+		# at the row's place in V2, the version written (the tree the hand-over moved from V1's folder), the look's call meets the error,
+		# which look_in_version() maps as it maps any
+		if path.endswith('/' + rel) and os.path.basename(path[:-len(rel) - 1]).startswith('V2--'):
+			def call(path):
+				raise OSError(error, os.strerror(error), path)
+		return real_look(call, path)
+	monkeypatch.setattr(rv, 'look_in_version', looking)
+	write(os.path.join(job.monitor, 'a'), 'a2')
+	capsys.readouterr()
+	if error == errno.EIO:
+		with pytest.raises(rv.VersionLookError) as failure:
+			backup(job, ('a', 'modify'))
+		assert str(failure.value).startswith('cannot look at ') and 'Input/output error' in str(failure.value) and rel in str(failure.value)
+		assert committed_versions(job) == versions and recorded_nothing(job, versions, folder)
+		return
+	versions = backup(job, ('a', 'modify'))
+	assert not_backed_up(capsys) == {file: [PAST]}
+	assert len(versions) == 3 and read(os.path.join(versions[-1], 'a')) == 'a2' and tracked(job, rel)
+
+
+def test_on_a_pool_failed_attempts_in_a_row_under_keep_n_prune_once_hand_over_once_and_keep_every_version_whole(job, fake_pool, tmp_path, monkeypatch, capsys):
+	# fails on 3c95127 (the first batch commits, DID NOT RAISE). The scan's failure comes after the prune and the hand-over of the attempt's first
+	# batch, and repeats at every attempt until the disk's path is short enough (60 s doubling to an hour): under Keep 2, the first failing
+	# attempt removes V0, the one Keep N makes room for the version it would commit, and hands V1's tree over to V2's name; each attempt after it
+	# rolls that tree forward (no hand-over), finds the vault one version under Keep N (nothing committed since), prunes nothing and fails at the
+	# scan again. Through four attempts the vault holds the same versions, V1 read whole through its forward links. With the disk out of the
+	# pool the roll-forward commits V2 and removes nothing: the vault ends as a commit at the first attempt would have left it
+	folder, file, disk, longer = joined(job, fake_pool, tmp_path)
+	versions = committed_versions(job)
+	pruned = []
+	real_prune = rv.prune_oldest
+	monkeypatch.setattr(rv, 'prune_oldest', lambda vault_info_dict, *args, **options: (pruned.append(next(iter(vault_info_dict.values())).path), real_prune(vault_info_dict, *args, **options))[1])
+	write(os.path.join(job.monitor, 'a'), 'a2')
+	with pytest.raises(rv.JobFailure) as failure:
+		backup(job, ('a', 'modify'), keep_n_versions=2)
+	assert 'No backup is made until' in str(failure.value)
+	tree = version_folders(job)[-1]
+	assert pruned == versions[:1] and committed_versions(job) == versions[1:] and version_folders(job) == versions[1:] + [tree]
+	for attempt in range(2, 5):
+		with pytest.raises(rv.JobFailure) as again:
+			run_backup(job, keep_n_versions=2)
+		assert str(again.value) == str(failure.value), attempt
+		assert pruned == versions[:1] and committed_versions(job) == versions[1:] and version_folders(job) == versions[1:] + [tree], attempt
+		assert read_in(versions[1], job, folder, 'f' * 100) == 'kept' and read(os.path.join(versions[1], 'a')) == 'a1', attempt
+	the_way_out(job, fake_pool, disk)
+	after = run_backup(job, keep_n_versions=2)
+	assert pruned == versions[:1] and after == [versions[1], tree]
+	assert [read(os.path.join(version, 'a')) for version in after] == ['a1', 'a2'] and [read_in(version, job, folder, 'f' * 100) for version in after] == ['kept', 'kept']
+
+
+def test_on_a_pool_a_rule_bytes_as_0557_recorded_it_runs_the_scan_once(job, fake_pool, monkeypatch):
+	# fails on 3c95127 (it records the next version's path as spelled, and scans nothing): 0.55.7 recorded the next version's path as spelled,
+	# with no pool's surplus. Read by this release on a pool, the first batch that replays finds the rule's count above it and scans once (it
+	# finds nothing past), its commit records the count with the surplus, and the next batch compares two numbers. Off a pool the two values are
+	# one number, so nothing changes there ( test_each_version_commit_records_its_number_and_the_next_paths_bytes )
+	branches = fake_pool.add(job.vault, ['a', 'b'])
+	surplus = max(len(os.fsencode(branch)) for branch in branches) - len(os.fsencode(os.path.realpath(job.vault)))
+	assert surplus > 0
+	seed_monitor(job, {'a': 'a'})
+	versions = run_backup(job)
+	assert rule_bytes(job) == (0, len(os.fsencode(next_folder(versions[0]))) + surplus)
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		manifest.begin()
+		manifest.set_rule_bytes(0, len(os.fsencode(next_folder(versions[0]))))
+		manifest.commit()
+	finally:
+		manifest.close()
+	calls = scans(monkeypatch)
+	write(os.path.join(job.monitor, 'a'), 'a1')
+	versions = backup(job, ('a', 'modify'))
+	assert len(versions) == 2 and len(calls) == 1 and rule_bytes(job) == (1, len(os.fsencode(next_folder(versions[1]))) + surplus)
+	write(os.path.join(job.monitor, 'a'), 'a2')
+	versions = backup(job, ('a', 'modify'))
+	assert len(versions) == 3 and len(calls) == 1
 
 
 def test_the_growth_scan_measures_a_names_bytes_not_its_stored_form(job, monkeypatch, capsys):
