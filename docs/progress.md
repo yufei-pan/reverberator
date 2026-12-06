@@ -91,8 +91,11 @@ restore by a user other than root judges a place beyond a folder it cannot searc
 through the claim's handle); its questions are Q33 to Q36 below. Task 16 (a textless link at a put-back place is written again, e6581e9..80b44e7) built, reviewed, fixed twice and given a
 wording pass (resumed 2026-12-05 after a pause from 2026-12-02): the fix reaches a mergerfs pool, and a link with no text at a version's
 place, which only a start's own put-back can leave, gets the forward link whatever its row, so Q37 is withdrawn (Closed); its power-loss
-case and the pool cut cases ran in the test VM. Task 17 (the small items) is building.
-Then Tasks 17 to 20. The build's questions Q28 to Q32 are decided (chief's
+case and the pool cut cases ran in the test VM. Task 17 (the small items: placeholders for the real pool disk names, the test oracle's
+verdict for a link with no text, d4e74a3..61756bb) built, reviewed and fixed once (with a flaky status test fixed at its source). Task 18's
+entries for Q28 to Q32 are written (d551dce); Q33 to Q36 wait for their answers. Task 19 (version 0.55.7, 0f12513) is done. Task 20 (the
+test VM gates and probes) is running.
+Then the final review. The build's questions Q28 to Q32 are decided (chief's
 decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
 own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
