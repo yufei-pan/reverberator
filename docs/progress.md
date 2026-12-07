@@ -107,7 +107,7 @@ fixes and calls goes in (§11 converging, no new design check; the calls: the po
 policy, Q48 split into Q48, Q55 and Q56, a folder restore keeping its marker while a disk is out of the pool's list, the last flush
 of a disk still mounted, §9's rule comparing the vault copy too); then the plan. Its questions Q47, Q49 to Q54 and Q57 are decided, each (a) (chief's decisions, 2026-12-07: Closed), and Q41's
 fix (P21) joins the round; revised a fourth time (c7b5e61, 2026-12-07: §14 is P21's fix; Q48 split into Q48, Q55 and Q56),
-its fourth re-read running; Q48 is with the user, Q55, Q56 and Q58 are new. It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+its fourth re-read running; Q48, Q55 and Q56 are with the user; Q58 is decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -315,10 +315,11 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   during a batch, a scan at every roll-forward, a check of a disk shorter than the mount point), each for a case that needs an
   operator to change a pool's disks during or around a backup. Nothing waits on it: 0.55.8 can be built and reviewed meanwhile.
   The user's words it narrows: "every version reads whole" (the option's text, 2026-12-05).
-- Round 0.55.9's open questions, Q48, Q55, Q56 and Q58, from its spec (its fourth revision, c7b5e61, split the earlier Q48
+- Round 0.55.9's open questions, Q48, Q55 and Q56, from its spec (its fourth revision, c7b5e61, split the earlier Q48
   into Q48, Q55 and Q56): none holds the build (§5's rule is built whatever the answers; Q48's and Q55's recommended look adds
-  to it, Q56 (b) would add a stop, Q58 (b) a read; any other answer writes only text). Q47 and Q49 to Q54 are decided (Closed).
-- **Q48.** A name a UTF-16 vault holds, past the 255 bytes it reports, is left out. (With the user since 2026-12-07 in its earlier form, cases (i) to (iii) together; split by the spec's fourth revision, so this is case (i).) (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, revised 2026-12-07; its section numbers below)
+  to it, Q56 (b) would add a stop; any other answer writes only text). Q47, Q49 to Q54 and Q58 are decided (Closed). No live
+  vault is on NTFS, HFS+, JFS, exFAT or vfat (checked 2026-12-07).
+- **Q48.** (With the user, 2026-12-07, in this text.) A name a UTF-16 vault holds, past the 255 bytes it reports, is left out. (Case (i) of its earlier form; split by the spec's fourth revision.) (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, revised 2026-12-07; its section numbers below)
   - **What the operator sees:** from this round a name past the limit the vault's filesystem reports (PC_NAME_MAX, in bytes) is
     left out, its NOT BACKED UP line naming that reported limit (§5). A vault filesystem that reports 255 and counts names in
     UTF-16 units (NTFS through ntfs3 or ntfs-3g, hfsplus, jfs; udf unchecked; read in the kernel's source, not run) holds names of
@@ -347,7 +348,7 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     hold; these names the vault can hold, so (b) leaves out what that pick did not cover, and freezes what 0.55.8 backed up,
     against the agent rules' "something the user asked for that doesn't work is always worth fixing"; (a) keeps them backed up
     off a pool. "Fixes round (Recommended)" (2026-11-14) put the deferred entry in this round.
-- **Q55.** A vault that reports a longer name limit than it takes fails every attempt at a longer name. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, revised 2026-12-07; its section numbers below)
+- **Q55.** (With the user, 2026-12-07.) A vault that reports a longer name limit than it takes fails every attempt at a longer name. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, revised 2026-12-07; its section numbers below)
   - **What the operator sees:** exFAT and vfat report 1,530 bytes (255 × 6) and take 255 UTF-16 units (read in the kernel's
     source, not run); a FUSE vault may report 0, which sets no name rule. A monitored name past the vault's real limit and within
     what it reports (a 300-byte ASCII name on exFAT, say) passes §5's rule and fails at the vault as on 0.55.8: `cannot look at
@@ -365,7 +366,7 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   - **The user's words it narrows:** "Accept: leave it out, warn (Recommended)" (2026-11-09): such a name is an entry the vault
     cannot hold, so (b) keeps a job that stops where that pick says left out and warned. "Fixes round (Recommended)" (2026-11-14)
     put the deferred entry in this round.
-- **Q56.** A pool whose name limit falls keeps a held name's last copy. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, revised 2026-12-07; its section numbers below)
+- **Q56.** (With the user, 2026-12-07.) A pool whose name limit falls keeps a held name's last copy. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, revised 2026-12-07; its section numbers below)
   - **What the operator sees:** a disk with a shorter name limit joins a vault's mergerfs pool whose versions hold longer names;
     the pool reports its branches' smallest limit (read in mergerfs's source), and the rule leaves each such held name as it is
     (§5): a change to it, or its delete, is not backed up, with its NOT BACKED UP line at each batch that meets it; the newest
@@ -392,22 +393,6 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   - **The user's words it narrows:** "Accept: leave it out, warn (Recommended)" (2026-11-09): (a) keeps a held entry's last copy
     rather than leaving it out, warned of at each batch that meets it. It bears on the user's pick for the path's case, Q39
     (2026-12-05, "do the recommended option": the job stops), which (b) would follow.
-- **Q58.** Q49 as decided covers less than its case: a held folder moved out and back, holding a readable name whose contents are
-  unchanged, also makes a version that changes nothing. (round 0.55.9's spec §9 and its decided Q49; found by its third re-read)
-  - **What the operator sees:** a folder the version holds, moved out and back with its metadata and contents unchanged, counts
-    as a change by its first listed name (as on 0.55.8; §9's step 1 pins it): the batch commits a version that changes nothing,
-    which under Keep N Versions pushes the oldest out one version sooner. Q49, decided (a) (chief's decision, 2026-12-07), named
-    only such a folder whose listed names all drop out (each unreadable).
-  - **Why not fix it:** to prove nothing changed, the check would read the folder's whole tree before the locks (a tail read per
-    file, a listing per subfolder, down), which the copy then reads again; nothing the tree holds is lost; the approved entry
-    already accepts the same early prune for a batch whose changes are all left out.
-  - **Revisit when:** such empty versions are seen.
-  - **Options:** (a) Recommended: Q49's clause in "A batch whose only changes are left out can still commit a version" covers
-    this case too, approved as Q49's is. (b) The check reads on into such a folder until a listed name proves a change (§9 gains
-    a read of the folder's tree before the locks).
-  - **What waits on it:** the clause's wording only; the build goes on.
-  - **The user's words:** it widens the entry approved with "Accept the race (Recommended)" and "Widen the entry (Recommended)"
-    (2026-11-13), and narrows "Fixes round (Recommended)" (2026-11-14) for this residue, as Q49 does.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -439,7 +424,7 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
-- Q41, Q42, Q44, Q47, Q49 to Q54 and Q57, each decided on its recommended option (a): chief's decisions, 2026-12-07 (each
+- Q41, Q42, Q44, Q47, Q49 to Q54, Q57 and Q58, each decided on its recommended option (a): chief's decisions, 2026-12-07 (each
   written out in full in this file at cd85a04). Their entries are written with round 0.55.9's build, approved "chief's decision,
   2026-12-07".
   - Q41: a monitored folder that is itself a mount point goes blind after its disk is unmounted and mounted again: fixed in round
@@ -467,6 +452,9 @@ Kept so they are not lost; none is planned until the user picks it.
   - Q57: `docs/lessons-full.md` may pass 80 KB (it is looked up by date and name, never read whole); the 80 KB mark stays for
     `docs/lessons.md`. On the user's words of 2026-11-30 about another project's lessons file, "yes let it pass 80kb." Reversed
     by "split lessons-full.md by date".
+  - Q58: Q49's clause also covers a held folder moved out and back, unchanged, holding a readable name (found by the spec's third
+    re-read; Q49 as decided named only such a folder whose listed names all drop out): (a), chief's decision, 2026-12-07.
+    Reversed by "let the check read on into the folder", as Q49 is.
 - Round 0.55.6's parts, released in 0.55.6 (2026-11-26), each built and reviewed on branch `r0556` (the record:
   `docs/progress/r0556.md`):
   - P4 to P6, the backuper's dead branch, the lost-manifest branch of `drop_untracked_deletes(newest_path=)` and
