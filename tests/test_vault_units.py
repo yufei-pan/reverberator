@@ -1984,10 +1984,14 @@ def test_a_failed_look_at_a_skeletons_part_fails_the_repair_and_renames_nothing(
 
 
 @pytest.mark.unit
-def test_a_failed_look_at_the_version_through_the_pool_fails_the_repair_and_renames_nothing(tmp_path, fake_pool, monkeypatch):
-	# FAILS: on 587ca8f, DID NOT RAISE: the repair's looks at the version's name through the pool (os.path.lexists()) read any error as a
-	# name free, so the skeleton in staging was renamed onto it through the pool, with no look at each disk, and every disk was flushed. A
-	# look that fails is no absence: here EIO (a failing disk), and the repair raises it, with nothing renamed and no flush
+@pytest.mark.parametrize('failing', [1, 2], ids=['first look', 'second look'])
+def test_a_failed_look_at_the_version_through_the_pool_fails_the_repair_and_renames_nothing(tmp_path, fake_pool, monkeypatch, failing):
+	# FAILS: on 587ca8f, DID NOT RAISE, both cases: the repair's looks at the version's name through the pool (os.path.lexists()) read any
+	# error as a name free, so the skeleton in staging was renamed onto it through the pool, with no look at each disk, and every disk was
+	# flushed. A look that fails is no absence: here EIO (a failing disk), and the repair raises it, with nothing renamed and no flush. Each
+	# case fails one look alone, the one before finish_tree_rename() or the one after it (which renames nothing here: a holds the
+	# skeleton's part, b no V1), so either look made lenient again fails its own case (an EIO on every look would let the strict one hide
+	# the other)
 	job_vault, a, b = a_skeleton_cut_between_two_disks(tmp_path, fake_pool)
 	disks = snapshot_tree(a), snapshot_tree(b)
 	version, skeleton = os.path.join(job_vault, SKELETON_OLD), os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + SKELETON_OLD)
@@ -1997,7 +2001,8 @@ def test_a_failed_look_at_the_version_through_the_pool_fails_the_repair_and_rena
 	def lstat(path, *args, **kwargs):
 		if os.path.normpath(os.fsdecode(path)) == version:
 			looked.append(path)
-			raise OSError(errno.EIO, os.strerror(errno.EIO), os.fsdecode(path))
+			if len(looked) == failing:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), os.fsdecode(path))
 		return real_lstat(path, *args, **kwargs)
 	manifest = rv.VaultManifest(job_vault)
 	try:
@@ -2007,7 +2012,7 @@ def test_a_failed_look_at_the_version_through_the_pool_fails_the_repair_and_rena
 				rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
-	assert looked and raised.value.errno == errno.EIO
+	assert len(looked) == failing and raised.value.errno == errno.EIO
 	assert os.path.isdir(skeleton) and os.path.isdir(version) and not os.listdir(version)
 	assert (snapshot_tree(a), snapshot_tree(b)) == disks and not flushes
 

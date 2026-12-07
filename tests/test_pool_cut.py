@@ -517,10 +517,11 @@ def test_an_empty_part_of_the_tree_beside_a_part_of_the_skeleton_gives_way_to_it
 
 @pytest.mark.unit
 def test_a_disk_gone_between_two_skeleton_renames_stops_the_repair_before_the_second(split_vault, fake_pool, flushes, monkeypatch):
-	# pin: the scan's guard is checked before each disk's rename of its part of the skeleton, not once before the first (passes on 587ca8f
-	# too). Disk a, whose part goes in first, goes right after that rename: PoolNotReady before b's, a's part in V1 (a cut's state, which
-	# the next scan finishes), b's still in staging, and no flush. Fails when the guard is checked once, before the renames (b's part is in
-	# V1, and nothing is raised)
+	# pin: the scan's guard is checked before the second disk's rename of its part of the skeleton, not only once before the first (passes on
+	# 587ca8f too; the look before the first rename is test_a_disk_gone_before_a_skeletons_rename_fails_the_repair_and_renames_nothing's). The
+	# disks go in the order the pool lists them, a then b (split_vault adds them so, and FakePool lists them so): disk a, whose part goes in
+	# first, goes right after that rename: PoolNotReady before b's, a's part in V1 (a cut's state, which the next scan finishes), b's still
+	# in staging, and no flush. Fails when the guard is checked once, before the renames (b's part is in V1, and nothing is raised)
 	job_vault, a, b = an_empty_part_of_the_tree_beside_the_skeleton(split_vault)
 	real, dropped = os.rename, []
 	def rename(source, dest, **kwargs):

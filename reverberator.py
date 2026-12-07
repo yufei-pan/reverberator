@@ -8485,8 +8485,10 @@ def finish_skeleton_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	cannot tell it from an empty part of a skeleton renamed in, and the part still in staging beside it says it is the tree's: the part takes
 	its place, so the new version has no folder on that disk, which held none of its entries; they show from the other disks. A part beside
 	anything else stays for staging. A look that fails is no absence (kind_at()): it raises, as staging would take a part passed over. Each
-	gets its times back, as hand_over() gives them, as the rename can move its mtime. This comes after finish_tree_rename() and its flush,
-	as the hand-over's rename of the skeleton comes after the tree's is on every disk. That the new version has no list is an absence
+	gets its times back, as hand_over() gives them, as the rename can move its mtime. This comes after finish_tree_rename(), and after its
+	flush where it renamed a disk, as the hand-over's rename of the skeleton comes after the tree's; a tree's rename an earlier scan made
+	and was cut before flushing is flushed with this one's, at the end, and a cut between the two leaves a state the next scan finishes, as
+	each disk keeps its own order. That the new version has no list is an absence
 	through the pool, which a disk that is gone makes true of the list it holds, so guard.require() runs before each rename: PoolNotReady,
 	with nothing renamed after it. Whether a disk changed. Raises OSError or PoolNotReady.
 	'''
