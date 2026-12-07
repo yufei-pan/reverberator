@@ -6673,8 +6673,8 @@ def do_backup(backup_entries:dict,
 		raise
 	# the job's backup and restore locks, held from before the versions are changed (from a first version's vault scan, or a
 	# later version's estimate) to the end of this backup, so no restore reads them while they change. the comparison, which
-	# commits what it read of the vault, and the check's probe link in staging (entries_all_drop_out()), which no restore reads,
-	# run without them
+	# commits what it read of the vault, and the check's probes in staging (a link's, entries_all_drop_out(), and a name's,
+	# VaultNames.probe()), which no restore reads, run without them
 	locks = BackupLocks(job_name, job=job)
 	try:
 		# the name rule of the batch ( spec 5 ): what the vault's filesystem takes, read once, inside this try, so a read that fails leaves
@@ -10084,16 +10084,27 @@ def link_refused_by_vault(text:str, job_vault:str) -> bool:
 # not a version holds the entry
 NAME_REFUSED_END = ("the vault keeps what it holds of it, and this version adds nothing of it; with a shorter name, or on a vault whose "
 	"filesystem takes it, it is backed up at its next change or the next full comparison")
+# [Q48] [Q55] a name of up to this many bytes is never past 255 UTF-16 units, the most ntfs3, hfsplus, jfs, exFAT and vfat hold (spec 5), so
+# off a pool no shorter name is asked of the vault ( VaultNames ), whatever limit it reports
+NAME_BYTES_WITHIN_UNITS = 255
+# [Q48] [Q55] the start of the name of the folder VaultNames.probe() makes in staging for each name it asks about: with the 8 hex digits after
+# it, 20 bytes, within staging's own 21 (.reverberator_staging), so any vault that holds staging holds the probe folder, and its mkdir never
+# answers for the name it asks about
+NAME_PROBE_PREFIX = '.name-probe-'
 
 class VaultNames:
 	'''
 	The name rule of one batch (spec 5): a monitored entry with a name in its path longer than the vault's filesystem takes is left out,
 	a folder with all under it, at each door the length rule has (vault_path_too_long()), before any look in the version or any write.
 	do_backup() makes one a batch, once its unit and manifest are open, and passes it to every door as vault_names. limit is the vault's
-	own answer, one os.pathconf(job_vault, 'PC_NAME_MAX') (on a mergerfs pool its branches' smallest, never asked per disk), None
-	for 0 or less (a FUSE filesystem leaving it unset): no rule then, as on 0.55.8. A read that fails fails the attempt (JobFailure),
-	as the batch cannot tell what the vault takes; the next attempt reads it again. pooled: whether job_vault is on a pool
-	(PoolGuard.covers()). threshold is the byte count a name passes to be refused: the limit.
+	own report, one os.pathconf(job_vault, 'PC_NAME_MAX') (on a mergerfs pool its branches' smallest, never asked per disk), None
+	for 0 or less (a FUSE filesystem leaving it unset). A read that fails fails the attempt (JobFailure), as the batch cannot tell what
+	the vault takes; the next attempt reads it again. pooled: whether job_vault is on a pool (PoolGuard.covers()).
+	threshold is the byte count a name passes to be refused, or asked about (None: no rule), and asks whether such a name is asked of the
+	vault itself (probe()) rather than refused by the limit. On a pool the limit refuses alone, with no probe, as there the probe's create
+	lands where the pool's create policy puts it, not where a held name is; none reported, no rule, as on 0.55.8. Off a pool the vault is
+	asked: past the limit where it reports 255 bytes or less [Q48], past NAME_BYTES_WITHIN_UNITS where it reports more or nothing [Q55], as
+	the limit a filesystem reports can be wrong either way. answers: the vault's answer for each name asked this batch (probe()).
 	'''
 	def __init__(self, job_vault:str, pooled:bool):
 		self.job_vault = job_vault
@@ -10103,23 +10114,87 @@ class VaultNames:
 		except OSError as e:
 			raise JobFailure(f'the name limit of the vault {job_vault} cannot be read: {e.strerror or e}') from e
 		self.limit = limit if limit > 0 else None
-		self.threshold = self.limit
+		self.threshold, self.asks = self.limit, False
+		if not pooled:
+			if self.limit is not None and self.limit <= NAME_BYTES_WITHIN_UNITS:
+				# [Q48] a vault counting UTF-16 units reports 255 (ntfs3) and takes CJK names of up to 765 bytes: a name past the limit is asked
+				self.asks = True
+			else:
+				# [Q55] a vault reporting more than 255 (exFAT and vfat 1,530, 6 bytes a unit) or nothing (a FUSE vault) can take less than it
+				# reports: a name past 255 bytes is asked
+				self.threshold, self.asks = NAME_BYTES_WITHIN_UNITS, True
+		self.answers = {}
 
 	def refused(self, rel:str) -> 'str | None':
 		'''
-		None when the vault takes every name in rel (vault_name_too_long()), else the cause clause of the NOT BACKED UP line of the rule
-		that refused it ( report_path_too_long()'s name ): the line's own words, computed here, where the rule is, so each door that logs
-		says the same.
+		None when the vault takes every name in rel, else the cause clause of the NOT BACKED UP line of the rule that refused it
+		( report_path_too_long()'s name ): the line's own words, computed here, where the rule is, so each door that logs says the same. Only
+		a name past threshold is looked at (vault_name_too_long(), one comparison for nearly every rel): on a pool it is refused by the limit;
+		off a pool each is asked of the vault on its own (probe()), in rel's order, and the first it refuses answers, by the limit where it
+		passes it, else by the vault's own refusal [Q48] [Q55].
 
 		Examples:
-			>>> names = VaultNames(tempfile.gettempdir(), False)
+			>>> names = VaultNames(tempfile.gettempdir(), True)
 			>>> names.limit = names.threshold = 100
 			>>> names.refused('d/' + 'f' * 100), names.refused('d' * 101 + '/f')
 			(None, "a name in its path is longer than the limit of 100 the vault's filesystem reports")
+			>>> # off a pool, the vault's answer for each name past the threshold (given here, as a probe would have it): taken, refused past
+			>>> # the limit, refused within it
+			>>> names = VaultNames(tempfile.gettempdir(), False)
+			>>> names.limit, names.threshold, names.answers = 300, 255, {b'e' * 256: False, b'f' * 301: True, b'g' * 256: True}
+			>>> names.refused('e' * 256 + '/x'), names.refused('f' * 301), names.refused('e' * 256 + '/' + 'g' * 256)
+			(None, "a name in its path is longer than the limit of 300 the vault's filesystem reports", "the vault's filesystem refused a name in its path (File name too long)")
 		'''
 		if not vault_name_too_long(rel, self.threshold):
 			return None
-		return f"a name in its path is longer than the limit of {self.limit} the vault's filesystem reports"
+		for name in os.fsencode(rel.rstrip('/')).split(b'/'):
+			if len(name) <= self.threshold:
+				continue
+			# [Q48] [Q55] off a pool, the vault's own answer
+			if self.asks and not self.probe(name):
+				continue
+			if self.limit is not None and len(name) > self.limit:
+				return f"a name in its path is longer than the limit of {self.limit} the vault's filesystem reports"
+			# [Q48] [Q55] refused within the limit it reports, or with none reported
+			return f"the vault's filesystem refused a name in its path ({os.strerror(errno.ENAMETOOLONG)})"
+		return None
+
+	def probe(self, name:bytes) -> bool:
+		'''
+		[Q48] [Q55] Whether the vault's filesystem refuses name, one name of a monitored path, as too long (ENAMETOOLONG), asked of it by doing,
+		as link_refused_by_vault() asks of a link (a lookup would not do: vfat answers ENOENT to an lstat of an absent name past its limit,
+		and ENAMETOOLONG only to its create): a file of that name created, O_CREAT|O_EXCL, in a folder of its own made in the job vault's
+		staging folder (made when it is not there), then removed with its folder. Each name is asked once a batch: answers keeps the answer.
+		Any other error of the create, or of the folders' mkdir, fails the attempt (JobFailure, not permanent), as the batch cannot tell
+		whether the vault takes the name: EIO, EACCES, ENOSPC, and EINVAL or EILSEQ (a name the vault cannot encode, or holding a character it
+		refuses) until E1 shows what the drivers answer. A removal that fails passes: a probe a cut or a failed removal leaves is a leftover
+		of staging, which the scan empties. Cost: a mkdir, a create, an unlink and an rmdir in staging, per distinct such name a batch meets.
+		'''
+		if name in self.answers:
+			return self.answers[name]
+		staging = staging_path(self.job_vault)
+		folder = os.path.join(os.fsencode(staging), os.fsencode(NAME_PROBE_PREFIX + uuid.uuid4().hex[:8]))
+		path = os.path.join(folder, name)
+		try:
+			os.makedirs(staging, exist_ok=True)
+			os.mkdir(folder)
+			try:
+				os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
+			except OSError as e:
+				if e.errno != errno.ENAMETOOLONG:
+					raise
+				refused = True
+			else:
+				refused = False
+				with contextlib.suppress(OSError):
+					os.unlink(path)
+			finally:
+				with contextlib.suppress(OSError):
+					os.rmdir(folder)
+		except OSError as e:
+			raise JobFailure(f'cannot ask the filesystem of {self.job_vault} whether it takes a name of {len(name)} bytes: {e.strerror or e}') from e
+		self.answers[name] = refused
+		return refused
 
 def copy_command(source_path:str, dest_path:str) -> list:
 	'''
@@ -16424,8 +16499,8 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 		>>> # the next version's folder of 4,000 bytes, the one written of 3,999: a move whose source and a delete at 4,095 there are reached
 		>>> replay_ops(OrderedDict([('/m/g', BackupEntryValues('t', 'move', '/m/' + 'e' * 95)), ('/m/' + 'h' * 95, BackupEntryValues('t', 'delete', None))]), '/m', True, 4000, 3999, vault_names=None)
 		[('entry', 'g'), ('entry', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'), ('entry', 'hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh')]
-		>>> # a vault taking names of 100 bytes: a create of a longer name, a delete under a longer folder, a move from a longer name to a short one
-		>>> names = VaultNames(tempfile.gettempdir(), False)
+		>>> # a pool's vault reporting names of 100 bytes (no probe on a pool): a create of a longer name, a delete under a longer folder, a move from a longer name to a short one
+		>>> names = VaultNames(tempfile.gettempdir(), True)
 		>>> names.limit = names.threshold = 100
 		>>> replay_ops(OrderedDict([('/m/' + 'f' * 101, BackupEntryValues('t', 'create', None)), ('/m/' + 'd' * 101 + '/h', BackupEntryValues('t', 'delete', None)),
 		...     ('/m/g', BackupEntryValues('t', 'move', '/m/' + 'e' * 101))]), '/m', True, vault_names=names)
@@ -16479,7 +16554,8 @@ def settle_ops(folders, sweep = (), version_bytes:int = None, *, vault_names:'Va
 		[('folder', 'a/b'), ('entry', 'c'), ('entry', 'd')]
 		>>> settle_ops(['a/', 'b' * 4000 + '/c/'], ['d'], 100, vault_names=None)
 		[('folder', 'a'), ('entry', 'd')]
-		>>> names = VaultNames(tempfile.gettempdir(), False)
+		>>> # a pool's vault reporting names of 100 bytes (no probe on a pool)
+		>>> names = VaultNames(tempfile.gettempdir(), True)
 		>>> names.limit = names.threshold = 100
 		>>> settle_ops(['a/', 'b' * 101 + '/c/'], ['d'], vault_names=names)
 		[('folder', 'a'), ('entry', 'd')]

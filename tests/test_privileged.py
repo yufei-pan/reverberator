@@ -305,3 +305,43 @@ def test_c_m_a_held_long_name_through_a_pool_reporting_a_shorter_limit(tmp_path,
 			e1('C-m', policy, 'passed')
 		finally:
 			subprocess.run(['fusermount3', '-u', pool], check=False)
+
+
+# ---- round 0.55.9, spec section 5 (Task 2, [Q48] [Q55]): the vault's probe asked on each filesystem the VM can make, a measurement for the
+# gate's log (Task 21's step 6): what each driver answers a create of a long name, the answer the probe off a pool takes
+
+# the names asked: 300 ASCII bytes, 86 CJK characters (258 bytes), 255 CJK characters (765 bytes, the most 255 UTF-16 units hold in UTF-8),
+# and 300 bytes that are not UTF-8; on vfat also 300 ASCII bytes holding a colon, a character vfat refuses, so EINVAL's rule (a character
+# refused, or a name the driver cannot encode) follows what the drivers answer
+E1_PROBE_NAMES = {
+	'300 ASCII': b'a' * 300,
+	'258 CJK': ('文' * 86).encode(),
+	'765 CJK': ('文' * 255).encode(),
+	'300 not UTF-8': b'\xe9' * 300,
+}
+E1_PROBE_VFAT_COLON = b'a' * 150 + b':' + b'a' * 149
+# E1's filesystems, and ntfs-3g, a FUSE vault (Q55's case), on an image mkfs.ntfs makes, mounted by its own driver
+E1_PROBE_FILESYSTEMS = {**E1_FILESYSTEMS, 'ntfs-3g': (['mkfs.ntfs', '-F', '-f', '-q'], 'ntfs-3g', 64, '')}
+
+
+def test_the_vaults_answer_to_a_long_name_on_each_filesystem(tmp_path):
+	# FAILS: 0.55.8 has no VaultNames (AttributeError); on the branch a measurement: it asserts only that each answer is refused, created, or a JobFailure naming its errno, and logs each
+	for filesystem, (mkfs, fstype, size_mib, options) in E1_PROBE_FILESYSTEMS.items():
+		missing = [tool for tool in [mkfs[0]] + (['mount.ntfs-3g'] if fstype == 'ntfs-3g' else []) if not shutil.which(tool)]
+		if missing:
+			e1('probe', filesystem, f'not run: the VM has no {", ".join(missing)}')
+			continue
+		with loop_filesystem(str(tmp_path), filesystem, mkfs, fstype, size_mib, options) as mount_point:
+			job_vault = os.path.join(mount_point, 'job')
+			os.makedirs(job_vault)
+			names = rv.VaultNames(job_vault, False)
+			e1('probe', filesystem, 'PC_NAME_MAX', names.limit, 'threshold', names.threshold)
+			asked = dict(E1_PROBE_NAMES, **({'300 ASCII with a colon': E1_PROBE_VFAT_COLON} if filesystem == 'vfat' else {}))
+			for label, name in asked.items():
+				try:
+					answer = 'refused' if names.probe(name) else 'created'
+				except rv.JobFailure as failure:
+					cause = failure.__cause__
+					assert isinstance(cause, OSError) and cause.errno in errno.errorcode and str(failure).endswith(os.strerror(cause.errno)), failure
+					answer = f'failed: {errno.errorcode[cause.errno]} ({failure})'
+				e1('probe', filesystem, label, f'{len(name)} bytes', answer)
