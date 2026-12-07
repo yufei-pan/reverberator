@@ -107,7 +107,9 @@ fixes and calls goes in (§11 converging, no new design check; the calls: the po
 policy, Q48 split into Q48, Q55 and Q56, a folder restore keeping its marker while a disk is out of the pool's list, the last flush
 of a disk still mounted, §9's rule comparing the vault copy too); then the plan. Its questions Q47, Q49 to Q54 and Q57 are decided, each (a) (chief's decisions, 2026-12-07: Closed), and Q41's
 fix (P21) joins the round; revised a fourth time (c7b5e61, 2026-12-07: §14 is P21's fix; Q48 split into Q48, Q55 and Q56),
-its fourth re-read running; Q48, Q55 and Q56 are with the user; Q58 is decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+re-read a fourth time, §8 checked by a fresh agent (the agent rules' step back: smaller, no new state), and revised a fifth
+time (5567013); Q48, Q55 and Q56 are with the user, and the release waits for their answers (the plan builds their
+recommended options, marked); Q58 is decided (Closed); Q59 is new. It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -293,8 +295,11 @@ it backed up).
 this file at cd85a04). The fix: the monitor's minute pass compares each job's monitored folder (its device and inode, one
 lstat a minute per job) with the one its root watch was set on, and a difference fails the attempt, so the next attempt
 compares the tree, copies back what it missed and watches the folder now mounted; Q38's entry keeps only the empty version a
-long unmount records. State: in round 0.55.9 (P1's row): its spec's §14 (c7b5e61, 2026-12-07); not
-built. Next: that section's re-read, the plan, the build. Behind it: chief's decision 2026-12-07 on Q41 (a); a backup that
+long unmount records. As specified (5567013, after the spec's fourth re-read; the main session's call, for chief): the
+watcher compares at each read that takes the monitor's table (on the watcher's own thread, no new wake-up), and a difference
+takes the lost root's way: a job whose disk is checked waits as it does today; one whose disk is not checked watches the folder
+now there and compares its tree whole, the batch's own mount check failing the attempt where the mount changed. State: in round
+0.55.9 (P1's row): its spec's §14; not built. Next: that section's re-read, the plan, the build. Behind it: chief's decision 2026-12-07 on Q41 (a); a backup that
 stops without a word goes against the goal.
 
 ## Questions waiting for the user
@@ -315,9 +320,9 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   during a batch, a scan at every roll-forward, a check of a disk shorter than the mount point), each for a case that needs an
   operator to change a pool's disks during or around a backup. Nothing waits on it: 0.55.8 can be built and reviewed meanwhile.
   The user's words it narrows: "every version reads whole" (the option's text, 2026-12-05).
-- Round 0.55.9's open questions, Q48, Q55 and Q56, from its spec (its fourth revision, c7b5e61, split the earlier Q48
+- Round 0.55.9's open questions, Q48, Q55, Q56 and Q59, from its spec (its fourth revision, c7b5e61, split the earlier Q48
   into Q48, Q55 and Q56): none holds the build (§5's rule is built whatever the answers; Q48's and Q55's recommended look adds
-  to it, Q56 (b) would add a stop; any other answer writes only text). Q47, Q49 to Q54 and Q58 are decided (Closed). No live
+  to it, Q56 (b) would add a stop, Q59 (a) a check; any other answer writes only text; the release waits for Q48, Q55 and Q56). Q47, Q49 to Q54 and Q58 are decided (Closed). No live
   vault is on NTFS, HFS+, JFS, exFAT or vfat (checked 2026-12-07).
 - **Q48.** (With the user, 2026-12-07, in this text.) A name a UTF-16 vault holds, past the 255 bytes it reports, is left out. (Case (i) of its earlier form; split by the spec's fourth revision.) (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, revised 2026-12-07; its section numbers below)
   - **What the operator sees:** from this round a name past the limit the vault's filesystem reports (PC_NAME_MAX, in bytes) is
@@ -393,6 +398,25 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   - **The user's words it narrows:** "Accept: leave it out, warn (Recommended)" (2026-11-09): (a) keeps a held entry's last copy
     rather than leaving it out, warned of at each batch that meets it. It bears on the user's pick for the path's case, Q39
     (2026-12-05, "do the recommended option": the job stops), which (b) would follow.
+- **Q59.** (New, 2026-12-07.) A path a backup could not read, on a mount inside the monitored folder that stops answering, stalls
+  every batch. (round 0.55.9's spec §11, Calls to confirm 13; revised 2026-12-07)
+  - **What the operator sees:** from this round the backuper looks again, before every batch, at each path a backup could not
+    read (spec §11). If such a path sits on a filesystem mounted inside the monitored folder (an NFS mount, say) that stays
+    mounted and stops answering (a hard mount), every batch of the job waits at that look for the mount's timeout or until it
+    answers, changes elsewhere in the tree included, and the job can neither stop nor retry meanwhile; 0.55.8 stalls only a
+    batch that reaches the mount. Reasoned from the code, not run.
+  - **Why not fix it all:** a bound on the look needs a thread per look, and nothing marks a mounted filesystem that stopped
+    answering (a paused inner mount is an unmounted one, which answers at once).
+  - **Revisit when:** a job's batches are seen held behind a mount inside its monitored folder.
+  - **Options:** (a) Recommended: look again only at set paths that are not under a mount point inside the monitored folder
+    (known from the mount table the watcher already holds, so nothing is asked of the path itself); a path under such a mount
+    waits for a full comparison or its mount's return, as on 0.55.8, so no batch stalls on it that would not on 0.55.8. (b) A
+    known limitation: the stall above, a clause in "A paused inner mount or an unwatched folder holds the matched time" (Q53's
+    entry).
+  - **What waits on it:** §11's look (under (a), one prefix check per set path) or the clause (under (b)); nothing else.
+  - **The user's words:** (a) narrows the deferred entry's plan, which "Fixes round (Recommended)" (2026-11-14) put in this round
+    ("compared whole at the first backup that can list it"), for paths on a mount inside the monitored folder; (b) bears on "as
+    light and as fast as possible" (2026-11-03).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
