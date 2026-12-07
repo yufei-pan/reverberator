@@ -7144,7 +7144,18 @@ def do_backup(backup_entries:dict,
 				pass
 			else:
 				root_changed = root_meta_changed(monitor_path,latest_version_info.path,job_vault,root_now,root_mtime)
-		root_named = record_root_meta(monitor_path,backup_folder,root_now) and root_changed
+		# the job's record trouble before this write ( record_root_meta() keys it so ): any 'failed', a root it could not read included
+		trouble_before = ROOT_META_TROUBLE.get((monitor_path,job_vault))
+		root_kept = record_root_meta(monitor_path,backup_folder,root_now)
+		if not root_kept and tree is None and root_changed and not content_file_content and trouble_before != 'failed':
+			# a fresh batch of the root's change alone whose record is not kept would commit a version that changes nothing: the attempt
+			# fails before the commit point, and the next rolls its tree forward, writing the record again, or commits as below should that
+			# write fail too ( spec section 8, Q54 ). With the trouble already 'failed' it commits, so a batch whose entries apply nothing
+			# cannot fail at every retry; an empty tree ( a monitored folder that holds nothing ) is a skeleton the next scan removes, and
+			# the mark then holds that root-only batch before the locks ( root_meta_changed() )
+			manifest.rollback()
+			raise JobFailure(f"cannot write the record of {monitor_path}'s own metadata on {backup_folder} ({ROOT_META_XATTR}), and the backup holds nothing else; the next attempt goes on with it")
+		root_named = root_kept and root_changed
 		if root_named:
 			# the monitored root's own row, as entry_row() writes a folder: history takes it as the top folder's own ( path_changes() )
 			content_file_content.append(entry_row(os.path.join(monitor_path,''),BackupEntryValues(datetime.datetime.now().isoformat(),'attrib',None)))
@@ -15383,8 +15394,10 @@ def root_meta_changed(monitor_path:str, version_path:str, job_vault:str, now:Roo
 	the root should it work; nothing is written from this answer. It is also False while the job's last record could not be kept
 	(ROOT_META_TROUBLE 'failed': record_root_meta() could not write it, or read the root for it; keyed by monitor_path and job_vault as
 	record_root_meta() keys it): the newest record is then older than the root for that reason alone, so a batch with nothing else to
-	back up does not go for the locks: such batches make at most one version each daemon run (the trouble is kept in memory only), and
-	one more each time a write that worked fails again. A batch
+	back up does not go for the locks. A fresh such batch whose write fails while that trouble is not set fails its attempt, and its
+	roll-forward writes the record again (do_backup()), so such batches make a version that changes nothing only of a write that fails
+	twice in a row: at most one each daemon run (the trouble is kept in memory only), and one more each time a write that worked fails
+	twice in a row again; with an empty monitored folder, whose tree the next scan removes, none. A batch
 	that has a reading is past that: one that reached the locks with entries, which the look may all drop, makes its version when its
 	reading differs, and the version whose write works again names the root. Costs one getxattr of the record and its decoding, and with
 	no reading given one lstat and the root's attribute names and values.
@@ -15436,7 +15449,9 @@ def record_root_meta(monitor_path:str, version_path:str, meta:RootMeta = None) -
 	root's atime moves at the first read after its mtime or ctime moved, and otherwise once a day).
 
 	Returns whether version_path holds a record of this reading, written now or equal already. False when the read or the write
-	failed: the version then keeps the record its folder holds, and names nothing of the root (do_backup()).
+	failed: the version then keeps the record its folder holds, and names nothing of the root (do_backup()); but a False of a fresh
+	batch holding nothing else, its root changed and the job's trouble not 'failed' before the call, fails that batch's attempt
+	instead, do_backup()'s call (spec section 8).
 	'''
 	job = (monitor_path, os.path.dirname(version_path))
 	def tell(state:str, message:str, **kind):

@@ -2554,34 +2554,83 @@ def test_a_record_0556_trimmed_makes_one_version_at_the_first_full_comparison(jo
 	assert len(the_start(job)) == 2
 
 
-def test_a_root_whose_record_cannot_be_written_makes_one_version_a_run(job, monkeypatch, poll_fast):
-	# fails on 68cdc43 at its first start (no version). The record's write at the commit fails (EIO, a stand-in for a vault that cannot keep
-	# it) for a root whose mode changed: the start makes one version, which keeps the record the version before had (the hand-over copied it),
-	# and while the job's last write failed nothing of the root is checked: the next full comparison makes none. After a restart
-	# (ROOT_META_TROUBLE empty) one more, then none again. A version whose record could not be written names no root row and tells no
-	# line of the change (the version names the root only when it keeps the record that holds the change); its own error line does (the
-	# write is stood in to fail every time)
-	from tests.test_restore_lock import _logged_lines
-	store, writes = root_meta_store(monkeypatch)
-	v0 = a_root_with_v0(job)
-	first = rv.load_root_meta(v0)
-	stored = os.setxattr
+def failing_record_writes(monkeypatch, times=None):
+	'''
+	os.setxattr of the root's record failing (EIO) for the caller record_root_meta, the commit's write, at its first times calls (at every
+	call with None); the hand-over's copy of the record onto the new version works. Wraps the os.setxattr current at its setup (root_meta_store()'s).
+	Returns the paths of those calls, failed or not.
+	'''
+	stored, calls = os.setxattr, []
 	def failing(path, name, *args, **kwargs):
-		# the commit's write only: the hand-over's copy of the record onto the new version works
 		if name == rv.ROOT_META_XATTR and sys._getframe(1).f_code.co_name == 'record_root_meta':
-			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+			calls.append(path)
+			if times is None or len(calls) <= times:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 		return stored(path, name, *args, **kwargs)
 	monkeypatch.setattr(os, 'setxattr', failing)
-	os.chmod(job.monitor, a_mode_other_than(job.monitor))
+	return calls
+
+
+def orphan_trees(job):
+	'''The version folders of job's vault that no change list names (a failed attempt's tree, which the next attempt rolls forward or removes).'''
+	kept = {version.name for version in versions(job)}
+	folders = [os.path.join(job.job_vault, name) for name in sorted(os.listdir(job.job_vault)) if rv.vault_version_number(name) is not None and name not in kept]
+	# a change list's name parses as its version's number too
+	return [folder for folder in folders if os.path.isdir(folder) and not os.path.islink(folder)]
+
+
+def root_record_reason(job, version_folder):
+	'''FAILED's reason for a fresh batch of nothing but the root's change whose record cannot be written on version_folder (spec 8).'''
+	return (f"cannot write the record of {job.monitor}'s own metadata on {version_folder} ({rv.ROOT_META_XATTR}), and the backup holds nothing "
+		'else; the next attempt goes on with it')
+
+
+def two_versions_and_a_chmod(job):
+	'''V0 of sub/f.txt and V1 of its write, then a chmod of the root, which the next batch reads. The mode.'''
+	seed_monitor(job, {'sub/f.txt': 'a'})
+	run_backup(job)
+	one_file_batch(job, 0)
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
+	return mode
+
+
+def test_a_root_whose_record_cannot_be_written_twice_makes_one_empty_version_a_run(job, monkeypatch, poll_fast):
+	# FAILS: 0.55.8 commits an empty V2 at the first attempt (DID NOT RAISE). 0.55.7's test of one version a run, rewritten for spec 8: V0,
+	# V1, Keep N 2, a chmod of the root, and the record's write at the commit failing every time (EIO; the hand-over's copy works). The
+	# first attempt fails with the new reason, V0 pruned, its tree left; the next rolls that tree forward, its write failing again, into V2
+	# as 0.55.8 commits it: an empty list and V1's record. The record's line is said once over both. While the job's last write failed, a
+	# comparison makes none; after a restart (ROOT_META_TROUBLE empty) one failed attempt again, then one more empty version, a restart
+	# between that attempt and its retry included: a roll-forward is never failed for the record, its mark clear or not
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	two_versions_and_a_chmod(job)
+	first = rv.load_root_meta(versions(job)[-1].path)
+	calls = failing_record_writes(monkeypatch)
 	lines = _logged_lines(monkeypatch)
-	assert len(the_start(job)) == 2
-	assert rv.load_root_meta(versions(job)[-1].path) == first
-	assert len(run_backup(job)) == 2
-	assert ROOT_CHANGED not in lines and len([line for line in lines if 'Cannot keep the metadata' in line]) == 1
-	assert change_rows(versions(job)[-1]) == []
+	cannot_keep = lambda: sum('Cannot keep the metadata' in line for line in lines)
+	with pytest.raises(rv.JobFailure) as failed:
+		run_backup(job, keep_n_versions=2)
+	[orphan] = orphan_trees(job)
+	assert failed.value.reason == root_record_reason(job, orphan) and not failed.value.permanent
+	assert [version.number for version in versions(job)] == [1] and cannot_keep() == 1
+	assert len(run_backup(job, keep_n_versions=2)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
+	kept = versions(job)
+	assert [version.number for version in kept] == [1, 2] and kept[1].path == orphan
+	assert rv.load_root_meta(kept[1].path) == first and change_rows(kept[1]) == []
+	assert ROOT_CHANGED not in lines and cannot_keep() == 1 and len(calls) == 2
+	assert len(run_backup(job, keep_n_versions=2)) == 2 and len(calls) == 2
 	rv.ROOT_META_TROUBLE.clear()
-	assert len(the_start(job)) == 3
-	assert len(the_start(job)) == 3 and ROOT_CHANGED not in lines
+	with pytest.raises(rv.JobFailure) as failed:
+		run_backup(job, keep_n_versions=2)
+	[orphan] = orphan_trees(job)
+	assert failed.value.reason == root_record_reason(job, orphan) and [version.number for version in versions(job)] == [2]
+	rv.ROOT_META_TROUBLE.clear()
+	assert len(run_backup(job, keep_n_versions=2)) == 2
+	kept = versions(job)
+	assert [version.number for version in kept] == [2, 3] and rv.load_root_meta(kept[1].path) == first and change_rows(kept[1]) == []
+	assert len(run_backup(job, keep_n_versions=2)) == 2 and not orphan_trees(job)
+	assert ROOT_CHANGED not in lines and cannot_keep() == 3
 
 
 def test_a_root_given_through_a_link_makes_no_version_when_unchanged(job, monkeypatch, poll_fast):
@@ -2776,10 +2825,11 @@ def test_a_batch_whose_look_finds_the_root_changed_names_it_though_no_event_of_i
 
 
 def test_the_version_whose_record_write_works_again_names_the_root(job, monkeypatch, poll_fast):
-	# pin (passes on c169d14, where the commit's read named it): the record's write fails (EIO) for a version made for a chmod of the root: that
-	# version keeps the old record and names nothing, and while the last write failed a batch with nothing else makes none. A batch of a
-	# file's write then makes a version whose record write works: its reading differs from the version before's record, so it is the
-	# version that records the chmod, and it names the root
+	# the record's write fails (EIO) for a batch of the root's own event alone, after a chmod of the root: from spec 8 (0.55.9) the attempt
+	# fails, with no version and the tree it handed over left (0.55.8 made a version that kept the old record and named nothing, and the
+	# next batch of a file's write was the one that named the root). The next attempt, the write working, rolls that tree forward into the
+	# version that records the chmod and names the root, with the line and the record's 'again' line; a batch of a file's write then holds
+	# the modify row alone
 	from tests.test_restore_lock import _logged_lines
 	store, writes = root_meta_store(monkeypatch)
 	seed_monitor(job, {'a.txt': 'a'})
@@ -2787,22 +2837,21 @@ def test_the_version_whose_record_write_works_again_names_the_root(job, monkeypa
 	mode = a_mode_other_than(job.monitor)
 	os.chmod(job.monitor, mode)
 	lines = _logged_lines(monkeypatch)
-	stored = os.setxattr
-	def failing(path, name, *args, **kwargs):
-		# the commit's write only: the hand-over's copy of the record onto the new version works
-		if name == rv.ROOT_META_XATTR and sys._getframe(1).f_code.co_name == 'record_root_meta':
-			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-		return stored(path, name, *args, **kwargs)
 	with monkeypatch.context() as patched:
-		patched.setattr(os, 'setxattr', failing)
-		assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2
-	assert change_rows(versions(job)[-1]) == [] and ROOT_CHANGED not in lines
-	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 2
+		calls = failing_record_writes(patched)
+		with pytest.raises(rv.JobFailure) as failed:
+			run_backup(job, touched=rv.TouchedScopes([], [], root=True))
+	[orphan] = orphan_trees(job)
+	assert failed.value.reason == root_record_reason(job, orphan) and len(calls) == 1
+	assert len(versions(job)) == 1 and ROOT_CHANGED not in lines
+	assert len(run_backup(job)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
+	newest = versions(job)[-1]
+	assert newest.path == orphan and rv.load_root_meta(newest.path).mode == mode
+	assert change_rows(newest) == [('attrib', job.monitor + '/')] and lines.count(ROOT_CHANGED) == 1
+	assert lines.count(f'The metadata of {job.monitor} is kept on {orphan} again') == 1
 	write(job, 'a.txt', 'a1')
 	assert len(run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))) == 3
-	newest = versions(job)[-1]
-	assert rv.load_root_meta(newest.path).mode == mode
-	assert change_rows(newest) == [('modify', job.monitor + '/a.txt'), ('attrib', job.monitor + '/')] and lines.count(ROOT_CHANGED) == 1
+	assert change_rows(versions(job)[-1]) == [('modify', job.monitor + '/a.txt')] and lines.count(ROOT_CHANGED) == 1
 	assert len(run_backup(job, touched=rv.TouchedScopes([], [], root=True))) == 3
 
 
@@ -3136,3 +3185,164 @@ def test_a_batch_that_creates_a_file_in_the_root_makes_a_version_with_no_row_for
 	newest = versions(job)[-1]
 	assert rv.load_root_meta(newest.path).mtime_ns == os.lstat(job.monitor).st_mtime_ns
 	assert change_rows(newest) == [('create', job.monitor + '/new.txt')] and ROOT_CHANGED not in lines
+
+
+# ---- round 0.55.9, spec 8: a fresh batch of the root's change alone whose record cannot be written fails its attempt, once --------------
+
+
+def test_a_root_record_failing_once_fails_the_attempt_and_the_retry_names_the_root(job, monkeypatch, poll_fast):
+	# FAILS: 0.55.8 commits an empty V2 (DID NOT RAISE). V0, V1, Keep N 2, a chmod of the root, and the record's write at the commit failing
+	# once (EIO): the first attempt fails with the new reason, V1 the newest, V0 pruned, the tree it handed over left, one 'Cannot keep'
+	# line. The next attempt rolls that tree forward: V2's record holds the new mode, its list names the root, the record's 'again' line
+	# with it; V1 and V2 kept
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	mode = two_versions_and_a_chmod(job)
+	calls = failing_record_writes(monkeypatch, times=1)
+	lines = _logged_lines(monkeypatch)
+	with pytest.raises(rv.JobFailure) as failed:
+		run_backup(job, keep_n_versions=2)
+	[orphan] = orphan_trees(job)
+	assert failed.value.reason == root_record_reason(job, orphan) and not failed.value.permanent
+	assert [version.number for version in versions(job)] == [1] and os.path.basename(orphan).startswith('V2--')
+	assert open(os.path.join(orphan, 'sub', 'f.txt')).read() == 'xx'
+	assert len(calls) == 1 and sum('Cannot keep the metadata' in line for line in lines) == 1 and ROOT_CHANGED not in lines
+	assert len(run_backup(job, keep_n_versions=2)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
+	kept = versions(job)
+	assert [version.number for version in kept] == [1, 2] and kept[1].path == orphan and not orphan_trees(job)
+	assert rv.load_root_meta(kept[1].path).mode == mode and change_rows(kept[1]) == [('attrib', job.monitor + '/')]
+	assert lines.count(ROOT_CHANGED) == 1 and lines.count(f'The metadata of {job.monitor} is kept on {orphan} again') == 1
+	assert len(calls) == 2 and sum('Cannot keep the metadata' in line for line in lines) == 1
+
+
+def test_an_empty_monitored_folders_root_record_failing_once_makes_no_empty_version(job, monkeypatch, poll_fast):
+	# FAILS: 0.55.8 commits an empty V2 at the first attempt (DID NOT RAISE). A monitored folder that holds nothing: V0, V1 (a chmod of the
+	# root), Keep N 2, another chmod, and the record's write failing once. The first attempt fails, V0 pruned; its tree is empty, a skeleton
+	# to the next attempt's scan, which removes it, and the 'failed' mark holds that root-only batch before the locks: no version, no
+	# failure. The mark cleared (a restart) and the write working, the start's version names the root
+	store, writes = root_meta_store(monkeypatch)
+	run_backup(job)
+	os.chmod(job.monitor, a_mode_other_than(job.monitor))
+	assert len(run_backup(job)) == 2
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
+	calls = failing_record_writes(monkeypatch, times=1)
+	with pytest.raises(rv.JobFailure) as failed:
+		run_backup(job, keep_n_versions=2)
+	[orphan] = orphan_trees(job)
+	assert failed.value.reason == root_record_reason(job, orphan) and os.listdir(orphan) == []
+	assert [version.number for version in versions(job)] == [1]
+	assert len(run_backup(job, keep_n_versions=2)) == 1 and not orphan_trees(job) and len(calls) == 1
+	rv.ROOT_META_TROUBLE.clear()
+	assert len(the_start(job)) == 2
+	newest = versions(job)[-1]
+	assert rv.load_root_meta(newest.path).mode == mode and change_rows(newest) == [('attrib', job.monitor + '/')] and len(calls) == 2
+
+
+def test_a_root_put_back_before_the_retry_commits_an_empty_list(job, monkeypatch, poll_fast):
+	# FAILS: 0.55.8 commits an empty V2 at the first attempt (DID NOT RAISE). Q54's way, pinned from the retry on: V0, V1, Keep N 2, a chmod
+	# of the root, the record's write failing once; the root put back to the mode V1's record holds before the retry, whose roll-forward
+	# reads it as that record holds it, and commits V2 with an empty list and no line of a change
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	two_versions_and_a_chmod(job)
+	was = rv.load_root_meta(versions(job)[-1].path).mode
+	calls = failing_record_writes(monkeypatch, times=1)
+	with pytest.raises(rv.JobFailure):
+		run_backup(job, keep_n_versions=2)
+	[orphan] = orphan_trees(job)
+	assert len(calls) == 1
+	os.chmod(job.monitor, was)
+	lines = _logged_lines(monkeypatch)
+	assert len(run_backup(job, keep_n_versions=2)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
+	kept = versions(job)
+	assert [version.number for version in kept] == [1, 2] and kept[1].path == orphan
+	assert rv.load_root_meta(kept[1].path).mode == was and change_rows(kept[1]) == [] and ROOT_CHANGED not in lines
+
+
+@pytest.mark.parametrize('mark', ['clear', 'failed_write', 'failed_read'])
+def test_a_batch_whose_entry_leaves_no_row_beside_a_root_change(job, monkeypatch, poll_fast, mark):
+	# FAILS for 'clear': 0.55.8 commits an empty V2 (DID NOT RAISE); pin for 'failed_write' and 'failed_read', an empty version as on 0.55.8
+	# (C-o). V0, V1, Keep N 2, a chmod of the root, then a batch of a.txt's create whose replay finds it gone (a stand-in monitored_there()
+	# removes it at its first look at it, then answers as the real one), so it applies no row, and whose record write fails. With the job's
+	# record trouble clear, the attempt fails and the roll-forward commits as in the test of one failure. With the mark already 'failed',
+	# the batch commits an empty version with no failed attempt, whether an earlier batch with another change (b.txt's write) set it by a
+	# write that failed, or by reads of the root that failed (its look's, its commit's and record_root_meta()'s own, given no reading,
+	# a stand-in root_meta_now() answering EIO) before the reads work again
+	from tests.test_restore_lock import _logged_lines
+	store, writes = root_meta_store(monkeypatch)
+	seed_monitor(job, {'sub/f.txt': 'a', 'b.txt': 'b'})
+	run_backup(job)
+	one_file_batch(job, 0)
+	mode = a_mode_other_than(job.monitor)
+	os.chmod(job.monitor, mode)
+	calls = failing_record_writes(monkeypatch, times=1 if mark == 'clear' else None)
+	lines = _logged_lines(monkeypatch)
+	if mark != 'clear':
+		write(job, 'b.txt', 'b1')
+		with monkeypatch.context() as patched:
+			callers = failing_root_reads(patched, job, lambda caller, n: True) if mark == 'failed_read' else []
+			assert len(run_backup(job, OrderedDict([event_entry(job, 'b.txt', 'modify')]), keep_n_versions=2)) == 2
+		assert change_rows(versions(job)[-1]) == [('modify', job.monitor + '/b.txt')] and rv.load_root_meta(versions(job)[-1].path).mode != mode
+		if mark == 'failed_read':
+			assert 'record_root_meta' in callers and set(callers) <= {'do_backup', 'record_root_meta'} and calls == []
+		else:
+			assert len(calls) == 1
+		assert rv.ROOT_META_TROUBLE[(job.monitor, job.job_vault)] == 'failed'
+	gone, looks = os.path.join(job.monitor, 'a.txt'), []
+	real_there = rv.monitored_there
+	def monitored_there(path):
+		if os.path.realpath(path) == os.path.realpath(gone) and not looks:
+			looks.append(path)
+			os.remove(gone)
+		return real_there(path)
+	monkeypatch.setattr(rv, 'monitored_there', monitored_there)
+	write(job, 'a.txt', 'new')
+	before = len(calls)
+	batch = OrderedDict([event_entry(job, 'a.txt', 'create')])
+	if mark == 'clear':
+		with pytest.raises(rv.JobFailure) as failed:
+			run_backup(job, batch, keep_n_versions=2)
+		[orphan] = orphan_trees(job)
+		assert failed.value.reason == root_record_reason(job, orphan) and [version.number for version in versions(job)] == [1]
+		assert len(looks) == 1 and len(calls) == before + 1
+		assert len(run_backup(job, keep_n_versions=2)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
+		kept = versions(job)
+		assert [version.number for version in kept] == [1, 2] and kept[1].path == orphan
+		assert rv.load_root_meta(kept[1].path).mode == mode and change_rows(kept[1]) == [('attrib', job.monitor + '/')]
+		assert lines.count(ROOT_CHANGED) == 1 and lines.count(f'The metadata of {job.monitor} is kept on {orphan} again') == 1
+	else:
+		assert len(run_backup(job, batch, keep_n_versions=2)) == 2
+		kept = versions(job)
+		assert [version.number for version in kept] == [2, 3] and not orphan_trees(job)
+		assert change_rows(kept[1]) == [] and rv.load_root_meta(kept[1].path).mode != mode
+		assert len(looks) == 1 and len(calls) == before + 1 and ROOT_CHANGED not in lines
+	assert not os.path.lexists(gone) and any(line.startswith('Not tracking a.txt') for line in lines)
+	assert sum('Cannot keep the metadata' in line for line in lines) == 1
+
+
+def test_a_record_that_fails_at_the_hand_over_makes_no_version(job, monkeypatch, poll_fast):
+	# pin: p1b, as on 0.55.8. V0, V1, Keep N 2, a chmod of the root, and every write of the root's record failing (EIO): the hand-over's
+	# copy of the version before's record onto the new folder of links raises before the exchange, so the attempt makes no version, the
+	# Keep N prune having removed V0, and the folder of links is left for the scan; with the writes working, the next attempt removes it and
+	# makes the version that names the root
+	store, writes = root_meta_store(monkeypatch)
+	mode = two_versions_and_a_chmod(job)
+	stored, callers = os.setxattr, []
+	def failing(path, name, *args, **kwargs):
+		if name == rv.ROOT_META_XATTR:
+			callers.append(sys._getframe(1).f_code.co_name)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return stored(path, name, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'setxattr', failing)
+		with pytest.raises(OSError) as failed:
+			run_backup(job, keep_n_versions=2)
+	assert failed.value.errno == errno.EIO and callers == ['hand_over']
+	assert [version.number for version in versions(job)] == [1]
+	[orphan] = orphan_trees(job)
+	assert rv.is_skeleton(orphan) and os.path.isfile(os.path.join(versions(job)[0].path, 'sub', 'f.txt'))
+	assert len(run_backup(job, keep_n_versions=2)) == 2
+	kept = versions(job)
+	assert [version.number for version in kept] == [1, 2] and not orphan_trees(job)
+	assert rv.load_root_meta(kept[1].path).mode == mode and change_rows(kept[1]) == [('attrib', job.monitor + '/')]

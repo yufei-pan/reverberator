@@ -1390,23 +1390,45 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the round after 0.55.7: when the database's open fails and the job vault path is past the limit, the
   failure line says so, with the path's length in bytes and the limit.
 
-### A backup of the top folder alone whose record cannot be written makes a version that changes nothing
+### A top folder's record that cannot be written twice in a row makes a version that changes nothing
 
-- **Kind:** deferred.
-- **What the operator sees:** a backup with nothing to back up but the monitored folder's own owner, mode, times or
-  extended attributes, which its reading finds changed, prunes as every version does (the oldest version goes first under
-  Keep N Versions or a size limit, once at it), and then, when the version folder's record of the top folder cannot be written (an
-  error writing trusted.reverberator.root other than no room: EIO, a quota, say), commits a version whose change list is
-  empty: it changes nothing, its record is the version before's, and it names nothing, with the record's error line
-  (`Cannot keep the metadata of <folder> on <version folder>: <error>; ...`), said once while it lasts. At most one such
-  version each daemon run, as the check before the locks takes a job whose record could not be kept as unchanged until a
-  write of it works again (that trouble is kept in memory only, so a restart makes one more), and one more each time a write
-  that worked fails again.
-  Reasoned from the code (`do_backup()`'s prunes run before its commit writes the record), not run.
-- **Why:** found by round 0.55.7's final review (Haiku s-7 3, s-8 2, s-15 1), outside its spec's tests; a record that cannot
-  be written is a vault disk failing or full.
-- **Revisit when:** the round after 0.55.7: the record written before the prunes, or no version when it cannot be and the
-  batch has nothing else.
+- **Kind:** known limitation.
+- **What the operator sees:** a backup whose version would hold no change but the monitored folder's own owner, mode, times
+  or extended attributes (a fresh backup, not one that finishes a cut one, whose change list holds no row of any kind, its
+  reading of the folder changed, and the job's record trouble not already 'failed'), and whose record of them on the
+  version folder cannot be written (an error writing trusted.reverberator.root other than no room: EIO, a quota's EDQUOT,
+  say), fails its attempt: the record's error line (`Cannot keep the metadata of <folder> on <version folder>: <error>;
+  ...`), then a FAILED alert, `cannot write the record of <folder>'s own metadata on <version folder>
+  (trusted.reverberator.root), and the backup holds nothing else; the next attempt goes on with it`, where 0.55.8 committed
+  an empty version with that line. The first retry, 60 s later (each further failure in a row doubles the wait), rolls the
+  tree that attempt handed over forward and writes the record again. When that write fails too, the roll-forward commits as
+  0.55.8 did: a version that changes nothing, keeping the version before's record (its error line not repeated); under
+  Keep N Versions or a size limit the oldest went at the first attempt. That takes the write failing at two attempts in a
+  row while the hand-over's copy of the record worked at the first: a passing error twice, or, reasoned, a pool disk
+  refusing what staging's disk takes (an error that lasts fails at the hand-over first, with no version, as on 0.55.8; a
+  record grown past a folder's room is trimmed, not failed, as no space, E2BIG and ERANGE write it without the folder's
+  extended attributes, while a quota's EDQUOT fails it). At most one such version each daemon run, and one more each time
+  a write that worked fails twice in a row again: with the trouble mark set (kept in memory only), such a backup commits as
+  0.55.8 did. For a monitored folder that holds nothing, the failed attempt has pruned the oldest under Keep N Versions, its
+  empty tree is removed by the next scan, the retry makes no version and no failure (the trouble mark holds a backup of the
+  folder's change alone before it waits for the locks), and the folder's change waits, as in the window below, for a
+  backup with a change or a restart: the vault holds one version fewer than a run with no error, one failed attempt each
+  daemon run, no empty version. One more way to the same empty version: the folder's metadata put back to the kept record
+  before the retry; the roll-forward commits whatever it holds, an empty change list then. And, as on 0.55.8, a backup with
+  other changes whose record write fails commits its version without the folder's new owner, mode, times or extended
+  attributes, and the job's record trouble then keeps every backup of the folder's change alone from waiting for the
+  locks: its new metadata is in no version, and history shows no change of the top folder, until a later backup with a
+  change that survives its check writes the record, or a restart; a whole-job restore meanwhile gives the old metadata.
+  Run in the tests with the write stood in to fail (EIO); not seen on a real disk.
+- **Why:** failing every roll-forward too would retry the job, backed off up to once an hour, each retry a whole-tree
+  comparison and a FAILED alert, on an idle job until the write works or another change comes; the version made instead
+  is 0.55.8's, and a record that cannot be written twice is a vault disk failing. The put-back way would need a
+  roll-forward with nothing in it not to commit, and its cut tree to go: a change to every roll-forward for a change undone
+  within a retry's wait. A backup with other changes is not failed for the folder's record: that would hold back a
+  version of real changes for the top folder's metadata alone.
+- **Revisit when:** such empty versions, or a top folder's metadata missing from versions, are seen with a disk that is not
+  failing.
+- **Approved:** chief's decision, 2026-12-07 (Q54 (a)).
 
 ### A path deleted and then given new attributes in one backup is listed as an attribute change
 
