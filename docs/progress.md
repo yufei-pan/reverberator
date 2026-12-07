@@ -158,9 +158,13 @@ old place links too, and corrected the docs of that shape) built, reviewed and f
 twin step and the builder's measurements; its review made the batch's names lighter: a million deletes 0.3 MiB of peak in place of
 108 MiB) built, reviewed and fixed (4f9bf3e..ba27c59; its finding on a vault on the tree's own cloning filesystem is Q44); Task 7 (the
 crash, power-loss and pool tests) built, reviewed and fixed twice (f667358..68de124; its pool sweep over a lost database found a gap in
-the pool repair that predates P3: P22); Task 8 (the version number, 128b2de) done. Task 9 (the test VM gates and the real daemon's
-measurement; the 256-seed fuzz passed) and the final whole-branch review running (2026-12-06). Built as its own round, 0.55.8, with P20
-and P22. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
+the pool repair that predates P3: P22); Task 8 (the version number, 128b2de) done. Task 9: the real daemon's measurement is done (a
+move into a new folder costs about 0.1 MB of vault, where 0.55.7 copied 102.5 MB for a 100 MB folder; with a size limit nothing is
+pruned for it; d32ee68), the 256-seed fuzz passed, the release VM gates on 84a249b are running. The final whole-branch review (2026-12-06):
+ready to merge once those gates pass, no behaviour or test finding; its wordings applied (5ee2241, and the old-place clauses out until
+Q45). Next: the VM gates; the merge and roll-out on the user's pick; after the deploy, the cold figure from the live backups (the replay
+time of the first linked move against the same job's latest like copy before it, spec section 9), recorded in this row. Built as its own
+round, 0.55.8, with P20 and P22. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
 page that a compare sees).
 Behind it: 2026-11-12, "continue next phase please" and the pick "Fixes + lightness, one round (Recommended)", offered
@@ -296,7 +300,8 @@ put the links back. The round 19 spec's section 5 says the repair renames the sk
 (the main session's call: a wrong result in an older version, fixed where it starts, by renaming the skeleton in on each disk where the
 version's name holds nothing or an empty folder; that removes the state whether the database is kept or lost, so no limitation),
 reviewed and fixed twice (bdf856e..84a249b; the rounds also made the repair's looks take a failure for an error, not an absence); the
-VM's full pool cut sweep 0 wrong in every shape, that one 0 of 1,666. Next: released with 0.55.8. Behind it: the goal (a version holds what it backed up); "Support
+VM's full pool cut sweep 0 wrong in every shape on bdf856e (that one 0 of 1,666), and again on the tip in the release gates. Next:
+released with 0.55.8. Behind it: the goal (a version holds what it backed up); "Support
 pools with a limitation" (2026-11-04).
 
 ## Questions waiting for the user
@@ -354,6 +359,17 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   unsure, a copy" argues against); (c) clone in that layout instead of linking (gives back the size limit's charge for blocks a
   clone does not take, and an inode a file). What waits: that sentence only; the build goes on. The user's words it bears on: "as
   light and as fast as possible" (2026-11-03).
+- **Q45.** Two things a move into its own old place does that the approved entry "A move into its own old place can be copied
+  whole" (2026-10-29) does not say (round 0.55.8, P3's Task 5, seen on the real watcher; 0.55.7 does the same): (1) in the swap
+  shape (`mv site site.old; mv site.new site; mv site.old site/old`), when the replacing folder was made in that batch, the batch
+  reaches the backup as that folder's create, and both folders are copied with no warning; (2) a batch taken between the renames
+  can copy the entry whole, with or without the warning, or rename it. The result is right either way. (The mkdir shape, which the
+  entry said logs a warning and is copied, arrives as a delete with no warning and is linked from 0.55.8: written, as it narrows
+  the entry.) Options: (a) recommended: widen the entry and README's two lines on it by these two clauses (written and reviewed in
+  Task 5, taken out on 2026-12-06 until this answer); (b) a warning for (1): the batch holds only the folder's create, as the
+  watcher drops the events inside a folder made in the batch, so the replay would need a new look to tell the move it hides;
+  (c) leave them out (the docs then say less than the code). What waits: those two clauses only. The user's words it narrows:
+  "One warning, copy (Recommended)" (2026-10-29), for the warning.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
