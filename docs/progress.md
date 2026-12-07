@@ -157,8 +157,9 @@ batches link what the spec says; its review moved the batch's names to every bat
 old place links too, and corrected the docs of that shape) built, reviewed and fixed twice (715d1f7..4fbb276); Task 6 (the fuzz's
 twin step and the builder's measurements; its review made the batch's names lighter: a million deletes 0.3 MiB of peak in place of
 108 MiB) built, reviewed and fixed (4f9bf3e..ba27c59; its finding on a vault on the tree's own cloning filesystem is Q44); Task 7 (the
-crash, power-loss and pool tests) building. Built as its
-own round, 0.55.8, with P20. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
+crash, power-loss and pool tests) built, reviewed and fixed twice (f667358..68de124; its pool sweep over a lost database found a gap in
+the pool repair that predates P3: P22). Next: P22, then Task 8 (the version number), Task 9 (the test VM gates) and the final review.
+Built as its own round, 0.55.8, with P20 and P22. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
 page that a compare sees).
 Behind it: 2026-11-12, "continue next phase please" and the pick "Fixes + lightness, one round (Recommended)", offered
@@ -284,6 +285,17 @@ every disk at the pool's longest length). Merged into `r0558` (b4d030d, 2026-12-
 released with 0.55.8 (the main session's call; the release's test VM gate runs the line's last text); Q43 asks about three narrow
 cases it does not cover. Behind it: the user's answer 2026-12-05 (through chief),
 "do the recommended option"; "Support pools with a limitation" (2026-11-04).
+
+**P22. The pool repair renames a hand-over's skeleton in on each disk.** Source: P3's Task 7 (round 0.55.8, 2026-12-06). The pool cut
+sweep's lost-database shape, run in full in the test VM, left 6 of 1,666 runs wrong, each killed at the hand-over's rename of the
+skeleton into the version before (done on one disk, not on the other) with the database lost: the version before missing entries, its
+forward links leading nowhere, with no error; 0.55.7's daemon does the same. The cause, by reading: the scan's repair renames a skeleton
+in only where the version's name is free through the pool, and the other disk's part answers for it; with the database kept, its rows
+put the links back. The round 19 spec's section 5 says the repair renames the skeleton in. State: building on `r0558` as its own change
+(the main session's call: a wrong result in an older version, fixed where it starts, by renaming the skeleton in on each disk where the
+version's name is free; that removes the state whether the database is kept or lost, so no limitation). Next: its review and the
+VM's full sweep of that shape (0 wrong), then released with 0.55.8. Behind it: the goal (a version holds what it backed up); "Support
+pools with a limitation" (2026-11-04).
 
 ## Questions waiting for the user
 
