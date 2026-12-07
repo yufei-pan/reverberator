@@ -8,6 +8,7 @@ import time
 import pytest
 import reverberator as rv
 from tests.harness import a_mode_other_than, change_list_of, committed_versions, deep_tree, listed_folder, on_folder_open, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_rule
+from tests.test_history import hist, moves
 
 pytestmark = pytest.mark.inotify
 
@@ -412,6 +413,22 @@ def test_a_file_moved_into_a_new_folder_leaves_only_its_new_place(job, poll_fast
 	version = run_backup(job, rv.change_events_to_backup_entries(batch, job.monitor), touched=rv.touched_scopes(batch, job.monitor))[-1]
 	assert not os.path.lexists(os.path.join(version, 'a.txt'))
 	assert open(os.path.join(version, 'd', 'a.txt')).read() == 'a'
+
+
+def test_an_attrib_after_a_move_through_the_real_watcher_reads_as_the_move(job, poll_fast):
+	# FAILS: mv e d; chmod d/f in one batch of the real watcher: a move within the tree keeps the folder's own watch (move_watches()), so the
+	# chmod of d/f comes on it and reaches the batch beside the move, and 0.55.8's history of d/f read the row's 'attrib' over the move that
+	# brought e/f there
+	seed_monitor(job, {'e/f': 'f', 'keep.txt': 'k'})
+	os.chmod(os.path.join(job.monitor, 'e', 'f'), 0o644)
+	run_backup(job)
+	with _quiet_watch(job) as (to_process, lock, flag):
+		os.rename(os.path.join(job.monitor, 'e'), os.path.join(job.monitor, 'd'))
+		os.chmod(os.path.join(job.monitor, 'd', 'f'), 0o600)
+		batch = taken(to_process, lock, flag)
+	assert ('attrib', 'd/f') in rels(job, batch)
+	run_backup(job, rv.change_events_to_backup_entries(batch, job.monitor), touched=rv.touched_scopes(batch, job.monitor))
+	assert moves(hist(job, 'd/f')) == [(1, 'move', f'{job.monitor}/e/f')]
 
 
 def test_a_move_out_that_is_the_last_event_lands_in_its_batch(job, tmp_path, poll_fast):

@@ -18578,9 +18578,14 @@ def held_event(changes:PathChanges, walked:Walked, held_before:bool) -> tuple:
 	'''
 	(event, source) for a version that holds a path and changed it: its change list row's event when that fits a path
 	the version holds; else a move when a move took the entry there; else a creation when the version below lacked it, or
-	'changed'. A link that leads nowhere or cannot be read is 'changed' unless its row says more.
+	'changed'. A link that leads nowhere or cannot be read is 'changed' unless its row says more. An attrib row of an entry
+	that a move brought there in the same version (mv e d, then a chmod of d/f or of a folder in d) reads as that move,
+	from where it came: the row says what the batch applied to the entry, not how it arrived. A folder's history reads
+	its own row so too.
 	'''
 	row = changes.row
+	if row is not None and row.event == 'attrib' and changes.moved_from is not None:
+		return 'move', changes.moved_from
 	if row is not None and row.event in ('create', 'modify', 'attrib', 'move'):
 		return row.event, changes.moved_from if row.event == 'move' else None
 	if walked.kind in ('dangling', 'unreadable'):

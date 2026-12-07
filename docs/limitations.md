@@ -1430,18 +1430,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   failing.
 - **Approved:** chief's decision, 2026-12-07 (Q54 (a)).
 
-### A path deleted and then given new attributes in one backup is listed as an attribute change
-
-- **Kind:** deferred.
-- **What the operator sees:** when one backup's events delete a path and then change its attributes (a folder replaced by
-  one moved in from outside the monitored tree, then a chmod of a file in it, say), the version's change list, and so
-  `history`, name that path's change as an attribute change ('attrib'), though its contents may have changed with it. The
-  version itself holds what the tree holds: the new folder is copied whole. 0.55.6 did the same. Read from the code (the
-  batch's collapse, `change_events_to_backup_entries()`, drops a delete an attrib follows), not run.
-- **Why:** found by round 0.55.7's build (Task 7's re-read, O1) and its final review (F4); a history label, no wrong
-  version.
-- **Revisit when:** the round after 0.55.7: the collapse makes such an attrib a modify.
-
 ### Files under a folder that could not be listed wait for a full comparison once it can be
 
 - **Kind:** deferred.

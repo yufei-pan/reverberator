@@ -113,6 +113,75 @@ def test_attribute_change_is_listed(job):
 	assert rows[0].size == 1
 
 
+def e_moved_to_d(job, tree):
+	'''V0 of tree (e/f among it, mode 0644, and e mode 0755), then in the monitored tree rm -rf d (where tree has it) and mv e d.'''
+	seed_monitor(job, tree)
+	os.chmod(os.path.join(job.monitor, 'e', 'f'), 0o644)
+	os.chmod(os.path.join(job.monitor, 'e'), 0o755)
+	run_backup(job)
+	d = os.path.join(job.monitor, 'd')
+	if os.path.lexists(d):
+		shutil.rmtree(d)
+	os.rename(os.path.join(job.monitor, 'e'), d)
+
+
+@pytest.mark.parametrize('only_sync_attributes', [True, False])
+def test_an_attrib_after_a_folder_replaced_by_a_move_reads_as_the_move(job, only_sync_attributes):
+	# FAILS: p3b (rm -rf d; mv e d; chmod d/f as raw events through the real backup): 0.55.8 reads 'attrib'. The collapse drops the deletes
+	# the move replaced, so the list holds the move of d/ from e/ and the attrib of d/f, and history took the row's attrib over the move that
+	# brought e/f there, though d/f holds e/f's contents
+	e_moved_to_d(job, {'d/f': 'old', 'e/f': 'new'})
+	os.chmod(os.path.join(job.monitor, 'd', 'f'), 0o600)
+	backup_events(job, [(False, 'delete', 'd/f', None), (True, 'delete', 'd', None), (True, 'move', 'd', 'e'), (False, 'attrib', 'd/f', None)],
+		only_sync_attributes=only_sync_attributes)
+	assert ('attrib', f'{job.monitor}/d/f') in listed_rows(job)
+	assert moves(hist(job, 'd/f')) == [(1, 'move', f'{job.monitor}/e/f'), (0, 'oldest', None)]
+	v0, v1 = versions(job)
+	held = os.path.join(v1.path, 'd', 'f')
+	assert open(held).read() == 'new' and os.stat(held).st_mode & 0o7777 == 0o600
+	assert open(os.path.join(v0.path, 'd', 'f')).read() == 'old'
+
+
+def test_an_attrib_after_a_move_reads_as_the_move(job):
+	# FAILS: p3c (mv e d; chmod d/f as raw events through the real backup): 0.55.8 reads 'attrib', the row's, over the move that brought e/f
+	# to d/f in the same version
+	e_moved_to_d(job, {'e/f': 'f', 'keep': 'k'})
+	os.chmod(os.path.join(job.monitor, 'd', 'f'), 0o600)
+	backup_events(job, [(True, 'move', 'd', 'e'), (False, 'attrib', 'd/f', None)])
+	assert ('attrib', f'{job.monitor}/d/f') in listed_rows(job)
+	assert moves(hist(job, 'd/f')) == [(1, 'move', f'{job.monitor}/e/f')]
+
+
+def test_a_folders_attrib_beside_its_move_reads_as_the_move(job):
+	# pin: mv e d; chmod d in one batch (the parent's named event): the collapse folds the folder's attrib into its move, so the list holds
+	# the move of d/ alone, and the folder d reads 'move' from e on 0.55.8 too
+	e_moved_to_d(job, {'e/f': 'f', 'keep': 'k'})
+	os.chmod(os.path.join(job.monitor, 'd'), 0o700)
+	backup_events(job, [(True, 'move', 'd', 'e'), (True, 'attrib', 'd', None)])
+	assert listed_rows(job) == [('move', f'{job.monitor}/d/')]
+	assert moves(folder_hist(job, 'd')) == [(1, 'move', f'{job.monitor}/e')]
+
+
+def test_an_attrib_of_a_folder_its_parents_move_brought_reads_as_the_move(job):
+	# FAILS: mv e d; chmod d/s (s a folder) as raw events through the real backup: the list holds the move of d/ from e/ and the attrib of
+	# d/s/, and 0.55.8's history of the folder d/s read the row's 'attrib' over the move that brought e/s there
+	e_moved_to_d(job, {'e/f': 'f', 'e/s/g': 'g', 'keep': 'k'})
+	os.chmod(os.path.join(job.monitor, 'd', 's'), 0o700)
+	backup_events(job, [(True, 'move', 'd', 'e'), (True, 'attrib', 'd/s', None)])
+	assert ('attrib', f'{job.monitor}/d/s/') in listed_rows(job)
+	assert moves(folder_hist(job, 'd/s')) == [(1, 'move', f'{job.monitor}/e/s')]
+
+
+def test_an_append_after_a_move_stays_a_modify(job):
+	# pin: mv e d, then an append to d/f, in one batch: the list's modify of d/f is what history reads, though a move brought the file there
+	e_moved_to_d(job, {'e/f': 'f', 'keep': 'k'})
+	with open(os.path.join(job.monitor, 'd', 'f'), 'a') as f:
+		f.write('+')
+	backup_events(job, [(True, 'move', 'd', 'e'), (False, 'modify', 'd/f', None)])
+	assert ('modify', f'{job.monitor}/d/f') in listed_rows(job)
+	assert moves(hist(job, 'd/f')) == [(1, 'modify', None)]
+
+
 def test_oldest_kept_copy(job):
 	seed_monitor(job, {'a.txt': 'a', 'keep.txt': 'k'})
 	run_backup(job)
