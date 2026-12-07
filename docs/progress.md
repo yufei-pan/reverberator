@@ -95,7 +95,7 @@ and their re-reads are done (to dba36a9). The round is built and gated: the whol
 VM as root it passes, with the pool, crash and power-loss runs (the record: `docs/progress/r0557.md`). Q33 to Q36 and Q38 are decided
 (chief's decisions, 2026-12-05: Closed); their entries are written on `r0557` and reach main before the push. Q40 answered (the
 user, 2026-12-05: Closed): rolling out by the runbook. Q39 answered (a): its fix is P20. The build's questions Q28 to Q32 are decided (chief's
-decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: P3's build as its own round (0.55.8, built and gated 2026-12-06; its roll-out is Q46), then the
+decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: P3's build as its own round (0.55.8, built and gated 2026-12-06; merged into main 2026-12-06 on Q46 (a), live at the user's restart), then the
 entries naming the round after 0.55.7 (P19's fixes among them) as round 0.55.9: its spec (`specs/2026-12-06-r0559-design.md`,
 2026-12-06) is written from a check of each of its thirteen entries against 0.55.8's code (most probed in the container; the pool
 restore's cause run in the test VM), checked by a fresh agent with six second opinions and revised (9e0420c, 0f4dbb2); a re-read of
@@ -165,7 +165,7 @@ the pool repair that predates P3: P22); Task 8 (the version number, 128b2de) don
 move into a new folder costs about 0.1 MB of vault, where 0.55.7 copied 102.5 MB for a 100 MB folder; with a size limit nothing is
 pruned for it; d32ee68), the 256-seed fuzz passed, the release VM gates on 84a249b pass (2026-12-06). The final whole-branch review (2026-12-06):
 ready to merge (its condition, those gates, met), no behaviour or test finding; its wordings applied (5ee2241, 437daee and after: the clauses of
-unapproved limits out until their questions are answered: Q43 open; Q45 decided and written). Next: the merge and roll-out on the user's pick (Q46); after the deploy, the cold figure from the live backups (the replay
+unapproved limits out until their questions are answered: Q43 open; Q45 decided and written). Merged into main on the user's pick (Q46 (a), 2026-12-06); next: the user's restart, its health check, the push; after the deploy, the cold figure from the live backups (the replay
 time of the first linked move against the same job's latest like copy before it, spec section 9), recorded in this row. Built as its own
 round, 0.55.8, with P20 and P22. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
@@ -289,8 +289,8 @@ a short enough path (about 14 lines), with a known-limitation entry and a README
 the same length. State: built on its own branch `q39` (worktree `.worktrees/q39`, from main 3c95127) and reviewed: its first review moved the
 stop before the prunes and the hand-over (nothing is written while stopped) and gave the count its own stored key; a VM run on a
 real pool shows the stop and the way out (18 of 18); four fix rounds in all, each re-read (the last two wording, and the line naming
-every disk at the pool's longest length). Merged into `r0558` (b4d030d, 2026-12-06; the whole suite there matches the base). Next:
-released with 0.55.8 (the main session's call; the release's test VM gate runs the line's last text); Q43 asks about three narrow
+every disk at the pool's longest length). Merged into `r0558` (b4d030d, 2026-12-06; the whole suite there matches the base). Merged
+into main with 0.55.8 (Q46 (a), 2026-12-06; the release's test VM gate ran the line's last text), live at the user's restart; Q43 asks about three narrow
 cases it does not cover. Behind it: the user's answer 2026-12-05 (through chief),
 "do the recommended option"; "Support pools with a limitation" (2026-11-04).
 
@@ -303,8 +303,8 @@ put the links back. The round 19 spec's section 5 says the repair renames the sk
 (the main session's call: a wrong result in an older version, fixed where it starts, by renaming the skeleton in on each disk where the
 version's name holds nothing or an empty folder; that removes the state whether the database is kept or lost, so no limitation),
 reviewed and fixed twice (bdf856e..84a249b; the rounds also made the repair's looks take a failure for an error, not an absence); the
-VM's full pool cut sweep 0 wrong in every shape on bdf856e (that one 0 of 1,666), and on the tip in the release gates (84a249b). Next:
-released with 0.55.8. Behind it: the goal (a version holds what it backed up); "Support
+VM's full pool cut sweep 0 wrong in every shape on bdf856e (that one 0 of 1,666), and on the tip in the release gates (84a249b). Merged
+into main with 0.55.8 (Q46 (a), 2026-12-06), live at the user's restart. Behind it: the goal (a version holds what it backed up); "Support
 pools with a limitation" (2026-11-04).
 
 ## Questions waiting for the user
@@ -362,23 +362,6 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   unsure, a copy" argues against); (c) clone in that layout instead of linking (gives back the size limit's charge for blocks a
   clone does not take, and an inode a file). What waits: that sentence only; the build goes on. The user's words it bears on: "as
   light and as fast as possible" (2026-11-03).
-- **Q46.** Roll out 0.55.8 (P3, P20, P22; branch `r0558`, built and gated 2026-12-06): the whole suite in the container matches
-  main's; in the test VM as root it passes (the pool cut module runs alone, as its gate asks: every shape 0 wrong; the crash and
-  power-loss sweeps full; one memory test, unchanged since 0.55, failed once under the full run's load and passed alone); the final
-  whole-branch review: ready to merge. 0.55.7 is merged on main and not yet running: the live service runs 0.55.6 until the restart
-  Q40 decided ("do the recommended option", 2026-12-05: roll out 0.55.7 now by the runbook), which is the user's own step (the
-  agent's restart was refused on 2026-12-05). Options: (a) recommended: merge `r0558` into main now (a fast-forward), so that one
-  restart brings 0.55.8 live, 0.55.7's changes with it; then the health check, the scrub of the new commits, the push on chief's
-  OK, and the cold figure from the first linked move (P3's row); (b) restart onto 0.55.7 first and let it run a day, then merge
-  0.55.8 and restart again (two restarts; a problem then points at one round); (c) hold 0.55.8. Under (a), 0.55.7 never runs alone,
-  which narrows Q40's answer. The main session's calls in the round, to confirm or reverse (their reasons are in the round's records):
-  P22 built in the round as a fix at its source, not a limitation, its empty-folder case included; a batch's names built for any
-  batch that deletes (so a folder moved into its own old place in a delete-only batch links too); the entry "A move into its own old
-  place can be copied whole" narrowed to what the code does (the mkdir shape arrives as a delete and is linked); the entry "A manifest
-  lost after a cut, on a pool" saying what the test VM's run showed in place of "reasoned, not run"; Q25 (a)'s widening of "Size
-  estimates leave out a version's own small blocks" written (chief's decision, 2026-11-24); the measured cost of a linked move (0.10
-  to 0.106 MB for 100 MB of 1,000 files, a block over the expected "under 0.1 MB"); the log line's "Reused 1 files" kept as the spec
-  fixes it; the version number 0.55.8 (Task 8 made by the main session). What waits: the merge and the roll-out.
 - Round 0.55.9's questions, Q47 to Q54, from its spec: none holds the build (each section's fix is built either way; an
   answer (a) writes only text; (b) or (c) adds to that section's build, and Q54 (b) drops its section's bound instead).
 - **Q47.** A file restore killed, or cut by a power cut, during its copy leaves its partial file. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, 2026-12-06; its section numbers below)
@@ -570,6 +553,13 @@ Kept so they are not lost; none is planned until the user picks it.
   - P18, lines for the shared lessons file: written in `docs/lessons.md` and in the shared file's own repo, where they
     stay (the user's pick 2026-11-26, through chief, "The session's own call (Recommended)", for who decides a new
     shared line).
+- Q46, roll out 0.55.8 (P3, P20, P22; branch `r0558`): (a), one restart: main fast-forwarded to `r0558` (2026-12-06 22:02 PST, the rule
+  file backed up first), so the user's one restart brings 0.55.8 live with 0.55.7's changes; 0.55.7 never runs alone, which narrows
+  Q40's answer; then the health check, the scrub of the new commits, the push on chief's OK, and the cold figure (P3's row). The
+  user's answer 2026-12-06 about 21:58 PST (through chief, a dialog pick), "One restart, 0.55.8 (Recommended)", offered with their
+  "do the recommended option" of 2026-12-05 quoted. The main session's calls the question listed (P22 built in the round with its
+  empty-folder case; a batch's names for any batch that deletes; the narrowed "A move into its own old place can be copied whole"; the
+  pool manifest entry's run text; Q25 (a)'s widening; the measured cost of a linked move; "Reused 1 files"; the version number) stand.
 - Q45, a move into its own old place when a batch is taken between its renames (round 0.55.8, P3's Task 5: the batch can copy
   the entry whole with either warning, or rename it; the result is right): (a), the approved entry "A move into its own old place
   can be copied whole" and README's lines 19 and 45 widened by that clause, a known limitation, its "Revisit when" kept; chief's
