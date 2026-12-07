@@ -99,8 +99,10 @@ answered (a): its fix is P20 (released in 0.55.8). The build's questions Q28 to 
 decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: P3's build as its own round (0.55.8, released 2026-12-06 with 0.55.7's changes, Q46 (a)), then the
 entries naming the round after 0.55.7 (P19's fixes among them) as round 0.55.9: its spec (`specs/2026-12-06-r0559-design.md`,
 2026-12-06) is written from a check of each of its thirteen entries against 0.55.8's code (most probed in the container; the pool
-restore's cause run in the test VM), checked by a fresh agent with six second opinions and revised (9e0420c, 0f4dbb2); a re-read of
-the revision next, then the plan. Its questions are Q47 to Q54 below; it is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+restore's cause run in the test VM), checked by a fresh agent with six second opinions and revised twice (9e0420c, 0f4dbb2, 38bca53, each
+revision re-read); the findings of both rounds kept landing in two parts (§5, names longer than the vault takes; §11, what a
+batch could not read), so a fresh design check of those two parts runs (the agent rules' step back), then their revision, a
+re-read, and the plan. Its questions are Q47 to Q54 below; it is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -348,34 +350,50 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     file for a symlink, which needs a route of its own: about 20 to 30 lines for this one case. A folder restore's marker covers
     it already.
   - **Revisit when:** such a file is found after a kill, or something kills file restores.
-  - **Options:** (a) Recommended: a known limitation, "A file restore killed during its copy leaves its partial copy", and a
-    README line where line 70 went, saying to remove the file by hand. (b) The restore makes the partial file itself, named from
-    its target (a form `PARTIAL_COPY_NAME` reads), under an exclusive flock while cp writes; a later restore that gets the lock
-    without waiting replaces a dead run's file, else it refuses; a symlink needs its own route; one more open and flock per file
-    restore; NFS, which cannot flock, no better kept apart than for a folder restore.
-  - **What waits on it:** the entry and that README line; nothing of a kill is written until then.
+  - **Options:** (a) Recommended: a known limitation, "A file restore killed during its copy leaves its partial copy", and README
+    line 70, which §12 narrows to the kill, as its line (remove the file by hand). (b) The restore makes the partial file itself,
+    named from its target (a form `PARTIAL_COPY_NAME` reads), under an exclusive flock while cp writes; a later restore that gets
+    the lock without waiting replaces a dead run's file, else it refuses; a symlink needs its own route; one more open and flock
+    per file restore; NFS, which cannot flock, no better kept apart than for a folder restore.
+  - **What waits on it:** the entry, and line 70's "a known limit"; until then line 70 says the kill as the deferred entry did.
   - **The user's words:** the deferral's plan named only the stop ("a file restore's stop discards its own partial file"), so (a)
     drops nothing it held, though the deferred entry, which "Fixes round (Recommended)" (2026-11-14) put in this round, named a
     kill and a power cut too. It bears on "easy browse / restore" (2026-11-04).
-- **Q48.** A vault whose reported name limit is not its real one. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, 2026-12-06; its section numbers below)
+- **Q48.** A vault whose reported name limit is not its real one, or falls. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, 2026-12-06; its section numbers below)
   - **What the operator sees:** from this round a name is judged against the limit the vault's filesystem reports, in bytes (spec §5).
-    Where that report is wrong (reasoned from the drivers, not run; E1 prints the pool's and exFAT's figures): (i) a vault that
-    holds more than it reports, as one counting names in UTF-16 units can (NTFS through ntfs3 or ntfs-3g, exFAT, vfat with utf8,
-    hfsplus, jfs, udf): on one reporting 255, a name of 256 to 765 bytes (86 to 255 CJK characters) is left out with its NOT
-    BACKED UP line, where 0.55.8 backs it up (only a tree that itself takes such names meets it); (ii) one reporting more than
-    it takes, or a FUSE vault reporting 0: a longer name fails every attempt, as on 0.55.8.
-  - **Why not fix it:** the exact answer is the disk's own, and on a pool it can differ by disk: a probe in staging asks only
-    staging's disk (why `link_refused_by_vault()` stays off pools). So (b) is exact off a pool only, at a mkdir and an rmdir per
-    such name per batch, and leaves (ii). Not fixing keeps a regression for (i): 0.55.8 backs such names up, this round leaves
-    them out with a line that alerts. No version is wrong.
-  - **Revisit when:** someone backs up such names onto a vault of one of those filesystems.
-  - **Options:** (a) Recommended: a known limitation, a clause in "A symlink or a path the vault can't hold is left out", and
-    README line 23's clause gains "a vault counting names in UTF-16 units (NTFS, exFAT) can hold longer ones, which are left out
-    too". (b) For a name past the reported limit, make and remove a folder of that name in staging, as `link_refused_by_vault()`
-    does for a link's text: (i) exact off a pool; on a pool, and (ii), unchanged.
-  - **What waits on it:** that clause and README line 23's.
+    Where that report is wrong or falls (reasoned from the drivers and the code, not run; E1 prints the pool's and exFAT's
+    figures): (i) a vault that holds more than it reports, as one counting names in UTF-16 units can (NTFS through ntfs3 or
+    ntfs-3g, exFAT, vfat with utf8, hfsplus, jfs, udf): on one reporting 255, a name past 255 bytes and within 255 UTF-16 units
+    (up to 765 bytes of three-byte characters such as CJK; 86 CJK characters are 258 bytes, and 256 or 257 bytes take mixed
+    characters) is left out with its NOT BACKED UP line, where 0.55.8 backs it up (only a tree that itself takes such names meets
+    it); (ii) one reporting more than it takes, or a FUSE vault reporting 0: a longer name fails every attempt, as on 0.55.8;
+    (iii) a disk with a shorter limit joining a pool whose versions hold longer names: the pool reports the shorter limit, and a
+    change to such a name the newest version holds, or its delete, is not backed up, with its line ending `this version keeps it`:
+    the next version keeps its last copy (it reads as before the change, or still there after the delete), and a move copies it
+    where its new name fits and keeps the old place. Each batch that meets one says so; nothing fails, older versions read as
+    before. On 0.55.8 a record of such a name that lands on that disk can fail every attempt.
+  - **Why not fix it:** (i) and (ii): the exact answer is the disk's own, and on a pool it can differ by disk: a probe in staging
+    asks only staging's disk (why `link_refused_by_vault()` stays off pools). So (b) is exact off a pool only, at a mkdir and an
+    rmdir per such name per batch, and leaves (ii). Not fixing keeps a regression for (i): 0.55.8 backs such names up, this
+    round leaves them out with a line that alerts. (iii): nothing records the limit the versions were written under, so a fall
+    is not seen as one; (c) records it, but stops the job's backups while that disk stays, where (a) backs up everything else and
+    names each entry it keeps. The rules count a wrong result always worth fixing; here each kept copy is named at every batch
+    that meets it, as the approved entry does for an entry a version holds past the path limit. No version is wrong unnamed.
+  - **Revisit when:** someone backs up such names onto a vault of one of those filesystems, or a pool gains a disk with a shorter
+    name limit.
+  - **Options:** (a) Recommended: a known limitation, a clause in "A symlink or a path the vault can't hold is left out" for (i)
+    to (iii), and README line 23's clause gains "a vault counting names in UTF-16 units (NTFS, exFAT) can hold longer ones, which
+    are left out too". (b) For (i), a name past the reported limit makes and removes a folder of that name in staging, as
+    `link_refused_by_vault()` does for a link's text: exact off a pool; on a pool, and (ii), unchanged. (c) For (iii), the growth
+    trigger counts the name limit as it counts a pool's surplus (Q39 (a)): each version commit records the limit it judged by (one
+    key in the vault database beside `rule_count`, which older releases pass over); a batch finding it lower looks once at the
+    newest version's rows for a name past it, and while one is there every backup that would make a version fails before it
+    writes, naming the first such entry and the limit (P20's stop, for names), until that disk leaves the pool. One comparison a
+    batch; at a fall, one pass over the version's paths; about 30 to 50 lines, not prototyped.
+  - **What waits on it:** that clause and README line 23's; under (c), §5's trigger and stop.
   - **The user's words it narrows:** "Accept: leave it out, warn (Recommended)" (2026-11-09), as (i) leaves out what the vault
-    could hold.
+    could hold, and (iii) keeps a held entry's last copy rather than leaving it out; (c) would widen P20's stop (Q39 (a), the
+    user's answer through chief, 2026-12-05: "do the recommended option") to names.
 - **Q49.** A held folder moved back whose listed names all drop out still makes a version. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, 2026-12-06; its section numbers below)
   - **What the operator sees:** from this round the check lists a folder the version holds before counting it a change (spec §9). One
     moved out and back, its metadata unchanged, every listed name of which drops out (each unreadable), still counts as a change
@@ -399,14 +417,19 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     inode and copies), and a rename a symlink into the hidden folder.
   - **Why not fix it:** on 2.42.0 the mode aborts the pool inside mergerfs's call, never making a symlink, and no check of ours
     runs there. A symlink needs a future mergerfs that fixes the abort; then (c) fixes the link side. It takes an operator
-    changing a live pool's option during a backup.
+    changing a live pool's option during a backup. On a fixed mergerfs the link side is a wrong version with no line, which the
+    rules count always worth fixing; (a) is still recommended as on the mergerfs in use no symlink is made, so no version can be
+    wrong there, and (c) is built when one is (Revisit when).
   - **Revisit when:** a mergerfs release fixes the abort (then build (c)), or a vault is put on a path-preserving pool.
-  - **Options:** (a) Recommended: a known limitation, an entry and a README clause. (b) The step's pool checks (the guard's
-    once-a-second poll, each sync) also read the options for the guard's job vault: the window narrows to about a second, at two
-    getxattrs per check. (c) Also compare each record link's inode with its source, as `link_kept()` does: the link side closes
-    on a fixed mergerfs, at two lstats per record on a pool; the rename side and 2.42.0's abort stay.
+  - **Options:** (a) Recommended: a known limitation, "### A symlink mode set on a vault's pool during a backup breaks the pool",
+    and a clause in README line 64 (which §1 and §2 rewrite). (b) The step's pool checks (the guard's once-a-second poll, each
+    sync) also read the options for the guard's job vault: the window narrows to about a second, at two getxattrs per check.
+    (c) Also compare each record link's inode with its source, as `link_kept()` does: the link side closes on a fixed mergerfs,
+    at two lstats per record on a pool. The rename side and 2.42.0's abort stay: on a fixed mergerfs a move's rename across disks
+    would leave the version's target a symlink into `.mergerfs_rename_exdev/`, which the batch's verification, comparing the
+    target with the tree, copies over (reasoned), and the moved inode stays in that folder for good.
   - **What waits on it:** the entry and the README clause.
-  - **The user's words it narrows:** "Support pools with a limitation" (2026-11-04).
+  - **The user's words:** it narrows none: it is one more limitation under "Support pools with a limitation" (2026-11-04).
 - **Q51.** On kernels before 6.8, commands still do not see a disk out of a pool's list. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, 2026-12-06; its section numbers below)
   - **What the operator sees:** before 6.8 the daemon keeps its record of each pool mount's disks in memory only and writes no
     pool-disks.json, so history and restore (spec §4 reads that file) read the pool without such a disk and say nothing, as on 0.55.8.
@@ -415,10 +438,11 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     id; 0.55.7's Q21); a file for commands only would hold the last run's record after a restart, until the daemon's first look
     rewrote it.
   - **Revisit when:** reverberator runs on an older kernel.
-  - **Options:** (a) Recommended: a clause in the approved entry "Kernels before 6.8 and the pool check", and README line 128
-    gains "(from kernel 6.8; before it, a disk out of the list is not seen)". (b) The daemon writes the file on such kernels too,
-    for commands only, its start not loading it (a restart is the way out there): a few lines; after a restart the file holds the
-    last run's record until the first look rewrites it.
+  - **Options:** (a) Recommended: a clause in the approved entry "Kernels before 6.8 and the pool check", and README line 128's
+    clause "from kernel 6.8; before it a disk out of the list is not seen" (in §4's text for that line). (b) The daemon writes the
+    file on such kernels too, for commands only, its start not loading it, so a restart of reverberator, the way out its texts
+    name there, still empties its record: a few lines. Right after such a restart, until the daemon's first look at the pool
+    rewrites the file, a command reads the last run's record, and warns (exit 1) of a disk that restart let go of.
   - **What waits on it:** that clause and README line 128's; Q42's fourth clause widens the same entry, written together.
   - **The user's words:** none narrowed. It widens the entry approved on 2026-10-26 ("Known limitation (Recommended)"), widened
     since by chief's decisions (Q21 (a), 2026-11-22; Q34 (a), 2026-12-05).
@@ -440,40 +464,46 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   - **The user's words:** it widens the entry approved on 2026-11-13 ("Accept it (Recommended)"); "Fixes round (Recommended)"
     (2026-11-14) put the deferred entry, which named this last flush, in this round; the fix names the disk but cannot flush it.
 - **Q53.** A folder that stays unwatched: files written in it wait for a backup. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, 2026-12-06; its section numbers below)
-  - **What the operator sees:** a folder the watcher could not walk (unreadable, or its watch failed, at the inotify watch limit
-    say) raises no event for what is written in it. From this round a chmod of it, or the first backup of any change after it is
-    readable again, has it watched again (spec §11 (b)); until then, files written there wait for that backup or the next full
-    comparison (the next start, a failed attempt, or the Full Comparison Interval, off by default), and the matched time holds. A
-    folder whose watch failed for want of watches stays unwatched while the limit holds, as on 0.55.8. The files are backed up late,
-    not lost.
+  - **What the operator sees:** a folder the watcher could not walk or watch (unreadable, or its watch failed, at the inotify
+    watch limit say) raises no event for what is written in it. From this round every batch tries it again and, once it is
+    readable and its watch works, walks it and scans it (spec §11), so files written there are taken at the first batch of any change.
+    On an otherwise idle tree, files written there before that batch wait for it or for the next full comparison (the next start,
+    a failed attempt, or the Full Comparison Interval, off by default), and the matched time holds. A folder whose watch keeps
+    failing for want of watches stays unwatched while the limit holds (one add_watch a batch): files written there wait for the
+    next full comparison, as on 0.55.8. The files are backed up late, not lost.
   - **Why not fix it:** the watcher would have to try its unwatched folders on a timer of its own, which costs for as long as a
     folder stays unreadable (a root-owned folder under a monitored home, for good), against "as light and as fast as possible"
-    (2026-11-03); the hand-off already closes it at the first backup of any other change.
+    (2026-11-03); the retry already closes it at the first batch of any other change.
   - **Revisit when:** files missing from versions are traced to a folder left unwatched.
   - **Options:** (a) Recommended: a clause in the approved entry "A paused inner mount or an unwatched folder holds the matched
     time" (files written in an unwatched folder wait for the first backup that finds it readable, or the next full comparison),
-    whose "until ... the folder is watched again" gains "(from 0.55.9, a chmod of it, or the first backup after it is readable,
-    walks it again)"; and a README line where line 69 went. (b) The watcher also tries its unwatched folders at the monitor's
-    minute pass while any is unwatched: an open, a listing and a watch per such folder a minute, for as long as one stays
-    unreadable; the wait is then a minute at most.
+    whose "until ... the folder is watched again" gains "(from 0.55.9, the first backup after it is readable walks it again)"; and
+    a README line where line 69 went. (b) The watcher also tries its unwatched folders at the monitor's minute pass while any is
+    unwatched: an open, a listing and a watch per such folder a minute, for as long as one stays unreadable; the wait is then a
+    minute at most.
   - **What waits on it:** that entry's text and the README line.
   - **The user's words:** it widens the entry approved on 2026-10-27 ("Known limitation (Recommended)"), whose "Nothing is lost"
     still holds; "Fixes round (Recommended)" (2026-11-14) put the deferred entry in this round, and its plan ("compared whole at
     the first backup that can list it") is built; files written later, with no event, are beyond its text.
 - **Q54.** A top folder's record that cannot be written twice in a row still makes a version that changes nothing. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`, 2026-12-06; its section numbers below)
   - **What the operator sees:** from this round a backup of nothing but the monitored folder's own change whose record cannot be
-    written fails its attempt, and the roll-forward writes the record again (spec §8). When that write fails too (an error that lasts:
-    EIO, a quota), the roll-forward commits as 0.55.8 does: a version that changes nothing, keeping the version before's record,
-    with the record's error line; under Keep N Versions or a size limit the oldest went at the first attempt. At most one each
-    daemon run, and one more each time a write that worked fails again, as on 0.55.8, after one failed attempt (a FAILED alert).
-    Reasoned from the code, not run.
+    written fails its attempt, and the roll-forward writes the record again (spec §8). When that write fails too, the roll-forward
+    commits as 0.55.8 does: a version that changes nothing, keeping the version before's record, with the record's error line;
+    under Keep N Versions or a size limit the oldest went at the first attempt. That takes the write failing at two attempts in a
+    row while the hand-over's own write worked both times: a passing error twice, or, reasoned, a pool disk refusing what staging's
+    disk takes (an error that lasts fails at the hand-over first, with no version, as on 0.55.8; a record grown past a quota or a
+    folder's room is mostly trimmed, not failed). At most one each daemon run, and one more each time a write that worked fails
+    again, as on 0.55.8, after one failed attempt (a FAILED alert). One more way to the same empty version, under either option:
+    the root's metadata put back to the kept record before the retry; the roll-forward commits whatever it holds, an empty list
+    then. Reasoned from the code, not run.
   - **Why not fix it:** failing every roll-forward too would retry the job, backed off up to once an hour, each retry a whole-tree
     comparison and a FAILED alert, on an idle job until the write works or another change comes; the version made instead is
-    0.55.8's, and a record that cannot be written is a vault disk failing or full.
+    0.55.8's, and a record that cannot be written twice is a vault disk failing. The put-back way would need a roll-forward with
+    nothing in it not to commit, and its cut tree to go: a change to every roll-forward for a change undone within a retry's wait.
   - **Revisit when:** such empty versions are seen with a disk that is not failing.
   - **Options:** (a) Recommended: a known limitation, "A top folder's record that cannot be written twice in a row makes a version
     that changes nothing", and README line 71 narrowed to it. (b) Every attempt fails until the write works (spec §8 without its
-    bound): no empty version; the retries above; README line 71 goes.
+    bound): no empty version from a write that fails; the retries above; README line 71 narrowed to the put-back way.
   - **What waits on it:** the entry, README line 71, and §8's bound.
   - **The user's words it narrows:** the deferral's plan, "no version when it cannot be and the batch has nothing else", which
     "Fixes round (Recommended)" (2026-11-14) put in this round: (a) keeps it for the first attempt only.
