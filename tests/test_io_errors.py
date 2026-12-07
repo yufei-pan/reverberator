@@ -11,6 +11,7 @@ from collections import OrderedDict, deque
 import pytest
 import reverberator as rv
 from tests.harness import on_folder_open, seed_monitor, committed_versions
+from tests.test_long_paths import name_limited_vault, name_lines  # noqa: F401
 from tests.vault_oracle import landing, rows_match_vault, version_number
 
 pytestmark = pytest.mark.unit
@@ -1457,6 +1458,12 @@ class _FailingListing:
 		self._listing, self._fail_at, self._name = listing, fail_at, name
 		self._entries = iter(sorted(listing, key=lambda entry: entry.name))
 		self._served = served
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *_):
+		self.close()
 
 	def __iter__(self):
 		return self
@@ -3853,3 +3860,224 @@ def test_an_unreadable_folder_entry_the_version_holds_still_drops_out(job, poll_
 	assert dropped is True
 	lines = _folder_lines(''.join(capsys.readouterr()), path)
 	assert len(lines) == 1 and lines[0].endswith(LOG_UNREADABLE_END), lines
+
+
+# round 0.55.9, spec 9: the check before the hand-over lists a folder the version holds before it counts the folder's create or modify (a move
+# out and back, a folder made again) a change. V0 and V1 hold d/f.txt (Keep N 2), and the raw events delete d, create d collapse to create d/
+
+# the raw events of d moved out of the monitored tree and back
+_D_BACK = [(True, 'delete', 'd', None), (True, 'create', 'd', None)]
+
+
+def _held_folder(job, files=('f.txt',), **options):
+	'''
+	V0 and V1 of a tree of a.txt and the folder d (mode 755) holding files (each holding its own name; none: d empty), V1 committed by a
+	change of a.txt, both under Keep N 2 and options (a skip_list). Then d is moved out of the monitored tree and back, as by hand, its mode,
+	owner, times and attributes as they were. (the committed versions, the oldest first; d's path)
+	'''
+	from tests.harness import run_backup
+	seed_monitor(job, {'a.txt': 'a', **{f'd/{name}': name for name in files}})
+	path = os.path.join(job.monitor, 'd')
+	os.makedirs(path, exist_ok=True)
+	os.chmod(path, 0o755)
+	run_backup(job, keep_n_versions=2, **options)
+	with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
+		f.write('a2')
+	versions = run_backup(job, keep_n_versions=2, **options)
+	assert len(versions) == 2
+	aside = os.path.join(os.path.dirname(job.monitor), 'aside')
+	os.rename(path, aside)
+	os.rename(aside, path)
+	return versions, path
+
+
+def test_a_held_folder_that_cannot_be_listed_moved_back_makes_no_version(job, poll_fast, monkeypatch, capsys):
+	# FAILS: p2a, 0.55.8 commits V2 ('create d/') and prunes V0 under Keep N 2. Here no version, V0 kept, one UNREADABLE line ending
+	# UNREADABLE_END: the check drops the entry with the folder's line, and no walk of the replay comes. One 'Error scanning' line stays, the
+	# walk's of the comparison of the places the batch touched (d/, a subtree scope), as every walk meeting a folder it cannot list logs
+	# one (0.55.8 logged three, the replay's walk and the verification's among them); with no touched scopes, none (the next test)
+	versions, path = _held_folder(job)
+	_fail_open(monkeypatch, path, errno.EIO)
+	scans = _walk_lines(monkeypatch)
+	capsys.readouterr()
+	_events(job, _D_BACK, keep_n_versions=2)
+	monkeypatch.undo()
+	text = ''.join(capsys.readouterr())
+	lines = _folder_lines(text, path)
+	assert committed_versions(job) == versions
+	assert len(lines) == 1 and lines[0].endswith(rv.UNREADABLE_END), lines
+	assert len(_scan_errors(scans)) == 1 and text.count('Error scanning') == 1, text
+
+
+def test_a_held_folder_that_cannot_be_listed_with_no_touched_scopes_makes_no_version(job, poll_fast, monkeypatch, capsys):
+	# FAILS: p2b, 0.55.8 commits V2 for the entry alone (create d/), with no touched scopes. Here no version, one UNREADABLE line, and, with
+	# no walk, no 'Error scanning' line
+	from tests.harness import event_entry, run_backup
+	versions, path = _held_folder(job)
+	_fail_open(monkeypatch, path, errno.EIO)
+	scans = _walk_lines(monkeypatch)
+	capsys.readouterr()
+	assert run_backup(job, OrderedDict([event_entry(job, 'd/', 'create')]), keep_n_versions=2) == versions
+	monkeypatch.undo()
+	text = ''.join(capsys.readouterr())
+	lines = _folder_lines(text, path)
+	assert len(lines) == 1 and lines[0].endswith(rv.UNREADABLE_END), lines
+	assert _scan_errors(scans) == [] and 'Error scanning' not in text, text
+
+
+def test_a_readable_empty_held_folder_moved_out_and_back_makes_no_version(job, poll_fast):
+	# FAILS: p2c, 0.55.8 commits V2 ('create d/') for an empty folder the versions hold, moved out and back. Here no version: its listing
+	# finds no name, the version holds the folder and no row under it, and its row and attributes match
+	versions, _ = _held_folder(job, files=())
+	_events(job, _D_BACK, keep_n_versions=2)
+	assert committed_versions(job) == versions
+
+
+def test_a_held_folder_listing_only_a_skipped_name_moved_back_makes_no_version(job, poll_fast):
+	# FAILS: 0.55.8 commits V2 ('create d/') for a folder the versions hold empty, its one name, x.tmp, skipped ('*.tmp'). Here no version:
+	# the walk would skip the name, so the listing finds none the walk keeps
+	skip_list = rv.SkipList(job.monitor, ['*.tmp'])
+	versions, _ = _held_folder(job, files=('x.tmp',), skip_list=skip_list)
+	assert _kind_of(os.path.join(versions[-1], 'd')) == ('d', [])
+	_events(job, _D_BACK, keep_n_versions=2, skip_list=skip_list)
+	assert committed_versions(job) == versions
+
+
+def test_a_held_folder_listing_only_a_long_name_moved_back_makes_no_version(job, poll_fast, name_limited_vault, capsys):
+	# FAILS: 0.55.8 commits V2 ('create d/') for a folder the versions hold empty, its one name past the vault's name limit (Task 1's
+	# fixture: 101 bytes, the limit 100), which its walk leaves out with its NOT BACKED UP line. Here no version, and the check logs that
+	# line, once. The entry alone, with no touched scopes, so the line is the check's own (a comparison of the places a batch touched
+	# walks d and logs it as well)
+	from tests.harness import event_entry, run_backup
+	from tests.test_long_paths import LIMIT_LINE
+	long_name = 'f' * 101
+	versions, path = _held_folder(job, files=(long_name,))
+	assert _kind_of(os.path.join(versions[-1], 'd')) == ('d', [])
+	capsys.readouterr()
+	assert run_backup(job, OrderedDict([event_entry(job, 'd/', 'create')]), keep_n_versions=2) == versions
+	assert name_lines(capsys, name_limited_vault) == {rv.shown(os.path.join(path, long_name)): LIMIT_LINE}
+
+
+def test_an_unlistable_folder_whose_mode_changed_makes_a_version(job, poll_fast, monkeypatch, capsys):
+	# pin: p2d, the same folder moved out and back with its mode changed (to 0o700), whose listing fails (EIO), is a change, rightly: the
+	# version records its new mode, as on 0.55.8. The check alone says so first (the comparison of the places the batch touched would
+	# find the mode as well), and says so of its extended attributes changed alone
+	from tests.harness import event_entry
+	versions, path = _held_folder(job)
+	_fail_open(monkeypatch, path, errno.EIO)
+	def dropped():
+		manifest = rv.VaultManifest(job.job_vault)
+		try:
+			return rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/', 'create')]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+		finally:
+			manifest.close()
+	os.setxattr(path, 'user.tag', b'changed')
+	assert dropped() is False
+	os.removexattr(path, 'user.tag')
+	os.chmod(path, 0o700)
+	assert dropped() is False
+	_events(job, _D_BACK, keep_n_versions=2)
+	monkeypatch.undo()
+	after = committed_versions(job)
+	assert len(after) == 2 and after[0] == versions[1]
+	assert stat.S_IMODE(os.lstat(os.path.join(after[-1], 'd')).st_mode) == 0o700 and stat.S_IMODE(_row(job, 'd/').mode) == 0o700
+
+
+def test_a_readable_held_folder_holding_a_file_moved_back_makes_a_version(job, poll_fast):
+	# pin: Q49 and Q58's record (chief's decisions, 2026-12-07): a folder the versions hold, moved out and back unchanged, whose listing finds
+	# a name the walk keeps (d/f.txt, readable) is a change by that name, unread, and commits a version that changes nothing, as on 0.55.8
+	versions, _ = _held_folder(job)
+	_events(job, _D_BACK, keep_n_versions=2)
+	after = committed_versions(job)
+	assert len(after) == 2 and after[0] == versions[1]
+	assert _texts(after[-1]) == _texts(versions[-1])
+
+
+def test_a_held_folder_listing_only_a_skipped_name_with_rows_under_it_makes_a_version(job, poll_fast):
+	# pin: d/x.tmp backed up in V0 and V1, then skipped ('*.tmp'): d moved out and back lists only that name, and the version holds a row
+	# under d, which the verification removes, a change: the version is made and the row goes, as on 0.55.8
+	versions, _ = _held_folder(job, files=('x.tmp',))
+	assert _row(job, 'd/x.tmp') is not None
+	_events(job, _D_BACK, keep_n_versions=2, skip_list=rv.SkipList(job.monitor, ['*.tmp']))
+	after = committed_versions(job)
+	assert len(after) == 2 and after[0] == versions[1]
+	assert _row(job, 'd/x.tmp') is None
+
+
+def test_a_held_folder_empty_in_the_tree_with_rows_under_it_is_a_change(job, poll_fast):
+	# pin: a unit test of entries_all_drop_out(): d's create, d emptied in the tree (its mtime put back) where the newest version holds
+	# d/f.txt and its row, which the replay's verification removes: a change (rule 4), as 0.55.8 counted every folder one. The check's
+	# listing leaves no handle open
+	from tests.harness import event_entry
+	from tests.test_deep_trees import open_fds
+	versions, path = _held_folder(job)
+	times = os.lstat(path)
+	os.remove(os.path.join(path, 'f.txt'))
+	os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		before = open_fds()
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'd/', 'create')]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+		assert open_fds() == before
+	finally:
+		manifest.close()
+	assert dropped is False
+
+
+@pytest.mark.parametrize('code', ['ENOTDIR', 'ELOOP', 'ENOENT'])
+def test_a_held_folder_whose_open_fails_after_its_lstat(job, poll_fast, monkeypatch, capsys, code):
+	# FAILS: rule 2, a stand-in os.open answering the code for the folder's O_DIRECTORY open alone, in the check (its reach asserted), as for
+	# a folder replaced by a file or a link, or gone, since the check's lstat. ENOTDIR and ELOOP: a change, the version made, as on 0.55.8,
+	# which fails only for its stand-in never reached; ENOENT: 'gone', no version, the `Not tracking d: source no longer exists` line (0.55.8
+	# makes a version)
+	versions, path = _held_folder(job)
+	err = getattr(errno, code)
+	checking, reached = [], []
+	real_check, real_open = rv.entries_all_drop_out, os.open
+	def check(*args, **kwargs):
+		checking.append(True)
+		try:
+			return real_check(*args, **kwargs)
+		finally:
+			checking.pop()
+	def os_open(name, flags, *args, **kwargs):
+		if checking and flags & os.O_DIRECTORY and kwargs.get('dir_fd') is None and os.path.abspath(os.fsdecode(name)).rstrip('/') == path:
+			reached.append(name)
+			raise OSError(err, os.strerror(err), name)
+		return real_open(name, flags, *args, **kwargs)
+	monkeypatch.setattr(rv, 'entries_all_drop_out', check)
+	monkeypatch.setattr(os, 'open', os_open)
+	capsys.readouterr()
+	_events(job, _D_BACK, keep_n_versions=2)
+	monkeypatch.undo()
+	text = ''.join(capsys.readouterr())
+	after = committed_versions(job)
+	if code == 'ENOENT':
+		assert after == versions
+		assert text.count('Not tracking d: source no longer exists') == 1, text
+	else:
+		assert len(after) == 2 and after[0] == versions[1]
+	assert len(reached) == 1
+
+
+def test_a_held_folder_whose_entries_types_fail_to_read_makes_no_version(job, poll_fast, monkeypatch, capsys):
+	# FAILS: rule 1's type read, a stand-in os.scandir for the folder whose entries' is_dir() raises EIO (its reach asserted): the listing's
+	# failure, so no version and one UNREADABLE line, as p2a (0.55.8 makes a version)
+	from tests.harness import listed_folder
+	versions, path = _held_folder(job)
+	real_scandir = os.scandir
+	reached = []
+	def scandir(name='.'):
+		listing = real_scandir(name)
+		if isinstance(name, int) and listed_folder(name) == os.path.realpath(path):
+			reached.append(name)
+			return _FailingListing(listing, 'is_dir', name='f.txt')
+		return listing
+	monkeypatch.setattr(os, 'scandir', scandir)
+	capsys.readouterr()
+	_events(job, _D_BACK, keep_n_versions=2)
+	monkeypatch.undo()
+	lines = _folder_lines(''.join(capsys.readouterr()), path)
+	assert committed_versions(job) == versions
+	assert len(lines) == 1 and lines[0].endswith(rv.UNREADABLE_END), lines
+	assert reached

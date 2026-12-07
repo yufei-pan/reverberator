@@ -989,11 +989,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** a batch, or a full comparison such as the one at each start, whose only differences are
   entries it leaves out (an unreadable file, an entry whose path the vault refuses, a symlink whose text the vault's
-  filesystem can't hold) commits no version, but for two cases, each of which commits one version that changes nothing;
-  with Keep N Versions, that version pushes the oldest one out:
+  filesystem can't hold) commits no version, but for three cases, each of which commits one version that changes
+  nothing; with Keep N Versions, that version pushes the oldest one out:
   - a file readable when the batch is checked and unreadable or gone when it is copied a moment later;
   - on a mergerfs pool, a symlink whose text the vault's filesystem can't hold, with its NOT BACKED UP line: there the
-    check counts every symlink as a change, as 0.55.4 did.
+    check counts every symlink as a change, as 0.55.4 did;
+  - a folder the vault already holds, moved out and back (or made again) with nothing in it changed, whose listing finds
+    a name a backup would copy, readable or not: the check counts the folder as a change by the first such name, without
+    reading on into it, so the version comes both when every name in it is unreadable (each with its UNREADABLE line)
+    and when they are readable and unchanged. A folder that lists no such name (empty, or only names skipped or left
+    out, each with its line), or cannot be listed (its UNREADABLE line), makes none.
 
   A file whose read fails only before its last 64 KiB makes such a version too, at every comparison that meets it: a
   known limitation, in its own entry ("A file whose read fails only before its last 64 KiB makes a version at every
@@ -1001,11 +1006,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the check that keeps such batches from committing runs before the copy; closing the race would need the check
   and the copy to be one step. On a pool the probe, made in staging, can land on another disk than the link's copy, and
   on a pool of disks with different filesystems it would then leave out a link the vault can hold, which is worse than
-  an empty version.
+  an empty version. For a folder, the check would have to read on into it before the locks until a listed name proved a
+  change (a file's tail, a subfolder's listing, and so on down): for one unchanged, its whole tree, which the copy then
+  reads again; the version that changes nothing takes one slot under Keep N Versions, and nothing the tree holds is lost.
 - **Revisit when:** such empty versions are seen.
 - **Approved:** 2026-11-12, "Leave that case out (Recommended)", for a link in a folder whose path in the vault reaches
   4,041 bytes, a case 0.55.6's length rule takes out of this entry; 2026-11-13, on the race: "Accept the race
-  (Recommended)"; 2026-11-13, on the pool case: "Widen the entry (Recommended)".
+  (Recommended)"; 2026-11-13, on the pool case: "Widen the entry (Recommended)"; on a folder the vault holds, moved out
+  and back: chief's decision, 2026-12-07 (Q49 (a), Q58 (a)).
 
 ### A file whose read fails only before its last 64 KiB makes a version at every comparison
 
@@ -1399,19 +1407,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   be written is a vault disk failing or full.
 - **Revisit when:** the round after 0.55.7: the record written before the prunes, or no version when it cannot be and the
   batch has nothing else.
-
-### A folder that cannot be listed beside a created or changed entry makes a version that changes nothing
-
-- **Kind:** deferred.
-- **What the operator sees:** a backup whose only entries are the creation or change of a folder the version already
-  holds, which the monitored tree then will not let it list (an UNREADABLE line, the vault keeping what it holds of it),
-  commits a version that changes nothing, and under Keep N Versions that version pushes the oldest one out. The check that
-  keeps a batch whose entries all drop out from committing counts a folder that can be looked at as a change, without
-  listing it. 0.55.6 did the same. Read from the code, not run.
-- **Why:** found by round 0.55.7's build (Task 6, a Haiku re-read) and its final review (F3); listing the folder in the check
-  costs a listing per such folder in every batch.
-- **Revisit when:** the round after 0.55.7: the check lists a folder the version holds before counting it as a change (the
-  same class as "A batch whose only changes are left out can still commit a version").
 
 ### A path deleted and then given new attributes in one backup is listed as an attribute change
 

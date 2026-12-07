@@ -6875,7 +6875,7 @@ def do_backup(backup_entries:dict,
 				# a batch whose every entry would leave the version as it holds it is dropped and goes on as one with none: compared at
 				# the places it touched when it came with entries, or committing no version when no comparison follows it (a batch of
 				# scanned folders, or the findings of a comparison, which are checked again)
-				if backup_entries and entries_all_drop_out(backup_entries,monitor_path,latest_version_info.path,job_vault,pool_guard,job_name,reported,manifest,only_sync_attributes,vault_names=vault_names):
+				if backup_entries and entries_all_drop_out(backup_entries,monitor_path,latest_version_info.path,job_vault,pool_guard,job_name,reported,manifest,only_sync_attributes,skip,vault_names=vault_names):
 					backuperTeeLogToTl(job_name,f'Each of the {len(backup_entries)} backup entries would be left out of a version: dropping them')
 					backup_entries.clear()
 			def drop_what_changes_nothing() -> None:
@@ -9827,7 +9827,7 @@ def source_readable(path:str) -> bool:
 		return False
 	return True
 
-def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str, job_vault:str, pool_guard:'PoolGuard', job_name:str, reported:set, manifest:'VaultManifest', only_sync_attributes:bool, *, vault_names:'VaultNames') -> bool:
+def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str, job_vault:str, pool_guard:'PoolGuard', job_name:str, reported:set, manifest:'VaultManifest', only_sync_attributes:bool, skip = None, *, vault_names:'VaultNames') -> bool:
 	'''
 	Whether every entry of backup_entries, a batch with no tree to roll forward, would drop out of its version: the replay
 	would leave the version as it holds it, so the batch is compared as one with none (do_backup()). In three passes,
@@ -9852,9 +9852,24 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   with its own line: a delete, a create, a modify or an attrib it refuses drops out, and a move's tracked source it refuses is
 	   kept as one past the limit is, its target then taken as that branch takes it, by either rule;
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
-	   folder changes it, as does a regular file that opens and reads, and an entry of another kind (a FIFO, a socket, a
-	   device, which cp -a copies as itself). A regular file is opened once, non-blocking, and read through that handle: its
-	   last HASH_SIZE bytes (64 KiB), the tail the comparison reads ( hash_file() ), which the copy then reads from the page
+	   folder's attrib changes it (a folder's create or modify: below), as does a regular file that opens and reads, and an entry
+	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself). A folder's create or modify (a move out and
+	   back, a folder made again, a move taken as its target's create) whose lstat finds a folder changes it at the first of these
+	   (spec 9): its listing, opened O_NOFOLLOW as the walk opens a folder and read up to the first such name, finds a name the
+	   replay's walk keeps, one skip (skip_list.skips, the walk's; None skips nothing) keeps and neither the name rule nor the
+	   length rule leaves out, asked as the walk asks them (left_out( rel, in_place=is_dir ): copied when no folder, in the version
+	   after the one the batch writes); its open answers ENOTDIR or ELOOP (a file or a link put there since the lstat; ENOENT is
+	   gone, with the replay's line); a folder above it that newest_path lacks, or none at its place there (the replay makes it);
+	   a listing that worked, and rows under the folder (the verification removes them); no row of it, a difference from its row
+	   (its times included) or in its extended attributes, or an OSError reading them. Otherwise it drops out, with the line the
+	   walk would give each listed name a rule left out, and, when the listing failed (its open, a read, an entry's type), its
+	   UNREADABLE line, logged once: no copy walk of the replay follows to log Error scanning of it (the comparison of the places
+	   the batch touched walks it still, with that walk's own line). The walk's move targets are not left out
+	   here: counting one only makes a version. The listing comes first: newest_path is looked at only for a folder that lists no
+	   name the walk keeps, or none, a look that fails raising VersionLookError. Cost, until the first change: one open and one
+	   getdents, whose names the replay then lists from the cache; for a folder listing nothing kept, or none, two lstats in
+	   newest_path, a row lookup, one range query and both folders' extended attributes. A regular file is opened once,
+	   non-blocking, and read through that handle: its last HASH_SIZE bytes (64 KiB), the tail the comparison reads ( hash_file() ), which the copy then reads from the page
 	   cache; one its handle shows of another kind (put there since the lstat) changes it unread, as does one whose open
 	   answers ENXIO (a socket put there since) or ELOOP (a link put there since, which the open does not follow). A regular
 	   file that does not open, or whose read fails (a bad sector under its tail, an EIO of a network filesystem), drops out, as its copy keeps
@@ -9911,6 +9926,64 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		# whether the replay makes the folder of a folder entry (its key ends with /) whose look failed: copy_path() tries it (monitored_there()),
 		# and make_folder() makes the folder unless the version holds one there, which stays as it is: a change, with the line for a new folder
 		return key.endswith('/') and kind_in_version(os.path.join(newest_path, os.path.relpath(path, monitor_path))) != 'd'
+	def folder_counts(key, path, st):
+		# whether a folder's create or modify whose lstat st found a folder changes the version (spec 9): the first of rules 1 to 5 below that
+		# holds. none does: it drops out, with the lines of the names the walk would leave out, and its UNREADABLE line when it cannot be listed
+		rel = os.path.relpath(path, monitor_path)
+		# the lines of the listed names a rule leaves out, and the listing's error
+		left, error = [], None
+		try:
+			# opened as the walk opens a folder below its root, never through a link put at its place since the lstat ( iter_tree_entries() )
+			fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+		except OSError as e:
+			if e.errno in (errno.ENOTDIR, errno.ELOOP):
+				# 2. a file or a link put at its place since the lstat: an entry of another kind, which the replay copies
+				return True
+			if e.errno == errno.ENOENT:
+				# gone since the lstat: the replay passes over it ( copy_path()'s monitored_there() ), with its line
+				lines.append(('gone', path, None))
+				return False
+			error = e
+		else:
+			try:
+				# a listing of a handle reads a duplicate of it and leaves fd open, which the finally closes: else each such folder would hold one
+				# for the daemon's life
+				with os.scandir(fd) as listing:
+					for entry in listing:
+						# 1. a name the replay's walk keeps, read up to the first: one skip keeps and neither rule leaves out, each asked as the
+						# walk asks it ( do_reverb_backup()'s left_out( rel, in_place=is_dir ): a folder is made in place, anything else copied ).
+						# a type read that fails is the listing's failure, as the walk charges it to the folder
+						is_dir = entry.is_dir(follow_symlinks=False)
+						child = f'{rel}/{entry.name}/' if is_dir else f'{rel}/{entry.name}'
+						if skip is not None and skip(child):
+							continue
+						answer = refused(child)
+						if answer is None and not vault_path_too_long(version_bytes, child, not is_dir):
+							return True
+						child_path = os.path.join(monitor_path, child.rstrip('/'))
+						left.append(('too long', child_path, None) if answer is None else ('name too long', child_path, answer))
+			except OSError as e:
+				error = e
+			finally:
+				os.close(fd)
+		# 3. the replay makes the folder: a folder above it that the newest version has no row of copies it whole, or that version holds no
+		# folder at its place; a look that fails raises its VersionLookError, which fails the attempt before the prunes. 4. it was listed and
+		# found no name the walk keeps, and the version holds rows under it: the verification removes them
+		if under_untracked_folder(path) or makes_folder(key, path) or (error is None and manifest.has_rows_under(rel)):
+			return True
+		try:
+			# 5. no row of it, or one its metadata differs from, its times included, or extended attributes that differ: the replay gives
+			# the folder the monitored one's. an OSError reading them is a change too: when unsure, a version
+			row = manifest.lookup(as_folder_entry(rel))
+			if row is None or compare_monitor_entry(path, st, row, folder_times=True) is not None or xattrs_differ(path, os.path.join(newest_path, rel)):
+				return True
+		except OSError:
+			return True
+		lines.extend(left)
+		if error is not None:
+			# its UNREADABLE line: no copy walk of the replay comes to say Error scanning of it
+			lines.append(('unreadable folder', path, error))
+		return False
 	rest = []
 	for key, values in prune_entries_covered_by_dir_creates(backup_entries).items():
 		path = key.rstrip('/')
@@ -9968,7 +10041,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if values.event == 'attrib' and under_untracked_folder(path):
 			return False
 		try:
-			mode = os.lstat(path).st_mode
+			st = os.lstat(path)
 		except (FileNotFoundError, NotADirectoryError):
 			lines.append(('gone', path, None))
 			continue
@@ -9977,10 +10050,15 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 				return False
 			lines.append(('unreadable folder' if key.endswith('/') else 'unreadable', path, e))
 			continue
+		mode = st.st_mode
 		if stat.S_ISLNK(mode):
 			if pool_guard.covers(job_vault) or under_untracked_folder(path):
 				return False
 			links.append(path)
+			continue
+		if stat.S_ISDIR(mode) and key.endswith('/') and values.event in ('create', 'modify'):
+			if folder_counts(key, path, st):
+				return False
 			continue
 		if not stat.S_ISREG(mode):
 			return False
