@@ -102,8 +102,10 @@ entries naming the round after 0.55.7 (P19's fixes among them) as round 0.55.9: 
 restore's cause run in the test VM), checked by a fresh agent with six second opinions and revised twice (9e0420c, 0f4dbb2, 38bca53, each
 revision re-read); the findings of both rounds kept landing in two parts (§5, names longer than the vault takes; §11, what a
 batch could not read), so a fresh design check of those two parts (the agent rules' step back) gave their design, written in
-7d4963b; re-read and revised a third time (4ba087d); its re-read next (whether §11's feed sites, which drew findings a
-third time, need another step back), then the plan. Its questions are Q47 to Q54 below; it is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+7d4963b; re-read and revised a third time (4ba087d); its third re-read (2026-12-07) finds it ready for its plan once a fourth round of
+fixes and calls goes in (§11 converging, no new design check; the calls: the pool option wait only under a path-preserving
+policy, Q48 split into Q48, Q55 and Q56, a folder restore keeping its marker while a disk is out of the pool's list, the last flush
+of a disk still mounted, §9's rule comparing the vault copy too); then the plan. Q57 below is new. Its questions are Q47 to Q54 below; it is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -549,6 +551,14 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     two ways: "the record written before the prunes, or no version when it cannot be and the batch has nothing else". The first
     is not built (spec §8: its only place before the hand-over is the newest committed version's folder, which would name a root it
     never had through the prunes, and for good after a kill there); (a) keeps the second for the first attempt only.
+- **Q57.** `docs/lessons-full.md` passes 80 KB with round 0.55.9's lessons entries. It is 79.3 KB (2026-12-07); the round adds
+  about eight entries (an API change each: the name line, the SQLite line, the pool option wait, the move warning, the commands'
+  pool warning, history's label, the top folder's FAILED reason, the restore's look), about 6 to 10 KB. Its header says it is looked
+  up by date and name, never read whole; `docs/lessons.md` (13.8 KB, one line an entry) is the file read whole. The agent rules ask
+  the user before the file passes 80 KB, what one Claude Code read returns. Options: (a) recommended: let it grow past 80 KB, as it
+  is looked up, not read whole; (b) move the entries before 2026-11-14 into `docs/lessons-full-2026-10.md`, each header pointing to
+  the other, and keep the newer ones; (c) another split the user names. What waits: only the round's lessons commits; the rest of
+  the round goes on. No words of the user's are narrowed.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
