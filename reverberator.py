@@ -6677,6 +6677,9 @@ def do_backup(backup_entries:dict,
 	# run without them
 	locks = BackupLocks(job_name, job=job)
 	try:
+		# the name rule of the batch ( spec 5 ): what the vault's filesystem takes, read once, inside this try, so a read that fails leaves
+		# nothing open
+		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault))
 		if not vaultInfo or not vaultInfo.vault_info_dict:
 			# the scan can change the vault: under the locks, which a vault with no version keeps for its first backup. the
 			# locks can be waited for, and a disk can go meanwhile, so the checks below look at a table read after them
@@ -6805,15 +6808,17 @@ def do_backup(backup_entries:dict,
 				# the folders made, which get their metadata once their copies are in place, as each copy put in place
 				# moves its folder's times
 				folders = []
-				# the rels the length rule leaves out ( vault_path_too_long() ), before anything is written for them: a folder with all
-				# under it, as the walk does not go into it. counted in V1, the version after this one, as every write is
+				# the rels the name rule or the length rule leaves out ( VaultNames, vault_path_too_long() ), before anything is written for
+				# them: a folder with all under it, as the walk does not go into it, each with the name rule's answer (None for the length
+				# rule's). counted in V1, the version after this one, as every write is
 				version_bytes = length_rule_bytes(backup_folder,pool_guard,job_vault,after=1)
 				too_long = []
 				def first_skip(rel):
 					if walk_skip is not None and walk_skip(rel):
 						return True
-					if vault_path_too_long(version_bytes,rel,not rel.endswith('/')):
-						too_long.append(rel)
+					answer = vault_names.refused(rel)
+					if answer is not None or vault_path_too_long(version_bytes,rel,not rel.endswith('/')):
+						too_long.append((rel,answer))
 						return True
 					return False
 				for monitorEntry, relativePath, isDir in iter_tree_entries(monitor_path,skip=first_skip,errors=walk_errors):
@@ -6828,8 +6833,8 @@ def do_backup(backup_entries:dict,
 						# a file's row is made only once its copy is queued: nothing is when its source went since the walk listed it ( a short
 						# lived file ), and a row for a file the version lacks would be committed as unverified
 						manifest.add(relativePath,dirty=True)
-				for rel in too_long:
-					report_path_too_long(job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False)
+				for rel, answer in too_long:
+					report_path_too_long(job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False,name=answer)
 				# copies still running must stop writing before a failed root orphans this version
 				while GREEN_LIGHT.is_set() and mcae.runningThreads:
 					pool_guard.poll()
@@ -6868,7 +6873,7 @@ def do_backup(backup_entries:dict,
 				# a batch whose every entry would leave the version as it holds it is dropped and goes on as one with none: compared at
 				# the places it touched when it came with entries, or committing no version when no comparison follows it (a batch of
 				# scanned folders, or the findings of a comparison, which are checked again)
-				if backup_entries and entries_all_drop_out(backup_entries,monitor_path,latest_version_info.path,job_vault,pool_guard,job_name,reported,manifest,only_sync_attributes):
+				if backup_entries and entries_all_drop_out(backup_entries,monitor_path,latest_version_info.path,job_vault,pool_guard,job_name,reported,manifest,only_sync_attributes,vault_names=vault_names):
 					backuperTeeLogToTl(job_name,f'Each of the {len(backup_entries)} backup entries would be left out of a version: dropping them')
 					backup_entries.clear()
 			def drop_what_changes_nothing() -> None:
@@ -7026,7 +7031,7 @@ def do_backup(backup_entries:dict,
 					except (OSError, VersionLookError):
 						# a look that cannot answer: charged, as the copy step copies it
 						return False
-			estimated_backup_size, estimated_backup_inode = get_backup_size_inode(backup_entries=backup_entries,only_sync_attributes=only_sync_attributes,last_vault_version_path = tree_now,monitor_path = monitor_path,skip_list = skip_list,copied = attrib_copies,version_bytes = estimate_bytes,leaving = leaving)
+			estimated_backup_size, estimated_backup_inode = get_backup_size_inode(backup_entries=backup_entries,only_sync_attributes=only_sync_attributes,last_vault_version_path = tree_now,monitor_path = monitor_path,skip_list = skip_list,copied = attrib_copies,version_bytes = estimate_bytes,leaving = leaving,vault_names = vault_names)
 			backuperTeeLogToTl(job_name,f'Estimated backup size {estimated_backup_size} and estimated backup inodes {estimated_backup_inode}')
 			this_version_number = latest_version_info.version_number + 1
 			vault_fs_size, vault_fs_inode = get_path_fs_info(vault_path)
@@ -7077,7 +7082,7 @@ def do_backup(backup_entries:dict,
 			applied = []
 			do_reverb_backup(backup_entries,backup_folder,only_sync_attributes,manifest,monitor_path,writer,skip_list,job_name,reported,
 				touched=touched,paused=paused,verified=verified,recheck_mounts=recheck_mounts,pool_guard=pool_guard,unsynced=unsynced,unmarked=unmarked,
-				applied=applied,growth=growth,names=names)
+				applied=applied,growth=growth,names=names,vault_names=vault_names)
 		backup_finished = GREEN_LIGHT.is_set()
 		if not backup_finished:
 			manifest.rollback()
@@ -9126,6 +9131,27 @@ def vault_path_too_long(version_bytes:int, rel:str, copied:bool) -> bool:
 	folder = rel.rstrip('/').rpartition('/')[0]
 	return version_bytes + (1 + len(os.fsencode(folder)) if folder else 0) + PARTIAL_COPY_EXTRA > PATH_LIMIT
 
+def vault_name_too_long(rel:str, threshold:'int | None') -> bool:
+	'''
+	Whether a name in rel, a monitored entry's path below the monitored folder, passes threshold bytes: each of its names, those of
+	the folders above the entry too, as a vault's filesystem refuses a path that holds one (ENAMETOOLONG) at any level (spec 5,
+	VaultNames). In bytes, os.fsencode(), never characters; rel's trailing / is dropped. threshold None (no rule): False. rel is
+	split only when its whole byte count passes threshold, so nearly every entry costs one comparison.
+
+	Examples:
+		>>> vault_name_too_long('d/' + 'f' * 101, 100), vault_name_too_long('d' * 101 + '/f', 100), vault_name_too_long('d/' + 'f' * 100 + '/', 100)
+		(True, True, False)
+		>>> # three bytes a character: 34 of them are 102 bytes, 33 are 99
+		>>> vault_name_too_long('文' * 34, 100), vault_name_too_long('文' * 33, 100), vault_name_too_long('f' * 101, None)
+		(True, False, False)
+	'''
+	if threshold is None:
+		return False
+	encoded = os.fsencode(rel.rstrip('/'))
+	if len(encoded) <= threshold:
+		return False
+	return any(len(name) > threshold for name in encoded.split(b'/'))
+
 def next_version_bytes(newest_path:str, count:int = 1) -> int:
 	'''
 	The length in bytes of the path of the version folder count numbers after newest_path, a version's folder: newest_path's,
@@ -9398,7 +9424,7 @@ def growth_check(manifest:'VaultManifest', newest_path:str, tree_path:str, versi
 			"shorter, or the vault's path below the pool's mount point is that much shorter")
 	return selection
 
-def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:bool = False) -> None:
+def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:bool = False, name:str = None) -> None:
 	'''
 	The NOT BACKED UP line of path, a monitored entry the length rule leaves out (vault_path_too_long()), once per batch
 	through reported: kept when the version keeps what it holds there (a delete), else left out of it; past (with kept) for an
@@ -9409,6 +9435,9 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	past the limit and nothing has to be removed). Its key in reported is ('too long', path), so a batch logs one line
 	for a path, the first; not the plain path an unreadable file has (unreadable_reported()): a left-out entry is no file the
 	comparison could not read, so it does not hold the matched time.
+	With name, the answer of VaultNames.refused() for an entry the name rule leaves out (spec 5), the line is that rule's, keyed
+	('name too long', path), whatever kept says: its text is true whether or not a version holds the entry, and its callers pass
+	kept False.
 
 	Examples:
 		>>> reported = set()
@@ -9418,7 +9447,17 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 		({('too long', '/m/f')}, False)
 		>>> report_path_too_long('job', '/m/g', reported, True, past=True)  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/g: ...; this version keeps it, past the limit (left by an older release, or by a vault moved to a longer path): a change in its folder can fail the job's backups until the vault's path is short enough to hold it again
+		>>> report_path_too_long('job', '/m/f', reported, False, name="a name in its path is longer than the limit of 100 the vault's filesystem reports")  # doctest: +ELLIPSIS
+		[ERROR] ... NOT BACKED UP: /m/f: a name in its path is longer than the limit of 100 the vault's filesystem reports; the vault keeps what it holds of it, ...
+		>>> sorted(reported, key=str), unreadable_reported(reported)
+		([('name too long', '/m/f'), ('too long', '/m/f'), ('too long', '/m/g')], False)
 	'''
+	if name is not None:
+		key = ('name too long', path)
+		if key not in reported:
+			reported.add(key)
+			job_log(job_name, f'NOT BACKED UP: {path}: {name}; {NAME_REFUSED_END}')
+		return
 	key = ('too long', path)
 	if key in reported:
 		return
@@ -9527,8 +9566,7 @@ class VersionLookError(JobFailure):
 	the limit, or a folder below one (spec 1), and the job goes on once the vault's path is short enough to hold it
 	again, with nothing removed (after a failed attempt left its tree, the retries fail in its roll-forward, with that step's own line, until
 	the same); within it, one name is longer than the vault's filesystem takes, or the path on a disk of a pool passes
-	the limit, which no shorter vault path mends for a name: the line says only how long it lasts (the round after 0.55.7 leaves such
-	a name out, docs/limitations.md).
+	the limit, which no shorter vault path mends for a name: the line says only how long it lasts.
 
 	Examples:
 		>>> VersionLookError('/v/V1/d', OSError(errno.EIO, 'Input/output error')).reason
@@ -9787,7 +9825,7 @@ def source_readable(path:str) -> bool:
 		return False
 	return True
 
-def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str, job_vault:str, pool_guard:'PoolGuard', job_name:str, reported:set, manifest:'VaultManifest', only_sync_attributes:bool) -> bool:
+def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str, job_vault:str, pool_guard:'PoolGuard', job_name:str, reported:set, manifest:'VaultManifest', only_sync_attributes:bool, *, vault_names:'VaultNames') -> bool:
 	'''
 	Whether every entry of backup_entries, a batch with no tree to roll forward, would drop out of its version: the replay
 	would leave the version as it holds it, so the batch is compared as one with none (do_backup()). In three passes,
@@ -9806,7 +9844,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   that fails otherwise is its UNREADABLE line, but for a target under a folder newest_path lacks: a change, as below),
 	   replayed as the delete of its source and the copy to its target. A delete or a move the rule leaves in changes the version (an untracked
 	   delete has gone already, drop_untracked_deletes()), but for a move whose source the manifest does not track: the replay
-	   renames nothing then, and copies the target, so it is the create of its target, taken as one below;
+	   renames nothing then, and copies the target, so it is the create of its target, taken as one below. The name rule
+	   (vault_names.refused(), spec 5; None: none) is asked before each test of the length rule and leaves out what that leaves out,
+	   with its own line: a delete, a create, a modify or an attrib it refuses drops out, and a move's tracked source it refuses is
+	   kept as one past the limit is, its target then taken as that branch takes it, by either rule;
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
 	   folder changes it, as does a regular file that opens and reads, and an entry of another kind (a FIFO, a socket, a
 	   device, which cp -a copies as itself). A regular file is opened once, non-blocking, and read through that handle: its
@@ -9845,6 +9886,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	# measures them ( do_reverb_backup()'s version_bytes and kept_bytes )
 	version_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=2)
 	kept_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=1)
+	# the name rule's answer for a rel: None, or the cause of its line, asked before the length rule at each of its tests
+	refused = (lambda rel: None) if vault_names is None else vault_names.refused
 	# whether copy_path() would copy a folder whole for the entry at path: its parent is no real folder in newest_path, so the replay
 	# has no row of it ( untracked_folder_above() ). the parents found real are kept, as an entry's siblings share the lstat
 	real_parents = set()
@@ -9874,17 +9917,20 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			source = values.source_path.rstrip('/')
 			source_rel = os.path.relpath(source, monitor_path)
 			if manifest.tracks(source_rel):
-				if vault_path_too_long(kept_bytes, source_rel, False):
-					# the replay keeps the source ( its removal by path would fail ) and copies the target, unless that is left out or gone.
-					# a source it can remove changes the version, renamed or not
-					if vault_path_too_long(version_bytes, rel, copied):
-						lines += [('kept', source, None), ('too long', path, None)]
+				answer = refused(source_rel)
+				if answer is not None or vault_path_too_long(kept_bytes, source_rel, False):
+					# the replay keeps the source ( its removal by path would fail, or a name in it is one the vault does not take ) and copies
+					# the target, unless that is left out or gone. a source it can remove changes the version, renamed or not
+					kept = ('kept', source, None) if answer is None else ('name kept', source, answer)
+					answer = refused(rel)
+					if answer is not None or vault_path_too_long(version_bytes, rel, copied):
+						lines += [kept, ('too long', path, None) if answer is None else ('name too long', path, answer)]
 						continue
 					try:
 						os.lstat(path)
 					except (FileNotFoundError, NotADirectoryError):
 						# the target went since the batch was taken: nothing is copied, so the version is as it was
-						lines.append(('kept', source, None))
+						lines.append(kept)
 						continue
 					except OSError as e:
 						# no absence: the target cannot be looked at, so its copy fails and leaves it out of the version, with its line, unless
@@ -9892,15 +9938,22 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 						# which the copy makes: a change
 						if under_untracked_folder(path) or makes_folder(key, path):
 							return False
-						lines += [('kept', source, None), ('unreadable folder' if key.endswith('/') else 'unreadable', path, e)]
+						lines += [kept, ('unreadable folder' if key.endswith('/') else 'unreadable', path, e)]
 						continue
 				return False
 			# nothing of the source is in the version to rename: the replay copies the target
 			values = BackupEntryValues(values.iso_time, 'create', None)
+		answer = refused(rel)
 		if values.event == 'delete':
+			if answer is not None:
+				lines.append(('name kept', path, answer))
+				continue
 			if not vault_path_too_long(kept_bytes, rel, False):
 				return False
 			lines.append(('kept', path, None))
+			continue
+		if answer is not None:
+			lines.append(('name too long', path, answer))
 			continue
 		if vault_path_too_long(version_bytes, rel, copied and not (values.event == 'attrib' and only_sync_attributes)):
 			lines.append(('too long', path, None))
@@ -9977,7 +10030,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			return False
 		lines.append(('refused', path, None))
 	for kind, path, error in lines:
-		if kind == 'too long':
+		if kind in ('too long', 'name too long'):
 			try:
 				os.lstat(path)
 			except (FileNotFoundError, NotADirectoryError):
@@ -9988,6 +10041,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 				pass
 		if kind == 'gone':
 			backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not tracking {os.path.relpath(path, monitor_path)}: source no longer exists')
+			continue
+		if kind in ('name kept', 'name too long'):
+			# a key of its own, never the plain path: a name left out holds no matched time ( unreadable_reported() )
+			report_path_too_long(job_name, path, reported, False, name=error)
 			continue
 		if kind in ('kept', 'too long'):
 			report_path_too_long(job_name, path, reported, kind == 'kept')
@@ -10022,6 +10079,47 @@ def link_refused_by_vault(text:str, job_vault:str) -> bool:
 	with contextlib.suppress(OSError):
 		os.unlink(probe)
 	return False
+
+# the end of the NOT BACKED UP line of an entry the name rule leaves out ( VaultNames ), on UNREADABLE_END's model: true whether or
+# not a version holds the entry
+NAME_REFUSED_END = ("the vault keeps what it holds of it, and this version adds nothing of it; with a shorter name, or on a vault whose "
+	"filesystem takes it, it is backed up at its next change or the next full comparison")
+
+class VaultNames:
+	'''
+	The name rule of one batch (spec 5): a monitored entry with a name in its path longer than the vault's filesystem takes is left out,
+	a folder with all under it, at each door the length rule has (vault_path_too_long()), before any look in the version or any write.
+	do_backup() makes one a batch, once its unit and manifest are open, and passes it to every door as vault_names. limit is the vault's
+	own answer, one os.pathconf(job_vault, 'PC_NAME_MAX') (on a mergerfs pool its branches' smallest, never asked per disk), None
+	for 0 or less (a FUSE filesystem leaving it unset): no rule then, as on 0.55.8. A read that fails fails the attempt (JobFailure),
+	as the batch cannot tell what the vault takes; the next attempt reads it again. pooled: whether job_vault is on a pool
+	(PoolGuard.covers()). threshold is the byte count a name passes to be refused: the limit.
+	'''
+	def __init__(self, job_vault:str, pooled:bool):
+		self.job_vault = job_vault
+		self.pooled = pooled
+		try:
+			limit = os.pathconf(job_vault, 'PC_NAME_MAX')
+		except OSError as e:
+			raise JobFailure(f'the name limit of the vault {job_vault} cannot be read: {e.strerror or e}') from e
+		self.limit = limit if limit > 0 else None
+		self.threshold = self.limit
+
+	def refused(self, rel:str) -> 'str | None':
+		'''
+		None when the vault takes every name in rel (vault_name_too_long()), else the cause clause of the NOT BACKED UP line of the rule
+		that refused it ( report_path_too_long()'s name ): the line's own words, computed here, where the rule is, so each door that logs
+		says the same.
+
+		Examples:
+			>>> names = VaultNames(tempfile.gettempdir(), False)
+			>>> names.limit = names.threshold = 100
+			>>> names.refused('d/' + 'f' * 100), names.refused('d' * 101 + '/f')
+			(None, "a name in its path is longer than the limit of 100 the vault's filesystem reports")
+		'''
+		if not vault_name_too_long(rel, self.threshold):
+			return None
+		return f"a name in its path is longer than the limit of {self.limit} the vault's filesystem reports"
 
 def copy_command(source_path:str, dest_path:str) -> list:
 	'''
@@ -13248,14 +13346,15 @@ def vault_charge(st:os.stat_result, block:int) -> int:
 		return min(st.st_blocks * 512, -(-st.st_size // block) * block)
 	return st.st_blocks * 512
 
-def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor_path:str, version_bytes:int, leaving = None) -> tuple:
+def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor_path:str, version_bytes:int, leaving = None, *, vault_names:'VaultNames') -> tuple:
 	'''
 	What path takes once copied into a vault with blocks of block bytes (vault_charge()) and its inode count, and for a
 	folder (ending with /) those of what the skip list (None: nothing is skipped) leaves below it, for a copy that leaves
 	the skipped paths out. Skipped folders are not descended into, and entries that vanish are left out. Each name is
 	counted, as the replay copies each name of a hard-linked file on its own. version_bytes is the length of the version
 	folder's path (the length rule is asked of monitor_path's entries): what the replay leaves out (vault_path_too_long()) is
-	left out too, nothing for an entry the rule leaves out, and a folder of them not descended into.
+	left out too, nothing for an entry the rule leaves out, and a folder of them not descended into. So is what the name rule leaves
+	out (vault_names.refused(), spec 5; None: no name rule), asked first.
 	leaving(rel, st), when given (do_backup()'s, for a batch with names), says of a regular file, by its rel in monitor_path and
 	the lstat made here, whether the copy step will find its old copy (old_copy()), which it then links: such a file is charged
 	nothing, no bytes and no inode, the entry itself when it is a file as each file of a folder's walk, as a hard link adds only
@@ -13265,7 +13364,8 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	'''
 	# the entry's rel, which the length rule and leaving() both read: one relpath() an entry, none a walked file
 	entry_rel = os.path.relpath(path, monitor_path)
-	if vault_path_too_long(version_bytes, entry_rel, not path.endswith('/')):
+	refused = (lambda rel: None) if vault_names is None else vault_names.refused
+	if refused(entry_rel) is not None or vault_path_too_long(version_bytes, entry_rel, not path.endswith('/')):
 		return 0, 0
 	try:
 		# by its name, never through a link put at a folder's place since the batch was taken, which the trailing / would follow: it is
@@ -13290,7 +13390,7 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	# the rule's rels are the monitored folder's: the walk's own when a skip list gave them their prefix, else this folder's before
 	# them, as the walk (and what a test makes of one) yields them as it always did
 	base = '' if skip_list or path.rstrip('/') == monitor_path.rstrip('/') else os.path.relpath(path, monitor_path) + '/'
-	skip = lambda rel: (skips is not None and skips(rel)) or vault_path_too_long(version_bytes, base + rel, not rel.endswith('/'))
+	skip = lambda rel: (skips is not None and skips(rel)) or refused(base + rel) is not None or vault_path_too_long(version_bytes, base + rel, not rel.endswith('/'))
 	for entry_path, rel, _ in iter_tree_entries(path, prefix, skip=skip, follow_root=False):
 		try:
 			st = os.lstat(entry_path)
@@ -13303,7 +13403,7 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 		inodes += 1
 	return size, inodes
 
-def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vault_version_path:str,monitor_path:str,skip_list:'SkipList' = None,copied = frozenset(),*,version_bytes:int,leaving = None):
+def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vault_version_path:str,monitor_path:str,skip_list:'SkipList' = None,copied = frozenset(),*,version_bytes:int,leaving = None,vault_names:'VaultNames'):
 	'''
 	What the vault grows by as the replay copies the backup entries, in bytes and in inodes: each regular file charged what
 	its copy takes in the vault (vault_charge(), with the block size of the vault's filesystem, read once), by one walk of
@@ -13334,6 +13434,8 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 			an attrib, which the replay copies in its attrib branch, where nothing is linked ( no-copy move spec, section 3 ); but an
 			attrib below a folder no row tracks ( an error state ) replays that folder's create ( copy_untracked_folder() ), whose
 			walk can link the file: it is then charged whole though linked, the estimate high by that file
+		vault_names (VaultNames): the batch's name rule ( spec 5 ), None for none: what it leaves out is charged nothing, a folder with
+			all under it, as what the length rule leaves out
 
 	Returns:
 		tuple: The bytes and the inodes the batch adds to the vault
@@ -13358,7 +13460,7 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 	sized_folders = created_folders | {entry for entry, event in taken.items() if event == 'modify' and entry.endswith('/')}
 	for entry, event in taken.items():
 		if not inside_folders(entry, sized_folders, parents_from):
-			entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes, leaving=None if event == 'attrib' else leaving)
+			entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes, leaving=None if event == 'attrib' else leaving, vault_names=vault_names)
 			total_size += entry_size
 			total_inodes += entry_inodes
 	# what a move lands on inside a created folder arrives by the move, and its create copies it not ( mkdir n; mv d n/d ),
@@ -13370,7 +13472,7 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 	carried_folders = {entry for entry in carried_in if entry.endswith('/')}
 	carried_in = [entry for entry in carried_in if not inside_folders(entry, carried_folders)]
 	for entry in carried_in:
-		entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes, leaving=leaving)
+		entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes, leaving=leaving, vault_names=vault_names)
 		total_size -= entry_size
 		total_inodes -= entry_inodes
 	# what the batch copies under a carried folder went out with the folder: the new folder's walk counted it, and so did the
@@ -13380,7 +13482,7 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 	written_folders = {entry for entry in written if entry.endswith('/')}
 	for entry in written:
 		if not inside_folders(entry, written_folders):
-			entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes, leaving=None if taken[entry] == 'attrib' else leaving)
+			entry_size, entry_inodes = get_unskipped_size_inodes(entry, skip_list, block, monitor_path, version_bytes, leaving=None if taken[entry] == 'attrib' else leaving, vault_names=vault_names)
 			total_size += entry_size
 			total_inodes += entry_inodes
 	return total_size, total_inodes
@@ -16294,7 +16396,7 @@ def convert_at_start(job_vault:str, info:VaultInfo, job_name:str, monitor_path:s
 # what TreeWriter.pre_record() does with a rel: makes the previous version's folder there real, or records the entry there
 FOLDER_OP, ENTRY_OP = 'folder', 'entry'
 
-def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, version_bytes:int = None, kept_bytes:int = None) -> list:
+def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, version_bytes:int = None, kept_bytes:int = None, *, vault_names:'VaultNames') -> list:
 	'''
 	What a replay of entries, or the verification's fixes, records first (spec section 2.2's table), for TreeWriter.pre_record(), as a list of
 	(FOLDER_OP or ENTRY_OP, rel). A create, a modify or a delete records its entry, a folder copied over a folder with all it holds, as each file
@@ -16304,25 +16406,35 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 	length rule leaves out (vault_path_too_long(), as do_reverb_backup() asks it for what it writes) is never written, so it records nothing: a
 	move that cannot be renamed is the delete of its source and the copy to its target, each under the rule. A delete, a move's source among
 	them, is measured at kept_bytes (version_bytes when not given), the length of the version written, where the replay's delete and rename
-	reach the entry now ( do_reverb_backup()'s kept_bytes ).
+	reach the entry now ( do_reverb_backup()'s kept_bytes ). What vault_names, the batch's name rule (spec 5; None: none), refuses is
+	never written either, whatever version_bytes is: it records nothing, and a move is renamed only where neither name is refused.
 
 	Examples:
 		>>> entries = OrderedDict([('/m/d/', BackupEntryValues('t', 'attrib', None)), ('/m/f', BackupEntryValues('t', 'attrib', None)),
 		...     ('/m/g', BackupEntryValues('t', 'move', '/m/e')), ('/m/h', BackupEntryValues('t', 'delete', None))])
-		>>> replay_ops(entries, '/m', True)
+		>>> replay_ops(entries, '/m', True, vault_names=None)
 		[('folder', 'd'), ('entry', 'g'), ('entry', 'e'), ('entry', 'h')]
-		>>> replay_ops({'/m/f': BackupEntryValues('t', 'attrib', None)}, '/m', False)
+		>>> replay_ops({'/m/f': BackupEntryValues('t', 'attrib', None)}, '/m', False, vault_names=None)
 		[('entry', 'f')]
 		>>> # in a version folder of 4,000 bytes: a create at 4,096, and a move from 4,096 to a place that fits
-		>>> replay_ops(OrderedDict([('/m/' + 'f' * 95, BackupEntryValues('t', 'create', None)), ('/m/g', BackupEntryValues('t', 'move', '/m/' + 'e' * 95))]), '/m', True, 4000)
+		>>> replay_ops(OrderedDict([('/m/' + 'f' * 95, BackupEntryValues('t', 'create', None)), ('/m/g', BackupEntryValues('t', 'move', '/m/' + 'e' * 95))]), '/m', True, 4000, vault_names=None)
 		[('entry', 'g')]
 		>>> # the next version's folder of 4,000 bytes, the one written of 3,999: a move whose source and a delete at 4,095 there are reached
-		>>> replay_ops(OrderedDict([('/m/g', BackupEntryValues('t', 'move', '/m/' + 'e' * 95)), ('/m/' + 'h' * 95, BackupEntryValues('t', 'delete', None))]), '/m', True, 4000, 3999)
+		>>> replay_ops(OrderedDict([('/m/g', BackupEntryValues('t', 'move', '/m/' + 'e' * 95)), ('/m/' + 'h' * 95, BackupEntryValues('t', 'delete', None))]), '/m', True, 4000, 3999, vault_names=None)
 		[('entry', 'g'), ('entry', 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'), ('entry', 'hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh')]
+		>>> # a vault taking names of 100 bytes: a create of a longer name, a delete under a longer folder, a move from a longer name to a short one
+		>>> names = VaultNames(tempfile.gettempdir(), False)
+		>>> names.limit = names.threshold = 100
+		>>> replay_ops(OrderedDict([('/m/' + 'f' * 101, BackupEntryValues('t', 'create', None)), ('/m/' + 'd' * 101 + '/h', BackupEntryValues('t', 'delete', None)),
+		...     ('/m/g', BackupEntryValues('t', 'move', '/m/' + 'e' * 101))]), '/m', True, vault_names=names)
+		[('entry', 'g')]
 	'''
 	if kept_bytes is None:
 		kept_bytes = version_bytes
 	def left_out(rel, copied, kept=False):
+		# the name rule whatever version_bytes is, then the length rule under its own guard
+		if vault_names is not None and vault_names.refused(rel) is not None:
+			return True
 		return version_bytes is not None and vault_path_too_long(kept_bytes if kept else version_bytes, rel, copied)
 	ops = []
 	for path, values in entries.items():
@@ -16352,25 +16464,32 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 			ops.append((ENTRY_OP, rel))
 	return ops
 
-def settle_ops(folders, sweep = (), version_bytes:int = None) -> list:
+def settle_ops(folders, sweep = (), version_bytes:int = None, *, vault_names:'VaultNames') -> list:
 	'''
 	What the end of a batch records first, for TreeWriter.pre_record(): each of folders, rels that get the monitored folders' metadata, made real;
 	each rel of sweep, what the sweep removes, recorded. With version_bytes, the length the replay's rule counts (length_rule_bytes(), in the
 	version after the one written), a folder whose path there Linux would refuse (vault_path_too_long()) is left out, so it records nothing: the
-	new version writes nothing at that path, whether or not the version before holds an entry there.
+	new version writes nothing at that path, whether or not the version before holds an entry there. So is a folder vault_names, the batch's
+	name rule (spec 5; None: none), refuses.
 
 	Examples:
-		>>> settle_ops(['a/b/', '.', ''], ['c/', 'd'])
+		>>> settle_ops(['a/b/', '.', ''], ['c/', 'd'], vault_names=None)
 		[('folder', 'a/b'), ('entry', 'c'), ('entry', 'd')]
-		>>> settle_ops(['a/', 'b' * 4000 + '/c/'], ['d'], 100)
+		>>> settle_ops(['a/', 'b' * 4000 + '/c/'], ['d'], 100, vault_names=None)
+		[('folder', 'a'), ('entry', 'd')]
+		>>> names = VaultNames(tempfile.gettempdir(), False)
+		>>> names.limit = names.threshold = 100
+		>>> settle_ops(['a/', 'b' * 101 + '/c/'], ['d'], vault_names=names)
 		[('folder', 'a'), ('entry', 'd')]
 	'''
-	return [(FOLDER_OP, rel.strip('/')) for rel in folders if rel.strip('/') not in ('', '.') and not (version_bytes is not None and vault_path_too_long(version_bytes, rel, False))] + [(ENTRY_OP, rel.rstrip('/')) for rel in sweep]
+	def left_out(rel):
+		return (vault_names is not None and vault_names.refused(rel) is not None) or (version_bytes is not None and vault_path_too_long(version_bytes, rel, False))
+	return [(FOLDER_OP, rel.strip('/')) for rel in folders if rel.strip('/') not in ('', '.') and not left_out(rel)] + [(ENTRY_OP, rel.rstrip('/')) for rel in sweep]
 
 def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:bool,manifest:VaultManifest,monitor_path:str,writer:TreeWriter,
 					 skip_list:'SkipList' = None,job_name:str = None,reported:set = None,touched:TouchedScopes = None,paused:set = frozenset(),verified:list = None,
 					 recheck_mounts = None,pool_guard:'PoolGuard' = None,unsynced:list = None,unmarked:set = None,applied:list = None,
-					 growth:tuple = None,names:dict = None) -> VaultManifest:
+					 growth:tuple = None,names:dict = None,*,vault_names:'VaultNames') -> VaultManifest:
 	'''
 	Replay backup_entries onto backup_folder, which already holds the tree, the rows describing it, through writer, the one of
 	the batch (hand_over()): each change records first.
@@ -16383,6 +16502,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	a delete whose path in backup_folder itself Linux would refuse leaves the entry and its row in the version, as its removal by path
 	would fail; and a move with a path past the limit, its source's in backup_folder, its target's in the version after it, is the
 	delete of its source and the copy to its target, each under the rule (spec section 1).
+	vault_names is the batch's name rule (spec 5; None: none), asked before the length rule at each of its doors (left_out(), which every
+	write, delete and copy walk asks, and renamed_in_place()): an entry with a name in its path longer than the vault's filesystem takes is
+	left out as one past the limit is, a folder with all under it, a delete keeping what the version holds there, with its own line; a move
+	either of whose names it refuses is the delete of its source and the copy to its target, each under both rules.
 	When the version's path grows (growth_due(): the next number gains a digit, the vault is moved or spelled longer, a disk with a longer
 	path joins the vault's pool, or no count or an older release's is recorded), the growth scan runs first, in the manifest's transaction
 	(growth_selection()): growth is its selection with nothing deleted, from the check before the batch wrote anything (growth_check(),
@@ -16456,20 +16579,25 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	version_bytes = length_rule_bytes(backup_folder,pool_guard,os.path.dirname(backup_folder),after=1)
 	kept_bytes = length_rule_bytes(backup_folder,pool_guard,os.path.dirname(backup_folder),after=0)
 	def left_out(rel,in_place,kept=False,line=True):
-		# whether the length rule leaves the entry at rel out, before anything is written for it, with its line once per batch. one the
-		# version keeps ( a delete: its removal by path would fail ) is measured by its own path in this version, as nothing is copied
-		# to it, and so is one written in place ( in_place: a folder, made where it stands, or a file whose attributes may be synced onto
-		# the version's own entry ); any other by its copy's temporary path too. a delete says the version keeps what it holds only when
-		# it holds something there: a move's source the version never held has nothing to keep. line False leaves it with none
-		if not vault_path_too_long(kept_bytes if kept else version_bytes,rel,not (in_place or kept)):
+		# whether the name rule ( vault_names ) or the length rule leaves the entry at rel out, before anything is looked at in the version or
+		# written for it, with its line once per batch, the name rule's first. by the length rule, one the version keeps ( a delete: its removal
+		# by path would fail ) is measured by its own path in this version, as nothing is copied to it, and so is one written in place ( in_place:
+		# a folder, made where it stands, or a file whose attributes may be synced onto the version's own entry ); any other by its copy's
+		# temporary path too. a delete says the version keeps what it holds only when it holds something there: a move's source the version
+		# never held has nothing to keep, and has no line by either rule. line False leaves it with none
+		answer = None if vault_names is None else vault_names.refused(rel)
+		if answer is None and not vault_path_too_long(kept_bytes if kept else version_bytes,rel,not (in_place or kept)):
 			return False
 		if line and not (kept and not manifest.tracks(rel)):
-			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,kept)
+			report_path_too_long(monitor_path if job_name is None else job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False if answer is not None else kept,name=answer)
 		return True
 	def renamed_in_place(source_rel,target_rel):
 		# whether a move can be renamed in the version: a rename writes no temporary name, so its own two paths are all the rule
 		# measures, its source in this version, where the rename reaches it now ( kept_bytes ), its target in the next. one of them past
-		# the limit is replayed as the delete of its source and the copy to its target, each under the rule
+		# the limit, or a name in either that the name rule refuses, is replayed as the delete of its source and the copy to its target,
+		# each under both rules
+		if vault_names is not None and (vault_names.refused(source_rel) is not None or vault_names.refused(target_rel) is not None):
+			return False
 		return not (vault_path_too_long(kept_bytes,source_rel,False) or vault_path_too_long(version_bytes,target_rel,False))
 	# the folders a file now stands in place of, each logged once
 	replaced_folders = set()
@@ -17023,7 +17151,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			writer.pre_record(make_ops(),poll_pools)
 	def record_settled(sweep = ()):
 		# what the sweep removes and the folders settle() gives metadata: one phase, so one flush
-		pre_record(lambda: settle_ops([*written.rels, *(() if touched is None else touched.folders)],sweep,version_bytes))
+		pre_record(lambda: settle_ops([*written.rels, *(() if touched is None else touched.folders)],sweep,version_bytes,vault_names=vault_names))
 	def verify():
 		# what the batch's events touched is compared with the monitored tree, and the version fixed where they differ:
 		# the collapse into one entry per path cannot replay every order of moves, re-creations and deletes. the rows this
@@ -17044,7 +17172,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			backuperTeeLogToTl(path=monitor_path,message=f'Fixing {len(fixes)} differences between {backup_folder} and the touched places of the monitored tree')
 			# its deletes are the batch's too, for delete_path()'s lines: a row past the limit under a folder it deletes has none
 			gone.update(os.path.relpath(path,monitor_path) for path, values in fixes.items() if values.event == 'delete')
-			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes,kept_bytes))
+			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names))
 			prepared = prepare_backup_entries_for_replay(fixes)
 			queued.update(pruned_entries(fixes,prepared))
 			applied = replay(prepared)
@@ -17186,7 +17314,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		backuperTeeLogToTl(path=monitor_path,message='Tracking {} files and {} folders'.format(*manifest.counts()))
 		mcae = multiCMD.AsyncExecutor(semaphore=BACKUP_SEMAPHORE,quiet=True)
 		leave = growth_scan()
-		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes))
+		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names))
 		leave_out_grown(leave,mcae)
 		queued.update(pruned_entries(given,backup_entries))
 		results = replay(backup_entries)

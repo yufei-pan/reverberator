@@ -731,7 +731,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A symlink or a path the vault can't hold is left out
 
 - **Kind:** known limitation.
-- **What the operator sees:** two kinds of entry in the monitored tree are in no version. Each backup that meets one logs
+- **What the operator sees:** three kinds of entry in the monitored tree are in no version. Each backup that meets one logs
   its NOT BACKED UP line once, which alerts, and the rest of the batch is backed up; a batch or full comparison that
   meets only such entries makes no version.
   - A symlink whose text is longer than the vault's filesystem takes: on an XFS vault, a link text of 1,024 bytes and up
@@ -819,6 +819,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     an entry a version holds past the limit (reasoned from the same code, not run). A full comparison runs no sweep, so such
     an entry waits for the next batch that touches its folder, or for the roll-forward of a batch cut after its hand-over,
     whose sweep takes the whole version (read from the code, not run).
+  - Any entry with a name in its path, its own or a folder's above it, longer than the limit the vault's filesystem reports
+    (its `PC_NAME_MAX`, read once a backup: 255 bytes on ext4, XFS, f2fs, btrfs and tmpfs; on a mergerfs pool its disks'
+    smallest), a folder with all under it, counted in bytes, not characters (85 three-byte CJK characters are 255 bytes),
+    with `reverberator job <name> NOT BACKED UP: <path>: a name in its path is longer than the limit of <n> the vault's
+    filesystem reports; the vault keeps what it holds of it, and this version adds nothing of it; with a shorter name, or on
+    a vault whose filesystem takes it, it is backed up at its next change or the next full comparison`. A monitored tree
+    on a filesystem that lists longer names holds such entries: ntfs3, exFAT, vfat and hfsplus count their limit in UTF-16
+    units, so a CJK name there can be 765 bytes, and a FUSE mount can list longer ones. A file renamed to such a name leaves
+    the new version without it, the version before keeping it, and renamed back it is copied in; a folder renamed to one is
+    left out whole, and the version shows it deleted at its old place. Before 0.55.9 such a name failed every backup that
+    met it, at every attempt, until it was gone from the monitored tree.
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
   another way (its text in a file with a marker) would add code, and browsing would show a file where the link was.
   Linux refuses a path past 4,095 bytes on every filesystem, so no version can hold such an entry by its path. A shorter
@@ -831,9 +842,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   start's repair walks, the restore and history among them), and on a mergerfs pool not at all, as mergerfs makes each
   call with the whole path on its disk (reasoned, not run). One a version already holds past the limit can be neither
   recorded nor removed by path, so it is named and left: the vault's path, made short enough again, puts it back within
-  reach whole, where a removal through handles would take it out of every version that shares its copy.
+  reach whole, where a removal through handles would take it out of every version that shares its copy. A version holds
+  an entry by its own name, browsable with plain tools, so a name the vault's filesystem refuses cannot be held without a
+  second name form (a shortened name and a map back), which every reader of a version would then need.
 - **Revisit when:** someone needs such links kept on an XFS vault, or a NOT BACKED UP alert names a path too long for the
-  vault.
+  vault, or names that a monitored tree holds and its vault cannot.
 - **Approved:** 2026-11-09, "Accept: leave it out, warn (Recommended)", for a symlink; widened to every entry whose path
   in the vault passes 4,095 bytes, the copy's temporary name kept as it is (which drops the shorter name the deferred fix
   had planned, which "Fixes round (Recommended)", 2026-11-14, had put in this round): chief's decision, 2026-11-15, on the
@@ -843,7 +856,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a version fails the job's backups when its folder changes" had planned): chief's decision, 2026-11-22, under the user's
   pick of 2026-11-09. Widened to a backup that leaves out, at a growth, an entry beside one already past, and to a
   removal of that entry by hand not letting the job go on (Q29 (a), "Known limitation (Recommended)"): chief's decision,
-  2026-12-01.
+  2026-12-01. Widened to an entry with a name longer than the limit the vault's filesystem reports, a folder with all under
+  it, as the deferred entry "A name longer than the vault's filesystem takes is not left out" planned for the round after
+  0.55.7 under the user's pick of 2026-11-09 ("Accept: leave it out, warn (Recommended)") for an entry the vault cannot
+  hold: built in round 0.55.9 (its spec's Call 7), for chief's OK.
 
 ### A pool disk with a longer path stops a job whose vault holds an entry only the shorter disks can hold
 
@@ -1294,30 +1310,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   failure; a refused rename was not foreseen there.
 - **Revisit when:** the round after 0.55.7: such a move logs one WARNING, "Not renaming <source> to <target>: ...;
   copying it instead", with no traceback, as a move whose source is not in the version does.
-
-### A name longer than the vault's filesystem takes is not left out
-
-- **Kind:** deferred.
-- **What the operator sees:** a monitored tree on a filesystem that lists names longer than the vault's filesystem takes
-  (255 bytes on ext4, XFS, f2fs and tmpfs; a FUSE or CIFS mount can list longer ones, long CJK names on ntfs-3g, say:
-  reasoned, not run) has an entry the length rule does not leave out, as it counts a path's bytes only. Every backup that
-  creates or changes such an entry fails, at every attempt, until the name is gone from the monitored tree: with
-  `Job failed: cannot look at <path> in the version: File name too long; a name in it is longer than the vault's
-  filesystem takes, or its path on a disk of a pool passes the limit of 4,095 bytes, so no attempt can look at it: every
-  attempt fails here while the monitored tree holds that name, or the pool's vault path is that long`. The vault side of
-  the refusal is run (tests/test_io_errors.py, a 300-byte name); that a monitored mount lists such a name is reasoned.
-  0.55.6 failed the same way, with `recording <entry> in <version> failed: [Errno 36] File name too long: '<path>'`, on
-  every filesystem, for an entry in a folder the version before holds (reasoned from `record()` and `forwards()` of
-  0.55.6, not run): the looks of 0.55.7 come first, so that line is not expected on 0.55.7 (reasoned from the code, not
-  run). A first version (V0) that meets such a name fails otherwise, at every attempt: its walk's copy looks at the
-  destination with `kind_at()`, and its folders are made with `os.makedirs()`, which raise a plain OSError, so the job fails
-  with a traceback ending `OSError: [Errno 36] File name too long: '<path>'` and no `cannot look at` line (by reading, not
-  run).
-- **Why:** outside round 0.55.7's spec; found by the re-read of its fix round 4 of Task 5. `vault_path_too_long()` counts
-  a path's bytes, and no rule counts a name's.
-- **Revisit when:** the round after 0.55.7: the length rule also leaves out a name longer than the vault's filesystem
-  takes (`os.pathconf(<vault>, 'PC_NAME_MAX')`), with its NOT BACKED UP line, as "Accept: leave it out, warn
-  (Recommended)" (2026-11-09) says of an entry the vault cannot hold.
 
 ### Commands do not see a disk taken out of a pool's list
 

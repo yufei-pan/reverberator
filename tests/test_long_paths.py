@@ -9,6 +9,7 @@ The vault stays short, as SQLite opens no database at a path of more than 512 by
 bytes (deep_folder()), so an entry reaches the limit in the vault, whose version folder's path is 32 bytes longer than the monitored
 root's, while its monitored path stays under it.
 '''
+import builtins
 import datetime
 import errno
 import json
@@ -18,12 +19,14 @@ import stat
 import sys
 import time
 from collections import OrderedDict, deque
+from types import SimpleNamespace
 
 import pytest
 
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
-from tests.harness import committed_versions, event_entry, header_counter, on_folder_open, run_backup, seed_monitor
+from tests.harness import a_mode_other_than, committed_versions, event_entry, header_counter, on_folder_open, run_backup, seed_monitor
+from tests.vault_oracle import read_view
 
 pytestmark = pytest.mark.unit
 
@@ -141,6 +144,45 @@ def not_backed_up(capsys):
 	'''{path: [the rest of each NOT BACKED UP line of it]} of what was logged since the last read.'''
 	out = capsys.readouterr()
 	return not_backed_up_in(out.out + out.err)
+
+
+def name_lines(capsys, vault=None) -> dict:
+	'''
+	{path as printed: the cause its NOT BACKED UP line gives, the text after the path's ": " up to the first "; "} of what was logged since
+	the last read: a test's key is rv.shown(path), as job_log() prints through shown(). A path with two lines fails here, so each test checks
+	one line a path. With vault (name_limited_vault()'s), also that nothing failed: no traceback, no "cannot look at" or "Cannot look at" line,
+	and no write the vault refused (writes_refused()).
+	'''
+	out = capsys.readouterr()
+	text = out.out + out.err
+	if vault is not None:
+		assert 'Traceback' not in text, text
+		assert 'cannot look at' not in text.lower(), text
+		assert writes_refused(vault) == []
+	found = {}
+	for line in text.splitlines():
+		if 'NOT BACKED UP: ' in line:
+			path, _, rest = line.split('NOT BACKED UP: ', 1)[1].partition(': ')
+			assert path not in found, f'two NOT BACKED UP lines of {path}: {found[path]!r} and {rest!r}'
+			found[path] = rest.partition('; ')[0]
+	return found
+
+
+# the os functions name_limited_vault() stands in that take one path, those of them that only look, and those that take two
+ONE_PATH = ('lstat', 'stat', 'readlink', 'scandir', 'listdir', 'getxattr', 'listxattr', 'mkdir', 'rmdir', 'unlink', 'remove', 'chmod', 'chown',
+	'lchown', 'utime', 'setxattr', 'removexattr')
+LOOKS = ('lstat', 'stat', 'readlink', 'scandir', 'listdir', 'getxattr', 'listxattr', 'open')
+TWO_PATHS = ('rename', 'replace', 'link')
+
+
+def writes_refused(vault) -> list:
+	'''
+	The calls name_limited_vault() refused that write (mkdir, an open for writing, rename, replace, link, symlink, the metadata calls, unlink,
+	remove, rmdir, a command), as (call, path): what a door that leaves a long name out never makes. Not a create in the job vault's staging
+	folder, the probe's (Task 2, [Q48] [Q55]), whose refusal is its answer.
+	'''
+	staging = os.path.join(os.path.abspath(vault.job_vault), rv.STAGING_NAME) + '/'
+	return [(call, path) for call, path in vault.refused if call not in LOOKS and not (call == 'open to write' and path.startswith(staging))]
 
 
 def matched(job):
@@ -821,7 +863,7 @@ def test_a_move_whose_target_cannot_be_looked_at_gets_its_unreadable_line(job, m
 	try:
 		with monkeypatch.context() as patch:
 			patch.setattr(os, 'lstat', lstat)
-			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'g', 'move', rel_of(job, file))]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True)
+			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'g', 'move', rel_of(job, file))]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
 	finally:
 		manifest.close()
 	out = capsys.readouterr()
@@ -853,7 +895,7 @@ def test_a_move_whose_target_cannot_be_looked_at_under_a_folder_the_version_lack
 	try:
 		with monkeypatch.context() as patch:
 			patch.setattr(os, 'lstat', lstat)
-			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'n/g', 'move', rel_of(job, file))]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True)
+			dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'n/g', 'move', rel_of(job, file))]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
 	finally:
 		manifest.close()
 	assert dropped is False
@@ -2459,3 +2501,423 @@ def test_a_vault_path_made_shorter_right_before_a_digit_needs_one_byte_more(job,
 		write(os.path.join(folder, 's'), 's')
 		versions = backup(after, (rel_of(job, os.path.join(folder, 's')), 'create'))
 		assert len(versions) == 12 and read(os.path.join(versions[-1], rel_of(job, file))) == 'kept'
+
+
+# ---- round 0.55.9, spec section 5: a name longer than the vault's filesystem takes is left out (Task 1: the reported limit's rule)
+
+
+# the cause in the name rule's NOT BACKED UP line on name_limited_vault() as it starts, and at a reported limit of 50
+LIMIT_LINE = "a name in its path is longer than the limit of 100 the vault's filesystem reports"
+LIMIT_50_LINE = "a name in its path is longer than the limit of 50 the vault's filesystem reports"
+
+
+@pytest.fixture
+def name_limited_vault(job, monkeypatch):
+	'''
+	The job's vault as a filesystem that takes names of up to refuse_over bytes and reports reported as its PC_NAME_MAX (0 or less as given:
+	none), both 100 and settable by the test (SimpleNamespace(reported, refuse_over, refused, creates), and job_vault). os.pathconf() answers
+	reported for the job vault and every path under it. Every path-taking call the daemon makes on the job vault or under it raises ENAMETOOLONG
+	for a path holding a name over refuse_over bytes, as ext4 refuses one past 255, recorded as (call, path) in refused: each os function of
+	ONE_PATH and TWO_PATHS (both of their paths), os.symlink()'s link, os.open() ('open', or 'open to write' with a flag that writes) and
+	builtins.open() (the same two). Each os.open() with O_CREAT there is recorded in creates, as its path. A batch's queued cp and rm go
+	through multiCMD.AsyncExecutor.run_commands, which no os function reaches: a command with an argument at or under the job vault holding
+	such a name fails as cp or rm would, "File name too long", recorded as ('command', path). A path relative to a dir_fd is taken from the
+	folder the fd holds. Every other call goes to the function current at the fixture's setup, so a stand-in made before it (fake_pool's) still
+	answers. For the new tests only: deep_folder()'s names of 200 bytes serve the others.
+	'''
+	vault = SimpleNamespace(reported=100, refuse_over=100, refused=[], creates=[], job_vault=job.job_vault)
+	top = os.path.abspath(job.job_vault)
+	real_readlink = os.readlink
+
+	def held(path, dir_fd=None):
+		# path as an absolute str when it is the job vault or under it; None for an fd (or None), or a path elsewhere
+		if not isinstance(path, (str, bytes, os.PathLike)):
+			return None
+		path = os.fsdecode(path)
+		if dir_fd is not None and not path.startswith('/'):
+			try:
+				path = os.path.join(real_readlink(f'/proc/self/fd/{dir_fd}'), path)
+			except OSError:
+				return None
+		path = os.path.abspath(path)
+		return path if path == top or path.startswith(top + '/') else None
+
+	def refuse(call, path, dir_fd=None):
+		# the call refused as ext4 refuses a name past its limit, for a path at or under the job vault with a name too long
+		at = held(path, dir_fd)
+		if at is not None and any(len(name) > vault.refuse_over for name in os.fsencode(at).split(b'/')):
+			vault.refused.append((call, at))
+			raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), path)
+		return at
+
+	def one_path(name):
+		real = getattr(os, name)
+		def stand_in(*args, **kwargs):
+			refuse(name, args[0] if args else kwargs.get('path', '.'), kwargs.get('dir_fd'))
+			return real(*args, **kwargs)
+		monkeypatch.setattr(os, name, stand_in)
+
+	def two_paths(name):
+		real = getattr(os, name)
+		def stand_in(src, dst, *args, **kwargs):
+			refuse(name, src, kwargs.get('src_dir_fd'))
+			refuse(name, dst, kwargs.get('dst_dir_fd'))
+			return real(src, dst, *args, **kwargs)
+		monkeypatch.setattr(os, name, stand_in)
+
+	for name in ONE_PATH:
+		one_path(name)
+	for name in TWO_PATHS:
+		two_paths(name)
+	real_symlink = os.symlink
+	def symlink(src, dst, *args, **kwargs):
+		# the link's own path: its text is no path the vault looks up
+		refuse('symlink', dst, kwargs.get('dir_fd'))
+		return real_symlink(src, dst, *args, **kwargs)
+	monkeypatch.setattr(os, 'symlink', symlink)
+	real_open = os.open
+	def os_open(path, flags, *args, **kwargs):
+		writes = flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)
+		at = refuse('open to write' if writes else 'open', path, kwargs.get('dir_fd'))
+		if at is not None and flags & os.O_CREAT:
+			vault.creates.append(at)
+		return real_open(path, flags, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', os_open)
+	real_builtin_open = builtins.open
+	def builtin_open(file, mode='r', *args, **kwargs):
+		refuse('open to write' if any(c in mode for c in 'wax+') else 'open', file)
+		return real_builtin_open(file, mode, *args, **kwargs)
+	monkeypatch.setattr(builtins, 'open', builtin_open)
+	real_pathconf = os.pathconf
+	def pathconf(path, name):
+		if name in ('PC_NAME_MAX', os.pathconf_names['PC_NAME_MAX']) and held(path) is not None:
+			return vault.reported
+		return real_pathconf(path, name)
+	monkeypatch.setattr(os, 'pathconf', pathconf)
+	real_run_commands = rv.multiCMD.AsyncExecutor.run_commands
+	def refused_command(command):
+		# a cp or an rm of a path the vault refuses fails as it would, with its own words on stderr
+		if isinstance(command, str):
+			return command
+		for arg in command:
+			if not (isinstance(arg, str) and arg.startswith('/')):
+				continue
+			try:
+				refuse('command', arg)
+			except OSError:
+				said = f"rm: cannot remove '{arg}'" if 'rm' in command else f"cp: cannot create regular file '{arg}'"
+				return ['sh', '-c', 'printf "%s\\n" "$1" >&2; exit 1', 'sh', said + ': File name too long']
+		return command
+	def run_commands(self, commands, *args, **kwargs):
+		return real_run_commands(self, [refused_command(command) for command in commands], *args, **kwargs)
+	monkeypatch.setattr(rv.multiCMD.AsyncExecutor, 'run_commands', run_commands)
+	return vault
+
+
+def lines_of(*paths, cause=LIMIT_LINE) -> dict:
+	'''name_lines() as it reads the name rule's line of each path.'''
+	return {rv.shown(path): cause for path in paths}
+
+
+def watched(job, *events, **options):
+	'''
+	One batch as the daemon runs it, of the events given as (event, path) or (event, path, source), a folder's path ending with /, in order: its
+	entries from the raw events, as the watcher gives them (the events' times from now on, a thousandth of a second apart), verified at the
+	places they touched (touched_scopes()).
+	'''
+	now = time.monotonic()
+	raw = [rv.ChangeEvent(now + i * 0.001, event[1].endswith('/'), event[0], event[1].rstrip('/'), event[2].rstrip('/') if len(event) > 2 else None)
+		for i, event in enumerate(events)]
+	return run_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor), **options)
+
+
+def version_names(job, number) -> list:
+	'''The rels of every entry the job's version of number reads (read_view(), the oracle's), sorted.'''
+	folder = next(os.path.basename(path) for path in committed_versions(job) if rv.vault_version_number(os.path.basename(path)) == number)
+	return sorted(rel for rel in read_view(job.job_vault, folder) if rel)
+
+
+def history_of(job, path, vault) -> list:
+	'''
+	[(version number, event)] of path's history (a folder's path ending with /), newest first, as the history command reads it. vault's refusal
+	(name_limited_vault()'s) is lifted while it reads: these tests ask what the backups wrote, and the vault holds no name past it.
+	'''
+	refuse_over, vault.refuse_over = vault.refuse_over, 1 << 20
+	try:
+		read = rv.folder_history if path.endswith('/') else rv.file_history
+		return [(row.version.number, row.event) for row in read(job.job_vault, rv.list_versions(job.job_vault), job.monitor, rel_of(job, path.rstrip('/')))]
+	finally:
+		vault.refuse_over = refuse_over
+
+
+def test_a_first_version_leaves_out_a_long_named_file_and_folder(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails V0 with a traceback ending OSError: [Errno 36] File name too long (kind_at() of the file's copy, or os.makedirs() of
+	# the folder, whichever the walk meets first): the first version's walk takes every name in
+	seed_monitor(job, {'a.txt': 'a'})
+	long_file = os.path.join(job.monitor, 'f' * 101)
+	write(long_file, 'f')
+	long_folder = os.path.join(job.monitor, 'L' * 101)
+	os.mkdir(long_folder)
+	write(os.path.join(long_folder, 'x'), 'x')
+	capsys.readouterr()
+	run_backup(job)
+	assert version_names(job, 0) == ['a.txt'] and name_lines(capsys, name_limited_vault) == lines_of(long_file, long_folder)
+	assert history_of(job, long_file, name_limited_vault) == [] and history_of(job, long_folder + '/', name_limited_vault) == []
+
+
+def test_a_batch_whose_only_change_is_a_long_named_file_makes_no_version(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...". The check before the hand-over
+	# drops it with its line, and the comparison of the places it touched finds it again, with no second line
+	seed_monitor(job, {'a.txt': 'a'})
+	versions = run_backup(job)
+	long_file = os.path.join(job.monitor, 'f' * 101)
+	write(long_file, 'f')
+	counter = header_counter(job.job_vault)
+	capsys.readouterr()
+	assert watched(job, ('create', long_file)) == versions
+	assert header_counter(job.job_vault) == counter and name_lines(capsys, name_limited_vault) == lines_of(long_file)
+
+
+def test_a_long_named_file_beside_a_sibling_change_leaves_only_the_sibling_in(job, name_limited_vault, monkeypatch, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...". The estimate charges nothing for
+	# the long file, and the version records the batch's own matched time: the name's line is no plain path in reported
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job, matched_since=1)
+	long_file = os.path.join(job.monitor, 'f' * 101)
+	with open(long_file, 'wb') as f:
+		f.write(b'f' * (1 << 20))
+	sibling = os.path.join(job.monitor, 'a.txt')
+	write(sibling, 'a2')
+	expected = (rv.vault_charge(os.lstat(sibling), os.statvfs(job.job_vault).f_frsize), 1)
+	estimates = []
+	real = rv.get_backup_size_inode
+	monkeypatch.setattr(rv, 'get_backup_size_inode', lambda *args, **kwargs: estimates.append(real(*args, **kwargs)) or estimates[-1])
+	capsys.readouterr()
+	versions = watched(job, ('modify', sibling), ('create', long_file), matched_since=2)
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and read(os.path.join(versions[-1], 'a.txt')) == 'a2'
+	assert estimates == [expected] and matched(job) == (os.path.basename(versions[-1]), 2)
+	assert name_lines(capsys, name_limited_vault) == lines_of(long_file)
+
+
+def test_a_short_name_renamed_long_is_left_out_and_renamed_back_is_copied_in(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." at the rename's target. Renamed
+	# long, the new version lacks the file and the version before keeps it, with its line; renamed back, it is copied in, with none
+	seed_monitor(job, {'a.txt': 'a', 's': 's'})
+	run_backup(job)
+	short = os.path.join(job.monitor, 's')
+	long_file = os.path.join(job.monitor, 'f' * 101)
+	os.rename(short, long_file)
+	capsys.readouterr()
+	versions = watched(job, ('move', long_file, short))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and version_names(job, 0) == ['a.txt', 's']
+	assert name_lines(capsys, name_limited_vault) == lines_of(long_file)
+	os.rename(long_file, short)
+	versions = watched(job, ('move', short, long_file))
+	assert len(versions) == 3 and version_names(job, 2) == ['a.txt', 's'] and read(os.path.join(versions[-1], 's')) == 's'
+	assert name_lines(capsys, name_limited_vault) == {}
+
+
+def test_a_long_named_file_moved_under_a_short_name_is_copied_there(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." from the batch that brings the
+	# long file. Then moved into another folder under a short name, it is copied there, with no line: a door missed at the move's source
+	# (the replay's rename or its delete of the source) looks at the long name in the version
+	seed_monitor(job, {'a.txt': 'a', 'd/b': 'b'})
+	versions = run_backup(job)
+	long_file = os.path.join(job.monitor, 'f' * 101)
+	write(long_file, 'long')
+	capsys.readouterr()
+	assert watched(job, ('create', long_file)) == versions
+	assert name_lines(capsys, name_limited_vault) == lines_of(long_file)
+	target = os.path.join(job.monitor, 'd', 'g')
+	os.rename(long_file, target)
+	versions = watched(job, ('move', target, long_file))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt', 'd', 'd/b', 'd/g'] and read(os.path.join(versions[-1], 'd', 'g')) == 'long'
+	assert name_lines(capsys, name_limited_vault) == {}
+
+
+def test_a_change_under_an_untracked_long_named_folder_on_two_renames(job, name_limited_vault, monkeypatch, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." from the batch that brings the
+	# folder. rename_exchange raising EINVAL (no_exchange), the vault takes two renames, and each phase is recorded first (pre_record()):
+	# a change of L/x beside a sibling's has one line, and a predicate of the last name alone would let pre_record() meet L
+	def no_exchange(*args):
+		raise OSError(errno.EINVAL, 'no exchange')
+	monkeypatch.setattr(rv, 'rename_exchange', no_exchange)
+	seed_monitor(job, {'a.txt': 'a'})
+	versions = run_backup(job)
+	long_folder = os.path.join(job.monitor, 'L' * 101)
+	os.mkdir(long_folder)
+	write(os.path.join(long_folder, 'x'), 'x')
+	capsys.readouterr()
+	assert watched(job, ('create', long_folder + '/')) == versions
+	assert name_lines(capsys, name_limited_vault) == lines_of(long_folder)
+	write(os.path.join(long_folder, 'x'), 'x2')
+	write(os.path.join(job.monitor, 'a.txt'), 'a2')
+	versions = watched(job, ('modify', os.path.join(job.monitor, 'a.txt')), ('modify', os.path.join(long_folder, 'x')))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and read(os.path.join(versions[-1], 'a.txt')) == 'a2'
+	assert name_lines(capsys, name_limited_vault) == lines_of(os.path.join(long_folder, 'x'))
+
+
+def test_a_folder_renamed_to_a_long_name_is_left_out_whole(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." at the rename's target. The
+	# folder with all under it is left out with one line, and history shows it deleted at its old place
+	seed_monitor(job, {'a.txt': 'a', 'd/x': 'x', 'd/e/y': 'y'})
+	run_backup(job)
+	folder = os.path.join(job.monitor, 'd')
+	long_folder = os.path.join(job.monitor, 'L' * 101)
+	os.rename(folder, long_folder)
+	capsys.readouterr()
+	versions = watched(job, ('move', long_folder + '/', folder + '/'))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and version_names(job, 0) == ['a.txt', 'd', 'd/e', 'd/e/y', 'd/x']
+	assert name_lines(capsys, name_limited_vault) == lines_of(long_folder)
+	assert history_of(job, folder + '/', name_limited_vault)[0] == (1, 'delete')
+	assert history_of(job, os.path.join(folder, 'x'), name_limited_vault)[0] == (1, 'delete')
+
+
+def test_a_chmod_of_a_long_named_folder_under_only_sync_attributes_logs_its_line(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." from the batch that brings the
+	# folder. Its chmod, Only Sync Attributes on, beside a sibling's change: its line, and the batch's other changes committed
+	seed_monitor(job, {'a.txt': 'a'})
+	versions = run_backup(job, only_sync_attributes=True)
+	long_folder = os.path.join(job.monitor, 'L' * 101)
+	os.mkdir(long_folder)
+	write(os.path.join(long_folder, 'x'), 'x')
+	capsys.readouterr()
+	assert watched(job, ('create', long_folder + '/'), only_sync_attributes=True) == versions
+	assert name_lines(capsys, name_limited_vault) == lines_of(long_folder)
+	os.chmod(long_folder, a_mode_other_than(long_folder))
+	write(os.path.join(job.monitor, 'a.txt'), 'a2')
+	versions = watched(job, ('attrib', long_folder + '/'), ('modify', os.path.join(job.monitor, 'a.txt')), only_sync_attributes=True)
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and read(os.path.join(versions[-1], 'a.txt')) == 'a2'
+	assert name_lines(capsys, name_limited_vault) == lines_of(long_folder)
+
+
+def test_the_name_rule_counts_bytes_not_characters(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." at '文' * 34. A name of 100 bytes
+	# is kept; '文' * 34, 102 bytes in 34 characters, is left out; '文' * 33, 99 bytes, is kept
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	names = ['b' * 100, '文' * 34, '文' * 33]
+	for name in names:
+		write(os.path.join(job.monitor, name), name)
+	capsys.readouterr()
+	versions = watched(job, *(('create', os.path.join(job.monitor, name)) for name in names))
+	assert len(versions) == 2 and version_names(job, 1) == sorted(['a.txt', 'b' * 100, '文' * 33])
+	assert read(os.path.join(versions[-1], '文' * 33)) == '文' * 33
+	assert name_lines(capsys, name_limited_vault) == lines_of(os.path.join(job.monitor, '文' * 34))
+
+
+def test_a_full_comparison_meeting_a_long_name_logs_it_once(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...". The comparison finds the name
+	# untracked, the check drops it with one line, no version is made, and the matched time moves to the comparison's own: the check's line
+	# writer put no plain path in reported
+	seed_monitor(job, {'a.txt': 'a'})
+	versions = run_backup(job, matched_since=1)
+	long_file = os.path.join(job.monitor, 'f' * 101)
+	# the root's times kept, so the file is the only difference the comparison finds
+	times = os.stat(job.monitor)
+	write(long_file, 'f')
+	os.utime(job.monitor, ns=(times.st_atime_ns, times.st_mtime_ns))
+	capsys.readouterr()
+	mark = time.time_ns()
+	assert run_backup(job, matched_since=time.time_ns()) == versions
+	assert name_lines(capsys, name_limited_vault) == lines_of(long_file)
+	found = matched(job)
+	assert found[0] == os.path.basename(versions[-1]) and found[1] >= mark
+
+
+def test_a_vault_reporting_no_name_limit_backs_up_a_long_name(job, name_limited_vault, capsys):
+	# pin: pathconf answering 0 and the refusal off (at 255, the real filesystem's): no name rule, and the 101-byte name (under 255 bytes, so
+	# not probed) is backed up, as on 0.55.8
+	name_limited_vault.reported = 0
+	name_limited_vault.refuse_over = 255
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	long_file = os.path.join(job.monitor, 'f' * 101)
+	write(long_file, 'f')
+	versions = watched(job, ('create', long_file))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt', 'f' * 101] and read(os.path.join(versions[-1], 'f' * 101)) == 'f'
+	assert name_lines(capsys, name_limited_vault) == {}
+
+
+def test_a_held_name_past_a_fallen_pool_limit_keeps_its_last_copy(job, fake_pool, name_limited_vault, capsys):
+	# FAILS: 0.55.8 copies its change and deletes it. A 60-byte name backed up at the fixture's 100, then only the reported limit lowered to 50
+	# (the refusal stays at 100), as a pool's limit falls when a disk of shorter names joins it: its change, then its delete, each beside a
+	# sibling's change, logs its line, and the newest version holds its last copy, bytes as they were. Q56's answer may change it
+	fake_pool.add(job.vault, ['a', 'b'])
+	seed_monitor(job, {'a.txt': 'a'})
+	held = os.path.join(job.monitor, 'h' * 60)
+	write(held, 'first')
+	run_backup(job)
+	assert version_names(job, 0) == ['a.txt', 'h' * 60]
+	name_limited_vault.reported = 50
+	sibling = os.path.join(job.monitor, 'a.txt')
+	write(held, 'second')
+	write(sibling, 'a2')
+	capsys.readouterr()
+	versions = watched(job, ('modify', held), ('modify', sibling))
+	assert len(versions) == 2 and read(os.path.join(versions[-1], 'a.txt')) == 'a2' and read(os.path.join(versions[-1], 'h' * 60)) == 'first'
+	assert name_lines(capsys, name_limited_vault) == lines_of(held, cause=LIMIT_50_LINE)
+	os.remove(held)
+	write(sibling, 'a3')
+	versions = watched(job, ('delete', held), ('modify', sibling))
+	assert len(versions) == 3 and read(os.path.join(versions[-1], 'a.txt')) == 'a3' and read(os.path.join(versions[-1], 'h' * 60)) == 'first'
+	assert tracked(job, 'h' * 60) and name_lines(capsys, name_limited_vault) == lines_of(held, cause=LIMIT_50_LINE)
+
+
+def test_the_sweep_lists_a_held_long_named_folder_on_the_disk_that_holds_it(job, fake_pool, name_limited_vault, capsys):
+	# pin: the sweep stays path-only, as on 0.55.8 (C-m), as a folder a version holds lists on the disk that holds it. The held 60-byte name of
+	# the test above as a folder holding a file, under a touched scope (its parent folder renamed): no Cannot list line, its rows neither
+	# missing nor removed
+	fake_pool.add(job.vault, ['a', 'b'])
+	held = 'h' * 60
+	seed_monitor(job, {'a.txt': 'a', f'p/{held}/x': 'x'})
+	run_backup(job)
+	name_limited_vault.reported = 50
+	os.rename(os.path.join(job.monitor, 'p'), os.path.join(job.monitor, 'q'))
+	capsys.readouterr()
+	versions = watched(job, ('move', os.path.join(job.monitor, 'q') + '/', os.path.join(job.monitor, 'p') + '/'))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt', 'q', f'q/{held}', f'q/{held}/x']
+	assert tracked(job, f'q/{held}/') and tracked(job, f'q/{held}/x') and read(os.path.join(versions[-1], 'q', held, 'x')) == 'x'
+	out = capsys.readouterr()
+	assert 'Cannot list' not in out.out + out.err and 'Traceback' not in out.out + out.err
+
+
+def test_a_folder_created_holding_long_names_copies_the_rest(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...". Review Focus 1: mkdir n;
+	# n/<101-byte file>; n/<101-byte folder>/y; n/ok in one batch: its copy walk meets the long names through left_out(), not through an
+	# entry of their own. n/ and n/ok in the version, two lines, the long folder with all under it
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	folder = os.path.join(job.monitor, 'n')
+	os.mkdir(folder)
+	long_file = os.path.join(folder, 'f' * 101)
+	write(long_file, 'f')
+	long_folder = os.path.join(folder, 'L' * 101)
+	os.mkdir(long_folder)
+	write(os.path.join(long_folder, 'y'), 'y')
+	write(os.path.join(folder, 'ok'), 'ok')
+	capsys.readouterr()
+	versions = watched(job, ('create', folder + '/'), ('create', long_file), ('create', long_folder + '/'), ('create', os.path.join(long_folder, 'y')),
+		('create', os.path.join(folder, 'ok')))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt', 'n', 'n/ok'] and read(os.path.join(versions[-1], 'n', 'ok')) == 'ok'
+	assert name_lines(capsys, name_limited_vault) == lines_of(long_file, long_folder)
+
+
+def test_a_long_name_that_is_not_utf8_is_judged_by_its_bytes(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...". Review Focus 2: a name of 101
+	# Latin-1 bytes, os.fsdecode(b'\xe9' * 101), is left out with its line, printed through shown(); b'\xe9' * 100 is kept
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	left = os.path.join(job.monitor, os.fsdecode(b'\xe9' * 101))
+	kept = os.path.join(job.monitor, os.fsdecode(b'\xe9' * 100))
+	write(left, 'left')
+	write(kept, 'kept')
+	capsys.readouterr()
+	try:
+		versions = watched(job, ('create', left), ('create', kept))
+	except Exception as e:
+		# its text holds the names' raw bytes, which a worker of pytest-xdist cannot send back (a crashed worker, an INTERNALERROR that ends
+		# the run): as the daemon prints it, through shown()
+		raise AssertionError(rv.shown(f'{type(e).__name__}: {e}')) from None
+	assert len(versions) == 2 and version_names(job, 1) == sorted(['a.txt', os.fsdecode(b'\xe9' * 100)]) and read(os.path.join(versions[-1], os.path.basename(kept))) == 'kept'
+	assert name_lines(capsys, name_limited_vault) == lines_of(left)
