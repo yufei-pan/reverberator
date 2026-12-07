@@ -938,9 +938,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the tree (`mkdir -p a/b; mv big a/b/` too), of a file as of a folder, a move made while reverberator was down that kept
   the entry's name, and a tree deleted and unpacked elsewhere under its own name with its times kept. One line says so in
   the log at each attempt of the batch, before its commit (`Reused <n> files, <size>, from <version> by hard links in
-  place of copies: ...`). An unchanged move linked so is expected to cost about what a move into an existing folder costs
-  (under 0.1 MB for a 100 MB folder of 1,000 files), and with a size limit the estimate charges nothing for its files, so
-  it prunes nothing for them. Still copied, with no line: an entry renamed in the move (`mv big new/other`); two entries of
+  place of copies: ...`). An unchanged move linked so costs about 0.1 MB on the real daemon (102,400 to 106,496 bytes for a 100
+  MB folder of 1,000 files, 4 KiB for a 100 MB file, where 0.55.7's copy took 102.5 MB and 100 MB), and with a size limit
+  the estimate charges nothing for its files, so it prunes nothing for them. Still copied, with no line: an entry renamed in the move (`mv big new/other`); two entries of
   one name deleted in one batch; an entry moved or copied out of a folder the same batch deletes
   (`mkdir n; mv a/big n/; rm -r a`); a file changed in the move's batch (its contents, mode, owner, group, mtime or an
   extended attribute); a file made in the batch and then moved, unless it is the same as the file the rule above finds
