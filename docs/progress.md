@@ -374,6 +374,23 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (Recommended)" (2026-10-29). Two outcomes are covered elsewhere, and the docs say so: a swap whose replacing folder the batch made
   is copied with no line, and so is the mkdir shape split right after its first rename (its second batch, `mkdir D; mv x D/D`, is a
   renamed move into a new folder): each is a move into a new folder, under that entry's approval.
+- **Q46.** Roll out 0.55.8 (P3, P20, P22; branch `r0558`, built and gated 2026-12-06): the whole suite in the container matches
+  main's; in the test VM as root it passes (the pool cut module runs alone, as its gate asks: every shape 0 wrong; the crash and
+  power-loss sweeps full; one memory test, unchanged since 0.55, failed once under the full run's load and passed alone); the final
+  whole-branch review: ready to merge. 0.55.7 is merged on main and not yet running: the live service runs 0.55.6 until the restart
+  Q40 decided ("do the recommended option", 2026-12-05: roll out 0.55.7 now by the runbook), which is the user's own step (the
+  agent's restart was refused on 2026-12-05). Options: (a) recommended: merge `r0558` into main now (a fast-forward), so that one
+  restart brings 0.55.8 live, 0.55.7's changes with it; then the health check, the scrub of the new commits, the push on chief's
+  OK, and the cold figure from the first linked move (P3's row); (b) restart onto 0.55.7 first and let it run a day, then merge
+  0.55.8 and restart again (two restarts; a problem then points at one round); (c) hold 0.55.8. Under (a), 0.55.7 never runs alone,
+  which narrows Q40's answer. The main session's calls in the round, to confirm or reverse (their reasons are in the round's records):
+  P22 built in the round as a fix at its source, not a limitation, its empty-folder case included; a batch's names built for any
+  batch that deletes (so a folder moved into its own old place in a delete-only batch links too); the entry "A move into its own old
+  place can be copied whole" narrowed to what the code does (the mkdir shape arrives as a delete and is linked); the entry "A manifest
+  lost after a cut, on a pool" saying what the test VM's run showed in place of "reasoned, not run"; Q25 (a)'s widening of "Size
+  estimates leave out a version's own small blocks" written (chief's decision, 2026-11-24); the measured cost of a linked move (0.10
+  to 0.106 MB for 100 MB of 1,000 files, a block over the expected "under 0.1 MB"); the log line's "Reused 1 files" kept as the spec
+  fixes it; the version number 0.55.8 (Task 8 made by the main session). What waits: the merge and the roll-out.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
