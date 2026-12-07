@@ -158,8 +158,9 @@ old place links too, and corrected the docs of that shape) built, reviewed and f
 twin step and the builder's measurements; its review made the batch's names lighter: a million deletes 0.3 MiB of peak in place of
 108 MiB) built, reviewed and fixed (4f9bf3e..ba27c59; its finding on a vault on the tree's own cloning filesystem is Q44); Task 7 (the
 crash, power-loss and pool tests) built, reviewed and fixed twice (f667358..68de124; its pool sweep over a lost database found a gap in
-the pool repair that predates P3: P22). Next: P22, then Task 8 (the version number), Task 9 (the test VM gates) and the final review.
-Built as its own round, 0.55.8, with P20 and P22. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
+the pool repair that predates P3: P22); Task 8 (the version number, 128b2de) done. Task 9 (the test VM gates and the real daemon's
+measurement; the 256-seed fuzz passed) and the final whole-branch review running (2026-12-06). Built as its own round, 0.55.8, with P20
+and P22. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
 page that a compare sees).
 Behind it: 2026-11-12, "continue next phase please" and the pick "Fixes + lightness, one round (Recommended)", offered
@@ -291,10 +292,11 @@ sweep's lost-database shape, run in full in the test VM, left 6 of 1,666 runs wr
 skeleton into the version before (done on one disk, not on the other) with the database lost: the version before missing entries, its
 forward links leading nowhere, with no error; 0.55.7's daemon does the same. The cause, by reading: the scan's repair renames a skeleton
 in only where the version's name is free through the pool, and the other disk's part answers for it; with the database kept, its rows
-put the links back. The round 19 spec's section 5 says the repair renames the skeleton in. State: building on `r0558` as its own change
+put the links back. The round 19 spec's section 5 says the repair renames the skeleton in. State: built on `r0558` as its own change
 (the main session's call: a wrong result in an older version, fixed where it starts, by renaming the skeleton in on each disk where the
-version's name is free; that removes the state whether the database is kept or lost, so no limitation). Next: its review and the
-VM's full sweep of that shape (0 wrong), then released with 0.55.8. Behind it: the goal (a version holds what it backed up); "Support
+version's name holds nothing or an empty folder; that removes the state whether the database is kept or lost, so no limitation),
+reviewed and fixed twice (bdf856e..84a249b; the rounds also made the repair's looks take a failure for an error, not an absence); the
+VM's full pool cut sweep 0 wrong in every shape, that one 0 of 1,666. Next: released with 0.55.8. Behind it: the goal (a version holds what it backed up); "Support
 pools with a limitation" (2026-11-04).
 
 ## Questions waiting for the user
