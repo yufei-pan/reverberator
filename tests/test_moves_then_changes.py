@@ -1777,7 +1777,9 @@ def test_a_full_comparison_reads_the_xattrs_of_recently_changed_entries_only(job
 		return real(monitor_entry, vault_entry)
 	monkeypatch.setattr(rv, 'xattrs_differ', spy)
 	versions = run_backup(job)
-	assert compared == [f'{m}/f3']
+	# f3's are read twice: by the comparison, and by the check before the hand-over, which compares a finding's attrib again (spec 9, p2e:
+	# its row first, then its extended attributes, its first change ending the check)
+	assert compared == [f'{m}/f3', f'{m}/f3']
 	assert os.listxattr(resolved(job, versions[-1], 'f3')) == ['user.k']
 
 

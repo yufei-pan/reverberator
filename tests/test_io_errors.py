@@ -4081,3 +4081,153 @@ def test_a_held_folder_whose_entries_types_fail_to_read_makes_no_version(job, po
 	assert committed_versions(job) == versions
 	assert len(lines) == 1 and lines[0].endswith(rv.UNREADABLE_END), lines
 	assert reached
+
+
+# round 0.55.9, spec 9 (p2e): an attribute change that changes nothing drops out of the check before the hand-over: a regular file's or a
+# folder's attrib whose row, extended attributes and vault copy match the monitored entry. A link's attrib stays a change (C-t)
+
+def _held_file(job):
+	'''V0 of a.txt and f.txt and a full comparison that finds nothing (the committed versions, the oldest first; f.txt's path).'''
+	seed_monitor(job, {'a.txt': 'a', 'f.txt': 'f'})
+	return _settled(job), os.path.join(job.monitor, 'f.txt')
+
+
+def _own_mode(path):
+	'''A chmod of path to the mode it has, which moves only its ctime and raises an attrib event.'''
+	os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode))
+
+
+def _attrib_alone(job, rel, newest):
+	'''Whether entries_all_drop_out() alone drops the attrib entry of rel (a folder when it ends with /), newest the newest version, with
+	do_backup()'s PoolGuard (a link asks whether the vault is a pool's).'''
+	from tests.harness import event_entry
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		return rv.entries_all_drop_out(OrderedDict([event_entry(job, rel, 'attrib')]), job.monitor, newest, job.job_vault,
+			rv.PoolGuard([job.job_vault, job.monitor]), job.job_name, set(), manifest, True, vault_names=None)
+	finally:
+		manifest.close()
+
+
+@pytest.mark.parametrize('only_sync_attributes', [True, False])
+def test_a_file_chmodded_to_its_own_mode_makes_no_version(job, poll_fast, only_sync_attributes):
+	# FAILS: p2e, 0.55.8 makes one: its check counts every file that opens and reads a change, so a chmod of f.txt to the mode it has commits a
+	# version that changes nothing, which under Keep N Versions pushes the oldest out. Here no version: its row, its extended attributes and its
+	# vault copy match
+	before, path = _held_file(job)
+	_own_mode(path)
+	_events(job, [(False, 'attrib', 'f.txt', None)], only_sync_attributes=only_sync_attributes)
+	assert committed_versions(job) == before
+
+
+@pytest.mark.parametrize('only_sync_attributes', [True, False])
+@pytest.mark.parametrize('held', ['empty', 'skipped_only'])
+def test_a_folder_chmodded_to_its_own_mode_makes_no_version(job, poll_fast, held, only_sync_attributes):
+	# FAILS: p2e, 0.55.8 makes one: its check counts every folder's attrib a change. Here no version, for d empty, or holding only a skipped
+	# name (a.tmp under '*.tmp'), made before the backup that records d, so d's recorded mtime is its own and only the chmod differs (a name
+	# made after it moves the mtime, a real attrib)
+	from tests.harness import run_backup
+	skip_list = rv.SkipList(job.monitor, ['*.tmp'])
+	seed_monitor(job, {'a.txt': 'a', **({'d/a.tmp': 'tmp'} if held == 'skipped_only' else {})})
+	path = os.path.join(job.monitor, 'd')
+	os.makedirs(path, exist_ok=True)
+	run_backup(job, skip_list=skip_list)
+	before = run_backup(job, skip_list=skip_list)
+	assert _kind_of(os.path.join(before[-1], 'd')) == ('d', [])
+	_own_mode(path)
+	_events(job, [(True, 'attrib', 'd', None)], only_sync_attributes=only_sync_attributes, skip_list=skip_list)
+	assert committed_versions(job) == before
+
+
+@pytest.mark.parametrize('only_sync_attributes', [True, False])
+def test_a_file_chmodded_to_its_own_mode_whose_copy_size_was_changed_is_copied_again(job, poll_fast, only_sync_attributes):
+	# pin: f.txt's copy in the newest version rewritten by hand to another size, its mtime put back: the check's lstat of the copy finds a size
+	# its row does not hold, so the chmod of f.txt to its own mode is a change, and the version copies f.txt again, as on 0.55.8
+	before, path = _held_file(job)
+	copy = os.path.join(before[-1], 'f.txt')
+	times = os.lstat(copy)
+	with open(copy, 'w') as f:
+		f.write('changed by hand')
+	os.utime(copy, ns=(times.st_atime_ns, times.st_mtime_ns))
+	_own_mode(path)
+	_events(job, [(False, 'attrib', 'f.txt', None)], only_sync_attributes=only_sync_attributes)
+	after = committed_versions(job)
+	assert len(after) == len(before) + 1
+	assert _texts(after[-1])['f.txt'] == 'f'
+
+
+@pytest.mark.parametrize('only_sync_attributes', [True, False])
+def test_a_file_chmodded_to_its_own_mode_whose_copy_mode_was_changed_is_synced_again(job, poll_fast, only_sync_attributes):
+	# pin: f.txt's copy in the newest version chmodded by hand to 0o600: the check's lstat of the copy finds a mode its row does not hold, so the
+	# chmod of f.txt to its own mode is a change, and the version gives the copy f.txt's mode again (synced, or copied without Only Sync
+	# Attributes), as on 0.55.8
+	before, path = _held_file(job)
+	mode = stat.S_IMODE(os.lstat(path).st_mode)
+	assert mode != 0o600
+	os.chmod(os.path.join(before[-1], 'f.txt'), 0o600)
+	_own_mode(path)
+	_events(job, [(False, 'attrib', 'f.txt', None)], only_sync_attributes=only_sync_attributes)
+	after = committed_versions(job)
+	assert len(after) == len(before) + 1
+	copy = os.lstat(os.path.join(after[-1], 'f.txt'))
+	assert stat.S_ISREG(copy.st_mode) and stat.S_IMODE(copy.st_mode) == mode
+
+
+def test_a_chmod_that_changes_a_files_mode_makes_a_version(job, poll_fast):
+	# pin: a chmod of f.txt to another mode (0o600) is a change, the check's own (the comparison of the places the batch touched finds it as
+	# well): the version and the row record the new mode, as on 0.55.8
+	before, path = _held_file(job)
+	assert stat.S_IMODE(os.lstat(path).st_mode) != 0o600
+	os.chmod(path, 0o600)
+	assert _attrib_alone(job, 'f.txt', before[-1]) is False
+	_events(job, [(False, 'attrib', 'f.txt', None)])
+	after = committed_versions(job)
+	assert len(after) == len(before) + 1
+	assert stat.S_IMODE(os.lstat(os.path.join(after[-1], 'f.txt')).st_mode) == 0o600 and stat.S_IMODE(_row(job, 'f.txt').mode) == 0o600
+
+
+def test_a_links_times_changed_alone_still_make_a_version(job, poll_fast):
+	# pin: Review Focus 5, the main session's call C-t: a link's row holds no size and no mtime ( read_vault_record() ), and its compare reads
+	# its text and owner alone, so links stay out of the attrib drop-out: lnk's times changed alone (touch -h) make a version, as on 0.55.8, and
+	# so does an lchown of lnk to its own owner
+	seed_monitor(job, {'a.txt': 'a'})
+	link = os.path.join(job.monitor, 'lnk')
+	os.symlink('a.txt', link)
+	before = _settled(job)
+	os.utime(link, ns=(1_000_000_000, 2_000_000_000), follow_symlinks=False)
+	assert _attrib_alone(job, 'lnk', before[-1]) is False
+	_events(job, [(False, 'attrib', 'lnk', None)])
+	after = committed_versions(job)
+	assert len(after) == len(before) + 1
+	owner = os.lstat(link)
+	os.lchown(link, owner.st_uid, owner.st_gid)
+	assert _attrib_alone(job, 'lnk', after[-1]) is False
+	_events(job, [(False, 'attrib', 'lnk', None)])
+	assert len(committed_versions(job)) == len(after) + 1
+
+
+def test_the_check_reads_a_files_tail_through_its_own_handle_once(job, poll_fast, monkeypatch):
+	# pin: entries_all_drop_out() called alone on f.txt's attrib (a whole batch's replay opens and compares the file again): one open of the
+	# file and no hash_file(), as the compare hashes the tail read through the check's own non-blocking handle. Passes on 0.55.8, which opens
+	# it once and counts a change; a compare that called hash_file() would open it a second time, an open that waits on another process's lease
+	from tests.harness import event_entry
+	before, path = _held_file(job)
+	_own_mode(path)
+	opens, hashes = [], []
+	real_open, real_hash = os.open, rv.hash_file
+	def os_open(name, flags, *args, **kwargs):
+		if kwargs.get('dir_fd') is None and isinstance(name, (str, bytes)) and os.path.abspath(os.fsdecode(name)) == path:
+			opens.append(flags)
+		return real_open(name, flags, *args, **kwargs)
+	def hash_file(*args, **kwargs):
+		hashes.append(args)
+		return real_hash(*args, **kwargs)
+	manifest = rv.VaultManifest(job.job_vault)
+	monkeypatch.setattr(os, 'open', os_open)
+	monkeypatch.setattr(rv, 'hash_file', hash_file)
+	try:
+		rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f.txt', 'attrib')]), job.monitor, before[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=None)
+	finally:
+		monkeypatch.undo()
+		manifest.close()
+	assert len(opens) == 1 and hashes == []

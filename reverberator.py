@@ -9853,7 +9853,14 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   kept as one past the limit is, its target then taken as that branch takes it, by either rule;
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
 	   folder's attrib changes it (a folder's create or modify: below), as does a regular file that opens and reads, and an entry
-	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself). A folder's create or modify (a move out and
+	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for the attrib of a regular file or of a
+	   folder that changes nothing (spec 9, p2e), which drops out with no line: its row is there and the entry is what the row
+	   says, as a full comparison compares them (its times, and a file's tail, included), its extended attributes are those of
+	   its place in newest_path, and that place still holds what the row says, one lstat of it (vault_copy_matches(): a file's
+	   size, mtime, mode and owner, a folder's mode and owner), so a copy a fault left otherwise is copied or synced again. An
+	   OSError of that compare is a change, never the file's UNREADABLE line. A link's attrib is not compared, and goes on to
+	   pass 3, where a link newest_path holds is a change: its row holds no size and no mtime, and its compare reads no time, so a
+	   touch -h would else drop out and its times reach no version. A folder's create or modify (a move out and
 	   back, a folder made again, a move taken as its target's create) whose lstat finds a folder changes it at the first of these
 	   (spec 9): its listing, opened O_NOFOLLOW as the walk opens a folder and read up to the first such name, finds a name the
 	   replay's walk keeps, one skip (skip_list.skips, the walk's; None skips nothing) keeps and neither the name rule nor the
@@ -9868,9 +9875,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   here: counting one only makes a version. The listing comes first: newest_path is looked at only for a folder that lists no
 	   name the walk keeps, or none, a look that fails raising VersionLookError. Cost, until the first change: one open and one
 	   getdents, whose names the replay then lists from the cache; for a folder listing nothing kept, or none, two lstats in
-	   newest_path, a row lookup, one range query and both folders' extended attributes. A regular file is opened once,
+	   newest_path, a row lookup, one range query and both folders' extended attributes; for the attrib of a file or a folder, a
+	   row lookup, one lstat in newest_path and both entries' extended attributes. A regular file is opened once,
 	   non-blocking, and read through that handle: its last HASH_SIZE bytes (64 KiB), the tail the comparison reads ( hash_file() ), which the copy then reads from the page
-	   cache; one its handle shows of another kind (put there since the lstat) changes it unread, as does one whose open
+	   cache, and which an attrib's compare hashes ( tail_digest() ), so no second open waits on another process's lease; one its handle shows of another kind (put there since the lstat) changes it unread, as does one whose open
 	   answers ENXIO (a socket put there since) or ELOOP (a link put there since, which the open does not follow). A regular
 	   file that does not open, or whose read fails (a bad sector under its tail, an EIO of a network filesystem), drops out, as its copy keeps
 	   the last copy (an attrib too, under Only Sync Attributes: its record cannot vouch, as its tail cannot be read, so the
@@ -9926,6 +9934,18 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		# whether the replay makes the folder of a folder entry (its key ends with /) whose look failed: copy_path() tries it (monitored_there()),
 		# and make_folder() makes the folder unless the version holds one there, which stays as it is: a change, with the line for a new folder
 		return key.endswith('/') and kind_in_version(os.path.join(newest_path, os.path.relpath(path, monitor_path))) != 'd'
+	def matches_row(path, st, row_rel, tail=None, copy=False):
+		# whether the monitored entry at path (st its lstat; tail, a regular file's last bytes read through the check's own handle) is what its
+		# row at row_rel (a folder's ending with /) says, its times included, with the extended attributes of its place in newest_path, and, with
+		# copy, whether that place still holds what the row says ( vault_copy_matches() ): no row, or an OSError reading them, is no: when
+		# unsure, a version
+		vault_entry = os.path.join(newest_path, row_rel.rstrip('/'))
+		try:
+			row = manifest.lookup(row_rel)
+			return (row is not None and compare_monitor_entry(path, st, row, folder_times=True, tail=tail) is None
+				and (not copy or vault_copy_matches(row, vault_entry)) and not xattrs_differ(path, vault_entry))
+		except OSError:
+			return False
 	def folder_counts(key, path, st):
 		# whether a folder's create or modify whose lstat st found a folder changes the version (spec 9): the first of rules 1 to 5 below that
 		# holds. none does: it drops out, with the lines of the names the walk would leave out, and its UNREADABLE line when it cannot be listed
@@ -9971,13 +9991,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		# found no name the walk keeps, and the version holds rows under it: the verification removes them
 		if under_untracked_folder(path) or makes_folder(key, path) or (error is None and manifest.has_rows_under(rel)):
 			return True
-		try:
-			# 5. no row of it, or one its metadata differs from, its times included, or extended attributes that differ: the replay gives
-			# the folder the monitored one's. an OSError reading them is a change too: when unsure, a version
-			row = manifest.lookup(as_folder_entry(rel))
-			if row is None or compare_monitor_entry(path, st, row, folder_times=True) is not None or xattrs_differ(path, os.path.join(newest_path, rel)):
-				return True
-		except OSError:
+		# 5. no row of it, or one its metadata differs from, its times included, or extended attributes that differ: the replay gives the
+		# folder the monitored one's. an OSError reading them is a change too: when unsure, a version
+		if not matches_row(path, st, as_folder_entry(rel)):
 			return True
 		lines.extend(left)
 		if error is not None:
@@ -10060,6 +10076,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			if folder_counts(key, path, st):
 				return False
 			continue
+		if stat.S_ISDIR(mode) and key.endswith('/') and values.event == 'attrib' and matches_row(path, st, as_folder_entry(os.path.relpath(path, monitor_path)), copy=True):
+			# spec 9 (p2e): an attrib of a folder whose row, extended attributes and copy in the version are what it is changes nothing
+			continue
 		if not stat.S_ISREG(mode):
 			return False
 		try:
@@ -10087,7 +10106,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 				# another kind put there since the lstat (a FIFO, whose read would fail): a change, as the lstat pass counts one
 				return False
 			# the bytes the comparison's tail check reads ( hash_file() ), which the copy then reads from the page cache
-			os.pread(fd, HASH_SIZE, max(st.st_size - HASH_SIZE, 0))
+			tail = os.pread(fd, HASH_SIZE, max(st.st_size - HASH_SIZE, 0))
 		except OSError as e:
 			if under_untracked_folder(path):
 				return False
@@ -10095,6 +10114,11 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			continue
 		finally:
 			os.close(fd)
+		if values.event == 'attrib' and matches_row(path, st, os.path.relpath(path, monitor_path), tail=tail, copy=True):
+			# spec 9 (p2e): an attrib of a file whose row, tail, extended attributes and copy in the version are what it is changes nothing. the
+			# compare hashes the tail read above (st is that handle's), opening nothing more: an OSError of it is a change, never the file's
+			# UNREADABLE line
+			continue
 		return False
 	for path in links:
 		rel = os.path.relpath(path, monitor_path)
@@ -12789,7 +12813,7 @@ def record_dirty_entries(manifest:VaultManifest, version_path:str):
 				return
 			manifest.set_records(zip((rel for rel, _ in rows), pool.map(lambda row: read_vault_record(version_path, row[0], row[1]), rows)))
 
-def compare_monitor_entry(monitor_entry:str, monitor_stat:os.stat_result, record:ManifestRecord, folder_times:bool = False):
+def compare_monitor_entry(monitor_entry:str, monitor_stat:os.stat_result, record:ManifestRecord, folder_times:bool = False, tail:bytes = None):
 	'''
 	The event monitor_entry needs against record, what the vault holds for it, or None when it is unchanged. With
 	folder_times, a folder whose mtime is not the record's is an attrib too (a record of a daemon before 0.54 holds
@@ -12797,6 +12821,9 @@ def compare_monitor_entry(monitor_entry:str, monitor_stat:os.stat_result, record
 	as the folders the batch wrote into have moved times their records do not hold yet (WrittenFolders gives them).
 	A row of a 0.54 referenced backup's link (kind 'r') is of no kind a monitored entry has, so it is a 'modify', and the file
 	gets its copy: the tree holds what the versions lead to, and that link holds nothing.
+	tail, when not None, is a regular file's last HASH_SIZE bytes, which the caller read through a handle of its own (b'' for an
+	empty file), monitor_stat being that handle's: its hash is tail_digest()'s, and no file is opened ( hash_file()'s open would
+	wait on another process's lease ).
 	'''
 	kind = entry_kind(monitor_stat.st_mode)
 	if kind != record.kind:
@@ -12812,9 +12839,27 @@ def compare_monitor_entry(monitor_entry:str, monitor_stat:os.stat_result, record
 	if monitor_stat.st_size != record.size or monitor_stat.st_mtime_ns != record.mtime_ns:
 		return 'modify'
 	# the tail catches contents rewritten in place without moving the mtime
-	if kind == 'f' and hash_file(monitor_entry, monitor_stat.st_size) != record.hash:
+	if kind == 'f' and (hash_file(monitor_entry, monitor_stat.st_size) if tail is None else tail_digest(tail)) != record.hash:
 		return 'modify'
 	return 'attrib' if attrs_differ else None
+
+def vault_copy_matches(record:ManifestRecord, vault_entry:str) -> bool:
+	'''
+	Whether vault_entry, a version's entry, is still what record, its row, says, by one lstat of it: a regular file's size, mtime,
+	mode and owner; a folder's mode and owner (its mtime moves with what a version writes into it). False for no record, for an
+	entry of another kind or of a kind its record does not hold (a link among them: its row holds no size and no mtime,
+	read_vault_record()), and for one that cannot be looked at: when unsure, a version, which copies or syncs it again.
+	'''
+	if record is None:
+		return False
+	try:
+		st = os.lstat(vault_entry.rstrip('/') or vault_entry)
+	except OSError:
+		return False
+	kind = entry_kind(st.st_mode)
+	if kind not in ('f', 'd') or kind != record.kind or (st.st_mode, st.st_uid, st.st_gid) != (record.mode, record.uid, record.gid):
+		return False
+	return kind == 'd' or (st.st_size, st.st_mtime_ns) == (record.size, record.mtime_ns)
 
 def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_path:str, xattrs_since:int = None, folder_times:bool = False):
 	'''
@@ -13380,7 +13425,6 @@ def hash_file(path,size:int,full_hash=False):
 	if HASH_SIZE <= 0:
 		# Do not hash
 		return ''
-	hasher = xxhash.xxh64()
 	with open(path, 'rb', opener=no_follow_opener) as f:
 		if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
 			raise OSError(errno.EINVAL, 'Not a regular file', path)
@@ -13389,11 +13433,29 @@ def hash_file(path,size:int,full_hash=False):
 		if not full_hash:
 			# Only hash the last hash_size bytes, in one read: the disk seeks once for them either way
 			f.seek(-min(HASH_SIZE,size), os.SEEK_END)
-			hasher.update(f.read(HASH_SIZE))
-		else:
-			for chunk in iter(lambda: f.read(1 << 20), b''):
-				hasher.update(chunk)
+			return tail_digest(f.read(HASH_SIZE))
+		hasher = xxhash.xxh64()
+		for chunk in iter(lambda: f.read(1 << 20), b''):
+			hasher.update(chunk)
 	return hasher.hexdigest()
+
+def tail_digest(data:bytes) -> str:
+	'''
+	The digest hash_file() gives a file whose last HASH_SIZE bytes are data ('' when HASH_SIZE is 0 or less, as it hashes nothing
+	then): hash_file()'s own tail read hashes through it, so a caller that read a file's tail through a handle of its own
+	( entries_all_drop_out() ) cannot hash alike bytes apart from it.
+
+	Examples:
+		>>> with open(__file__, 'rb') as f:
+		...     tail = f.read()[-HASH_SIZE:]
+		>>> tail_digest(tail) == hash_file(__file__, os.path.getsize(__file__))
+		True
+		>>> tail_digest(b'') == xxhash.xxh64().hexdigest()
+		True
+	'''
+	if HASH_SIZE <= 0:
+		return ''
+	return xxhash.xxh64(data).hexdigest()
 
 # same_file()'s block: coreutils' read size (its IO_BUFSIZE: coreutils 9.7's cat reads 262,144 bytes at a time), so the compare
 # reads as cp's family does
