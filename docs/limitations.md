@@ -495,7 +495,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (`mv D x; mkdir D; mv x D/D`), the entry reaches the backup, unless a batch is taken between its renames, as D's delete,
   with no warning, and from 0.55.8 each of its unchanged regular files is hard-linked from its old copy. A batch taken
   between the renames of either shape can instead copy the entry whole, with that warning or with `Not renaming … to …:
-  its source or the folder it goes into is not in the version; copying it instead` (a swap made in the batch can log two),
+  its source or the folder it goes into is not in the version; copying it instead` (when an earlier batch's check took the
+  source out of the version; a swap split so can log it twice),
   or rename it; the mkdir shape split right after its first rename is copied with no line, as a move into a new folder.
   The result is right either way.
 - **Why:** the version can never rename an entry into itself; keeping the links needs a replay that parks the entry under
