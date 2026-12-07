@@ -1024,6 +1024,10 @@ name rule does not reach the entry's own shapes; "the log shows big copies from 
 
 ### 10.5 docs/limitations.md: "A move into its own old place is copied whole" (narrowed)
 
+Since 2026-12-06 (the final review's wave): the swap shape's clause stands as a move into a new folder, whose entry's approval covers
+it; the clause on a batch taken between the renames is out of the entry and README until the user answers Q45 (docs/progress.md), and
+the mkdir shape's narrowing says "unless a batch is taken between its renames". The texts below are as Task 5 wrote them.
+
 The mkdir shape (`mv D x; mkdir D; mv x D/D`) reaches the backup from a real watcher as D's delete alone, which logs no warning (on 0.55.7 too)
 and from 0.55.8 links each unchanged regular file of the moved entry (section 2's reach). The swap shape keeps its moves, its
 warning and its copies, but when the replacing folder was made in the batch: the batch then reaches the backup as that folder's
@@ -1141,7 +1145,8 @@ Departures from the study (`.superpowers/p3/study-report.md`, read against e166b
    ruling), left out of the estimate or charged through the same lookup (sections 3, 7, 10). The mkdir shape of a move into its
    own old place, which a real watcher sends as D's delete, links by its own name (section 2's reach): its entry and README lines
    19 and 45 are narrowed to what the code does (10.5; found by section 9's real-watcher test, the main session's call), and
-   a batch taken between the renames of either shape is named in one clause (section 7 item 6).
+   a batch taken between the renames of either shape is named in one clause (section 7 item 6; out of the docs until Q45 is
+   answered, 2026-12-06).
 
 The step back's calls:
 10. The tree's letting go is read in the size books, not fed from the deletes (run in a probe for seven of its test's ten

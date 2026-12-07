@@ -489,10 +489,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   site.old; mv site.new site; mv site.old site/old`) logs one warning, `Not renaming … to …: its new place is inside its old
   one in the version; copying it instead`, and is copied: the next version holds full copies of its files in full, so a big
   folder costs its full size in the vault once. The folder that took its old place (site.new) is copied whole too, as the
-  copy replaces all of the version's `site`: both folders cost their size once, unless the replacing one was made in that
-  batch (then it is copied anyway). Moved into a folder made there instead (`mv D x; mkdir D; mv x D/D`), the entry reaches
-  the backup as D's delete, with no warning, and from 0.55.8 each of its unchanged regular files is hard-linked from its old
-  copy. The result is right.
+  copy replaces all of the version's `site`: both folders cost their size once. When the replacing one was made in that
+  batch, the batch reaches the backup as that folder's create, which copies both with no line, as a move into a new folder
+  ("A folder or file moved into a new folder is copied where it cannot be linked"). Moved into a folder made there instead
+  (`mv D x; mkdir D; mv x D/D`), the entry reaches the backup, unless a batch is taken between its renames, as D's delete,
+  with no warning, and from 0.55.8 each of its unchanged regular files is hard-linked from its old copy. The result is
+  right.
 - **Why:** the version can never rename an entry into itself; keeping the links needs a replay that parks the entry under
   a temporary name and places it after the entries that make its new folder, a larger change for a shape never seen in
   the live logs.

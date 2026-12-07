@@ -17093,12 +17093,13 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				yield values.source_path.rstrip('/') + ('/' if is_dir else ''), BackupEntryValues(values.iso_time, 'delete', None)
 	def growth_scan():
 		# the rows the growth of the version's path puts past the limit: what this version can still reach is left out before the replay,
-		# what it already holds past it is named, at its place in the version, and stays ( growth_selection() ). the rows the batch deletes
+		# but a folder with a row already past under it, which stays whole ( leave_or_stay() ); what it already holds past the limit is
+		# named, at its place in the version, and stays ( growth_selection() ). the rows the batch deletes
 		# are its own entries' to take out. growth is the selection with nothing deleted, from the check before the batch wrote anything,
 		# which stopped it while a row past the limit was one a path still reaches ( growth_check(), Q39 (a) ), or None when the scan is
-		# not due (the length the rule counts did not grow since the last commit), and then nothing is asked, as a delete puts no path
-		# past the limit. When it is due, a batch that deletes asks again, its second query: the rows it deletes are not left out, and
-		# one already past the limit is still named
+		# not due ( growth_due(): the count the last commit recorded stands ), and then nothing is asked, as a delete puts no path
+		# past the limit. When it is due, a batch that deletes asks again, its second query: the rows it deletes are not left out, one it
+		# deletes that is itself past the limit is still named, and those under a folder it deletes are in neither list
 		if growth is None:
 			return []
 		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone) if gone else growth
