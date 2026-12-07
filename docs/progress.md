@@ -95,8 +95,8 @@ and their re-reads are done (to dba36a9). The round is built and gated: the whol
 VM as root it passes, with the pool, crash and power-loss runs (the record: `docs/progress/r0557.md`). Q33 to Q36 and Q38 are decided
 (chief's decisions, 2026-12-05: Closed); their entries are written on `r0557` and reach main before the push. Q40 answered (the
 user, 2026-12-05: Closed): rolling out by the runbook. Q39 answered (a): its fix is P20. The build's questions Q28 to Q32 are decided (chief's
-decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: the entries naming the round after 0.55.7 (P19's fixes among them), and P3's build as its
-own round. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: P3's build as its own round (0.55.8, built and gated 2026-12-06; its roll-out is Q46), then the
+entries naming the round after 0.55.7 (P19's fixes among them) as round 0.55.9, whose design starts 2026-12-06 on chief's word. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
