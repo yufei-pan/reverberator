@@ -111,7 +111,9 @@ re-read a fourth time, §8 checked by a fresh agent (the agent rules' step back:
 time (5567013), re-read a fifth time (ready for its plan after one small round, no design check) and revised a sixth time
 (91e56b0), re-read on its new parts and revised a seventh time (419f7ac, after a run of its long-name premises in
 the test VM); its plan is written (`plans/2026-12-07-r0559.md`, 22 tasks, on the decided options and the
-recommended ones of Q48, Q55 and Q56, marked) and being checked; Q48, Q55 and Q56 are with the user, and the release waits for their answers (the plan builds their
+recommended ones of Q48, Q55 and Q56, marked), checked (one reviewer and twelve second opinions) and fixed (21d9720);
+building since 2026-12-07 on branch `r0559` (worktree `.worktrees/r0559`, from 21d9720) by subagent-driven development, its ledger the
+git-ignored `.superpowers/sdd/2026-12-07-r0559/progress.md` there; Q48, Q55 and Q56 are with the user, and the release waits for their answers (the plan builds their
 recommended options, marked); Q58 and Q59 are decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
