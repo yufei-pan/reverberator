@@ -8444,10 +8444,8 @@ def finish_tree_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	PoolNotReady, with nothing renamed after it. Whether a disk changed. Raises OSError or PoolNotReady.
 	'''
 	number = vault_version_number(name)
-	listed = os.listdir(job_vault)
-	new_names = [other for other in listed if is_version_folder_name(other) and vault_version_number(other) == number + 1]
-	# a new version with its list is committed, so the skeleton in staging is a stale one, and its folder holds records
-	if not new_names or any(change_list_names(other, new_names[0]) for other in listed):
+	new_name = handed_over_to(job_vault, name)
+	if new_name is None:
 		return False
 	changed = []
 	def finish(branch:str) -> None:
@@ -8456,7 +8454,52 @@ def finish_tree_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 			held = [entry for entry in entries]
 		if held and not all(entry.is_symlink() and forwards_to_version(entry.path, entry.name, number + 1) for entry in held):
 			guard.require()
-			os.rename(folder, os.path.join(branch, new_names[0]))
+			os.rename(folder, os.path.join(branch, new_name))
+			changed.append(branch)
+	on_vault_branches(job_vault, finish)
+	if changed:
+		forget_pool_cache(job_vault)
+	return bool(changed)
+
+def handed_over_to(job_vault:str, name:str) -> 'str | None':
+	'''
+	The folder name of the version after the one in folder name when it stands with no change list, as a hand-over past its tree's
+	rename leaves it until the commit; None otherwise. A new version with its list is committed, so a skeleton of name in staging is a
+	stale one, and the folder name holds records. Read through the pool. Raises OSError.
+	'''
+	number = vault_version_number(name)
+	listed = os.listdir(job_vault)
+	new_names = [other for other in listed if is_version_folder_name(other) and vault_version_number(other) == number + 1]
+	if not new_names or any(change_list_names(other, new_names[0]) for other in listed):
+		return None
+	return new_names[0]
+
+def finish_skeleton_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
+	'''
+	The rename of a hand-over's skeleton to the version in folder name may be on one disk and not on another, as each comes back from a
+	cut at its own last checkpoint: name then stands through the pool, from a disk that got it, while the skeleton's part on another disk
+	waits in staging, which would take it, and with it every top-level entry of the version that part held. So while the new version
+	stands with no change list (handed_over_to()), each disk holding a part in staging has it renamed in there, directly on the disk, where
+	name holds nothing or an empty folder: a part of the tree whose rename missed that disk, which finish_tree_rename() leaves as it cannot
+	tell it from an empty part of a skeleton renamed in, and the part still in staging beside it says it is the tree's. A part beside
+	anything else stays for staging. Each gets its times back, as hand_over() gives them, as the rename can move its mtime. This comes
+	after finish_tree_rename() and its flush, as the hand-over's rename of the skeleton comes after the tree's is on every disk. That the
+	new version has no list is an absence through the pool, which a disk that is gone makes true of the list it holds, so guard.require()
+	runs before each rename: PoolNotReady, with nothing renamed after it. Whether a disk changed. Raises OSError or PoolNotReady.
+	'''
+	if handed_over_to(job_vault, name) is None:
+		return False
+	changed = []
+	def finish(branch:str) -> None:
+		part, version = os.path.join(staging_path(branch), SKELETON_PREFIX + name), os.path.join(branch, name)
+		if not os.path.lexists(part):
+			return
+		kind = kind_at(version)
+		if kind is None or kind == 'd' and not os.listdir(version):
+			guard.require()
+			st = os.lstat(part)
+			os.rename(part, version)
+			os.utime(version, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
 			changed.append(branch)
 	on_vault_branches(job_vault, finish)
 	if changed:
@@ -8502,9 +8545,12 @@ def repair_pool_vault(job_vault:str, manifest:'VaultManifest', guard:PoolGuard) 
 	What a cut between two renames left, before the vault is read, as a version then has a list and no folder (spec section 5):
 	- a hand-over's tree still under its old name on a disk gets its new name there (finish_tree_rename()), and every disk is flushed;
 	- a hand-over's skeleton in staging, whose version's name is free, is renamed in: the tree is already under the new version's name;
+	- where the version's name stands, the skeleton's rename may be on one disk and not on another: while the new version stands with no list,
+	  each disk's part still in staging is renamed in on its disk (finish_skeleton_rename());
 	- a conversion's renames, on a vault still being converted, are finished one way or the other (finish_conversion_renames()), as one tree is built at
 	  a time. A vault on design R has no such tree: a list with no folder there is a prune's.
-	Anything else in staging goes as usual, a skeleton whose version stands among it. Then every disk is flushed. Run again it changes nothing.
+	Anything else in staging goes as usual, a skeleton among it whose version stands while the new version is not there or has its list (a hand-over
+	cut before its tree's rename, a stale skeleton beside a committed version). Then every disk is flushed. Run again it changes nothing.
 	Each rename is judged by a listing through the pool, which a disk that is gone hides what it holds from, and so is checked first (guard.require(), the
 	scan's own guard, made before this runs): PoolNotReady, with nothing renamed after the disk went; a rename a disk got before is a cut's state, which
 	the next scan finishes. Raises OSError, PoolNotReady, or JobFailure when a flush fails.
@@ -8525,6 +8571,8 @@ def repair_pool_vault(job_vault:str, manifest:'VaultManifest', guard:PoolGuard) 
 			st = os.lstat(os.path.join(staging, name))
 			os.rename(os.path.join(staging, name), version)
 			os.utime(version, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
+			repaired = True
+		elif name.startswith(SKELETON_PREFIX) and finish_skeleton_rename(job_vault, name.removeprefix(SKELETON_PREFIX), guard):
 			repaired = True
 	if manifest.layout() != 'r' and finish_conversion_renames(job_vault, manifest, names, guard):
 		repaired = True

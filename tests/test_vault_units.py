@@ -1914,6 +1914,33 @@ def test_a_pool_branch_gone_as_a_skeleton_in_staging_is_judged_fails_the_scan_an
 
 
 @pytest.mark.unit
+def test_a_skeleton_renamed_in_on_one_disk_only_is_renamed_in_on_the_other(tmp_path, fake_pool, monkeypatch):
+	# fails on dd7e0df, here as uid 65534 (tests/test_pool_cut.py has the cases, as root): a hand-over's rename of the skeleton into the version
+	# before reached disk a and not disk b, the tree under the new version's name on both. The version's name stood through the pool, from a,
+	# so the repair renamed nothing in, and b's part of the skeleton went with staging: the version before lost the top-level entries b held
+	old, new = 'V1--2026-01-01_00-00-00_-0800', 'V2--2026-01-02_00-00-00_-0800'
+	job_vault = str(tmp_path / 'vault')
+	for folder in (old, new, os.path.join(rv.STAGING_NAME, rv.SKELETON_PREFIX + old)):
+		os.makedirs(os.path.join(job_vault, folder))
+	a, b = fake_pool.add(job_vault, ['a', 'b'])
+	for disk, rel in ((a, 'g'), (b, 'd/f')):
+		put_text(os.path.join(disk, new), rel, rel)
+	for folder, name in ((os.path.join(a, old), 'g'), (os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + old), 'd')):
+		os.makedirs(folder)
+		os.symlink(rv.forward_text(name, new), os.path.join(folder, name))
+	flushes = []
+	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: flushes.append(1) or [])
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+	finally:
+		manifest.close()
+	assert [os.readlink(os.path.join(disk, old, name)) for disk, name in ((a, 'g'), (b, 'd'))] == [rv.forward_text('g', new), rv.forward_text('d', new)]
+	assert not os.path.lexists(os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + old))
+	assert flushes == [1]
+
+
+@pytest.mark.unit
 def test_a_pool_branch_gone_before_the_put_back_acts_fails_the_scan_with_the_tree_as_the_batch_left_it(r_job, fake_pool, monkeypatch):
 	# pin: pass 1 of the put-back replaces what the tree holds at each recorded name with version n's entry, on the view the walk that listed the names
 	# (give_back_folder_times()) took. A disk gone since is checked before the first act, so that scan's claim, that each act that trusts a listing is

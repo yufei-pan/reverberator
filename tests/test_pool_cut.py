@@ -368,6 +368,153 @@ def test_a_skeleton_in_staging_is_finished(tmp_path, fake_pool, flushes):
 		manifest.close()
 
 
+# an old time a rename's moved mtime cannot equal
+SKELETON_MTIME = 1_000_000_000_000_000_000
+
+
+def skeleton_part(disk: str, rel: str) -> str:
+	"""The hand-over's skeleton link of V1's top-level name rel, held by disk's part of the skeleton in staging, which keeps an old time."""
+	staged = os.path.join(disk, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1)
+	os.makedirs(staged, exist_ok=True)
+	os.symlink(rv.forward_text(rel, V2), os.path.join(staged, rel))
+	os.utime(staged, ns=(SKELETON_MTIME, SKELETON_MTIME), follow_symlinks=False)
+	return staged
+
+
+def a_skeleton_cut_between_disks(split_vault) -> tuple:
+	"""
+	The pool as a hand-over leaves it when its rename of the skeleton into V1 (spec section 5's step 5) reached disk a and not disk b: the
+	tree's rename was flushed on both before, so each disk holds its part of the tree under V2's name; disk a holds its part of the skeleton
+	under V1's, and disk b's part is still in staging. Through the pool V1 shows (from a), and so does the skeleton (from b). V2 has no change
+	list. Returns (job_vault, disk a, disk b).
+	"""
+	job_vault, newest, a, b = split_vault
+	os.rename(newest, os.path.join(job_vault, V2))
+	os.mkdir(os.path.join(job_vault, V1))
+	os.makedirs(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+	on_disk(a, f'{V2}/g', 'y')
+	on_disk(b, f'{V2}/d/f', 'x')
+	link_on_disk(a, 'g')
+	skeleton_part(b, 'd')
+	return job_vault, a, b
+
+
+def moving_a_skeletons_time(monkeypatch) -> None:
+	"""A rename of a skeleton's folder moves its mtime, as f2fs does to a folder moved into another parent (hand_over() sets it back)."""
+	real = os.rename
+	def rename(source, dest, **kwargs):
+		real(source, dest, **kwargs)
+		if os.path.basename(source).startswith(rv.SKELETON_PREFIX):
+			os.utime(dest)
+	monkeypatch.setattr(os, 'rename', rename)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('kept', [True, False], ids=['manifest kept', 'manifest lost'])
+def test_a_skeleton_renamed_in_on_one_disk_only_goes_in_on_the_other(split_vault, flushes, monkeypatch, kept):
+	# fails on dd7e0df: the pool cut sweep's kills at the skeleton's rename and the utime after it, before the hand-over's last flush.
+	# V1 stood through the pool, from disk a, so the repair renamed nothing in, and disk b's part of the skeleton went with staging: V1
+	# lost every top-level entry b held ('d' here), which over a lost manifest nothing put back. Of the manifest the repair reads only
+	# the layout, whether a conversion may be left to finish (none on design R); the rows put links back later, in the roll-forward
+	job_vault, a, b = a_skeleton_cut_between_disks(split_vault)
+	moving_a_skeletons_time(monkeypatch)
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		if kept:
+			manifest.begin()
+			manifest.set_layout('r')
+			manifest.commit()
+		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		assert os.readlink(os.path.join(a, V1, 'g')) == rv.forward_text('g', V2)
+		assert os.readlink(os.path.join(b, V1, 'd')) == rv.forward_text('d', V2)
+		assert os.lstat(os.path.join(b, V1)).st_mtime_ns == SKELETON_MTIME
+		assert not os.path.lexists(os.path.join(a, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+		assert not os.path.lexists(os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+		assert os.path.isfile(os.path.join(a, V2, 'g')) and os.path.isfile(os.path.join(b, V2, 'd/f'))
+		assert flushes == [1]
+		# run again it changes nothing
+		disks = snapshot_tree(a), snapshot_tree(b)
+		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		assert (snapshot_tree(a), snapshot_tree(b)) == disks
+		assert flushes == [1]
+	finally:
+		manifest.close()
+
+
+@pytest.mark.unit
+def test_a_disk_gone_before_a_skeletons_rename_fails_the_repair_and_renames_nothing(split_vault, fake_pool, flushes):
+	# fails on dd7e0df (no PoolNotReady, nothing renamed): that V2 has no change list is an absence through the pool, which a disk that is
+	# gone makes true of the list it holds, and the skeleton's rename is done on each disk directly: the scan's guard is checked before
+	# each rename. Disk a goes after the guard is made: PoolNotReady, and b's part is still in staging. Fails when the check comes after
+	# the rename (b's part is in V1)
+	job_vault, a, b = a_skeleton_cut_between_disks(split_vault)
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		guard = rv.PoolGuard([job_vault])
+		fake_pool.drop(a)
+		with pytest.raises(rv.PoolNotReady):
+			rv.repair_pool_vault(job_vault, manifest, guard)
+	finally:
+		manifest.close()
+	assert os.path.islink(os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1, 'd')) and not os.path.lexists(os.path.join(b, V1))
+	assert not flushes
+
+
+@pytest.mark.unit
+def test_an_empty_part_of_the_tree_beside_a_part_of_the_skeleton_gives_way_to_it(split_vault, flushes, monkeypatch):
+	# fails on dd7e0df: the tree's rename (step 3) reached disk b and not disk a, whose part of the tree under V1 is an empty folder (the
+	# entries it held all went in the batch before), and each disk holds a part of the skeleton in staging. finish_tree_rename() leaves an
+	# empty folder alone, as it cannot tell an empty part of the tree from an empty part of a skeleton renamed in; V1 stood through the
+	# pool, so nothing went in, and the skeleton went with staging: V1 read empty. A part of the skeleton still in staging on the same disk
+	# says the folder is the tree's, and the skeleton's part takes its place
+	job_vault, newest, a, b = split_vault
+	os.rename(newest, os.path.join(job_vault, V2))
+	os.mkdir(os.path.join(job_vault, V1))
+	os.makedirs(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+	os.mkdir(os.path.join(a, V1))
+	on_disk(b, f'{V2}/d/f', 'x')
+	on_disk(b, f'{V2}/g', 'y')
+	skeleton_part(a, 'g')
+	skeleton_part(b, 'd')
+	moving_a_skeletons_time(monkeypatch)
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+	finally:
+		manifest.close()
+	assert os.readlink(os.path.join(a, V1, 'g')) == rv.forward_text('g', V2)
+	assert os.readlink(os.path.join(b, V1, 'd')) == rv.forward_text('d', V2)
+	assert os.lstat(os.path.join(a, V1)).st_mtime_ns == os.lstat(os.path.join(b, V1)).st_mtime_ns == SKELETON_MTIME
+	assert not os.path.lexists(os.path.join(a, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+	assert not os.path.lexists(os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+	assert flushes == [1]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('new', ['none', 'committed'])
+def test_a_skeleton_with_no_uncommitted_new_version_is_left_to_go_with_staging(split_vault, flushes, new):
+	# disk b holds a part of a skeleton in staging and nothing under V1's name, and that part goes with staging: with no V2, a hand-over
+	# cut before its tree's rename began (V1 is the tree on every disk); with V2 committed, a stale skeleton whose removal failed (V1's
+	# records are on disk a). Renamed in, its links would stand beside V1's real entries
+	job_vault, newest, a, b = split_vault
+	os.makedirs(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+	on_disk(a, f'{V1}/g', 'y')
+	skeleton_part(b, 'g')
+	if new == 'committed':
+		on_disk(a, f'{V2}/g', 'y2')
+		os.mkdir(os.path.join(job_vault, V2))
+		with open(rv.change_list_path(os.path.join(job_vault, V2), 1024, 1), 'w'):
+			pass
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+	finally:
+		manifest.close()
+	assert os.path.isfile(os.path.join(a, V1, 'g')) and not os.path.lexists(os.path.join(b, V1))
+	assert os.path.islink(os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1, 'g'))
+	assert flushes == []
+
+
 @pytest.mark.unit
 def test_a_tree_renamed_on_one_disk_only_gets_its_name_on_the_other(split_vault, flushes):
 	job_vault, newest, a, b = split_vault
