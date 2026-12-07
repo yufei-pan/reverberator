@@ -893,9 +893,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   counts grew since the last commit (a longer disk, a digit, a moved vault) or that commit was an older release's (the
   first backup after an upgrade), with one look per entry past the limit on the longest disk, and a version commit on a
   pool adds one realpath of the job vault (read from the code, not measured).
-- **Not seen, two windows (reasoned, not run):** a disk that joins while a backup runs (up to about a second of writes
-  before the pool check fails the attempt); and a backup cut while the longer disk was out of the pool and rolled forward
-  after it came back.
 - **Revisit when:** an operator meets the line and cannot shorten the path.
 - **Approved:** 2026-12-05, the user's answer (through chief) on Q39: "do the recommended option".
 

@@ -17096,7 +17096,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# what it already holds past it is named, at its place in the version, and stays ( growth_selection() ). the rows the batch deletes
 		# are its own entries' to take out. growth is the selection with nothing deleted, from the check before the batch wrote anything,
 		# which stopped it while a row past the limit was one a path still reaches ( growth_check(), Q39 (a) ), or None when the scan is
-		# not due: a batch that deletes asks again, its second query
+		# not due, and then nothing is asked (a delete puts no path past the limit). When it is due, a batch that deletes asks again, its
+		# second query, with its deletes left out
 		if growth is None:
 			return []
 		leave, past = growth_selection(manifest,version_bytes,kept_bytes,gone) if gone else growth

@@ -336,8 +336,9 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   pool and rolled forward after it came back (the roll-forward compares the whole tree again, so likely narrower than this); (3) a
   pool disk mounted at a path shorter than the pool's own mount point, at a version number's new digit, holding an entry exactly at
   the limit: the new version names and keeps it past the limit (the approved entry of Q22), and a later write in its folder can put
-  it out of reach in older versions, as on 0.55.7. No vault is on a pool. Options: (a) recommended: a known limitation, the three in
-  the new entry's "not seen" lines (as written there now, the third added); (b) more checks for each (a look at the pool's disks
+  it out of reach in older versions, as on 0.55.7. No vault is on a pool. Options: (a) recommended: a known limitation, the three
+  written into the new entry as a "Not seen" field (two of them were written there before this question was answered, and
+  were taken out on 2026-12-06 until it is: the final review of round 0.55.8); (b) more checks for each (a look at the pool's disks
   during a batch, a scan at every roll-forward, a check of a disk shorter than the mount point), each for a case that needs an
   operator to change a pool's disks during or around a backup. Nothing waits on it: 0.55.8 can be built and reviewed meanwhile.
   The user's words it narrows: "every version reads whole" (the option's text, 2026-12-05).
