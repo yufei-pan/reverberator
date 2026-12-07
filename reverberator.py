@@ -13414,7 +13414,9 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 	left out too, as a version's own small blocks and links are ( docs/limitations.md ): its source row is looked up at the
 	move's path in the batch, before the replay moves any row, so the row is missing when a folder above moved earlier
 	( mv d x; mv x/m a ) and another file's when the batch refilled the path ( mv x y; mv d x; mv x/m a ), and a copy the
-	replay never makes prunes versions for good, where an estimate too low only passes the limit until the next prune.
+	replay never makes prunes versions for good, where an estimate too low only passes the limit until the next prune. The
+	copy the replay makes of a move whose source the length rule or the name rule leaves out ( renamed_in_place(): its target
+	copied, unless that is left out too ) is left out as well, so the estimate is low by that copy.
 
 	Parameters:
 		backup_entries (dict): The backup entries

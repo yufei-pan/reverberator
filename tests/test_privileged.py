@@ -9,6 +9,7 @@ import threading
 import pytest
 import reverberator as rv
 from tests.harness import JobPaths, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor
+from tests.scratch_images import MKFS, MOUNT_OPTIONS
 from tests.test_long_paths import name_lines, read, version_names, watched, write
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
@@ -77,18 +78,19 @@ MIB = 1024 * 1024
 LIMIT_255_LINE = "a name in its path is longer than the limit of 255 the vault's filesystem reports"
 # the long name of E1's monitored disk: 100 CJK characters, 300 bytes, which vfat holds (it counts 255 UTF-16 units)
 E1_LONG = '文' * 100
-# what each filesystem the VM may make is made and mounted with (mkfs, mount type, the image's MiB, mount options): XFS needs 300 MiB, and
-# vfat is mounted utf8, so it holds a name by its characters; the drivers whose mkfs the VM lacks (ntfs3, hfsplus, jfs, exfat in the
+# what each filesystem the VM may make is made and mounted with (mkfs, mount type, the image's MiB, mount options past loop): ext4, f2fs and
+# XFS as LoopImage makes them (scratch_images.py's MKFS and MOUNT_OPTIONS: f2fs with the live disks' features and options), XFS needing 300
+# MiB; vfat mounted utf8, so it holds a name by its characters; the drivers whose mkfs the VM lacks (ntfs3, hfsplus, jfs, exfat in the
 # design's probe of 2026-12-07) are named, not run
 E1_FILESYSTEMS = {
-	'ext4': (['mkfs.ext4', '-q', '-F'], 'ext4', 64, ()),
-	'f2fs': (['mkfs.f2fs', '-q', '-f'], 'f2fs', 64, ()),
-	'xfs': (['mkfs.xfs', '-q', '-f'], 'xfs', 300, ()),
-	'vfat': (['mkfs.vfat'], 'vfat', 64, ('utf8',)),
-	'ntfs3': (['mkfs.ntfs', '-F', '-f', '-q'], 'ntfs3', 64, ()),
-	'hfsplus': (['mkfs.hfsplus', '-v', 'e1'], 'hfsplus', 64, ()),
-	'jfs': (['mkfs.jfs', '-q'], 'jfs', 64, ()),
-	'exfat': (['mkfs.exfat'], 'exfat', 64, ()),
+	'ext4': (MKFS['ext4'], 'ext4', 64, MOUNT_OPTIONS.get('ext4', '')),
+	'f2fs': (MKFS['f2fs'], 'f2fs', 64, MOUNT_OPTIONS.get('f2fs', '')),
+	'xfs': (MKFS['xfs'], 'xfs', 300, MOUNT_OPTIONS.get('xfs', '')),
+	'vfat': (['mkfs.vfat'], 'vfat', 64, 'utf8'),
+	'ntfs3': (['mkfs.ntfs', '-F', '-f', '-q'], 'ntfs3', 64, ''),
+	'hfsplus': (['mkfs.hfsplus', '-v', 'e1'], 'hfsplus', 64, ''),
+	'jfs': (['mkfs.jfs', '-q'], 'jfs', 64, ''),
+	'exfat': (['mkfs.exfat'], 'exfat', 64, ''),
 }
 
 
@@ -122,10 +124,11 @@ def write_minix3(path, size_mib=64, ninodes=16384):
 
 
 @contextlib.contextmanager
-def loop_filesystem(folder, name, mkfs, fstype, size_mib=64, options=()):
+def loop_filesystem(folder, name, mkfs, fstype, size_mib=64, options=''):
 	"""
 	A new filesystem made by mkfs (a command, or 'minix by hand': write_minix3()) on an image in folder, mounted on a loop device at
-	folder/<name>.mnt with options: that mount point. Unmounted, the loop device detached and the image removed at the end.
+	folder/<name>.mnt with options (a mount -o list, loop added): that mount point. Unmounted, the loop device detached and the image removed
+	at the end.
 	"""
 	image, mount_point = os.path.join(folder, f'{name}.img'), os.path.join(folder, f'{name}.mnt')
 	os.makedirs(mount_point)
@@ -136,7 +139,7 @@ def loop_filesystem(folder, name, mkfs, fstype, size_mib=64, options=()):
 			with open(image, 'wb') as f:
 				f.truncate(size_mib * MIB)
 			subprocess.run([*mkfs, image], check=True, stdout=subprocess.DEVNULL)
-		subprocess.run(['mount', '-t', fstype, '-o', ','.join(('loop', *options)), image, mount_point], check=True)
+		subprocess.run(['mount', '-t', fstype, '-o', f'loop,{options}' if options else 'loop', image, mount_point], check=True)
 		try:
 			yield mount_point
 		finally:
@@ -177,9 +180,8 @@ def test_e1_a_long_name_on_a_vfat_monitored_disk(tmp_path, capsys, vault_filesys
 	# (a) a first version with the long name: V0 holds a.txt, one line; (b) V0, then the long file alone: no version, its line; then with a
 	# sibling change: the sibling backed up; (c) the long file renamed short, a long file moved into another folder, a short one renamed long,
 	# and a change in a long-named folder holding files: no failed attempt, each where its name fits
-	mkfs, fstype, size_mib, options = E1_FILESYSTEMS['vfat']
-	with loop_filesystem(str(tmp_path), 'monitored', mkfs, fstype, size_mib, options) as monitored, \
-			loop_filesystem(str(tmp_path), 'vault', *E1_FILESYSTEMS[vault_filesystem][:3]) as vault_disk:
+	with loop_filesystem(str(tmp_path), 'monitored', *E1_FILESYSTEMS['vfat']) as monitored, \
+			loop_filesystem(str(tmp_path), 'vault', *E1_FILESYSTEMS[vault_filesystem]) as vault_disk:
 		e1('vault', vault_filesystem, 'PC_NAME_MAX', os.pathconf(vault_disk, 'PC_NAME_MAX'), 'monitored vfat PC_NAME_MAX', os.pathconf(monitored, 'PC_NAME_MAX'))
 		# (a)
 		job = e1_job(monitored, vault_disk, 'a')
@@ -233,8 +235,7 @@ def test_e1_a_long_name_beside_a_sibling_on_the_real_pool(tmp_path, capsys):
 	# mergerfs pool of two f2fs disks, the monitored disk a vfat loop holding a name of 300 bytes: the long file alone makes no version, with
 	# its line; with a sibling change, the sibling is backed up. The pool's PC_NAME_MAX and each disk's are logged: mergerfs reports its
 	# disks' smallest
-	mkfs, fstype, size_mib, options = E1_FILESYSTEMS['vfat']
-	with real_pool() as root, loop_filesystem(str(tmp_path), 'monitored', mkfs, fstype, size_mib, options) as monitored:
+	with real_pool() as root, loop_filesystem(str(tmp_path), 'monitored', *E1_FILESYSTEMS['vfat']) as monitored:
 		vault = os.path.join(root, 'vault')
 		branches = [branch.rpartition('=')[0] for branch in os.getxattr(os.path.join(vault, '.mergerfs'), 'user.mergerfs.branches').decode().split(':')]
 		e1('pool PC_NAME_MAX', os.pathconf(vault, 'PC_NAME_MAX'), 'disks', [(branch, os.pathconf(branch, 'PC_NAME_MAX')) for branch in branches])
@@ -267,7 +268,7 @@ def test_c_m_a_held_long_name_through_a_pool_reporting_a_shorter_limit(tmp_path,
 	long, other, moved = 'x' * 200, 'y' * 200, 'z' * 200
 	minix = ['mkfs.minix', '-3'] if shutil.which('mkfs.minix') else 'minix by hand'
 	pool = os.path.join(base, 'pool')
-	with loop_filesystem(base, 'a', *E1_FILESYSTEMS['ext4'][:3]) as a, loop_filesystem(base, 'b', minix, 'minix') as b:
+	with loop_filesystem(base, 'a', *E1_FILESYSTEMS['ext4']) as a, loop_filesystem(base, 'b', minix, 'minix') as b:
 		assert os.pathconf(b, 'PC_NAME_MAX') == 60
 		os.makedirs(pool)
 		subprocess.run(['mergerfs', a, pool, '-o', MERGERFS_OPTIONS.replace('category.create=pfrd', f'category.create={policy}')], check=True)

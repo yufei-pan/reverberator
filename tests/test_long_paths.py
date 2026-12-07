@@ -150,14 +150,15 @@ def name_lines(capsys, vault=None) -> dict:
 	'''
 	{path as printed: the cause its NOT BACKED UP line gives, the text after the path's ": " up to the first "; "} of what was logged since
 	the last read: a test's key is rv.shown(path), as job_log() prints through shown(). A path with two lines fails here, so each test checks
-	one line a path. With vault (name_limited_vault()'s), also that nothing failed: no traceback, no "cannot look at" or "Cannot look at" line,
-	and no write the vault refused (writes_refused()).
+	one line a path. First, that nothing failed: no traceback, no UNREADABLE line, and no "cannot look at" line in any case; with vault
+	(name_limited_vault()'s), also no write the vault refused (writes_refused()).
 	'''
 	out = capsys.readouterr()
 	text = out.out + out.err
+	assert 'Traceback' not in text, text
+	assert 'UNREADABLE' not in text, text
+	assert 'cannot look at' not in text.lower(), text
 	if vault is not None:
-		assert 'Traceback' not in text, text
-		assert 'cannot look at' not in text.lower(), text
 		assert writes_refused(vault) == []
 	found = {}
 	for line in text.splitlines():
@@ -178,11 +179,9 @@ TWO_PATHS = ('rename', 'replace', 'link')
 def writes_refused(vault) -> list:
 	'''
 	The calls name_limited_vault() refused that write (mkdir, an open for writing, rename, replace, link, symlink, the metadata calls, unlink,
-	remove, rmdir, a command), as (call, path): what a door that leaves a long name out never makes. Not a create in the job vault's staging
-	folder, the probe's (Task 2, [Q48] [Q55]), whose refusal is its answer.
+	remove, rmdir, a command), as (call, path): what a door that leaves a long name out never makes.
 	'''
-	staging = os.path.join(os.path.abspath(vault.job_vault), rv.STAGING_NAME) + '/'
-	return [(call, path) for call, path in vault.refused if call not in LOOKS and not (call == 'open to write' and path.startswith(staging))]
+	return [(call, path) for call, path in vault.refused if call not in LOOKS]
 
 
 def matched(job):
@@ -2515,17 +2514,17 @@ LIMIT_50_LINE = "a name in its path is longer than the limit of 50 the vault's f
 def name_limited_vault(job, monkeypatch):
 	'''
 	The job's vault as a filesystem that takes names of up to refuse_over bytes and reports reported as its PC_NAME_MAX (0 or less as given:
-	none), both 100 and settable by the test (SimpleNamespace(reported, refuse_over, refused, creates), and job_vault). os.pathconf() answers
-	reported for the job vault and every path under it. Every path-taking call the daemon makes on the job vault or under it raises ENAMETOOLONG
-	for a path holding a name over refuse_over bytes, as ext4 refuses one past 255, recorded as (call, path) in refused: each os function of
-	ONE_PATH and TWO_PATHS (both of their paths), os.symlink()'s link, os.open() ('open', or 'open to write' with a flag that writes) and
-	builtins.open() (the same two). Each os.open() with O_CREAT there is recorded in creates, as its path. A batch's queued cp and rm go
+	none), both 100 and settable by the test (SimpleNamespace(reported, refuse_over, refused, creates)). os.pathconf() answers reported for
+	the job vault and every path under it. Every path-taking call the daemon makes on the job vault or under it raises ENAMETOOLONG for a path
+	holding a name over refuse_over bytes, as ext4 refuses one past 255, recorded as (call, path) in refused: each os function of ONE_PATH and
+	TWO_PATHS (both of their paths), os.symlink()'s link, os.open() ('open', or 'open to write' with a flag that writes) and builtins.open()
+	(the same two). Each os.open() with O_CREAT there is recorded in creates, as its path, refused or not. A batch's queued cp and rm go
 	through multiCMD.AsyncExecutor.run_commands, which no os function reaches: a command with an argument at or under the job vault holding
 	such a name fails as cp or rm would, "File name too long", recorded as ('command', path). A path relative to a dir_fd is taken from the
 	folder the fd holds. Every other call goes to the function current at the fixture's setup, so a stand-in made before it (fake_pool's) still
 	answers. For the new tests only: deep_folder()'s names of 200 bytes serve the others.
 	'''
-	vault = SimpleNamespace(reported=100, refuse_over=100, refused=[], creates=[], job_vault=job.job_vault)
+	vault = SimpleNamespace(reported=100, refuse_over=100, refused=[], creates=[])
 	top = os.path.abspath(job.job_vault)
 	real_readlink = os.readlink
 
@@ -2577,10 +2576,12 @@ def name_limited_vault(job, monkeypatch):
 	monkeypatch.setattr(os, 'symlink', symlink)
 	real_open = os.open
 	def os_open(path, flags, *args, **kwargs):
-		writes = flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)
-		at = refuse('open to write' if writes else 'open', path, kwargs.get('dir_fd'))
+		# a create is recorded before its refusal, so a refused one is in creates too
+		at = held(path, kwargs.get('dir_fd'))
 		if at is not None and flags & os.O_CREAT:
 			vault.creates.append(at)
+		writes = flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)
+		refuse('open to write' if writes else 'open', path, kwargs.get('dir_fd'))
 		return real_open(path, flags, *args, **kwargs)
 	monkeypatch.setattr(os, 'open', os_open)
 	real_builtin_open = builtins.open
@@ -2637,17 +2638,10 @@ def version_names(job, number) -> list:
 	return sorted(rel for rel in read_view(job.job_vault, folder) if rel)
 
 
-def history_of(job, path, vault) -> list:
-	'''
-	[(version number, event)] of path's history (a folder's path ending with /), newest first, as the history command reads it. vault's refusal
-	(name_limited_vault()'s) is lifted while it reads: these tests ask what the backups wrote, and the vault holds no name past it.
-	'''
-	refuse_over, vault.refuse_over = vault.refuse_over, 1 << 20
-	try:
-		read = rv.folder_history if path.endswith('/') else rv.file_history
-		return [(row.version.number, row.event) for row in read(job.job_vault, rv.list_versions(job.job_vault), job.monitor, rel_of(job, path.rstrip('/')))]
-	finally:
-		vault.refuse_over = refuse_over
+def history_of(job, path) -> list:
+	'''[(version number, event)] of path's history (a folder's path ending with /), newest first, as the history command reads it.'''
+	read = rv.folder_history if path.endswith('/') else rv.file_history
+	return [(row.version.number, row.event) for row in read(job.job_vault, rv.list_versions(job.job_vault), job.monitor, rel_of(job, path.rstrip('/')))]
 
 
 def test_a_first_version_leaves_out_a_long_named_file_and_folder(job, name_limited_vault, capsys):
@@ -2662,7 +2656,7 @@ def test_a_first_version_leaves_out_a_long_named_file_and_folder(job, name_limit
 	capsys.readouterr()
 	run_backup(job)
 	assert version_names(job, 0) == ['a.txt'] and name_lines(capsys, name_limited_vault) == lines_of(long_file, long_folder)
-	assert history_of(job, long_file, name_limited_vault) == [] and history_of(job, long_folder + '/', name_limited_vault) == []
+	assert history_of(job, long_file) == [] and history_of(job, long_folder + '/') == []
 
 
 def test_a_batch_whose_only_change_is_a_long_named_file_makes_no_version(job, name_limited_vault, capsys):
@@ -2769,8 +2763,8 @@ def test_a_folder_renamed_to_a_long_name_is_left_out_whole(job, name_limited_vau
 	versions = watched(job, ('move', long_folder + '/', folder + '/'))
 	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and version_names(job, 0) == ['a.txt', 'd', 'd/e', 'd/e/y', 'd/x']
 	assert name_lines(capsys, name_limited_vault) == lines_of(long_folder)
-	assert history_of(job, folder + '/', name_limited_vault)[0] == (1, 'delete')
-	assert history_of(job, os.path.join(folder, 'x'), name_limited_vault)[0] == (1, 'delete')
+	assert history_of(job, folder + '/')[0] == (1, 'delete')
+	assert history_of(job, os.path.join(folder, 'x'))[0] == (1, 'delete')
 
 
 def test_a_chmod_of_a_long_named_folder_under_only_sync_attributes_logs_its_line(job, name_limited_vault, capsys):
@@ -2921,3 +2915,21 @@ def test_a_long_name_that_is_not_utf8_is_judged_by_its_bytes(job, name_limited_v
 		raise AssertionError(rv.shown(f'{type(e).__name__}: {e}')) from None
 	assert len(versions) == 2 and version_names(job, 1) == sorted(['a.txt', os.fsdecode(b'\xe9' * 100)]) and read(os.path.join(versions[-1], os.path.basename(kept))) == 'kept'
 	assert name_lines(capsys, name_limited_vault) == lines_of(left)
+
+
+def test_a_long_named_symlink_is_left_out_with_its_line(job, name_limited_vault, capsys):
+	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." (the link pass's look in the
+	# version). The link door: a symlink of a 101-byte name alone makes no version, with its line; beside a sibling's change, the sibling is
+	# backed up and the link left out, with its line, and no symlink is tried in the version
+	seed_monitor(job, {'a.txt': 'a'})
+	versions = run_backup(job)
+	link = os.path.join(job.monitor, 'l' * 101)
+	os.symlink('a.txt', link)
+	capsys.readouterr()
+	assert watched(job, ('create', link)) == versions
+	assert name_lines(capsys, name_limited_vault) == lines_of(link)
+	sibling = os.path.join(job.monitor, 'a.txt')
+	write(sibling, 'a2')
+	versions = watched(job, ('modify', sibling), ('create', link))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and read(os.path.join(versions[-1], 'a.txt')) == 'a2'
+	assert name_lines(capsys, name_limited_vault) == lines_of(link)
