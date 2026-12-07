@@ -110,8 +110,9 @@ fix (P21) joins the round; revised a fourth time (c7b5e61, 2026-12-07: §14 is P
 re-read a fourth time, §8 checked by a fresh agent (the agent rules' step back: smaller, no new state), revised a fifth
 time (5567013), re-read a fifth time (ready for its plan after one small round, no design check) and revised a sixth time
 (91e56b0), re-read on its new parts and revised a seventh time (419f7ac, after a run of its long-name premises in
-the test VM); Q48, Q55 and Q56 are with the user, and the release waits for their answers (the plan builds their
-recommended options, marked); Q58 is decided (Closed); Q59 is new. It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+the test VM); its plan is written (`plans/2026-12-07-r0559.md`, 22 tasks, on the decided options and the
+recommended ones of Q48, Q55 and Q56, marked) and being checked; Q48, Q55 and Q56 are with the user, and the release waits for their answers (the plan builds their
+recommended options, marked); Q58 and Q59 are decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
