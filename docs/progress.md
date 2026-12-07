@@ -113,7 +113,7 @@ time (5567013), re-read a fifth time (ready for its plan after one small round, 
 the test VM); its plan is written (`plans/2026-12-07-r0559.md`, 22 tasks, on the decided options and the
 recommended ones of Q48, Q55 and Q56, marked), checked (one reviewer and twelve second opinions) and fixed (21d9720);
 building since 2026-12-07 on branch `r0559` (worktree `.worktrees/r0559`, from 21d9720) by subagent-driven development, its ledger the
-git-ignored `.superpowers/sdd/2026-12-07-r0559/progress.md` there; Q48, Q55 and Q56 are with the user, and the release waits for their answers (the plan builds their
+git-ignored `.superpowers/sdd/2026-12-07-r0559/progress.md` there; Q48, Q55 and Q56 are answered by the user (2026-12-07, each (a): Closed), so the release waits on no question (the plan builds their
 recommended options, marked); Q58 and Q59 are decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -312,122 +312,7 @@ stops without a word goes against the goal.
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
-- **Q43.** (With the user, 2026-12-07.) Three narrow cases where Q39's fix (P20) leaves an older version missing an entry, which the option the user picked ("the
-  job stops before it writes ... nothing is written and every version reads whole", 2026-12-05) did not name (round 0.55.8, P20's
-  reviews, 2026-12-05; each reasoned from the code, not run): (1) a disk with a longer path joining the pool during a batch: up to
-  about a second of that batch's writes before the pool check fails the attempt; (2) a batch cut while the longer disk was out of the
-  pool and rolled forward after it came back (the roll-forward compares the whole tree again, so likely narrower than this); (3) a
-  pool disk mounted at a path shorter than the pool's own mount point, at a version number's new digit, holding an entry exactly at
-  the limit: the new version names and keeps it past the limit (the approved entry of Q22), and a later write in its folder can put
-  it out of reach in older versions, as on 0.55.7. No vault is on a pool. Options: (a) recommended: a known limitation, the three
-  written into the new entry as a "Not seen" field (two of them were written there before this question was answered, and
-  were taken out on 2026-12-06 until it is: the final review of round 0.55.8); (b) more checks for each (a look at the pool's disks
-  during a batch, a scan at every roll-forward, a check of a disk shorter than the mount point), each for a case that needs an
-  operator to change a pool's disks during or around a backup. Nothing waits on it: 0.55.8 can be built and reviewed meanwhile.
-  The user's words it narrows: "every version reads whole" (the option's text, 2026-12-05).
-- Round 0.55.9's open questions, Q48, Q55 and Q56, from its spec (its fourth revision, c7b5e61, split the earlier Q48
-  into Q48, Q55 and Q56): none holds the build (§5's rule is built whatever the answers; Q48's and Q55's recommended look adds
-  to it, Q56 (b) would add a stop; any other answer writes only text; the release waits for Q48, Q55 and Q56). Q47, Q49 to Q54, Q58 and Q59 are decided (Closed). No live
-  vault is on NTFS, HFS+, JFS, exFAT or vfat (checked 2026-12-07).
-- **Q48.** (With the user, 2026-12-07; text revised at the spec's seventh revision, 419f7ac: the recommended look now asks the vault by making the name in a probe folder in staging, after a VM run showed vfat answers a long name's lookup with ENOENT.) A name a UTF-16 vault holds, past the 255 bytes it reports, is left out. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`; its section numbers below)
-  - **What the operator sees:** from this round a name past the limit the vault's filesystem reports (PC_NAME_MAX, in bytes) is
-    left out, its NOT BACKED UP line naming that limit (§5). A vault filesystem that reports 255 and counts names in UTF-16
-    units (NTFS through ntfs3 or ntfs-3g, hfsplus, jfs; udf unchecked; read in the kernel's source, not run) holds names of up to
-    255 units: up to 765 bytes of three-byte characters such as CJK (86 CJK characters are 258 bytes). Only a monitored tree
-    that itself takes such names meets this (in practice names of more than 85 CJK or other three-byte characters), on a vault
-    of one of those filesystems. Under (a), off a pool, the vault is asked by a probe in its staging folder, and such a name is
-    backed up as on 0.55.8, with no line; on a pool it goes as under (b). Under (b), such a name, past 255 bytes, is left out
-    with its line, where 0.55.8 backs it up; and such names 0.55.8 already backed up there are frozen after the upgrade: a
-    change to one, or its delete, is not backed up, with the line, the newest version keeping its last copy. Both are a
-    regression against 0.55.8.
-  - **Why not fix it all:** the exact answer is the vault's own, and the probe (a) asks it by doing, as the daemon already asks
-    the vault whether it takes a symlink's text: a file of the name created in a fresh folder in the job vault's staging folder,
-    then removed with it. A lookup would not do: vfat answers ENOENT to an lstat of an absent name past its limit, and
-    ENAMETOOLONG only to its create (run in the test VM, 2026-12-07). On a mergerfs pool the create lands on a disk the create
-    policy picks, not the one a held name is on, so the probe is not exact there, and (b)'s clause stands. Cost of the probe: a
-    mkdir, a create, an unlink and an rmdir in staging per distinct such name a batch meets; none for any other name.
-  - **Revisit when:** such names are backed up onto a pool of those filesystems (under (b), onto any vault of them).
-  - **Options:** (a) Recommended: off a pool, the vault is first asked about a name past the reported limit by the probe (a file
-    of the name created in a fresh folder in the job vault's staging folder, then removed with it, the answer kept for the
-    batch): ENAMETOOLONG means refused, and it is left out with its line; created means the vault takes it, and it is backed up
-    as on 0.55.8; any other error (EIO, EACCES, ENOSPC) fails the attempt (one saying the vault cannot encode the name, EINVAL or
-    EILSEQ, too, until the build's VM test shows what the drivers it can make answer). What it writes in staging it removes at
-    once, and a cut's leftover the next scan empties; off a pool it ends the regression, frozen names included. On a pool, (b)'s
-    clause. (b) A known limitation: a clause in "A symlink or a path the vault can't hold is left out" for such names, and
-    README line 23's clause gains "a vault counting names in UTF-16 units (NTFS) can hold longer ones, which are left out too,
-    and such a name a version already holds is kept as it is, its changes and its delete not backed up, with the line".
-  - **What waits on it:** the release. The plan builds (a), marked [Q48] in §5, with the pool's clause; under (b) the probe goes,
-    and the clause and README line 23's are written. The base rule (§5) is built either way.
-  - **The user's words it narrows:** "Accept: leave it out, warn (Recommended)" (2026-11-09) is about an entry the vault cannot
-    hold; these names the vault can hold, so (b) leaves out what that pick did not cover, and freezes what 0.55.8 backed up,
-    against the agent rules' "something the user asked for that doesn't work is always worth fixing"; (a) keeps them backed up
-    off a pool. "Fixes round (Recommended)" (2026-11-14) put the deferred entry in this round.
-- **Q55.** (With the user, 2026-12-07; text revised at the spec's seventh revision, 419f7ac: the same probe; exFAT and vfat hold no symlinks, so the case narrows to a FUSE vault.) A vault that reports a longer name limit than it takes fails every attempt at a longer name. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`; its section numbers below)
-  - **What the operator sees:** exFAT and vfat report 1,530 bytes (255 × 6) and take 255 UTF-16 units (vfat run in the test VM,
-    2026-12-07: 1,530 reported, a 300-byte ASCII name refused at its create; exFAT read in the kernel's source, not run). But
-    exFAT and vfat hold no symlinks, so a vault there fails at its first forward link whatever the names (design R's versions
-    refer to unchanged entries by forward links, symlinks; read in the code, not run): Q55's case is a FUSE vault that reports
-    0, which sets no name rule, or more than it takes. A monitored name past such a vault's real limit and within what it
-    reports passes §5's rule and fails at the vault as on 0.55.8: `cannot look at ... File name too long` at every attempt, and
-    as every attempt starts with a full comparison that meets the name, the job's backups stop until it is renamed or removed.
-    README line 66, narrowed by §5, says so until this is answered.
-  - **Why not fix it all:** as Q48: the exact answer is the vault's own, which (a) asks off a pool by doing (a lookup would not
-    do, as vfat shows); on a pool it is not exact. A name of up to 255 bytes is never past 255 units, so the probe needs no
-    name shorter than that.
-  - **Revisit when:** such a vault is used.
-  - **Options:** (a) Recommended: Q48 (a)'s probe, off a pool, for each name past 255 bytes on a vault that reports more than
-    255 bytes, or 0 (one rule with §5's: a vault that reports 0 has no reported limit, so the base rule leaves nothing out
-    there, and the probe is the only one that can): ENAMETOOLONG leaves it out, and the job goes on, its line naming no figure,
-    as the reported one would mislead (`reverberator job <name> NOT BACKED UP: <path>: the vault's filesystem refused a name in
-    its path (File name too long); the vault keeps what it holds of it, and this version adds nothing of it; with a shorter
-    name, or on a vault whose filesystem takes it, it is backed up at its next change or the next full comparison`); created
-    backs it up; any other error fails the attempt (E1 logs what the drivers the VM can make answer for a name that is not
-    UTF-8). On a pool, (b). (b) A known limitation, "A vault that reports a longer name limit than it takes stops the job at a
-    longer name", with README line 66 as §5 narrows it.
-  - **What waits on it:** the release. The plan builds (a), the probe's second use, marked [Q55] in §5; under (b) that use goes
-    and the entry is written.
-  - **The user's words it narrows:** "Accept: leave it out, warn (Recommended)" (2026-11-09): such a name is an entry the vault
-    cannot hold, so (b) keeps a job that stops where that pick says left out and warned. "Fixes round (Recommended)" (2026-11-14)
-    put the deferred entry in this round.
-- **Q56.** (With the user, 2026-12-07; text revised at the spec's seventh revision, 419f7ac: a write that makes a held name anew on the short disk stops the job's backups while it lasts.) A pool whose name limit falls keeps a held name's last copy. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`; its section numbers below)
-  - **What the operator sees:** a disk with a shorter name limit joins a vault's mergerfs pool whose versions hold longer names;
-    the pool reports its branches' smallest limit (read in mergerfs's source), and the rule leaves each such held name as it is
-    (§5): a change to it, or its delete, is not backed up, with its NOT BACKED UP line at each batch that meets it; the newest
-    version keeps its last copy (it reads as before the change, or still there after the delete), and a move copies it where its
-    new name fits and keeps the old place. Where the vault answers ENAMETOOLONG for such a row's copy, full comparisons also log
-    `Cannot read ... from the vault, treating as create` (a row with no record yet) or `Error comparing ..., treating as modify`
-    (its extended attributes compared), or, for a row an older release left unchecked, `Vault copy at ... does not match its
-    record, copying again`, at error level, before its NOT BACKED UP line (read from `compare_entry()`). Its own changes fail
-    nothing; a write that makes such a name anew where mergerfs places it on the short disk (its folder made real for a
-    sibling's change, its entries made again there; under a create policy that keeps paths, also a link or rename of it into a
-    folder that disk lacks, which answers EXDEV and is copied) can still fail the attempt, as on 0.55.8 (rare); and as every
-    attempt's start comparison meets that change again, each attempt fails where the create policy puts the name on the short
-    disk again (pfrd picks a disk at random, weighted by free space; mfs, the one with the most), so the job's backups stop until
-    the name is renamed or removed, a stop of its own beside (b)'s. One whose path in the next version would pass 4,095 bytes is
-    removed from it by the growth scan, by path, as any grown entry is. On 0.55.8 a record of such a name that lands on that disk
-    can fail every attempt. Older versions read as before. Reasoned from the code and mergerfs's docs; the pool's operations run
-    in the test VM (E1's VM run, 2026-12-07, below).
-  - **Why not fix it:** nothing records the limit the versions were written under, so a fall is not seen as one. Each kept copy
-    is named at every batch that meets it, as the approved entry does for an entry a version holds past the path limit, and no
-    version is wrong unnamed. On such a pool a look, a link, a rename or an unlink of a held name reaches the disk that holds it
-    (mergerfs's search policies act where the path is found, and under a create policy that does not keep paths, pfrd its
-    default, its rename and link clone the target's folder onto the source's disk; run in the test VM, a pool of an ext4 disk
-    and a disk of 60-byte names, under pfrd and epmfs, within the name's folder), so only a write of new data under that name
-    that lands on the short disk fails: leaving its change and delete out is the one rule's choice, not a failure. A stop would
-    hold back every backup for a copy kept and named, against the agent rules' "fail working, not loud"; P20's stop for paths,
-    the user's pick, was for a write that put an entry out of reach in older versions with no line, which this case does not do
-    (a write that meets the name on the short disk fails, loudly).
-  - **Revisit when:** a pool gains a disk with a shorter name limit.
-  - **Options:** (a) Recommended: a known limitation, a clause in "A symlink or a path the vault can't hold is left out" (a held
-    name past a fallen limit kept as it is, named at each batch, with the comparison's lines), and README line 23's clause. (b)
-    The job stops before it writes while the newest version holds a name past the pool's reported limit, as P20 stops for a path:
-    the limit recorded at each commit (a value the manifest stores: the round's one stored format change) and the held names
-    checked once when it falls; no copy kept stale, and no backup of anything until that disk leaves the pool.
-  - **What waits on it:** the release; the clause and README line 23's; under (b), the stop and its stored limit in §5's build
-    (§15's crash paragraph then covers the stored value).
-  - **The user's words it narrows:** "Accept: leave it out, warn (Recommended)" (2026-11-09): (a) keeps a held entry's last copy
-    rather than leaving it out, warned of at each batch that meets it. It bears on the user's pick for the path's case, Q39
-    (2026-12-05, "do the recommended option": the job stops), which (b) would follow.
+- Round 0.55.9's questions are all answered or decided (Closed); its release waits on none of them.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -459,6 +344,19 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- Q43, Q48, Q55 and Q56, the user's answers, Mon 2026-12-07 about 15:20 to 15:25 PST (their picks in chief's dialogs, each the
+  recommended option, each question carrying the revised text of b63e342 in short, with chief's check that no vault of theirs is on
+  such a filesystem or on a pool):
+  - Q48, a name a UTF-16 vault holds past the 255 bytes it reports: (a), "Ask the vault first (Recommended)": off a pool the daemon
+    briefly makes a file of that name in a probe folder in the vault's staging folder and removes it; refused means left out with
+    its line, created means backed up as on 0.55.8; only such long names are probed (built in round 0.55.9's Task 2).
+  - Q55, a vault that reports a longer name limit than it takes (a FUSE vault reporting 0 or more; exFAT and vfat cannot be vaults):
+    (a), "Ask there too (Recommended)": the same probe; a refused name is left out with its NOT BACKED UP line and the job goes on.
+  - Q56, a pool whose name limit falls: (a), "Known limitation (Recommended)": a clause in the entry and the README; the held name is
+    kept as it is and named at each batch (the question said a write that makes such a name anew on the short disk can stop the
+    job's backups until it is renamed or removed).
+  - Q43, the three narrow cases P20 leaves: (a), "Known limitation (Recommended)": the three cases written into the entry as a "Not
+    seen" field; nothing is built (written with round 0.55.9's docs).
 - Q41, Q42, Q44, Q47, Q49 to Q54 and Q57 to Q59, each decided on its recommended option (a): chief's decisions, 2026-12-07 (each
   written out in full in this file at cd85a04). Their entries are written with round 0.55.9's build, approved "chief's decision,
   2026-12-07".
