@@ -8481,18 +8481,20 @@ def finish_skeleton_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	waits in staging, which would take it, and with it every top-level entry of the version that part held. So while the new version
 	stands with no change list (handed_over_to()), each disk holding a part in staging has it renamed in there, directly on the disk, where
 	name holds nothing or an empty folder: a part of the tree whose rename missed that disk, which finish_tree_rename() leaves as it cannot
-	tell it from an empty part of a skeleton renamed in, and the part still in staging beside it says it is the tree's. A part beside
-	anything else stays for staging. Each gets its times back, as hand_over() gives them, as the rename can move its mtime. This comes
-	after finish_tree_rename() and its flush, as the hand-over's rename of the skeleton comes after the tree's is on every disk. That the
-	new version has no list is an absence through the pool, which a disk that is gone makes true of the list it holds, so guard.require()
-	runs before each rename: PoolNotReady, with nothing renamed after it. Whether a disk changed. Raises OSError or PoolNotReady.
+	tell it from an empty part of a skeleton renamed in, and the part still in staging beside it says it is the tree's. The part takes its
+	place, so the new version keeps no folder on that disk, which held none of its entries: they show from the other disks. A part beside
+	anything else stays for staging. A look that fails is no absence (kind_at()): it raises, as staging would take a part passed over. Each
+	gets its times back, as hand_over() gives them, as the rename can move its mtime. This comes after finish_tree_rename() and its flush,
+	as the hand-over's rename of the skeleton comes after the tree's is on every disk. That the new version has no list is an absence
+	through the pool, which a disk that is gone makes true of the list it holds, so guard.require() runs before each rename: PoolNotReady,
+	with nothing renamed after it. Whether a disk changed. Raises OSError or PoolNotReady.
 	'''
 	if handed_over_to(job_vault, name) is None:
 		return False
 	changed = []
 	def finish(branch:str) -> None:
 		part, version = os.path.join(staging_path(branch), SKELETON_PREFIX + name), os.path.join(branch, name)
-		if not os.path.lexists(part):
+		if kind_at(part) is None:
 			return
 		kind = kind_at(version)
 		if kind is None or kind == 'd' and not os.listdir(version):
@@ -8550,7 +8552,8 @@ def repair_pool_vault(job_vault:str, manifest:'VaultManifest', guard:PoolGuard) 
 	- a conversion's renames, on a vault still being converted, are finished one way or the other (finish_conversion_renames()), as one tree is built at
 	  a time. A vault on design R has no such tree: a list with no folder there is a prune's.
 	Anything else in staging goes as usual, a skeleton among it whose version stands while the new version is not there or has its list (a hand-over
-	cut before its tree's rename, a stale skeleton beside a committed version). Then every disk is flushed. Run again it changes nothing.
+	cut before its tree's rename, a stale skeleton beside a committed version). Then, when anything was renamed, every disk is flushed. Run
+	again it changes nothing.
 	Each rename is judged by a listing through the pool, which a disk that is gone hides what it holds from, and so is checked first (guard.require(), the
 	scan's own guard, made before this runs): PoolNotReady, with nothing renamed after the disk went; a rename a disk got before is a cut's state, which
 	the next scan finishes. Raises OSError, PoolNotReady, or JobFailure when a flush fails.

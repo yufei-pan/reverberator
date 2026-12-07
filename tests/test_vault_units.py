@@ -1913,12 +1913,16 @@ def test_a_pool_branch_gone_as_a_skeleton_in_staging_is_judged_fails_the_scan_an
 	assert read_bytes(os.path.join(versions[-1], 'd', 'inner.txt')) == b'i1'
 
 
-@pytest.mark.unit
-def test_a_skeleton_renamed_in_on_one_disk_only_is_renamed_in_on_the_other(tmp_path, fake_pool, monkeypatch):
-	# fails on dd7e0df, here as uid 65534 (tests/test_pool_cut.py has the cases, as root): a hand-over's rename of the skeleton into the version
-	# before reached disk a and not disk b, the tree under the new version's name on both. The version's name stood through the pool, from a,
-	# so the repair renamed nothing in, and b's part of the skeleton went with staging: the version before lost the top-level entries b held
-	old, new = 'V1--2026-01-01_00-00-00_-0800', 'V2--2026-01-02_00-00-00_-0800'
+SKELETON_OLD, SKELETON_NEW = 'V1--2026-01-01_00-00-00_-0800', 'V2--2026-01-02_00-00-00_-0800'
+
+
+def a_skeleton_cut_between_two_disks(tmp_path, fake_pool) -> tuple:
+	"""
+	A hand-over's rename of the skeleton into the version before (SKELETON_OLD) reached disk a and not disk b, the tree under the new
+	version's name (SKELETON_NEW) on both, which has no change list: a's part of the skeleton is in, b's ('d') still in staging. Through the
+	pool the version before shows, from a, and so does the skeleton, from b. Returns (job_vault, disk a, disk b).
+	"""
+	old, new = SKELETON_OLD, SKELETON_NEW
 	job_vault = str(tmp_path / 'vault')
 	for folder in (old, new, os.path.join(rv.STAGING_NAME, rv.SKELETON_PREFIX + old)):
 		os.makedirs(os.path.join(job_vault, folder))
@@ -1928,6 +1932,16 @@ def test_a_skeleton_renamed_in_on_one_disk_only_is_renamed_in_on_the_other(tmp_p
 	for folder, name in ((os.path.join(a, old), 'g'), (os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + old), 'd')):
 		os.makedirs(folder)
 		os.symlink(rv.forward_text(name, new), os.path.join(folder, name))
+	return job_vault, a, b
+
+
+@pytest.mark.unit
+def test_a_skeleton_renamed_in_on_one_disk_only_is_renamed_in_on_the_other(tmp_path, fake_pool, monkeypatch):
+	# fails on dd7e0df at the readlink of b's V1/d (FileNotFoundError), here as uid 65534 (tests/test_pool_cut.py has the cases, as root). The
+	# version's name stood through the pool, from a, so the repair renamed nothing in, and b's part of the skeleton stayed in staging, for
+	# the scan to remove with it the top-level entries of the version before that b held
+	old, new = SKELETON_OLD, SKELETON_NEW
+	job_vault, a, b = a_skeleton_cut_between_two_disks(tmp_path, fake_pool)
 	flushes = []
 	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: flushes.append(1) or [])
 	manifest = rv.VaultManifest(job_vault)
@@ -1938,6 +1952,35 @@ def test_a_skeleton_renamed_in_on_one_disk_only_is_renamed_in_on_the_other(tmp_p
 	assert [os.readlink(os.path.join(disk, old, name)) for disk, name in ((a, 'g'), (b, 'd'))] == [rv.forward_text('g', new), rv.forward_text('d', new)]
 	assert not os.path.lexists(os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + old))
 	assert flushes == [1]
+
+
+@pytest.mark.unit
+def test_a_failed_look_at_a_skeletons_part_fails_the_repair_and_renames_nothing(tmp_path, fake_pool, monkeypatch):
+	# FAILS: on bdf856e, DID NOT RAISE: the repair's look at disk b's part of the skeleton in staging (os.path.lexists()) read any error as
+	# no part, so b was passed over with no error, and the scan's removal of staging, where it did not meet the same error, took the part,
+	# and with it the top-level entries of the version before that it held. A look that fails is no absence: here EIO (a failing disk),
+	# and the repair raises it, with nothing renamed and no flush
+	job_vault, a, b = a_skeleton_cut_between_two_disks(tmp_path, fake_pool)
+	disks = snapshot_tree(a), snapshot_tree(b)
+	part = os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + SKELETON_OLD)
+	flushes = []
+	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: flushes.append(1) or [])
+	real_lstat, looked = os.lstat, []
+	def lstat(path, *args, **kwargs):
+		if os.path.normpath(os.fsdecode(path)) == part:
+			looked.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), os.fsdecode(path))
+		return real_lstat(path, *args, **kwargs)
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		with monkeypatch.context() as patched:
+			patched.setattr(rv.os, 'lstat', lstat)
+			with pytest.raises(OSError) as raised:
+				rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+	finally:
+		manifest.close()
+	assert looked and raised.value.errno == errno.EIO
+	assert (snapshot_tree(a), snapshot_tree(b)) == disks and not flushes
 
 
 @pytest.mark.unit
