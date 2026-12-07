@@ -160,9 +160,9 @@ twin step and the builder's measurements; its review made the batch's names ligh
 crash, power-loss and pool tests) built, reviewed and fixed twice (f667358..68de124; its pool sweep over a lost database found a gap in
 the pool repair that predates P3: P22); Task 8 (the version number, 128b2de) done. Task 9: the real daemon's measurement is done (a
 move into a new folder costs about 0.1 MB of vault, where 0.55.7 copied 102.5 MB for a 100 MB folder; with a size limit nothing is
-pruned for it; d32ee68), the 256-seed fuzz passed, the release VM gates on 84a249b are running. The final whole-branch review (2026-12-06):
-ready to merge once those gates pass, no behaviour or test finding; its wordings applied (5ee2241, 437daee and after: the clauses of
-unapproved limits out until Q43 and Q45). Next: the VM gates; the merge and roll-out on the user's pick; after the deploy, the cold figure from the live backups (the replay
+pruned for it; d32ee68), the 256-seed fuzz passed, the release VM gates on 84a249b pass (2026-12-06). The final whole-branch review (2026-12-06):
+ready to merge (its condition, those gates, met), no behaviour or test finding; its wordings applied (5ee2241, 437daee and after: the clauses of
+unapproved limits out until Q43 and Q45). Next: the merge and roll-out on the user's pick (Q46); after the deploy, the cold figure from the live backups (the replay
 time of the first linked move against the same job's latest like copy before it, spec section 9), recorded in this row. Built as its own
 round, 0.55.8, with P20 and P22. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
@@ -300,7 +300,7 @@ put the links back. The round 19 spec's section 5 says the repair renames the sk
 (the main session's call: a wrong result in an older version, fixed where it starts, by renaming the skeleton in on each disk where the
 version's name holds nothing or an empty folder; that removes the state whether the database is kept or lost, so no limitation),
 reviewed and fixed twice (bdf856e..84a249b; the rounds also made the repair's looks take a failure for an error, not an absence); the
-VM's full pool cut sweep 0 wrong in every shape on bdf856e (that one 0 of 1,666); on the tip it runs in the release gates. Next:
+VM's full pool cut sweep 0 wrong in every shape on bdf856e (that one 0 of 1,666), and on the tip in the release gates (84a249b). Next:
 released with 0.55.8. Behind it: the goal (a version holds what it backed up); "Support
 pools with a limitation" (2026-11-04).
 
