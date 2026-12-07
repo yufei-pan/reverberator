@@ -363,16 +363,17 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   watcher's runs that forced a batch inside the read of a rename; 0.55.7 by reading does the same, as P3 changes neither the
   watcher nor how a batch collapses): the batch can copy the entry whole with the entry's warning, or with the other one ("its
   source or the folder it goes into is not in the version"; a swap made in the batch can log two), or rename it; the result is
-  right either way. The approved entry "A move into its own old place can be copied whole" (approved 2026-10-29 as "... is copied whole")
-  names neither the other
-  warning nor the rename; its narrowing (the mkdir shape linked from 0.55.8) says "unless a batch is taken between its renames".
-  Options: (a) recommended: widen the entry and README's lines 19 and 45 by one clause (a batch taken between the renames can copy the
-  entry whole with either warning, or rename it; the result is right), as a known limitation; its "Revisit when" stays (the warning
-  in the live logs); (b) leave it out (the docs then say less than the code: an operator who sees the other warning for this
-  shape finds no entry naming it). No fix is proposed: the race is the watcher's batch boundary, which the design leaves as it is.
-  What waits: that one clause, written and reviewed in Task 5 and taken out on 2026-12-06 until this answer. The user's words it
-  bears on: "One warning, copy (Recommended)" (2026-10-29). (A swap whose replacing folder the batch made is copied with no line:
-  that is a move into a new folder, covered by its own approved entry, and the docs say so.)
+  right either way. The approved entry "A move into its own old place can be copied whole" (approved 2026-10-29 as "... is copied
+  whole") names neither the other warning nor the rename; its narrowing (the mkdir shape linked from 0.55.8) says "unless a batch
+  is taken between its renames". Options: (a) recommended: widen the entry and README's lines 19 and 45 by one clause (a batch
+  taken between the renames can copy the entry whole with either warning, or rename it; the result is right), as a known
+  limitation; its "Revisit when" stays (the warning in the live logs); (b) leave it out (the docs then say less than the code: an
+  operator who sees the other warning for this shape finds no entry naming it). No fix is proposed: the race is the watcher's batch
+  boundary, which the design leaves as it is. What waits: that one clause (Task 5 wrote it as "with or without a warning, or rename
+  it", taken out on 2026-12-06 until this answer; here with both warnings named). The user's words it bears on: "One warning, copy
+  (Recommended)" (2026-10-29). Two outcomes are covered elsewhere, and the docs say so: a swap whose replacing folder the batch made
+  is copied with no line, and so is the mkdir shape split right after its first rename (its second batch, `mkdir D; mv x D/D`, is a
+  renamed move into a new folder): each is a move into a new folder, under that entry's approval.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
