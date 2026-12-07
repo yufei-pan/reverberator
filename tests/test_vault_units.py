@@ -1893,14 +1893,14 @@ def test_a_pool_branch_gone_as_a_skeleton_in_staging_is_judged_fails_the_scan_an
 			backup_events(r_job, [(False, 'modify', 'd/inner.txt', None)], **KEPT)
 	skeleton = os.path.join(r_job.job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + os.path.basename(v0))
 	assert os.path.isdir(skeleton) and not os.path.lexists(v0), 'the cut state: the tree is under its new name, and its skeleton is in staging'
-	real_lexists, dropped = os.path.lexists, []
-	def lexists(path):
+	real_lstat, dropped = os.lstat, []
+	def lstat(path, *args, **kwargs):
 		if os.fspath(path) == v0 and not dropped:
 			dropped.append(path)
 			fake_pool.drop(branches[2])
-		return real_lexists(path)
+		return real_lstat(path, *args, **kwargs)
 	with monkeypatch.context() as patched:
-		patched.setattr(rv.os.path, 'lexists', lexists)
+		patched.setattr(rv.os, 'lstat', lstat)
 		with pytest.raises(rv.PoolNotReady):
 			rv.get_vault_info(r_job.job_vault)
 	assert dropped
@@ -1980,6 +1980,35 @@ def test_a_failed_look_at_a_skeletons_part_fails_the_repair_and_renames_nothing(
 	finally:
 		manifest.close()
 	assert looked and raised.value.errno == errno.EIO
+	assert (snapshot_tree(a), snapshot_tree(b)) == disks and not flushes
+
+
+@pytest.mark.unit
+def test_a_failed_look_at_the_version_through_the_pool_fails_the_repair_and_renames_nothing(tmp_path, fake_pool, monkeypatch):
+	# FAILS: on 587ca8f, DID NOT RAISE: the repair's looks at the version's name through the pool (os.path.lexists()) read any error as a
+	# name free, so the skeleton in staging was renamed onto it through the pool, with no look at each disk, and every disk was flushed. A
+	# look that fails is no absence: here EIO (a failing disk), and the repair raises it, with nothing renamed and no flush
+	job_vault, a, b = a_skeleton_cut_between_two_disks(tmp_path, fake_pool)
+	disks = snapshot_tree(a), snapshot_tree(b)
+	version, skeleton = os.path.join(job_vault, SKELETON_OLD), os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + SKELETON_OLD)
+	flushes = []
+	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: flushes.append(1) or [])
+	real_lstat, looked = os.lstat, []
+	def lstat(path, *args, **kwargs):
+		if os.path.normpath(os.fsdecode(path)) == version:
+			looked.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), os.fsdecode(path))
+		return real_lstat(path, *args, **kwargs)
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		with monkeypatch.context() as patched:
+			patched.setattr(rv.os, 'lstat', lstat)
+			with pytest.raises(OSError) as raised:
+				rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+	finally:
+		manifest.close()
+	assert looked and raised.value.errno == errno.EIO
+	assert os.path.isdir(skeleton) and os.path.isdir(version) and not os.listdir(version)
 	assert (snapshot_tree(a), snapshot_tree(b)) == disks and not flushes
 
 

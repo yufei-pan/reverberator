@@ -8480,9 +8480,10 @@ def finish_skeleton_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	cut at its own last checkpoint: name then stands through the pool, from a disk that got it, while the skeleton's part on another disk
 	waits in staging, which would take it, and with it every top-level entry of the version that part held. So while the new version
 	stands with no change list (handed_over_to()), each disk holding a part in staging has it renamed in there, directly on the disk, where
-	name holds nothing or an empty folder: a part of the tree whose rename missed that disk, which finish_tree_rename() leaves as it cannot
-	tell it from an empty part of a skeleton renamed in, and the part still in staging beside it says it is the tree's. The part takes its
-	place, so the new version keeps no folder on that disk, which held none of its entries: they show from the other disks. A part beside
+	name holds nothing or an empty folder. Nothing there is the usual cut: the tree's rename reached that disk, and the new version keeps
+	there what the tree had. An empty folder is a part of the tree whose rename missed that disk, which finish_tree_rename() leaves as it
+	cannot tell it from an empty part of a skeleton renamed in, and the part still in staging beside it says it is the tree's: the part takes
+	its place, so the new version has no folder on that disk, which held none of its entries; they show from the other disks. A part beside
 	anything else stays for staging. A look that fails is no absence (kind_at()): it raises, as staging would take a part passed over. Each
 	gets its times back, as hand_over() gives them, as the rename can move its mtime. This comes after finish_tree_rename() and its flush,
 	as the hand-over's rename of the skeleton comes after the tree's is on every disk. That the new version has no list is an absence
@@ -8553,7 +8554,8 @@ def repair_pool_vault(job_vault:str, manifest:'VaultManifest', guard:PoolGuard) 
 	  a time. A vault on design R has no such tree: a list with no folder there is a prune's.
 	Anything else in staging goes as usual, a skeleton among it whose version stands while the new version is not there or has its list (a hand-over
 	cut before its tree's rename, a stale skeleton beside a committed version). Then, when anything was renamed, every disk is flushed. Run
-	again it changes nothing.
+	again it changes nothing. A look at the version's name that fails is no absence (kind_at()): it raises, as a name taken for free has
+	the skeleton renamed onto it through the pool, with no look at each disk.
 	Each rename is judged by a listing through the pool, which a disk that is gone hides what it holds from, and so is checked first (guard.require(), the
 	scan's own guard, made before this runs): PoolNotReady, with nothing renamed after the disk went; a rename a disk got before is a cut's state, which
 	the next scan finishes. Raises OSError, PoolNotReady, or JobFailure when a flush fails.
@@ -8567,9 +8569,10 @@ def repair_pool_vault(job_vault:str, manifest:'VaultManifest', guard:PoolGuard) 
 	stopped = f'the scan of {job_vault} stops here; the next attempt goes on with it'
 	for name in names:
 		version = os.path.join(job_vault, name.removeprefix(SKELETON_PREFIX))
-		if name.startswith(SKELETON_PREFIX) and os.path.lexists(version) and finish_tree_rename(job_vault, name.removeprefix(SKELETON_PREFIX), guard):
+		if name.startswith(SKELETON_PREFIX) and kind_at(version) is not None and finish_tree_rename(job_vault, name.removeprefix(SKELETON_PREFIX), guard):
 			flush_or_fail(job_vault, os.path.basename(job_vault), stopped)
-		if name.startswith(SKELETON_PREFIX) and not os.path.lexists(version):
+		# looked at again: the tree's rename just made may have freed the name
+		if name.startswith(SKELETON_PREFIX) and kind_at(version) is None:
 			guard.require()
 			st = os.lstat(os.path.join(staging, name))
 			os.rename(os.path.join(staging, name), version)
