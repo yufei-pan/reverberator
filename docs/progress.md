@@ -322,9 +322,9 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   during a batch, a scan at every roll-forward, a check of a disk shorter than the mount point), each for a case that needs an
   operator to change a pool's disks during or around a backup. Nothing waits on it: 0.55.8 can be built and reviewed meanwhile.
   The user's words it narrows: "every version reads whole" (the option's text, 2026-12-05).
-- Round 0.55.9's open questions, Q48, Q55, Q56 and Q59, from its spec (its fourth revision, c7b5e61, split the earlier Q48
+- Round 0.55.9's open questions, Q48, Q55 and Q56, from its spec (its fourth revision, c7b5e61, split the earlier Q48
   into Q48, Q55 and Q56): none holds the build (§5's rule is built whatever the answers; Q48's and Q55's recommended look adds
-  to it, Q56 (b) would add a stop, Q59 (a) a check; any other answer writes only text; the release waits for Q48, Q55 and Q56). Q47, Q49 to Q54 and Q58 are decided (Closed). No live
+  to it, Q56 (b) would add a stop; any other answer writes only text; the release waits for Q48, Q55 and Q56). Q47, Q49 to Q54, Q58 and Q59 are decided (Closed). No live
   vault is on NTFS, HFS+, JFS, exFAT or vfat (checked 2026-12-07).
 - **Q48.** (With the user, 2026-12-07; text revised at the spec's seventh revision, 419f7ac: the recommended look now asks the vault by making the name in a probe folder in staging, after a VM run showed vfat answers a long name's lookup with ENOENT.) A name a UTF-16 vault holds, past the 255 bytes it reports, is left out. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`; its section numbers below)
   - **What the operator sees:** from this round a name past the limit the vault's filesystem reports (PC_NAME_MAX, in bytes) is
@@ -425,29 +425,6 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   - **The user's words it narrows:** "Accept: leave it out, warn (Recommended)" (2026-11-09): (a) keeps a held entry's last copy
     rather than leaving it out, warned of at each batch that meets it. It bears on the user's pick for the path's case, Q39
     (2026-12-05, "do the recommended option": the job stops), which (b) would follow.
-- **Q59.** (For chief, 2026-12-07; revised at 419f7ac: the backuper's look only.) A path a backup could not read, on a mount inside the monitored folder that stops answering, stalls every batch. (round 0.55.9's spec, `specs/2026-12-06-r0559-design.md`; its section numbers below)
-  - **What the operator sees:** from this round the backuper looks again, before every batch, at each path a backup could not
-    read (§11). If such a path sits on a filesystem mounted inside the monitored folder (an NFS mount, say) that stays mounted
-    and stops answering (a hard mount), every batch of the job would wait at that look for the mount's timeout or until it
-    answers, changes elsewhere in the tree included, the job unable to stop or retry meanwhile. 0.55.8 meets such a mount within
-    a minute too, in its watcher, which looks at each inner mount point at each mount table, and in a batch only where the batch
-    reaches the mount; only the backuper's look before every batch is new (the watcher's tries at each take, §11, add no stall
-    of their own: the main session's call C-p). Reasoned from the code, not run.
-  - **Why not fix it all:** a bound on the look needs a thread per look, and nothing marks a mounted filesystem that stopped
-    answering (a paused inner mount is an unmounted one, which answers at once).
-  - **Revisit when:** a job's batches are seen held behind a mount inside its monitored folder.
-  - **Options:** (a) Recommended: the backuper looks again only at paths not at or under a mount point inside the monitored
-    folder, by the inner mount points of the batch's own mount table (`inner_mount_rels()` of `table[0].mount_table`, which its
-    waits read before each batch, a pool's disks' mounts included), compared as strings with each path's place in the monitored
-    folder, so nothing is asked of the path itself, and a folder given through a link matches too; a path at or under such a
-    mount waits for a full comparison or its mount's return, as on 0.55.8, so no batch stalls on it that would not on 0.55.8 (a
-    retried folder above such a mount, once it reads, is scanned through the mount, once, as a full comparison would). One
-    comparison per path a batch. (b) A known limitation: the stall above, a clause in "A paused inner mount or an unwatched
-    folder holds the matched time" (Q53's entry).
-  - **What waits on it:** nothing; the plan builds (a), marked [Q59] in §11; under (b) that part goes and the clause is written.
-  - **The user's words:** (a) narrows the deferred entry's plan, which "Fixes round (Recommended)" (2026-11-14) put in this round
-    ("compared whole at the first backup that can list it"), for paths on a mount inside the monitored folder; (b) bears on "as
-    light and as fast as possible" (2026-11-03).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -479,7 +456,7 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
-- Q41, Q42, Q44, Q47, Q49 to Q54, Q57 and Q58, each decided on its recommended option (a): chief's decisions, 2026-12-07 (each
+- Q41, Q42, Q44, Q47, Q49 to Q54 and Q57 to Q59, each decided on its recommended option (a): chief's decisions, 2026-12-07 (each
   written out in full in this file at cd85a04). Their entries are written with round 0.55.9's build, approved "chief's decision,
   2026-12-07".
   - Q41: a monitored folder that is itself a mount point goes blind after its disk is unmounted and mounted again: fixed in round
@@ -510,6 +487,10 @@ Kept so they are not lost; none is planned until the user picks it.
   - Q58: Q49's clause also covers a held folder moved out and back, unchanged, holding a readable name (found by the spec's third
     re-read; Q49 as decided named only such a folder whose listed names all drop out): (a), chief's decision, 2026-12-07.
     Reversed by "let the check read on into the folder", as Q49 is.
+  - Q59: the backuper's look before every batch skips a path at or under a mount point inside the monitored folder (known from the
+    batch's mount table, nothing asked of the path), so a mount there that stops answering stalls no batch that would not stall
+    on 0.55.8; such a path waits for a full comparison or its mount's return, as on 0.55.8: (a), chief's decision, 2026-12-07.
+    Reversed by "look again at unreadable paths on inner mounts too".
 - Round 0.55.6's parts, released in 0.55.6 (2026-11-26), each built and reviewed on branch `r0556` (the record:
   `docs/progress/r0556.md`):
   - P4 to P6, the backuper's dead branch, the lost-manifest branch of `drop_untracked_deletes(newest_path=)` and
