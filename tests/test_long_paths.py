@@ -2538,19 +2538,14 @@ LIMIT_LINE = "a name in its path is longer than the limit of 100 the vault's fil
 LIMIT_50_LINE = "a name in its path is longer than the limit of 50 the vault's filesystem reports"
 # the cause in the line of a name the vault's probe alone refused ([Q55]): no figure
 PROBE_LINE = "the vault's filesystem refused a name in its path (File name too long)"
-# the two setups the name rule's tests run in (spec 5): 'limit', name_limited_vault() as it starts (reported 100, refused past 100), its long
-# names 101 bytes, probed and left out with the reported limit's line; and 'probe', test 10's [Q48] vault (reported 50, refused past 100), its
-# long names 60 bytes, probed and backed up as on 0.55.8, with no line, so a door that leaves a name out by the reported limit alone fails
-# there (Task 1's base fails each 'probe' case so, as it asks no probe)
+# the two setups the name rule's tests run in (spec 5): 'limit', name_limited_vault() refusing past 100 and reporting 100, its long names 101
+# bytes, probed and left out with the reported limit's line; and 'probe', test 10's [Q48] vault (refusing past 100, reporting 50), its long
+# names 60 bytes, probed and backed up as on 0.55.8, with no line, so a door that leaves a name out by the reported limit alone fails there.
+# Each test's FAILS line says how 0.55.8 fails in 'limit'; in 'probe' 0.55.8 asks no probe, so each case fails there by its probe count at
+# the latest, and Task 1's base leaves the long names out
 SETUPS = ('limit', 'probe')
-
-
-def long_bytes(vault, setup) -> int:
-	'''The byte count of the setup's long names, name_limited_vault() set as setup says (SETUPS).'''
-	if setup == 'probe':
-		vault.reported = 50
-		return 60
-	return 101
+# each setup's (the limit name_limited_vault() reports, the byte count of its long names), set where each test sets up
+SIZES = {'limit': (100, 101), 'probe': (50, 60)}
 
 
 @pytest.fixture
@@ -2689,10 +2684,11 @@ def history_of(job, path) -> list:
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_first_version_leaves_out_a_long_named_file_and_folder(job, name_limited_vault, capsys, setup):
-	# FAILS: 0.55.8 fails V0 with a traceback ending OSError: [Errno 36] File name too long (kind_at() of the file's copy, or os.makedirs() of
-	# the folder, whichever the walk meets first): the first version's walk takes every name in
-	size = long_bytes(name_limited_vault, setup)
+def test_a_first_version_with_a_long_named_file_and_folder(job, name_limited_vault, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails V0 with a traceback ending OSError: [Errno 36] File name too long (kind_at() of the
+	# file's copy, or os.makedirs() of the folder, whichever the walk meets first): the first version's walk takes every name in. Each long
+	# name is probed once: in 'limit' both are left out, one line each, with no history; in 'probe' both are backed up, with no line
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	long_file = os.path.join(job.monitor, 'f' * size)
 	write(long_file, 'f')
@@ -2711,10 +2707,11 @@ def test_a_first_version_leaves_out_a_long_named_file_and_folder(job, name_limit
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_batch_whose_only_change_is_a_long_named_file_makes_no_version(job, name_limited_vault, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...". The check before the hand-over
-	# drops it with its line, and the comparison of the places it touched finds it again, with no second line
-	size = long_bytes(name_limited_vault, setup)
+def test_a_batch_whose_only_change_is_a_long_named_file(job, name_limited_vault, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...".
+	# In 'limit' the check before the hand-over drops it with its line, no version is made, and the comparison of the places it touched finds
+	# it again, with no second line; in 'probe' it is backed up, with no line
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	versions = run_backup(job)
 	assert probes(name_limited_vault) == []
@@ -2733,10 +2730,11 @@ def test_a_batch_whose_only_change_is_a_long_named_file_makes_no_version(job, na
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_long_named_file_beside_a_sibling_change_leaves_only_the_sibling_in(job, name_limited_vault, monkeypatch, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...". The estimate charges nothing for
-	# the long file, and the version records the batch's own matched time: the name's line is no plain path in reported
-	size = long_bytes(name_limited_vault, setup)
+def test_a_long_named_file_beside_a_sibling_change(job, name_limited_vault, monkeypatch, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...".
+	# In 'limit' the sibling alone is backed up and the long file has its line, the estimate charging nothing for it; in 'probe' both are
+	# backed up and charged, with no line. The version records the batch's own matched time: the name's line is no plain path in reported
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job, matched_since=1)
 	long_file = os.path.join(job.monitor, 'f' * size)
@@ -2759,10 +2757,11 @@ def test_a_long_named_file_beside_a_sibling_change_leaves_only_the_sibling_in(jo
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_short_name_renamed_long_is_left_out_and_renamed_back_is_copied_in(job, name_limited_vault, monkeypatch, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." at the rename's target. Renamed
-	# long, the new version lacks the file and the version before keeps it, with its line; renamed back, it is copied in, with none
-	size = long_bytes(name_limited_vault, setup)
+def test_a_short_name_renamed_long_and_back(job, name_limited_vault, monkeypatch, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." at
+	# the rename's target. In 'limit', renamed long, the new version lacks the file and the version before keeps it, with its line, and
+	# renamed back it is copied in, with none; in 'probe' it is renamed in place both ways, with no line
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a', 's': 's'})
 	run_backup(job)
 	# the copies each batch runs: in the 'probe' setup none, as on 0.55.8, which renames the file in place both ways, so a test of whether a
@@ -2792,11 +2791,12 @@ def test_a_short_name_renamed_long_is_left_out_and_renamed_back_is_copied_in(job
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_long_named_file_moved_under_a_short_name_is_copied_there(job, name_limited_vault, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." from the batch that brings the
-	# long file. Then moved into another folder under a short name, it is copied there, with no line: a door missed at the move's source
-	# (the replay's rename or its delete of the source) looks at the long name in the version
-	size = long_bytes(name_limited_vault, setup)
+def test_a_long_named_file_moved_under_a_short_name(job, name_limited_vault, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..."
+	# from the batch that brings the long file, which 'limit' leaves out with its line and 'probe' backs up. Then moved into another folder
+	# under a short name, it is in the version there, with no line. In 'limit' it is copied there, as no version holds it, and a door missed
+	# at the move's source (the replay's rename or its delete of the source) looks at the long name in the version
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a', 'd/b': 'b'})
 	versions = run_backup(job)
 	long_file = os.path.join(job.monitor, 'f' * size)
@@ -2818,14 +2818,16 @@ def test_a_long_named_file_moved_under_a_short_name_is_copied_there(job, name_li
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_change_under_an_untracked_long_named_folder_on_two_renames(job, name_limited_vault, monkeypatch, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." from the batch that brings the
-	# folder. rename_exchange raising EINVAL (no_exchange), the vault takes two renames, and each phase is recorded first (pre_record()):
-	# a change of L/x beside a sibling's has one line, and a predicate of the last name alone would let pre_record() meet L
+def test_a_change_under_a_long_named_folder_on_two_renames(job, name_limited_vault, monkeypatch, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..."
+	# from the batch that brings the folder, which 'limit' leaves out (untracked) and 'probe' backs up. rename_exchange raising EINVAL
+	# (no_exchange), the vault takes two renames, and each phase is recorded first (pre_record()): in 'limit' a change of L/x beside a
+	# sibling's has one line, and a predicate of the last name alone would let pre_record() meet L; in 'probe' it is backed up, with no
+	# line, L/x and L pre-recorded as on 0.55.8
 	def no_exchange(*args):
 		raise OSError(errno.EINVAL, 'no exchange')
 	monkeypatch.setattr(rv, 'rename_exchange', no_exchange)
-	size = long_bytes(name_limited_vault, setup)
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	versions = run_backup(job)
 	long_folder = os.path.join(job.monitor, 'L' * size)
@@ -2861,10 +2863,11 @@ def test_a_change_under_an_untracked_long_named_folder_on_two_renames(job, name_
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_folder_renamed_to_a_long_name_is_left_out_whole(job, name_limited_vault, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." at the rename's target. The
-	# folder with all under it is left out with one line, and history shows it deleted at its old place
-	size = long_bytes(name_limited_vault, setup)
+def test_a_folder_renamed_to_a_long_name(job, name_limited_vault, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." at
+	# the rename's target. In 'limit' the folder with all under it is left out with one line, and history shows it deleted at its old place;
+	# in 'probe' the version holds it, with all under it, at its new name, with no line
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a', 'd/x': 'x', 'd/e/y': 'y'})
 	run_backup(job)
 	folder = os.path.join(job.monitor, 'd')
@@ -2885,10 +2888,11 @@ def test_a_folder_renamed_to_a_long_name_is_left_out_whole(job, name_limited_vau
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_chmod_of_a_long_named_folder_under_only_sync_attributes_logs_its_line(job, name_limited_vault, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." from the batch that brings the
-	# folder. Its chmod, Only Sync Attributes on, beside a sibling's change: its line, and the batch's other changes committed
-	size = long_bytes(name_limited_vault, setup)
+def test_a_chmod_of_a_long_named_folder_under_only_sync_attributes(job, name_limited_vault, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..."
+	# from the batch that brings the folder. Its chmod, Only Sync Attributes on, beside a sibling's change: in 'limit' its line, in 'probe'
+	# its mode in the version, with no line, and either way the batch's other changes committed
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	versions = run_backup(job, only_sync_attributes=True)
 	long_folder = os.path.join(job.monitor, 'L' * size)
@@ -2916,11 +2920,11 @@ def test_a_chmod_of_a_long_named_folder_under_only_sync_attributes_logs_its_line
 
 @pytest.mark.parametrize('setup', SETUPS)
 def test_the_name_rule_counts_bytes_not_characters(job, name_limited_vault, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." at '文' * 34. A name of 100 bytes
-	# is kept; '文' * 34, 102 bytes in 34 characters, is left out; '文' * 33, 99 bytes, is kept. In the 'probe' setup, at its reported 50: a
-	# name of 50 bytes and '文' * 16 (48 bytes) are not probed, and '文' * 17 (51 bytes) is, and all three are backed up
-	long_bytes(name_limited_vault, setup)
-	edge = name_limited_vault.reported
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." at
+	# '文' * 34. In 'limit', at its reported 100: a name of 100 bytes is kept; '文' * 34, 102 bytes in 34 characters, is probed and left out;
+	# '文' * 33, 99 bytes, is kept. In 'probe', at its reported 50: a name of 50 bytes and '文' * 16 (48 bytes) are not probed, and '文' * 17
+	# (51 bytes) is, and all three are backed up
+	edge = name_limited_vault.reported = SIZES[setup][0]
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	long, short = '文' * (edge // 3 + 1), '文' * (edge // 3)
@@ -2940,11 +2944,11 @@ def test_the_name_rule_counts_bytes_not_characters(job, name_limited_vault, caps
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_full_comparison_meeting_a_long_name_logs_it_once(job, name_limited_vault, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...". The comparison finds the name
-	# untracked, the check drops it with one line, no version is made, and the matched time moves to the comparison's own: the check's line
-	# writer put no plain path in reported
-	size = long_bytes(name_limited_vault, setup)
+def test_a_full_comparison_meeting_a_long_name(job, name_limited_vault, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...".
+	# The comparison finds the name untracked: in 'limit' the check drops it with one line and no version is made, in 'probe' it is backed
+	# up, with no line; either way the matched time moves to the comparison's own: the check's line writer put no plain path in reported
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	versions = run_backup(job, matched_since=1)
 	long_file = os.path.join(job.monitor, 'f' * size)
@@ -2966,8 +2970,8 @@ def test_a_full_comparison_meeting_a_long_name_logs_it_once(job, name_limited_va
 
 
 def test_a_vault_reporting_no_name_limit_backs_up_a_long_name(job, name_limited_vault, capsys):
-	# pin: pathconf answering 0 and the refusal off (at 255, the real filesystem's): no name rule, and the 101-byte name (under 255 bytes, so
-	# not probed) is backed up, as on 0.55.8
+	# pin: pathconf answering 0 and the refusal off (at 255, the real filesystem's): off a pool the name rule then asks only past 255 bytes, so
+	# the 101-byte name is not probed and is backed up, as on 0.55.8
 	name_limited_vault.reported = 0
 	name_limited_vault.refuse_over = 255
 	seed_monitor(job, {'a.txt': 'a'})
@@ -3023,11 +3027,12 @@ def test_the_sweep_lists_a_held_long_named_folder_on_the_disk_that_holds_it(job,
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_folder_created_holding_long_names_copies_the_rest(job, name_limited_vault, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...". Review Focus 1: mkdir n;
-	# n/<101-byte file>; n/<101-byte folder>/y; n/ok in one batch: its copy walk meets the long names through left_out(), not through an
-	# entry of their own. n/ and n/ok in the version, two lines, the long folder with all under it
-	size = long_bytes(name_limited_vault, setup)
+def test_a_folder_created_holding_long_names(job, name_limited_vault, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...".
+	# Review Focus 1: mkdir n; n/<long file>; n/<long folder>/y; n/ok in one batch: its copy walk meets the long names through left_out(),
+	# not through an entry of their own. In 'limit' n/ and n/ok in the version, two lines, the long folder with all under it; in 'probe' all
+	# of it, with no line
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	folder = os.path.join(job.monitor, 'n')
@@ -3052,10 +3057,11 @@ def test_a_folder_created_holding_long_names_copies_the_rest(job, name_limited_v
 
 @pytest.mark.parametrize('setup', SETUPS)
 def test_a_long_name_that_is_not_utf8_is_judged_by_its_bytes(job, name_limited_vault, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...". Review Focus 2: a name of 101
-	# Latin-1 bytes, os.fsdecode(b'\xe9' * 101), is left out with its line, printed through shown(); b'\xe9' * 100 is kept. In the 'probe'
-	# setup b'\xe9' * 60 is probed by its bytes and backed up, and b'\xe9' * 50 is not probed
-	size = long_bytes(name_limited_vault, setup)
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...".
+	# Review Focus 2: in 'limit' a name of 101 Latin-1 bytes, os.fsdecode(b'\xe9' * 101), is probed by its bytes and left out with its line,
+	# printed through shown(), and b'\xe9' * 100 is kept; in 'probe' b'\xe9' * 60 is probed by its bytes and backed up, and b'\xe9' * 50
+	# is not probed
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	left = os.path.join(job.monitor, os.fsdecode(b'\xe9' * size))
@@ -3079,11 +3085,12 @@ def test_a_long_name_that_is_not_utf8_is_judged_by_its_bytes(job, name_limited_v
 
 
 @pytest.mark.parametrize('setup', SETUPS)
-def test_a_long_named_symlink_is_left_out_with_its_line(job, name_limited_vault, capsys, setup):
-	# FAILS: 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..." (the link pass's look in the
-	# version). The link door: a symlink of a 101-byte name alone makes no version, with its line; beside a sibling's change, the sibling is
-	# backed up and the link left out, with its line, and no symlink is tried in the version
-	size = long_bytes(name_limited_vault, setup)
+def test_a_long_named_symlink(job, name_limited_vault, capsys, setup):
+	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ..."
+	# (the link pass's look in the version). The link door: in 'limit' a symlink of a 101-byte name alone makes no version, with its line,
+	# and beside a sibling's change the sibling is backed up and the link left out, with its line, and no symlink is tried in the version;
+	# in 'probe' the link is backed up, with no line, and kept beside the sibling's change
+	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	versions = run_backup(job)
 	link = os.path.join(job.monitor, 'l' * size)
@@ -3128,13 +3135,14 @@ def test_a_vault_that_takes_more_than_it_reports_is_asked_by_a_probe(job, name_l
 	assert len(versions) == 2 and version_names(job, 1) == ['a.txt', 'm' * 60] and read(os.path.join(versions[-1], 'm' * 60)) == 'm'
 	assert name_lines(capsys, name_limited_vault) == lines_of(left, cause=LIMIT_50_LINE)
 	assert probes(name_limited_vault) == ['f' * 101, 'm' * 60]
-	# the probe's create answering EIO, as a failing disk would
+	# the probe's create answering EIO, as a failing disk would (made in the probe folder's handle, dir_fd)
 	real_open, failed = os.open, []
-	def failing(path, flags, *args, **kwargs):
-		if flags & os.O_CREAT and in_probe_folder(name_limited_vault, os.path.abspath(os.fsdecode(path))):
+	def failing(path, flags, *args, dir_fd=None, **kwargs):
+		at = os.path.join(os.readlink(f'/proc/self/fd/{dir_fd}') if dir_fd is not None else '', os.fsdecode(path))
+		if flags & os.O_CREAT and in_probe_folder(name_limited_vault, os.path.abspath(at)):
 			failed.append(path)
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-		return real_open(path, flags, *args, **kwargs)
+		return real_open(path, flags, *args, dir_fd=dir_fd, **kwargs)
 	monkeypatch.setattr(os, 'open', failing)
 	write(taken, 'm2')
 	capsys.readouterr()
@@ -3176,3 +3184,20 @@ def test_a_vault_that_reports_more_than_it_takes_is_asked_by_a_probe(job, name_l
 	assert len(versions) == 2 and version_names(job, 1) == ['a.txt', 'k' * 100] and read(os.path.join(versions[-1], 'k' * 100)) == 'k'
 	assert name_lines(capsys, name_limited_vault) == lines_of(left, cause=PROBE_LINE)
 	assert probes(name_limited_vault) == ['f' * 101]
+
+
+@pytest.mark.parametrize('vault_bytes', [4000, 4060])
+def test_the_probe_answers_by_the_name_alone_under_a_job_vault_path_near_the_limit(tmp_path, vault_bytes):
+	# FAILS: Task 2's first probe (7abcefe) gives the kernel whole paths: under a job vault path of 4,000 bytes its create's path, 4,144
+	# bytes, passes Linux's 4,095, and that ENAMETOOLONG reads as the vault's refusal of a 100-byte name the filesystem takes (True); under
+	# 4,060 the probe folder's mkdir, 4,103 bytes, fails the attempt (JobFailure). Asked through handles (dir_fd), the probe answers by the
+	# name alone, as the filesystem here (255 bytes a name) does: the 100-byte name taken, a 256-byte one refused, no probe folder left
+	job_vault, room = str(tmp_path), vault_bytes - len(os.fsencode(str(tmp_path)))
+	while room > 201:
+		job_vault, room = os.path.join(job_vault, 'v' * 200), room - 201
+	job_vault = os.path.join(job_vault, 'v' * (room - 1))
+	os.makedirs(job_vault)
+	assert len(os.fsencode(job_vault)) == vault_bytes
+	names = rv.VaultNames(job_vault, False)
+	assert names.probe(b'n' * 100) is False and names.probe(b'r' * 256) is True
+	assert [name for name in os.listdir(rv.staging_path(job_vault)) if name.startswith(PROBE_PREFIX)] == []

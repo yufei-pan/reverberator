@@ -6673,8 +6673,10 @@ def do_backup(backup_entries:dict,
 		raise
 	# the job's backup and restore locks, held from before the versions are changed (from a first version's vault scan, or a
 	# later version's estimate) to the end of this backup, so no restore reads them while they change. the comparison, which
-	# commits what it read of the vault, and the check's probes in staging (a link's, entries_all_drop_out(), and a name's,
-	# VaultNames.probe()), which no restore reads, run without them
+	# commits what it read of the vault, and the check's probes in staging (entries_all_drop_out(): a link's, and a name's,
+	# VaultNames.probe()) run without them. a name's probes met first by a first version's walk, the estimate or the replay run
+	# under them, which is harmless either way: a probe writes only in staging, which no restore reads, and what a cut leaves
+	# there is staging's, which the scan empties
 	locks = BackupLocks(job_name, job=job)
 	try:
 		# the name rule of the batch ( spec 5 ): what the vault's filesystem takes, read once, inside this try, so a read that fails leaves
@@ -9834,7 +9836,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   newest_path, and for a delete, a move's source's among them, in the one it writes, one number after, where its removal
 	   reaches the entry now; and a pool's surplus: length_rule_bytes()), with no syscall for an entry (on a pool one realpath of
 	   the vault for each of the two counts; a move asks the manifest
-	   once, tracks(), and a source past the limit whose target is gone one lstat), on the entries the replay takes: what a folder create above an entry copies
+	   once, tracks(), and a source past the limit whose target is gone one lstat; off a pool a name the name rule asks the vault
+	   about costs its probe, once a batch, VaultNames.probe()), on the entries the replay takes: what a folder create above an entry copies
 	   is pruned as the replay prunes it (prune_entries_covered_by_dir_creates()), so a folder left out is one line, not one
 	   for each entry below it. An entry the rule leaves out whole drops out, as nothing is written for it: a create, a modify
 	   or an attrib whose path, or its copy's temporary path when it is no folder, passes the limit (a file's attrib under
@@ -10164,33 +10167,44 @@ class VaultNames:
 		[Q48] [Q55] Whether the vault's filesystem refuses name, one name of a monitored path, as too long (ENAMETOOLONG), asked of it by doing,
 		as link_refused_by_vault() asks of a link (a lookup would not do: vfat answers ENOENT to an lstat of an absent name past its limit,
 		and ENAMETOOLONG only to its create): a file of that name created, O_CREAT|O_EXCL, in a folder of its own made in the job vault's
-		staging folder (made when it is not there), then removed with its folder. Each name is asked once a batch: answers keeps the answer.
-		Any other error of the create, or of the folders' mkdir, fails the attempt (JobFailure, not permanent), as the batch cannot tell
-		whether the vault takes the name: EIO, EACCES, ENOSPC, and EINVAL or EILSEQ (a name the vault cannot encode, or holding a character it
-		refuses) until E1 shows what the drivers answer. A removal that fails passes: a probe a cut or a failed removal leaves is a leftover
-		of staging, which the scan empties. Cost: a mkdir, a create, an unlink and an rmdir in staging, per distinct such name a batch meets.
+		staging folder (made when it is not there), then removed with its folder. The folder is made, and the name created and removed,
+		through open handles of staging and of the folder (dir_fd), so the kernel is given the name alone: a job vault whose path with the
+		name's would pass Linux's 4,095 bytes never has that whole path's ENAMETOOLONG read as the vault's refusal. Each name is asked once a
+		batch: answers keeps the answer. Any other error of the create, or of the folders' mkdir or open, fails the attempt (JobFailure, not
+		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC, and EINVAL or EILSEQ (a name the vault
+		cannot encode, or holding a character it refuses) until E1 shows what the drivers answer. A removal that fails passes: a probe a cut
+		or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a mkdir, a create, an
+		unlink and an rmdir in staging, per distinct such name a batch meets.
 		'''
 		if name in self.answers:
 			return self.answers[name]
 		staging = staging_path(self.job_vault)
-		folder = os.path.join(os.fsencode(staging), os.fsencode(NAME_PROBE_PREFIX + uuid.uuid4().hex[:8]))
-		path = os.path.join(folder, name)
+		folder = os.fsencode(NAME_PROBE_PREFIX + uuid.uuid4().hex[:8])
+		look = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 		try:
 			os.makedirs(staging, exist_ok=True)
-			os.mkdir(folder)
+			staging_fd = os.open(staging, look)
 			try:
-				os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
-			except OSError as e:
-				if e.errno != errno.ENAMETOOLONG:
-					raise
-				refused = True
-			else:
-				refused = False
-				with contextlib.suppress(OSError):
-					os.unlink(path)
+				os.mkdir(folder, dir_fd=staging_fd)
+				try:
+					folder_fd = os.open(folder, look | os.O_NOFOLLOW, dir_fd=staging_fd)
+					try:
+						os.close(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder_fd))
+					except OSError as e:
+						if e.errno != errno.ENAMETOOLONG:
+							raise
+						refused = True
+					else:
+						refused = False
+						with contextlib.suppress(OSError):
+							os.unlink(name, dir_fd=folder_fd)
+					finally:
+						os.close(folder_fd)
+				finally:
+					with contextlib.suppress(OSError):
+						os.rmdir(folder, dir_fd=staging_fd)
 			finally:
-				with contextlib.suppress(OSError):
-					os.rmdir(folder)
+				os.close(staging_fd)
 		except OSError as e:
 			raise JobFailure(f'cannot ask the filesystem of {self.job_vault} whether it takes a name of {len(name)} bytes: {e.strerror or e}') from e
 		self.answers[name] = refused
