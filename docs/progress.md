@@ -162,7 +162,7 @@ the pool repair that predates P3: P22); Task 8 (the version number, 128b2de) don
 move into a new folder costs about 0.1 MB of vault, where 0.55.7 copied 102.5 MB for a 100 MB folder; with a size limit nothing is
 pruned for it; d32ee68), the 256-seed fuzz passed, the release VM gates on 84a249b pass (2026-12-06). The final whole-branch review (2026-12-06):
 ready to merge (its condition, those gates, met), no behaviour or test finding; its wordings applied (5ee2241, 437daee and after: the clauses of
-unapproved limits out until Q43 and Q45). Next: the merge and roll-out on the user's pick (Q46); after the deploy, the cold figure from the live backups (the replay
+unapproved limits out until their questions are answered: Q43 open; Q45 decided and written). Next: the merge and roll-out on the user's pick (Q46); after the deploy, the cold figure from the live backups (the replay
 time of the first linked move against the same job's latest like copy before it, spec section 9), recorded in this row. Built as its own
 round, 0.55.8, with P20 and P22. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
@@ -359,21 +359,6 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   unsure, a copy" argues against); (c) clone in that layout instead of linking (gives back the size limit's charge for blocks a
   clone does not take, and an inode a file). What waits: that sentence only; the build goes on. The user's words it bears on: "as
   light and as fast as possible" (2026-11-03).
-- **Q45.** A move into its own old place when a batch is taken between its renames (round 0.55.8, P3's Task 5: seen in the real
-  watcher's runs that forced a batch inside the read of a rename; 0.55.7 by reading does the same, as P3 changes neither the
-  watcher nor how a batch collapses): the batch can copy the entry whole with the entry's warning, or with the other one ("its
-  source or the folder it goes into is not in the version"; a swap made in the batch can log two), or rename it; the result is
-  right either way. The approved entry "A move into its own old place can be copied whole" (approved 2026-10-29 as "... is copied
-  whole") names neither the other warning nor the rename; its narrowing (the mkdir shape linked from 0.55.8) says "unless a batch
-  is taken between its renames". Options: (a) recommended: widen the entry and README's lines 19 and 45 by one clause (a batch
-  taken between the renames can copy the entry whole with either warning, or rename it; the result is right), as a known
-  limitation; its "Revisit when" stays (the warning in the live logs); (b) leave it out (the docs then say less than the code: an
-  operator who sees the other warning for this shape finds no entry naming it). No fix is proposed: the race is the watcher's batch
-  boundary, which the design leaves as it is. What waits: that one clause (Task 5 wrote it as "with or without a warning, or rename
-  it", taken out on 2026-12-06 until this answer; here with both warnings named). The user's words it bears on: "One warning, copy
-  (Recommended)" (2026-10-29). Two outcomes are covered elsewhere, and the docs say so: a swap whose replacing folder the batch made
-  is copied with no line, and so is the mkdir shape split right after its first rename (its second batch, `mkdir D; mv x D/D`, is a
-  renamed move into a new folder): each is a move into a new folder, under that entry's approval.
 - **Q46.** Roll out 0.55.8 (P3, P20, P22; branch `r0558`, built and gated 2026-12-06): the whole suite in the container matches
   main's; in the test VM as root it passes (the pool cut module runs alone, as its gate asks: every shape 0 wrong; the crash and
   power-loss sweeps full; one memory test, unchanged since 0.55, failed once under the full run's load and passed alone); the final
@@ -441,6 +426,10 @@ Kept so they are not lost; none is planned until the user picks it.
   - P18, lines for the shared lessons file: written in `docs/lessons.md` and in the shared file's own repo, where they
     stay (the user's pick 2026-11-26, through chief, "The session's own call (Recommended)", for who decides a new
     shared line).
+- Q45, a move into its own old place when a batch is taken between its renames (round 0.55.8, P3's Task 5: the batch can copy
+  the entry whole with either warning, or rename it; the result is right): (a), the approved entry "A move into its own old place
+  can be copied whole" and README's lines 19 and 45 widened by that clause, a known limitation, its "Revisit when" kept; chief's
+  decision, 2026-12-06. Reversed by "leave the batch-between-renames clause out".
 - Q40, roll out 0.55.7 (P1): (a), roll out now by the runbook: merge into main, back up the rule file, restart the live backup
   service, health check; then the push after a healthy restart, with chief's OK after the scrub check. The user's answer
   2026-12-05 21:56 PST (through chief, to a text listing Q40 and Q39 with the recommended option first), "do the recommended

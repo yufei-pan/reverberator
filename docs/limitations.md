@@ -493,14 +493,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   batch, the batch reaches the backup as that folder's create, which copies both with no line, as a move into a new folder
   ("A folder or file moved into a new folder is copied where it cannot be linked"). Moved into a folder made there instead
   (`mv D x; mkdir D; mv x D/D`), the entry reaches the backup, unless a batch is taken between its renames, as D's delete,
-  with no warning, and from 0.55.8 each of its unchanged regular files is hard-linked from its old copy. The result is
-  right.
+  with no warning, and from 0.55.8 each of its unchanged regular files is hard-linked from its old copy. A batch taken
+  between the renames of either shape can instead copy the entry whole, with that warning or with `Not renaming … to …:
+  its source or the folder it goes into is not in the version; copying it instead` (a swap made in the batch can log two),
+  or rename it; the mkdir shape split right after its first rename is copied with no line, as a move into a new folder.
+  The result is right either way.
 - **Why:** the version can never rename an entry into itself; keeping the links needs a replay that parks the entry under
   a temporary name and places it after the entries that make its new folder, a larger change for a shape never seen in
   the live logs.
 - **Revisit when:** the warning shows up in the live logs.
 - **Approved:** 2026-10-29, the user's choice "Known limitation (Recommended)" (with "One warning, copy (Recommended)"
-  for the warning); the swap shape's cost: "Correct the wording (Recommended)".
+  for the warning); the swap shape's cost: "Correct the wording (Recommended)"; a batch taken between the renames (either
+  warning, or a rename): chief's decision, 2026-12-06.
 
 ### A live database's files are copied one at a time
 
