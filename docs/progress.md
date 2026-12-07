@@ -94,8 +94,9 @@ Task 20 (the test VM gates) done; the final whole-branch review (2026-12-05: rea
 and their re-reads are done (to dba36a9). The round is built and gated: the whole suite in the container matches main's, and in the test
 VM as root it passes, with the pool, crash and power-loss runs (the record: `docs/progress/r0557.md`). Q33 to Q36 and Q38 are decided
 (chief's decisions, 2026-12-05: Closed); their entries are written on `r0557` and reach main before the push. Q40 answered (the
-user, 2026-12-05: Closed): rolling out by the runbook. Q39 answered (a): its fix is P20. The build's questions Q28 to Q32 are decided (chief's
-decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: P3's build as its own round (0.55.8, built and gated 2026-12-06; merged into main 2026-12-06 on Q46 (a), live at the user's restart), then the
+user, 2026-12-05: Closed): rolled out inside 0.55.8 by one restart (Q46 (a), 2026-12-06 22:05 PST; healthy; pushed 16310f3). Q39
+answered (a): its fix is P20 (released in 0.55.8). The build's questions Q28 to Q32 are decided (chief's
+decisions, 2026-12-01: Closed); their entries are written with Task 18. After it: P3's build as its own round (0.55.8, released 2026-12-06 with 0.55.7's changes, Q46 (a)), then the
 entries naming the round after 0.55.7 (P19's fixes among them) as round 0.55.9: its spec (`specs/2026-12-06-r0559-design.md`,
 2026-12-06) is written from a check of each of its thirteen entries against 0.55.8's code (most probed in the container; the pool
 restore's cause run in the test VM), checked by a fresh agent with six second opinions and revised (9e0420c, 0f4dbb2); a re-read of
@@ -165,7 +166,7 @@ the pool repair that predates P3: P22); Task 8 (the version number, 128b2de) don
 move into a new folder costs about 0.1 MB of vault, where 0.55.7 copied 102.5 MB for a 100 MB folder; with a size limit nothing is
 pruned for it; d32ee68), the 256-seed fuzz passed, the release VM gates on 84a249b pass (2026-12-06). The final whole-branch review (2026-12-06):
 ready to merge (its condition, those gates, met), no behaviour or test finding; its wordings applied (5ee2241, 437daee and after: the clauses of
-unapproved limits out until their questions are answered: Q43 open; Q45 decided and written). Merged into main on the user's pick (Q46 (a), 2026-12-06); next: the user's restart, its health check, the push; after the deploy, the cold figure from the live backups (the replay
+unapproved limits out until their questions are answered: Q43 open; Q45 decided and written). Released in 0.55.8 (Q46 (a): the user's restart 2026-12-06 22:05 PST, healthy; main pushed at 16310f3). Next: after the deploy, the cold figure from the live backups (the replay
 time of the first linked move against the same job's latest like copy before it, spec section 9), recorded in this row. Built as its own
 round, 0.55.8, with P20 and P22. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
@@ -279,33 +280,6 @@ waits (read from the code, not run; the run called `do_backup()` directly, so it
 Q26 is answered (the user posts the report: Closed); its fixes ride the round after 0.55.7. The candidate fixes: read the pool's `link-exdev` through its control file, or compare the link's inode with
 the source's. No vault is on a pool today. Behind it: the main session's call, on the goal (a version must hold the bytes
 it backed up).
-
-**P20. A disk with a longer mount path joining a vault's pool: the job stops before it writes (Q39 (a)).** Source: Q39 (Closed),
-round 0.55.7's design check of 2026-12-05 (its report and prototype in the git-ignored `.superpowers/sdd/2026-11-22-r0557/` of
-the `r0557` worktree: `design-surplus-report.md`, `prototype.diff`, `ds-probe-surplus2.py`). While the newest version holds an
-entry within the path limit on the pool's shorter disks and past it on the longest, every backup of the job fails before it
-writes, with a line naming the entry, the disk and how many bytes to take off; it goes on by itself once the disk is mounted at
-a short enough path (about 14 lines), with a known-limitation entry and a README line asking for pool disks mounted at paths of
-the same length. State: built on its own branch `q39` (worktree `.worktrees/q39`, from main 3c95127) and reviewed: its first review moved the
-stop before the prunes and the hand-over (nothing is written while stopped) and gave the count its own stored key; a VM run on a
-real pool shows the stop and the way out (18 of 18); four fix rounds in all, each re-read (the last two wording, and the line naming
-every disk at the pool's longest length). Merged into `r0558` (b4d030d, 2026-12-06; the whole suite there matches the base). Merged
-into main with 0.55.8 (Q46 (a), 2026-12-06; the release's test VM gate ran the line's last text), live at the user's restart; Q43 asks about three narrow
-cases it does not cover. Behind it: the user's answer 2026-12-05 (through chief),
-"do the recommended option"; "Support pools with a limitation" (2026-11-04).
-
-**P22. The pool repair renames a hand-over's skeleton in on each disk.** Source: P3's Task 7 (round 0.55.8, 2026-12-06). The pool cut
-sweep's lost-database shape, run in full in the test VM, left 6 of 1,666 runs wrong, each killed at the hand-over's rename of the
-skeleton into the version before (done on one disk, not on the other) with the database lost: the version before missing entries, its
-forward links leading nowhere, with no error; 0.55.7's daemon does the same. The cause, by reading: the scan's repair renames a skeleton
-in only where the version's name is free through the pool, and the other disk's part answers for it; with the database kept, its rows
-put the links back. The round 19 spec's section 5 says the repair renames the skeleton in. State: built on `r0558` as its own change
-(the main session's call: a wrong result in an older version, fixed where it starts, by renaming the skeleton in on each disk where the
-version's name holds nothing or an empty folder; that removes the state whether the database is kept or lost, so no limitation),
-reviewed and fixed twice (bdf856e..84a249b; the rounds also made the repair's looks take a failure for an error, not an absence); the
-VM's full pool cut sweep 0 wrong in every shape on bdf856e (that one 0 of 1,666), and on the tip in the release gates (84a249b). Merged
-into main with 0.55.8 (Q46 (a), 2026-12-06), live at the user's restart. Behind it: the goal (a version holds what it backed up); "Support
-pools with a limitation" (2026-11-04).
 
 ## Questions waiting for the user
 
@@ -553,6 +527,11 @@ Kept so they are not lost; none is planned until the user picks it.
   - P18, lines for the shared lessons file: written in `docs/lessons.md` and in the shared file's own repo, where they
     stay (the user's pick 2026-11-26, through chief, "The session's own call (Recommended)", for who decides a new
     shared line).
+- P20, a disk with a longer mount path joining a vault's pool: the job stops before it writes (Q39 (a)): released in 0.55.8
+  (2026-12-06; built on branch `q39`, merged b4d030d). Behind it: the user's answer 2026-12-05 (through chief), "do the
+  recommended option". Q43 asks about three narrow cases it does not cover.
+- P22, the pool repair renames a hand-over's skeleton in on each disk (found by P3's Task 7 pool sweep): released in 0.55.8
+  (2026-12-06; bdf856e..84a249b; the main session's call, a fix at its source).
 - Q46, roll out 0.55.8 (P3, P20, P22; branch `r0558`): (a), one restart: main fast-forwarded to `r0558` (2026-12-06 22:02 PST, the rule
   file backed up first), so the user's one restart brings 0.55.8 live with 0.55.7's changes; 0.55.7 never runs alone, which narrows
   Q40's answer; then the health check, the scrub of the new commits, the push on chief's OK, and the cold figure (P3's row). The
@@ -707,6 +686,9 @@ Kept so they are not lost; none is planned until the user picks it.
 - Q3 and Q4 became rows P17 and P18 (2026-11-14): work for round 0.55.6, not questions for the user.
 
 Releases, newest first (the spec and plan of each are in `docs/superpowers/`):
+- 0.55.8, 2026-12-06 (128b2de; main 16310f3 at the roll-out, pushed): P3, the no-copy move into a new folder, with P20 and P22;
+  rolled out with 0.55.7's changes in one restart (0.55.7 never ran alone, Q46 (a)).
+- 0.55.7, built 2026-12-05 (dba36a9): the fourteen entries 0.55.6 deferred; released inside 0.55.8.
 - 0.55.6, 2026-11-26 (e166baa; main f055908 at the roll-out, pushed at 3a32c0b): the fixes round, fifteen deferred entries and P4 to P6, P10 to
   P18.
 - 0.55.5, 2026-11-14 (9fcbcfa; main 720e518): four deferred fixes and the lightness round.
