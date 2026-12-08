@@ -1759,12 +1759,13 @@ def file_at_length(top, length, size):
 	return '/'.join(names + ['f' * left])
 
 
-def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch):
+def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, pause=0):
 	'''
 	E3 (spec 7), the vault at root/vault on disks (a pool's branches, or the one filesystem there): V0 holds a file of NEAR_LIMIT_BYTES whose
 	path on its disk is within 10 bytes of the 4,095-byte limit (its folder 4,040, so its copy's temporary name, 55 bytes more, is within it),
-	deleted from the tree at the second backup, and pruned at the third under Keep N Versions (2); then a leftover an older release's prune
-	left in staging, V0--<timestamp> holding such a file, made on a disk. Each goes with no line, staging empty, its space back on its disk.
+	deleted from the tree at the second backup, and pruned at the third under Keep N Versions (2), pause seconds after the second; then a
+	leftover an older release's prune left in staging, V0--<timestamp> holding such a file, made on a disk. Each goes with no line, staging
+	empty, its space back on its disk.
 	'''
 	job = create_job(root)
 	assert job.vault == os.path.join(root, 'vault') and len({len(os.fsencode(disk)) for disk in disks}) == 1
@@ -1791,11 +1792,14 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch):
 	holder = disks[on_disks(os.path.join(v0, rel)).index(held[0])]
 	before = {disk: used_bytes(disk) for disk in disks}
 	put_text(job.monitor, 's.txt', 's2')
-	# the version view oracle is left out of the batch that prunes V0. Its read of every version right before the batch puts V0's folders in
-	# the kernel's attribute cache of the pool (mergerfs's cache.attr, 1 s), and mergerfs numbers a folder by its path (inodecalc
-	# hybrid-hash), so the prune's rename gives each a new inode while the cache still holds the old: rm's climb back by '..' compares the
-	# two and stops, "rm: fts_read failed: No such file or directory", V0 left in staging. The batch itself reads no folder of V0 before it
-	# prunes, so with the oracle out the prune meets fresh inodes; off a pool it changes nothing
+	# the batch that prunes V0 comes as a job's does: a Minimum Snapshot Delay after the one before it (60 s by default), and with nothing
+	# read of V0 right before it. On a pool both matter: mergerfs numbers a folder by its path (inodecalc hybrid-hash), so the prune's rename
+	# gives each of V0's folders a new inode while the kernel keeps the old one from a look made within the pool's cache time (cache.attr,
+	# 1 s), and rm's climb back by '..' then meets the change and stops ("rm: fts_read failed: No such file or directory", V0 left in
+	# staging). The batch before looks at V0's folders (in the VM this batch's rm fails so even with the version view oracle left out of
+	# every batch), and the oracle reads every version before and after each batch: so this batch comes pause seconds after the one before,
+	# and the oracle is left out of it. Off a pool neither changes anything
+	time.sleep(pause)
 	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
 	backup_events(job, [(False, 'modify', 's.txt', None)], keep_n_versions=2)
 	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [1, 2]
@@ -1829,7 +1833,11 @@ def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch):
 	# its space not back, with a line at each later scan; the leftover the same. On the fix the prune stages it under 6 hex characters, and
 	# the scan renames the leftover short: no line, staging empty, the space back on each disk
 	with real_pool() as root:
-		a_pruned_version_near_the_limit_is_removed(root, rv.read_pool_branches(os.path.join(root, 'vault')), monkeypatch)
+		vault = os.path.join(root, 'vault')
+		# the pool's attribute and entry cache time, from its control file, and half a second more: the pause before the batch that prunes
+		# V0 (the VM probe passed 3 runs of 3 with 1.5 s, at 1 s each; with none, 3 of 3 failed)
+		cached = max(float(os.getxattr(os.path.join(vault, '.mergerfs'), f'user.mergerfs.cache.{name}')) for name in ('attr', 'entry'))
+		a_pruned_version_near_the_limit_is_removed(root, rv.read_pool_branches(vault), monkeypatch, pause=cached + 0.5)
 
 
 @pytest.mark.privileged
