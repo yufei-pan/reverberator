@@ -337,14 +337,25 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A paused inner mount or an unwatched folder holds the matched time
 
 - **Kind:** known limitation.
-- **What the operator sees:** while an inner mount stays paused, or a folder stays unwatched (unreadable, or a failed
-  watch), every batch keeps the vault's matched time where it was, so full comparisons read the xattrs of everything
-  changed since then (slow, as before round 10) until the mount is back or the folder is watched again; on a mergerfs pool,
-  for an inner mount that an empty copy of its folder on another disk keeps paused (a NOT BACKED UP line names the copy when
-  the pool shows entries in it), until that copy is removed or given files of its own. Nothing is lost.
-- **Why:** the matched time claims the whole tree; a time per subtree would add parts for a cost-only case.
-- **Revisit when:** a mount stays away for long.
-- **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)".
+- **What the operator sees:** while an inner mount stays paused, a folder stays unwatched (unreadable, or a failed watch),
+  or a path a backup could not look at or list stays so, every batch keeps the vault's matched time where it was, so full
+  comparisons read the xattrs of everything changed since then (slow, as before round 10) until the mount is back, the
+  folder is watched again (from 0.55.9, the watcher walks it again at the first backup after it reads), or the path is read
+  again (a look before a backup finds it readable, a backup's comparison of a folder holding it reads it, or a full
+  comparison does); on a mergerfs pool, for an inner mount that an empty copy of its folder on another disk keeps paused (a
+  NOT BACKED UP line names the copy when the pool shows entries in it), until that copy is removed or given files of its
+  own. Files written in an unwatched folder wait for the first backup after it reads and can be watched, and the scan that
+  follows, or the next full comparison. Nothing is lost while the path can be read again; a path unreadable for good (a file
+  under a folder a daemon not running as root cannot search, a folder on a FUSE or NFS mount that refuses root) holds the
+  matched time for good, and what a backup could not read under it stays out of the versions, each such file named by its
+  UNREADABLE line.
+- **Why:** the matched time claims the whole tree; a time per subtree would add parts for a cost-only case. An unwatched
+  folder is looked at again at each backup, not on a timer of the watcher's own, which would cost 1,440 looks a day (at
+  60 s) for each folder unreadable for good on a tree that changes nothing; the look at each backup costs nothing on an
+  idle tree.
+- **Revisit when:** a mount stays away for long; files missing from versions are traced to a folder left unwatched.
+- **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)"; widened by chief's decision, 2026-12-07
+  (Q53 (a)).
 
 ### An xattr change lost while an inner mount was paused
 
@@ -1429,21 +1440,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** such empty versions, or a top folder's metadata missing from versions, are seen with a disk that is not
   failing.
 - **Approved:** chief's decision, 2026-12-07 (Q54 (a)).
-
-### Files under a folder that could not be listed wait for a full comparison once it can be
-
-- **Kind:** deferred.
-- **What the operator sees:** a folder a backup cannot list (its UNREADABLE line: the vault keeps what it holds of it, and a
-  new folder is made empty in the version) that is made readable again by a chmod gets an attribute change alone: the next
-  backup copies its metadata, but lists nothing under it, so files under it that were never backed up, and that do not
-  change again, are missing from the versions until the next full comparison (at the next start, after a failed attempt,
-  or at the job's Full Comparison Interval). The matched time is held while the UNREADABLE line stands, so that comparison
-  takes them. 0.55.6 did the same. Read from the code (`touched_scopes()` compares a folder whose attributes changed alone),
-  not run.
-- **Why:** found by round 0.55.7's build (Task 6) and weighed by its final review (lead 6); a rescan of a folder on each of its
-  attribute changes would list large folders for a chmod.
-- **Revisit when:** the round after 0.55.7: a folder that a backup logged as unreadable is compared whole at the first
-  backup that can list it.
 
 ### A file restore stopped during its copy leaves its partial copy
 

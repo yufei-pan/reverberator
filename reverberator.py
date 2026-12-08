@@ -3318,12 +3318,46 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			# gone before its delete is queued
 			forget_moved_away(cookie_value)
 		append_change_event(to_process, to_process_lock, pop_pending_move_from(cookie))
+	def retry_unwatched() -> int:
+		'''
+		At a take, each topmost folder of unwatched, in sorted order, is looked at again, quietly ( quiet_look(); the monitored
+		root following a link, as the start's walk does ), with one listings dict for the take, so a parent's listing is read
+		once. One still failing stays, quietly, and the next is tried. One gone, or now a file or a link, leaves unwatched; the
+		monitored root stays, as its own watch's events tell what became of it. One that reads is walked as an inner mount that
+		came back is, the walk logging no failure of a folder unwatched before it ( initializeFolderWatchers()'s quiet ), and,
+		once it is watched, its scan is queued after its watches (the monitored root's a full comparison). One still unwatched
+		after its walk (its own watch failed, at the watch limit say) ends the take's tries: while the limit holds, a take makes
+		one look and one add_watch. Returns how many scans it queued.
+		'''
+		listings = {}
+		queued = 0
+		# the topmost ones: one under another is walked with it
+		tops = [folder for folder in sorted(unwatched) if folder == root_norm or not held_at_or_above(os.path.dirname(folder), unwatched)]
+		for folder in tops:
+			is_root = folder == root_norm
+			look = quiet_look(folder, follow=is_root, listings=listings)
+			if look in ('failing', 'refused'):
+				continue
+			if look != 'folder':
+				# no event of it will come, and nothing is there to watch
+				if not is_root:
+					forget_unwatched_under(unwatched,folder)
+				continue
+			path = monitor_path if is_root else folder
+			# not into newDirWDs: the scan compares what is there already, and later events in it are recorded as they come
+			initializeFolderWatchers(inotify_obj,path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=is_root,quiet=frozenset(unwatched))
+			if folder in unwatched:
+				break
+			# queued after its watches are in place, so the comparison cannot run first and miss a change made in between
+			append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),not is_root,'full_scan' if is_root else 'scan',path,None))
+			queued += 1
+		return queued
 	newDirWDs = set()
 	# the folders of newDirWDs whose discarded events were logged: one line per folder until a take clears both, as one
 	# busy new folder (a test run's traces) wrote hundreds of thousands of lines
 	discardLoggedWDs = set()
 	# the folders that exist and that this watcher should watch but does not (unreadable, or their watch failed): no event
-	# reports a change in them, so while it holds one, for its whole life, it publishes no read time
+	# reports a change in them, so while it holds one it publishes no read time. each take tries them again ( retry_unwatched() )
 	unwatched = set()
 	# what the walks saw against what the events said, settled once the kernel holds no event ( settle() )
 	notes = WatchNotes()
@@ -3399,6 +3433,9 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				mount_table, latest_mount_table[0] = latest_mount_table[0], None
 			if mount_table is not None and follow_inner_mounts(inotify_obj,monitor_path,mount_table,inner_mounts,pool_seen,wdDic,irm,watch_flags,to_process,to_process_lock,skip_list,job_name,unwatched,found=notes.found,forget=notes.forget):
 				# like an event, so the backuper waits for the tree to settle before comparing the folders
+				lastReadTime = time.monotonic()
+			if taken and unwatched and retry_unwatched():
+				# its scans too, as the inner mounts' above: the backuper waits for the tree to settle before comparing them
 				lastReadTime = time.monotonic()
 			now = time.monotonic()
 			expired_move_cookies = [cookie for cookie, change_event in pendingMoveFromEvents.items() if now - change_event.monotonic_time > move_pair_timeout]
@@ -3682,7 +3719,7 @@ def watcherTeeLogToTl(monitor_path:str,message:str,error=False,ok=False):
 	else:
 		tl.info(message,callerStackDepth=4)
 
-def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,newDirWds = None,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,new_folders:set = None,follow_root:bool = True):
+def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,newDirWds = None,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,new_folders:set = None,follow_root:bool = True,quiet:frozenset = frozenset()):
 	'''
 	Watch monitor_path and every folder under it that the skip list keeps; returns monitor_path's watch, or -1 without one.
 	Each folder's watch is added as the walk reaches it, before the walk reads the folder: a folder made in it afterwards
@@ -3704,6 +3741,10 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	or listed through (its watch fails with ENOTDIR, a folder gone). monitor_path is watched and opened following a link
 	when follow_root, as a configured path may be given through one, and like the others when not: a folder the tree just
 	made, or an inner mount.
+	quiet (normalized folder paths) is the snapshot of unwatched a retry took before this walk ( watchFolder()'s
+	retry_unwatched() ): a folder in it logged its line when it was left unwatched, so its watch's failure and its being
+	unreadable log none now; and when monitor_path is in it, its 'Adding watch for' line comes once its own watch is added,
+	so a folder whose own watch keeps failing logs nothing at each take.
 	'''
 	if not os.path.exists(monitor_path):
 		return -1
@@ -3722,7 +3763,8 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 			# a folder made and removed before its watch was added ( ENOENT, or ENOTDIR for one a file or a link replaced )
 			# is a normal race that misses nothing, as the folder is gone: an info line. any other failure leaves it unwatched
 			gone = getattr(e,'errno',None) in (errno.ENOENT, errno.ENOTDIR)
-			watcherTeeLogToTl(monitor_path,f'Failed to add watch for {folder}: {e}',error=not gone)
+			if (folder.rstrip('/') or '/') not in quiet:
+				watcherTeeLogToTl(monitor_path,f'Failed to add watch for {folder}: {e}',error=not gone)
 			# counted above but never taken: an inner mount that keeps failing would add up over a long run
 			irm.decreaseUserWatches()
 			if unwatched is not None and not gone:
@@ -3745,10 +3787,14 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 			newDirWds.add(wd)
 		wdDic[wd] = folder
 		return wd
-	watcherTeeLogToTl(monitor_path,f'Adding watch for {monitor_path}')
+	retried = root_norm in quiet
+	if not retried:
+		watcherTeeLogToTl(monitor_path,f'Adding watch for {monitor_path}')
 	parentWatchDescriptor = watch(monitor_path, follow=follow_root)
 	if parentWatchDescriptor is None:
 		return -1
+	if retried:
+		watcherTeeLogToTl(monitor_path,f'Adding watch for {monitor_path}')
 	rel_base = '' if skip_list is None else skip_list.folder_rel(monitor_path)
 	errors = []
 	watched = {}
@@ -3775,7 +3821,7 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 			# held before this walk ( a subfolder renamed after the walk listed its parent ): its own rename or delete
 			# event handles it, and the events already queued on its watch still come
 			continue
-		if not isinstance(error, FolderGone):
+		if not isinstance(error, FolderGone) and folder not in quiet:
 			# a folder gone when the walk reached it has had its line, an info one ( iter_tree_entries() )
 			watcherTeeLogToTl(monitor_path,f'Not watching unreadable folder {folder}: {error}',error=True)
 		# only while the watch is still the folder's here: one moved ahead of the walk (renamed before it was read, into a
