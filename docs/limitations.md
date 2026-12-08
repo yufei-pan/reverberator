@@ -1180,20 +1180,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   before any fsync would skip the disks that are whole, so the folders on those are flushed first, and the error raised
   once they were tried, as `on_vault_branches()` does for its own errors.
 
-### A pruned version's staged name keeps an entry near the limit on a pool vault
-
-- **Kind:** deferred.
-- **What the operator sees:** on a vault on a mergerfs pool, a version the prune removes keeps an entry whose path is
-  within 22 bytes of Linux's 4,095-byte limit: the prune first renames the version's folder into the job vault's staging
-  folder under its own name, 22 bytes longer than the version's own path, and mergerfs makes each call with the whole path
-  on its disk, so `rm -rf` cannot reach such an entry there. It stays in staging, its space never freed, with an error
-  line at each try (`Cannot remove ... for now`). Off a pool `rm -rf` removes it at any depth, through folder handles.
-  Only a monitored tree some 4,000 bytes deep can reach it. Found by round 0.55.7's design, reasoned from how mergerfs
-  writes a path, not run.
-- **Why:** the prune stages the version's folder under the staging folder (`.reverberator_staging/`, 22 bytes) with the
-  version's own name, and the length rule measures every path in a version's folder, not in staging.
-- **Revisit when:** the next round: a prune's staged name no longer than a version folder's path.
-
 ### A disk that joins a pool or is mounted under one, and goes again during a restore, is not seen
 
 - **Kind:** known limitation.

@@ -536,7 +536,7 @@ def test_the_same_for_a_prunes_flush(r_job, fake_pool, errseq, monkeypatch):
 	roll_forward(r_job)
 	versions = committed_versions(r_job)
 	assert versions[:-1] == before[1:] and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
-	assert oldest() == [] and not os.path.lexists(os.path.join(rv.staging_path(r_job.job_vault), os.path.basename(before[0])))
+	assert oldest() == [] and os.listdir(rv.staging_path(r_job.job_vault)) == []
 
 
 @pytest.mark.unit

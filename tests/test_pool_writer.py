@@ -558,6 +558,18 @@ def lists_of(job, entry):
 	return [name for name in os.listdir(job.job_vault) if rv.change_list_names(name, os.path.basename(entry.path))]
 
 
+def staged_by_the_prune(monkeypatch, entry):
+	'''Where the prune renames entry's folder in staging, recorded by an os.rename stand-in as the prune runs: a list, filled then.'''
+	staged = []
+	real_rename = rv.os.rename
+	def rename(src, dst, **kwargs):
+		if src == entry.path:
+			staged.append(dst)
+		return real_rename(src, dst, **kwargs)
+	monkeypatch.setattr(rv.os, 'rename', rename)
+	return staged
+
+
 @pytest.fixture
 def job(tmp_path):
 	return create_job(str(tmp_path))
@@ -568,16 +580,17 @@ def test_a_prune_flushes_after_its_rename(job, fake_pool, monkeypatch):
 	info = two_versions(job)
 	fake_pool.add(job.vault, ['a', 'b'])
 	v0 = info[0]
-	staged = os.path.join(job.job_vault, rv.STAGING_NAME, os.path.basename(v0.path))
+	staged = staged_by_the_prune(monkeypatch, v0)
 	seen = []
 	def flush(job_vault, job_name):
-		seen.append((os.path.lexists(v0.path), os.path.isdir(staged), bool(lists_of(job, v0))))
+		seen.append((os.path.lexists(v0.path), os.path.isdir(staged[0]), bool(lists_of(job, v0))))
 		return []
 	monkeypatch.setattr(rv, 'flush_vault_disks', flush)
 	assert rv.prune_oldest(info, 'job', job.monitor, on_tree=True) == (v0.size, v0.inode)
 	# gone from the versions, still whole in staging, its list there
 	assert seen == [(False, True, True)]
-	assert not os.path.lexists(staged) and not lists_of(job, v0)
+	assert len(staged) == 1 and os.path.dirname(staged[0]) == rv.staging_path(job.job_vault)
+	assert not os.path.lexists(staged[0]) and not lists_of(job, v0)
 
 
 @pytest.mark.unit
@@ -592,11 +605,12 @@ def test_a_prune_whose_flush_fails_removes_nothing_more(job, fake_pool, monkeypa
 	info = two_versions(job)
 	fake_pool.add(job.vault, ['a', 'b'])
 	v0 = info[0]
-	staged = os.path.join(job.job_vault, rv.STAGING_NAME, os.path.basename(v0.path))
+	staged = staged_by_the_prune(monkeypatch, v0)
 	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: ['/dev/fake'])
 	with pytest.raises(rv.JobFailure):
 		rv.prune_oldest(info, 'job', job.monitor, on_tree=True)
-	assert os.path.isdir(staged) and lists_of(job, v0)
+	assert len(staged) == 1 and os.path.dirname(staged[0]) == rv.staging_path(job.job_vault)
+	assert os.path.isdir(staged[0]) and lists_of(job, v0)
 	assert list(info) == [0, 1]
 
 
@@ -639,23 +653,23 @@ def test_a_disk_dropping_during_the_removal_keeps_the_oldest_versions_lists_on_r
 	info = two_versions(job)
 	v0 = info[0]
 	a, _ = fake_pool.add(job.vault, ['a', 'b'])
-	staged = os.path.join(job.job_vault, rv.STAGING_NAME, os.path.basename(v0.path))
+	staged = staged_by_the_prune(monkeypatch, v0)
 	real = rv.multiCMD.run_command
 	hidden = str(tmp_path / 'hidden_part')
 	def running(command, *args, **kwargs):
 		if command[:2] == ['rm', '-rf']:
 			fake_pool.drop(a)
 			os.makedirs(hidden)
-			os.rename(os.path.join(staged, 'D'), os.path.join(hidden, 'D'))
+			os.rename(os.path.join(staged[0], 'D'), os.path.join(hidden, 'D'))
 		return real(command, *args, **kwargs)
 	monkeypatch.setattr(rv.multiCMD, 'run_command', running)
 	with pytest.raises(rv.PoolNotReady):
 		rv.prune_tree_version(info, 'job', rv.PoolGuard([job.job_vault]))
 	monkeypatch.setattr(rv.multiCMD, 'run_command', real)
-	assert lists_of(job, v0) and list(info) == [0, 1]
+	assert len(staged) == 1 and lists_of(job, v0) and list(info) == [0, 1]
 	# back with the disk, in staging, where the scan removes it with the list of a folder gone
-	os.makedirs(staged)
-	os.rename(os.path.join(hidden, 'D'), os.path.join(staged, 'D'))
+	os.makedirs(staged[0])
+	os.rename(os.path.join(hidden, 'D'), os.path.join(staged[0], 'D'))
 	fake_pool.mount(a)
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [1]
 	assert not lists_of(job, v0) and os.listdir(os.path.join(job.job_vault, rv.STAGING_NAME)) == []
@@ -1241,5 +1255,115 @@ def test_a_real_pool_refuses_a_path_past_the_limit_by_what_pool_surplus_counts(r
 				assert e.errno == errno.ENAMETOOLONG, e
 			else:
 				pytest.fail(f'mergerfs made a folder whose path is {rv.PATH_LIMIT - surplus + 1} bytes through the pool and {rv.PATH_LIMIT + 1} on its branch as pool_surplus() counts it: it refuses no such path, so the rule counts a surplus mergerfs does not have (pool_surplus() and its README clause can go)')
+	finally:
+		shutil.rmtree(root)
+
+
+# E3 (spec 7): a file big enough that its space reads back by df (statvfs) on a 256 MiB image, an eighth of it; and what a batch may
+# write beside it (its change list, the vault database's pages, f2fs's node blocks), a margin not measured here: the VM gate's run shows it
+NEAR_LIMIT_BYTES = 32 << 20
+NEAR_LIMIT_SLACK = 4 << 20
+
+
+def used_bytes(disk):
+	st = os.statvfs(disk)
+	return (st.f_blocks - st.f_bfree) * st.f_frsize
+
+
+def file_at_length(top, length, size):
+	'''A file of size bytes under top, its whole path length bytes, past the limit when length is: a chain of 200-byte folders made through folder handles. Its path below top.'''
+	names = []
+	left = length - len(os.fsencode(top)) - 1
+	fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+	try:
+		while left > 201:
+			os.mkdir('c' * 200, dir_fd=fd)
+			inner = os.open('c' * 200, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+			os.close(fd)
+			fd = inner
+			names.append('c' * 200)
+			left -= 201
+		with os.fdopen(os.open('f' * left, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644, dir_fd=fd), 'wb') as f:
+			f.write(b'Z' * size)
+	finally:
+		os.close(fd)
+	return '/'.join(names + ['f' * left])
+
+
+def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch):
+	'''
+	E3 (spec 7), the vault at root/vault on disks (a pool's branches, or the one filesystem there): V0 holds a file of NEAR_LIMIT_BYTES whose
+	path on its disk is within 10 bytes of the 4,095-byte limit (its folder 4,040, so its copy's temporary name, 55 bytes more, is within it),
+	deleted from the tree at the second backup, and pruned at the third under Keep N Versions (2); then a leftover an older release's prune
+	left in staging, V0--<timestamp> holding such a file, made on a disk. Each goes with no line, staging empty, its space back on its disk.
+	'''
+	job = create_job(root)
+	assert job.vault == os.path.join(root, 'vault') and len({len(os.fsencode(disk)) for disk in disks}) == 1
+	lines = []
+	real_log = rv.backuperTeeLogToTl
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (lines.append(message), real_log(path, message, **kwargs))[1])
+	def on_disks(path):
+		return [disk + path[len(job.vault):] for disk in disks]
+	# a version's folder: the job vault's path, a slash, and 29 bytes (V<n>-- and a 25-byte timestamp) up to V9
+	version_bytes = len(os.fsencode(job.job_vault)) + 30
+	on_disk_extra = len(os.fsencode(disks[0])) - len(os.fsencode(job.vault))
+	folder = chain_of_length(job.monitor, len(os.fsencode(job.monitor)) + rv.PATH_LIMIT - rv.PARTIAL_COPY_EXTRA - on_disk_extra - version_bytes)
+	os.mkdir(folder)
+	rel = os.path.relpath(os.path.join(folder, 'f' * 50), job.monitor)
+	with open(os.path.join(job.monitor, rel), 'wb') as f:
+		f.write(b'Z' * NEAR_LIMIT_BYTES)
+	put_text(job.monitor, 's.txt', 's0')
+	run_backup(job, only_sync_attributes=False)
+	os.remove(os.path.join(job.monitor, rel))
+	backup_events(job, [(False, 'delete', rel, None)], keep_n_versions=2)
+	v0 = committed_versions(job)[0]
+	held = [path for path in on_disks(os.path.join(v0, rel)) if os.path.lexists(path)]
+	assert len(held) == 1 and rv.PATH_LIMIT - 10 <= len(os.fsencode(held[0])) <= rv.PATH_LIMIT, held
+	holder = disks[on_disks(os.path.join(v0, rel)).index(held[0])]
+	before = {disk: used_bytes(disk) for disk in disks}
+	put_text(job.monitor, 's.txt', 's2')
+	backup_events(job, [(False, 'modify', 's.txt', None)], keep_n_versions=2)
+	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [1, 2]
+	rv.get_vault_info(job.job_vault)
+	staging = rv.staging_path(job.job_vault)
+	assert [line for line in lines if 'Cannot remove' in line] == [] and os.listdir(staging) == []
+	after = {disk: used_bytes(disk) for disk in disks}
+	assert after[holder] <= before[holder] - NEAR_LIMIT_BYTES + NEAR_LIMIT_SLACK, (before, after)
+	assert all(after[disk] <= before[disk] + NEAR_LIMIT_SLACK for disk in disks), (before, after)
+	# an older release's leftover, under its own name: its file 4,091 bytes by its path in a version on its disk, 22 bytes more here
+	disk_staging = next(path for path in on_disks(staging) if os.path.isdir(path))
+	disk = disks[on_disks(staging).index(disk_staging)]
+	before = used_bytes(disk)
+	leftover = os.path.join(disk_staging, 'V0--2030-01-01_00-00-00_+0000')
+	os.mkdir(leftover)
+	deep = file_at_length(leftover, rv.PATH_LIMIT - 4 + len(os.fsencode(rv.STAGING_NAME)) + 1, NEAR_LIMIT_BYTES)
+	assert len(os.fsencode(os.path.join(leftover, deep))) > rv.PATH_LIMIT
+	lines.clear()
+	rv.get_vault_info(job.job_vault)
+	assert [line for line in lines if staging in line] == [] and os.listdir(staging) == []
+	assert used_bytes(disk) <= before + NEAR_LIMIT_SLACK
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch):
+	# FAILS: on 0.55.8 the prune renames V0 into staging under its own name, 22 bytes longer, where mergerfs asks the disk for its file's
+	# whole path, past the limit: rm cannot remove it (Cannot remove <vault>/.reverberator_staging/V0--..., what is left of ..., for now:
+	# ... File name too long), it stays, its space not back, with a line at each later scan; the leftover the same. On the fix the prune
+	# stages it under 6 hex characters, and the scan renames the leftover short: no line, staging empty, the space back on each disk
+	with real_pool() as root:
+		a_pruned_version_near_the_limit_is_removed(root, rv.read_pool_branches(os.path.join(root, 'vault')), monkeypatch)
+
+
+@pytest.mark.privileged
+@needs_f2fs
+def test_a_pruned_version_near_the_path_limit_off_a_pool_is_removed(monkeypatch):
+	# pin: E3's control, the vault on one f2fs loop off a pool: rm -rf reaches any depth through folder handles, so both releases remove
+	# the pruned version and the leftover, with no line, staging empty and the space back
+	os.makedirs(SCRATCH, exist_ok=True)
+	root = tempfile.mkdtemp(prefix='pool-writer-', dir=SCRATCH)
+	try:
+		with LoopImage(os.path.join(root, 'a'), 256, mount_point=os.path.join(root, 'vault')):
+			a_pruned_version_near_the_limit_is_removed(root, [os.path.join(root, 'vault')], monkeypatch)
 	finally:
 		shutil.rmtree(root)

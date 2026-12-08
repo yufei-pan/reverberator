@@ -6,6 +6,7 @@ lost manifest must never bring the 0.54 rules down on it.
 import errno
 import fcntl
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -16,7 +17,7 @@ import pytest
 
 import reverberator as rv
 from tests.crash_batches import backup_events, build_base, OPTIONS, put_text
-from tests.harness import create_job, run_backup, write_committed_version, write_incomplete_version
+from tests.harness import create_job, event_entry, run_backup, seed_monitor, write_committed_version, write_incomplete_version
 from tests.vault_oracle import check_vault, compared, read_view, snapshot_tree, version_number
 
 pytestmark = pytest.mark.unit
@@ -352,6 +353,178 @@ def test_a_stale_list_below_the_oldest_is_removed(r_job):
 	assert list(info.vault_info_dict) == [1, 2]
 	assert not os.path.lexists(os.path.join(r_job.job_vault, stale))
 	assert os.listdir(os.path.join(r_job.job_vault, rv.STAGING_NAME)) == []
+	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+# ---- a pruned version's staged name (spec 7)
+
+def is_staged_name(path, staging):
+	'''Whether path is a name staged_name() gives in staging: 6 hex characters.'''
+	return os.path.dirname(path) == staging and re.fullmatch('[0-9a-f]{6}', os.path.basename(path)) is not None
+
+
+def three_versions(job):
+	'''V0 to V2, committed, with no chown (build_base()'s needs root): {version number: what it must hold}.'''
+	seed_monitor(job, {'a.txt': 'a', 'D/x.txt': 'x'})
+	run_backup(job)
+	expected = {0: snapshot_tree(job.monitor)}
+	for number, rel in ((1, 'b.txt'), (2, 'D/c.txt')):
+		seed_monitor(job, {rel: rel})
+		run_backup(job, OrderedDict([event_entry(job, rel, 'create')]))
+		expected[number] = snapshot_tree(job.monitor)
+	return expected
+
+
+def tree_to_length(top, length):
+	'''Folders made under top, through folder handles, down to a file whose whole path is length bytes; that file's path below top.'''
+	names = []
+	left = length - len(top) - 1
+	fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+	try:
+		while left > 201:
+			os.mkdir('d' * 200, dir_fd=fd)
+			inner = os.open('d' * 200, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+			os.close(fd)
+			fd = inner
+			names.append('d' * 200)
+			left -= 201
+		os.close(os.open('f' * left, os.O_WRONLY | os.O_CREAT, dir_fd=fd))
+	finally:
+		os.close(fd)
+	return '/'.join(names + ['f' * left])
+
+
+def left_by_an_older_prune(job):
+	'''V0 as 0.55.8's prune left it when its rm failed: renamed into staging under its own name, its list still there. Its path in staging.'''
+	v0 = folder_of(job, 0)
+	leftover = os.path.join(rv.staging_path(job.job_vault), os.path.basename(v0))
+	os.rename(v0, leftover)
+	return leftover
+
+
+def rm_arguments(monkeypatch, look=None):
+	'''Each rm -rf's argument, and with look what look(argument) answered as it began; the rm runs.'''
+	seen = []
+	real_run = rv.multiCMD.run_command
+	def run(command, *args, **kwargs):
+		if command[:2] == ['rm', '-rf']:
+			seen.append(command[2] if look is None else (command[2], look(command[2])))
+		return real_run(command, *args, **kwargs)
+	monkeypatch.setattr(rv.multiCMD, 'run_command', run)
+	return seen
+
+
+def logged_lines(monkeypatch):
+	lines = []
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: lines.append(message))
+	return lines
+
+
+@pytest.fixture
+def root_records(monkeypatch):
+	'''Without root, each version's record of the monitored root (a trusted.* attribute) kept in a dict (root_meta_store()), so the oracle reads it.'''
+	if os.geteuid() != 0:
+		from tests.test_restore_in_place import root_meta_store
+		root_meta_store(monkeypatch)
+
+
+def test_a_pruned_versions_staged_name_is_six_hex_characters(r_job, root_records, monkeypatch):
+	# FAILS: V0's rm -rf failing once (a stand-in for multiCMD.run_command's rm): the 'Cannot remove ...' line names a 6-hex staged path
+	# shorter than V0's (0.55.8: V0's own name in staging, 22 bytes longer); the next scan removes it, the oracle reads every version
+	expected = three_versions(r_job)
+	info = rv.get_vault_info(r_job.job_vault).vault_info_dict
+	v0 = info[0]
+	staging = rv.staging_path(r_job.job_vault)
+	class Failed:
+		returncode = 1
+		stderr = ['rm: cannot remove: I/O error']
+		stdout = []
+	removed = []
+	real_run = rv.multiCMD.run_command
+	def run(command, *args, **kwargs):
+		if command[:2] == ['rm', '-rf'] and not removed:
+			removed.append(command[2])
+			return Failed()
+		return real_run(command, *args, **kwargs)
+	with monkeypatch.context() as m:
+		m.setattr(rv.multiCMD, 'run_command', run)
+		lines = logged_lines(m)
+		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
+	assert len(removed) == 1
+	staged = removed[0]
+	assert is_staged_name(staged, staging) and len(staged) < len(v0.path)
+	assert lines == [f'Cannot remove {staged}, what is left of {v0.path}, for now: rm: cannot remove: I/O error']
+	assert os.path.isdir(staged) and not os.path.lexists(v0.path)
+	del expected[0]
+	info = rv.get_vault_info(r_job.job_vault)
+	assert list(info.vault_info_dict) == [1, 2] and os.listdir(staging) == []
+	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+def test_an_older_releases_leftover_version_is_renamed_short_before_its_removal(r_job, root_records, monkeypatch):
+	# FAILS: a leftover V0--<timestamp> holding a deep tree, its deepest entry within 10 bytes of the 4,095-byte limit by its path in V0
+	# and past it in staging: the scan's rm runs on a 6-hex name (the stand-in records its argument), where that entry is within the
+	# limit by its whole path, as a pool's disk is asked, and staging ends empty. 0.55.8's rm takes the leftover's own name; off a pool its
+	# rm -rf removes the deep tree too, so the end state alone would pass there
+	expected = three_versions(r_job)
+	v0 = folder_of(r_job, 0)
+	leftover = left_by_an_older_prune(r_job)
+	os.mkdir(os.path.join(leftover, 'deep'))
+	deepest = 'deep/' + tree_to_length(os.path.join(leftover, 'deep'), 4095 - 5 + len(leftover) - len(v0))
+	assert len(os.path.join(v0, deepest)) == 4090 and len(os.path.join(leftover, deepest)) > 4095
+	staging = rv.staging_path(r_job.job_vault)
+	with monkeypatch.context() as m:
+		rms = rm_arguments(m, lambda path: os.path.lexists(os.path.join(path, deepest)))
+		lines = logged_lines(m)
+		info = rv.get_vault_info(r_job.job_vault)
+	in_staging = [(path, reached) for path, reached in rms if os.path.dirname(path) == staging]
+	assert len(in_staging) == 1 and is_staged_name(in_staging[0][0], staging), in_staging
+	# no line of staging's (the stale list's own line comes, as on 0.55.8)
+	assert in_staging[0][1] is True and [line for line in lines if staging in line] == []
+	del expected[0]
+	assert list(info.vault_info_dict) == [1, 2] and os.listdir(staging) == []
+	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+@pytest.mark.parametrize('failing', ['lstat', 'staged_name', 'rename'])
+def test_a_leftover_whose_rename_fails_is_removed_by_its_own_name(r_job, root_records, monkeypatch, failing):
+	# FAILS: the stand-in is never reached on the base. The leftover's lstat, the look at a short name (staged_name()'s), or the rename
+	# failing (EIO): no line, the rm runs on the leftover's own name, and the scan goes on: the stale list goes, staging ends empty
+	expected = three_versions(r_job)
+	stale = list_of(r_job, 0)
+	leftover = left_by_an_older_prune(r_job)
+	staging = rv.staging_path(r_job.job_vault)
+	reached = []
+	def refused(call, path):
+		if not isinstance(path, str):
+			return False
+		hit = {'lstat': call == 'lstat' and path == leftover,
+			'staged_name': call == 'lstat' and is_staged_name(path, staging),
+			'rename': call == 'rename' and path == leftover}[failing]
+		if hit:
+			reached.append(path)
+		return hit
+	real_lstat, real_rename = rv.os.lstat, rv.os.rename
+	def lstat(path, *args, **kwargs):
+		if refused('lstat', path):
+			raise OSError(errno.EIO, 'disk says no', path)
+		return real_lstat(path, *args, **kwargs)
+	def rename(src, dst, *args, **kwargs):
+		if refused('rename', src):
+			raise OSError(errno.EIO, 'disk says no', src)
+		return real_rename(src, dst, *args, **kwargs)
+	with monkeypatch.context() as m:
+		m.setattr(rv.os, 'lstat', lstat)
+		m.setattr(rv.os, 'rename', rename)
+		rms = rm_arguments(m)
+		lines = logged_lines(m)
+		info = rv.get_vault_info(r_job.job_vault)
+	assert reached
+	assert [path for path in rms if os.path.dirname(path) == staging] == [leftover]
+	assert [line for line in lines if staging in line] == []
+	del expected[0]
+	assert list(info.vault_info_dict) == [1, 2] and not os.path.lexists(os.path.join(r_job.job_vault, stale))
+	assert os.listdir(staging) == []
 	assert check_vault(r_job.job_vault, expected, set()) == []
 
 

@@ -703,21 +703,20 @@ def test_a_prune_stops_being_a_version_in_one_call(r_job, run, monkeypatch):
 	one = run()
 	one.base()
 	folder = folders_of(r_job)[0]
-	staged = os.path.join(r_job.job_vault, rv.STAGING_NAME, folder)
 	seen = []
-	real_rename = os.rename
+	real_rename = rv.os.rename
 	def rename(src, dst, **kwargs):
 		done = real_rename(src, dst, **kwargs)
-		if dst == staged:
-			# in that one call the version is gone from the vault, whole, and the listing no longer has it
+		if src == os.path.join(r_job.job_vault, folder):
+			# in that one call the version is gone from the vault, whole, into staging, and the listing no longer has it
 			listing = rv.read_job_vault(r_job.job_vault)
-			seen.append((src, os.path.isdir(staged), os.path.lexists(src), sorted(listing.versions)))
+			seen.append((src, os.path.dirname(dst), os.path.isdir(dst), os.path.lexists(src), sorted(listing.versions)))
 		return done
 	monkeypatch.setattr(rv.os, 'rename', rename)
 	oldest = one.info.vault_info_dict[0]
 	removed = rv.prune_oldest(one.info.vault_info_dict, r_job.job_name, r_job.monitor, on_tree=True)
 	monkeypatch.undo()
-	assert seen == [(os.path.join(r_job.job_vault, folder), True, False, [1, 2])]
+	assert seen == [(os.path.join(r_job.job_vault, folder), rv.staging_path(r_job.job_vault), True, False, [1, 2])]
 	assert sorted(folders_of(r_job)) == [1, 2]
 	assert not any(name.startswith(folder) for name in os.listdir(r_job.job_vault))
 	assert os.listdir(os.path.join(r_job.job_vault, rv.STAGING_NAME)) == []
@@ -734,11 +733,18 @@ def test_a_prune_whose_removal_fails_still_stops_being_a_version(r_job, run, mon
 		stderr = ['rm: cannot remove: I/O error']
 		stdout = []
 	monkeypatch.setattr(rv.multiCMD, 'run_command', lambda *args, **kwargs: Failed())
+	staged = []
+	real_rename = rv.os.rename
+	def rename(src, dst, **kwargs):
+		if src == size.path:
+			staged.append(dst)
+		return real_rename(src, dst, **kwargs)
+	monkeypatch.setattr(rv.os, 'rename', rename)
 	removed = rv.prune_oldest(one.info.vault_info_dict, r_job.job_name, r_job.monitor, on_tree=True)
 	monkeypatch.undo()
 	assert removed == (size.size, size.inode)
 	assert sorted(folders_of(r_job)) == [1, 2]
-	assert os.path.isdir(os.path.join(r_job.job_vault, rv.STAGING_NAME, os.path.basename(size.path)))
+	assert len(staged) == 1 and os.path.dirname(staged[0]) == rv.staging_path(r_job.job_vault) and os.path.isdir(staged[0])
 
 
 def test_a_prune_whose_rename_fails_keeps_the_version(r_job, run, monkeypatch):

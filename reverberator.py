@@ -8386,6 +8386,10 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None) -> None:
 	them (any readlink error but EINVAL, no link: ENOENT too), is logged, and leaves it for the next scan: what reads staging
 	otherwise (repair_pool_vault() and finish_conversion_renames(), by the names of a skeleton and of a conversion's trees) passes
 	over any other name, and the put-back reads only forward-form links.
+	A folder whose name is longer than a staged_name() (STAGED_NAME_LENGTH) is renamed to one before its rm: a version a release before
+	0.55.9 pruned is there under its own name, 22 bytes longer than in the version, past the limit for an entry near it, which rm cannot
+	reach on a pool; a skeleton or a cut name probe goes the same way. One lstat and one rename each; a link or a file goes by its own name.
+	An OSError of the lstat, of staged_name() or of the rename says nothing of its own: the rm runs on the name as it is, as before.
 	'''
 	staging = staging_path(job_vault)
 	try:
@@ -8396,20 +8400,30 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None) -> None:
 		backuperTeeLogToTl(job_vault, f'Cannot empty {staging} for now: {e}', error=True)
 		return
 	for name in names:
+		path = os.path.join(staging, name)
 		if keep_for is not None:
 			try:
-				if staged_forward_rel(os.readlink(os.path.join(staging, name)), keep_for) is not None:
+				if staged_forward_rel(os.readlink(path), keep_for) is not None:
 					continue
 			except OSError as e:
 				# EINVAL: no link. Any other error is no answer, ENOENT among them: on a pool a disk that is out answers it for a name the
 				# listing showed, and the link kept there would be removed if the disk came back before the removal. An f2fs link whose
 				# text missed the checkpoint (is_skeleton()) answers it too: it records nothing, and goes at the first scan with no orphan
 				if e.errno != errno.EINVAL:
-					backuperTeeLogToTl(job_vault, f'Cannot read {os.path.join(staging, name)} for now: {e}', error=True)
+					backuperTeeLogToTl(job_vault, f'Cannot read {path} for now: {e}', error=True)
 					continue
-		task = multiCMD.run_command(['rm', '-rf', os.path.join(staging, name)], quiet=True, return_object=True)
+		if len(name) > STAGED_NAME_LENGTH:
+			# a version an older release's prune left under its own name, 22 bytes longer than in the version: on a pool, where mergerfs makes
+			# each call with the whole path, rm cannot reach an entry within 22 bytes of the limit there, and its line would come at every scan.
+			# under a staged_name() all it holds is within the limit again. a failure says nothing: the rm takes the name as it is, as on 0.55.8
+			with contextlib.suppress(OSError):
+				if kind_at(path) == 'd':
+					short = staged_name(staging)
+					os.rename(path, short)
+					path = short
+		task = multiCMD.run_command(['rm', '-rf', path], quiet=True, return_object=True)
 		if task.returncode != 0:
-			backuperTeeLogToTl(job_vault, f'Cannot remove {os.path.join(staging, name)} for now: {rm_cause(task)}', error=True)
+			backuperTeeLogToTl(job_vault, f'Cannot remove {path} for now: {rm_cause(task)}', error=True)
 
 def give_back_folder_times(previous:str, manifest:'VaultManifest') -> list:
 	'''
@@ -14615,12 +14629,13 @@ def version_change_list(job_vault:str, entry:VaultEntry) -> 'str | None':
 
 def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> None:
 	'''
-	Remove the oldest version on design R (spec section 2.7): nothing links into it, so its folder is renamed into staging, and
-	it stops being a version in that one call. On a pool every disk is then flushed, as the rename can land on one disk at a time. The
+	Remove the oldest version on design R (spec section 2.7): nothing links into it, so its folder is renamed into staging, under a
+	staged_name() no longer than the version's own path, so rm reaches every entry it held, on each disk of a pool too, and it stops
+	being a version in that one call. On a pool every disk is then flushed, as the rename can land on one disk at a time. The
 	folder goes, and its change list last: a disk out during the rename can bring part of the folder back under the version's name, and
 	a version folder with no list below the newest is an error for every scan, while one with its list is the oldest version, pruned again.
-	A failed rename raises OSError with nothing changed. Past it, the version is gone whatever else fails: an error line
-	says what is left, which the scan removes (staging, and a list whose folder is gone).
+	A failed rename, or a look at the staged name that fails, raises OSError with nothing changed. Past it, the version is gone whatever
+	else fails: an error line says what is left, which the scan removes (staging, and a list whose folder is gone).
 
 	guard holds the pools as the step began, by default the vault's now: PoolNotReady, with the list kept, when a disk is missing or was
 	mounted again, before the rename or by the end of the removal. JobFailure, with the staged folder and the list kept, when a flush fails,
@@ -14629,8 +14644,9 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 	if guard is None:
 		guard = PoolGuard([job_vault])
 	guard.require()
-	staged = os.path.join(staging_path(job_vault), os.path.basename(os.path.normpath(entry.path)))
-	os.makedirs(staging_path(job_vault), exist_ok=True)
+	staging = staging_path(job_vault)
+	os.makedirs(staging, exist_ok=True)
+	staged = staged_name(staging)
 	os.rename(entry.path, staged)
 	# the guard has asked already, at the step's start
 	if guard.covers(job_vault):
@@ -16137,6 +16153,27 @@ def staging_path(job_vault:str) -> str:
 	'''
 	return os.path.join(job_vault, STAGING_NAME)
 
+# the length of a name staged_name() gives. counted from the job vault's path, a path built under such a name is 29 bytes longer (the slash,
+# staging's 21, the slash and these 6), and the same path in a version at least 30 (the slash and a version name the daemon writes, V<n>-- and a
+# 25-character timestamp): whatever a version holds within Linux's 4,095 bytes stays within them in staging, on each disk of a pool too, where
+# mergerfs makes each call with the whole path. a full uuid (32) would not, nor the version's own name, 22 bytes longer in staging than in the
+# version (as releases before 0.55.9 staged a pruned version: empty_staging() renames such a leftover short)
+STAGED_NAME_LENGTH = 6
+
+def staged_name(staging:str) -> str:
+	'''
+	A new name in staging, which the caller makes, for what is on its way into a version (TreeWriter.staged()) or out of the vault
+	(prune_version(), empty_staging()): STAGED_NAME_LENGTH random hex characters, so no path in it is longer than the same path in a version.
+	Random, not a counter: a leftover that empty_staging() could not clear must not collide; and a name taken is passed over, as a link kept
+	there (a cut's, empty_staging()) would be replaced by the rename that comes to it (1 in 16.7 million a call, with one kept). Staging is no
+	version, so a look that fails otherwise than as an absence raises its OSError (kind_at()), as the writes in staging around it do, and
+	not a VersionLookError, whose words ( in the version ) would be wrong.
+	'''
+	while True:
+		name = os.path.join(staging, uuid.uuid4().hex[:STAGED_NAME_LENGTH])
+		if kind_at(name) is None:
+			return name
+
 def forward_text(rel:str, next_name:str) -> str:
 	'''
 	The text of the forward link at rel of a version, which means the same as the version in the folder next_name at this
@@ -16418,20 +16455,13 @@ class TreeWriter:
 		return os.path.join(self.previous, rel) if rel else self.previous
 
 	def staged(self) -> str:
-		'''A new name in staging, for something on its way into the previous version.'''
+		'''A new name in staging, staged_name()'s, for something on its way into the previous version.'''
 		if not self.staging_made:
 			os.makedirs(self.staging, exist_ok=True)
 			self.staging_made = True
-		# 6 hex characters: a path built under this name (28 bytes with staging's own) must never be longer than the same path in a
-		# version, whose folder name is at least 29. a full uuid is 32, and a path of 4073 bytes or more in a version would not fit here.
-		# random, not a counter: a leftover that empty_staging() could not clear must not collide; and a name taken is passed over, as a link kept
-		# there (a cut's, empty_staging()) would be replaced by the rename that comes to it (1 in 16.7 million a call, with one kept).
-		# staging is no version, so a look that fails otherwise than as an absence raises its OSError, as the writes in staging around it
-		# do (mkdir, symlink, rename in unfold() and exchange_in()), and not a VersionLookError, whose words ( in the version ) would be wrong
-		while True:
-			name = os.path.join(self.staging, uuid.uuid4().hex[:6])
-			if kind_at(name) is None:
-				return name
+		# a path built under it is the job vault's path and 29 bytes, the same path in a version the job vault's and at least 30 (staged_name()).
+		# a look that fails raises its OSError, as the writes in staging around it do (mkdir, symlink, rename in unfold() and exchange_in())
+		return staged_name(self.staging)
 
 	def forwards(self, rel:str) -> bool:
 		'''Whether the previous version's entry at rel, whose folders are real, is a forward link: by its exact text, and nothing looser.'''
