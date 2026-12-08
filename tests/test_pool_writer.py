@@ -1287,6 +1287,65 @@ def test_a_pfrd_pool_with_a_symlink_mode_goes_on(capsys, monkeypatch, poll_fast)
 			moved.run.stop()
 
 
+# ---- spec 2 (round 0.55.9): a move between a pool's disks, on mergerfs 2.42.0 (the VM gate)
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_move_between_a_pools_disks_is_one_warning(monkeypatch):
+	# FAILS: 0.55.8 logs ERROR Failed to move <source> to <target>, a traceback ending in OSError: [Errno 18] Invalid cross-device link, and
+	# Doing delete & copy instead, for each move (P19's run on 2.42.0, 2026-11-23). Spec 2 on a real pool: epmfs with both exdev options at
+	# passthrough, the split layout; kept.bin and a folder s, both in V0 on the old copy's disk, moved into d, a folder V1 made on the other disk
+	# alone, so mergerfs answers each move's rename with EXDEV: one WARNING each, the copy's tail, no ERROR and no traceback, the moves copied onto
+	# the other disk, check_vault() right
+	with exdev_pool(EPMFS_OPTIONS) as pool:
+		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
+		assert [os.getxattr(control, f'user.mergerfs.{option}') for option in ('link-exdev', 'rename-exdev')] == [b'passthrough'] * 2
+		job = create_job(pool.root)
+		put_text(job.monitor, 's/in.bin', past_inline('SB'))
+		layout = split_layout(job, pool.branches)
+		assert there_on_disk(on_branch(job, layout.old, layout.v0, 's', 'in.bin'))
+		os.mkdir(os.path.join(job.monitor, 'd'))
+		layout.expected[1] = snapshot_tree(job.monitor)
+		backup_events(job, [(True, 'create', 'd', None)], keep_n_versions=0)
+		v1 = os.path.basename(committed_versions(job)[1])
+		assert [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, v1, 'd'))] == [layout.new]
+		for name in ('kept.bin', 's'):
+			os.rename(os.path.join(job.monitor, name), os.path.join(job.monitor, 'd', name))
+		layout.expected[2] = snapshot_tree(job.monitor)
+		lines = []
+		real_log = rv.backuperTeeLogToTl
+		def log(path, message, **kwargs):
+			lines.append((bool(kwargs.get('error')), bool(kwargs.get('warning')), str(message)))
+			return real_log(path, message, **kwargs)
+		monkeypatch.setattr(rv, 'backuperTeeLogToTl', log)
+		# what mergerfs answers each move's own rename (<version>/<name> to <version>/d/<name>): its errno, 0 when made
+		answers = {}
+		real_rename = os.rename
+		def rename(src, dst, *args, **kwargs):
+			folder = os.path.dirname(os.fspath(dst))
+			own = os.path.basename(folder) == 'd' and os.path.basename(os.fspath(src)) == os.path.basename(os.fspath(dst)) and \
+				os.path.dirname(os.fspath(src)) == os.path.dirname(folder)
+			try:
+				real_rename(src, dst, *args, **kwargs)
+			except OSError as e:
+				if own:
+					answers[os.path.basename(os.fspath(dst))] = e.errno
+				raise
+			if own:
+				answers[os.path.basename(os.fspath(dst))] = 0
+		monkeypatch.setattr(os, 'rename', rename)
+		backup_events(job, [(False, 'move', 'd/kept.bin', 'kept.bin'), (True, 'move', 'd/s', 's')], keep_n_versions=0)
+		v2 = committed_versions(job)[2]
+		assert [message for error, warning, message in lines if error or 'Traceback' in message or 'Doing delete & copy instead' in message] == []
+		assert answers == {'kept.bin': errno.EXDEV, 's': errno.EXDEV}
+		assert sorted((warning, message) for error, warning, message in lines if message.startswith('Not renaming ')) == [
+			(True, f'Not renaming {os.path.join(v2, name)} to {os.path.join(v2, "d", name)}: the vault refuses that rename (Invalid cross-device link); '
+				'copying it instead') for name in ('kept.bin', 's')]
+		for rels in (('d', 'kept.bin'), ('d', 's', 'in.bin')):
+			assert os.path.isfile(on_branch(job, layout.new, os.path.basename(v2), *rels)), rels
+		assert check_vault(job.job_vault, layout.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+
+
 @pytest.mark.privileged
 @needs_mergerfs
 def test_sizes_on_a_vault_read_as_no_pool_whose_attributes_lag_match_the_oracle(monkeypatch):

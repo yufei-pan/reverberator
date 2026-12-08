@@ -326,7 +326,8 @@ def test_failed_vault_rename_still_drops_newly_skipped(job, poll_fast, monkeypat
 		return original(src, dst, *args, **kwargs)
 	entries = _move_entry(job, 'archive/foo', 'projects/foo')
 	monkeypatch.setattr(os, 'rename', rename)
-	# the vault rename fails, so the folder is copied from the source and the old one deleted
+	# the vault refuses the rename as cross-device (a pool's disks), so the folder is copied from the source and the old one deleted, with one
+	# WARNING (round 0.55.9, spec 2)
 	_, manifest, committed = _backup(job, entries, skip_list=sl)
 	monkeypatch.setattr(os, 'rename', original)
 	assert committed

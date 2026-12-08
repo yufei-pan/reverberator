@@ -169,12 +169,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a move whose source, or the folder it goes into, is not in its place in the version when
   the move replays, because another change of the same batch (a move, a delete, or a folder made after it) replays in
   another order, logs one warning, `Not renaming … to …: its source or the folder it goes into is not in the version;
-  copying it instead`, with no traceback (firewatcher does not alert on it), and the entry is copied once more: its files
-  are written to the vault again in full, a copy instead of a rename. Some of these shapes also log a warning `Not tracking
-  <path>: source no longer exists` for a copy the batch left behind. Examples: `mv d e; mkdir e/sub; mv x e/sub/x` (x
-  copied), `mv a/f g; mv a A; mv g h` (h copied), `mkdir x; mv old x/f; mv x y` (y/f copied), `mv D/sub t; rm -r D; mv t
-  D` (D's files copied), `mv d D; mv D/k z; rm -r D` (z copied), and, with a new file f, `echo new > f; mv f d/g; mv d D;
-  mv D/g h; mkdir d; mv q d/g` (q copied). The result is right.
+  copying it instead` (from 0.55.9, `…; it has left that place since, so only its source goes from the version` where
+  the entry has moved on from that target in the same batch), with no traceback (firewatcher does not alert on it), and
+  the entry is copied once more, where it ends: its files are written to the vault again in full, a copy instead of a
+  rename. Some of these shapes also log a warning `Not tracking <path>: source no longer exists` for a copy the batch
+  left behind. Examples: `mv d e; mkdir e/sub; mv x e/sub/x` (x copied), `mv a/f g; mv a A; mv g h` (h copied), `mkdir
+  x; mv old x/f; mv x y` (y/f copied), `mv D/sub t; rm -r D; mv t D` (D's files copied), `mv d D; mv D/k z; rm -r D` (z
+  copied), and, with a new file f, `echo new > f; mv f d/g; mv d D; mv D/g h; mkdir d; mv q d/g` (q copied). The result
+  is right.
 - **Why:** replaying such moves so the version follows them is a larger change to the batch's collapse and replay, for
   one extra copy in a rare order.
 - **Revisit when:** the warning shows up often in the live logs.
@@ -534,19 +536,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** an entry moved in one batch into a folder that took its old place by a rename (`mv site
-  site.old; mv site.new site; mv site.old site/old`) logs one warning, `Not renaming … to …: its new place is inside its old
-  one in the version; copying it instead`, and is copied: the next version holds full copies of its files in full, so a big
-  folder costs its full size in the vault once. The folder that took its old place (site.new) is copied whole too, as the
-  copy replaces all of the version's `site`: both folders cost their size once. When the replacing one was made in that
-  batch, the batch reaches the backup as that folder's create, which copies both with no line, as a move into a new folder
-  ("A folder or file moved into a new folder is copied where it cannot be linked"). Moved into a folder made there instead
-  (`mv D x; mkdir D; mv x D/D`), the entry reaches the backup, unless a batch is taken between its renames, as D's delete,
-  with no warning, and from 0.55.8 each of its unchanged regular files is hard-linked from its old copy. A batch taken
-  between the renames of either shape can instead copy the entry whole, with that warning, with `Not renaming … to …:
-  its source or the folder it goes into is not in the version; copying it instead`, or with both, the second once for each
-  move whose source the version lost or never held (a replacing folder an earlier batch made but could not copy is one), or
-  rename it; the mkdir shape split right after its first rename is copied with no line, as a move into a new folder.
-  The result is right either way.
+  site.old; mv site.new site; mv site.old site/old`) logs one warning, `Not renaming … to …: its new place is inside its
+  old one in the version; copying it instead` (from 0.55.9, `…; it has left that place since, so only its source goes
+  from the version` where the entry has moved on from that target in the same batch), and is copied where it ends: the
+  next version holds full copies of its files in full, so a big folder costs its full size in the vault once. The folder
+  that took its old place (site.new) is copied whole too, as the copy replaces all of the version's `site`: both folders
+  cost their size once. When the replacing one was made in that batch, the batch reaches the backup as that folder's
+  create, which copies both with no line, as a move into a new folder ("A folder or file moved into a new folder is
+  copied where it cannot be linked"). Moved into a folder made there instead (`mv D x; mkdir D; mv x D/D`), the entry
+  reaches the backup, unless a batch is taken between its renames, as D's delete, with no warning, and from 0.55.8 each
+  of its unchanged regular files is hard-linked from its old copy. A batch taken between the renames of either shape can
+  instead copy the entry whole, with that warning, with `Not renaming … to …: its source or the folder it goes into is
+  not in the version; copying it instead` (or its other ending, as above), or with both, the second once for each move
+  whose source the version lost or never held (a replacing folder an earlier batch made but could not copy is one), or
+  rename it; the mkdir shape split right after its first rename is copied with no line, as a move into a new folder. The
+  result is right either way.
 - **Why:** the version can never rename an entry into itself; keeping the links needs a replay that parks the entry under
   a temporary name and places it after the entries that make its new folder, a larger change for a shape never seen in
   the live logs.
@@ -1324,18 +1328,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   deferred entry "A top folder with many inner disks loses its own extended attributes from its record" that 0.55.7 keeps;
   that entry was in the round after 0.55.6 by "Fixes round (Recommended)" (2026-11-14). Widened to a change of those
   attributes alone making no version (Q31 (a), "Known limitation (Recommended)"): chief's decision, 2026-12-01.
-
-### A move between a pool's disks logs an ERROR with a traceback
-
-- **Kind:** deferred.
-- **What the operator sees:** on a vault on a mergerfs pool that refuses a rename between its disks (the entry "A copy
-  made where the vault refused a hard link"), each move the backup copies instead logs an ERROR, "Failed to move
-  <source> to <target>", with the Python traceback of the pool's EXDEV answer, then "Doing delete & copy instead", as if
-  something had gone wrong. The attempt commits, and every version holds the right bytes.
-- **Why:** `TreeWriter.rename()` raises every OSError but a missing source, and the replay's catch-all reports it as a
-  failure; a refused rename was not foreseen there.
-- **Revisit when:** the round after 0.55.7: such a move logs one WARNING, "Not renaming <source> to <target>: ...;
-  copying it instead", with no traceback, as a move whose source is not in the version does.
 
 ### A disk already out of a pool's list when the daemon first looks is not seen
 

@@ -6,22 +6,31 @@ import pytest
 import reverberator as rv
 from tests.harness import carried_from_before, seed_monitor, run_backup
 from tests.test_moves_then_changes import BAD_LINES, batch, logged, tracked, verified, assert_version_is_the_tree  # noqa: F401
+from tests.vault_oracle import read_view
 
 pytestmark = pytest.mark.unit
 
-NOT_IN_VERSION = 'is not in the version; copying it instead'
-INSIDE_OLD_PLACE = 'its new place is inside its old one in the version; copying it instead'
+# the heads of the line of a move the version does not rename (Not renaming <source> to <target>: <head>...; <tail>), up to the ';'
+NOT_IN_VERSION = 'its source or the folder it goes into is not in the version'
+INSIDE_OLD_PLACE = 'its new place is inside its old one in the version'
+VAULT_REFUSES = 'the vault refuses that rename'
+HEADS = (NOT_IN_VERSION, INSIDE_OLD_PLACE, VAULT_REFUSES)
+# its tails, the branch the copy took: the entry there, copied; or gone from that place since, only its source removed from the version.
+# Literals, as the daemon's words they pin
+COPYING_INSTEAD = 'copying it instead'
+ONLY_SOURCE_GOES = 'it has left that place since, so only its source goes from the version'
+TAILS = (COPYING_INSTEAD, ONLY_SOURCE_GOES)
 
 
 def fallbacks(lines:list) -> list:
-	'''The first line of each logged line of an error, a traceback, or a rename or copy that found nothing.'''
+	'''The first line of each logged line of an error, a traceback, or a rename or copy that found nothing (a head with any tail or none).'''
 	return [line.splitlines()[0] for line in lines if line.startswith('ERROR ') or
-		any(word in line for word in ('Traceback', NOT_IN_VERSION, INSIDE_OLD_PLACE, 'Not tracking', 'Cannot read', *BAD_LINES))]
+		any(word in line for word in ('Traceback', *HEADS, 'Not tracking', 'Cannot read', *BAD_LINES))]
 
 
 def warned(lines:list) -> list:
-	'''The first line of each logged line of a rename that found nothing and was copied instead.'''
-	return [line.splitlines()[0] for line in lines if NOT_IN_VERSION in line or INSIDE_OLD_PLACE in line]
+	'''The first line of each logged line of a rename the version did not make, copied instead: a head, then either tail.'''
+	return [line.splitlines()[0] for line in lines if any(head in line for head in HEADS) and any(f'; {tail}' in line for tail in TAILS)]
 
 
 def apply(monitor:str, steps:list) -> None:
@@ -600,12 +609,15 @@ def test_a_copy_for_a_rename_whose_entry_went_before_it_ran_leaves_no_row(job, l
 		return recorder(*args, **kwargs)
 	monkeypatch.setattr(rv, 'backuperTeeLogToTl', arm)
 	real_lexists = os.path.lexists
-	# the replay's look at the monitored entry ( monitored_there(), round 0.55.7 Task 6; os.path.lexists() before )
+	# the replay's look at the monitored entry ( monitored_there(), round 0.55.7 Task 6; os.path.lexists() before ). The line comes after
+	# copy_instead_of_move()'s own look ( round 0.55.9, spec 2 ), so the removal lands at the copy's look ( copy_path()'s ), which is answered
+	# afresh: gone
 	real_there = rv.monitored_there
 	def there_then_gone(path):
 		there = real_there(path)
 		if armed and there and os.fspath(path) == live:
 			os.remove(live)
+			return real_there(path)
 		return there
 	monkeypatch.setattr(rv, 'monitored_there', there_then_gone)
 	del logged[:]
@@ -647,6 +659,104 @@ def test_any_other_rename_error_keeps_the_traceback(job, logged, monkeypatch, er
 	assert any(l.startswith('ERROR Failed to move') for l in logged) and any('Traceback' in l for l in logged)
 	assert 'Doing delete & copy instead' in logged and not warned(logged)
 	assert open(os.path.join(v, 'h')).read() == 'f\n'
+
+
+def renames_not_made(monkeypatch) -> list:
+	'''(warning, error, message) of each line logged from now on that names a rename the version did not make (Not renaming ...).'''
+	seen = []
+	real = rv.backuperTeeLogToTl
+	def record(path, message, **kwargs):
+		if str(message).startswith('Not renaming '):
+			seen.append((bool(kwargs.get('warning')), bool(kwargs.get('error')), str(message)))
+		return real(path, message, **kwargs)
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', record)
+	return seen
+
+
+def refused_across_disks(monkeypatch, job, source:str, target:str) -> list:
+	'''
+	A stand-in os.rename answering EXDEV for the move's own rename alone, source to target inside one version folder, as a mergerfs pool whose
+	create policy keeps paths answers a rename between its disks: never a record's rename into the version before, nor a copy's landing, as a
+	basename would also catch. Returns the renames it refused.
+	'''
+	real_rename = os.rename
+	refused = []
+	def rename(src, dst, *args, **kwargs):
+		place, to = os.path.relpath(os.fspath(src), job.job_vault).split(os.sep, 1), os.path.relpath(os.fspath(dst), job.job_vault).split(os.sep, 1)
+		if place[1:] == [source] and to == [place[0], target]:
+			refused.append((src, dst))
+			raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), src, None, dst)
+		return real_rename(src, dst, *args, **kwargs)
+	monkeypatch.setattr(rv.os, 'rename', rename)
+	return refused
+
+
+def names_and_bytes(job, version:str) -> dict:
+	'''{rel: (kind, its bytes' digest or its link's text)} of version, read through its links.'''
+	return {rel: (view.kind, view.data) for rel, view in read_view(job.job_vault, os.path.basename(version)).items() if rel}
+
+
+CROSS_DEVICE = {
+	# shape: (seed, steps, the watcher's events, the move's own rename (source, target), the line's tail)
+	'file': ({'f': 'F\n', 'd/k': 'k\n'}, [('mv', 'f', 'd/f')], [(False, 'move', 'd/f', 'f')], ('f', 'd/f'), COPYING_INSTEAD),
+	'folder': ({'s/a': 'A\n', 's/b/c': 'C\n', 'd/k': 'k\n'}, [('mv', 's', 'd/s')], [(True, 'move', 'd/s', 's')], ('s', 'd/s'), COPYING_INSTEAD),
+	# mv d/a d/h; mv d e: the entry has left d/h when its rename is refused, and the verification copies it where it ends
+	'moved_on': ({'d/a': 'A\n', 'd/k': 'k\n'}, [('mv', 'd/a', 'd/h'), ('mv', 'd', 'e')], [(False, 'move', 'd/h', 'd/a'), (True, 'move', 'e', 'd')],
+		('d/a', 'd/h'), ONLY_SOURCE_GOES),
+}
+
+
+@pytest.mark.parametrize('shape', sorted(CROSS_DEVICE))
+def test_a_move_the_vault_refuses_as_cross_device_is_one_warning(job, logged, monkeypatch, shape):
+	# FAILS: 0.55.8 logs ERROR Failed to move <source> to <target>, a traceback ending in OSError: [Errno 18] Invalid cross-device link, and
+	# Doing delete & copy instead. Spec 2: the move's own rename answers EXDEV (a stand-in, as a mergerfs pool whose create policy keeps paths
+	# answers a rename between its disks): one WARNING, the VAULT_REFUSES head and the shape's tail; the version right through verified(), and
+	# the version before reading as it held it, names and bytes
+	seed, steps, events, (source, target), tail = CROSS_DEVICE[shape]
+	seed_monitor(job, seed)
+	v0 = run_backup(job)[-1]
+	before = names_and_bytes(job, v0)
+	apply(job.monitor, steps)
+	refused = refused_across_disks(monkeypatch, job, source, target)
+	lines = renames_not_made(monkeypatch)
+	del logged[:]
+	v = verified(job, *events)
+	assert refused
+	# no ERROR line, no traceback, no Failed to move, no Doing delete & copy instead, no Not tracking
+	assert fallbacks(logged) == warned(logged) and len(warned(logged)) == 1
+	assert lines == [(True, False, f'Not renaming {os.path.join(v, source)} to {os.path.join(v, target)}: '
+		f'the vault refuses that rename (Invalid cross-device link); {tail}')]
+	assert_version_is_the_tree(job, v)
+	assert names_and_bytes(job, v0) == before
+
+
+def test_a_copy_instead_of_a_move_whose_entry_is_there_names_the_copy(job, logged, monkeypatch):
+	# pin: WARNED_ONCE's chain_merge_across_a_folder_move, whose rename finds its source gone from the version (NotRenamed) while the entry
+	# is there: one WARNING, NotRenamed's head and the copy's tail, word for word as 0.55.8 logs it
+	seed, steps, events = WARNED_ONCE['chain_merge_across_a_folder_move']
+	seed_monitor(job, seed)
+	run_backup(job)
+	apply(job.monitor, steps)
+	lines = renames_not_made(monkeypatch)
+	v = verified(job, *events)
+	assert lines == [(True, False, f'Not renaming {os.path.join(v, "a/f")} to {os.path.join(v, "h")}: '
+		'its source or the folder it goes into is not in the version; copying it instead')]
+	assert_version_is_the_tree(job, v)
+
+
+def test_a_copy_instead_of_a_move_whose_entry_moved_on_names_only_its_source(job, logged, monkeypatch):
+	# FAILS: 0.55.8 says copying it instead, though the entry has left that place and nothing is copied there. WARNED_ONCE's
+	# chain_merge_across_a_folder_move_then_moved_on_again (NotRenamed, the entry moved on in the batch): one WARNING, NotRenamed's head and
+	# ONLY_SOURCE_GOES
+	seed, steps, events = WARNED_ONCE['chain_merge_across_a_folder_move_then_moved_on_again']
+	seed_monitor(job, seed)
+	run_backup(job)
+	apply(job.monitor, steps)
+	lines = renames_not_made(monkeypatch)
+	v = verified(job, *events)
+	assert lines == [(True, False, f'Not renaming {os.path.join(v, "a/f")} to {os.path.join(v, "e/h")}: '
+		'its source or the folder it goes into is not in the version; it has left that place since, so only its source goes from the version')]
+	assert_version_is_the_tree(job, v)
 
 
 @pytest.mark.parametrize('with_verification', [True, False], ids=['verified', 'bare'])

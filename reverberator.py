@@ -16341,6 +16341,12 @@ def record_root_meta(monitor_path:str, version_path:str, meta:RootMeta = None) -
 class NotRenamed(Exception):
 	'''TreeWriter.rename() left the move to a copy: its source or the folder it goes into is not in the version.'''
 
+# the tails of the line of a move the version does not rename ( Not renaming <source> to <target>: <why>; <tail> ), the branch its copy took
+# ( do_reverb_backup()'s copy_instead_of_move() ): the entry is there, so it is copied to its place; or it has moved on or gone since, so
+# only its source is removed, and a later entry of the batch or the verification copies it where it ends
+COPYING_INSTEAD = 'copying it instead'
+ONLY_SOURCE_GOES = 'it has left that place since, so only its source goes from the version'
+
 # the job vault's scratch folder, on the vault's filesystem: folders being built, links swapped out, link temps. kept between backups
 STAGING_NAME = '.reverberator_staging'
 # in staging, on two renames: a hand-over's skeleton, skel-<the version it will stand for>, and a conversion's tree and the tree it replaces
@@ -17147,7 +17153,9 @@ class TreeWriter:
 		'''
 		Move the entry at src to dst, in the place of what is there, a real folder with everything in it. False, and the
 		entry stays, when its source or the folder it goes into is not in the version, or dst lies under src: delete &
-		copy instead. Any other error is raised, a look that fails as VersionLookError (spec 7). What dst held is recorded and
+		copy instead. Any other error is raised, a look that fails as VersionLookError (spec 7), and EXDEV from the rename itself,
+		where its two places cannot be renamed into each other (the disks of a mergerfs pool whose create policy keeps paths): the
+		caller's to copy, as for False, with what dst held already gone and src recorded (round 0.55.9, spec 2). What dst held is recorded and
 		goes first, then src is recorded by hard links, as the old inodes must stay in the previous version when a later copy
 		replaces them at dst.
 		'''
@@ -17956,13 +17964,18 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		copied = copy_path(isDir=isDir,monitor_path=monitor_path,source_real_path=source_real_path,source_relative_path=relative_path,mcae=mcae)
 		wait_for_async_commands(mcae)
 		return copied
-	def copy_instead_of_move(isDir,source_real_path,relative_path,vault_real_path,moved_from_vault_path,moved_from_relative_path,mcae):
+	def copy_instead_of_move(isDir,source_real_path,relative_path,vault_real_path,moved_from_vault_path,moved_from_relative_path,mcae,line=None):
 		# a move not renamed in the version, its monitored entry copied to its place: with delete_and_copy(), or, when the
 		# entry moved on again in the batch ( mv d/a d/b; mv d e ), only what its source holds goes, and a later entry or the
-		# verification copies it where it ends. whether the entry was copied ( not when it went before its copy ran )
+		# verification copies it where it ends. whether the entry was copied ( not when it went before its copy ran ). line, the
+		# head of the caller's warning ( Not renaming <source> to <target>: <why> ), is logged once, after the look that chooses
+		# the branch, with that branch's tail; None logs nothing
 		move_targets.discard(relative_path + ('/' if isDir else ''))
 		# one that cannot be looked at is copied, as copy_path() tries it ( monitored_there() )
-		if monitored_there(source_real_path):
+		there = monitored_there(source_real_path)
+		if line is not None:
+			backuperTeeLogToTl(path=monitor_path,warning=True,message=f'{line}; {COPYING_INSTEAD if there else ONLY_SOURCE_GOES}')
+		if there:
 			return delete_and_copy(isDir,source_real_path,relative_path,vault_real_path,moved_from_vault_path,moved_from_relative_path,mcae)
 		# waited for, as delete_and_copy() does: a folder made again at the source in this batch is copied into the place,
 		# and a removal running beside it would remove it under its feet
@@ -18156,10 +18169,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				if link_target_relative_path.startswith(link_source_relative_path.rstrip('/') + '/'):
 					# a new place inside the old one ( mv site site.old; mv site.new site; mv site.old site/old, or mv D x; mkdir D;
 					# mv x D/D when its batch holds the move ): the version can never rename an entry into itself, so it is not
-					# tried, and no rows move
-					backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: '
-						'its new place is inside its old one in the version; copying it instead')
-					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
+					# tried, and no rows move. one warning, which copy_instead_of_move() logs with the branch it takes
+					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae,
+						line=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: its new place is inside its old one in the version')
 					continue
 				if isDir:
 					left = leave_out_moved(link_source_relative_path,link_target_relative_path,mcae)
@@ -18230,18 +18242,25 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					raise
 				except NotRenamed:
 					# its source or the folder it goes into is not in the version, as the batch's collapse cannot tell ( a copy
-					# a live move outran, or a folder the version holds elsewhere ). nothing is wrong, so no traceback
-					backuperTeeLogToTl(path=monitor_path,warning=True,message=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: '
-						'its source or the folder it goes into is not in the version; copying it instead')
-					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
-				except Exception:
-					backuperTeeLogToTl(path=monitor_path,error=True,message=f'Failed to move {link_source_backup_real_path} to {link_target_backup_real_path}')
-					import traceback
-					backuperTeeLogToTl(path=monitor_path,error=True,message=traceback.format_exc())
-					backuperTeeLogToTl(path=monitor_path,message='Doing delete & copy instead')
-					move_targets.discard(event_relative_path + ('/' if isDir else ''))
-					# if we fail to move, we just copy the file
-					applied[event_source_real_path] = delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
+					# a live move outran, or a folder the version holds elsewhere ). nothing is wrong, so one warning and no traceback
+					applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae,
+						line=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: its source or the folder it goes into is not in the version')
+				except Exception as e:
+					if isinstance(e, OSError) and e.errno == errno.EXDEV:
+						# the move's own rename alone answers EXDEV here ( TreeWriter.rename(): a record's error is a JobFailure, and
+						# link_or_copy() copies on it ): its two places cannot be renamed into each other, as between the disks of a mergerfs
+						# pool whose create policy keeps paths. what the rename removed and recorded stands, as for NotRenamed: the copy, or
+						# the source's delete alone when the entry moved on, puts the version right. foreseen, so one warning and no traceback
+						applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae,
+							line=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: the vault refuses that rename (Invalid cross-device link)')
+					else:
+						backuperTeeLogToTl(path=monitor_path,error=True,message=f'Failed to move {link_source_backup_real_path} to {link_target_backup_real_path}')
+						import traceback
+						backuperTeeLogToTl(path=monitor_path,error=True,message=traceback.format_exc())
+						backuperTeeLogToTl(path=monitor_path,message='Doing delete & copy instead')
+						move_targets.discard(event_relative_path + ('/' if isDir else ''))
+						# if we fail to move, we just copy the file
+						applied[event_source_real_path] = delete_and_copy(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae)
 				# the copy fallback's rows are its own copies' too, so both ways need the re-check
 				if isDir and skip_list is not None and skip_list.location_dependent:
 					recheck_moved_folder(as_folder_entry(link_target_relative_path),mcae)
