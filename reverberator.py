@@ -1940,13 +1940,82 @@ def fsync_path(path:str, folder:bool = False) -> None:
 	finally:
 		os.close(fd)
 
-def fsync_vault_folder(path:str, denied:list = None) -> None:
+def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 	'''
-	fsync the vault folder at path on the disks themselves. On a mergerfs pool, whose fsyncdir is ENOSYS (the kernel then
-	takes every later folder fsync through the pool for done), that is the folder on each branch holding it; a branch
-	without it is passed over, and the first other error is raised once every branch was tried. A branch list that cannot
-	be read raises its OSError. Off a pool it is fsync_path(path, folder=True). denied, a list, gets (the folder on a
-	branch, error) for each one the user cannot open, passed over (on_vault_branches()).
+	fsync the job vault's folder at job_vault on the disks themselves, for the names a step wrote in it: by path, as the files'
+	bytes are the unit's sync's, through its handles. On a mergerfs pool, whose fsyncdir is ENOSYS (the kernel then takes every
+	later folder fsync through the pool for done), the pool's own check comes first (pool_look()): with the unit of vault work
+	open for job_vault on this thread (VAULT_UNITS, by vault_unit_key()), with the state its step's guard took and the guard's
+	fstab points, as VaultUnit.holding() asks it; with none (a manifest opened outside a unit), the daemon's record answering.
+	Off a pool it is fsync_path(job_vault, folder=True), and a unit begun off a pool reads no mount table for it.
+	On a pool the folder is flushed at its place on each branch the look listed with a mount id, then on each disk out of the
+	list (PoolState.left) still mounted at its branch by the mount table read here, once: one without the folder is passed
+	over, and the first other OSError is kept, that of a statx of a left disk's mount among them. Then the look's problem (a
+	disk out of the list, not mounted or failed, mounted again since the step began) raises PoolNotReady with its text, a kept
+	error alerted first with the VAULT WRITE ERROR line naming its disk, so both causes are seen; with no problem a kept error is
+	raised itself. A problem with no state to flush (since's own, the pool not mounted, its list unreadable) flushes nothing and
+	raises PoolNotReady. committed (the list's placement, after the version's commit, where a pool not whole is the next wait's)
+	raises the problem only for a disk the flush could not reach: a listed one not mounted or failed, one out of the list not
+	mounted, or no state to flush; else the kept error, if any. Raises OSError when the mount table cannot be read. A disk out of
+	the list that hangs holds the flush until it answers, as a listed one holds any write of a step.
+	'''
+	unit = VAULT_UNITS.get((threading.get_ident(), vault_unit_key(job_vault)))
+	if unit is not None and unit.since is None:
+		fsync_path(job_vault, folder=True)
+		return
+	table = read_mount_table()
+	state, problem = pool_look(job_vault, unit.since, mount_table=table, fstab=unit.fstab) if unit is not None else pool_look(job_vault, mount_table=table)
+	if state is None and problem is None:
+		fsync_path(job_vault, folder=True)
+		return
+	if state is None or not (state.ids or state.left):
+		if problem:
+			raise PoolNotReady(problem)
+		return
+	rel = os.path.relpath(os.path.realpath(job_vault), state.pool)
+	# (the folder, its OSError): the first error other than the folder's absence; and whether a disk of the pool was not reached
+	failure = None
+	unreached = False
+	def flush(branch:str) -> None:
+		nonlocal failure
+		folder = os.path.join(branch, rel)
+		try:
+			fsync_path(folder, folder=True)
+		except (FileNotFoundError, NotADirectoryError):
+			# nothing of the job vault can be there
+			pass
+		except OSError as e:
+			failure = failure or (folder, e)
+	for branch, mount_id in state.ids:
+		if mount_id is None:
+			unreached = True
+		else:
+			flush(branch)
+	for branch in state.left:
+		try:
+			mounted = mount_id_at(table, branch) is not None
+		except OSError as e:
+			failure = failure or (os.path.join(branch, rel), e)
+			continue
+		if mounted:
+			flush(branch)
+		else:
+			unreached = True
+	if problem and (unreached or not committed):
+		if failure is not None:
+			job_log(os.path.basename(job_vault), f'VAULT WRITE ERROR: disk {disk_name(table, failure[0])} failed a sync of the folder {failure[0]} ({failure[1]})')
+		raise PoolNotReady(problem)
+	if failure is not None:
+		raise failure[1]
+
+def fsync_target_folder(path:str, denied:list = None) -> None:
+	'''
+	fsync a restore's target folder at path on the disks themselves, as 0.55.8's folder flush did: a restore's target is no job
+	vault and has no unit, so the pool's list is read alone, with no look at the pool and no record (on_vault_branches()). On
+	a mergerfs pool, whose fsyncdir is ENOSYS, that is the folder on each branch the pool lists holding it; a branch without it
+	is passed over, and the first other error is raised once every branch was tried. A branch list that cannot be read raises
+	its OSError. Off a pool it is fsync_path(path, folder=True). denied, a list, gets (the folder on a branch, error) for each
+	one the user cannot open, passed over.
 	'''
 	on_vault_branches(path, lambda folder: fsync_path(folder, folder=True), denied)
 
@@ -1977,7 +2046,9 @@ def on_vault_branches(path:str, action, denied:list = None) -> None:
 	on each branch holding it; a branch without it is passed over, and the first other OSError is raised once every
 	branch was tried. A branch list that cannot be read raises its OSError. Off a pool it is action(path). With denied, a
 	list, the folder on a branch that the user cannot open (PermissionError) is passed over too, appended to it as
-	(that folder, error).
+	(that folder, error). The pool's list is read here alone, with no check of the pool and no record: a restore's target
+	flush (fsync_target_folder()), and the scan's repair renames, each made after its guard's require(); the job vault's
+	folder flush asks the pool's own check instead (fsync_vault_folder()).
 	'''
 	pooled, disks = vault_disks(path)
 	failure = None
@@ -2302,16 +2373,19 @@ def place_change_list(content_file_name:str, temp_path:str, sync:bool = True) ->
 	'''
 	A change list prepare_change_list() wrote at temp_path renamed into place, the last step of its version's commit (the
 	commit point is the manifest's commit, spec section 2.6), then, with sync, the job vault fsynced, and the private folder
-	removed. A failed sync of the folder after the rename is only logged, as the version is committed by then. A rename that
-	fails raises, and leaves the list in its private folder: the job's next scan places it (finish_r_commit()). A batch off a
-	pool passes no sync (do_backup()).
+	removed. The folder's flush asks the pool's own check (fsync_vault_folder()), and flushes each disk it listed and each disk
+	out of the list still mounted; as the version is committed by then, a pool not whole is the next wait's (committed=True):
+	a failed sync of the folder, or a disk of the pool the flush could not reach (one unmounted then, where a power cut can
+	lose the placement: docs/limitations.md, "A power cut right after a backup hides its version until the next start"), is
+	only logged, with a WARNING. A rename that fails raises, and leaves the list in its private folder: the job's next scan places it
+	(finish_r_commit()). A batch off a pool passes no sync (do_backup()).
 	'''
 	job_vault = os.path.dirname(os.path.abspath(content_file_name))
 	os.replace(temp_path,content_file_name)
 	if sync:
 		try:
-			fsync_vault_folder(job_vault)
-		except OSError as e:
+			fsync_vault_folder(job_vault, committed=True)
+		except (OSError, PoolNotReady) as e:
 			backuperTeeLogToTl(content_file_name,f'Could not sync the folder of {content_file_name} to disk: {e}',warning=True)
 	discard_change_list(temp_path)
 
@@ -5031,9 +5105,11 @@ def start_pool_record() -> None:
 
 # pool: the mergerfs mount point; ids: (branch realpath, mount id or None while it is missing) in branch order;
 # problem: what is wrong with the pool, or None; pool_id: the pool's own mount id; recorded: whether this look fed
-# POOL_BRANCHES and asked it (a pool_id and a record, the branch list read).
+# POOL_BRANCHES and asked it (a pool_id and a record, the branch list read); left: the branches this mount listed that the
+# list lacks, resolved and sorted (PoolBranches.look()'s answer), () where the record is not asked: a folder flush flushes
+# each of them still mounted too (fsync_vault_folder()).
 # pool is None when the mount table cannot be read (problem says so): which pool holds the path is not known.
-PoolState = namedtuple('PoolState', ['pool', 'ids', 'problem', 'pool_id', 'recorded'], defaults=(False,))
+PoolState = namedtuple('PoolState', ['pool', 'ids', 'problem', 'pool_id', 'recorded', 'left'], defaults=(False, ()))
 
 def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolState | None':
 	'''
@@ -5047,8 +5123,8 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolSta
 	cannot be read returns first, with that problem alone: fstab is not read then, so its failure is not told with it, and
 	the record is neither fed nor asked. With POOL_BRANCHES (the daemon) and the pool's mount id, the resolved list goes to it
 	(PoolBranches.look()), and a branch this mount listed that the list lacks is a problem of the pool (left_text()), named
-	after the disks not mounted; recorded is True then. With no record or no pool_id, it is neither fed nor asked: the
-	record keeps what it holds, and the next look with an id asks it.
+	after the disks not mounted, and is in left; recorded is True then. With no record or no pool_id, it is neither fed nor
+	asked: the record keeps what it holds, and the next look with an id asks it.
 	'''
 	if mount_table is None:
 		try:
@@ -5117,7 +5193,7 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolSta
 	if unread is not None:
 		problems.append(unread)
 	problems.extend(failed)
-	return PoolState(pool, tuple(ids), '; '.join(problems) or None, pool_id, recorded)
+	return PoolState(pool, tuple(ids), '; '.join(problems) or None, pool_id, recorded, tuple(left))
 
 def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None) -> 'str | None':
 	'''
@@ -5598,10 +5674,13 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 	empty, and one left stale (by an attempt that failed after its rename, an older release's commit, a cut) is written again.
 	Written whole into a temp beside it (INNER_MOUNTS_TEMP_INFIX, then random hex), fsynced and renamed over it: a cut leaves the
 	old file or the new one, and maybe the temp, which the job's vault scan removes. The job vault's folder is synced after the
-	rename (fsync_vault_folder(): on each disk of a pool), only when the set changes: the commit's own flush runs only when the
+	rename (fsync_vault_folder(): on each disk of a pool its own check listed), only when the set changes: the commit's own flush runs only when the
 	batch placed a copy, rolls a cut batch forward or makes two renames, so a commit with no differences, or a version commit of
 	deletes alone off a pool, has none to cover the rename, and a power cut could keep the old file, which counts with the vault database lost too. Raises JobFailure, naming the
 	file and the error, when it cannot be written or its rename synced: the commit does not go on past a file that says another set.
+	The folder's flush asks the pool's own check, whose PoolNotReady passes as it is, with the pool's text. Either way the rename
+	stands, and the next attempt finds the file holding the set and does not flush it again (docs/limitations.md, "A flush not
+	redone").
 	'''
 	try:
 		if read_inner_mounts_file(job_vault) == rels:
@@ -7760,9 +7839,11 @@ def do_backup(backup_entries:dict,
 			backuperTeeLogToTl(job_name,"The monitored folder's own metadata changed: making a version of it")
 		swap_current_version(job_vault,os.path.basename(backup_folder))
 		# the link and the list may sit on different disks of a pool: the link is on its disk before the list is placed.
-		# a flush that fails fails the attempt, with the list still in its private folder: the next scan settles the commit.
-		# off a pool there is one filesystem, which keeps the order of its own changes, and a power cut that loses them leaves a
-		# state the next start's scan settles ( finish_r_commit() ): neither this flush nor the list's is needed there
+		# a flush that fails fails the attempt, with the list still in its private folder: the next scan settles the commit. so
+		# does a problem its look at the pool finds (PoolNotReady, with the pool's text), raised once every disk still mounted
+		# was flushed, a disk out of the list among them. off a pool there is one filesystem, which keeps the order of its own
+		# changes, and a power cut that loses them leaves a state the next start's scan settles ( finish_r_commit() ): neither
+		# this flush nor the list's is needed there
 		# ( docs/limitations.md, "A power cut right after a backup hides its version until the next start" )
 		if on_pool:
 			try:
@@ -8266,7 +8347,9 @@ def undo_cut_off_commit(job_vault_path:str, listing:VaultListing) -> None:
 	recorded version forgotten, as before a first backup began, so a redo that fails before its commit leaves a
 	leftover the next scan removes. Only once the vault was read whole with no disk of it missing, as nothing can hide
 	a list then. Raises VaultScanError, having deleted nothing, when that fails: the orphan would be removed with the
-	link still on it, or the undo is not on the disks.
+	link still on it, or the undo is not on the disks. A problem of the pool the flush's own check finds (fsync_vault_folder())
+	passes unwrapped, as PoolNotReady with its text, having deleted nothing. A failed flush after a removed link is not done
+	again by the next scan, which finds no cut-off commit to undo (docs/limitations.md, "A flush not redone").
 	'''
 	link_path = os.path.join(job_vault_path, 'current_version')
 	name = os.path.basename(listing.cut_off)
@@ -8380,7 +8463,9 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 	What a commit cut off after the manifest named its version has left to do, in the commit's own order (spec section 2.6):
 	current_version, the previous list's rename, the new list's placement. Whether anything changed, so the listing is
 	old. VaultScanError, with nothing changed, when the manifest names a version with no list in a private folder: a
-	missing disk may be hiding it. Raises OSError when a step fails; the next scan does what is left.
+	missing disk may be hiding it. Raises OSError when a step fails, or PoolNotReady, unwrapped, when the flush after
+	current_version finds a problem of the pool (fsync_vault_folder()); the next scan does what is left. The list's own
+	flush only warns (place_change_list()).
 	'''
 	named = manifest.recorded_version()
 	number = None if named is None else vault_version_number(named)
@@ -11809,7 +11894,9 @@ class VaultManifest:
 			self.conn.execute(MANIFEST_JOURNAL_MODE)
 			# the journal's name on every disk of the vault before any transaction, an upgrade's among them: sqlite's own sync of
 			# the folder after it makes the journal reaches no disk of a mergerfs pool. a rollback or a kill leaves none, or one
-			# not flushed, so it is made empty when missing (sqlite keeps and uses it), and flushed at every open, once per attempt
+			# not flushed, so it is made empty when missing (sqlite keeps and uses it), and flushed at every open, once per attempt.
+			# the flush asks the pool's own check (the open unit's, or the daemon's record with none open): a disk out raises
+			# PoolNotReady, no sqlite error, so it passes __init__()'s handlers and fails the attempt with the pool's text
 			with open(self.path + '-journal', 'ab'):
 				pass
 			fsync_vault_folder(os.path.dirname(self.path))
@@ -14805,8 +14892,9 @@ def write_prune_marker(job_vault:str, walking:'str | None') -> None:
 	"""
 	PRUNE_MARKER_FILE_NAME in the job vault written to say the prune walks the version folder walking (None: none), in
 	place and fsynced, so it is on the disk when this returns. Made when it is not there, then the job vault folder
-	flushed on every disk (fsync_vault_folder()), so its name lasts too; one that cannot be flushed is removed again, so
-	the next prune makes it anew. Raises OSError.
+	flushed on every disk (fsync_vault_folder(): on each disk the pool's own check listed, and each out of the list still
+	mounted), so its name lasts too; one that cannot be flushed is removed again, so the next prune makes it anew. Raises
+	OSError, or PoolNotReady with the pool's text when that check finds a problem, the marker made removed again too.
 	"""
 	path = os.path.join(job_vault, PRUNE_MARKER_FILE_NAME)
 	data = (json.dumps({'walking': walking}) + '\n').encode()
@@ -14825,7 +14913,7 @@ def write_prune_marker(job_vault:str, walking:'str | None') -> None:
 			os.close(fd)
 		if made:
 			fsync_vault_folder(job_vault)
-	except OSError:
+	except (OSError, PoolNotReady):
 		if made:
 			with contextlib.suppress(OSError):
 				os.remove(path)
@@ -14903,9 +14991,11 @@ def vault_prune_salt(job_vault:str, job_name:str):
 				pass
 		try:
 			fsync_vault_folder(job_vault)
-		except OSError as e:
+		except (OSError, PoolNotReady) as e:
 			# the file holds the whole secret, synced: only its name may not outlast a crash, and one made again then names
-			# a temp a cut off run left otherwise, which stays a stray
+			# a temp a cut off run left otherwise, which stays a stray. a pool's problem at the flush is said the same way,
+			# with its text; the next prune finds the secret and does not flush it again (docs/limitations.md, "A flush not
+			# redone")
 			backuperTeeLogToTl(job_name, f"The vault's secret for pruning's temp names was made in {path}, but {job_vault} cannot be synced: {e}", warning=True)
 		return won
 	try:
@@ -15042,7 +15132,8 @@ def decrement_stepper(vault_info_dict:OrderedDict, job_name:str, monitor_path:st
 	each by an rm -rf of its own on as many threads (none when the oldest version's folder is not a real folder, a link
 	for one: the whole rm -rf then removes only that link), then the whole by one more, which alone says whether it went.
 	On a mergerfs pool, where one request can change two disks and each comes back from a power loss at its own last
-	checkpoint, PRUNE_MARKER_FILE_NAME names the oldest version, fsynced, before the walk changes anything; after the walk
+	checkpoint, PRUNE_MARKER_FILE_NAME names the oldest version, fsynced, before the walk changes anything (a problem the
+	pool's own check names at the flush of its name keeps the oldest version, and raises PoolNotReady); after the walk
 	and the records every disk of the job vault is flushed (flush_vault_disks(); a disk whose sync fails is alerted and keeps the
 	oldest version, its marker naming it; a disk the pool's own check names at a flush keeps it too, and raises PoolNotReady)
 	and the pools required whole, then the marker names none, and the change lists go only after a second flush, once the
@@ -15663,6 +15754,11 @@ def decrement_stepper(vault_info_dict:OrderedDict, job_name:str, monitor_path:st
 			write_prune_marker(job_vault, folder_name)
 		except OSError as e:
 			return keep_oldest(f'its prune marker {os.path.join(job_vault, PRUNE_MARKER_FILE_NAME)} cannot be written: {e}')
+		except PoolNotReady as e:
+			# the pool's own check at the flush of the marker's name: kept, and the attempt fails, as flush_disks() does. the
+			# second write below writes into the marker this one made, so it flushes no folder
+			keep_oldest(e.reason)
+			raise
 	walk_errors = []
 	walk_started = time.monotonic()
 	stop = threading.Event()
@@ -17124,7 +17220,8 @@ def sizes_pass(job_vault:str) -> None:
 	Every change list of job_vault names what spec section 6 says its version holds: each inode counted once, in the newest version
 	holding it, by a walk of every version folder, newest first. A cut batch's tree has no list, but it comes first, as the newest
 	holder of what it holds. A list already right is not touched, so a cut pass is run again and a second one changes
-	nothing. Raises OSError, or VaultScanError when the vault cannot be read.
+	nothing. Raises OSError, or VaultScanError when the vault cannot be read, or PoolNotReady, unwrapped, when the last
+	flush's look at the pool finds a problem (fsync_vault_folder()).
 	'''
 	listing = read_job_vault(job_vault, judge_orphans=False)
 	folders = {vault_version_number(os.path.basename(path)): path for path in listing.orphans}
@@ -20107,7 +20204,8 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 	(restore_entry() says when each is written and dropped). made, that a restore made target (this run, or the one whose
 	marker this carries on), is recorded ("made": true). The marker's name is made durable with it: target is fsynced after
 	the rename, and with new (the first marker of the run that made target) target's parent too, so a crash after the first
-	copy finds the marker; on a pool a branch the user cannot open is passed over for denied (fsync_vault_folder()), which a
+	copy finds the marker. Each is fsync_target_folder(): on a pool, the folder on each branch the pool lists now, with no look
+	at the pool (a restore's target is no job vault); a branch the user cannot open is passed over for denied, which a
 	restore's caller syncs through its handles, failing as on this one's own fsync error, or says (sync_denied_folders()). The
 	marker is renamed into place before those fsyncs: one that fails leaves it written, saying what it was given.
 	'''
@@ -20142,9 +20240,9 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 		with contextlib.suppress(OSError):
 			os.unlink(temp)
 		raise
-	fsync_vault_folder(target, denied)
+	fsync_target_folder(target, denied)
 	if new:
-		fsync_vault_folder(os.path.dirname(target), denied)
+		fsync_target_folder(os.path.dirname(target), denied)
 	return marker
 
 def move_aside(path:str) -> str:
@@ -20463,7 +20561,7 @@ def sync_denied_folders(disks:RestoreDisks, folder:str, denied:list, report:Rest
 	disks.devs) is on that filesystem, as the mount table named no mount beyond the nearest folder the user could look at there
 	(open_restore_disks()): one syncfs of that handle, named by its disk, writes it out, saying nothing, and its error (or the
 	fstat's that finds the handle) is raised once every such handle was tried, as a folder's own fsync error is
-	(fsync_vault_folder()), for the caller to fail the marker's step with. One of a place the claim could not open and warned of
+	(fsync_target_folder()), for the caller to fail the marker's step with. One of a place the claim could not open and warned of
 	(disks.denied, on no handle's filesystem) was said by the claim, by that place or the mount beyond it: nothing more. Any
 	other is said with the error its open met (report.cannot_sync()). A folder and a place are matched by their normal form
 	(os.path.normpath()), as vault_disks() spells the pool's root on a branch `<branch>/.`: the folder holding a target at the

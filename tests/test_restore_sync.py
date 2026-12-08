@@ -1378,12 +1378,12 @@ def test_the_marker_is_on_disk_before_the_first_copy(job, tmp_path, capsys, monk
 	out = destination(tmp_path)
 	target = os.path.join(out, 'proj')
 	events = []
-	fsync_vault_folder = rv.fsync_vault_folder
+	fsync_target_folder = rv.fsync_target_folder
 
 	def fsyncing(path, denied=None):
 		events.append(('fsync', path, os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))))
-		fsync_vault_folder(path, denied)
-	monkeypatch.setattr(rv, 'fsync_vault_folder', fsyncing)
+		fsync_target_folder(path, denied)
+	monkeypatch.setattr(rv, 'fsync_target_folder', fsyncing)
 	copy_command = rv.copy_command
 	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: events.append('copy') or copy_command(source, dest))
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
@@ -3533,15 +3533,15 @@ def test_a_failed_fsync_of_the_markers_folder_after_the_sync_records_a_failed_sy
 	target = os.path.join(out, 'proj')
 	synced = []
 	monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: synced.append(path))
-	fsync_vault_folder = rv.fsync_vault_folder
+	fsync_target_folder = rv.fsync_target_folder
 	failed = []
 
 	def fsyncing(path, denied=None):
 		if synced and not failed:
 			failed.append(path)
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-		return fsync_vault_folder(path, denied)
-	monkeypatch.setattr(rv, 'fsync_vault_folder', fsyncing)
+		return fsync_target_folder(path, denied)
+	monkeypatch.setattr(rv, 'fsync_target_folder', fsyncing)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert failed == [target] and code == rv.EXIT_COMMAND_FAILED, stdout
 	error = OSError(errno.EIO, os.strerror(errno.EIO), target)
@@ -3692,15 +3692,15 @@ def test_a_failed_sync_of_the_markers_folders_after_a_stops_own_sync_fails_the_r
 	else:
 		synced = []
 		monkeypatch.setattr(rv, 'syncfs_fd', lambda fd, path=None: synced.append(path))
-		fsync_vault_folder = rv.fsync_vault_folder
+		fsync_target_folder = rv.fsync_target_folder
 
 		def fsyncing(path, denied=None):
 			# the first once the stop's own sync passed: the stop's rewrite's
 			if synced and not marked:
 				marked.append(path)
 				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-			return fsync_vault_folder(path, denied)
-		monkeypatch.setattr(rv, 'fsync_vault_folder', fsyncing)
+			return fsync_target_folder(path, denied)
+		monkeypatch.setattr(rv, 'fsync_target_folder', fsyncing)
 		error = OSError(errno.EIO, os.strerror(errno.EIO), target)
 	if through == 'a_handle':
 		os.chmod(shut, 0)
@@ -3736,15 +3736,15 @@ def test_a_failed_rewrite_of_the_marker_for_the_entries_it_names_on_the_way_out_
 		record(failing, fail=write_error)
 		code, _, _ = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED and (marker_of(target).get('recopy'), marker_of(target).get('unset')) == ('sync failed', ['proj/a.txt']), marker_of(target)
-	fsync_vault_folder = rv.fsync_vault_folder
+	fsync_target_folder = rv.fsync_target_folder
 	failed = []
 
 	def fsyncing(path, denied=None):
 		if rv.RESTORE_STOP.is_set() and not failed:
 			failed.append(path)
 			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-		return fsync_vault_folder(path, denied)
-	monkeypatch.setattr(rv, 'fsync_vault_folder', fsyncing)
+		return fsync_target_folder(path, denied)
+	monkeypatch.setattr(rv, 'fsync_target_folder', fsyncing)
 	code, stdout, err = stopped_at_its_second_copy(job, tmp_path, capsys, monkeypatch, out)
 	assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, '') and failed == [target], err
 	error = OSError(errno.EIO, os.strerror(errno.EIO), target)

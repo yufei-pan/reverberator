@@ -1087,12 +1087,20 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   vault. A restore run by hand until then offers the version before as the newest, and it reads right, through its
   forward links; status reads the vault's size low. A write error on that backup's last sync is reported at a later sync
   instead of failing that backup. A job that never starts again (removed from the rules, its disk read on another
-  system) never lists it. At most one version is hidden, and nothing is lost.
+  system) never lists it. At most one version is hidden, and nothing is lost. On a vault on a mergerfs pool the same
+  follows a disk unmounted just as a backup's last flush runs (after its change list is placed), lazily while still in
+  use, then a power cut before its last user lets it go and within that disk's writeback or checkpoint interval: the
+  list's placement on that disk can be lost, so the version is missing until the job's next start places it. That flush
+  names the disk it could not flush in a WARNING (`Could not sync the folder of <list> to disk: <the pool's problem>`). A
+  plain unmount writes the disk's data out itself (the kernel syncs a filesystem as its last mount goes: from memory, not
+  run), and a disk taken out of the pool's list but still mounted is flushed. Reasoned from the code, not run.
 - **Why:** the two folder fsyncs after the commit that would close it cost two f2fs checkpoints and 37 KiB of the 455 KiB
-  each backup writes; the commit itself is on the disk, and the start's scan finishes what follows it.
+  each backup writes; the commit itself is on the disk, and the start's scan finishes what follows it. On a pool the
+  unmounted disk is gone from the namespace, so nothing can flush its folder.
 - **Revisit when:** a restore is run from another system right after a power cut, or the version must show before the
   job starts again.
-- **Approved:** 2026-11-13, "Accept it (Recommended)".
+- **Approved:** 2026-11-13, "Accept it (Recommended)"; widened to a disk of a pool unmounted at a backup's last flush:
+  chief's decision, 2026-12-07 (Q52 (a)).
 
 ### An xattr change made while down, in a folder renamed during the start's walk
 
@@ -1145,40 +1153,26 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** restores into an NFS folder are run side by side.
 - **Approved:** 2026-11-15, "Known limitation (Recommended)", the user's pick (through chief).
 
-### A disk out of the pool at the folder flush's listing and back before the next check is not flushed
+### A flush not redone
 
 - **Kind:** deferred.
-- **What the operator sees:** on a vault on a mergerfs pool, a disk taken out of the pool's list (through mergerfs's
-  control file) just as a flush of the job vault's folder on the pool's disks lists them, and listed again before the
-  step's next check of the pool, is passed over by that flush, with no line. The flushes are the one after a first
-  version's staging folder is made, the one after current_version moves at a backup's commit, the one after its change
-  list is placed, the two of a scan's repair of a commit cut off (current_version moved back, or forward), the vault
-  database's open (its journal's name), the 0.54 prune's marker and pruning secret, and the conversion's (its staging
-  folder, and the change lists its sizes pass renames), and the one after the job vault's file of inner mount points is written
-  anew (a commit that changes the set, a commit with no differences among them, which no check of the pool follows). The names the step wrote into the job vault's folder on that disk
-  (the current_version link, the placed change list, the staging folder, the journal's name, the 0.54 marker and the
-  pruning secret, the renamed change lists, the file of inner mount points) are not known to be on it, so a power cut soon after can leave them there as
-  they were before the step, a state the order of those flushes (the link on its disk before the change list is placed)
-  is there to rule out. A disk still out is found by the next check of the pool, which fails the step, as any disk that
-  leaves the pool during a step does, and the next attempt waits for it; but the flush after the change list is placed is
-  a backup's last act and no check follows it in that step, so a disk out at that flush is passed over whether or not it
-  comes back, and the backup is done. The data of the step's copies is synced by the flush before it, over the list the
-  pool's check judged whole. (The renames of a version into staging, a prune's and the conversion's, are no part of
-  this: each is followed by a flush through the pool's check.) Reasoned from the code, not run; the sync's own window of
-  0.55.6, in the part of the code 0.55.7's fix of that window does not reach.
-- **Why:** `fsync_vault_folder()` lists the pool's disks itself (`vault_disks()`: the mount table and the branch list),
-  with no check and no record, and has eleven callers in the job vault's work. (The two more, in `write_restore_marker()`,
-  flush a restore's target, which is no job vault and has no open unit: they are outside this entry.) Giving it the open
-  unit's check (`pool_look()` of the unit's state, as `holding()` has it) is a few lines, but each of the eleven then meets a
-  `PoolNotReady`, and four handle an OSError of it in ways it does not reach: `place_change_list()` logs it, the version
-  being committed by then; `write_prune_marker()` removes the marker it made, and both its callers in
-  `decrement_stepper()` keep the oldest on it; `vault_prune_salt()` logs it and goes on. Three of those are the 0.54
-  prune's, which goes with the 0.54 reader, so the change is its own, with its tests.
-- **Revisit when:** the round after 0.55.7: `fsync_vault_folder()` takes the branches from the open unit's check, and
-  either those four callers take its `PoolNotReady`, or the folder flush answers the check's problem as an OSError that
-  carries its text, so that every caller's handling of an OSError applies as it is. That shape has one care: a raise
-  before any fsync would skip the disks that are whole, so the folders on those are flushed first, and the error raised
-  once they were tried, as `on_vault_branches()` does for its own errors.
+- **What the operator sees:** three flushes of the job vault's folder are not done again by the next attempt when they
+  fail, as the write they were to make durable stands and the next attempt finds it done: the one after the job vault's
+  file of inner mount points is written (the next commit finds the file holding the set and leaves it), the one after
+  the scan undoes a commit cut off before its list was placed when no newer version is left (current_version removed
+  and the vault database's version forgotten, so the next scan finds no cut-off commit to undo), and the one after the
+  0.54 prune's secret is made (a warning, and the secret is used). Such a flush fails on an I/O error, or on a vault on
+  a mergerfs pool when the pool's own check, which the flush asks first, finds a disk out of its list, not mounted or
+  failed. The first fails its attempt and the second its scan, each with the error or the pool's text, and the third
+  warns, so each is said; but a power cut soon after, within a disk's writeback or checkpoint interval, can bring back
+  a removed current_version link or the old set of inner mount points (which counts only with the vault database lost
+  too), or lose the secret's name, so a later prune names its temporary files under a new secret and a temporary file a
+  cut-off prune left stays a stray, as the secret's own warning says. Reasoned from the code, not run.
+- **Why:** none is a line to fix: each needs the flush redone where the next attempt finds the write standing, by state
+  kept or a flush at every pass. The same as 0.55.8, which did not redo them either; round 0.55.9 made the flush ask the
+  pool's own check (spec section 3), which names a disk out where 0.55.8 passed over it.
+- **Revisit when:** the round after 0.55.9: each of the three writes keeps its flush owed until one succeeds, or the
+  step that finds the write standing flushes the folder once more.
 
 ### A disk that joins a pool or is mounted under one, and goes again during a restore, is not seen
 

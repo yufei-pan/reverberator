@@ -5,6 +5,7 @@ heard; a sync that fails commits nothing and fails the attempt, whose next attem
 comparison no longer syncs; and no failed-sync marker is written. The kernel's rule stands in at the syncfs binding
 (tests/errseq.py): one model per filesystem, sampled at each open.
 '''
+import contextlib
 import datetime
 import errno
 import os
@@ -470,7 +471,7 @@ def test_a_disk_that_joins_the_pool_holding_the_job_vault_fails_the_sync(r_job, 
 # pool's disks, and listed again before the step's next check, was flushed by nothing; the flush now asks the pool's check first
 # (VaultUnit.holding()), whose record (spec 3.1) names a disk the pool's mount listed and lists no more
 
-def out_during(monkeypatch, fake_pool, pool, branch, name, when=lambda *args: True):
+def out_during(monkeypatch, fake_pool, pool, branch, name, when=lambda *args, **kwargs: True):
 	'''
 	branch taken out of the list of the pool at pool (FakePool.leave(), its disk still mounted) as rv.<name> is first called with
 	arguments when() takes, and listed again as that call ends, however it ends: the arguments of the call it was out for.
@@ -629,6 +630,267 @@ def test_a_branch_out_after_the_checks_look_at_the_pool_is_synced_all_the_same(r
 	assert versions[:-1] == before and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
 	synced = {event[3] for event in errseq.events[flush['mark']:] if event[0] == 'syncfs'}
 	assert os.stat(r_job.monitor).st_dev in synced
+
+
+# ---- round 0.55.9, spec 3: the job vault's folder flush asks the pool's own check. 0.55.8's fsync_vault_folder() read the pool's list
+# itself (vault_disks()), so a disk taken out of the list through mergerfs's control file, still mounted, just as a folder flush listed
+# the disks was passed over, with no line. The flush now asks pool_look() (with the open unit's state, or the daemon's record), flushes
+# the folder on each disk it listed and on each disk out of the list still mounted, and raises PoolNotReady with the pool's text. Each
+# "b out" test looks at the pool while b is listed first, so the record knows b
+
+def recording_folder_fsyncs(monkeypatch, failing=()):
+	'''rv.fsync_path recorded, each call going through to the real one: the folders it was asked to fsync, in order, EIO for those in failing.'''
+	folders = []
+	real = rv.fsync_path
+	def fsync(path, folder=False):
+		if folder:
+			folders.append(path)
+			if path in failing:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, folder)
+	monkeypatch.setattr(rv, 'fsync_path', fsync)
+	return folders
+
+
+def vault_wrong(job, expected):
+	'''
+	check_vault()'s lines on job's vault, but those of a version's root record when not run as root: the record is a trusted.*
+	attribute, which uid 65534 (the container) cannot write, so every version reads as holding none there.
+	'''
+	lines = check_vault(job.job_vault, expected, set())
+	return lines if os.geteuid() == 0 else [line for line in lines if not ("EntryView(kind='root', data=" in line and 'no record: ' in line)]
+
+
+def called_from(name):
+	'''
+	An out_during() predicate that arms at a call of rv.fsync_vault_folder made by the function name: it runs in out_during()'s wrapper
+	(calling()), so depth 1 is that wrapper and depth 2 the caller of rv.fsync_vault_folder.
+	'''
+	return lambda *args, **kwargs: sys._getframe(2).f_code.co_name == name
+
+
+@pytest.mark.unit
+def test_a_disk_out_at_the_flush_after_the_swap_fails_the_batch_after_flushing_both(r_job, fake_pool, monkeypatch):
+	# FAILS: 0.55.8 commits, b's folder not flushed. A disk taken out of the vault pool's list, still mounted, for the flush of the job
+	# vault's folder after current_version moves, and listed again as that flush ends, before the commit's check (pool_guard.require()).
+	# 0.55.8's flush read the list itself and flushed a's folder alone, the check found the pool whole, and the list was placed over a
+	# link not known to be on b. The flush now asks the pool's own check: it flushes the folder on a, and on b at its branch as the disk
+	# is still mounted (FakePool.leave() keeps it in the mount table), then fails the batch with the record's text. The manifest names the
+	# version and current_version is moved, the list still in its private folder; the next scan (finish_r_commit(), in the roll-forward
+	# helper's attempt) flushes the folder on both disks and places it, and the vault reads right
+	branches = pool_vault(r_job, fake_pool)
+	base(r_job)
+	expected = {0: snapshot_tree(r_job.monitor)}
+	before, lists = committed_versions(r_job), lists_of(r_job)
+	events = modify_big(r_job)
+	expected[1] = snapshot_tree(r_job.monitor)
+	folders = recording_folder_fsyncs(monkeypatch)
+	real_swap, swapped, marks = rv.swap_current_version, [], []
+	monkeypatch.setattr(rv, 'swap_current_version', lambda job_vault, text: swapped.append(text) or real_swap(job_vault, text))
+	def after_the_swap(*args, **kwargs):
+		if swapped:
+			marks.append(len(folders))
+		return bool(swapped)
+	out = out_during(monkeypatch, fake_pool, r_job.vault, branches[1], 'fsync_vault_folder', after_the_swap)
+	with pytest.raises(rv.PoolNotReady) as failure:
+		backup_events(r_job, events, **KEPT)
+	assert out == [(r_job.job_vault,)] and failure.value.reason == record_text(r_job.vault, branches[1])
+	on_disks = [os.path.join(branch, r_job.job_name) for branch in branches]
+	assert folders[marks[0]:] == on_disks
+	version = swapped[0]
+	assert manifest_version(r_job) == version and os.readlink(os.path.join(r_job.job_vault, 'current_version')) == version
+	assert committed_versions(r_job) == before and lists_of(r_job) == lists
+	assert [name for name in os.listdir(r_job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
+	del folders[:]
+	roll_forward(r_job)
+	assert committed_versions(r_job) == before + [os.path.join(r_job.job_vault, version)]
+	assert all(folders.count(folder) >= 2 for folder in on_disks), folders
+	assert not [name for name in os.listdir(r_job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
+	assert vault_wrong(r_job, expected) == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('unmounted', [False, True], ids=['still_mounted', 'unmounted_too'])
+def test_a_disk_out_of_the_list_still_mounted_at_the_lists_placement_is_flushed(r_job, fake_pool, monkeypatch, capsys, unmounted):
+	# FAILS: 0.55.8's flush at the list's placement, a backup's last act, read the list with b out and flushed a's folder alone, with no
+	# line. Armed by its caller, place_change_list (0.55.8 passes it no committed keyword, so an arming by committed=True would never fire
+	# there). A disk out of the list but still mounted is flushed through its branch: no WARNING, the version committed. One also
+	# unmounted there cannot be flushed: one WARNING naming it, and the version is committed all the same, as it was before that flush
+	branches = pool_vault(r_job, fake_pool)
+	base(r_job)
+	before = committed_versions(r_job)
+	events = modify_big(r_job)
+	folders = recording_folder_fsyncs(monkeypatch)
+	marks = []
+	def placing(*args, **kwargs):
+		# run in out_during()'s wrapper, as called_from()'s predicate is: depth 2 is the caller of rv.fsync_vault_folder
+		if sys._getframe(2).f_code.co_name != 'place_change_list':
+			return False
+		marks.append(len(folders))
+		if unmounted:
+			fake_pool.drop(branches[1])
+		return True
+	out = out_during(monkeypatch, fake_pool, r_job.vault, branches[1], 'fsync_vault_folder', placing)
+	capsys.readouterr()
+	backup_events(r_job, events, **KEPT)
+	text = capsys.readouterr().out
+	assert out == [(r_job.job_vault,)] and len(committed_versions(r_job)) == len(before) + 1
+	on_disks = [os.path.join(branch, r_job.job_name) for branch in branches]
+	warnings = [line for line in text.splitlines() if 'Could not sync the folder of' in line]
+	if unmounted:
+		placed, = [name for name in lists_of(r_job) if name.startswith(os.path.basename(committed_versions(r_job)[-1]) + '--')]
+		assert folders[marks[0]:] == on_disks[:1]
+		assert len(warnings) == 1 and warnings[0].endswith(f'Could not sync the folder of {os.path.join(r_job.job_vault, placed)} to disk: '
+			f'{record_text(r_job.vault, branches[1])}'), warnings
+	else:
+		assert folders[marks[0]:] == on_disks and warnings == []
+
+
+@pytest.mark.unit
+def test_a_disk_out_at_the_manifests_open_fails_with_the_pools_text(r_job, fake_pool, monkeypatch, capsys):
+	# FAILS: 0.55.8 raises nothing there (its flush never sees b out), and the attempt goes on. The vault database's open flushes the job
+	# vault's folder for its journal's name; it is the attempt's first fsync_vault_folder() call (the start's scan), so the predicate,
+	# which only records its caller, arms on it. The attempt fails with the pool's text, as any step that meets the pool's problem does,
+	# with no traceback (an OSError there reached the backuper's generic handler as one)
+	branches = pool_vault(r_job, fake_pool)
+	base(r_job)
+	callers = []
+	out = out_during(monkeypatch, fake_pool, r_job.vault, branches[1], 'fsync_vault_folder',
+		lambda *args, **kwargs: not callers.append(sys._getframe(2).f_code.co_name))
+	capsys.readouterr()
+	control, thread, queue, lock = start_attempt(r_job, threading.Event())
+	try:
+		wait_until(lambda: control.failure is not None, timeout=10, message='the attempt did not fail')
+		assert out == [(r_job.job_vault,)] and callers == ['_open']
+		assert control.failure.reason == record_text(r_job.vault, branches[1])
+	finally:
+		control.fail('stop')
+		thread.join(timeout=10)
+	assert not thread.is_alive()
+	text = printed(capsys)
+	assert f'Job failed: {record_text(r_job.vault, branches[1])}' in text and 'Traceback' not in text
+
+
+@pytest.mark.unit
+def test_a_sync_error_beside_a_disk_out_logs_its_line_then_the_pools(r_job, fake_pool, monkeypatch, capsys):
+	# FAILS: 0.55.8 raises a's EIO alone, an OSError, having tried a and c: b, out of the list and still mounted, is not seen. A pool of
+	# a, b and c, b out of the list: a, c and b are each tried, then a's error is logged with its VAULT WRITE ERROR line, its disk named,
+	# and PoolNotReady raised with the pool's text, so the operator sees both causes
+	a, b, c = pool_vault(r_job, fake_pool, names=('a', 'b', 'c'))
+	os.makedirs(r_job.job_vault)
+	assert rv.pool_problem(r_job.job_vault) is None
+	fake_pool.leave(r_job.vault, b)
+	on = {branch: os.path.join(branch, r_job.job_name) for branch in (a, b, c)}
+	folders = recording_folder_fsyncs(monkeypatch, failing=[on[a]])
+	capsys.readouterr()
+	with pytest.raises(rv.PoolNotReady) as failure:
+		rv.fsync_vault_folder(r_job.job_vault)
+	assert failure.value.reason == record_text(r_job.vault, b)
+	assert folders == [on[a], on[c], on[b]]
+	error = OSError(errno.EIO, os.strerror(errno.EIO), on[a])
+	lines = vault_write_errors(capsys.readouterr().out)
+	assert len(lines) == 1 and lines[0].endswith(f'reverberator job {r_job.job_name} VAULT WRITE ERROR: disk {disk_of(on[a])} failed a sync '
+		f'of the folder {on[a]} ({error})'), lines
+
+
+@pytest.mark.unit
+def test_the_054_prunes_marker_flush_with_a_disk_out_keeps_the_oldest(tmp_path, v054, fake_pool, monkeypatch, capsys):
+	# FAILS: 0.55.8's marker flush read the list with b out, flushed a's folder alone, and the prune went on: the oldest version removed.
+	# The 0.54 layout's prune (decrement_stepper(), reached through prune_oldest() without on_tree, as the conversion reaches it) is the
+	# one that writes a marker; on a pool it makes it, and flushes the job vault's folder for its name, before the walk. b out at that
+	# flush (armed by its caller, write_prune_marker, so make_secret()'s flush before it does not take it): the marker made is removed,
+	# the oldest kept with its FAILED line, then PoolNotReady with the pool's text, as a flush of the disks does (flush_disks())
+	from tests.test_migration import SMALL
+	job = create_job(str(tmp_path))
+	v054.build(job, SMALL, keep_n_versions=9)
+	_, b = pool_vault(job, fake_pool)
+	versions = committed_versions(job)
+	info = rv.get_vault_info(job.job_vault)
+	out = out_during(monkeypatch, fake_pool, job.vault, b, 'fsync_vault_folder', called_from('write_prune_marker'))
+	capsys.readouterr()
+	with vault_unit(job.job_vault):
+		salt = rv.vault_prune_salt(job.job_vault, job.job_name)
+		with pytest.raises(rv.PoolNotReady) as failure:
+			rv.prune_oldest(info.vault_info_dict, job.job_name, job.monitor, [], monitor_paths=rv.recorded_monitor_paths(job.job_vault), prune_salt=salt)
+	assert out and failure.value.reason == record_text(job.vault, b)
+	assert committed_versions(job) == versions and os.path.isdir(versions[0])
+	assert not os.path.lexists(os.path.join(job.job_vault, rv.PRUNE_MARKER_FILE_NAME))
+	assert next(iter(info.vault_info_dict)) == rv.vault_version_number(os.path.basename(versions[0]))
+	assert (f'reverberator job {job.job_name} FAILED: cannot remove {versions[0]}, as {record_text(job.vault, b)}; it is kept, and the vault '
+		'keeps growing') in capsys.readouterr().out
+
+
+@pytest.mark.unit
+def test_the_054_marker_and_secret_with_a_disk_out(tmp_path, v054, fake_pool, monkeypatch, capsys):
+	# FAILS: 0.55.8 sees no disk out at either flush: the marker made stays, and the secret is made with no warning. b out of the list,
+	# still mounted, at the marker's flush: write_prune_marker() removes the marker it made and raises PoolNotReady; at the secret's
+	# flush: vault_prune_salt() warns with the pool's text and returns the secret, whose file is whole and synced (each armed by its caller)
+	from tests.test_migration import SMALL
+	job = create_job(str(tmp_path))
+	v054.build(job, SMALL, keep_n_versions=9)
+	_, b = pool_vault(job, fake_pool)
+	assert rv.pool_problem(job.job_vault) is None
+	marker = os.path.join(job.job_vault, rv.PRUNE_MARKER_FILE_NAME)
+	out = out_during(monkeypatch, fake_pool, job.vault, b, 'fsync_vault_folder', called_from('write_prune_marker'))
+	with pytest.raises(rv.PoolNotReady) as failure:
+		rv.write_prune_marker(job.job_vault, os.path.basename(committed_versions(job)[0]))
+	assert out and failure.value.reason == record_text(job.vault, b) and not os.path.lexists(marker)
+	secret_file = os.path.join(job.job_vault, rv.PRUNE_SALT_FILE_NAME)
+	with contextlib.suppress(FileNotFoundError):
+		os.remove(secret_file)
+	out = out_during(monkeypatch, fake_pool, job.vault, b, 'fsync_vault_folder', called_from('make_secret'))
+	capsys.readouterr()
+	secret = rv.vault_prune_salt(job.job_vault, job.job_name)
+	assert out and secret is not None and len(secret) == rv.PRUNE_SALT_BYTES and read_bytes(secret_file) == secret
+	assert (f"The vault's secret for pruning's temp names was made in {secret_file}, but {job.job_vault} cannot be synced: "
+		f'{record_text(job.vault, b)}') in capsys.readouterr().out
+
+
+@pytest.mark.unit
+def test_the_restore_markers_flush_asks_no_pool_look(tmp_path, fake_pool, monkeypatch):
+	# pin: a restore's marker is written in its target, which is no job vault and has no unit: its flush (fsync_target_folder(), 0.55.8's
+	# body) reads the pool's list alone, with no look at the pool and no record. With b out of the list (the record knowing b) the marker
+	# is written, the folder flushed on a; with b listed and holding no folder at the marker's place, b is passed over by its absence
+	pool = str(tmp_path / 'pool')
+	a, b = fake_pool.add(pool, ['a', 'b'])
+	for place in (pool, a, b):
+		os.makedirs(os.path.join(place, 'out', 'target'))
+	target = os.path.join(pool, 'out', 'target')
+	assert rv.pool_problem(target) is None
+	looks = []
+	real_look = rv.pool_look
+	monkeypatch.setattr(rv, 'pool_look', lambda *args, **kwargs: looks.append(args) or real_look(*args, **kwargs))
+	folders = recording_folder_fsyncs(monkeypatch)
+	version = rv.KeptVersion(0, '/v/V0', 'V0', 0.0, 1, 1, '/v/V0.nsv')
+	fake_pool.leave(pool, b)
+	marker = rv.write_restore_marker(target, 'job', 'd', version, new=True)
+	assert os.path.isfile(marker) and looks == []
+	assert folders == [os.path.join(a, 'out', 'target'), os.path.join(a, 'out')]
+	fake_pool.come_back(pool, b)
+	shutil.rmtree(os.path.join(b, 'out', 'target'))
+	del folders[:]
+	rv.write_restore_marker(target, 'job', 'd', version)
+	assert looks == [] and folders == [os.path.join(a, 'out', 'target'), os.path.join(b, 'out', 'target')]
+
+
+@pytest.mark.unit
+def test_the_flush_finds_its_unit_for_a_vault_path_spelled_with_a_double_slash(r_job, fake_pool, monkeypatch):
+	# FAILS: 0.55.8's flush asks no look at the pool. The flush inside a batch finds the batch's unit by vault_unit_key(), which makes the
+	# path absolute and normal as the unit's key is, so a Vault Path spelled with a double slash asks the pool's check with the state the
+	# step's guard took (the unit's since), never a fresh look that would not compare the disks with the step's start
+	pool_vault(r_job, fake_pool)
+	base(r_job)
+	looks = []
+	real_look = rv.pool_look
+	def look(path, since=None, *args, **kwargs):
+		if sys._getframe(1).f_code.co_name == 'fsync_vault_folder':
+			looks.append((path, since))
+		return real_look(path, since, *args, **kwargs)
+	monkeypatch.setattr(rv, 'pool_look', look)
+	spelled = r_job._replace(vault=os.path.dirname(r_job.vault) + '//' + os.path.basename(r_job.vault))
+	backup_events(spelled, modify_big(r_job), **KEPT)
+	assert looks and any('//' in path for path, _ in looks), looks
+	assert all(since is not None and since.pool == os.path.realpath(r_job.vault) for _, since in looks), looks
 
 
 # ---- F2: a pool vault's handles open where the job vault is, so a job vault on a filesystem of its own on a branch (a mount

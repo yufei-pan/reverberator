@@ -122,6 +122,8 @@ def test_the_commit_is_refused_when_a_disk_drops_after_the_list_is_written(job, 
 	assert committed_versions(job) == [v0]
 	assert os.readlink(os.path.join(job.job_vault, 'current_version')) == os.path.basename(v0)
 	assert not [name for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
+	# the manifest's open flushes the job vault's folder through the pool's own check, which a disk still out fails: it is back
+	fake_pool.mount(a)
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
 		assert manifest.describes(v0)

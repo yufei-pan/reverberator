@@ -1186,6 +1186,59 @@ def test_a_branch_out_at_the_commits_flush_and_back_by_its_check_fails_the_batch
 		assert check_vault(job.job_vault, expected, set()) == []
 
 
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_branch_out_at_the_flush_after_the_swap_and_back_fails_the_batch(monkeypatch):
+	# FAILS: 0.55.8 commits (its flush read the list with the branch out and flushed the job vault's folder on the other alone, and the
+	# commit's check found the pool whole again). Spec 3 (round 0.55.9), the test VM: test_vault_units.py's
+	# test_a_disk_out_at_the_flush_after_the_swap_fails_the_batch_after_flushing_both on a real mergerfs pool (real_pool()'s, the job vault
+	# on it). A branch is taken out of the pool through mergerfs's control file for the flush of the job vault's folder after
+	# current_version moves, its disk still mounted, and put back as that flush ends, before the commit's check. The flush asks the pool's
+	# own check, whose record names it: the folder is flushed on both disks, and the batch fails with the record's text, its list still
+	# private; the next attempt's scan finishes the commit (finish_r_commit()), and every version reads as the tree it was taken from
+	# conftest stubs the helper that opens and uses the handles for every test; this one runs it, over conftest's syncfs stand-in
+	monkeypatch.setattr(rv, 'sync_vault_filesystems', REAL_SYNC_VAULT_FILESYSTEMS)
+	with real_pool() as root:
+		job = create_job(root)
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		branch = rv.read_pool_branches(job.vault)[1]
+		files = {f'f{i}.txt': past_inline(f'F{i}') for i in range(8)}
+		seed_monitor(job, {**files, 'd/a.txt': 'a0'})
+		run_backup(job, only_sync_attributes=False)
+		expected = {0: snapshot_tree(job.monitor)}
+		for name in files:
+			put_text(job.monitor, name, past_inline(f'G{name}'))
+		expected[1] = snapshot_tree(job.monitor)
+		real_swap, real_flush, swapped, out = rv.swap_current_version, rv.fsync_vault_folder, [], []
+		def swapping(job_vault, text):
+			swapped.append(text)
+			return real_swap(job_vault, text)
+		def flushing(*args, **kwargs):
+			if out or not swapped:
+				return real_flush(*args, **kwargs)
+			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + branch))
+			out.append(args)
+			try:
+				return real_flush(*args, **kwargs)
+			finally:
+				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + branch))
+		monkeypatch.setattr(rv, 'swap_current_version', swapping)
+		monkeypatch.setattr(rv, 'fsync_vault_folder', flushing)
+		with pytest.raises(rv.PoolNotReady) as failure:
+			backup_events(job, [(False, 'modify', name, None) for name in files])
+		# the record's text, written out: built by left_text(), the code under test, it would agree with any text
+		assert out == [(job.job_vault,)] and failure.value.reason == (f'disk {os.path.realpath(branch)} left pool {os.path.realpath(job.vault)}: '
+			'waiting for it to be listed again (mount the pool again if it was taken out for good)')
+		assert os.readlink(os.path.join(job.job_vault, 'current_version')) == swapped[0]
+		assert len(committed_versions(job)) == 1 and rv.read_pool_branches(job.vault)[-1] == branch
+		assert [name for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
+		monkeypatch.setattr(rv, 'swap_current_version', real_swap)
+		monkeypatch.setattr(rv, 'fsync_vault_folder', real_flush)
+		run_backup(job, only_sync_attributes=False, matched_since=time.time_ns())
+		assert [os.path.basename(path) for path in committed_versions(job)][1:] == swapped
+		assert check_vault(job.job_vault, expected, set()) == []
+
+
 @contextlib.contextmanager
 def surplus_pool(root, branch):
 	'''A mergerfs at root/p over the one branch given (a folder, or a link to one), with the options the pool tests run with: its mount point while the block runs.'''

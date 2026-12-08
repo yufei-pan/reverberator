@@ -281,7 +281,7 @@ def test_the_change_list_and_the_salt_are_flushed_through_the_helper(tmp_path, m
 	job_vault = str(tmp_path / 'job')
 	os.makedirs(job_vault)
 	flushed = []
-	monkeypatch.setattr(rv, 'fsync_vault_folder', flushed.append)
+	monkeypatch.setattr(rv, 'fsync_vault_folder', lambda path, **kwargs: flushed.append(path))
 	content = os.path.join(job_vault, 'V0--x.nsv')
 	rv.place_change_list(content, rv.prepare_change_list(content, []))
 	assert flushed == [job_vault]
