@@ -1532,13 +1532,15 @@ def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, p
 
 
 def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log_nothing_again(job, poll_fast, monkeypatch):
-	# FAILS: t and t/b, whose add_watch a stand-in fails with ENOSPC (the watch limit), and t/u, whose listing fails (a stand-in, EIO), are left
-	# unwatched by the start's walk, each with its lines. A take tries t, refused, quietly. Once the stand-in lets t alone (the limit lifted in
-	# part), the next take watches t and walks it: t/b, still refused, and t/u, still failing, stay unwatched with no line again, and the read
-	# time stays unpublished; once it lets t/b, a later take watches t/b. On 8296162 t's refused try forgot t/b and t/u from unwatched before
-	# its own watch failed, so t's walk logs t/b's 'Failed to add watch' and t/u's 'Error scanning' and 'Not watching unreadable folder' again
-	seed_monitor(job, {'a.txt': 'a', 't/x.txt': 'x', 't/b/y.txt': 'y', 't/u/z.txt': 'z'})
-	t = os.path.join(job.monitor, 't')
+	# FAILS: t and t/b, whose add_watch a stand-in fails with ENOSPC (the watch limit), and t/u and t.x, whose listings fail (a stand-in, EIO),
+	# are left unwatched by the start's walk, each with its lines. A take looks at t.x, still failing, then tries t, refused, quietly. Once the
+	# stand-in lets t alone (the limit lifted in part), the next take watches t and walks it: t/b, still refused, and t/u, still failing, stay
+	# unwatched with no line again, and the read time stays unpublished; once it lets t/b, a later take watches t/b. On 8296162 t's refused
+	# try forgot t/b and t/u from unwatched before its own watch failed, so t's walk logs t/b's 'Failed to add watch' and t/u's 'Error
+	# scanning' and 'Not watching unreadable folder' again. t.x sorts between t and t/b in a plain sort: a grouping by sorted() alone, not
+	# with a / after each path, makes t/b and t/u tops of their own, out of t's walk's quiet, and t's walk logs their lines again
+	seed_monitor(job, {'a.txt': 'a', 't/x.txt': 'x', 't/b/y.txt': 'y', 't/u/z.txt': 'z', 't.x/w.txt': 'w'})
+	t, tx = os.path.join(job.monitor, 't'), os.path.join(job.monitor, 't.x')
 	b, u = os.path.join(t, 'b'), os.path.join(t, 'u')
 	refused, tries = {t, b}, []
 	real_add = rv.inotify_simple.INotify.add_watch
@@ -1551,12 +1553,14 @@ def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log
 		return real_add(self, path, mask)
 	monkeypatch.setattr(rv.inotify_simple.INotify, 'add_watch', add_watch)
 	_fail_open(monkeypatch, u)
+	_fail_open(monkeypatch, tx)
 	lines = _watcher_lines(monkeypatch)
 	def said(start, folder):
 		# the lines that begin with start and name folder, with or without its trailing /
 		return [message for message, _ in lines if message.startswith(start) and message[len(start):].split(': ')[0].rstrip('/') == folder]
 	def each_said_once():
-		for start, folder in (('Failed to add watch for ', t), ('Failed to add watch for ', b), ('Error scanning ', u), ('Not watching unreadable folder ', u)):
+		for start, folder in (('Failed to add watch for ', t), ('Failed to add watch for ', b), ('Error scanning ', u), ('Not watching unreadable folder ', u),
+				('Error scanning ', tx), ('Not watching unreadable folder ', tx)):
 			assert len(said(start, folder)) == 1, (start, folder, lines)
 	with _ready_watch(job) as (to_process, lock, flag):
 		# the start's walk tried t, then b in it; the ready wait's take tried t alone
@@ -1586,7 +1590,7 @@ def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log
 
 
 def test_a_walk_logs_no_line_for_a_folder_in_its_quiet_snapshot(tmp_path, monkeypatch):
-	# FAILS: rv.initializeFolderWatchers() takes no quiet on the base. A walk given quiet (what unwatched held under the folder at a retry's
+	# FAILS: rv.initializeFolderWatchers() takes no quiet on 3f5e755. A walk given quiet (what unwatched held under the folder at a retry's
 	# take) logs no 'Error scanning' or 'Not watching unreadable folder' line for u, whose listing fails (a stand-in, EIO), and no 'Failed to
 	# add watch' line for w, whose add_watch fails (ENOSPC), both in it, and leaves both unwatched; v, unreadable too and not in it, keeps its
 	# lines. 8296162 still logged 'Error scanning' for u (iter_tree_entries() took no quiet)
@@ -1620,12 +1624,14 @@ def test_a_monitored_root_through_a_link_whose_first_walk_failed_is_watched_at_a
 	# FAILS: the monitored folder, given through a link, whose first walk alone cannot list it (a stand-in, EIO): it keeps its watch, nothing in
 	# it is watched, and no read time publishes; a take while it still fails looks at it (following the link) and walks nothing. Once it lists,
 	# at a later take it is walked following the link, its folders watched (a write in s raises its create, at s's path through the link), and
-	# a full comparison of it is queued; the read time publishes. 0.55.8 never walks it again
+	# a full comparison of it is queued; the read time publishes. 0.55.8 never walks it again. The take's walk finds the root's watch held, kept
+	# from the first walk, and logs no 'Adding watch for' line: the start's is the only one (0194c36 logged a second, nothing added)
 	from tests.test_io_errors import _listing_fails
 	seed_monitor(job, {'a.txt': 'a', 's/x.txt': 'x'})
 	link = str(tmp_path / 'monitor-link')
 	os.symlink(job.monitor, link)
 	listing = _listing_fails(monkeypatch, link)
+	lines = _watcher_lines(monkeypatch)
 	to_process, lock, flag = rv.ChangeEventQueue(link), threading.Lock(), threading.Event()
 	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=link, to_process=to_process, to_process_lock=lock,
 		to_process_flag=flag, irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0.2), daemon=True)
@@ -1660,6 +1666,7 @@ def test_a_monitored_root_through_a_link_whose_first_walk_failed_is_watched_at_a
 			f.write('a later change')
 		wait_until(lambda: _has_create(to_process, lock, late), timeout=3, message='s is not watched')
 		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+		assert [message for message, _ in lines if message.startswith('Adding watch for ')] == [f'Adding watch for {link}']
 	finally:
 		rv.GREEN_LIGHT.clear()
 		thread.join(timeout=2)
@@ -1716,11 +1723,12 @@ def test_an_unwatched_folder_replaced_by_a_file_leaves_unwatched_with_no_walk(jo
 	assert d not in walks
 
 
-def test_an_unwatched_folder_whose_parent_became_a_link_is_not_looked_at_or_walked_through_it(job, tmp_path, poll_fast, monkeypatch):
+def test_an_unwatched_folder_whose_parent_became_a_link_is_not_walked_through_it(job, tmp_path, poll_fast, monkeypatch):
 	# FAILS: d/u, left unwatched by the start's walk (its listing fails, a stand-in), and d, moved out of the tree and replaced by a link to a
-	# folder outside it that holds a readable u, in the read in which the watcher meets a take: the retry finds a link on the way to d/u
-	# (through_link()) and forgets d/u with no look, no walk and no scan, so nothing of the outside folder is watched or compared; the read
-	# time publishes. On 8296162 the look and the walk go through the link: the outside u is watched at d/u's path, and a scan of d/u queued
+	# folder outside it that holds a readable u, in the read in which the watcher meets a take: d/u's look reads through the link, quietly,
+	# and the link check after it (through_link()) finds the link, so d/u is forgotten with no walk and no scan, and nothing of the outside
+	# folder is watched or compared; the read time publishes. On 8296162 the walk goes through the link too: the outside u is watched at d/u's
+	# path, and a scan of d/u queued
 	seed_monitor(job, {'a.txt': 'a', 'd/u/x.txt': 'x'})
 	d = os.path.join(job.monitor, 'd')
 	u = os.path.join(d, 'u')
@@ -1749,9 +1757,48 @@ def test_an_unwatched_folder_whose_parent_became_a_link_is_not_looked_at_or_walk
 				to_process.take()
 		_in_one_read(monkeypatch, swap_and_take)
 		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
-	assert looks == [u]
 	assert u not in walks
 	assert [(event, path) for event, path in appended if event in ('scan', 'full_scan')] == []
+
+
+def test_an_unwatched_folder_whose_parent_becomes_a_link_during_an_earlier_ones_walk_is_not_walked_through_it(job, tmp_path, poll_fast, monkeypatch):
+	# FAILS: P/a and P/b, left unwatched by the start's walk (their listings fail, stand-ins), both read at a later take, which tries a first;
+	# a stand-in around a's walk, once the walk is done, moves P out of the tree and puts in its place a link to a folder outside it that holds
+	# a readable b. b's look reads through the link, and the link check after it, with a realpath of b's own, finds the link: b is forgotten
+	# with no walk and no scan, so nothing of the outside folder is watched or compared. On 0194c36 the check came before each look, from one
+	# realpath of P for the whole take, read at a's check before a's walk: b passed it, the outside b was walked at P/b's path, and its scan
+	# queued
+	seed_monitor(job, {'x.txt': 'x', 'P/a/y.txt': 'y', 'P/b/z.txt': 'z'})
+	P = os.path.join(job.monitor, 'P')
+	a, b = os.path.join(P, 'a'), os.path.join(P, 'b')
+	outside = str(tmp_path / 'outside')
+	os.makedirs(os.path.join(outside, 'b', 'sub'))
+	with open(os.path.join(outside, 'b', 'secret.txt'), 'w') as f:
+		f.write('not in the tree')
+	stops = [_fail_open(monkeypatch, folder) for folder in (a, b)]
+	swapped = []
+	real_walk = rv.initializeFolderWatchers
+	def initializeFolderWatchers(inotify_obj, path, *args, **kwargs):
+		result = real_walk(inotify_obj, path, *args, **kwargs)
+		if path.rstrip('/') == a and not swapped:
+			os.rename(P, str(tmp_path / 'aside'))
+			os.symlink(outside, P)
+			swapped.append(path)
+		return result
+	monkeypatch.setattr(rv, 'initializeFolderWatchers', initializeFolderWatchers)
+	walks = _walks(monkeypatch)
+	appended = _appended(monkeypatch)
+	with _ready_watch(job) as (to_process, lock, flag):
+		_wait_watch_ready(job, to_process, lock)
+		# the stand-ins were reached: a and b are unwatched
+		assert not _published(to_process, lock)
+		for stop in stops:
+			stop()
+		_takes(job, to_process, lock, flag, 1)
+		assert swapped, 'the take did not walk a'
+		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+	assert a in walks and b not in walks
+	assert [(event, path) for event, path in appended if event in ('scan', 'full_scan')] == [('scan', a)]
 
 
 def test_with_nothing_unwatched_a_take_looks_at_nothing(job, poll_fast, monkeypatch):

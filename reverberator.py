@@ -3163,8 +3163,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		if path_norm == root_norm:
 			return False
 		want = root_real.rstrip('/') + path_norm[len(root_norm.rstrip('/')):]
-		# the probe found a folder at the last name (IN_ONLYDIR with IN_DONT_FOLLOW), so only the folders above it can be
-		# links: one realpath for each parent, shared by the probes given the same reals
+		# the probe found a folder at the last name (IN_ONLYDIR with IN_DONT_FOLLOW), or a retry's look did (its lstat), so
+		# only the folders above it can be links: one realpath for each parent, shared by the probes given the same reals
 		parent, _, name = path_norm.rpartition('/')
 		real = reals.get(parent)
 		if real is None:
@@ -3322,18 +3322,19 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		'''
 		At a take, each topmost folder of unwatched, in sorted order (a / after each path), is looked at again, quietly
 		( quiet_look(); the monitored root following a link, as the start's walk does ), with one listings dict for the take, so
-		a parent's listing is read once. One with a link on the way to it (a folder above it swapped for one, through_link()) is
-		taken as now a link: its look and its walk would go through the link, out of the tree. One still failing stays, quietly,
-		and the next is tried. One gone, or now a file or a link, leaves unwatched; the monitored root stays, as its own watch's
-		events tell what became of it. One that reads is walked as an inner mount that came back is, given what unwatched holds
-		at and under it ( initializeFolderWatchers()'s quiet: the walk forgets those alone, and logs no failure of theirs ), and,
-		once it is watched, its scan is queued after its watches (the monitored root's a full comparison). One still unwatched
-		after its walk (its own watch failed, at the watch limit say) keeps what was unwatched under it, which the walk forgot
-		before its watch failed, and ends the take's tries: while the limit holds, a take makes one look and one add_watch.
+		a parent's listing is read once. One still failing stays, quietly, and the next is tried. One gone, or now a file or a
+		link, leaves unwatched; the monitored root stays, as its own watch's events tell what became of it. One that reads with
+		a link on the way to it (a folder above it swapped for one, through_link(), asked then, with a realpath of its own, so
+		no earlier top's answer stands for it) is taken as now a link too: its look went through the link, out of the tree, and
+		its walk would. One that reads is walked as an inner mount that came back is, given what unwatched holds at and under it
+		( initializeFolderWatchers()'s quiet: the walk forgets those alone, and logs no failure of theirs ), and, once it is
+		watched, its scan is queued after its watches (the monitored root's a full comparison). One still unwatched after its
+		walk (its own watch failed, at the watch limit say) keeps what was unwatched under it, which the walk forgot before its
+		watch failed, and ends the take's tries: while the limit holds, a take looks at each top up to the first that reads
+		(whose look is its one listing) and makes one add_watch.
 		Returns how many scans it queued.
 		'''
 		listings = {}
-		reals = {}
 		queued = 0
 		# the topmost ones, each with what unwatched holds at and under it, from one pass over the set at the take: the tops
 		# are disjoint, so a walk or a forget of one changes nothing under another, and none of them passes over the whole set
@@ -3348,7 +3349,10 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			under.append(folder)
 		for folder, under in tops.items():
 			is_root = folder == root_norm
-			look = 'other' if through_link(folder, reals) else quiet_look(folder, follow=is_root, listings=listings)
+			look = quiet_look(folder, follow=is_root, listings=listings)
+			if look == 'folder' and through_link(folder, {}):
+				# a realpath of its own, read after its look: a swap above it between here and its walk's opens is the window left
+				look = 'other'
 			if look in ('failing', 'refused'):
 				continue
 			if look != 'folder':
@@ -3762,7 +3766,8 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	monitor_path at the retry's take: the walk forgets those, looking through quiet in unwatched's place, and a folder in it,
 	which logged its lines when it was left unwatched, logs no 'Failed to add watch', 'Error scanning' ( iter_tree_entries()'s
 	quiet ) or 'Not watching unreadable folder' line now; and when monitor_path is in it, its 'Adding watch for' line comes
-	once its own watch is added, so a folder whose own watch keeps failing logs nothing at each take.
+	only once this walk adds its own watch, so a folder whose own watch keeps failing, or one whose watch is held already (a
+	walk's root that could not be listed keeps it), logs none at each take.
 	'''
 	if not os.path.exists(monitor_path):
 		return -1
@@ -3811,7 +3816,8 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	parentWatchDescriptor = watch(monitor_path, follow=follow_root)
 	if parentWatchDescriptor is None:
 		return -1
-	if retried:
+	if retried and parentWatchDescriptor in added:
+		# not for one held already: the root of a walk that could not list it keeps its watch, and stays unwatched
 		watcherTeeLogToTl(monitor_path,f'Adding watch for {monitor_path}')
 	rel_base = '' if skip_list is None else skip_list.folder_rel(monitor_path)
 	errors = []
@@ -3976,14 +3982,13 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 	entries as it goes: renaming into a folder still being read can make the listing skip an entry (through mergerfs
 	the entry can move to another branch).
 	skip(rel_path) -> bool leaves an entry out; a skipped folder is not descended into.
-	A folder that cannot be read is logged (but for one in quiet: normalized paths the watcher's retry found unwatched,
-	whose line came when it was left so, initializeFolderWatchers()), and (its rel_prefix, error) is appended to errors
-	when given: its entries are missing from the walk, which is not the same as being deleted. The walk root reports
-	rel_prefix as given. A
-	folder gone when the walk reaches it (made and removed while the walk passed, as git or a build does, or replaced by a
-	link or a file) is a race its delete event or the next full comparison covers, so it gets one info line, at every
-	level, the walk root's too, and is appended as a FolderGone. Its open tells it: ENOTDIR or ELOOP from an open that does
-	not follow a link (a link or a file took its place; its parent is not asked), or ENOENT (or ENOTDIR at a root opened
+	A folder that cannot be read is logged (but for one in quiet: normalized paths the watcher's retry found unwatched, whose
+	line came when it was left so, initializeFolderWatchers()), and (its rel_prefix, error) is appended to errors when given:
+	its entries are missing from the walk, which is not the same as being deleted. The walk root reports rel_prefix as given.
+	A folder gone when the walk reaches it (made and removed while the walk passed, as git or a build does, or replaced by a
+	link or a file) is a race its delete event or the next full comparison covers, so it gets one info line, at every level,
+	the walk root's too, and is appended as a FolderGone. Its open tells it: ENOTDIR or ELOOP from an open that does not
+	follow a link (a link or a file took its place; its parent is not asked), or ENOENT (or ENOTDIR at a root opened
 	following a link) with its parent no longer listing it (folder_gone() for the walk root). Below the root a folder whose
 	open answers ENOENT is gone at once when the names kept from its parent's last such listing lack it, and is set aside
 	when they still hold it or the parent has had no such listing yet. The folders set aside in one parent are judged

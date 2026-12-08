@@ -345,12 +345,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   comparison does); on a mergerfs pool, for an inner mount that an empty copy of its folder on another disk keeps paused (a
   NOT BACKED UP line names the copy when the pool shows entries in it), until that copy is removed or given files of its
   own. Files written in an unwatched folder wait for the first backup after it reads and can be watched, and the scan that
-  follows, or the next full comparison. A folder whose watch keeps failing (at the inotify watch limit) is listed whole at
-  every backup, the watcher reading no events meanwhile, so on a very large folder (hundreds of thousands of entries, or
-  over NFS) the kernel's event queue can overflow, which brings a full comparison. Nothing is lost while the path can be
-  read again; a path unreadable for good (a file under a folder a daemon not running as root cannot search, a folder on a
-  FUSE or NFS mount that refuses root) holds the matched time for good, and what a backup could not read under it stays out
-  of the versions, each named by an UNREADABLE line (the file's, or that of the folder that could not be listed).
+  follows, or the next full comparison. While the inotify watch limit holds, the first folder whose watch fails at that
+  limit (in name order) is listed whole at each backup and the others are not looked at, the watcher reading no events
+  meanwhile, so on a very large folder (hundreds of thousands of entries, or over NFS) the kernel's event queue can
+  overflow, which brings a full comparison. Nothing is lost while the path can be read again; a path unreadable for good (a
+  file under a folder a daemon not running as root cannot search, a folder on a FUSE or NFS mount that refuses root) holds
+  the matched time for good, and what a backup could not read under it stays out of the versions (the vault keeps what it
+  holds of it), each named by an UNREADABLE line (the file's, or that of the folder that could not be listed).
 - **Why:** the matched time claims the whole tree; a time per subtree would add parts for a cost-only case. An unwatched
   folder is looked at again at each backup, not on a timer of the watcher's own, which would cost 1,440 looks a day (at
   60 s) for each folder unreadable for good on a tree that changes nothing; the look at each backup costs nothing on an
