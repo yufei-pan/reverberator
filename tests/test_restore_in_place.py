@@ -154,8 +154,8 @@ def test_a_file_restore_in_place_stopped_during_its_copy_leaves_no_partial_file(
 	# gone from the monitored folder first: a new restore, which moves nothing aside
 	os.remove(path)
 	held = tree(job.monitor)
-	sent = stopped_during_its_copy(monkeypatch, job.monitor, 'SIGINT')
-	code, stdout, err = restore(tmp_path, capsys, path, '--in-place', '--version', '0')
+	with stopped_during_its_copy(monkeypatch, job.monitor, 'SIGINT') as sent:
+		code, stdout, err = restore(tmp_path, capsys, path, '--in-place', '--version', '0')
 	assert (code, stdout, err) == (rv.EXIT_COMMAND_FAILED, '', 'Interrupted\n')
 	assert sent == ['SIGINT']
 	assert partial_files(job.monitor) == []

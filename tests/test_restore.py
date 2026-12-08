@@ -1,3 +1,4 @@
+import contextlib
 import ctypes
 import errno
 import io
@@ -643,11 +644,14 @@ def test_restore_stops_cleanly_on_a_signal(job, tmp_path, capsys, monkeypatch):
 	assert stat.S_IMODE(os.lstat(os.path.join(out, 'monitor')).st_mode) == 0o700
 
 
+@contextlib.contextmanager
 def stopped_during_its_copy(monkeypatch, folder, stop):
 	'''
-	A file restore into folder whose copy keeps running once its partial file is written (the real cp, then exec sleep 30), stopped
-	from AsyncExecutor.wait once that partial file is there: stop, a signal's name, sent to this process, or 'error', a RuntimeError
-	raised there. Once only, as stop_copies() waits again before its discard. The list of stops sent, for the test to assert.
+	A file restore into folder, run in the block, whose copy keeps running once its partial file is written (the real cp, then exec sleep
+	30), stopped from AsyncExecutor.wait once that partial file is there: stop, a signal's name, sent to this process, or 'error', a
+	RuntimeError raised there. Once only, as stop_copies() waits again before its discard. Yields the list of stops sent, for the test to
+	assert. The signal is at its default (SIG_DFL) for the block, and put back after: one ignored when pytest started (nohup leaves SIGHUP
+	so, a background job of a shell with no job control SIGINT) the restore keeps ignored, and it would stop nothing.
 	'''
 	copy_command = rv.copy_command
 	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', '"$@" && exec sleep 30', 'sh', *copy_command(source, dest)])
@@ -663,7 +667,15 @@ def stopped_during_its_copy(monkeypatch, folder, stop):
 			time.sleep(0.05)
 		return wait(self, *args, **kwargs)
 	monkeypatch.setattr(rv.multiCMD.AsyncExecutor, 'wait', stopping_wait)
-	return sent
+	if stop == 'error':
+		yield sent
+		return
+	sig = getattr(signal, stop)
+	before = signal.signal(sig, signal.SIG_DFL)
+	try:
+		yield sent
+	finally:
+		signal.signal(sig, before)
 
 
 @pytest.mark.parametrize('stop', ['SIGINT', 'SIGTERM', 'SIGHUP', 'error'])
@@ -673,21 +685,22 @@ def test_a_file_restore_stopped_during_its_copy_leaves_no_partial_file(job, tmp_
 	seed_monitor(job, {'a.txt': 'x' * 100_000})
 	run_backup(job)
 	write_rule(job)
-	handlers = {sig: signal.getsignal(sig) for sig in rv.RESTORE_STOP_SIGNALS}
 	out = destination(tmp_path)
-	sent = stopped_during_its_copy(monkeypatch, out, stop)
-	if stop == 'error':
-		# run_command() catches only CommandError and KeyboardInterrupt: anything else raises out of it
-		with pytest.raises(RuntimeError, match='stand-in error'):
-			restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
-	else:
-		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
-		assert (code, stdout, err) == (rv.EXIT_COMMAND_FAILED, '', 'Interrupted\n')
+	with stopped_during_its_copy(monkeypatch, out, stop) as sent:
+		# what the restore finds, the stop's signal at its default
+		handlers = {sig: signal.getsignal(sig) for sig in rv.RESTORE_STOP_SIGNALS}
+		if stop == 'error':
+			# run_command() catches only CommandError and KeyboardInterrupt: anything else raises out of it
+			with pytest.raises(RuntimeError, match='stand-in error'):
+				restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+		else:
+			code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+			assert (code, stdout, err) == (rv.EXIT_COMMAND_FAILED, '', 'Interrupted\n')
+		assert {sig: signal.getsignal(sig) for sig in handlers} == handlers
 	assert sent == [stop]
 	assert partial_files(out) == []
 	# nothing is put in the target's place either
 	assert os.listdir(out) == []
-	assert {sig: signal.getsignal(sig) for sig in handlers} == handlers
 
 
 def test_a_signal_ignored_at_the_start_stays_ignored_for_the_restore(job, tmp_path, capsys, monkeypatch):

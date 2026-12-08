@@ -31,7 +31,7 @@ from tests.scratch_images import LoopImage, needs_f2fs, needs_mount, SCRATCH, Sc
 from tests.test_r_sizes import assert_sizes, Run
 from tests.test_migration import cli_differences, expected, folders_of, migrate, plain_links, SMALL
 from tests.test_tree_writer import a_vault, V1, V2
-from tests.vault_oracle import check_vault, read_view, recorded_design_r, snapshot_tree, version_number
+from tests.vault_oracle import check_vault, read_view, recorded_design_r, snapshot_tree, VERSION_LIST, version_number
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')
 
@@ -1097,10 +1097,12 @@ def backuper_on(job):
 def moves_across_the_disks(job, pool, split=True):
 	'''
 	On the pool (exdev_pool(), epmfs), the split layout with moved.bin beside kept.bin in V0 (so on the old copy's disk), then the backuper started
-	and a folder d committed in its first batch (V1), which epmfs makes on the other disk alone; then, in the monitored folder, the two moves
-	spec 1 names: a cross-disk move (kept.bin renamed into d, a folder only the other disk holds) and a move into a new folder (moved.bin into n,
-	made with it), whose events are not queued yet. split False: the layout's V0 alone, for a pool whose create policy keeps no path, where d may
-	land on either disk. SimpleNamespace(layout, run, events), the layout's expected holding V1's and the moves' trees (2).
+	and a folder d committed in its first batch (V1), which epmfs makes on the other disk alone, while V1's kept.bin and moved.bin (V0's files,
+	handed over) stay on the old copy's disk alone; then two moves in the monitored folder, whose events are not queued yet: kept.bin into d, and
+	moved.bin into n, a new folder made with it. The monitored folder is off the pool, so those are plain renames: what crosses the disks is the
+	batch's writes in the vault, the two moves spec 1 names, kept.bin's copy moved into d (a cross-disk move) and moved.bin's into n, which
+	epmfs makes on the other disk alone (a move into a new folder). split False: the layout's V0 alone, for a pool whose create policy keeps no
+	path, where d may land on either disk. SimpleNamespace(layout, run, events), the layout's expected holding V1's and the moves' trees (2).
 	'''
 	put_text(job.monitor, 'moved.bin', past_inline('MB'))
 	layout = (split_layout if split else kept_on_the_fuller_disk)(job, pool.branches)
@@ -1114,6 +1116,9 @@ def moves_across_the_disks(job, pool, split=True):
 		v1 = os.path.basename(committed_versions(job)[1])
 		if split:
 			assert [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, v1, 'd'))] == [layout.new]
+			# the moves' sources: the hand-over renamed V0's tree to V1's name, moving no file
+			for name in ('kept.bin', 'moved.bin'):
+				assert [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, v1, name))] == [layout.old], name
 		os.rename(os.path.join(job.monitor, 'kept.bin'), os.path.join(job.monitor, 'd', 'kept.bin'))
 		os.mkdir(os.path.join(job.monitor, 'n'))
 		os.rename(os.path.join(job.monitor, 'moved.bin'), os.path.join(job.monitor, 'n', 'moved.bin'))
@@ -1126,14 +1131,27 @@ def moves_across_the_disks(job, pool, split=True):
 	return SimpleNamespace(layout=layout, run=run, events=events)
 
 
+def committed_on_disks(job, branches):
+	'''The names committed_versions() finds for job, read on its pool's disks (branches) directly, so with the pool off too: the pool shows their union.'''
+	names = set()
+	for branch in branches:
+		if os.path.isdir(on_branch(job, branch)):
+			names.update(os.listdir(on_branch(job, branch)))
+	return sorted({match[1] for match in map(VERSION_LIST.fullmatch, names) if match is not None} & names)
+
+
 def moves_copied(job, pool, layout, number=2):
 	'''The vault after the moves' version (number) committed: what is wrong with it, as lines (empty: right).'''
 	version = os.path.basename(committed_versions(job)[number])
 	wrong = check_vault(job.job_vault, layout.expected, set()) + view_truth.wrong_lists(job.job_vault)
+	# each copy on the other disk alone, as the moves' sources are on the old copy's disk alone (moves_across_the_disks()): d was there alone
+	# at V1, and n, which the batch made, is too, so both moves crossed the disks
 	for rels in (('d', 'kept.bin'), ('n', 'moved.bin')):
-		if not os.path.isfile(on_branch(job, layout.new, version, *rels)):
-			wrong.append(f'{"/".join(rels)} not copied onto the other disk')
-	# what a symlink mode's rename across the disks leaves (spec 1): nothing
+		held = [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, version, *rels))]
+		if held != [layout.new] or not os.path.isfile(on_branch(job, layout.new, version, *rels)):
+			wrong.append(f'{"/".join(rels)} not copied onto the other disk alone: on {held}')
+	# a symlink mode's rename across the disks leaves its source in .mergerfs_rename_exdev/ for good (spec 1): set back before the batch's
+	# writes, the folder is empty after the set-back, or not there
 	for branch in pool.branches:
 		hidden = os.path.join(branch, '.mergerfs_rename_exdev')
 		if os.path.lexists(hidden) and os.listdir(hidden):
@@ -1183,6 +1201,15 @@ def test_a_symlink_mode_gone_with_a_remount_lets_the_job_go_on(capsys, monkeypat
 	with exdev_pool(EPMFS_OPTIONS) as pool:
 		write_fstab(pool.vault)
 		job = create_job(pool.root)
+		# the job vault's wait's polls: what each found missing (vault_disk_problem()), None when nothing
+		polls = []
+		real_problem = rv.vault_disk_problem
+		def vault_disk_problem(path, *args, **kwargs):
+			problem = real_problem(path, *args, **kwargs)
+			if path == job.job_vault:
+				polls.append(problem)
+			return problem
+		monkeypatch.setattr(rv, 'vault_disk_problem', vault_disk_problem)
 		moved = moves_across_the_disks(job, pool)
 		try:
 			set_pool_option(pool.vault, 'link-exdev', 'rel-symlink')
@@ -1191,7 +1218,15 @@ def test_a_symlink_mode_gone_with_a_remount_lets_the_job_go_on(capsys, monkeypat
 			wait_until(lambda: marker in output() or pool_answers(pool.vault) is not None, timeout=60, message='no waiting marker')
 			assert pool_answers(pool.vault) is None, 'the pool aborted'
 			assert marker in output() and len(committed_versions(job)) == 2
+			committed = committed_on_disks(job, pool.branches)
+			assert committed == sorted(os.path.basename(path) for path in committed_versions(job))
 			pool.unmount()
+			# while the pool is off, the wait is for it to be mounted: three of its polls (poll_fast's 0.05 s), so at least two begun after the
+			# unmount, make nothing under the bare mount point and commit nothing (read on the disks)
+			seen = len(polls)
+			wait_until(lambda: len(polls) >= seen + 3, timeout=10, message='the wait did not poll while the pool was off')
+			assert polls[-1] is not None, 'the wait found the pool there while it was off'
+			assert not os.path.lexists(job.job_vault) and committed_on_disks(job, pool.branches) == committed
 			pool.mount(EPMFS_OPTIONS)
 			assert os.getxattr(os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.link-exdev') == b'passthrough'
 			wait_for_committed_count(job, 3, timeout=60)
@@ -1248,17 +1283,19 @@ def test_the_create_policy_reads_one_name(policy):
 
 @pytest.mark.privileged
 @needs_mergerfs
-def test_ignorepponrename_true_keeps_a_symlink_mode_from_aborting(capsys, monkeypatch, poll_fast):
+@pytest.mark.parametrize('option', ['link-exdev', 'rename-exdev'])
+def test_ignorepponrename_true_keeps_a_symlink_mode_from_aborting(option, capsys, monkeypatch, poll_fast):
 	# pin: mergerfs's own behaviour, on 0.55.8 and now (which does not wait there): with ignorepponrename true (a mount option) under epmfs and
-	# link-exdev=rel-symlink, a cross-disk move and a move into a new folder do not abort the pool (Step 0 on 2.42.0): the job goes on, the batch
-	# commits, check_vault() right
+	# option at rel-symlink, a cross-disk move and a move into a new folder do not abort the pool: the job goes on, the batch commits,
+	# check_vault() right. link-exdev's is Step 0's on 2.42.0 (P4: the link and the rename went to their source's disk, making the folder
+	# there); rename-exdev's rests on that route, which never reaches mergerfs's exdev handling, as P4 set link-exdev alone: this run shows it
 	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
 	output = Captured(capsys)
 	with exdev_pool(f'{EPMFS_OPTIONS},ignorepponrename=true') as pool:
 		job = create_job(pool.root)
 		moved = moves_across_the_disks(job, pool)
 		try:
-			set_pool_option(pool.vault, 'link-exdev', 'rel-symlink')
+			set_pool_option(pool.vault, option, 'rel-symlink')
 			moved.run.queue(*moved.events)
 			wait_for_committed_count(job, 3, timeout=60)
 			assert pool_answers(pool.vault) is None and 'FAILED: waiting' not in output()
@@ -1758,7 +1795,8 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch):
 	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [1, 2]
 	rv.get_vault_info(job.job_vault)
 	staging = rv.staging_path(job.job_vault)
-	assert [line for line in lines if 'Cannot remove' in line] == [] and os.listdir(staging) == []
+	# no line naming staging (as the scan's container tests check), nor one of the prune's own that does not (its list's, its rename's)
+	assert [line for line in lines if staging in line or 'Cannot remove' in line] == [] and os.listdir(staging) == []
 	after = {disk: used_bytes(disk) for disk in disks}
 	assert after[holder] <= before[holder] - NEAR_LIMIT_BYTES + NEAR_LIMIT_SLACK, (before, after)
 	assert all(after[disk] <= before[disk] + NEAR_LIMIT_SLACK for disk in disks), (before, after)

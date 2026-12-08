@@ -1788,10 +1788,15 @@ def test_an_unwatched_folder_whose_parent_becomes_a_link_during_an_earlier_ones_
 	monkeypatch.setattr(rv, 'initializeFolderWatchers', initializeFolderWatchers)
 	walks = _walks(monkeypatch)
 	appended = _appended(monkeypatch)
+	lines = _watcher_lines(monkeypatch)
 	with _ready_watch(job) as (to_process, lock, flag):
 		_wait_watch_ready(job, to_process, lock)
-		# the stand-ins were reached: a and b are unwatched
+		# the stand-ins were reached: a and b are unwatched, each with one line of the start's walk; b's shows b unwatched, so that b is not
+		# walked below is the link check's doing
 		assert not _published(to_process, lock)
+		unreadable = 'Not watching unreadable folder '
+		said = sorted(message.split(': ')[0].rstrip('/') for message, _ in lines if message.startswith(unreadable))
+		assert said == [unreadable + a, unreadable + b], lines
 		for stop in stops:
 			stop()
 		_takes(job, to_process, lock, flag, 1)
