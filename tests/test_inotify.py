@@ -2096,8 +2096,9 @@ def test_a_root_removed_and_made_again_takes_the_lost_roots_way_once(job, poll_f
 		assert run.attempts == [1]
 
 
-# ---- round 0.55.9, spec section 14 (Task 10, C-n and C-q): after a lost root, each full comparison reads every entry's extended attributes,
-# with no matched-time cutoff, until a full comparison's commit moves the matched time
+# ---- round 0.55.9, spec section 14 (Task 10, C-n and C-q2): after a lost root, the backuper's next batch stores the matched time 0 (the void)
+# before it compares anything, so each comparison reads every entry's extended attributes, with no matched-time cutoff, until a full
+# comparison with nothing held commits its own time; stored, so a restart keeps it
 
 def _full_comparisons_ended(monkeypatch):
 	'''Whether each full comparison's do_backup() call (no entries, no touched scopes) committed, from now on, in the order they returned.'''
@@ -2176,11 +2177,12 @@ def test_a_lost_roots_comparison_reads_every_entrys_extended_attributes(job, tmp
 	# FAILS: C-n. The monitored path is a link to folder A (the job's folder); B is A's copy but for one user.* attribute of its x, set before
 	# the link is pointed at B; a change in A is backed up after that and before the pass (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), so the
 	# vault's matched time is past every ctime in B. plain: the comparison after the pass reads every entry's extended attributes, and its
-	# version holds B/x's attribute; its commit moved the matched time, so a full comparison after it reads none. mount_check_fails_once (a
-	# stand-in check_monitored_mount() failing that comparison once, as another disk's fingerprint fails it): the next attempt's start
-	# comparison holds it, and clears the mark the same way. matched_time_held (a file in B that cannot be read, so the commit carries the old
-	# matched time): the mark stays, and the next full comparison reads every entry's attributes again. 0.55.8 (and 1ef4a0b) reads the
-	# extended attributes only of entries whose ctime is past the matched time: the version lacks x's attribute
+	# version holds B/x's attribute; its commit recorded its own time over the void, so a full comparison after it reads none.
+	# mount_check_fails_once (a stand-in check_monitored_mount() failing that comparison once, as another disk's fingerprint fails it): the next
+	# attempt's start comparison holds it, and its commit records its own time the same way. matched_time_held (a file in B that cannot be
+	# read, so the commit holds the matched time): the void, carried onto its version, stays, and the next full comparison reads every entry's
+	# attributes again. 0.55.8 (and 1ef4a0b) reads the extended attributes only of entries whose ctime is past the matched time: the version
+	# lacks x's attribute
 	from tests.test_moves_then_changes import user_xattrs_or_skip
 	user_xattrs_or_skip(job.monitor)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
@@ -2222,24 +2224,25 @@ def test_a_lost_roots_comparison_reads_every_entrys_extended_attributes(job, tmp
 			assert ended == [True] and run.attempts == [1]
 		read.clear()
 		if then == 'matched_time_held':
-			# the commit carried the old matched time onto its version: the mark stays
-			assert _matched(job) == (os.path.basename(version), before[1])
+			# the commit carried the void onto its version
+			assert _matched(job) == (os.path.basename(version), 0)
 			_a_full_comparison(run, link, ended)
-			assert entries <= read, 'the mark was cleared by a commit that did not move the matched time'
+			assert entries <= read, 'the void was replaced by a commit that held something'
 		else:
-			# the commit moved the matched time: the mark is cleared, and a full comparison after it reads none
+			# the commit recorded its own time over the void, and a full comparison after it reads none
 			assert _matched(job)[1] > before[1]
 			_a_full_comparison(run, link, ended)
-			assert not entries & read, 'the mark stayed after a commit that moved the matched time'
+			assert not entries & read, 'a comparison after a commit with nothing held still read every entry'
 
 
 def test_a_folder_the_lost_roots_comparison_could_not_read_has_every_entrys_extended_attributes_read_once_it_reads(job, tmp_path, poll_fast, monkeypatch):
 	# FAILS: C-n at a scan (Task 10's fix round 1). The monitored path is a link to folder A (the job's folder), pointed at B, A's copy but for one
 	# user.* attribute of its f/y, set before a change in A is backed up (VERIFY_CTIME_MARGIN_SECONDS stood in at 0). B's folder f cannot be
 	# listed (its open answers EIO, as a failing disk or a FUSE folder does) when the comparison after the lost root runs: that comparison
-	# keeps f's tracked entries and carries the old matched time, and the mark stays. Once f reads, a batch's retry of it (spec 11) compares
-	# it with no matched-time cutoff, and the version holds f/y's attribute. 26e1b43 compares a scanned folder's extended attributes only of
-	# entries changed since the matched time, which is past f/y's ctime: no version gets the attribute
+	# keeps f's tracked entries and holds the matched time, the void its batch stored. Once f reads, a batch's retry of it (spec 11) compares
+	# it with no matched-time cutoff, and the version holds f/y's attribute; that batch is no full comparison, and carries the void on.
+	# 26e1b43 compares a scanned folder's extended attributes only of entries changed since the matched time, which is past f/y's ctime: no
+	# version gets the attribute
 	from tests.test_moves_then_changes import user_xattrs_or_skip
 	user_xattrs_or_skip(job.monitor)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
@@ -2271,22 +2274,24 @@ def test_a_folder_the_lost_roots_comparison_could_not_read_has_every_entrys_exte
 		rv.FS_SIGNATURE_MONITOR.wake()
 		wait_until(lambda: ended and ended[-1], message='no full comparison of B committed')
 		version = committed_versions(job)[-1]
-		# the premise: f could not be listed, so its commit carried the old matched time, the mark stays, and f/y is A's still
-		assert _matched(job) == (os.path.basename(version), before[1]) and run.control.lost_roots() == 1
+		# the premise: f could not be listed, so its commit did not move the matched time (26e1b43 carried the old one, the void here), and
+		# f/y is A's still
+		assert _matched(job)[0] == os.path.basename(version) and _matched(job)[1] <= before[1]
 		assert _attribute(os.path.join(version, 'f', 'y')) is None
 		unlistable['on'] = False
 		with open(os.path.join(b, 'new.txt'), 'w') as f:
 			f.write('a change in B')
 		wait_until(_in_a_version(job, 'new.txt'), message='the change in B is in no version')
 		assert _attribute(os.path.join(committed_versions(job)[-1], 'f', 'y')) == b'b', "the version lacks B's f/y's attribute: the scan of f cut it off at the matched time"
+		assert _matched(job) == (os.path.basename(committed_versions(job)[-1]), 0)
 
 
 def test_a_mount_change_a_batch_meets_first_has_the_next_attempts_comparison_read_every_entrys_extended_attributes(job, poll_fast, monkeypatch):
 	# FAILS: C-n's mark from a batch's mount check (Task 10's fix round 1). A batch's check_monitored_mount() fails the attempt as another disk's
 	# fingerprint fails it, with no difference the watcher sees (a disk the batch's check meets before the watcher's look at its table, or a
-	# remount whose stat matches the watcher's record): the next attempt's start comparison reads every entry's extended attributes (VERIFY_
-	# CTIME_MARGIN_SECONDS stood in at 0), and its commit, which moves the matched time, clears the mark. 26e1b43 counts a lost root only
-	# where the watcher meets one: that comparison reads the attributes only of entries changed since the matched time, none of these
+	# remount whose stat matches the watcher's record): the next attempt's first batch stores the void, so its start comparison reads every
+	# entry's extended attributes (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), and its commit records its own time. 26e1b43 counts a lost root
+	# only where the watcher meets one: that comparison reads the attributes only of entries changed since the matched time, none of these
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
 	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
@@ -2303,14 +2308,14 @@ def test_a_mount_change_a_batch_meets_first_has_the_next_attempts_comparison_rea
 		assert not [line for line, _ in run.watcher_lines if 'is no longer the folder its watch was set on' in line or line.startswith('Watch root disappeared')]
 		assert entries <= read, "the next attempt's comparison cut the extended attributes off at the matched time"
 		assert _in_a_version(job, 'late.txt')()
-		assert _matched(job)[1] > before[1] and run.control.lost_roots() == 0
+		assert _matched(job)[1] > before[1]
 
 
 def test_a_batch_while_a_lost_root_is_counted_keeps_the_matched_time(job, poll_fast, monkeypatch):
-	# FAILS: C-n's mark at a batch that is no full comparison (Task 10's fix round 1). A lost root counted (as the watcher counts one before the full
-	# comparison it queues has committed), a batch of events commits its version with the old matched time carried over, so a restart would
-	# compare from the time before the loss; the full comparison after it reads every entry's extended attributes, moves the matched time and
-	# clears the mark. 26e1b43 records the batch's read time as the matched time
+	# FAILS: C-n at a batch that is no full comparison (Task 10's fix rounds 1 and 2). A lost root noted (as the watcher notes one before the
+	# full comparison it queues), a batch of events stores the void before it compares anything and commits its version with the void carried
+	# over, not its own read time, so a restart reads every entry's attributes too; the full comparison after it reads every entry's extended
+	# attributes and records its own time. 26e1b43 records the batch's read time as the matched time
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
 	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
@@ -2323,8 +2328,125 @@ def test_a_batch_while_a_lost_root_is_counted_keeps_the_matched_time(job, poll_f
 			f.write('a batch while a lost root is counted')
 		wait_until(_in_a_version(job, 'late.txt'), message='the batch is in no version')
 		assert not ended
-		assert _matched(job) == (os.path.basename(committed_versions(job)[-1]), before[1]), 'the batch moved the matched time while a lost root was counted'
-		assert run.control.lost_roots() == 1
+		assert _matched(job) == (os.path.basename(committed_versions(job)[-1]), 0), 'the batch moved the matched time while a lost root was noted'
 		_a_full_comparison(run, job.monitor, ended)
 		assert ended == [True] and entries <= read
-		assert _matched(job)[1] > before[1] and run.control.lost_roots() == 0
+		assert _matched(job)[1] > before[1]
+
+
+def test_a_restart_after_a_lost_roots_void_reads_every_entrys_extended_attributes_at_its_start(job, poll_fast, monkeypatch):
+	# FAILS: C-n across a restart (Task 10's fix round 2, C-q2). A lost root noted, a batch of events stores the void and carries it onto its
+	# version; the job stopped there, a fresh supervised job on the same vault (a restart) has its start comparison read every entry's extended
+	# attributes (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), and its commit records its own time. 682ebb3 keeps the mark in memory and the
+	# batch carries the old matched time: the fresh job's start comparison reads the attributes only of entries changed since, none of these
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
+	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
+	with _a_supervised_job(job, monkeypatch) as run:
+		before = _matched(job)
+		assert before is not None and before[1] > max(os.lstat(path).st_ctime_ns for path in entries)
+		run.control.note_lost_root()
+		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
+			f.write('a batch while a lost root is noted')
+		wait_until(_in_a_version(job, 'late.txt'), message='the batch is in no version')
+	read = _xattrs_read(monkeypatch)
+	with _a_supervised_job(job, monkeypatch):
+		assert entries <= read, "the restart's start comparison cut the extended attributes off at the matched time"
+		assert _matched(job)[1] > before[1]
+
+
+def test_an_overflow_after_a_link_pointed_elsewhere_has_the_next_comparison_read_every_entrys_extended_attributes(job, tmp_path, poll_fast, monkeypatch):
+	# FAILS: C-n at an overflow (Task 10's fix round 2). The monitored path is a link to folder A (the job's folder), pointed at B on the same
+	# filesystem (so no batch's mount check fails), B A's copy but for one user.* attribute of its x, set before a change in A is backed up
+	# (VERIFY_CTIME_MARGIN_SECONDS stood in at 0). The link is pointed at B inside the watcher's read, and that read ends with an overflow,
+	# with no monitor pass between: the watch after the overflow records B, another folder than A, which the watch before recorded, so it
+	# notes a lost root, and the comparison it queues reads every entry's extended attributes: the version holds B/x's attribute. 682ebb3
+	# notes nothing at an overflow: its comparisons cut the attributes off at the matched time, and no version gets it
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	user_xattrs_or_skip(job.monitor)
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
+	link = str(tmp_path / 'monitor-link')
+	os.symlink(job.monitor, link)
+	b = str(tmp_path / 'b')
+	shutil.copytree(job.monitor, b)
+	entries = {os.path.join(link, 'x'), os.path.join(link, 'd'), os.path.join(link, 'd', 'x.txt')}
+	with _a_supervised_job(job, monkeypatch, monitor=link) as run:
+		os.setxattr(os.path.join(b, 'x'), 'user.k', b'b')
+		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
+			f.write('a change in A')
+		wait_until(_in_a_version(job, 'late.txt'), message='the change in A is in no version')
+		before = _matched(job)
+		assert before is not None and before[1] > os.lstat(os.path.join(b, 'x')).st_ctime_ns
+		ended = _full_comparisons_ended(monkeypatch)
+		read = _xattrs_read(monkeypatch)
+		watcher_thread = f'{job.job_name} watcher'
+		real_read = rv.inotify_simple.INotify.read
+		armed = [True]
+		def read_then_overflow(inotify, *args, **kwargs):
+			events = real_read(inotify, *args, **kwargs)
+			if not armed[0] or threading.current_thread().name != watcher_thread:
+				return events
+			armed[0] = False
+			# pointed at B in one step, as ln -sfn does
+			os.symlink(b, link + '.new')
+			os.rename(link + '.new', link)
+			return list(events) + [rv.inotify_simple.Event(-1, rv.inotify_simple.flags.Q_OVERFLOW, 0, '')]
+		monkeypatch.setattr(rv.inotify_simple.INotify, 'read', read_then_overflow)
+		wait_until(lambda: ended and ended[-1], message='no full comparison after the overflow committed')
+		assert not armed[0] and run.watcher_said('Watching the tree again after the overflow')
+		version = committed_versions(job)[-1]
+		assert not os.path.lexists(os.path.join(version, 'late.txt'))
+		assert _attribute(os.path.join(version, 'x')) == b'b', "the version lacks B's x's attribute: the comparison after the overflow cut it off"
+		assert entries <= read and run.attempts == [1]
+
+
+def _pool_check_fails_once(monkeypatch, job, monitored):
+	'''
+	From now on, the first rv.PoolGuard.require() call on the job's backuper thread (a poll() of the batch's guard too) fails the step as a
+	pool's problem does, and rv.monitored_pool_problem(), the backuper's look at the monitored folder's own pool after it, answers one when
+	monitored (the monitored folder on the pool that failed) and none else (the vault's pool alone). The reason raised goes in the list
+	returned.
+	'''
+	raised = []
+	real = rv.PoolGuard.require
+	backuper_thread = f'{job.job_name} backuper'
+	def require(guard):
+		if not raised and threading.current_thread().name == backuper_thread:
+			raised.append(f'pool {job.monitor} was mounted again during this step')
+			raise rv.PoolNotReady(raised[0])
+		return real(guard)
+	monkeypatch.setattr(rv.PoolGuard, 'require', require)
+	# the guard holds the monitored folder's state as the batch began; off a pool here, so the look's answer stands in
+	monkeypatch.setattr(rv, 'monitored_pool_problem', lambda guard, monitor_path: raised[0] if monitored and guard is not None else None, raising=False)
+	return raised
+
+
+@pytest.mark.parametrize('pool', ["the monitored folder's", "the vault's"])
+def test_a_pool_problem_of_the_monitored_folder_has_the_next_attempts_comparison_read_every_entrys_extended_attributes(job, poll_fast, monkeypatch, pool):
+	# FAILS: C-n at the pool guard (Task 10's fix round 2; t10f1-review A 1). A batch fails on a pool's problem its guard meets first (a remount
+	# or a lazy unmount of a pool at the monitored folder, met by its poll() before the watcher's look). the monitored folder's: the backuper's
+	# look at the monitored folder's own pool finds the problem, so the next attempt's first batch stores the void and its start comparison
+	# reads every entry's extended attributes (VERIFY_CTIME_MARGIN_SECONDS stood in at 0). the vault's: the monitored folder's pool has none,
+	# and that comparison reads the attributes only of entries changed since the matched time, none of these. Each commit records its own
+	# time. 682ebb3 notes no lost root at a pool's problem: the first reads none
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
+	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
+	with _a_supervised_job(job, monkeypatch) as run:
+		before = _matched(job)
+		assert before is not None and before[1] > max(os.lstat(path).st_ctime_ns for path in entries)
+		ended = _full_comparisons_ended(monkeypatch)
+		read = _xattrs_read(monkeypatch)
+		raised = _pool_check_fails_once(monkeypatch, job, pool == "the monitored folder's")
+		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
+			f.write('the batch whose pool check fails')
+		wait_until(lambda: ended and ended[-1], message="the next attempt's start comparison did not commit")
+		assert len(raised) == 1 and run.attempts == [1, 2] and ended == [True]
+		assert _in_a_version(job, 'late.txt')()
+		if pool == "the vault's":
+			assert not entries & read, "a problem of the vault's pool alone was taken for a lost root"
+		else:
+			assert entries <= read, "the next attempt's comparison cut the extended attributes off at the matched time"
+		assert _matched(job)[1] > before[1]
+

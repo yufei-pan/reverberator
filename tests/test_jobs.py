@@ -35,22 +35,40 @@ def test_job_control_first_failure_wins():
 
 
 @pytest.mark.unit
-def test_a_lost_root_marked_during_a_comparison_stays_after_its_commit():
-	# FAILS: C-n's mark (spec 14, C-q): rv.JobControl has no note_lost_root(), lost_roots() or clear_lost_roots() on the base. A lost root
-	# marked while a full comparison runs stays once that comparison's commit clears what it read; the mark goes once a clear finds it as read
+def test_a_lost_root_noted_stays_across_attempts_until_the_backuper_clears_it():
+	# FAILS: C-n's note (spec 14, C-q2): rv.JobControl has no note_lost_root(), lost_roots() or clear_lost_roots() on 1ef4a0b. Each lost root
+	# noted counts, a new attempt keeps them (the note is the job's, across its attempts), and the backuper's clear, once its batch has stored
+	# the void, takes them all
 	job = rv.JobControl('j')
 	assert job.lost_roots() == 0
 	job.note_lost_root()
-	seen = job.lost_roots()
 	job.note_lost_root()
-	job.clear_lost_roots(seen)
 	assert job.lost_roots() == 2
-	job.clear_lost_roots(job.lost_roots())
-	assert job.lost_roots() == 0
-	# a new attempt keeps it: the mark is the job's, across its attempts
-	job.note_lost_root()
 	job.start_attempt()
-	assert job.lost_roots() == 1
+	assert job.lost_roots() == 2
+	job.clear_lost_roots()
+	assert job.lost_roots() == 0
+
+
+@pytest.mark.unit
+def test_the_monitored_pools_problem_is_that_of_its_own_pool_against_the_guards_start(tmp_path, monkeypatch):
+	# FAILS: C-n at a pool's problem (Task 10's fix round 2): rv.monitored_pool_problem() is new. It asks pool_problem() of the monitored folder
+	# alone, against the state the batch's guard took of its pool, whatever path's problem failed the batch; None off a pool or with no guard
+	vault, monitor = str(tmp_path / 'vault'), str(tmp_path / 'monitor')
+	guard = rv.PoolGuard([vault, monitor])
+	monitored_pool = rv.PoolState('/pool/m', (), None, ('2',))
+	# off a pool here: each stands in as held on a pool of its own, whose looks answer as problems says
+	guard.states = [(vault, rv.PoolState('/pool/v', (), None, ('1',))), (monitor, monitored_pool)]
+	problems, asked = {vault: 'disk /d of pool /pool/v is not mounted'}, []
+	def pool_problem(path, since, mount_table=None, fstab=None):
+		asked.append((path, since))
+		return problems.get(path)
+	monkeypatch.setattr(rv, 'pool_problem', pool_problem)
+	assert rv.monitored_pool_problem(guard, monitor) is None and asked == [(monitor, monitored_pool)]
+	problems[monitor] = 'pool /pool/m was mounted again during this step'
+	assert rv.monitored_pool_problem(guard, monitor + '/') == problems[monitor]
+	guard.states = guard.states[:1]
+	assert rv.monitored_pool_problem(guard, monitor) is None and rv.monitored_pool_problem(None, monitor) is None and len(asked) == 2
 
 
 @pytest.mark.unit

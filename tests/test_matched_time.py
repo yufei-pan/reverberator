@@ -260,15 +260,23 @@ def test_a_full_comparison_reads_xattrs_only_of_entries_changed_since_the_matche
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('xattrs_all', [True, False], ids=['after a lost root', 'none lost'])
-def test_a_roll_forward_after_a_lost_root_reads_every_entrys_extended_attributes(job, monkeypatch, xattrs_all):
-	# C-n at the roll-forward (spec 14, Task 10's fix round 1): a cut batch's tree, rolled forward by the full comparison after a lost root
-	# (do_backup()'s xattrs_all), has every entry's extended attributes compared; with none lost, only those of entries changed since the
-	# matched time (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), none here. Passes on 26e1b43; 'after a lost root' fails with the roll-forward's
-	# cutoff taken whatever xattrs_all says
+@pytest.mark.parametrize('void', [True, False], ids=['after a lost root', 'none lost'])
+def test_a_roll_forward_after_a_lost_root_reads_every_entrys_extended_attributes(job, monkeypatch, void):
+	# C-n at the roll-forward (spec 14, Task 10's fix rounds 1 and 2): a cut batch's tree, rolled forward by the full comparison after a lost
+	# root, whose batch stored the void, (V0, 0) as the backuper writes it, has every entry's extended attributes compared; with none lost (V0's
+	# own matched time), only those of entries changed since (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), none here. Passes on 682ebb3 too,
+	# whose roll-forward reads the stored key the same way
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
 	v0 = run_backup(job, matched_since=time.time_ns())[-1]
+	if void:
+		manifest = rv.VaultManifest(job.job_vault)
+		try:
+			manifest.begin()
+			manifest.record_matched(v0, 0)
+			manifest.commit()
+		finally:
+			manifest.close()
 	# a batch cut right after its hand-over: the next version's tree in its folder, every link of the newest leading there
 	# (tests/test_crash_harness.py's cut_tree_of())
 	manifest = rv.VaultManifest(job.job_vault)
@@ -286,11 +294,11 @@ def test_a_roll_forward_after_a_lost_root_reads_every_entrys_extended_attributes
 		return real_differ(monitor_entry, vault_entry)
 	monkeypatch.setattr(rv, 'roll_forward_entries', roll_forward_entries)
 	monkeypatch.setattr(rv, 'xattrs_differ', xattrs_differ)
-	run_backup(job, matched_since=time.time_ns(), xattrs_all=xattrs_all)
+	run_backup(job, matched_since=time.time_ns())
 	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
 	# the backup rolled the tree forward
 	assert len(cutoffs) == 1
-	if xattrs_all:
+	if void:
 		assert cutoffs == [0] and entries <= read
 	else:
 		assert cutoffs[0] > max(os.lstat(path).st_ctime_ns for path in entries) and not entries & read
