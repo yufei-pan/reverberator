@@ -4666,8 +4666,6 @@ def current_mount_table() -> list:
 AT_FDCWD = -100
 STATX_MNT_ID_UNIQUE = 0x4000
 STATX_NLINK = 0x4
-# the type: a mask that asks for something, as FUSE answers a statx asking for nothing from its cache, AT_STATX_FORCE_SYNC or not
-STATX_TYPE = 0x1
 AT_SYMLINK_NOFOLLOW = 0x100
 AT_EMPTY_PATH = 0x1000
 AT_STATX_FORCE_SYNC = 0x2000
@@ -4784,8 +4782,11 @@ def there_now(path:str) -> bool:
 	'''
 	Whether anything is at path, not followed, as the filesystem says at this moment: one statx the kernel takes to it, as
 	links_now() makes it. The kernel keeps a FUSE filesystem's names and attributes for the times it gives (mergerfs's cache.entry
-	and cache.attr, 1 s by default), so an lstat on a pool can show a name for that long after it went from every disk; an NFS
-	client does the same. False on any error, as os.path.lexists() answers; os.path.lexists() itself without statx.
+	and cache.attr, 1 s by default), so an lstat on a pool can show a name for that long after it went from every disk. An NFS
+	client keeps them too; there the statx gets past them for a name whose file the server no longer has (the kernel then looks
+	the name up again), not for a name removed from a file the server still keeps. True when the statx answers, False when it
+	finds no name there (ENOENT, or ENOTDIR for a name under a file); os.path.lexists(), the cached look, when it fails
+	otherwise (EIO, ESTALE, EACCES: the name not known to be gone) and without statx.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -4797,8 +4798,10 @@ def there_now(path:str) -> bool:
 	if LIBC_STATX is None:
 		return os.path.lexists(path)
 	buffer = ctypes.create_string_buffer(STATX_SIZE)
-	if LIBC_STATX(AT_FDCWD, os.fsencode(path), AT_SYMLINK_NOFOLLOW | AT_STATX_FORCE_SYNC, STATX_TYPE, buffer) != 0:
-		return os.path.lexists(path) if ctypes.get_errno() == errno.ENOSYS else False
+	# the link count, as links_now() asks it: FUSE answers a statx asking for nothing from its cache, and NFS one asking for the
+	# type alone, AT_STATX_FORCE_SYNC or not
+	if LIBC_STATX(AT_FDCWD, os.fsencode(path), AT_SYMLINK_NOFOLLOW | AT_STATX_FORCE_SYNC, STATX_NLINK, buffer) != 0:
+		return False if ctypes.get_errno() in (errno.ENOENT, errno.ENOTDIR) else os.path.lexists(path)
 	return True
 
 def read_pool_branches(mount_point:str) -> list:
@@ -20018,14 +20021,13 @@ def read_restore_marker(target:str):
 	'''
 	What the marker of an unfinished folder restore at the top of target holds, {"job", "path", "version"}, "unset" when
 	it names any: the rels of the entries kept without all of their metadata, "unsynced" (True) when its copies are not
-	known to be on disk, whatever value the marker holds, and
-	"recopy" when everything has to be copied again: 'sync failed' or 'cut' (write_restore_marker(); a marker of 0.55.1
-	has neither, and reads as before), and "made" (True) when a restore made the target folder, which a marker of 0.55.1
-	never says (so it is never told to be removed, recopy_way_out()); None when
-	target is not a folder (a symlink to one is not) or holds no marker, its lstat or then its open finding none. Picking a
-	marker up lets a restore write into
-	the folder, so only one this user wrote counts: a marker in a folder another user owns or can write to, one that is
-	not a regular file of this user's, or one that cannot be read is a CommandError saying what was found.
+	known to be on disk, whatever value the marker holds, and "recopy" when everything has to be copied again:
+	'sync failed' or 'cut' (write_restore_marker(); a marker of 0.55.1 has neither, and reads as before), and "made"
+	(True) when a restore made the target folder, which a marker of 0.55.1 never says (so it is never told to be
+	removed, recopy_way_out()); None when target is not a folder (a symlink to one is not) or holds no marker, its lstat
+	or then its open finding none. Picking a marker up lets a restore write into the folder, so only one this user wrote
+	counts: a marker in a folder another user owns or can write to, one that is not a regular file of this user's, or
+	one that cannot be read is a CommandError saying what was found.
 	'''
 	try:
 		st = os.lstat(target)

@@ -1200,7 +1200,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disk it covers, or on a disk out of the pool's list then, gets none, and is back in the pool's view with the owner and
   mode the restore made it with once that disk is unmounted or listed again (by mergerfs's documented policies, not run).
   A file restore onto a pool has no look between its start and its sync, so a disk added to the pool or mounted under it
-  in that time and gone again before the sync is never judged.
+  in that time and gone again before the sync is never judged: a file the pool put on that disk is out of the pool's view
+  and not synced by the restore, which says done.
   For a restore run by a user other than root, a disk mounted beyond a folder on a pool's disk that the user cannot
   search, or at the restore's folder there and refusing that user (a FUSE mount another user made without allow_other),
   is told by the mount table alone, which the restore reads at its start and at its sync: one there at the start gets
@@ -1213,8 +1214,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disk under the pool and taking it out or unmounting it again during a restore they run. Reasoned from the code, not
   run (a disk mounted over one of a pool's disks and unmounted again within one batch, the same renames through the
   pool, was run on a real mergerfs: each file copied onto it failed at its rename).
-- **Why:** a look per copy would narrow the window, not close it, and a user other than root cannot look beyond a folder
-  they cannot search, so only the mount table, read at the start and the sync, tells a disk mounted there. Closing it
+- **Why:** a look per copy would narrow the window, not close it, and a look the kernel refuses sees nothing beyond it: a
+  user other than root cannot look beyond a folder they cannot search, and a FUSE mount another user made without
+  allow_other refuses every other user, root too, so a look refused there is judged by the nearest folder above it the
+  user can look at, and only the mount table, read at the start and the sync, tells a disk mounted there. Closing it
   would take, before the sync, a look through the pool at every entry the restore copied (one lstat each, mostly from
   cache: a million for a whole job of a million files), failing for any it cannot find.
 - **Revisit when:** a restore is found to have left copies on a disk that joined the pool, or was mounted under it, and

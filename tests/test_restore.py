@@ -1,3 +1,4 @@
+import ctypes
 import errno
 import io
 import os
@@ -276,11 +277,42 @@ def test_a_name_only_a_cache_holds_is_not_taken_for_the_target(job, tmp_path, mo
 	assert tree(target) == {'a.txt': 'a', 'sub/': None, 'sub/b.txt': 'b'}
 
 
+def test_an_existing_target_whose_fresh_look_fails_is_refused_as_before(job, tmp_path, monkeypatch, capsys):
+	# FAILS: ef2a0de exits 1 ('<target> appeared while restoring; left untouched'): its there_now() took any statx error for nothing
+	# there, so a file target whose forced statx alone fails (EIO here; ESTALE, ENOTCONN, a FUSE daemon's or an NFS server's
+	# refusal) read 'new', and the restore copied it and met it at the link. Only ENOENT or ENOTDIR says the name is gone; any other
+	# error answers with the cached look, os.path.lexists(), as 0.55.8 did: the target is refused at the start, nothing written. The
+	# statx stand-in also records the mask the look asks: the link count, as links_now() asks it (FUSE answers a mask asking for
+	# nothing from its cache, and NFS one asking for the type alone)
+	three_versions(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'a.txt')
+	with open(target, 'w', encoding='utf-8') as f:
+		f.write('mine')
+	real_statx, asked = rv.LIBC_STATX, []
+
+	def statx(dirfd, path, flags, mask, buffer):
+		if path == os.fsencode(target):
+			asked.append(mask)
+			ctypes.set_errno(errno.EIO)
+			return -1
+		if real_statx is None:
+			# a container whose seccomp blocks statx: every other look falls back as it does without one
+			ctypes.set_errno(errno.ENOSYS)
+			return -1
+		return real_statx(dirfd, path, flags, mask, buffer)
+	monkeypatch.setattr(rv, 'LIBC_STATX', statx)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '1')
+	assert (code, stdout) == (rv.EXIT_USAGE, ''), err
+	assert 'already exists' in err and asked == [rv.STATX_NLINK]
+	assert tree(out) == {'a.txt': 'mine'}
+
+
 def test_a_marker_its_open_no_longer_finds_is_no_marker(tmp_path, monkeypatch):
 	# FAILS: 0.55.8 raises '<marker> cannot be read as a restore marker: [Errno 2] ...': its lstat found the marker, as the kernel's
-	# FUSE name cache can show one gone on a mergerfs pool (spec §13), and its open, which goes to the filesystem, did not. Here
-	# os.open answers FileNotFoundError, then NotADirectoryError, for the marker: no marker, as its lstat finding none is; any other
-	# error at the open is still the refusal
+	# FUSE name cache can still show a marker that is gone on a mergerfs pool (spec §13), and its open, which goes to the filesystem,
+	# did not. Here os.open answers FileNotFoundError, then NotADirectoryError, for the marker: no marker, as its lstat finding none
+	# is; any other error at the open is still the refusal
 	target = tmp_path / 'target'
 	target.mkdir()
 	os.chmod(target, 0o700)

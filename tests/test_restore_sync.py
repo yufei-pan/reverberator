@@ -4072,8 +4072,23 @@ def failed_as_its_first_disk_went(job, tmp_path, capsys, monkeypatch, pool, bran
 	return target
 
 
+def kinds(top):
+	'''Every name under top, by its path below top, with its type (the file type bits of its lstat).'''
+	found = {}
+	for folder, names, files in os.walk(top):
+		for name in names + files:
+			path = os.path.join(folder, name)
+			found[os.path.relpath(path, top)] = stat.S_IFMT(os.lstat(path).st_mode)
+	return found
+
+
 def restored_whole(job, target):
-	'''Every file of proj at target as the monitored folder holds it, and no marker.'''
+	'''
+	proj at target as the monitored folder holds it: the same names with the same types, nothing more (a partial copy or a stray
+	file left would show), every file's bytes, and no marker.
+	'''
+	if kinds(target) != kinds(os.path.join(job.monitor, 'proj')):
+		return False
 	for rel in FILES:
 		with open(os.path.join(os.path.dirname(target), rel), 'rb') as f, open(os.path.join(job.monitor, rel), 'rb') as g:
 			if f.read() != g.read():
@@ -4086,8 +4101,9 @@ def restored_whole(job, target):
 def test_a_run_again_at_once_after_a_failed_restore_on_a_real_pool_is_not_refused(job, tmp_path, capsys, monkeypatch):
 	# FAILS: 0.55.8 exits 2 at the run again, '<target> already exists: restore into another folder, or move it out of the way first':
 	# its check_target() looked with an lstat, which the kernel answers from its FUSE name cache for the pool's cache times, so it saw
-	# the failed run's folder, gone with b. there_now()'s statx goes to mergerfs, which finds none: the run again makes its folder on a
-	# and finishes
+	# the failed run's folder, gone with b (when the cache still holds the marker's name and attributes too, its read of the marker
+	# refuses first: '<marker> cannot be read as a restore marker: [Errno 2] ...', the test below). there_now()'s statx goes to
+	# mergerfs, which finds none: the run again makes its folder on a and finishes
 	backed_up(job)
 	branch_a, branch_b = tmp_path / 'a', tmp_path / 'b'
 	os.makedirs(branch_a / 'out')
