@@ -19576,7 +19576,7 @@ def vault_pool_warning(job_vault:str, state_dir:str = None) -> 'str | None':
 	return problem
 
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too, 1 when a disk of the vault's pool is missing or out of its list (as the daemon's record in --state_dir has it), or when FSTAB_PATH or that record cannot be read, as a disk it names under a branch, or one out of the list, cannot then be told (warned on stderr: vault_pool_warning()).'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when a disk of the vault's pool is missing or out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), or when FSTAB_PATH or that record cannot be read, as a disk it names under a branch, or one out of the list, cannot then be told (warned on stderr: vault_pool_warning()).'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -19780,7 +19780,9 @@ class RestoreReport:
 		self.left_private = False
 		# the "unsynced" and the "recopy" of the marker this run leaves now (restore_entry(), accept_restore())
 		self.record = (False, None)
-		# set when a recopy was kept because the vault may be incomplete (vault_incomplete; restore_entry())
+		# set when a folder restore was held, its marker and its private target kept, because the vault may be incomplete
+		# (vault_incomplete; restore_entry()): a recopy, or any other once its sync succeeded. Only the holds set it, where
+		# vault_incomplete is passed to every run, --accept's too
 		self.held_for_vault = False
 		# a pool's branches, and the folders on them, the user could not open to sync them, each warned of once
 		self.unsynced_folders = set()
@@ -19948,6 +19950,13 @@ class RestoreReport:
 				# a failed sync, or a recopy not done, keeps its own line; the vault's problem is another cause that stands too
 				missing = f' The vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: run it again once that is fixed.' if self.vault_incomplete else ''
 				lines.append(f'What {self.target} holds is not known to be on disk: {back}run the same restore again, which copies everything again. {recopy_way_out(self.target, self.made)}{missing} {unfinished_note(self.target)}')
+		elif self.held_for_vault and self.marker is not None and not self.moved:
+			# a folder restore that is no recopy, held as the vault may be incomplete (restore_entry()), its copies synced: a run again keeps
+			# what is there. It stands in for the lines below, leading with the count the failed line would give; --accept is not offered
+			# where the walk stopped, as it would keep what the walk did not reach as the whole
+			failed = f'{self.failed - self.final} failed. ' if self.failed > self.final else ''
+			accept = '' if self.walk_stopped else ', or again with --accept to keep the result as it is'
+			lines.append(f'{failed}The vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which goes on from here{accept}. {unfinished_note(self.target)}')
 		elif self.failed > self.final and self.marker is not None and self.walk_stopped:
 			# its pool's list could not be read, or a disk's place was found unmounted, replaced or not to be looked at, at a look: a run
 			# again goes on from there, where --accept would keep a part as the whole
@@ -21012,8 +21021,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	(handed over last) and its marker as they were, and the sync after it fails; stopped among the folders, the summary says to
 	finish it with --accept once the folder is back. A folder its hand-over finds not where it was made (gone, or anything but a
 	folder in its place) is a failure of that folder. While
-	anything failed that a run again may fix, or a sync failed before the hand-over, or when the restore stops, the marker
-	stays and every folder is left as this restore made it, the target 0700, for a run of the same restore to pick up.
+	anything failed that a run again may fix, or a sync failed before the hand-over, or when the restore stops, or while the
+	vault may be incomplete (below), the marker stays and every folder is left as this restore made it, the target 0700, for a
+	run of the same restore to pick up.
 	A file of the walk that is a prune's temporary (is_prune_temp()) is passed over: not restored, counted or warned of.
 	A dangling chain, a link to the live file of a referenced backup, an entry that cannot be read, a failed copy or an
 	OSError is a failure of that entry alone; so is a folder whose place holds a symlink, something else or another
@@ -21046,10 +21056,16 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	may have lost bytes of what was copied, and no run can tell afterwards: it reads as recopy 'cut'. A run that finds a
 	recopy keeps nothing already there, copies everything again, and keeps the recopy in the marker until every entry
 	was copied again and a sync of them succeeded: a stop, which then needs no sync, any failure a run again may fix, or a
-	vault that may be incomplete (report.vault_incomplete: a disk of its pool missing or out of its list, whose entries the
-	walk never met, which the killed run's leftovers of them would be handed over as done), leaves it for the next run,
-	which names the way out when it keeps failing (recopy_way_out()). --accept is refused while either stands
-	(refuse_accept_unsynced()). A marker of 0.55.1, with neither, is picked up as before. The marker also says "made" when a restore made the target, for that.
+	vault that may be incomplete (report.vault_incomplete: the problem vault_pool_warning() warned of, such as a disk of its
+	pool missing or out of its list, whose entries the walk never met, which the killed run's leftovers of them would be
+	handed over as done), leaves it for the next run, which names the way out when it keeps failing (recopy_way_out()).
+	--accept is refused while either stands (refuse_accept_unsynced()). A marker of 0.55.1, with neither, is picked up as
+	before. The marker also says "made" when a restore made the target, for that. Any other folder restore run while the vault
+	may be incomplete is held too, once its sync succeeded and its marker was rewritten saying so, failures or not
+	(report.held_for_vault): nothing is handed over, as the walk may not have met entries whose only copy is on a disk out of the
+	vault's view, and a run again at a target handed over is refused (it exists); a run again once that is fixed goes on,
+	keeping what is there (already_restored()) and copying what this run did not meet, and --accept keeps it as it is. The
+	whole job restored in place is held so too: its monitored path stays 0700, holding the marker, until the run again.
 	However the restore ends, no partial file is left in target, nor beside a file target, short of a kill:
 	a RESTORE_STOP_SIGNALS signal stops it, as a KeyboardInterrupt, once its copies can be stopped.
 	The caller holds the restore lock: no batch changes the vault, so nothing is read twice.
@@ -21288,13 +21304,22 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			report.left_private = True
 			return
 		if recopy and report.vault_incomplete:
-			# the vault may be incomplete (a disk of its pool missing or out of its list, or FSTAB_PATH or the daemon's record unreadable): the
-			# walk may not have met what that disk holds, so "every entry copied again" is not known, and what the killed run left of those
-			# entries would be handed over as done. the recopy stays, for a run again once that is fixed
+			# the vault may be incomplete (the problem vault_pool_warning() warned of: a disk of its pool missing or out of its list, or the
+			# pool's list, FSTAB_PATH or the daemon's record unreadable): the walk may not have met what that disk holds, so "every entry
+			# copied again" is not known, and what the killed run left of those entries would be handed over as done. the recopy stays,
+			# for a run again once that is fixed; held here, above the rewrite, whose synced record would clear 'cut', so the next run
+			# would keep the killed run's leftovers as done
 			report.held_for_vault = True
 			report.left_private = True
 			return
 		if (not recopy or report.failed == report.final) and not rewrite('rewritten and made durable after the sync'):
+			return
+		if report.vault_incomplete:
+			# not a recopy (held above): the walk may not have met what a disk out of the vault's view holds, and a run again at a
+			# target handed over is refused (it exists). the marker, saying its copies are synced, stays with the private target, so a
+			# run again once that is fixed keeps what is there and copies what this run did not meet
+			report.held_for_vault = True
+			report.left_private = True
 			return
 		if report.failed > report.final:
 			# a folder handed to its owner now could be swapped for a symlink before a re-run writes into it
@@ -21776,11 +21801,11 @@ def restore_command(args) -> int:
 	'''
 	Copy a file, a folder or a whole job out of a kept version into a destination folder, or with --in-place back to its
 	own path, moving what is there aside first (the whole job only into its empty monitored path, once asked). A folder
-	restore that stopped or failed part way is picked up by running it again, or kept as it is by running it again
-	with --accept. One run of a restore into a target at a time. Exits 0 once everything was restored (or kept),
-	EXIT_COMMAND_FAILED when anything was not (each named) or the vault may be incomplete (vault_pool_warning(): a disk of its pool
-	missing or out of its list, or FSTAB_PATH or the daemon's record of the pool's disks unreadable; warned), EXIT_USAGE when it
-	cannot start.
+	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
+	kept as it is by running it again with --accept. One run of a restore into a target at a time. Exits 0 once everything
+	was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named) or the vault may be incomplete
+	(vault_pool_warning(): a disk of its pool missing or out of its list, or FSTAB_PATH or the daemon's record of the pool's
+	disks unreadable; warned), EXIT_USAGE when it cannot start.
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()

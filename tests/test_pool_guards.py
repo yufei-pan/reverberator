@@ -4,8 +4,11 @@ runs fails that step before it deletes or commits anything, and a batch's copies
 here), so nothing more is written into the version. The folders are real, so "nothing lands on the root disk" is shown
 by nothing being copied, linked or committed after the drop.
 '''
+import errno
 import json
 import os
+import re
+import shutil
 import stat
 import threading
 import time
@@ -15,7 +18,8 @@ import reverberator as rv
 from tests.harness import (committed_versions, event_entry, latest_version, seed_monitor, wait_for_committed_count,
 	wait_until, write_committed_version, write_incomplete_version, write_rule)
 from tests.test_pool_record import daemon_start, read_record
-from tests.test_restore_sync import killed_at_its_sync, marker_of, restore
+from tests.test_restore_sync import (a_final_failure, at_the_copy, backed_up, copies, destination, killed_at_its_sync, marker_of, pooled,
+	restore, syncing_once_then, unlisted_line, whole)
 from tests.vault_oracle import read_view
 
 pytestmark = pytest.mark.unit
@@ -736,3 +740,203 @@ def test_a_garbled_record_off_a_pool_says_nothing(job, fake_pool, tmp_path, caps
 	assert (code, err) == (0, ''), out
 	with open(dest / 'keep', 'rb') as f:
 		assert f.read() == b'k0'
+
+
+def test_history_reads_the_daemons_record_in_its_own_state_dir(job, fake_pool, monkeypatch, tmp_path, capsys):
+	# pin: (Task 17's review) history passes its own --state_dir on to vault_pool_warning(), as restore does: with $REVERB_STATE_DIR naming
+	# another folder, the disk out of the list that the daemon's file in --state_dir tells is warned of, exit 1. Passes on c23c9c6, which
+	# built it; a history that dropped its --state_dir would read no file there and say nothing
+	a, b = pooled_versions(job, fake_pool)
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	state = rv.state_dir_path()
+	the_daemons_file(job, monkeypatch, [a, b])
+	fake_pool.leave(job.vault, b)
+	monkeypatch.setenv('REVERB_STATE_DIR', str(tmp_path / 'elsewhere'))
+	code, out, err = command(capsys, 'history', os.path.join(job.monitor, 'keep'), '--rule', job.rule_path, '--state_dir', state)
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, f'Warning: {command_left_text(job.vault, b)}: {job.job_vault} may be incomplete\n'), out
+	assert 'V1' in out and 'modified' in out
+	assert rv.POOL_BRANCHES is None
+
+
+# ---- spec 4 (round 0.55.9, Task 18): a folder restore run while the vault may be incomplete keeps its marker, its copies synced, and its
+# target private, and finishes when run again once that is fixed
+
+def held_line(problem, target, failed=0, accept=True):
+	'''The last line of a folder restore held as the vault may be incomplete (RestoreReport.summary()).'''
+	line = (f'The vault may be incomplete: {problem}. So entries this run did not meet may be missing: run the same restore again once that '
+		'is fixed, which goes on from here')
+	if accept:
+		line += ', or again with --accept to keep the result as it is'
+	return (f'{failed} failed. ' if failed else '') + f'{line}. {rv.unfinished_note(target)}'
+
+
+def b_out_of_the_list(job, fake_pool, monkeypatch):
+	'''proj backed up (tests/test_restore_sync.py's backed_up()) into a vault on a pool of disks a and b, the daemon's file listing both, then b out of the list (FakePool.leave(): still mounted, which only that file tells): the problem a command warns of.'''
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	a, b = fake_pool.add(job.vault, ['a', 'b'])
+	backed_up(job)
+	the_daemons_file(job, monkeypatch, [a, b])
+	fake_pool.leave(job.vault, b)
+	return b, command_left_text(job.vault, b)
+
+
+def walking_without(monkeypatch, *missing):
+	'''
+	The walk of a version standing in for a disk out of the vault pool's list (FakePool routes no files): it never meets the entries
+	at missing (rels below the monitored path), as the pool no longer shows what that disk holds. The rels it passed over, in the list
+	returned.
+	'''
+	passed = []
+	iter_version_entries = rv.iter_version_entries
+
+	def walking(*args, **kwargs):
+		for entry_rel, walked in iter_version_entries(*args, **kwargs):
+			if entry_rel in missing:
+				passed.append(entry_rel)
+				continue
+			yield entry_rel, walked
+	monkeypatch.setattr(rv, 'iter_version_entries', walking)
+	return passed
+
+
+def marker_synced(target):
+	'''Whether target holds a restore's marker that says its copies are on disk: a run again keeps what is there, and --accept is not refused.'''
+	marker = marker_of(target)
+	return 'unsynced' not in marker and 'recopy' not in marker
+
+
+def test_a_first_folder_restore_with_a_disk_out_of_the_list_is_held(job, fake_pool, monkeypatch, tmp_path, capsys):
+	# FAILS: c23c9c6 warns and exits 1, but hands the target over and removes its marker (0.55.8 says nothing, exit 0), so sub/b.txt, whose
+	# only copy is on b, stays missing and a run again is refused, as the target exists. The walk stands in for b's entries missing, as
+	# tests/test_restore_sync.py's without_a_txt does. Now nothing is handed over: the marker, saying its copies are synced, the target
+	# private, exit 1, the held line last. b listed again, the run again keeps a.txt, copies b.txt, exits 0 and removes the marker
+	b, problem = b_out_of_the_list(job, fake_pool, monkeypatch)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	handed = []
+	hand_over_folders = rv.hand_over_folders
+	with monkeypatch.context() as out_of_the_list:
+		passed = walking_without(out_of_the_list, 'proj/sub/b.txt')
+		out_of_the_list.setattr(rv, 'hand_over_folders', lambda *args, **kwargs: handed.append(args) or hand_over_folders(*args, **kwargs))
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert passed == ['proj/sub/b.txt']
+	assert code == rv.EXIT_COMMAND_FAILED and err == f'Warning: {problem}: {job.job_vault} may be incomplete\n', (stdout, err)
+	assert handed == [] and 'FAILED' not in stdout
+	assert stdout.splitlines()[-1] == held_line(problem, target)
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and marker_synced(target)
+	assert stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+	assert whole(target) and not os.path.lexists(os.path.join(target, 'sub', 'b.txt'))
+	fake_pool.come_back(job.vault, b)
+	made = copies(monkeypatch)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert [os.path.basename(source) for source in made] == ['b.txt'] and 'keeping 1 already there' in stdout.splitlines()[0]
+	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+	with open(os.path.join(target, 'sub', 'b.txt')) as f:
+		assert f.read() == 'b'
+	assert rv.POOL_BRANCHES is None
+
+
+def test_a_dangling_chain_with_a_disk_out_keeps_the_marker(job, fake_pool, monkeypatch, tmp_path, capsys):
+	# FAILS: 0.55.8, which reads no file, takes the dangling entry for final and removes the marker; c23c9c6 keeps it (Task 17's
+	# vault_incomplete retries the chain) but its last line is the failed count's ("1 failed: run the same restore again to retry them,
+	# ...") with no word of the vault. The dangle through tests/test_restore_sync.py's a_final_failure('dangling') (a stand-in
+	# resolved_entry(); FakePool routes no files, so a disk out cannot make a chain dangle in the container), b out: exit 1, the marker
+	# kept, the target private, the held line led by the count. b listed again, the run again finds the chain whole and finishes
+	b, problem = b_out_of_the_list(job, fake_pool, monkeypatch)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	with monkeypatch.context() as dangling:
+		rel, reason, _ = a_final_failure('dangling', job, dangling)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED, (stdout, err)
+	failed = [line for line in stdout.splitlines() if line.startswith('FAILED')]
+	assert len(failed) == 1 and re.fullmatch(f'FAILED {rel}: ' + reason, failed[0])
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and marker_synced(target)
+	assert stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+	assert stdout.splitlines()[-1] == held_line(problem, target, failed=1)
+	fake_pool.come_back(job.vault, b)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert whole(target) and os.path.isfile(os.path.join(target, 'sub', 'b.txt'))
+	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+def test_a_held_folder_restore_with_failed_entries_leads_with_their_count(job, fake_pool, monkeypatch, tmp_path, capsys):
+	# FAILS: c23c9c6's last line is the failed count's ("1 failed: run the same restore again to retry them, ..."), with no word of the
+	# vault. Two failures beside b out: a.txt's copy fails (cp exits 1), which a run again may fix, and sub/b.txt's path is refused as too
+	# long (tests/test_restore_sync.py's a_final_failure('too_long')), which no run again fixes. The held line leads with the count of
+	# the first kind alone, as the failed line it stands in for would
+	b, problem = b_out_of_the_list(job, fake_pool, monkeypatch)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	rel, reason, _ = a_final_failure('too_long', job, monkeypatch)
+	copy_command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['false'] if source.endswith('a.txt') else copy_command(source, dest))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED, (stdout, err)
+	failed = [line for line in stdout.splitlines() if line.startswith('FAILED')]
+	assert len(failed) == 2 and 'FAILED proj/a.txt: cp exited with 1' in failed, failed
+	assert any(re.fullmatch(f'FAILED {rel}: ' + reason, line) for line in failed), failed
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+	assert stdout.splitlines()[-1] == held_line(problem, target, failed=1)
+
+
+def test_a_held_folder_restore_whose_walk_stopped_offers_no_accept(job, fake_pool, monkeypatch, tmp_path, capsys):
+	# FAILS: c23c9c6 says the stopped walk's line ("The restore stopped before it finished: run the same restore again to go on"), with no
+	# word of the vault. The restore's folder is on a pool (tests/test_restore_sync.py's pooled()) whose list cannot be read at the look
+	# after the first copy and can again by the sync, as that file's walk_stopped tests make it, beside b out of the vault pool's list: the
+	# held line, led by the look's failure, without its --accept clause, as --accept would keep what the walk did not reach as the whole.
+	# b listed again, the run again goes on and finishes
+	b, problem = b_out_of_the_list(job, fake_pool, monkeypatch)
+	out, _ = pooled(tmp_path, fake_pool, {'one': ['one']})
+	target = os.path.join(out, 'proj')
+	pool = os.path.realpath(str(tmp_path / 'pool'))
+	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
+	made = at_the_copy(monkeypatch, 1, lambda: fake_pool.unreadable(pool, errno.EIO))
+	ran = syncing_once_then(monkeypatch, lambda: fake_pool.unreadable_pools.pop(pool))
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and len(made) == 1 and code == rv.EXIT_COMMAND_FAILED, (stdout, err)
+	error = OSError(errno.EIO, os.strerror(errno.EIO), os.path.join(pool, '.mergerfs'))
+	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [unlisted_line(pool, error)]
+	assert stdout.splitlines()[-1] == held_line(problem, target, failed=1, accept=False)
+	assert '--accept' not in stdout
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and marker_synced(target)
+	fake_pool.come_back(job.vault, b)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+def test_a_whole_job_restored_in_place_with_a_disk_out_of_the_list_is_held(job, fake_pool, monkeypatch, tmp_path, capsys):
+	# FAILS: c23c9c6 warns and exits 1, but hands the monitored folder over and removes the marker (0.55.8: exit 0, no warning). The whole
+	# job restored into its emptied monitored folder (a replaced disk), as tests/test_restore_in_place.py restores a whole job in place,
+	# b out, the walk standing in for sub/b.txt missing: exit 1, the monitored folder at mode 0700 holding the marker, nothing handed
+	# over. b listed again, the run again copies sub/b.txt, exits 0, removes the marker and gives the folder its own mode back: the
+	# monitored root's as the version keeps it (root), or the version folder's own (any other user, who cannot read that record)
+	os.chmod(job.monitor, 0o750)
+	b, problem = b_out_of_the_list(job, fake_pool, monkeypatch)
+	version = rv.list_versions(job.job_vault)[0]
+	try:
+		own = rv.load_root_meta(version.path).mode
+	except OSError:
+		own = stat.S_IMODE(os.lstat(version.path).st_mode)
+	shutil.rmtree(job.monitor)
+	os.mkdir(job.monitor, 0o755)
+	root = job.monitor
+	with monkeypatch.context() as out_of_the_list:
+		passed = walking_without(out_of_the_list, 'proj/sub/b.txt')
+		code, stdout, err = restore(tmp_path, capsys, root, '--in-place', '--version', '0', '--yes')
+	warning = f'Warning: {problem}: {job.job_vault} may be incomplete'
+	assert passed == ['proj/sub/b.txt']
+	assert code == rv.EXIT_COMMAND_FAILED and err.count(warning) == 1 and 'Restoring the whole job into ' in err, (stdout, err)
+	assert 'FAILED' not in stdout and stdout.splitlines()[-1] == held_line(problem, root)
+	assert os.path.isfile(os.path.join(root, rv.RESTORE_MARKER_NAME)) and marker_synced(root)
+	assert stat.S_IMODE(os.lstat(root).st_mode) == 0o700
+	assert not os.path.lexists(os.path.join(root, 'proj', 'sub', 'b.txt'))
+	fake_pool.come_back(job.vault, b)
+	code, stdout, err = restore(tmp_path, capsys, root, '--in-place', '--version', '0', '--yes')
+	assert code == 0 and err.startswith('Restoring the whole job into ') and warning not in err, (stdout, err)
+	assert not os.path.lexists(os.path.join(root, rv.RESTORE_MARKER_NAME))
+	assert whole(os.path.join(root, 'proj')) and os.path.isfile(os.path.join(root, 'proj', 'sub', 'b.txt'))
+	assert stat.S_IMODE(os.lstat(root).st_mode) == own != 0o700

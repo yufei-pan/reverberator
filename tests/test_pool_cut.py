@@ -23,6 +23,7 @@ import random
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -1994,3 +1995,95 @@ def test_a_disk_listed_again_in_a_monitored_pool_is_backed_up_with_no_restart(ru
 		finally:
 			if proc.poll() is None:
 				stopped(proc)
+
+
+# --- history and restore with a disk out of a real pool's list (round 0.55.9, spec 4, Tasks 17 and 18) ---
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.skipif(not UNIQUE_IDS, reason='needs unique mount ids (a kernel of 6.8 on): before them the daemon writes no pool-disks.json, so no command sees a disk out of the list')
+def test_commands_with_a_disk_out_of_a_real_pools_list(run_reverberator, tmp_path, monkeypatch, capsys):
+	# FAILS: (the VM gate's: it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build) the daemon as a process backs up d/
+	# (twenty files), then n.txt, into a job vault on a real mergerfs pool (real_pool()'s, created on its first disk: category.create=ff),
+	# and its pool-disks.json lists both disks; then it is stopped, so the commands run alone. Everything it wrote is on a, and the newest
+	# version's copies of d/f10.txt to d/f19.txt are moved to b on the disks themselves, as mergerfs's balance tool moves files: the pool
+	# shows the same tree, the vault's own records stay on a, and b holds exactly those ten. b taken out of the pool's list through its
+	# control file ('-'): history of d/f15.txt, whose only copy is on b, says it was never backed up, with the warning, exit 1; of
+	# d/f00.txt, on a, its rows and the warning, exit 1. A folder restore of d from the newest version, given --version and its number
+	# (with no terminal choose_version() refuses a run that names none), copies what a holds and keeps its marker, the target private,
+	# exit 1, its last line the held line; b listed again ('+>'), the same restore run again copies the other ten, exit 0, the marker
+	# gone. On 0.55.8 history exits 0 with no warning, and the restore exits 0 with no warning, the marker gone and b's ten files missing
+	# (on c23c9c6 both warn and exit 1, and the restore still hands its target over)
+	state = str(tmp_path / 'state')
+	options = MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=ff')
+	assert options != MERGERFS_OPTIONS
+	files = {f'd/f{i:02}.txt': f'f{i:02}' for i in range(20)}
+	on_b = [f'd/f{i:02}.txt' for i in range(10, 20)]
+	with real_pool(options=options) as root:
+		job = create_job(root)
+		pool = os.path.realpath(job.vault)
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		a, b = rv.read_pool_branches(job.vault)
+		disks = sorted(os.path.realpath(branch) for branch in (a, b))
+		seed_monitor(job, files)
+		write_rule(job)
+		proc = run_reverberator(job.rule_path)
+		try:
+			wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
+			put_text(job.monitor, 'n.txt', 'n')
+			wait_until(lambda: len(committed_versions(job)) == 2, timeout=30, message='no second version')
+			# the monitor's pass, at least every FS_RECHECK_SECONDS (60), feeds the record if no wait or step has
+			wait_until(lambda: daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') == disks, timeout=90,
+				message="the daemon's record does not list the pool's disks")
+		finally:
+			if proc.poll() is None:
+				stopped(proc)
+		newest = committed_versions(job)[-1]
+		number = version_number(os.path.basename(newest))
+		for rel in on_b:
+			held = os.path.relpath(os.path.join(newest, rel), job.vault)
+			assert os.path.isfile(os.path.join(a, held)) and not os.path.lexists(os.path.join(b, held)), held
+			os.makedirs(os.path.dirname(os.path.join(b, held)), exist_ok=True)
+			shutil.move(os.path.join(a, held), os.path.join(b, held))
+		assert sorted(os.listdir(os.path.join(newest, 'd'))) == sorted(os.path.basename(rel) for rel in files)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		assert rv.read_pool_branches(job.vault) == [a]
+		# a lookup the kernel cached (mergerfs's cache.entry) may still find it for a moment
+		wait_until(lambda: not os.path.lexists(os.path.join(newest, on_b[5])), timeout=10, message='the pool still shows what b holds')
+		# as a command's process has it: only the daemon sets the record
+		monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+		problem = f'disk {os.path.realpath(b)} left pool {pool}, which no longer lists it (list it again, or mount the pool again if it left for good)'
+		warning = f'Warning: {problem}: {job.job_vault} may be incomplete\n'
+
+		def command(*argv):
+			capsys.readouterr()
+			code = rv.run_command([*argv, '--rule', job.rule_path, '--state_dir', state])
+			captured = capsys.readouterr()
+			return code, captured.out, captured.err
+		code, out, err = command('history', os.path.join(job.monitor, on_b[5]))
+		assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning), out
+		assert f'{on_b[5]} was never backed up' in out
+		code, out, err = command('history', os.path.join(job.monitor, 'd', 'f00.txt'))
+		assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning), out
+		assert 'V0' in out and 'never backed up' not in out
+		dest = tmp_path / 'out'
+		dest.mkdir()
+		target = os.path.join(str(dest), 'd')
+		marker = os.path.join(target, rv.RESTORE_MARKER_NAME)
+		restore = lambda: command('restore', os.path.join(job.monitor, 'd'), str(dest), '--version', str(number))
+		code, out, err = restore()
+		assert code == rv.EXIT_COMMAND_FAILED and err.count(warning) == 1, (out, err)
+		assert os.path.isfile(marker) and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+		assert sorted(name for name in os.listdir(target) if name != rv.RESTORE_MARKER_NAME) == [f'f{i:02}.txt' for i in range(10)]
+		assert out.splitlines()[-1] == (f'The vault may be incomplete: {problem}. So entries this run did not meet may be missing: run the same '
+			f'restore again once that is fixed, which goes on from here, or again with --accept to keep the result as it is. '
+			f'{rv.unfinished_note(target)}')
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
+		assert sorted(rv.read_pool_branches(job.vault)) == sorted([a, b])
+		wait_until(lambda: os.path.lexists(os.path.join(newest, on_b[5])), timeout=10, message='the pool does not show what b holds again')
+		code, out, err = restore()
+		assert (code, err) == (0, ''), out
+		assert not os.path.lexists(marker)
+		for rel, text in files.items():
+			with open(os.path.join(str(dest), rel)) as f:
+				assert f.read() == text, rel
