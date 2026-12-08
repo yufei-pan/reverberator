@@ -113,7 +113,10 @@ time (5567013), re-read a fifth time (ready for its plan after one small round, 
 the test VM); its plan is written (`plans/2026-12-07-r0559.md`, 22 tasks, on the decided options and the
 recommended ones of Q48, Q55 and Q56, marked), checked (one reviewer and twelve second opinions) and fixed (21d9720);
 building since 2026-12-07 on branch `r0559` (worktree `.worktrees/r0559`, from 21d9720) by subagent-driven development, its ledger the
-git-ignored `.superpowers/sdd/2026-12-07-r0559/progress.md` there; Q48, Q55 and Q56 are answered by the user (2026-12-07, each (a): Closed), so the release waits on no question (the plan builds their
+git-ignored `.superpowers/sdd/2026-12-07-r0559/progress.md` there (every ruling, the items parked for the final review, the Calls to
+confirm); Tasks 1 to 8 built, reviewed and fixed (8f0f6f7..50c7baa: the name rule, the vault asked, the folder and attribute drop-outs, the
+top folder's record, history's attrib after a move, the backuper's and the watcher's looks at what a batch could not read); Task 9 (the
+monitored mount point, P21) built (847246d) and in review; Q48, Q55 and Q56 are answered by the user (2026-12-07, each (a): Closed), so the release waits on no question (the plan builds their
 recommended options, marked); Q58 and Q59 are decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -304,7 +307,7 @@ long unmount records. As specified (5567013, after the spec's fourth re-read; th
 watcher compares at each read that takes the monitor's table (on the watcher's own thread, no new wake-up), and a difference
 takes the lost root's way: a job whose disk is checked waits as it does today; one whose disk is not checked watches the folder
 now there and compares its tree whole, the batch's own mount check failing the attempt where the mount changed. State: in round
-0.55.9 (P1's row): its spec's §14; not built. Next: that section's re-read, the plan, the build. Behind it: chief's decision 2026-12-07 on Q41 (a); a backup that
+0.55.9 (P1's row): its spec's §14, built as the round's Task 9 (847246d, in review; its VM tests run in Task 21). Behind it: chief's decision 2026-12-07 on Q41 (a); a backup that
 stops without a word goes against the goal.
 
 ## Questions waiting for the user
