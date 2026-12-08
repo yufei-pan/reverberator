@@ -7881,8 +7881,12 @@ def scan_gets_r_rules(job_vault:str, manifest:'VaultManifest' = None) -> bool:
 		return layout_known(job_vault, manifest.layout() if manifest is not None else recorded_layout(job_vault)) is not None
 	except (OSError, sqlite3.Error) as e:
 		# the error first, as status cuts a reason at 40 characters; and what fixes it, as the open of the manifest would say it, for a
-		# manifest that cannot be opened keeps every attempt from getting that far
-		reason = f'{e}: cannot tell the layout of {job_vault} (if it stays, remove {os.path.join(job_vault, MANIFEST_FILE_NAME)}: only a listing of the vault is lost, unless a backup was cut off, whose folder times it holds)'
+		# manifest that cannot be opened keeps every attempt from getting that far. a vault moved to a path too long for SQLite has its
+		# own way out, which removes nothing: only SQLite's refusal is asked about, a failed lstat being no open of the database
+		database = os.path.join(job_vault, MANIFEST_FILE_NAME)
+		reason = sqlite_path_too_long(database, e) if isinstance(e, sqlite3.Error) else None
+		if reason is None:
+			reason = f'{e}: cannot tell the layout of {job_vault} (if it stays, remove {database}: only a listing of the vault is lost, unless a backup was cut off, whose folder times it holds)'
 		backuperTeeLogToTl(job_vault, f'Cannot read the vault, nothing in it is removed: {reason}', error=True)
 		raise VaultScanError(reason)
 
@@ -11645,6 +11649,37 @@ def folder_range_end(folder:str) -> str:
 # never needs a folder sync, which mergerfs ignores
 MANIFEST_JOURNAL_MODE = 'PRAGMA journal_mode = TRUNCATE'
 
+# the longest database path, links followed, that SQLite opens: its unix file layer takes a path of up to its 512-byte limit less
+# the 8 bytes of -journal, the name of the manifest's rollback journal (MANIFEST_JOURNAL_MODE), so a job vault of up to 474 bytes.
+# measured with SQLite 3.46.1, the one Python 3.13 ships, on 2026-12-06: 504 bytes open, 505 fail. a SQLite built with another
+# limit moves the boundary, which this count does not see
+SQLITE_PATH_LIMIT = 504
+
+def sqlite_path_too_long(database:str, error) -> 'str | None':
+	'''
+	The reason an open of the vault database at database that failed with error gives when the database's real path (links followed,
+	as SQLite follows them), counted in bytes, is past SQLITE_PATH_LIMIT: the limit and the bytes to take off, quoting error. None
+	within the limit, where the failure has another cause. Asked only after a failed open, so a SQLite with a larger limit is never
+	refused: this count decides, and SQLite's words are only quoted.
+
+	Examples:
+		>>> job_vault = '/' + '/'.join(('v' * 200, 'v' * 200, 'v' * 72))
+		>>> reason = sqlite_path_too_long(os.path.join(job_vault, MANIFEST_FILE_NAME), 'unable to open database file')
+		>>> reason[:40], reason.count(job_vault)
+		("the job vault's path is too long for SQL", 1)
+		>>> print(reason.replace(job_vault, '<the job vault>'))
+		the job vault's path is too long for SQLite: the vault database <the job vault>/.reverberator_manifest.sqlite is 505 bytes, past the 504 SQLite opens (unable to open database file); it opens once the job vault's real path is at least 1 bytes shorter (a link to the vault does not shorten it, as SQLite follows links: move the vault, or rename a folder above it, and point the job's Vault Path at its new place)
+		>>> sqlite_path_too_long(os.path.join(job_vault[:-1], MANIFEST_FILE_NAME), 'unable to open database file') is None
+		True
+	'''
+	real = os.path.realpath(database)
+	length = len(os.fsencode(real))
+	if length <= SQLITE_PATH_LIMIT:
+		return None
+	return (f"the job vault's path is too long for SQLite: the vault database {real} is {length} bytes, past the {SQLITE_PATH_LIMIT} SQLite opens "
+		f"({error}); it opens once the job vault's real path is at least {length - SQLITE_PATH_LIMIT} bytes shorter (a link to the vault does not "
+		"shorten it, as SQLite follows links: move the vault, or rename a folder above it, and point the job's Vault Path at its new place)")
+
 def parse_matched(value:str) -> tuple:
 	'''
 	The matched meta key's value (VaultManifest.matched) as (version folder name, wall clock ns), or None when it does
@@ -11713,8 +11748,9 @@ class VaultManifest:
 			self._open()
 		except sqlite3.OperationalError as e:
 			# a lock held past the timeout, a failing disk or no file handle left says nothing of the file, and it stays as it is: after a
-			# cut batch it holds the only copy of version n's folder times. the attempt fails and the next one opens it again
-			raise JobFailure(f'{e}: cannot open the vault database {self.path} (if it stays, remove that file: only a listing of the vault is lost, unless a backup was cut off, whose folder times it holds)') from e
+			# cut batch it holds the only copy of version n's folder times. the attempt fails and the next one opens it again. a path too
+			# long for SQLite has its own way out, which removes nothing
+			raise JobFailure(sqlite_path_too_long(self.path, e) or f'{e}: cannot open the vault database {self.path} (if it stays, remove that file: only a listing of the vault is lost, unless a backup was cut off, whose folder times it holds)') from e
 		except sqlite3.DatabaseError as e:
 			# a file that is no database says nothing the vault does not: start over, and delta generation reads the vault again
 			backuperTeeLogToTl(path=self.path,error=True,message=f'Discarding unreadable manifest: {e}')

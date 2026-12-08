@@ -5,7 +5,7 @@ before anything is written, with one NOT BACKED UP line a batch, and the rest of
 it. A delete of an entry the version already holds past the limit (V9's 4,095 bytes are V10's 4,096) leaves it there, with its line, and a
 batch whose every entry is left out makes no version.
 
-The vault stays short, as SQLite opens no database at a path of more than 512 bytes: the monitored tree is deep instead, in names of 200
+The vault stays short, as SQLite opens no database at a path of more than 504 bytes: the monitored tree is deep instead, in names of 200
 bytes (deep_folder()), so an entry reaches the limit in the vault, whose version folder's path is 32 bytes longer than the monitored
 root's, while its monitored path stays under it.
 '''

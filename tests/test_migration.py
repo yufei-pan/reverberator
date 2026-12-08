@@ -356,7 +356,7 @@ def test_a_path_near_the_limit_converts(tmp_path, v054, spare):
 	job = create_job(str(tmp_path))
 	room = 4095 - len(os.path.join(job.job_vault, V0_FOLDER, '')) - spare
 	# the path is as near the 4,095 of a path as the spare says, and where the filesystem takes less link text than that (XFS: 1,023 bytes, and the
-	# vault's own path stays under 512, which SQLite takes of a database's) it is as near the limit of a link's text, so the link is the longest one
+	# vault's own path stays within the 474 bytes SQLite takes of a job vault's) it is as near the limit of a link's text, so the link is the longest one
 	text_room = link_text_limit(job.vault) - spare
 	rel = rel_with_a_link_that_fits(room, text_room)
 	def seed(monitor):

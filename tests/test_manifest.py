@@ -1,4 +1,5 @@
 import errno
+import hashlib
 import json
 import os
 import sqlite3
@@ -11,6 +12,8 @@ from tests.conftest import REAL_LIBC_SYNCFS, REAL_SYNC_VAULT_FILESYSTEMS
 from tests.scratch_images import LoopImage, needs_f2fs, SCRATCH
 from tests.harness import create_job, mark_unchecked_by_hand, seed_monitor, tracked_manifest, run_backup, latest_version, event_entry, reads_the_file_before, vault_unit
 from tests.test_names import contents, database, schema, schema_1_job
+from tests import version_view_ground_truth as view_truth
+from tests.vault_oracle import read_view
 
 
 @pytest.fixture(autouse=True)
@@ -387,6 +390,182 @@ def test_an_attempt_that_cannot_open_the_manifest_fails_and_the_next_one_commits
 	reopened = rv.VaultManifest(job.job_vault)
 	assert reopened.files == ['a.txt', 'b.txt'] and reopened.describes(latest_version(job).path)
 	reopened.close()
+
+
+# --- a job vault whose real path is too long for SQLite (round 0.55.9, spec section 6) ---
+# SQLite 3.46.1 opens a database whose real path, links followed, is at most 504 bytes: a job vault of at most 474, as the
+# database's name and its slash take 30 more
+
+def name_of(length, char):
+	'''A name of length bytes in char, filled out with x where char's bytes do not divide it.'''
+	width = len(char.encode())
+	return char * (length // width) + 'x' * (length % width)
+
+
+def folder_of(base, length, char='v'):
+	'''A folder, made, under base's real path, whose path is length bytes, in names of up to 201 bytes of char.'''
+	path = os.path.realpath(base)
+	room = length - len(os.fsencode(path))
+	while room > 202:
+		path = os.path.join(path, name_of(200, char))
+		room -= 201
+	path = os.path.join(path, name_of(room - 1, char))
+	os.makedirs(path, exist_ok=True)
+	assert len(os.fsencode(path)) == length
+	return path
+
+
+def vault_for(job, base, length, char='v'):
+	'''A Vault Path, made under base, at which the job's vault has a real path of length bytes.'''
+	return folder_of(base, length - len(os.fsencode(os.sep + job.job_name)), char)
+
+
+def at(job, vault):
+	'''job with its Vault Path at vault.'''
+	return job._replace(vault=vault, job_vault=os.path.join(vault, job.job_name))
+
+
+def vaults_named(job, base):
+	'''
+	A function of width: job with its Vault Path a folder whose name is width v's, in a folder made under base where a width of 100 makes the
+	job vault's real path 474 bytes, so renaming that folder moves the job vault to another length.
+	'''
+	above = folder_of(base, 474 - len(os.fsencode(os.sep + job.job_name)) - 101)
+	return lambda width: at(job, os.path.join(above, 'v' * width))
+
+
+def too_long(job_vault, n, error):
+	'''The reason both doors of the vault database give for a job vault whose real path is job_vault, its database n bytes, as the open failed with error.'''
+	database = os.path.join(job_vault, rv.MANIFEST_FILE_NAME)
+	assert len(os.fsencode(database)) == n
+	return (f"the job vault's path is too long for SQLite: the vault database {database} is {n} bytes, past the 504 SQLite opens ({error}); it "
+		f"opens once the job vault's real path is at least {n - 504} bytes shorter (a link to the vault does not shorten it, as SQLite follows "
+		"links: move the vault, or rename a folder above it, and point the job's Vault Path at its new place)")
+
+
+@pytest.mark.unit
+def test_a_fresh_job_vault_past_474_bytes_names_the_sqlite_limit(job, tmp_path):
+	# FAILS: the reason is SQLite's words and "cannot open the vault database ... (if it stays, remove that file: ...)", a file never made. A
+	# fresh job vault whose real path is 475 bytes: the reason names the limit and the byte to take off, not permanent, with no "remove"; the
+	# Vault Path's own folder renamed a byte shorter and the Vault Path pointed there, the next attempt commits V0 (the way out the line names, run)
+	seed_monitor(job, {'a.txt': 'hello'})
+	named = vaults_named(job, tmp_path)
+	far = named(101)
+	os.mkdir(far.vault)
+	with pytest.raises(rv.JobFailure) as failed:
+		run_backup(far)
+	assert failed.value.reason == too_long(far.job_vault, 505, 'unable to open database file')
+	assert not failed.value.permanent and 'remove' not in failed.value.reason
+	near = named(100)
+	os.rename(far.vault, near.vault)
+	assert len(os.fsencode(near.job_vault)) == 474
+	versions = run_backup(near)
+	assert len(versions) == 1
+	with open(os.path.join(versions[0], 'a.txt')) as f:
+		assert f.read() == 'hello'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('char', ['v', 'é', '漢'])
+def test_a_job_vault_of_474_bytes_commits(job, tmp_path, char):
+	# pin: a job vault whose real path is 474 bytes, in ASCII or in characters of two or three bytes, its database 504, opens: V0 commits, and
+	# V1 after it, the database opened again
+	seed_monitor(job, {'a.txt': 'hello'})
+	edge = at(job, vault_for(job, tmp_path, 474, char))
+	assert len(os.fsencode(os.path.join(edge.job_vault, rv.MANIFEST_FILE_NAME))) == 504
+	assert len(run_backup(edge)) == 1
+	seed_monitor(job, {'b.txt': 'world'})
+	assert len(run_backup(edge)) == 2
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('char', ['é', '漢'])
+def test_a_job_vault_of_475_bytes_in_multibyte_characters_names_the_limit(job, tmp_path, char):
+	# FAILS: the old line. A job vault whose real path is 475 bytes in characters of two or three bytes, far fewer than 475 characters: the
+	# count is of bytes, as SQLite's is
+	seed_monitor(job, {'a.txt': 'hello'})
+	far = at(job, vault_for(job, tmp_path, 475, char))
+	assert len(far.job_vault) < 400
+	with pytest.raises(rv.JobFailure) as failed:
+		run_backup(far)
+	assert failed.value.reason == too_long(far.job_vault, 505, 'unable to open database file') and not failed.value.permanent
+
+
+@pytest.mark.unit
+def test_a_vault_moved_past_the_limit_fails_the_scan_naming_it(job, tmp_path, monkeypatch, capsys):
+	# FAILS: the scan's reason is SQLite's words and "cannot tell the layout of ... (if it stays, remove <database>: ...)", advice that
+	# discards the database, and a cut backup's folder times, for nothing. V0 and V1 in a job vault of 375 bytes; the Vault Path's own folder
+	# renamed so the job vault is 480 bytes, and the Vault Path pointed there: the daemon's attempt fails at its scan with the line (510 bytes, 6
+	# to take off; SQLite's words as the scan's connect gives them), get_vault_info() raises the same, and so does do_backup(), which opens the
+	# database first; the database keeps its inode and bytes. The scan's own connect (file:...?mode=rw) reads the vault at 474 bytes and names
+	# the limit at 475 (505 bytes); renamed back, the Vault Path too, V2 commits and the oracle reads every version
+	named = vaults_named(job, tmp_path)
+	short = named(1)
+	os.mkdir(short.vault)
+	contents_of = ['one', 'second', 'third!!']
+	for content in contents_of[:2]:
+		seed_monitor(job, {'a.txt': content})
+		run_backup(short)
+	database = os.path.join(short.job_vault, rv.MANIFEST_FILE_NAME)
+	def held(path):
+		with open(path, 'rb') as f:
+			return os.fstat(f.fileno()).st_ino, f.read()
+	before = held(database)
+	far = named(106)
+	os.rename(short.vault, far.vault)
+	reason = too_long(far.job_vault, 510, 'unable to open database file')
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, far.vault, 'N/A', threading.Event()),
+		kwargs=dict(job=control), daemon=True)
+	thread.start()
+	thread.join(20)
+	assert not thread.is_alive() and control.failure is not None and not control.failure.permanent
+	assert control.failure.reason == reason
+	capsys.readouterr()
+	with pytest.raises(rv.VaultScanError) as scanned:
+		rv.get_vault_info(far.job_vault)
+	assert scanned.value.reason == reason and not scanned.value.permanent
+	out = capsys.readouterr()
+	assert f'Cannot read the vault, nothing in it is removed: {reason}' in out.out + out.err
+	# the oracle's own look before a batch opens the database too, and fails at this path: do_backup() is called past it
+	with monkeypatch.context() as patch:
+		patch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+		with pytest.raises(rv.JobFailure) as failed:
+			run_backup(far)
+	assert failed.value.reason == reason and not failed.value.permanent
+	assert held(os.path.join(far.job_vault, rv.MANIFEST_FILE_NAME)) == before
+	# the scan's own boundary
+	edge = named(100)
+	os.rename(far.vault, edge.vault)
+	assert len(os.fsencode(edge.job_vault)) == 474
+	assert len(rv.get_vault_info(edge.job_vault).vault_info_dict) == 2
+	past = named(101)
+	os.rename(edge.vault, past.vault)
+	with pytest.raises(rv.VaultScanError) as scanned:
+		rv.get_vault_info(past.job_vault)
+	assert scanned.value.reason == too_long(past.job_vault, 505, 'unable to open database file')
+	os.rename(past.vault, short.vault)
+	seed_monitor(job, {'a.txt': contents_of[2]})
+	versions = run_backup(short)
+	assert len(versions) == 3
+	assert [read_view(short.job_vault, os.path.basename(version))['a.txt'].data for version in versions] == [
+		hashlib.sha256(content.encode()).hexdigest() for content in contents_of]
+
+
+@pytest.mark.unit
+def test_a_vault_path_through_a_link_names_the_real_path(job, tmp_path):
+	# FAILS: the old line. The Vault Path a short link to a folder in which the job vault's real path is 480 bytes: SQLite follows the link,
+	# so the line names the real path and its 510 bytes, though the path through the link is far within the limit
+	seed_monitor(job, {'a.txt': 'hello'})
+	real = vault_for(job, tmp_path, 480)
+	link = os.path.join(tmp_path, 'L')
+	os.symlink(real, link)
+	linked = at(job, link)
+	assert len(os.fsencode(os.path.join(linked.job_vault, rv.MANIFEST_FILE_NAME))) < 300
+	with pytest.raises(rv.JobFailure) as failed:
+		run_backup(linked)
+	assert failed.value.reason == too_long(os.path.join(real, job.job_name), 510, 'unable to open database file')
 
 
 # --- schema 3: an in-place upgrade, and the keys design R reads ---

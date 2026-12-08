@@ -1405,30 +1405,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** an `Error scanning ... [Errno 2]` line names a folder that exists.
 - **Approved:** chief's decision, 2026-12-01 (Q28 (a), "Known limitation (Recommended)").
 
-### A job vault path past about 474 bytes stops every backup at the vault database
+### A job vault path past 474 bytes stops every backup at the vault database
 
 - **Kind:** known limitation.
-- **What the operator sees:** the vault database is `.reverberator_manifest.sqlite` in the job vault, and SQLite refuses
-  a database path past about 504 bytes, so a job vault path (the Vault Path and the job's folder) past about 474 bytes
-  fails every backup of the job at the database's open, with SQLite's `unable to open database file`, which does not say
-  why. history and restore of that job open the same database (reasoned, not run). Measured with SQLite 3.46.1, the
-  version Python 3.13 ships (2026-12-01): a link to the folder, a relative path after a `chdir` and a
-  `/proc/self/fd/<n>/` path each failed the same. As old as the database (0.55).
+- **What the operator sees:** the vault database is `.reverberator_manifest.sqlite` in the job vault, and SQLite (3.46.1,
+  the one Python 3.13 ships) opens a database whose real path, links followed, is at most 504 bytes, so a job vault whose
+  real path passes 474 bytes fails every backup of the job at the database's open, with a line naming the limit and the
+  bytes to take off; a vault moved past it fails at the scan the same way, and history and restore print a note that the
+  vault's layout cannot be read and go on. Measured with SQLite 3.46.1 (2026-12-01; the exact limit, 504 bytes opening and
+  505 failing, 2026-12-06; history and restore of a job vault moved to 480 bytes, run 2026-12-08): a link to the folder, a
+  relative path after a `chdir` and a `/proc/self/fd/<n>/` path each failed the same. As old as the database (0.55).
 - **Why:** the limit is SQLite's, set when it is built (its unix file layer's path limit), and Python's `sqlite3` cannot
   pick another file layer. Moving the database out of the job vault to a short path would change a stored format (the
   database travels with the vault) for a rare case: vault paths are mostly tens of bytes.
 - **Revisit when:** a job's vault path has to be longer than that.
 - **Approved:** chief's decision, 2026-12-01 (Q30 (a), "Known limitation (Recommended)").
-
-### The failure line of a job vault path too long for SQLite does not name the limit
-
-- **Kind:** deferred.
-- **What the operator sees:** a job whose vault path is past about 474 bytes (the entry above) fails each backup with
-  SQLite's `unable to open database file` alone: nothing says the path is too long, nor by how much.
-- **Why:** found by round 0.55.7's build (Task 14's builder), outside that round's spec, and planned with the entry above
-  (Q30 (a), chief's decision, 2026-12-01).
-- **Revisit when:** the round after 0.55.7: when the database's open fails and the job vault path is past the limit, the
-  failure line says so, with the path's length in bytes and the limit.
 
 ### A top folder's record that cannot be written twice in a row makes a version that changes nothing
 
