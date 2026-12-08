@@ -4029,17 +4029,19 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	'''
 	Bring the watches in line with a new mount table. Each inner mount mounted, unmounted or replaced since inner_mounts
 	(path -> fingerprint, updated here) is watched again from what is there now, and gets a 'scan' event so the backuper
-	compares that folder with the vault. Returns how many folders it queued. Folders left unwatched go into unwatched,
-	and a watch the walk finds held at another path goes into found ( initializeFolderWatchers() ); forget is told of
-	each watch removed ( remove_watches() ).
+	compares that folder with the vault. Returns how many requests it queued, which the watcher reads only as whether it
+	queued any (a full comparison drops the scans queued before it, as it covers them: ChangeEventQueue.append()).
+	Folders left unwatched go into unwatched, and a watch the walk finds held at another path goes into found
+	( initializeFolderWatchers() ); forget is told of each watch removed ( remove_watches() ).
 	An unmounted disk's watches go with its IN_UNMOUNT events, or here if those come later (a lazy unmount sends none
 	while the disk is still in use); the mount point folder it uncovers is watched in their place.
 	On a mergerfs pool, a disk mounted under one of its disks below the monitored path's place is followed at the path the
 	pool shows it at (watched_inner_mounts()); the pool's disks are read with each table, alone (watched_pool()), and pool_seen,
 	a one-item list that holds what the table before gave, keeps its list when a read fails.
 	When the pool's list holds a disk the one before lacked (a disk listed again, or added; a list before that read empty too,
-	as after a failed first read), what that disk holds shows in the pool with no event, so a full comparison of monitor_path
-	is queued, after the inner mounts' scans and their watches, and counted with them (spec 4, C-h). Nothing is queued off a
+	as after a failed first read), what that disk holds shows in the pool with no event, its folders too, which have no watch:
+	one line says so, monitor_path's tree is walked for watches as at the start, and then a full comparison of it is queued,
+	after the inner mounts' walks, and counted; it absorbs the scans they queued (spec 4, C-h). Nothing is queued off a
 	pool, nor when a pool at or above the path is mounted, unmounted or another (the folder at the path changes with it, which
 	the watcher's root_difference() meets first).
 	'''
@@ -4067,10 +4069,21 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 		append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'scan',mount_point,None))
 		queued += 1
 	now = pool_seen[0]
-	if before is not None and now is not None and now.pool == before.pool and {branch for branch, _ in now.ids} - {branch for branch, _ in before.ids}:
-		# under the queue's lock, as the backuper takes the queue under it: a bare append could race the take and be lost
-		append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),False,'full_scan',monitor_path,None))
-		queued += 1
+	if before is not None and now is not None and now.pool == before.pool:
+		listed = {branch for branch, _ in before.ids}
+		new = [branch for branch, _ in now.ids if branch not in listed]
+		if new:
+			# 'now', not 'again' or 'joined': the watcher cannot tell a disk listed again from one added, nor either from a list
+			# whose read before failed
+			watcherTeeLogToTl(monitor_path,f'Pool {now.pool} lists {"disks" if len(new) > 1 else "disk"} {", ".join(new)} now, watching the whole tree again and comparing it with the vault')
+			# the folders only the new disk holds show with no event, so none of them has a watch, and a file written or moved
+			# into one later would raise none: walked as the start walks the root, the watches held kept, quiet for what was
+			# unwatched already ( retry_unwatched()'s walk of the root ); not into newDirWDs: the comparison copies what is there
+			initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,quiet=frozenset(unwatched or ()))
+			# after its watches, so the comparison cannot run first and miss a change made in between; under the queue's lock, as
+			# the backuper takes the queue under it: a bare append could race the take and be lost
+			append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),False,'full_scan',monitor_path,None))
+			queued += 1
 	return queued
 
 def remove_newly_skipped_watches(inotify_obj:inotify_simple.INotify,folder_path:str,wdDic:dict,irm:inotify_resource_manager,skip_list:'SkipList',forget = None) -> int:

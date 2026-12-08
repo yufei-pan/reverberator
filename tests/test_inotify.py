@@ -1887,9 +1887,9 @@ def _a_supervised_job(job, monkeypatch, monitor=None, min_snapshot_delay_seconds
 def _root_looks(job, monkeypatch, monitor=None, answers=None):
 	'''
 	From now on, in the job's watcher thread, each os.stat() of monitor (the job's monitored folder when None) as 'stat', and each table the
-	watcher takes and finds no difference at (its follow_inner_mounts() call; a table that finds one returns before it, so it gets no 'table')
-	as 'table', in the list returned, in order. answers (a list) stands in for the next stats' answers, in turn: an errno, raised as an
-	OSError, or 'another', the folder's own stat with another device and inode; the real stat answers once it is empty.
+	watcher takes and finds no difference at (its follow_inner_mounts() call, once it returns; a table that finds one returns before it, so it
+	gets no 'table') as 'table', in the list returned, in order. answers (a list) stands in for the next stats' answers, in turn: an errno,
+	raised as an OSError, or 'another', the folder's own stat with another device and inode; the real stat answers once it is empty.
 	'''
 	m = job.monitor if monitor is None else monitor
 	name = f'{job.job_name} watcher'
@@ -1910,9 +1910,11 @@ def _root_looks(job, monkeypatch, monitor=None, answers=None):
 	monkeypatch.setattr(os, 'stat', stat)
 	real_follow = rv.follow_inner_mounts
 	def follow_inner_mounts(*args, **kwargs):
+		queued = real_follow(*args, **kwargs)
 		if threading.current_thread().name == name:
+			# once it returned, so a wait for the mark ( _passes() ) ends only with what the table queued in the queue
 			seen.append('table')
-		return real_follow(*args, **kwargs)
+		return queued
 	monkeypatch.setattr(rv, 'follow_inner_mounts', follow_inner_mounts)
 	return seen
 

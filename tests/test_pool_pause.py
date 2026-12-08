@@ -1609,8 +1609,12 @@ def test_a_disk_inside_a_filesystem_mounted_over_a_real_pools_path_is_paused_wit
 
 
 # ---- round 0.55.9, spec 4 (Task 11, C-h): a disk the monitored folder's pool lists again. Its files show in the pool with no event, so the
-# watcher, which reads the pool's list at each mount table it takes ( follow_inner_mounts() ), queues a full comparison when the list holds a
-# disk the one before lacked
+# watcher, which reads the pool's list at each mount table it takes ( follow_inner_mounts() ), walks the tree for watches (the disk's folders
+# show with no event too) and then queues a full comparison when the list holds a disk the one before lacked
+
+# the watcher's line then, with the pool, 'disk' or 'disks', and the disks the list adds
+_POOL_LISTS = 'Pool {} lists {} {} now, watching the whole tree again and comparing it with the vault'
+
 
 class _NoWatches:
 	'''The inotify a unit test hands follow_inner_mounts(): every watch is wd 1.'''
@@ -1643,10 +1647,11 @@ def _text(path):
 @pytest.mark.inotify
 def test_a_disk_a_monitored_pool_lists_again_makes_a_full_comparison(job, tmp_path, fake_pool, poll_fast, monkeypatch):
 	# FAILS: the job's two threads on the fake pool holding the monitored folder, disk b out of the pool's list at the start (as at the
-	# daemon's first look after a reboot), then listed again, then a monitor pass: the watcher queues one full comparison, the next batch
-	# runs it ('Full scan requested'), with no failed attempt, and a change no event told of (x.txt's bytes rewritten through a link to it
-	# outside the tree, standing in for the files the pool shows again with no event) is in its version; a later pass queues nothing more.
-	# On 0.55.8 the pass queues nothing: no full comparison runs, and the change is in no version
+	# daemon's first look after a reboot), then listed again, then a monitor pass: the watcher logs one line naming b, walks the tree again
+	# (its second 'Adding watch for') and queues one full comparison, the next batch runs it ('Full scan requested'), with no failed attempt,
+	# and a change no event told of (x.txt's bytes rewritten through a link to it outside the tree, standing in for the files the pool shows
+	# again with no event) is in its version; a later pass queues nothing more. On 0.55.8 the pass queues nothing: no full comparison runs,
+	# and the change is in no version
 	from tests.test_inotify import _a_supervised_job, _passes, _root_looks
 	monitor, pool = _a_monitored_pool(tmp_path, fake_pool)
 	job = job._replace(monitor=monitor)
@@ -1668,6 +1673,63 @@ def test_a_disk_a_monitored_pool_lists_again_makes_a_full_comparison(job, tmp_pa
 		_passes(seen, 1)
 		assert run.queued('full_scan') == [monitor] and run.full_comparisons() == 1
 		assert run.attempts == [1]
+		assert run.watcher_said('Pool ') == [_POOL_LISTS.format(pool, 'disk', fake_pool.branch_path('b'))]
+		assert run.watcher_said('Adding watch for ') == [f'Adding watch for {monitor}'] * 2
+
+
+@pytest.mark.unit
+def test_the_folders_a_disk_listed_again_brings_are_watched_before_the_comparison(tmp_path, fake_pool, monkeypatch):
+	# FAILS: the watcher's state read with b out of the pool's list; data/only_b/deeper made with no watcher running (standing in for the
+	# folders only b holds, which show in the pool with no event once b is listed again), beside data/refused, unwatched already (its watch
+	# refused at the start, as at the watch limit, and again now); b listed again: follow_inner_mounts() logs one line naming b, asks a watch
+	# of both of b's folders (a recording inotify, reached) with nothing queued yet, then queues the full comparison; refused stays
+	# unwatched, with no new line of its failure. On 1e49e2d no watch is asked: b's folders stay unwatched, so a file written into one later
+	# raises no event, and one moved into one raises only its move-out, recorded as its delete
+	monitor, pool = _a_monitored_pool(tmp_path, fake_pool)
+	fake_pool.leave(pool, 'b')
+	seen = [rv.watched_pool(monitor, rv.read_mount_table(), None)]
+	only_b, deeper, refused = os.path.join(monitor, 'only_b'), os.path.join(monitor, 'only_b', 'deeper'), os.path.join(monitor, 'refused')
+	os.makedirs(deeper)
+	os.mkdir(refused)
+	queue = rv.ChangeEventQueue(monitor)
+	asked = []
+	class Recording(_NoWatches):
+		def add_watch(self, path, mask):
+			path = path.rstrip('/')
+			asked.append((path, len(queue)))
+			if path == refused:
+				raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
+			return len(asked) + 1
+	lines = []
+	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: lines.append(message))
+	unwatched = {refused}
+	fake_pool.come_back(pool, 'b')
+	assert rv.follow_inner_mounts(Recording(), monitor, rv.read_mount_table(), {}, seen, {}, rv.inotify_resource_manager(), 0, queue,
+		threading.Lock(), unwatched=unwatched, found={}) == 1
+	assert (only_b, 0) in asked and (deeper, 0) in asked, asked
+	assert [(event.event, event.path) for event in queue] == [('full_scan', monitor)]
+	assert (refused, 0) in asked and unwatched == {refused}
+	assert lines[:2] == [_POOL_LISTS.format(pool, 'disk', fake_pool.branch_path('b')), f'Adding watch for {monitor}']
+	assert [line for line in lines if refused in line] == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('change', ['b swapped for c', 'c added'])
+def test_a_disk_the_list_never_held_queues_one_comparison_whatever_the_count(tmp_path, fake_pool, change):
+	# pin: the watcher's state read with disks a and b listed; then, in one step, b leaves and a new disk c joins (the count unchanged), or c
+	# joins alone (a disk never listed before): one full comparison of the monitored path is queued and counted, the lists compared by their
+	# disks, not their counts; a table after it queues none. Passes on 1e49e2d, which compares them so (0.55.8 queues nothing)
+	monitor, pool = _a_monitored_pool(tmp_path, fake_pool)
+	seen = [rv.watched_pool(monitor, rv.read_mount_table(), None)]
+	queue = rv.ChangeEventQueue(monitor)
+	if change == 'b swapped for c':
+		fake_pool.leave(pool, 'b')
+	c = fake_pool.join(pool, str(tmp_path / 'disk_c'), 'c')
+	assert len(fake_pool.pools[pool]) == (2 if change == 'b swapped for c' else 3)
+	assert _follow(monitor, seen, queue) == 1 and [branch for branch, _ in seen[0].ids][-1] == os.path.realpath(c)
+	assert [(event.event, event.path) for event in queue.take()] == [('full_scan', monitor)]
+	assert _follow(monitor, seen, queue) == 0
+	assert not queue
 
 
 @pytest.mark.unit

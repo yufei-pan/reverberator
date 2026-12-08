@@ -1939,12 +1939,15 @@ def test_a_daemon_restarted_while_a_disk_is_out_of_its_pool_waits_until_the_pool
 @needs_mergerfs
 def test_a_disk_listed_again_in_a_monitored_pool_is_backed_up_with_no_restart(run_reverberator):
 	# FAILS: (the VM gate's: it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build) the daemon as a process, the monitored
-	# folder on a real mergerfs pool (real_pool()'s, the vault off it), disk b holding data/x.txt, written on the disk itself, and b taken out
-	# of the pool's list through mergerfs's control file before the daemon's first look (the fixture's fresh state folder, as after a reboot:
-	# no record holds b, so nothing waits for it): the first version lacks x.txt. b listed again ('+>'): its files show in the pool with no
-	# event, and a version holds x.txt within the monitor's next pass (at least every FS_RECHECK_SECONDS, 60) and the snapshot delay (1 s),
-	# from the same daemon. On 0.55.8 nothing starts a full comparison: x.txt is in no version after three minutes (the timeout, the spec's
-	# figure: about three times what the branch takes)
+	# folder on a real mergerfs pool (real_pool()'s, the vault off it), disk b holding data/x.txt and data/only_b/y.txt, written on the disk
+	# itself, and b taken out of the pool's list through mergerfs's control file before the daemon's first look (the fixture's fresh state
+	# folder, as after a reboot: no record holds b, so nothing waits for it): the first version lacks both. b listed again ('+>'): its files
+	# and folders show in the pool with no event, and a version holds both within README line 81's figure: the monitor's next pass (at least
+	# every FS_RECHECK_SECONDS, 60) and the snapshot delay (1 s), from the same daemon. Then a file written through the pool into only_b/, a
+	# folder only b holds, and x.txt moved into it through the pool are in a version, the move as a move (no x.txt left at the top). On
+	# 0.55.8 nothing starts a full comparison: x.txt is in no version after three minutes (the timeout, the spec's figure: about three times
+	# what the branch takes); on 1e49e2d (the comparison, with no walk for watches before it) only_b/ has no watch, so the new file is in no
+	# version and x.txt's move is recorded as its delete
 	with real_pool() as root:
 		pool = os.path.join(root, 'vault')
 		job = create_job(os.path.join(root, 'job'))._replace(monitor=os.path.join(pool, 'data'))
@@ -1953,20 +1956,40 @@ def test_a_disk_listed_again_in_a_monitored_pool_is_backed_up_with_no_restart(ru
 		# written on the disks themselves: through the pool, a create can land on another disk
 		put_text(a, 'data/a.txt', 'a')
 		put_text(b, 'data/x.txt', 'x')
+		put_text(b, 'data/only_b/y.txt', 'y')
 		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
 		assert rv.read_pool_branches(pool) == [a] and os.listdir(job.monitor) == ['a.txt']
 		write_rule(job)
 		proc = run_reverberator(job.rule_path)
+		def newest(*rel):
+			return os.path.join(committed_versions(job)[-1], *rel)
+		def text(path):
+			with open(path) as f:
+				return f.read()
 		try:
 			wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
 			first = committed_versions(job)[0]
 			assert os.path.lexists(os.path.join(first, 'a.txt')) and not os.path.lexists(os.path.join(first, 'x.txt'))
+			assert not os.path.lexists(os.path.join(first, 'only_b'))
 			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
-			assert sorted(os.listdir(job.monitor)) == ['a.txt', 'x.txt']
-			wait_until(lambda: os.path.lexists(os.path.join(committed_versions(job)[-1], 'x.txt')), timeout=180, interval=1,
+			listed_at = time.monotonic()
+			assert sorted(os.listdir(job.monitor)) == ['a.txt', 'only_b', 'x.txt']
+			wait_until(lambda: os.path.lexists(newest('x.txt')), timeout=180, interval=1,
 				message='x.txt is in no version three minutes after its disk was listed again')
-			with open(os.path.join(committed_versions(job)[-1], 'x.txt')) as f:
-				assert f.read() == 'x'
+			took = time.monotonic() - listed_at
+			print(f'x.txt reached a version {took:.1f} s after its disk was listed again')
+			assert text(newest('x.txt')) == 'x' and text(newest('only_b', 'y.txt')) == 'y'
+			# README line 81's figure: the pass, within FS_RECHECK_SECONDS, and the rule's 1 s snapshot delay; then the 30 s this test gives the
+			# first version (a start, a comparison and a commit of these few files) for the watcher's walk, the comparison and the commit
+			assert took <= rv.FS_RECHECK_SECONDS + 1 + 30, f'x.txt took {took:.1f} s to reach a version after its disk was listed again'
+			# through the pool, after the comparison: only_b/'s watch, set by the watcher's walk, raises the create and the move-in
+			put_text(job.monitor, 'only_b/new.txt', 'new')
+			os.rename(os.path.join(job.monitor, 'x.txt'), os.path.join(job.monitor, 'only_b', 'x.txt'))
+			# their batch: the 1 s snapshot delay and a commit, within the same 30 s
+			wait_until(lambda: os.path.lexists(newest('only_b', 'new.txt')) and os.path.lexists(newest('only_b', 'x.txt')), timeout=30, interval=1,
+				message='a file written or moved into a folder only the disk listed again holds is in no version: the folder has no watch')
+			assert text(newest('only_b', 'new.txt')) == 'new' and text(newest('only_b', 'x.txt')) == 'x'
+			assert not os.path.lexists(newest('x.txt'))
 			assert proc.poll() is None, 'the daemon stopped'
 		finally:
 			if proc.poll() is None:
