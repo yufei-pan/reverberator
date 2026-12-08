@@ -1791,6 +1791,12 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch):
 	holder = disks[on_disks(os.path.join(v0, rel)).index(held[0])]
 	before = {disk: used_bytes(disk) for disk in disks}
 	put_text(job.monitor, 's.txt', 's2')
+	# the version view oracle is left out of the batch that prunes V0. Its read of every version right before the batch puts V0's folders in
+	# the kernel's attribute cache of the pool (mergerfs's cache.attr, 1 s), and mergerfs numbers a folder by its path (inodecalc
+	# hybrid-hash), so the prune's rename gives each a new inode while the cache still holds the old: rm's climb back by '..' compares the
+	# two and stops, "rm: fts_read failed: No such file or directory", V0 left in staging. The batch itself reads no folder of V0 before it
+	# prunes, so with the oracle out the prune meets fresh inodes; off a pool it changes nothing
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
 	backup_events(job, [(False, 'modify', 's.txt', None)], keep_n_versions=2)
 	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [1, 2]
 	rv.get_vault_info(job.job_vault)
@@ -1817,10 +1823,11 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch):
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch):
-	# FAILS: on 0.55.8 the prune renames V0 into staging under its own name, 22 bytes longer, where mergerfs asks the disk for its file's
-	# whole path, past the limit: rm cannot remove it (Cannot remove <vault>/.reverberator_staging/V0--..., what is left of ..., for now:
-	# ... File name too long), it stays, its space not back, with a line at each later scan; the leftover the same. On the fix the prune
-	# stages it under 6 hex characters, and the scan renames the leftover short: no line, staging empty, the space back on each disk
+	# FAILS: on 0.55.8 the prune renames V0 into staging under its own name, 22 bytes longer, so its file's whole path on its disk passes the
+	# limit, where mergerfs answers File name too long: rm cannot remove the file, and its folder stays (Cannot remove
+	# <vault>/.reverberator_staging/V0--..., what is left of ..., for now: rm: cannot remove '<the file's folder>': Directory not empty),
+	# its space not back, with a line at each later scan; the leftover the same. On the fix the prune stages it under 6 hex characters, and
+	# the scan renames the leftover short: no line, staging empty, the space back on each disk
 	with real_pool() as root:
 		a_pruned_version_near_the_limit_is_removed(root, rv.read_pool_branches(os.path.join(root, 'vault')), monkeypatch)
 
