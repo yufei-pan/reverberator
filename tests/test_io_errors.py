@@ -4733,11 +4733,16 @@ def test_a_folder_whose_entries_types_fail_to_read_is_not_compared_at_every_batc
 
 def test_a_retried_folder_whose_listing_still_fails_logs_nothing_and_makes_no_version(job, poll_fast, monkeypatch, capsys):
 	# pin: d, whose listing fails (a stand-in, EIO), is fed at its create's batch; two later batches of a.txt's attrib that changes nothing
-	# (spec 9, p2e) log no line naming d, compare nothing (no Comparing line) and make no version, as its look is quiet and a look that
-	# fails compares nothing. Passes on 0.55.8, which never looks
+	# (spec 9, p2e) log no line naming d, compare no scanned folder (a stand-in for rv.compare_scanned_folders() lists its calls) and make
+	# no version, as its look is quiet and a look that fails compares nothing. Passes on 0.55.8, which never looks
 	seed_monitor(job, {'a.txt': 'a'})
 	_settled(job)
 	folder = os.path.join(job.monitor, 'd')
+	scanned = []
+	real_compare = rv.compare_scanned_folders
+	def compare_scanned_folders(backup_entries, scan_folders, *args, **kwargs):
+		scanned.append(list(scan_folders))
+		return real_compare(backup_entries, scan_folders, *args, **kwargs)
 	backuper = _Batches(job)
 	try:
 		seed_monitor(job, {'d/f.txt': 'f'})
@@ -4746,16 +4751,17 @@ def test_a_retried_folder_whose_listing_still_fails_logs_nothing_and_makes_no_ve
 		assert listing['count'] > 0, 'the stand-in was never reached'
 		before = committed_versions(job)
 		lines = _walk_lines(monkeypatch)
+		monkeypatch.setattr(rv, 'compare_scanned_folders', compare_scanned_folders)
 		capsys.readouterr()
 		for _ in range(2):
 			backuper.batch((False, 'attrib', 'a.txt'))
 	finally:
 		backuper.stop()
 	assert committed_versions(job) == before
+	assert scanned == []
 	assert [message for message, _ in lines if folder in message] == []
 	out = capsys.readouterr()
 	assert folder not in out.out + out.err
-	assert 'Comparing ' not in out.out + out.err
 
 
 def test_a_retried_folder_its_parent_lists_whose_lstat_answers_enoent_stays(job, poll_fast, monkeypatch):
@@ -5024,22 +5030,31 @@ def test_a_refusal_of_one_name_holds_back_no_sibling(job, poll_fast, monkeypatch
 	# FAILS: on 8922d52 (Task 7 as first built): a set path whose lstat answered EACCES skipped its parent's other paths for the batch, whoever
 	# refused it. d/f1.txt and d/f2.txt, tracked and changed, are refused at the start's full comparison (EACCES lstat stand-ins: a rule on
 	# those names alone, as a security module or a FUSE server gives, in a folder the daemon can search), which feeds them. Then f2.txt lstats
-	# again while f1.txt stays refused: f1.txt's look asks d once, which can be searched, and f2.txt's look has d compared at the next batch
-	# from elsewhere
+	# again while f1.txt stays refused: f1.txt's look asks d once (a counting os.access), which can be searched, and f2.txt's look has d
+	# compared at the next batch from elsewhere
 	seed_monitor(job, {'a.txt': 'a', 'd/f1.txt': '1', 'd/f2.txt': '2'})
 	_settled(job)
+	folder = os.path.join(job.monitor, 'd')
 	_write(job, 'd/f1.txt', '1, changed')
 	_write(job, 'd/f2.txt', '2, changed')
-	first, second = (_lstat_fails(monkeypatch, os.path.join(job.monitor, 'd', name), errno.EACCES) for name in ('f1.txt', 'f2.txt'))
+	first, second = (_lstat_fails(monkeypatch, os.path.join(folder, name), errno.EACCES) for name in ('f1.txt', 'f2.txt'))
 	backuper = _Batches(job)
 	try:
 		assert first['count'] and second['count'], 'a stand-in was never reached'
 		assert _read(committed_versions(job)[-1], 'd/f2.txt') == '2'
 		second['on'] = False
 		count = first['count']
+		asked = []
+		real_access = os.access
+		def access(path, *args, **kwargs):
+			if isinstance(path, (str, bytes)) and os.path.abspath(os.fsdecode(path)) == folder:
+				asked.append(args)
+			return real_access(path, *args, **kwargs)
+		monkeypatch.setattr(os, 'access', access)
 		_write(job, 'a.txt', 'a1')
 		backuper.batch((False, 'modify', 'a.txt'))
 		assert first['count'] > count, 'no look at d/f1.txt'
+		assert asked == [(os.X_OK,)]
 	finally:
 		backuper.stop()
 	assert _read(committed_versions(job)[-1], 'd/f2.txt') == '2, changed'
@@ -5095,3 +5110,76 @@ def test_the_look_holds_one_parents_listing_at_a_time(tmp_path, monkeypatch):
 	assert all(lookup['count'] for lookup in lookups), 'a stand-in was never reached'
 	assert held == [[], []]
 	assert sorted(path for parent in unread.values() for path in parent) == paths
+
+
+def test_an_xattr_changed_under_a_retried_folder_reaches_the_version_that_compares_it(job, poll_fast, monkeypatch):
+	# FAILS: on 134f10d (fix round 1): a scan compared extended attributes from the time of the version before the newest alone, not from the
+	# matched time the backuper holds while a path it could not read is in its set, so an xattr-only change made under such a folder, with two
+	# versions committed from other changes meanwhile, was not compared once the folder read; the set then emptied and the matched time moved
+	# past it. d/f.txt is tracked; d's listing fails at a scan of d (a stand-in, EIO), which feeds d; f.txt gets a user xattr, whose event the
+	# backuper never sees; two versions from a.txt's changes, made past the next whole second (their folders' names keep whole seconds), so
+	# with no margin (VERIFY_CTIME_MARGIN_SECONDS set to 0) the version before the newest dates after the xattr's ctime; then d lists, and the
+	# batch from elsewhere whose look finds it compares it: its version holds the new attribute
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	user_xattrs_or_skip(job.monitor)
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f'})
+	_settled(job)
+	folder = os.path.join(job.monitor, 'd')
+	backuper = _Batches(job)
+	try:
+		listing = _listing_fails(monkeypatch, folder)
+		backuper.batch((True, 'scan', 'd'))
+		assert listing['count'] > 0, 'the stand-in was never reached'
+		count = listing['count']
+		os.setxattr(os.path.join(folder, 'f.txt'), 'user.tag', b'new')
+		time.sleep(1.05 - time.time() % 1)
+		for text in ('a1', 'a2'):
+			_write(job, 'a.txt', text)
+			backuper.batch((False, 'modify', 'a.txt'))
+		assert listing['count'] > count, 'no look at d while it failed'
+		listing['on'] = False
+		_write(job, 'a.txt', 'a3')
+		backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		backuper.stop()
+	newest = committed_versions(job)[-1]
+	assert _read(newest, 'a.txt') == 'a3' and _read(newest, 'd/f.txt') == 'f'
+	copy = os.path.join(newest, 'd', 'f.txt')
+	assert {name: os.getxattr(copy, name) for name in os.listxattr(copy)}.get('user.tag') == b'new'
+
+
+def test_a_name_its_parent_lists_whose_lstat_answers_enoent_stays_in_the_set_after_its_parents_scan(job, poll_fast, monkeypatch):
+	# FAILS: on 134f10d (fix round 1): what a batch's scans compared left the set whatever the comparison met there, and a comparison passes
+	# over a name its parent lists whose lstat answers ENOENT (a FUSE, CIFS or NTFS mount's name trouble) as gone, feeding nothing: the set
+	# emptied and the matched time moved with that name never read. d/x.txt, tracked and changed, cannot be looked at at the start's full
+	# comparison (an EIO lstat stand-in), which feeds it; then its lstat answers ENOENT while d lists it (another stand-in). The batch of d's
+	# scan with a change elsewhere records no matched time of its own (do_backup() given none), the next batch looks at d/x.txt again, and
+	# once it lstats the batch after compares d and copies it
+	from tests.test_matched_time import record_matched_since
+	seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
+	_settled(job)
+	path = os.path.join(job.monitor, 'd', 'x.txt')
+	_write(job, 'd/x.txt', 'x, changed')
+	failing = _lstat_fails(monkeypatch, path, errno.EIO)
+	calls = record_matched_since(monkeypatch)
+	backuper = _Batches(job)
+	try:
+		assert failing['count'] > 0, 'the stand-in was never reached'
+		failing['on'] = False
+		lookup = _lstat_fails(monkeypatch, path, errno.ENOENT)
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((True, 'scan', 'd'), (False, 'modify', 'a.txt'), read_wall_ns=111)
+		assert lookup['count'] > 0, 'the stand-in was never reached'
+		assert _read(committed_versions(job)[-1], 'a.txt') == 'a1'
+		assert calls[-1] is None
+		count = lookup['count']
+		_write(job, 'a.txt', 'a2')
+		backuper.batch((False, 'modify', 'a.txt'), read_wall_ns=222)
+		assert lookup['count'] > count, 'no look at d/x.txt'
+		lookup['on'] = False
+		_write(job, 'a.txt', 'a3')
+		backuper.batch((False, 'modify', 'a.txt'), read_wall_ns=333)
+	finally:
+		backuper.stop()
+	assert _read(committed_versions(job)[-1], 'd/x.txt') == 'x, changed'

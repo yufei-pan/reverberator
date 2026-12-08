@@ -4116,8 +4116,9 @@ def quiet_look(path:str, follow:bool = False, listings:dict = None) -> str:
 	the listing gives types, an lstat each where it gives DT_UNKNOWN), so a folder that passes its look passes the walk's reads too.
 	Answers 'folder', or 'other' for any other kind (a file, a link), when every step worked; 'gone' only where folder_gone() says so
 	after an ENOENT or ENOTDIR (a name its parent still lists that answers ENOENT to every look, as on FUSE, CIFS or NTFS, is no absence);
-	'refused' when the path's own lstat answered EACCES (a folder above it the daemon cannot search); else 'failing'. listings is
-	folder_gone()'s, shared by the looks of one pass.
+	'refused' when the path's own lstat answered EACCES (a folder above it the daemon cannot search, or a refusal of that one name, as a
+	security module or a FUSE server gives: unread_to_scan() asks the parent which); else 'failing'. listings is folder_gone()'s, shared by
+	the looks of one pass.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -5561,7 +5562,7 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
 	cannot search costs one failed lstat a batch and that question (C-k); when it can (a refusal of that name alone), the others are
 	looked at; 'folder' joins, 'other' its parent; 'gone' leaves; 'failing' stays. folder_gone()'s listing of a parent is read once for
 	its paths, and let go at the next parent. The monitored root is never in the set (C-v): a walk error at the root fails the attempt
-	before anything is fed. What the batch's scans then compare leaves the set too (drop_compared()).
+	before anything is fed. What the batch's scans then compare leaves the set too, but a path an lstat still cannot read (drop_compared()).
 
 	Examples:
 		>>> root = tempfile.mkdtemp()
@@ -5627,18 +5628,34 @@ def drop_compared(unread:dict, monitor_path:str, scopes:list):
 	Take out of unread, the backuper's set by parent (unread_to_scan()), each path at or under a folder of scopes, the rels of the folders a
 	batch's scans compared whole (scan_scopes()), and a parent whose set empties (C-w): that comparison read it, and a path that failed again
 	there was fed again by its line, and joins the set at the batch's end. So a path no look reaches leaves once a comparison has read it:
-	one at or under an inner mount ([Q59]) at its mount's scan, one under another path of the set once that one is compared. String work
-	alone.
+	one at or under an inner mount ([Q59]) at its mount's scan, one under another path of the set once that one is compared. But a path
+	whose lstat fails now stays, unless it went (quiet_look()'s rule for its lstat: folder_gone(), after an ENOENT or ENOTDIR): a name its
+	parent still lists that answers ENOENT (a FUSE, CIFS or NTFS mount's name trouble) is passed over by the comparison as gone, with no line
+	and nothing fed, though no comparison has read it. Cost: one lstat of each path the scopes cover, at a batch whose scans compared it (so
+	one at or under an inner mount ([Q59]) only once that scan reached the mount, or found it unmounted), and folder_gone()'s listing of a
+	parent on that error only, once for its paths.
 
 	Examples:
-		>>> unread = {'/m': {'/m/d', '/m/e'}, '/m/d/s': {'/m/d/s/x'}, '/m/usb': {'/m/usb/x'}}
-		>>> drop_compared(unread, '/m', ['d/', 'usb/x/'])
-		>>> unread
-		{'/m': {'/m/e'}}
+		>>> root = tempfile.mkdtemp()
+		>>> os.makedirs(os.path.join(root, 'd', 's'))
+		>>> # d reads, d/s/x and usb/x went: each leaves; e, compared by no scope, stays
+		>>> unread = {root: {root + '/d', root + '/e'}, root + '/d/s': {root + '/d/s/x'}, root + '/usb': {root + '/usb/x'}}
+		>>> drop_compared(unread, root, ['d/', 'usb/x/'])
+		>>> unread == {root: {root + '/e'}}
+		True
+		>>> shutil.rmtree(root)
 	'''
 	for parent in list(unread):
 		paths = unread[parent]
-		paths.difference_update([path for path in paths if at_or_under(os.path.relpath(path, monitor_path) + '/', scopes)])
+		# this parent's listing alone, as in unread_to_scan()
+		listings = {}
+		for path in [path for path in paths if at_or_under(os.path.relpath(path, monitor_path) + '/', scopes)]:
+			try:
+				os.lstat(path)
+			except OSError as e:
+				if e.errno not in (errno.ENOENT, errno.ENOTDIR) or not folder_gone(path, listings):
+					continue
+			paths.discard(path)
 		if not paths:
 			del unread[parent]
 
@@ -5949,12 +5966,19 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 		drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in scopes])
 		if reported is None:
 			reported = set()
+		# extended attributes from the time of the version before the newest, or from the matched time when that is earlier: the backuper
+		# holds the matched time, carried onto each version, while a path it could not read is in its set ( spec 11 ), so an xattr-only change
+		# made under that path meanwhile (no event comes for it) is found by this comparison once the path reads, as a full comparison finds
+		# it. while nothing is held the key names the newest version from its batch's read time (a full comparison's, from its start), near the
+		# time of the version before or before it: a few more entries may have their extended attributes read, never fewer
+		vault_info_dict = vaultInfo.vault_info_dict
+		xattrs_since = min(full_comparison_since(vault_info_dict), full_comparison_since(vault_info_dict, manifest.matched))
 		for scope_rel in scopes:
 			if not GREEN_LIGHT.is_set():
 				break
 			found = OrderedDict()
 			delta_generate_backup_entries(found,latest_version_info,monitor_path,manifest=manifest,skip_list=skip_list,job_name=job_name,
-				reported=reported,scope_rel=scope_rel,paused=paused,pool_guard=pool_guard,changed_since_wall=full_comparison_since(vaultInfo.vault_info_dict))
+				reported=reported,scope_rel=scope_rel,paused=paused,pool_guard=pool_guard,changed_since_wall=xattrs_since)
 			backup_entries.update(found)
 	except BaseException:
 		if opened_manifest:
@@ -6106,7 +6130,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				if walked and unread:
 					# what these scans compared whole leaves the set (C-w), before the matched time is read: a path no look reaches too, one at
 					# or under an inner mount ([Q59]) or under another path of the set. one that failed again there was fed again, and joins
-					# the set at the batch's end
+					# the set at the batch's end; one whose lstat still fails stays, as the comparison passes over a name its parent lists that
+					# answers ENOENT as gone, feeding nothing
 					drop_compared(unread, monitor_path, scan_scopes(monitor_path, scan_folders))
 				if full_comparison:
 					backupEntries.clear()
@@ -10169,7 +10194,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	When none would (True), each entry has been logged as the copy or the replay would log it: UNREADABLE and NOT BACKED UP
 	once per batch through reported, and the replay's own line for a path gone. An UNREADABLE line of a failed look (an lstat, or
 	a folder's listing), not of a file's failed open or read, also puts ('unread', path) in reported, for the backuper to look at
-	it again before each batch (feed_unread(), spec 11). A file that turns unreadable or goes between
+	it again before each batch, but for a path the kernel refuses as too long (ENAMETOOLONG), which no look can read
+	(feed_unread(), spec 11). A file that turns unreadable or goes between
 	this check and its copy still makes a version that changes nothing (a known limitation), as does one whose read fails
 	only before its last 64 KiB, which the check does not read (a known limitation).
 	'''
@@ -10423,8 +10449,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			continue
 		if kind in ('unreadable folder', 'unreadable look'):
 			# a failed look or listing: the backuper looks at it again before each batch ( feed_unread(), spec 11 ), fed here, where its line
-			# prints, and before the once-a-batch test. a file whose open or read failed ('unreadable') is not: a chmod that makes it readable
-			# is its own attrib event
+			# prints, and before the once-a-batch test, but for a path the kernel refuses as too long. a file whose open or read failed
+			# ('unreadable') is not: a chmod that makes it readable is its own attrib event
 			feed_unread(reported, path, error)
 		if path in reported:
 			continue
@@ -10820,8 +10846,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	failed leaves the destination as it was, keeping the last backed-up copy, when its source failed: silently when the
 	source is gone, with an UNREADABLE line (once per backup, with reported; unreadable_end() says what stays) when it could not be read; one
 	whose lstat fails too (one lstat, on that path alone) also puts ('unread', its path) in reported, for the backuper to look at it again
-	before each batch (feed_unread()). A destination holding nothing then stops being tracked in manifest, whose paths
-	are relative to version_path. The source of a copy put in place without all of its metadata is appended to unsynced,
+	before each batch, as feed_unread() says (never for ENAMETOOLONG). A destination holding nothing then stops being tracked in
+	manifest, whose paths are relative to version_path. The source of a copy put in place without all of its metadata is appended to unsynced,
 	when given, as copy_file_meta() appends to failed. Each copy put in place is recorded in manifest as held by version_path, in the
 	transaction committing that version, and returned (as its path relative to version_path). When writing into the
 	vault is what failed, JobFailure is raised once every copy is dealt with, except for a symlink whose text or path the
