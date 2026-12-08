@@ -2388,11 +2388,20 @@ def test_an_overflow_after_a_link_pointed_elsewhere_has_the_next_comparison_read
 		ended = _full_comparisons_ended(monkeypatch)
 		read = _xattrs_read(monkeypatch)
 		watcher_thread = f'{job.job_name} watcher'
+		# no monitor pass between, made so: a table the watcher takes after the read that points the link (any mount table change on the
+		# machine, as other tests' mounts in a VM running the suite at once) meets B first and takes the lost root's way, not the
+		# overflow's. From here no table reaches the watcher, and the link is pointed in its second read from now: its first takes any
+		# table handed over before
+		monkeypatch.setattr(rv.FS_SIGNATURE_MONITOR, 'notify', lambda mount_table: None)
 		real_read = rv.inotify_simple.INotify.read
+		reads = []
 		armed = [True]
 		def read_then_overflow(inotify, *args, **kwargs):
 			events = real_read(inotify, *args, **kwargs)
 			if not armed[0] or threading.current_thread().name != watcher_thread:
+				return events
+			reads.append(None)
+			if len(reads) < 2:
 				return events
 			armed[0] = False
 			# pointed at B in one step, as ln -sfn does
