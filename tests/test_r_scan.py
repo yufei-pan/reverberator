@@ -792,6 +792,8 @@ def test_a_vault_shown_empty_by_a_missing_disk_is_still_refused(r_job, fake_pool
 	monkeypatch.setattr(rv, 'read_job_vault', reading)
 	with pytest.raises(rv.PoolNotReady):
 		rv.get_vault_info(r_job.job_vault)
+	# the manifest's open flushes the job vault's folder through the pool's own check, which a disk still out fails: it is back
+	fake_pool.mount(disk)
 	assert recorded_version_of(r_job) is not None
 
 
