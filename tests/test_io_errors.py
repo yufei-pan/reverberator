@@ -4231,3 +4231,701 @@ def test_the_check_reads_a_files_tail_through_its_own_handle_once(job, poll_fast
 		monkeypatch.undo()
 		manifest.close()
 	assert len(opens) == 1 and hashes == []
+
+
+# ---- round 0.55.9, spec 11 (the backup's half): what a batch could not read (a failed look or listing, not a file's failed open or read)
+# is looked at again, quietly, before every batch that is not a full comparison, and what reads is compared in that batch. A backuper
+# thread fed events by hand, as the daemon runs it with no watcher
+
+class _Batches:
+	'''
+	The job's backuper as the daemon runs it, with no watcher, on monitor (the job's monitored folder by default, or that folder given through
+	a link), its start's full comparison ended when made: batch() feeds it one batch of events and waits for it to end; stop() stops it. kwargs
+	go to backuper() (only_sync_attributes).
+	'''
+	def __init__(self, job, monitor=None, **kwargs):
+		self.monitor = job.monitor if monitor is None else monitor
+		self.queue, self.lock, self.flag = rv.ChangeEventQueue(self.monitor), threading.Lock(), threading.Event()
+		self.control = rv.JobControl(job.job_name)
+		self.control.start_attempt()
+		self.thread = threading.Thread(target=rv.backuper, args=(job.job_name, self.queue, self.lock, self.monitor, job.vault, 'N/A', self.flag),
+			kwargs=dict(job=self.control, **kwargs), daemon=True)
+		self.thread.start()
+		try:
+			self._wait('the start did not end')
+		except BaseException:
+			# the caller's finally is not reached yet: the thread stops here
+			self.stop()
+			raise
+
+	def _wait(self, message):
+		from tests.harness import wait_until
+		wait_until(lambda: self.control.committed.is_set() or self.control.failure is not None, timeout=30, message=message)
+		assert self.control.failure is None, self.control.failure.reason
+
+	def batch(self, *events, read_wall_ns=None):
+		'''One batch of events, each (is_dir, event, rel) or (is_dir, 'move', rel, its source's rel) of the monitored folder (rel None: the folder
+		itself), the watcher's read time read_wall_ns when given; waits for the batch to end.'''
+		self.control.committed.clear()
+		with self.lock:
+			for is_dir, event, rel, *source in events:
+				path = self.monitor if rel is None else os.path.join(self.monitor, rel)
+				self.queue.append(rv.ChangeEvent(time.monotonic(), is_dir, event, path, os.path.join(self.monitor, source[0]) if source else None))
+			if read_wall_ns is not None:
+				self.queue.read_wall_ns = read_wall_ns
+		self.flag.set()
+		self._wait('the batch did not end')
+
+	def stop(self):
+		rv.GREEN_LIGHT.clear()
+		self.thread.join(timeout=10)
+		rv.GREEN_LIGHT.set()
+
+
+def _listing_fails(monkeypatch, folder, err=errno.EIO):
+	'''Each open of folder for a listing (on_folder_open()) fails with err while the dict returned says 'on'; its 'count' counts the failures.'''
+	state = {'on': True, 'count': 0}
+	def fail():
+		if state['on']:
+			state['count'] += 1
+			raise OSError(err, os.strerror(err), folder)
+	on_folder_open(monkeypatch, folder, fail)
+	return state
+
+
+def _lstat_fails(monkeypatch, path, err):
+	'''Each os.lstat of path (absolute, as given) fails with err while the dict returned says 'on'; its 'count' counts the failures.'''
+	path = os.path.abspath(path)
+	state = {'on': True, 'count': 0}
+	real_lstat = os.lstat
+	def lstat(target, *args, **kwargs):
+		if state['on'] and kwargs.get('dir_fd') is None and isinstance(target, (str, bytes)) and os.path.abspath(os.fsdecode(target)) == path:
+			state['count'] += 1
+			raise OSError(err, os.strerror(err), target)
+		return real_lstat(target, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	return state
+
+
+def _as_root_finds_the_vault(monkeypatch):
+	'''
+	The version view oracle stands aside (as for test_history.py's folder made mode 000): a monitored folder of mode 000 or 0644, which the
+	daemon run here as its owner (uid 65534) cannot list or search, is made in the version with that mode, which neither the oracle nor that
+	daemon can read under. Root, which the service runs as, reads both; _searchable_in_the_tree() gives the version's copy back to the
+	daemon.
+	'''
+	from tests import version_view_ground_truth as view_truth
+	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+
+
+def _searchable_in_the_tree(job, *rels):
+	'''Each folder rel of the newest version made searchable again (_as_root_finds_the_vault()), as root finds it.'''
+	newest = committed_versions(job)[-1]
+	for rel in rels:
+		os.chmod(os.path.join(newest, rel), 0o755)
+
+
+def _lstats_of(monkeypatch, paths):
+	'''A stand-in for os.lstat that lists each call on one of paths (absolute, as given) in the list returned, and answers as os.lstat.'''
+	paths = {os.path.abspath(path) for path in paths}
+	calls = []
+	real_lstat = os.lstat
+	def lstat(path, *args, **kwargs):
+		if kwargs.get('dir_fd') is None and isinstance(path, (str, bytes)) and os.path.abspath(os.fsdecode(path)) in paths:
+			calls.append(os.path.abspath(os.fsdecode(path)))
+		return real_lstat(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	return calls
+
+
+def _write(job, rel, text):
+	with open(os.path.join(job.monitor, rel), 'w') as f:
+		f.write(text)
+
+
+def _unlock(*folders):
+	'''Each of folders searchable again, where it is there, so the basetemp can be removed.'''
+	for folder in folders:
+		if os.path.lexists(folder) and not os.path.islink(folder):
+			os.chmod(folder, 0o755)
+
+
+def _read(version, rel):
+	with open(os.path.join(version, rel)) as f:
+		return f.read()
+
+
+def test_a_folder_created_while_its_listing_failed_is_compared_once_it_lists(job, poll_fast, monkeypatch):
+	# FAILS: p4a, 0.55.8 lacks both files: the copy walk of d's create cannot list it (a stand-in, EIO), so its version holds d empty, and no
+	# later batch looks at it again: only a full comparison would copy them. A batch while d still fails keeps it; the first batch after it
+	# lists compares it whole
+	seed_monitor(job, {'a.txt': 'a'})
+	_settled(job)
+	backuper = _Batches(job)
+	try:
+		folder = os.path.join(job.monitor, 'd')
+		seed_monitor(job, {'d/f.txt': 'f', 'd/s/g.txt': 'g'})
+		listing = _listing_fails(monkeypatch, folder)
+		backuper.batch((True, 'create', 'd'))
+		assert listing['count'] > 0, 'the stand-in was never reached'
+		assert os.listdir(os.path.join(committed_versions(job)[-1], 'd')) == []
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'))
+		listing['on'] = False
+		_write(job, 'a.txt', 'a2')
+		backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		backuper.stop()
+	newest = committed_versions(job)[-1]
+	assert _read(newest, 'a.txt') == 'a2'
+	assert _read(newest, 'd/f.txt') == 'f' and _read(newest, 'd/s/g.txt') == 'g'
+
+
+@needs_unreadable
+def test_a_folder_unreadable_at_its_create_is_compared_at_the_next_batch(job, poll_fast, monkeypatch):
+	# FAILS: p4b, a real EACCES: d, made mode 000 by its owner before its create's batch, holds both files, and the batch of its chmod back
+	# (an attrib) syncs d's metadata alone on 0.55.8, which lacks both files. Here the look before that batch finds d readable, and d is
+	# compared in it
+	seed_monitor(job, {'a.txt': 'a'})
+	_settled(job)
+	folder = os.path.join(job.monitor, 'd')
+	_as_root_finds_the_vault(monkeypatch)
+	backuper = _Batches(job)
+	try:
+		seed_monitor(job, {'d/f.txt': 'f', 'd/s/g.txt': 'g'})
+		os.chmod(folder, 0)
+		backuper.batch((True, 'create', 'd'))
+		_searchable_in_the_tree(job, 'd')
+		os.chmod(folder, 0o755)
+		backuper.batch((True, 'attrib', 'd'))
+	finally:
+		_unlock(folder)
+		backuper.stop()
+	newest = committed_versions(job)[-1]
+	assert _read(newest, 'd/f.txt') == 'f' and _read(newest, 'd/s/g.txt') == 'g'
+
+
+@needs_unreadable
+def test_a_file_under_a_folder_the_daemon_cannot_search_is_copied_once_it_can(job, poll_fast, monkeypatch, capsys):
+	# FAILS: d, mode 0644 by its owner, can be listed but not searched: created holding f.txt in a batch with a readable change elsewhere,
+	# so the check returns at that change and only the walk's copy meets f.txt, which fails (cp cannot stat it) with its UNREADABLE line, the
+	# source's lstat failing too. Made searchable, the next batch from elsewhere looks at f.txt and compares d. 0.55.8 lacks it
+	seed_monitor(job, {'a.txt': 'a'})
+	_settled(job)
+	folder = os.path.join(job.monitor, 'd')
+	path = os.path.join(folder, 'f.txt')
+	_as_root_finds_the_vault(monkeypatch)
+	backuper = _Batches(job)
+	try:
+		seed_monitor(job, {'d/f.txt': 'f'})
+		os.chmod(folder, 0o644)
+		_write(job, 'a.txt', 'a1')
+		capsys.readouterr()
+		backuper.batch((True, 'create', 'd'), (False, 'modify', 'a.txt'))
+		assert _lines(capsys, 'UNREADABLE', path) == 1
+		_searchable_in_the_tree(job, 'd')
+		assert not os.path.lexists(os.path.join(committed_versions(job)[-1], 'd', 'f.txt'))
+		os.chmod(folder, 0o755)
+		_write(job, 'a.txt', 'a2')
+		backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		_unlock(folder)
+		backuper.stop()
+	assert _read(committed_versions(job)[-1], 'd/f.txt') == 'f'
+
+
+def test_a_file_under_an_unsearchable_folder_reached_by_a_full_comparison_is_copied_once_it_can(job, poll_fast, monkeypatch):
+	# FAILS: f.txt, tracked, is changed, and its lstat refused (EACCES, a stand-in for a folder above it the daemon can list but not search:
+	# a real mode 0644 there reaches the vault's copy of d at the start's commit, which the daemon run here as d's owner cannot search) before
+	# the start: its full comparison lists d, compare_entry()'s lstat of f.txt fails (taken for a create), and so does the check's, which
+	# drops it out with its UNREADABLE line. Searchable again, the next batch from elsewhere looks at f.txt and compares d. 0.55.8 keeps its
+	# old copy until the next full comparison
+	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f'})
+	_settled(job)
+	_write(job, 'd/f.txt', 'f, changed')
+	refused = _lstat_fails(monkeypatch, os.path.join(job.monitor, 'd', 'f.txt'), errno.EACCES)
+	backuper = _Batches(job)
+	try:
+		assert refused['count'] > 0, 'the stand-in was never reached'
+		assert _read(committed_versions(job)[-1], 'd/f.txt') == 'f'
+		refused['on'] = False
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		backuper.stop()
+	assert _read(committed_versions(job)[-1], 'd/f.txt') == 'f, changed'
+
+
+@needs_unreadable
+def test_three_files_under_an_unsearchable_folder_cost_one_look_a_batch(job, poll_fast, monkeypatch):
+	# FAILS: three files in d (mode 0644, its own), each fed by its failed copy at d's create: each later batch while d stays unsearchable
+	# makes one failed lstat of them, as the first's EACCES skips d's other paths for the batch (C-k), counted by a stand-in for os.lstat;
+	# once d is searchable all three are copied. 0.55.8 makes no look (no lstat of them) and copies none
+	seed_monitor(job, {'a.txt': 'a'})
+	_settled(job)
+	folder = os.path.join(job.monitor, 'd')
+	names = ('f1.txt', 'f2.txt', 'f3.txt')
+	_as_root_finds_the_vault(monkeypatch)
+	backuper = _Batches(job)
+	try:
+		seed_monitor(job, {f'd/{name}': name for name in names})
+		os.chmod(folder, 0o644)
+		_write(job, 'a.txt', 'a0')
+		backuper.batch((True, 'create', 'd'), (False, 'modify', 'a.txt'))
+		_searchable_in_the_tree(job, 'd')
+		lstats = _lstats_of(monkeypatch, [os.path.join(folder, name) for name in names])
+		for round in range(2):
+			del lstats[:]
+			_write(job, 'a.txt', f'a{round + 1}')
+			backuper.batch((False, 'modify', 'a.txt'))
+			assert len(lstats) == 1, lstats
+		os.chmod(folder, 0o755)
+		_write(job, 'a.txt', 'a3')
+		backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		_unlock(folder)
+		backuper.stop()
+	newest = committed_versions(job)[-1]
+	assert [_read(newest, f'd/{name}') for name in names] == list(names)
+
+
+@needs_unreadable
+def test_an_unopenable_folder_holds_back_no_sibling_made_readable(job, poll_fast, monkeypatch):
+	# FAILS: two folders made mode 000 (their own) and created in one batch, each fed by its copy walk's failed listing; then b_opened is
+	# made readable while a_locked stays so. At the next batch from elsewhere a_locked's look, the first in order, fails at its open
+	# (EACCES), which refuses no other path, and b_opened is compared. 0.55.8 lacks b_opened's file
+	seed_monitor(job, {'a.txt': 'a'})
+	_settled(job)
+	locked, opened = (os.path.join(job.monitor, name) for name in ('a_locked', 'b_opened'))
+	_as_root_finds_the_vault(monkeypatch)
+	backuper = _Batches(job)
+	try:
+		seed_monitor(job, {'a_locked/x.txt': 'x', 'b_opened/y.txt': 'y'})
+		os.chmod(locked, 0)
+		os.chmod(opened, 0)
+		backuper.batch((True, 'create', 'a_locked'), (True, 'create', 'b_opened'))
+		_searchable_in_the_tree(job, 'a_locked', 'b_opened')
+		os.chmod(opened, 0o755)
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		_unlock(locked, opened)
+		backuper.stop()
+	newest = committed_versions(job)[-1]
+	assert _read(newest, 'b_opened/y.txt') == 'y'
+	assert not os.path.lexists(os.path.join(newest, 'a_locked', 'x.txt'))
+
+
+def test_a_quiet_batch_while_a_backup_could_not_read_a_folder_records_no_matched_time(job, poll_fast, monkeypatch):
+	# FAILS: on 0.55.8 the quiet batch, while d (its listing failed at its create's batch, a stand-in) still cannot be listed, records its
+	# own matched time. Here its version carries the version before's (record_matched() given none); once d reads and is compared, that
+	# batch records its own; a batch of scans alone that finds the folders matching records none, as on 0.55.8
+	from tests.test_matched_time import matched, record_matched_since
+	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
+	_settled(job)
+	calls = record_matched_since(monkeypatch)
+	backuper = _Batches(job)
+	try:
+		seed_monitor(job, {'d/x.txt': 'x'})
+		listing = _listing_fails(monkeypatch, os.path.join(job.monitor, 'd'))
+		backuper.batch((True, 'create', 'd'), read_wall_ns=111)
+		assert listing['count'] > 0, 'the stand-in was never reached'
+		held = matched(job)
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'), read_wall_ns=222)
+		quiet = committed_versions(job)[-1]
+		assert calls[-1] is None
+		assert matched(job) == (os.path.basename(quiet), held[1])
+		listing['on'] = False
+		_write(job, 'b.txt', 'b1')
+		backuper.batch((False, 'modify', 'b.txt'), read_wall_ns=333)
+		compared = committed_versions(job)[-1]
+		assert _read(compared, 'd/x.txt') == 'x'
+		assert calls[-1] == 333 and matched(job) == (os.path.basename(compared), 333)
+		count = len(calls)
+		backuper.batch((True, 'scan', 'd'), read_wall_ns=444)
+		assert len(calls) == count and matched(job) == (os.path.basename(compared), 333)
+	finally:
+		backuper.stop()
+
+
+@pytest.mark.parametrize('given', ['as_is', 'through_link'])
+def test_a_retried_path_at_or_under_an_inner_mount_is_not_looked_at(job, tmp_path, poll_fast, monkeypatch, given):
+	# FAILS: [Q59]; the stand-in is never reached on 0.55.8, which looks at nothing. The batch's table names two inner mount points, disk and
+	# disk2; the start's full comparison cannot list disk/s (under the one), disk2 (at the other) or o (outside both), stand-ins each, which
+	# feeds them. At a later batch the look's lstats (a counting os.lstat, inside unread_to_scan()) reach o and never a path at or under
+	# either mount, the monitored folder given as is or through a link; once they list, the mounts' scans compare them. A build without
+	# [Q59] fails it too (the look lstats disk, disk/s and disk2)
+	from tests.test_inner_mounts import _fake_mounts
+	seed_monitor(job, {'a.txt': 'a', 'disk/s/g.txt': 'g', 'disk2/h.txt': 'h', 'o/i.txt': 'i'})
+	_fake_mounts(monkeypatch, job, ['disk/', 'disk2/'])
+	_settled(job)
+	monitor = job.monitor
+	if given == 'through_link':
+		monitor = str(tmp_path / 'monitor-link')
+		os.symlink(job.monitor, monitor)
+	under, at, outside = (os.path.join(monitor, rel) for rel in ('disk/s', 'disk2', 'o'))
+	# new files only a comparison of their folders brings in
+	seed_monitor(job, {'disk/s/new.txt': 'n1', 'disk2/new.txt': 'n2', 'o/new.txt': 'n3'})
+	listings = [_listing_fails(monkeypatch, path) for path in (under, at, outside)]
+	# the lstats of the look, made in unread_to_scan() by the backuper's thread
+	looking, looked = set(), []
+	real_lstat = os.lstat
+	def lstat(path, *args, **kwargs):
+		if threading.get_ident() in looking and isinstance(path, (str, bytes)):
+			looked.append(os.fsdecode(path))
+		return real_lstat(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	real_look = getattr(rv, 'unread_to_scan', None)
+	def unread_to_scan(*args, **kwargs):
+		looking.add(threading.get_ident())
+		try:
+			return real_look(*args, **kwargs)
+		finally:
+			looking.discard(threading.get_ident())
+	monkeypatch.setattr(rv, 'unread_to_scan', unread_to_scan, raising=False)
+	backuper = _Batches(job, monitor=monitor)
+	try:
+		assert all(listing['count'] for listing in listings), 'a stand-in was never reached'
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'))
+		assert outside in looked, looked
+		mounts = (os.path.join(monitor, 'disk'), at)
+		assert not [path for path in looked if any(path == mount or path.startswith(mount + '/') for mount in mounts)], looked
+		for listing in listings:
+			listing['on'] = False
+		backuper.batch((True, 'scan', 'disk'), (True, 'scan', 'disk2'))
+	finally:
+		backuper.stop()
+	newest = committed_versions(job)[-1]
+	assert [_read(newest, rel) for rel in ('disk/s/new.txt', 'disk2/new.txt', 'o/new.txt')] == ['n1', 'n2', 'n3']
+
+
+def test_an_inner_mount_under_a_pools_disk_covers_its_paths(tmp_path, fake_pool):
+	# FAILS: rv.at_or_under, given inner_mount_rels() of a pool's state as the backuper takes it (PoolGuard.state_of()) ([Q59]): a disk mounted
+	# under a disk of the pool, at the path the pool shows it (<tmp>/pool/data/sub), covers the paths at and under that place, and not a
+	# sibling sharing its prefix
+	from tests.test_pool_pause import _a_pool_with_a_disk_under_its_branch
+	monitor, _ = _a_pool_with_a_disk_under_its_branch(tmp_path, fake_pool)
+	table = rv.read_mount_table()
+	guard = rv.PoolGuard([monitor], mount_table=table)
+	rels = rv.inner_mount_rels(table, monitor, pool=guard.state_of(monitor))
+	paths = [os.path.join(monitor, rel) for rel in ('sub', 'sub/x/y', 'subx', 'other')]
+	assert [rv.at_or_under(os.path.relpath(path, monitor) + '/', rels) for path in paths] == [True, True, False, False]
+
+
+@pytest.mark.parametrize('failing', ['listing', 'lstat'])
+def test_the_checks_failed_listing_or_look_feeds_the_set(job, poll_fast, monkeypatch, capsys, failing):
+	# FAILS: on 0.55.8 entries_all_drop_out() feeds nothing (no ('unread', path) in reported). The create of d, a folder the newest version
+	# holds as it is, whose listing fails (a stand-in, EIO: Task 3's 'unreadable folder'), or the modify of f.txt, whose lstat fails (a
+	# stand-in, EACCES: 'unreadable look'), drops out with its UNREADABLE line and its key, fed where the line prints
+	from tests.harness import event_entry
+	seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x', 'f.txt': 'f'})
+	before = _settled(job)
+	if failing == 'listing':
+		path, entry = os.path.join(job.monitor, 'd'), event_entry(job, 'd/', 'create')
+		stand_in = _listing_fails(monkeypatch, path)
+	else:
+		path, entry = os.path.join(job.monitor, 'f.txt'), event_entry(job, 'f.txt', 'modify')
+		stand_in = _lstat_fails(monkeypatch, path, errno.EACCES)
+	reported = set()
+	capsys.readouterr()
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		dropped = rv.entries_all_drop_out(OrderedDict([entry]), job.monitor, before[-1], job.job_vault, None, job.job_name, reported, manifest, True, vault_names=None)
+	finally:
+		manifest.close()
+	assert stand_in['count'] > 0, 'the stand-in was never reached'
+	assert dropped is True and _lines(capsys, 'UNREADABLE', path) == 1
+	assert ('unread', path) in reported
+
+
+def test_the_checks_failed_open_feeds_nothing(job, poll_fast, monkeypatch, capsys):
+	# pin: the modify of f.txt, whose lstat works and whose open fails (a stand-in, EACCES, as a mode-000 file's does), drops out with its
+	# UNREADABLE line and no ('unread', path) key: a chmod that makes it readable is its own attrib event. Passes on 0.55.8, which feeds
+	# nothing; fails on a check that feeds a file's failed open
+	from tests.harness import event_entry
+	seed_monitor(job, {'a.txt': 'a', 'f.txt': 'f'})
+	before = _settled(job)
+	path = os.path.join(job.monitor, 'f.txt')
+	refused = []
+	real_open = os.open
+	def opening(target, flags, *args, **kwargs):
+		if kwargs.get('dir_fd') is None and isinstance(target, (str, bytes)) and os.fsdecode(target) == path and flags & os.O_NONBLOCK:
+			refused.append(target)
+			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), target)
+		return real_open(target, flags, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', opening)
+	reported = set()
+	capsys.readouterr()
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f.txt', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, reported, manifest, True, vault_names=None)
+	finally:
+		manifest.close()
+	assert refused, 'the stand-in was never reached'
+	assert dropped is True and _lines(capsys, 'UNREADABLE', path) == 1
+	assert [key for key in reported if isinstance(key, tuple) and key[0] == 'unread'] == []
+
+
+class _TypelessListing(_FailingListing):
+	'''A listing of a folder by handle whose every entry's type read fails with EACCES, as a DT_UNKNOWN listing of a folder the daemon can
+	list but not search does.'''
+	def __next__(self):
+		return _RefusedType(next(self._entries))
+
+
+class _RefusedType:
+	def __init__(self, entry):
+		self.name = entry.name
+
+	def is_dir(self, *, follow_symlinks=True):
+		raise OSError(errno.EACCES, os.strerror(errno.EACCES), self.name)
+
+
+def test_a_folder_whose_entries_types_fail_to_read_is_not_compared_at_every_batch(job, poll_fast, monkeypatch):
+	# pin: d, whose listing's entries' types fail to read (a stand-in os.scandir() of its handle, each is_dir() raising EACCES), is fed at its
+	# create's batch; its look reads the types as the walk does, so it fails too, and the batches from elsewhere after it compare no folder.
+	# Passes on 0.55.8, which never looks (the create's batch reaches the stand-in there too); fails on a look that lists names alone
+	from tests.harness import listed_folder
+	seed_monitor(job, {'a.txt': 'a'})
+	_settled(job)
+	folder = os.path.realpath(os.path.join(job.monitor, 'd'))
+	reached = []
+	real_scandir = os.scandir
+	def scandir(name='.'):
+		listing = real_scandir(name)
+		if isinstance(name, int) and listed_folder(name) == folder:
+			reached.append(name)
+			return _TypelessListing(listing, 'is_dir')
+		return listing
+	scanned = []
+	real_compare = rv.compare_scanned_folders
+	def compare_scanned_folders(backup_entries, scan_folders, *args, **kwargs):
+		scanned.append(list(scan_folders))
+		return real_compare(backup_entries, scan_folders, *args, **kwargs)
+	backuper = _Batches(job)
+	try:
+		seed_monitor(job, {'d/f.txt': 'f'})
+		monkeypatch.setattr(os, 'scandir', scandir)
+		backuper.batch((True, 'create', 'd'))
+		assert reached, 'the stand-in was never reached'
+		monkeypatch.setattr(rv, 'compare_scanned_folders', compare_scanned_folders)
+		for round in range(2):
+			_write(job, 'a.txt', f'a{round}')
+			backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		backuper.stop()
+	assert scanned == []
+
+
+def test_a_retried_folder_whose_listing_still_fails_logs_nothing_and_makes_no_version(job, poll_fast, monkeypatch, capsys):
+	# pin: d, whose listing fails (a stand-in, EIO), is fed at its create's batch; two later batches of a.txt's attrib that changes nothing
+	# (spec 9, p2e) log no line for d and make no version, as its look is quiet and a look that fails compares nothing. Passes on 0.55.8,
+	# which never looks
+	seed_monitor(job, {'a.txt': 'a'})
+	_settled(job)
+	folder = os.path.join(job.monitor, 'd')
+	backuper = _Batches(job)
+	try:
+		seed_monitor(job, {'d/f.txt': 'f'})
+		listing = _listing_fails(monkeypatch, folder)
+		backuper.batch((True, 'create', 'd'))
+		assert listing['count'] > 0, 'the stand-in was never reached'
+		before = committed_versions(job)
+		lines = _walk_lines(monkeypatch)
+		capsys.readouterr()
+		for _ in range(2):
+			backuper.batch((False, 'attrib', 'a.txt'))
+	finally:
+		backuper.stop()
+	assert committed_versions(job) == before
+	assert [message for message, _ in lines if folder in message] == []
+	out = capsys.readouterr()
+	assert f'{folder}: ' not in out.out + out.err
+
+
+def test_a_retried_folder_its_parent_lists_whose_lstat_answers_enoent_stays(job, poll_fast, monkeypatch):
+	# FAILS: only the look reaches the lstat stand-in at the later batch (the stand-in rule), and 0.55.8 never compares d/x again. d/x, a
+	# name d lists whose open and lstat answer ENOENT every time (a FUSE, CIFS or NTFS mount's name trouble), is fed by the start's full
+	# comparison; at a later batch its look answers that it still fails (folder_gone(): d lists it), not that it went, so it stays, and once
+	# it opens and lstats again it is compared
+	seed_monitor(job, {'a.txt': 'a', 'd/x/old.txt': 'o'})
+	_settled(job)
+	folder = os.path.join(job.monitor, 'd', 'x')
+	seed_monitor(job, {'d/x/new.txt': 'n'})
+	listing = _listing_fails(monkeypatch, folder, errno.ENOENT)
+	lookup = _lstat_fails(monkeypatch, folder, errno.ENOENT)
+	backuper = _Batches(job)
+	try:
+		assert listing['count'] > 0, 'the stand-in was never reached'
+		count = lookup['count']
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'))
+		assert lookup['count'] > count, 'no look at d/x'
+		listing['on'] = lookup['on'] = False
+		_write(job, 'a.txt', 'a2')
+		backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		backuper.stop()
+	assert _read(committed_versions(job)[-1], 'd/x/new.txt') == 'n'
+
+
+@needs_unreadable
+def test_a_refused_link_and_a_failed_copy_whose_source_lstats_are_never_looked_at_again(job, poll_fast, monkeypatch):
+	# pin: a link the vault refuses (a stand-in for link_refused_by_vault()) is left out with its NOT BACKED UP line, and a file whose copy
+	# fails while its lstat works (mode 000, its own) keeps its UNREADABLE line: neither is fed, so no later batch looks at them (a counting
+	# os.lstat sees neither); a chmod that makes the file readable is its own attrib event. Passes on 0.55.8, which never looks
+	seed_monitor(job, {'a.txt': 'a'})
+	_settled(job)
+	link, path = os.path.join(job.monitor, 'l'), os.path.join(job.monitor, 'u.txt')
+	refused = []
+	real_refused = rv.link_refused_by_vault
+	def link_refused_by_vault(text, *args, **kwargs):
+		if text == 'refused-text':
+			refused.append(text)
+			return True
+		return real_refused(text, *args, **kwargs)
+	monkeypatch.setattr(rv, 'link_refused_by_vault', link_refused_by_vault)
+	backuper = _Batches(job)
+	try:
+		os.symlink('refused-text', link)
+		backuper.batch((False, 'create', 'l'))
+		assert refused, 'the stand-in was never reached'
+		_write(job, 'u.txt', 'u')
+		os.chmod(path, 0)
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'create', 'u.txt'), (False, 'modify', 'a.txt'))
+		lstats = _lstats_of(monkeypatch, [link, path])
+		for round in range(2):
+			_write(job, 'a.txt', f'a{round + 2}')
+			backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		backuper.stop()
+	looked = list(lstats)
+	os.chmod(path, 0o644)
+	assert looked == []
+	newest = committed_versions(job)[-1]
+	assert not os.path.lexists(os.path.join(newest, 'l')) and not os.path.lexists(os.path.join(newest, 'u.txt'))
+
+
+def test_with_nothing_unread_a_batch_makes_no_look(job, poll_fast, monkeypatch):
+	# pin: with the set empty, a batch computes nothing for it: no look (unread_to_scan(), quiet_look(), link_on_the_way() never called) and
+	# no inner mount points read for it (inner_mount_rels() never called from backuper()). Passes on 0.55.8, which has none of them
+	calls = []
+	for name in ('unread_to_scan', 'quiet_look', 'link_on_the_way'):
+		monkeypatch.setattr(rv, name, lambda *args, called=name, **kwargs: calls.append(called), raising=False)
+	real_rels = rv.inner_mount_rels
+	def inner_mount_rels(*args, **kwargs):
+		if sys._getframe(1).f_code.co_name == 'backuper':
+			calls.append('inner_mount_rels')
+		return real_rels(*args, **kwargs)
+	monkeypatch.setattr(rv, 'inner_mount_rels', inner_mount_rels)
+	seed_monitor(job, {'a.txt': 'a'})
+	_settled(job)
+	backuper = _Batches(job)
+	try:
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'))
+		seed_monitor(job, {'d/b.txt': 'b'})
+		backuper.batch((True, 'create', 'd'), (True, 'scan', 'd'))
+	finally:
+		backuper.stop()
+	assert calls == []
+	assert _read(committed_versions(job)[-1], 'd/b.txt') == 'b'
+
+
+def test_a_full_comparison_rebuilds_the_set(job, poll_fast, monkeypatch):
+	# pin: d, fed at its create's batch (its listing failed, a stand-in), lists again before a full comparison, which compares it whole and is
+	# the set from then on: the next batch makes no look at d (a counting os.lstat). Passes on 0.55.8, which never looks; fails on a build
+	# that keeps d in the set past the full comparison (its look lstats d)
+	seed_monitor(job, {'a.txt': 'a'})
+	_settled(job)
+	folder = os.path.join(job.monitor, 'd')
+	backuper = _Batches(job)
+	try:
+		seed_monitor(job, {'d/f.txt': 'f'})
+		listing = _listing_fails(monkeypatch, folder)
+		backuper.batch((True, 'create', 'd'))
+		assert listing['count'] > 0, 'the stand-in was never reached'
+		listing['on'] = False
+		backuper.batch((False, 'full_scan', None))
+		assert _read(committed_versions(job)[-1], 'd/f.txt') == 'f'
+		lstats = _lstats_of(monkeypatch, [folder])
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		backuper.stop()
+	assert lstats == []
+
+
+@needs_unreadable
+@pytest.mark.parametrize('only_sync_attributes', [True, False], ids=['only_sync_attributes', 'copies'])
+def test_a_file_unreadable_at_its_create_is_copied_by_its_chmods_batch(job, poll_fast, only_sync_attributes):
+	# pin: u.txt, mode 000 (its own) at its create's batch, whose check cannot open it (its UNREADABLE line, no version, and nothing fed, as a
+	# failed open is no failed look); chmodded readable, its own attrib's batch copies it, Only Sync Attributes on and off, as on 0.55.8
+	seed_monitor(job, {'a.txt': 'a'})
+	before = _settled(job)
+	path = os.path.join(job.monitor, 'u.txt')
+	backuper = _Batches(job, only_sync_attributes=only_sync_attributes)
+	try:
+		_write(job, 'u.txt', 'u')
+		os.chmod(path, 0)
+		backuper.batch((False, 'create', 'u.txt'))
+		assert committed_versions(job) == before
+		os.chmod(path, 0o644)
+		backuper.batch((False, 'attrib', 'u.txt'))
+	finally:
+		os.chmod(path, 0o644)
+		backuper.stop()
+	assert _read(committed_versions(job)[-1], 'u.txt') == 'u'
+
+
+def test_a_retried_path_whose_folder_became_a_link_backs_up_the_link_alone(job, tmp_path, poll_fast, monkeypatch, capsys):
+	# pin: Review Focus 4, C-u; passes on 0.55.8, which never looks. d/f, a folder, is in the set (its listing failed at the start's full
+	# comparison, a stand-in); then d is moved aside and a link to a folder outside the tree, holding f/secret.txt, put in its place. The
+	# version holds d as the link, no version holds secret.txt or anything else of the link's target, and nothing under the link's place is
+	# looked at or opened (counting stand-ins for os.lstat and os.open). A build without C-u's look fails it: the quiet look's lstat and
+	# open of d/f go through the link, and its scan reads f/secret.txt into a copy, which the replay then refuses to put in place, with an
+	# ERROR line
+	seed_monitor(job, {'a.txt': 'a', 'd/f/x.txt': 'x'})
+	_settled(job)
+	outside = tmp_path / 'outside'
+	os.makedirs(outside / 'f')
+	(outside / 'f' / 'secret.txt').write_text('not in the tree')
+	(outside / 'other.txt').write_text('not in the tree either')
+	folder = os.path.join(job.monitor, 'd')
+	listing = _listing_fails(monkeypatch, os.path.join(folder, 'f'))
+	backuper = _Batches(job)
+	try:
+		assert listing['count'] > 0, 'the stand-in was never reached'
+		listing['on'] = False
+		os.rename(folder, folder + '.old')
+		os.symlink(str(outside), folder)
+		# what is looked at or opened under the link's place, which leads outside the tree
+		through = []
+		real_lstat, real_open = os.lstat, os.open
+		def under_the_link(name, kwargs):
+			if kwargs.get('dir_fd') is None and isinstance(name, (str, bytes)) and os.path.abspath(os.fsdecode(name)).startswith(folder + '/'):
+				through.append(os.fsdecode(name))
+		def lstat(name, *args, **kwargs):
+			under_the_link(name, kwargs)
+			return real_lstat(name, *args, **kwargs)
+		def opening(name, *args, **kwargs):
+			under_the_link(name, kwargs)
+			return real_open(name, *args, **kwargs)
+		monkeypatch.setattr(os, 'lstat', lstat)
+		monkeypatch.setattr(os, 'open', opening)
+		capsys.readouterr()
+		backuper.batch((True, 'move', 'd.old', 'd'), (False, 'create', 'd'))
+		looked = list(through)
+	finally:
+		backuper.stop()
+	assert looked == []
+	out = capsys.readouterr()
+	assert 'Not putting the copy' not in out.out + out.err
+	newest = committed_versions(job)[-1]
+	assert os.path.islink(os.path.join(newest, 'd')) and os.readlink(os.path.join(newest, 'd')) == str(outside)
+	assert _read(newest, 'd.old/f/x.txt') == 'x'
+	held = [name for version in committed_versions(job) for _, _, names in os.walk(version) for name in names]
+	assert 'secret.txt' not in held and 'other.txt' not in held

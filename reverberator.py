@@ -4073,20 +4073,81 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 class FolderGone(OSError):
 	'''A walk's error for a folder gone when the walk reached it (iter_tree_entries()): no UNREADABLE line and no unwatched folder.'''
 
-def folder_gone(path:str) -> bool:
+def folder_gone(path:str, listings:dict = None) -> bool:
 	'''
 	Whether path is gone, as its parent says: the parent's listing no longer names it, or fails with ENOENT or ENOTDIR (the parent is
 	gone, or no longer a folder). A name the parent still lists is not gone, whatever an open or an lstat of it answers: a FUSE, CIFS or
 	NTFS mount can list a name it cannot look up, and fails an lstat of it with ENOENT too, every time. False when the parent cannot
 	be listed for another reason. One listing of the parent, on the error path only: iter_tree_entries() asks it of its root, and
 	below that judges by the same rule, with one listing of a parent for each run of failed opens in it, whose names it keeps.
+	With listings, a dict kept for one pass of looks (unread_to_scan()), a parent's listing (its names, or the error that ended it) is
+	read once for the dict and shared by the looks under it.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     os.mkdir(os.path.join(folder, 'd'))
+		...     listings = {}
+		...     first = [folder_gone(os.path.join(folder, name), listings) for name in ('d', 'gone')]
+		...     os.rmdir(os.path.join(folder, 'd'))
+		...     first, folder_gone(os.path.join(folder, 'd'), listings), folder_gone(os.path.join(folder, 'd'))
+		([False, True], False, True)
 	'''
 	parent, name = os.path.split(os.path.abspath(path))
+	names = None if listings is None else listings.get(parent)
+	if names is None:
+		try:
+			with os.scandir(parent) as entries:
+				names = {entry.name for entry in entries}
+		except OSError as e:
+			names = e
+		if listings is not None:
+			listings[parent] = names
+	if isinstance(names, OSError):
+		return names.errno in (errno.ENOENT, errno.ENOTDIR)
+	return name not in names
+
+def quiet_look(path:str, follow:bool = False, listings:dict = None) -> str:
+	'''
+	The look again at path, a path a batch could not read (unread_to_scan()) or a folder the watcher could not walk, quietly: no line,
+	nothing in a batch's reported. It repeats the reads whose failure fed the path: an lstat (os.stat with follow, for the watcher's
+	monitored root, which the start's walk follows when given through a link), then for a folder its open (O_DIRECTORY, not following a
+	link at its name unless follow) and its listing read through, each entry's type read as the walk reads it
+	(DirEntry.is_dir(follow_symlinks=False), inside the listing's try, as iter_tree_entries() charges its failure to the folder: free where
+	the listing gives types, an lstat each where it gives DT_UNKNOWN), so a folder that passes its look passes the walk's reads too.
+	Answers 'folder', or 'other' for any other kind (a file, a link), when every step worked; 'gone' only where folder_gone() says so
+	after an ENOENT or ENOTDIR (a name its parent still lists that answers ENOENT to every look, as on FUSE, CIFS or NTFS, is no absence);
+	'refused' when the path's own lstat answered EACCES (a folder above it the daemon cannot search); else 'failing'. listings is
+	folder_gone()'s, shared by the looks of one pass.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     open(os.path.join(folder, 'f'), 'w').close()
+		...     os.symlink(folder, os.path.join(folder, 'link'))
+		...     [quiet_look(os.path.join(folder, name)) for name in ('.', 'f', 'link', 'gone')], quiet_look(os.path.join(folder, 'link'), follow=True)
+		(['folder', 'other', 'other', 'gone'], 'folder')
+	'''
 	try:
-		with os.scandir(parent) as entries:
-			return all(entry.name != name for entry in entries)
+		st = os.stat(path) if follow else os.lstat(path)
 	except OSError as e:
-		return e.errno in (errno.ENOENT, errno.ENOTDIR)
+		if e.errno == errno.EACCES:
+			return 'refused'
+		return 'gone' if e.errno in (errno.ENOENT, errno.ENOTDIR) and folder_gone(path, listings) else 'failing'
+	if not stat.S_ISDIR(st.st_mode):
+		return 'other'
+	try:
+		fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | (0 if follow else os.O_NOFOLLOW))
+	except OSError as e:
+		return 'gone' if e.errno in (errno.ENOENT, errno.ENOTDIR) and folder_gone(path, listings) else 'failing'
+	try:
+		# a listing of a handle reads a duplicate of it and leaves fd open, which the finally closes
+		with os.scandir(fd) as listing:
+			for entry in listing:
+				entry.is_dir(follow_symlinks=False)
+	except OSError:
+		return 'failing'
+	finally:
+		os.close(fd)
+	return 'folder'
 
 def unreadable_path(root:str, rel:str) -> str:
 	'''The absolute path of the folder rel (relative to root, '' for root itself).'''
@@ -4101,13 +4162,17 @@ UNREADABLE_END = 'the vault keeps what it holds of it, and adds only what this b
 def log_unreadable(job_name:str, root:str, errors:list, reported:set = None):
 	'''Log one UNREADABLE line for each unreadable folder in errors, as collected by a walk of root, but a folder gone when the walk
 	reached it (FolderGone), which is no unreadable folder. reported holds the paths already logged by this backup, so a folder
-	walked twice is logged once. A line ends with UNREADABLE_END for any path, a folder or not, as it asks nothing of a version: the same
+	walked twice is logged once, and gets ('unread', path) for each, logged now or before: the backuper looks at it again before
+	each batch (unread_paths()). A line ends with UNREADABLE_END for any path, a folder or not, as it asks nothing of a version: the same
 	words from every caller, whichever prints first.'''
 	for rel, error in errors:
 		if isinstance(error, FolderGone):
 			continue
 		path = unreadable_path(root, rel)
 		if reported is not None:
+			# a failed look or listing: the backuper looks at it again before each batch ( unread_paths(), spec 11 ). fed before the
+			# once-a-batch test, so a path another line named earlier in the batch is fed too
+			reported.add(('unread', path))
 			if path in reported:
 				continue
 			reported.add(path)
@@ -5412,6 +5477,125 @@ def scan_scopes(monitor_path:str, folders) -> list:
 			scopes.append(rel)
 	return scopes
 
+def unread_paths(reported:set) -> set:
+	'''
+	The paths of a batch's ('unread', path) keys in reported: what a look or a listing of the batch could not read (log_unreadable(),
+	entries_all_drop_out()'s lines, finish_copies()), which the backuper looks at again before each batch (unread_to_scan()).
+
+	Examples:
+		>>> sorted(unread_paths({('unread', '/m/d'), '/m/d', ('too long', '/m/f'), ('unread', '/m/e/f')}))
+		['/m/d', '/m/e/f']
+	'''
+	return {key[1] for key in reported if isinstance(key, tuple) and key[0] == 'unread'}
+
+# [Q59] the backuper's look passes over a path at or under an inner mount point ( unread_to_scan() )
+def at_or_under(rel:str, rels) -> bool:
+	'''
+	Whether the folder rel (ending with /) is at or under a folder of rels (each ending with /, as inner_mount_rels() gives them), by
+	string work alone: nothing is asked of the path, so a mount there that stopped answering is never reached.
+
+	Examples:
+		>>> [at_or_under(rel, {'a/usb/', 'b/'}) for rel in ('a/usb/', 'a/usb/x/', 'a/usbx/', 'a/', 'c/')]
+		[True, True, False, False, False]
+	'''
+	return any(rel.startswith(mount) for mount in rels)
+
+def link_on_the_way(folder:str, monitor_path:str) -> 'str | None':
+	'''
+	The first level that is no folder (a link put in a folder's place, as deploy tools swap a release folder for one, or a file), by one
+	lstat of each level from monitor_path's child down to folder itself (monitor_path joined with folder's place in it, string work);
+	None when each is a folder, folder is monitor_path, or a level's lstat fails (the paths' own looks then answer, quiet_look()). An
+	lstat or an open of a path follows a link in a folder above it: a set path under such a level would be looked at, and walked,
+	through the link (unread_to_scan()).
+
+	Examples:
+		>>> root = tempfile.mkdtemp()
+		>>> os.makedirs(os.path.join(root, 'a', 'b'))
+		>>> os.symlink(os.path.join(root, 'a'), os.path.join(root, 'l'))
+		>>> os.symlink(os.path.join(root, 'a', 'b'), os.path.join(root, 'a', 'lb'))
+		>>> [level and level[len(root) + 1:] for level in (link_on_the_way(os.path.join(root, rel), root) for rel in ('l/b', 'a/lb', 'a/b', ''))]
+		['l', 'a/lb', None, None]
+		>>> shutil.rmtree(root)
+	'''
+	rel = os.path.relpath(folder, monitor_path)
+	if rel == '.':
+		return None
+	level = monitor_path
+	for part in rel.split('/'):
+		level = os.path.join(level, part)
+		try:
+			if not stat.S_ISDIR(os.lstat(level).st_mode):
+				return level
+		except OSError:
+			return None
+	return None
+
+def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
+	'''
+	The folders a batch compares for what earlier batches could not read: unread, the backuper's set, maps a parent folder to the set of
+	its paths (unread_paths()); each path that reads or went is taken out of it, and a parent whose set empties. The parents go in sorted
+	order. A parent at or under a path of the set is passed over whole, its paths not topmost: that path's look answers for them, and its
+	comparison covers them once it reads. [Q59] A path whose place in monitor_path is at or under a folder of inner_rels (the inner mount
+	points of the batch's table, inner_mount_rels()) is not looked at, by string work alone, and stays: a mount that stays mounted and
+	stops answering would hold every batch at its look; it waits for a full comparison or its mount's scan, as on 0.55.8. Then, once for
+	a parent with a path still to look at, link_on_the_way() (C-u): a level that is no folder answers for those paths as their own look
+	would, readable and no folder: they leave, and the level's folder, a real folder as every level above it is, joins, whose walk
+	compares the link as the link it is and follows nothing through it. Else each path's quiet_look(): 'refused' (the parent cannot be
+	searched) skips the parent's other paths for the batch, so a folder the daemon cannot search costs one failed lstat a batch (C-k);
+	'folder' joins, 'other' its parent; 'gone' leaves; 'failing' stays. folder_gone()'s listing of a parent is read once for the call.
+	The monitored root is never in the set (C-v): a walk error at the root fails the attempt before anything is fed.
+
+	Examples:
+		>>> root = tempfile.mkdtemp()
+		>>> for rel in ('d/s', 'e', 'usb/x'):
+		...     os.makedirs(os.path.join(root, rel))
+		>>> open(os.path.join(root, 'e', 'f'), 'w').close()
+		>>> unread = {}
+		>>> for rel in ('d', 'gone', 'd/s/x', 'e/f', 'usb/x'):
+		...     unread.setdefault(os.path.dirname(os.path.join(root, rel)), set()).add(os.path.join(root, rel))
+		>>> [os.path.relpath(folder, root) for folder in unread_to_scan(unread, root, {'usb/'})]
+		['d', 'e']
+		>>> sorted(os.path.relpath(path, root) for paths in unread.values() for path in paths)
+		['d/s/x', 'usb/x']
+		>>> shutil.rmtree(root)
+	'''
+	# the set's paths as the call begins: a path under one of them is passed over, whatever that one's look answers
+	held = set().union(*unread.values())
+	def under_a_held_path(parent):
+		# parent or a folder above it is a path of the set: string work, by the dirname() each parent's key was made with
+		while parent not in held:
+			above = os.path.dirname(parent)
+			if above == parent:
+				return False
+			parent = above
+		return True
+	folders = {}
+	listings = {}
+	for parent in sorted(unread):
+		paths = unread[parent]
+		if under_a_held_path(parent):
+			continue
+		# [Q59] never a look at a path at or under an inner mount point
+		to_look = sorted(path for path in paths if not at_or_under(os.path.relpath(path, monitor_path) + '/', inner_rels))
+		if not to_look:
+			continue
+		level = link_on_the_way(parent, monitor_path)
+		if level is not None:
+			paths.difference_update(to_look)
+			folders[os.path.dirname(level)] = None
+		else:
+			for path in to_look:
+				answer = quiet_look(path, listings=listings)
+				if answer == 'refused':
+					break
+				if answer != 'failing':
+					paths.discard(path)
+				if answer in ('folder', 'other'):
+					folders[path if answer == 'folder' else parent] = None
+		if not paths:
+			del unread[parent]
+	return list(folders)
+
 def drop_untracked_deletes(backup_entries:dict, manifest:'VaultManifest', monitor_path:str) -> int:
 	'''
 	Drop the delete entries of paths the manifest does not track ( no row at the path, at the path with /, or under it ),
@@ -5758,6 +5942,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 	# what its raw events touched, verified after its replay; None for a full comparison or a batch of scans only
 	touched = None
 	full_comparison = False
+	# what a batch of this attempt could not look at or list (a failed lstat or listing, not a file's failed open or read), by parent
+	# folder: {parent: its paths} ( unread_paths(), spec 11 ). each batch that is not a full comparison looks at it again first, quietly,
+	# and compares what reads ( unread_to_scan() ); a full comparison replaces it. nothing on disk: each attempt's first batch is a full
+	# comparison
+	unread = {}
 	# when the last full comparison of any kind (the start's, a scans escalation, a lost-events full scan or the interval's
 	# own) committed, counted from its end. it is in memory: a restart begins with a full comparison anyway. a
 	# batch that runs delays the next one, as the interval is not checked until the batch has returned
@@ -5856,6 +6045,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			walked = False
 			# an unreadable path is reported once for the batch, by its comparison or its backup
 			reported = set()
+			if unread and not full_comparison:
+				# what earlier batches could not read, looked at again after the waits and the pool guard (a look with a disk out would find
+				# its folders gone), so what reads is compared in this batch. [Q59] the inner mount points of the batch's own table, whose
+				# paths are not looked at
+				scan_folders += unread_to_scan(unread, monitor_path, inner_mount_rels(table[0].mount_table, monitor_path, pool=pool_guard.state_of(monitor_path)))
 			if scan_folders and not full_comparison:
 				vaultInfo,manifest,full_comparison = compare_scanned_folders(backupEntries,scan_folders,job_name,monitor_path,vault_path,
 					vaultInfo=vaultInfo,manifest=manifest,skip_list=skip_list,root_mount=root_mount,reported=reported,pool_guard=pool_guard,job=job,
@@ -5877,8 +6071,10 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				full_comparison = full_comparison or (not backupEntries and touched is None)
 			if backupEntries or full_comparison or touched is not None:
 				# from when the attempt sees the whole tree: a full comparison's walk sees every change made before it
-				# begins; a batch, the one taken last, holds every change made before the watcher's read time it carries
-				matched_since = time.time_ns() if full_comparison else to_process_temp.read_wall_ns
+				# begins; a batch, the one taken last, holds every change made before the watcher's read time it carries, but
+				# none while a path earlier batches could not read still fails its look: an xattr-only change there would escape
+				# every later full comparison. a full comparison's follows unreadable_reported() alone ( do_backup() )
+				matched_since = time.time_ns() if full_comparison else (None if unread else to_process_temp.read_wall_ns)
 				# read again after a walk of scanned folders: an inner disk unmounted while it ran is paused by do_backup(), which
 				# drops their deletes
 				batch_table = current_mount_table() if walked else table[0].mount_table
@@ -5901,6 +6097,12 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				if job is not None:
 					job.mark_committed()
 					release_idle_memory(manifest)
+			# what this batch could not read joins the set, after a comparison of scans alone too, so a retried folder that read at its
+			# look and failed again in its scan keeps its key; a full comparison's is the set from now on
+			if full_comparison:
+				unread.clear()
+			for path in unread_paths(reported):
+				unread.setdefault(os.path.dirname(path), set()).add(path)
 			backupEntries.clear()
 			scan_folders = []
 			touched = None
@@ -9913,7 +10115,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   of mixed filesystems may copy the link onto another disk, which refuses a text the probe's disk takes, or takes one it
 	   refuses.
 	When none would (True), each entry has been logged as the copy or the replay would log it: UNREADABLE and NOT BACKED UP
-	once per batch through reported, and the replay's own line for a path gone. A file that turns unreadable or goes between
+	once per batch through reported, and the replay's own line for a path gone. An UNREADABLE line of a failed look (an lstat, or
+	a folder's listing), not of a file's failed open or read, also puts ('unread', path) in reported, for the backuper to look at
+	it again before each batch (unread_paths(), spec 11). A file that turns unreadable or goes between
 	this check and its copy still makes a version that changes nothing (a known limitation), as does one whose read fails
 	only before its last 64 KiB, which the check does not read (a known limitation).
 	'''
@@ -10041,7 +10245,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 						# which the copy makes: a change
 						if under_untracked_folder(path) or makes_folder(key, path):
 							return False
-						lines += [kept, ('unreadable folder' if key.endswith('/') else 'unreadable', path, e)]
+						lines += [kept, ('unreadable folder' if key.endswith('/') else 'unreadable look', path, e)]
 						continue
 				return False
 			# nothing of the source is in the version to rename: the replay copies the target
@@ -10075,7 +10279,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		except OSError as e:
 			if under_untracked_folder(path) or makes_folder(key, path):
 				return False
-			lines.append(('unreadable folder' if key.endswith('/') else 'unreadable', path, e))
+			lines.append(('unreadable folder' if key.endswith('/') else 'unreadable look', path, e))
 			continue
 		mode = st.st_mode
 		if stat.S_ISLNK(mode):
@@ -10165,13 +10369,18 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if kind in ('kept', 'too long'):
 			report_path_too_long(job_name, path, reported, kind == 'kept')
 			continue
+		if kind in ('unreadable folder', 'unreadable look'):
+			# a failed look or listing: the backuper looks at it again before each batch ( unread_paths(), spec 11 ), fed here, where its line
+			# prints, and before the once-a-batch test. a file whose open or read failed ('unreadable') is not: a chmod that makes it readable
+			# is its own attrib event
+			reported.add(('unread', path))
 		if path in reported:
 			continue
 		reported.add(path)
 		if kind == 'unreadable folder':
 			# the replay's walk prints it so: the line of a folder asks nothing of a version
 			job_log(job_name, f'UNREADABLE: {path}: {error}; {UNREADABLE_END}')
-		elif kind == 'unreadable':
+		elif kind in ('unreadable', 'unreadable look'):
 			held = os.path.join(newest_path, os.path.relpath(path, monitor_path))
 			job_log(job_name, f'UNREADABLE: {path}: {error}; {unreadable_end(held, held)}')
 		else:
@@ -10557,7 +10766,9 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	A copy that succeeded takes its destination's place, as does one for which cp only reported metadata of its partial
 	file it could not keep (a warning says so): a failed read or write of the contents gets a line of its own. One that
 	failed leaves the destination as it was, keeping the last backed-up copy, when its source failed: silently when the
-	source is gone, with an UNREADABLE line (once per backup, with reported; unreadable_end() says what stays) when it could not be read. A destination holding nothing then stops being tracked in manifest, whose paths
+	source is gone, with an UNREADABLE line (once per backup, with reported; unreadable_end() says what stays) when it could not be read; one
+	whose lstat fails too (one lstat, on that path alone) also puts ('unread', its path) in reported, for the backuper to look at it again
+	before each batch (unread_paths()). A destination holding nothing then stops being tracked in manifest, whose paths
 	are relative to version_path. The source of a copy put in place without all of its metadata is appended to unsynced,
 	when given, as copy_file_meta() appends to failed. Each copy put in place is recorded in manifest as held by version_path, in the
 	transaction committing that version, and returned (as its path relative to version_path). When writing into the
@@ -10630,11 +10841,20 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				else:
 					if side == 'vanished':
 						backuperTeeLogToTl(path=copy.source_path,debug=True,message=f'Not copying {copy.source_path}: it no longer exists; keeping its last backed-up copy')
-					elif reported is None or copy.source_path not in reported:
+					else:
 						if reported is not None:
-							reported.add(copy.source_path)
-						rel = os.path.relpath(copy.dest_path, version_path)
-						job_log(job_name, f'UNREADABLE: {copy.source_path}: {error or "copy failed"}; {unreadable_end(copy.dest_path, None if writer.previous is None else writer.kept_path(rel))}')
+							try:
+								os.lstat(copy.source_path)
+							except OSError:
+								# a source that cannot be looked at either (under a folder the daemon can list but not search): the backuper
+								# looks at it again before each batch ( unread_paths(), spec 11 ). one that lstats is not: a chmod that makes
+								# it readable is its own attrib event
+								reported.add(('unread', copy.source_path))
+						if reported is None or copy.source_path not in reported:
+							if reported is not None:
+								reported.add(copy.source_path)
+							rel = os.path.relpath(copy.dest_path, version_path)
+							job_log(job_name, f'UNREADABLE: {copy.source_path}: {error or "copy failed"}; {unreadable_end(copy.dest_path, None if writer.previous is None else writer.kept_path(rel))}')
 					# nothing there, or only through a link or a file in a folder's place: the version holds none of it
 					if not real or kind_in_version(copy.dest_path) is None:
 						manifest.discard(os.path.relpath(copy.dest_path, version_path))
