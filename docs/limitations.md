@@ -345,14 +345,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   comparison does); on a mergerfs pool, for an inner mount that an empty copy of its folder on another disk keeps paused (a
   NOT BACKED UP line names the copy when the pool shows entries in it), until that copy is removed or given files of its
   own. Files written in an unwatched folder wait for the first backup after it reads and can be watched, and the scan that
-  follows, or the next full comparison. Nothing is lost while the path can be read again; a path unreadable for good (a file
-  under a folder a daemon not running as root cannot search, a folder on a FUSE or NFS mount that refuses root) holds the
-  matched time for good, and what a backup could not read under it stays out of the versions, each such file named by its
-  UNREADABLE line.
+  follows, or the next full comparison. A folder whose watch keeps failing (at the inotify watch limit) is listed whole at
+  every backup, the watcher reading no events meanwhile, so on a very large folder (hundreds of thousands of entries, or
+  over NFS) the kernel's event queue can overflow, which brings a full comparison. Nothing is lost while the path can be
+  read again; a path unreadable for good (a file under a folder a daemon not running as root cannot search, a folder on a
+  FUSE or NFS mount that refuses root) holds the matched time for good, and what a backup could not read under it stays out
+  of the versions, each named by an UNREADABLE line (the file's, or that of the folder that could not be listed).
 - **Why:** the matched time claims the whole tree; a time per subtree would add parts for a cost-only case. An unwatched
   folder is looked at again at each backup, not on a timer of the watcher's own, which would cost 1,440 looks a day (at
   60 s) for each folder unreadable for good on a tree that changes nothing; the look at each backup costs nothing on an
-  idle tree.
+  idle tree while no Full Comparison Interval is set (with one, each interval's full comparison looks too).
 - **Revisit when:** a mount stays away for long; files missing from versions are traced to a folder left unwatched.
 - **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)"; widened by chief's decision, 2026-12-07
   (Q53 (a)).
@@ -1366,9 +1368,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   open failed because it was just deleted, and which is made again under the same name before that listing (`rm -rf
   out/*; mkdir out/obj` while a walk inside `out` lags behind the deletion), is taken as there though it could not be
   opened: `Error scanning <folder>: [Errno 2] ...` (an error line, which alerts), and in the watcher `Not watching
-  unreadable folder <folder>: ...` until the folder's own create event watches it; in a comparison its UNREADABLE line,
-  and the job's matched time held until the next comparison. No row is lost and no version is wrong. Reasoned from the
-  code, not run.
+  unreadable folder <folder>: ...` until the folder's own create event watches it, or the first backup after it reads
+  (from 0.55.9, the watcher looks at it again at each backup); in a comparison its UNREADABLE line, and the job's matched
+  time held until it is read again. No row is lost and no version is wrong. Reasoned from the code, not run.
 - **Why:** it takes a delete and a create of one name in the same moments as a run of deletions, and it heals by
   itself. Opening such a name once more at that listing, and taking a folder that then opens for gone (0.55.6's verdict
   for a folder made again), would take a folder whose open fails once and then works (FUSE name trouble) for gone too,

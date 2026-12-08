@@ -3320,33 +3320,50 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		append_change_event(to_process, to_process_lock, pop_pending_move_from(cookie))
 	def retry_unwatched() -> int:
 		'''
-		At a take, each topmost folder of unwatched, in sorted order, is looked at again, quietly ( quiet_look(); the monitored
-		root following a link, as the start's walk does ), with one listings dict for the take, so a parent's listing is read
-		once. One still failing stays, quietly, and the next is tried. One gone, or now a file or a link, leaves unwatched; the
-		monitored root stays, as its own watch's events tell what became of it. One that reads is walked as an inner mount that
-		came back is, the walk logging no failure of a folder unwatched before it ( initializeFolderWatchers()'s quiet ), and,
+		At a take, each topmost folder of unwatched, in sorted order (a / after each path), is looked at again, quietly
+		( quiet_look(); the monitored root following a link, as the start's walk does ), with one listings dict for the take, so
+		a parent's listing is read once. One with a link on the way to it (a folder above it swapped for one, through_link()) is
+		taken as now a link: its look and its walk would go through the link, out of the tree. One still failing stays, quietly,
+		and the next is tried. One gone, or now a file or a link, leaves unwatched; the monitored root stays, as its own watch's
+		events tell what became of it. One that reads is walked as an inner mount that came back is, given what unwatched holds
+		at and under it ( initializeFolderWatchers()'s quiet: the walk forgets those alone, and logs no failure of theirs ), and,
 		once it is watched, its scan is queued after its watches (the monitored root's a full comparison). One still unwatched
-		after its walk (its own watch failed, at the watch limit say) ends the take's tries: while the limit holds, a take makes
-		one look and one add_watch. Returns how many scans it queued.
+		after its walk (its own watch failed, at the watch limit say) keeps what was unwatched under it, which the walk forgot
+		before its watch failed, and ends the take's tries: while the limit holds, a take makes one look and one add_watch.
+		Returns how many scans it queued.
 		'''
 		listings = {}
+		reals = {}
 		queued = 0
-		# the topmost ones: one under another is walked with it
-		tops = [folder for folder in sorted(unwatched) if folder == root_norm or not held_at_or_above(os.path.dirname(folder), unwatched)]
-		for folder in tops:
+		# the topmost ones, each with what unwatched holds at and under it, from one pass over the set at the take: the tops
+		# are disjoint, so a walk or a forget of one changes nothing under another, and none of them passes over the whole set
+		# again (100,000 tops that read at one take, 200,000 paths: 621 s of copies and passes, against 0.26 s so, measured on
+		# CPython 3.13). each path sorted with a / after it, the folders under one come right after it, together
+		tops = {}
+		prefix = None
+		for folder in sorted(unwatched, key=lambda folder: folder.rstrip('/') + '/'):
+			if prefix is None or not folder.startswith(prefix):
+				prefix = folder.rstrip('/') + '/'
+				under = tops[folder] = []
+			under.append(folder)
+		for folder, under in tops.items():
 			is_root = folder == root_norm
-			look = quiet_look(folder, follow=is_root, listings=listings)
+			look = 'other' if through_link(folder, reals) else quiet_look(folder, follow=is_root, listings=listings)
 			if look in ('failing', 'refused'):
 				continue
 			if look != 'folder':
 				# no event of it will come, and nothing is there to watch
 				if not is_root:
-					forget_unwatched_under(unwatched,folder)
+					forget_unwatched_under(unwatched,folder,under)
 				continue
 			path = monitor_path if is_root else folder
+			under = frozenset(under)
 			# not into newDirWDs: the scan compares what is there already, and later events in it are recorded as they come
-			initializeFolderWatchers(inotify_obj,path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=is_root,quiet=frozenset(unwatched))
+			initializeFolderWatchers(inotify_obj,path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=is_root,quiet=under)
 			if folder in unwatched:
+				# its own watch failed (or its listing, since its look): what the walk forgot under it first goes back, still
+				# unwatched, so its lines stay quiet at the next take
+				unwatched.update(under)
 				break
 			# queued after its watches are in place, so the comparison cannot run first and miss a change made in between
 			append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),not is_root,'full_scan' if is_root else 'scan',path,None))
@@ -3741,10 +3758,11 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	or listed through (its watch fails with ENOTDIR, a folder gone). monitor_path is watched and opened following a link
 	when follow_root, as a configured path may be given through one, and like the others when not: a folder the tree just
 	made, or an inner mount.
-	quiet (normalized folder paths) is the snapshot of unwatched a retry took before this walk ( watchFolder()'s
-	retry_unwatched() ): a folder in it logged its line when it was left unwatched, so its watch's failure and its being
-	unreadable log none now; and when monitor_path is in it, its 'Adding watch for' line comes once its own watch is added,
-	so a folder whose own watch keeps failing logs nothing at each take.
+	quiet (normalized folder paths), from a retry ( watchFolder()'s retry_unwatched() ), is what unwatched held at and under
+	monitor_path at the retry's take: the walk forgets those, looking through quiet in unwatched's place, and a folder in it,
+	which logged its lines when it was left unwatched, logs no 'Failed to add watch', 'Error scanning' ( iter_tree_entries()'s
+	quiet ) or 'Not watching unreadable folder' line now; and when monitor_path is in it, its 'Adding watch for' line comes
+	once its own watch is added, so a folder whose own watch keeps failing logs nothing at each take.
 	'''
 	if not os.path.exists(monitor_path):
 		return -1
@@ -3752,7 +3770,7 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	# the watches this walk added, not ones it found held: only those does it take back
 	added = set()
 	# the walk goes into inner mounts too, so what it drops there it adds back if it still fails
-	forget_unwatched_under(unwatched,root_norm)
+	forget_unwatched_under(unwatched,root_norm,quiet or None)
 	no_link_flags = watch_flags | inotify_simple.flags.ONLYDIR | inotify_simple.flags.DONT_FOLLOW
 	def watch(folder:str, parent_wd:int = None, follow:bool = False):
 		irm.increaseUserWatches()
@@ -3798,7 +3816,7 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	rel_base = '' if skip_list is None else skip_list.folder_rel(monitor_path)
 	errors = []
 	watched = {}
-	for folder, _, is_dir in iter_tree_entries(monitor_path, rel_base, skip=None if skip_list is None else skip_list.skips, errors=errors, follow_root=follow_root):
+	for folder, _, is_dir in iter_tree_entries(monitor_path, rel_base, skip=None if skip_list is None else skip_list.skips, errors=errors, follow_root=follow_root, quiet=quiet):
 		if is_dir:
 			parent_wd = None
 			if new_folders is not None:
@@ -3878,9 +3896,11 @@ def remove_watches_under(inotify_obj:inotify_simple.INotify,wdDic:dict,irm:inoti
 	'''Remove the watch on folder_path and every watch below it; returns how many were removed.'''
 	return remove_watches(inotify_obj,wdDic,irm,watches_under(wdDic,folder_path),forget)
 
-def forget_unwatched_under(unwatched:set,folder_path:str) -> None:
+def forget_unwatched_under(unwatched:set,folder_path:str,among = None) -> None:
 	'''
-	Drop folder_path and every folder below it from unwatched (a set of normalized folder paths, or None).
+	Drop folder_path and every folder below it from unwatched (a set of normalized folder paths, or None). among, when given,
+	holds every folder unwatched holds there (what a retry took at its take, initializeFolderWatchers()'s quiet), and is
+	looked through in unwatched's place, so a take that walks many folders makes no pass over the whole set for each.
 
 	Examples:
 		>>> unwatched = {'/m/a', '/m/a/b', '/m/ab', '/m/c'}
@@ -3894,7 +3914,7 @@ def forget_unwatched_under(unwatched:set,folder_path:str) -> None:
 	if unwatched:
 		folder_norm = folder_path.rstrip('/') or '/'
 		prefix = folder_norm.rstrip('/') + '/'
-		unwatched.difference_update([folder for folder in unwatched if folder == folder_norm or folder.startswith(prefix)])
+		unwatched.difference_update([folder for folder in (unwatched if among is None else among) if folder == folder_norm or folder.startswith(prefix)])
 
 def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,mount_table:list,inner_mounts:dict,pool_seen:list,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,to_process:ChangeEventQueue,to_process_lock:threading.Lock,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,forget = None) -> int:
 	'''
@@ -3941,7 +3961,7 @@ def remove_newly_skipped_watches(inotify_obj:inotify_simple.INotify,folder_path:
 	return remove_watches(inotify_obj,wdDic,irm,[wd for wd, wd_path in wdDic.items() if wd_path.startswith(prefix)
 		and wd_path.rstrip('/') != folder_norm and skips_folder_or_parent(skip_list.skips,skip_list.folder_rel(wd_path))],forget)
 
-def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = False, skip = None, errors:list = None, follow_root:bool = True):
+def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = False, skip = None, errors:list = None, follow_root:bool = True, quiet:frozenset = frozenset()):
 	'''
 	Walk path depth first, yielding (entry_path, rel_path, is_dir) with each folder right before its contents.
 	Folder paths end with /. Symlinks to folders are not followed and come out as files.
@@ -3956,8 +3976,10 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 	entries as it goes: renaming into a folder still being read can make the listing skip an entry (through mergerfs
 	the entry can move to another branch).
 	skip(rel_path) -> bool leaves an entry out; a skipped folder is not descended into.
-	A folder that cannot be read is logged, and (its rel_prefix, error) is appended to errors when given: its entries
-	are missing from the walk, which is not the same as being deleted. The walk root reports rel_prefix as given. A
+	A folder that cannot be read is logged (but for one in quiet: normalized paths the watcher's retry found unwatched,
+	whose line came when it was left so, initializeFolderWatchers()), and (its rel_prefix, error) is appended to errors
+	when given: its entries are missing from the walk, which is not the same as being deleted. The walk root reports
+	rel_prefix as given. A
 	folder gone when the walk reaches it (made and removed while the walk passed, as git or a build does, or replaced by a
 	link or a file) is a race its delete event or the next full comparison covers, so it gets one info line, at every
 	level, the walk root's too, and is appended as a FolderGone. Its open tells it: ENOTDIR or ELOOP from an open that does
@@ -4021,7 +4043,8 @@ def iter_tree_entries(path:str, rel_prefix:str = '', list_folders_first:bool = F
 			return
 		if errors is not None:
 			errors.append((rel, error))
-		watcherTeeLogToTl(folder_path,f'Error scanning {folder_path}: {error}',error=True)
+		if (folder_path.rstrip('/') or '/') not in quiet:
+			watcherTeeLogToTl(folder_path,f'Error scanning {folder_path}: {error}',error=True)
 	def judge_set_aside(frame):
 		# the folders set aside in frame's folder, judged together by one listing of it made now, by path (folder_gone()'s rule):
 		# each is gone when the listing lacks it, and keeps its error when it names it. its names are kept, so a later failure
