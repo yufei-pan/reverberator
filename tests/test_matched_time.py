@@ -260,6 +260,43 @@ def test_a_full_comparison_reads_xattrs_only_of_entries_changed_since_the_matche
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('xattrs_all', [True, False], ids=['after a lost root', 'none lost'])
+def test_a_roll_forward_after_a_lost_root_reads_every_entrys_extended_attributes(job, monkeypatch, xattrs_all):
+	# C-n at the roll-forward (spec 14, Task 10's fix round 1): a cut batch's tree, rolled forward by the full comparison after a lost root
+	# (do_backup()'s xattrs_all), has every entry's extended attributes compared; with none lost, only those of entries changed since the
+	# matched time (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), none here. Passes on 26e1b43; 'after a lost root' fails with the roll-forward's
+	# cutoff taken whatever xattrs_all says
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
+	v0 = run_backup(job, matched_since=time.time_ns())[-1]
+	# a batch cut right after its hand-over: the next version's tree in its folder, every link of the newest leading there
+	# (tests/test_crash_harness.py's cut_tree_of())
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		rv.hand_over(job.job_vault, v0, os.path.join(job.job_vault, 'V1--2030-01-01_00-00-00_+0000'), manifest)
+	finally:
+		manifest.close()
+	cutoffs, read = [], set()
+	real_roll, real_differ = rv.roll_forward_entries, rv.xattrs_differ
+	def roll_forward_entries(*args, **kwargs):
+		cutoffs.append(kwargs['changed_since_wall'])
+		return real_roll(*args, **kwargs)
+	def xattrs_differ(monitor_entry, vault_entry):
+		read.add(monitor_entry.rstrip('/'))
+		return real_differ(monitor_entry, vault_entry)
+	monkeypatch.setattr(rv, 'roll_forward_entries', roll_forward_entries)
+	monkeypatch.setattr(rv, 'xattrs_differ', xattrs_differ)
+	run_backup(job, matched_since=time.time_ns(), xattrs_all=xattrs_all)
+	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
+	# the backup rolled the tree forward
+	assert len(cutoffs) == 1
+	if xattrs_all:
+		assert cutoffs == [0] and entries <= read
+	else:
+		assert cutoffs[0] > max(os.lstat(path).st_ctime_ns for path in entries) and not entries & read
+
+
+@pytest.mark.unit
 def test_the_backuper_passes_each_batch_its_matched_time(job, monkeypatch):
 	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
 	run_backup(job)

@@ -481,10 +481,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   copies back what that version lacks, with its usual lines. A monitored folder given through a link that is pointed
   elsewhere is watched at its new target from the monitor's next look (a minute at most) and its tree compared; until
   then a change made in the new target raises no event, and one made in the old target is read at the link, so from the
-  new target. That comparison reads every entry's extended attributes; but a disk or a link's target swapped while
-  reverberator is stopped, or in the wait between a failed attempt and its retry, or reverberator restarted before that
-  comparison commits, is compared as at any start, by what changed since the vault last matched the tree: an entry whose
-  extended attributes alone differ, changed before then, is not backed up until it changes again (as on 0.55.8). The
+  new target. That comparison reads every entry's extended attributes, and so does each comparison after it, of the
+  whole tree or of a folder (a folder it could not read, or an inner disk that was out, is read whole once it reads),
+  until one has read the whole tree and committed. But a disk or a link's target swapped while reverberator is stopped,
+  or in the wait between a failed attempt and its retry, is compared as at any start, by what changed since the vault
+  last matched the tree; and so, after a restart, is what no comparison since the swap had read and committed (the
+  mark is kept in memory): an entry whose extended attributes alone differ, changed before then, is not backed up until
+  it changes again (as on 0.55.8). The
   times above hold while an attempt runs: no watcher runs in the wait between a failed attempt and its retry, so a disk
   mounted again, or a link pointed elsewhere, during that wait is watched from the next attempt's start, whose first
   batch compares the tree whole. Stop reverberator before unmounting such a disk, and start it once it is mounted again,
@@ -492,8 +495,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   0.55.8; 0.55.9's look is run in the container with a link pointed elsewhere, and its unmounts are the release's VM
   tests.
 - **Why:** such mounts are not known to reverberator without reading systemd units or autofs maps, and an N/A signature
-  asks for no check of the filesystem at the path. The mark that has a full comparison read every entry's extended
-  attributes is kept in memory: keeping it across a restart, or for a swap no watcher saw, would add stored state.
+  asks for no check of the filesystem at the path. The mark that has the comparisons read every entry's extended
+  attributes is kept in memory: keeping it across a restart, or for a swap made while no attempt ran, would add stored
+  state.
 - **Revisit when:** a host keeps a vault, or a monitored folder at its mount point, on such a disk or pool.
 - **Approved:** 2026-10-28, the user's choice "Known limitation (Recommended)"; then "Fold into that entry
   (Recommended)" for the start; 2026-10-29, on the signature case: "Widen it (Recommended)"; widened: chief's decision,
