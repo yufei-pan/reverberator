@@ -3,7 +3,7 @@ name = "reverberator"
 version = "0.55.9"
 description = "A inotify based tool to create REVERBs (REcursive VERsioning Backup) using symlinks"
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 license = "GPL-3.0-or-later"
 authors = [
     { name = "Yufei Pan", email = "pan@zopyr.us" },

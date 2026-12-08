@@ -2,6 +2,9 @@
 
 What reverberator uses from each dependency that is not already on the systems it runs on: what it uses, its quirks, and the pitfalls to watch for (the agent rules, "Dependencies").
 
+The industry norm and the tools used only to test get one line each, why it comes in; every other dependency gets an
+entry. The Python packages are pyproject.toml's, with the version the tests ran on.
+
 ## mergerfs
 
 A union filesystem over several disks (branches), which a vault or a monitored folder can sit on. Run on 2.42.0.
@@ -12,8 +15,8 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   `read_pool_option()` and `vault_pool_symlinks()`);
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
   (the scan's repairs, `forget_pool_cache()`), whose old entries the pool and the kernel would otherwise answer for about a second;
-- in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`, and
-  `user.mergerfs.minfreespace`.
+- in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`,
+  `user.mergerfs.minfreespace`, and `link-exdev` and `rename-exdev` set at runtime (a symlink mode, then `passthrough`).
 
 **Quirks and pitfalls.**
 - An option name it does not know answers ENODATA (pinned on 2.42.0), so a mergerfs older than an option reads it as absent:
@@ -25,11 +28,16 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   every program on the pool ENOTCONN until it is mounted again, which loses a runtime setting; under `rename-exdev` the source is
   left in `.mergerfs_rename_exdev/` on its disk. So the job vault's wait holds the job while a mode is set where mergerfs applies
   it, with the `setfattr` that sets it back; one set during a backup still aborts the pool.
-- `category.create` reads one policy name, and each exdev option takes a new value at runtime through `setfattr`; a remount goes
-  back to the mount options.
-- Under a create policy that keeps paths, a link or rename into a folder that the source's disk lacks answers EXDEV (its docs),
-  which the writer copies over; a move between the disks then stores its bytes twice until the version before is pruned.
-- A directory's fsync (fsyncdir) answers ENOSYS, so a folder's flush is made on each branch the pool lists that holds it.
+- `category.create` reads one policy name while the category's functions share it, and a list when they were set apart, which
+  the job vault's wait reads as a policy that may keep paths; each exdev option takes a new value at runtime through
+  `setfattr`; a remount goes back to the mount options.
+- Under a create policy that keeps paths, with `ignorepponrename` false, a link or rename into a folder that the source's disk
+  lacks answers EXDEV (its docs), which the writer copies over; a move between the disks then stores its bytes twice until the
+  version before is pruned. With `ignorepponrename` true they take the way that keeps no path and succeed (run on 2.42.0 under
+  epmfs, with `link-exdev` at a symlink mode: a link across the disks and a rename into a folder only the other disk held made
+  real files there).
+- A directory's fsync (fsyncdir) answers ENOSYS, so a folder's flush is made on each branch the pool lists that holds it, and
+  on each disk out of the list that is still mounted (`fsync_vault_folder()`).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
 - The pool's name limit is that of the disk holding a name (a look, link, rename or unlink of a name on that disk, as run under
@@ -39,3 +47,118 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - Without the forget command (a mergerfs before it), a power cut can leave a wrong folder time (docs/limitations.md, "A mergerfs
   with no forget command"); during an `rm -rf` through it, an lstat in that folder can answer EBADF ("mergerfs answers EBADF to a
   lstat during an rm").
+
+## One line each
+
+- **pathspec** (`>=0.12.1`, run on 1.1.1): the usual gitignore matcher for Python. `SkipList` compiles a job's Skip List
+  File with `GitIgnoreSpec.from_lines()`, git's own reading of a gitignore file; a pattern it accepts can still fail as a
+  regex (the reversed range of `[z-a]`), which `SkipList` turns into an invalid pattern.
+- **xxhash** (`>=3.5.0`, run on 3.8.1): the usual binding of xxHash, a fast hash that is not cryptographic (a C extension,
+  so it needs a wheel for the platform or a compiler). `hash_file()` and `tail_digest()` keep each copy's xxh64, of its
+  last 64 KiB or of the whole file, in the vault database as 16 hex digits, and `SkipList` fingerprints its patterns with
+  it: another hash would make every stored one differ.
+- **pytest** and **pytest-xdist** (the `test` extra, `>=7` and `>=3`; run on 9.1.1 and 3.8.0): the tests only, never
+  shipped; the suite runs in parallel (`-n auto`), with the doctests of reverberator.py (`--doctest-modules`).
+
+## inotify-simple
+
+A ctypes wrapper of the kernel's inotify calls, under 100 lines (`inotify_simple.py`). `>=1.3.5`; run on 2.0.1.
+
+**What we use.** `INotify()`, one instance for each job's watcher, closed with it; `add_watch()` (with
+`flags.ONLYDIR | flags.DONT_FOLLOW` for a folder watched without following a link) and `rm_watch()`; `read(timeout=)`,
+called by the watcher's own thread only; `fileno()`, for the daemon's own FIONREAD look at the bytes the queue holds
+(`queued_events()`); and `flags`, for the masks.
+
+**Quirks and pitfalls.**
+- `read()` takes all the queue holds in one `os.read()` and returns a list of every event in it, each name decoded with
+  `os.fsdecode()`: a name that is not UTF-8 holds surrogates, which the daemon escapes (`storable_name()`) before a change
+  list or the vault database holds it.
+- Its libc calls retry on EINTR, and any other error raises OSError with its errno (ENOSPC from `add_watch()` at the watch
+  limit, `fs.inotify.max_user_watches`).
+- The descriptor is close-on-exec, so the commands the daemon runs do not inherit it.
+- One instance read from two threads can block past the timeout or return nothing (its docs).
+
+## multicmd
+
+Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=1.51`; run on 1.51.
+
+**What we use.**
+- `run_command()`: one command, waited for, giving its exit code or its task: `rm -rf` of a folder in staging or of a
+  pruned version, `cp` where a vault refuses a hard link (`link_or_copy()`) or where a copy runs alone
+  (`cp_af_copy_path()` with no executor), `df` and `lsblk` for a disk's identity, `sysctl` and `sudo sysctl` for the inotify
+  limits.
+- `AsyncExecutor`, for a backup's or a restore's copies (`cp -af --reflink=auto --sparse=always`, in the C locale) and
+  removals in parallel: its `run_command()`, `runningThreads`, `wait()`, `stop()`, `cleanup()` and `tasks`. A backup's
+  executors take their permits from the one semaphore every job shares (`BACKUP_SEMAPHORE`: twice the CPU count, or
+  `--threads`), so it bounds the copies running at once across jobs.
+- `pretty_format_table()`, for debug lines only.
+
+**Quirks and pitfalls.**
+- A running command has a thread of its own, which polls the process with a sleep that doubles from 100 ns to about
+  1.6 ms, so a command costs some 600 wakeups a second for as long as it runs; and two more threads that read its stdout
+  and stderr a byte at a time into lists of lines (UTF-8, backslashreplace), kept in memory with its task until the
+  executor's `cleanup()`.
+- `timeout` is an inactivity timeout (no new line of output for that many seconds), not a bound on the run, and 0, the
+  default, turns it off: `cp` and `rm` print nothing while they work, so they run with none, and `df`, `lsblk` and
+  `sysctl` get one. A command timed out or stopped gets SIGINT, then SIGTERM 10 ms later, then SIGKILL a second after
+  that; a timeout's exit code is 124.
+- A command it cannot find exits 127, and any other error running it -1; each prints a line on stderr even with `quiet`,
+  and the second also prints its error's text on stdout.
+- stdin is /dev/null. No command gets `sudo` unless asked (`use_sudo` is off by default): the daemon spells its one `sudo`
+  itself.
+- It declares PyPI's `argparse` (1.4.0, a backport from 2015) as a dependency, as tsvz does: harmless while the standard
+  library comes before site-packages on `sys.path`, as in a normal install; a `PYTHONPATH` that puts site-packages first
+  loads the backport in place of the standard library's.
+
+## tee-logger
+
+The daemon's log: each line to a log file and, for its `tee` methods, to stdout too, the journal under systemd
+(`Tee_Logger.py`). `>=6.44`; run on 6.44.
+
+**What we use.** `teeLogger()` with `systemLogFileDir` (`--log_dir`), `programName` (`--program_name`),
+`in_place_compression='xz'`, `compressLogAfterMonths=0`, `deleteLogAfterYears` (`--log_delete_years`, 2 by default),
+`suppressPrintout` (`--quiet`), `noLog` (`--no_log`) and `callerStackDepth=4`; its `teeprint()`, `teelog()`, `teeerror()`,
+`teeok()`, `info()` and `error()`, always through `LockedLogger`. The commands (status, history, restore) use one that
+writes nowhere (`systemLogFileDir='/dev/null'`, `noLog`, `suppressPrintout`), and the one the module makes at import,
+until `main()` makes the daemon's, writes no file.
+
+**Quirks and pitfalls.**
+- The log is `<log_dir>/<program>_log/<YYYY-MM-DD>/<program>_<YYYY-MM-DD>.log.xz`, a new day's folder and file after local
+  midnight, with `<program>_latest.log.xz` a link to the file in use. The file is a run of whole xz streams: read it with
+  `xzcat` or `xz -dc`.
+- Lines are held in memory and written as one xz stream at a line of WARNING or above, every 30 s (a flusher thread of
+  its own), at 1 MiB and at close, so a SIGKILL loses up to the last 30 s of lines below WARNING (a power cut, also what
+  the kernel had not written yet).
+- `info()` and `error()` write to the log file only; the `tee` methods also print, unless `--quiet`. A line the journal,
+  and an alert reading it, must see goes through a `tee` method.
+- It prints a line's text and its line break as two writes, so lines from two threads can meet mid-line: `LockedLogger`
+  holds one lock around every call.
+- Day folders older than `deleteLogAfterYears` are deleted at the start and after each midnight, by a thread of its own
+  that is not a daemon thread (the interpreter's exit waits for it); compressing old ones is off (0).
+- A log folder it cannot make falls back to a private folder under the system's temp folder, then to stderr.
+
+## tsvz
+
+Reads and appends tabular text files, separated by tabs, commas or NULs (`TSVZ.py`). `>=3.39`; run on 3.39.
+
+**What we use.**
+- `readTabularFile()` for the rule file, with `correctColumnNum`, so a rule file of an older release with fewer columns
+  reads (`rule_file_header()` hands it that file's own header), and `openFileAsCompressed()` to read the rule file's first
+  line and its whole text again: a rule file named `.gz`, `.xz`, `.bz2` or `.zst` is read through that compressor.
+- `appendLinesTabularFile()` for each version's change list (`.modified_contents.nsv`, `prepare_change_list()`) and the
+  journal (`--journal`), and `appendTabularFile()` for one journal row.
+
+**Quirks and pitfalls.**
+- The separator comes from the file's name: NUL for `.nsv`, comma for `.csv`, a pipe for `.psv`, else a tab. In a cell,
+  the separator is written `<sep>`, a line feed `<LF>`, and the text `<sep>` or `<LF>` itself `</sep/>` or `</LF/>`.
+- Its reader right-strips every cell, so the change lists are read by the daemon's own `iter_change_list()`, which keeps
+  trailing spaces; tsvz reads the rule file only.
+- Text is written as UTF-8 with `errors='replace'`, so a surrogate (a name that is not UTF-8) would be written as `?`:
+  `storable_name()` escapes such names first.
+- Each row is padded or cut to the header's column count.
+- Reading, a line starting `#` is a comment but `#_defaults_#`, whose cells fill the blank cells of later lines; a later
+  line with the same first cell replaces an earlier one, and a line with a name and no other cell drops that name (the
+  daemon warns of a job name on more than one line, naming the line it uses, `repeated_job_names()`).
+- With `strict=False`, a file it cannot create is logged at error level and the append returns without writing or
+  raising: the change list's flush that follows (`fsync_path()` in `prepare_change_list()`) then fails, so no version
+  commits without its list, while a journal row is lost with that line.
