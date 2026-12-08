@@ -3468,7 +3468,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	# the inner mounts followed (path -> fingerprint), from a table read before any watch is added: every mount change
 	# after it shows in a table the monitor hands over later. on a mergerfs pool, the mounts under its disks below the
 	# monitored path's place too, its disks read with that table ( watched_pool(), which reads none off a pool ), and kept for the next
-	# table's read to fall back on
+	# table's read to fall back on, and to compare with ( a disk listed again: follow_inner_mounts() )
 	start_table = current_mount_table()
 	pool_seen = [watched_pool(monitor_path, start_table, None)]
 	inner_mounts = watched_inner_mounts(start_table, monitor_path, skip_list, pool=pool_seen[0])
@@ -4037,8 +4037,14 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	On a mergerfs pool, a disk mounted under one of its disks below the monitored path's place is followed at the path the
 	pool shows it at (watched_inner_mounts()); the pool's disks are read with each table, alone (watched_pool()), and pool_seen,
 	a one-item list that holds what the table before gave, keeps its list when a read fails.
+	When the pool's list holds a disk the one before lacked (a disk listed again, or added; a list before that read empty too,
+	as after a failed first read), what that disk holds shows in the pool with no event, so a full comparison of monitor_path
+	is queued, after the inner mounts' scans and their watches, and counted with them (spec 4, C-h). Nothing is queued off a
+	pool, nor when a pool at or above the path is mounted, unmounted or another (the folder at the path changes with it, which
+	the watcher's root_difference() meets first).
 	'''
-	pool_seen[0] = watched_pool(monitor_path, mount_table, pool_seen[0])
+	before = pool_seen[0]
+	pool_seen[0] = watched_pool(monitor_path, mount_table, before)
 	current = watched_inner_mounts(mount_table, monitor_path, skip_list, pool=pool_seen[0])
 	queued = 0
 	for mount_point in sorted(current.keys() | inner_mounts.keys()):
@@ -4059,6 +4065,11 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 			inner_mounts[mount_point] = fingerprint
 		# queued after its watches are in place, so the comparison cannot run first and miss a change made in between
 		append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'scan',mount_point,None))
+		queued += 1
+	now = pool_seen[0]
+	if before is not None and now is not None and now.pool == before.pool and {branch for branch, _ in now.ids} - {branch for branch, _ in before.ids}:
+		# under the queue's lock, as the backuper takes the queue under it: a bare append could race the take and be lost
+		append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),False,'full_scan',monitor_path,None))
 		queued += 1
 	return queued
 

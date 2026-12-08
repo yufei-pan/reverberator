@@ -1931,3 +1931,43 @@ def test_a_daemon_restarted_while_a_disk_is_out_of_its_pool_waits_until_the_pool
 			if proc.poll() is None:
 				stopped(proc)
 		assert check_vault(job.job_vault, {1: expected[1], 2: expected[2]}, set()) == []
+
+
+# --- a disk the monitored folder's pool lists again (round 0.55.9, spec 4, Task 11, C-h) ---
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_disk_listed_again_in_a_monitored_pool_is_backed_up_with_no_restart(run_reverberator):
+	# FAILS: (the VM gate's: it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build) the daemon as a process, the monitored
+	# folder on a real mergerfs pool (real_pool()'s, the vault off it), disk b holding data/x.txt, written on the disk itself, and b taken out
+	# of the pool's list through mergerfs's control file before the daemon's first look (the fixture's fresh state folder, as after a reboot:
+	# no record holds b, so nothing waits for it): the first version lacks x.txt. b listed again ('+>'): its files show in the pool with no
+	# event, and a version holds x.txt within the monitor's next pass (at least every FS_RECHECK_SECONDS, 60) and the snapshot delay (1 s),
+	# from the same daemon. On 0.55.8 nothing starts a full comparison: x.txt is in no version after three minutes (the timeout, the spec's
+	# figure: about three times what the branch takes)
+	with real_pool() as root:
+		pool = os.path.join(root, 'vault')
+		job = create_job(os.path.join(root, 'job'))._replace(monitor=os.path.join(pool, 'data'))
+		control = os.path.join(pool, rv.MERGERFS_CONTROL_FILE)
+		a, b = rv.read_pool_branches(pool)
+		# written on the disks themselves: through the pool, a create can land on another disk
+		put_text(a, 'data/a.txt', 'a')
+		put_text(b, 'data/x.txt', 'x')
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		assert rv.read_pool_branches(pool) == [a] and os.listdir(job.monitor) == ['a.txt']
+		write_rule(job)
+		proc = run_reverberator(job.rule_path)
+		try:
+			wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
+			first = committed_versions(job)[0]
+			assert os.path.lexists(os.path.join(first, 'a.txt')) and not os.path.lexists(os.path.join(first, 'x.txt'))
+			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
+			assert sorted(os.listdir(job.monitor)) == ['a.txt', 'x.txt']
+			wait_until(lambda: os.path.lexists(os.path.join(committed_versions(job)[-1], 'x.txt')), timeout=180, interval=1,
+				message='x.txt is in no version three minutes after its disk was listed again')
+			with open(os.path.join(committed_versions(job)[-1], 'x.txt')) as f:
+				assert f.read() == 'x'
+			assert proc.poll() is None, 'the daemon stopped'
+		finally:
+			if proc.poll() is None:
+				stopped(proc)
