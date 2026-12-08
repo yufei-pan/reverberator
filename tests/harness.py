@@ -495,13 +495,17 @@ def wait_for_committed_count(job: JobPaths, count: int, timeout: float = 10.0) -
 class FakePool:
 	'''
 	mergerfs pools in a fake mount table file: a fuse.mergerfs line per pool and an xfs or f2fs line per branch, mount
-	ids counted up from 100. read() stands in for rv.read_pool_branches and statx_mount() for rv.statx_mount, whose
-	unique mount ids count up from 1000 on every mount. An f2fs branch's source is a /dev/mapper-like link to a dm-<n>
+	ids counted up from 100. read() stands in for rv.read_pool_branches, statx_mount() for rv.statx_mount, whose
+	unique mount ids count up from 1000 on every mount, and option_reader() for os.getxattr's reads of a pool's options. An f2fs branch's source is a /dev/mapper-like link to a dm-<n>
 	device in tmp_path/dev, with its cp_status in f2fs_sysfs, found by its major:minor in sys_dev_block. Every change rewrites the file and wakes the monitor.
 	'''
 	ROOT_LINE = '22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
 	# ckpt_flags as the live f2fs disks show them: CP_CRC_RECOVERY_FLAG (0x40) | CP_COMPACT_SUM_FLAG (0x4)
 	F2FS_WHOLE = 0x44
+	# what a pool's control file answers for the options the job vault's wait reads until set_option() changes them: mergerfs
+	# 2.42.0's defaults (both exdev options passthrough, the create policy pfrd, ignorepponrename false)
+	OPTION_DEFAULTS = {'link-exdev': 'passthrough', 'rename-exdev': 'passthrough', 'category.create': 'pfrd', 'ignorepponrename': 'false'}
+	OPTION_PREFIX = 'user.mergerfs.'
 
 	def __init__(self, tmp_path, monkeypatch, monitor):
 		self.tmp_path = str(tmp_path)
@@ -522,6 +526,10 @@ class FakePool:
 		# real path -> errno its statx raises (fail_disk())
 		self.failing = {}
 		self.reads = 0
+		# real mount point of a pool -> {option: value} set_option() gave it, over OPTION_DEFAULTS
+		self.options = {}
+		# (real mount point of a pool, option) for each option its control file answered (option_reader())
+		self.option_reads = []
 		self.write()
 
 	def write(self):
@@ -661,6 +669,35 @@ class FakePool:
 	def unreadable(self, mount_point:str, err:int = errno.ENOTSUP):
 		self.unreadable_pools[os.path.realpath(mount_point)] = err
 		self.write()
+
+	def set_option(self, pool_mount:str, name:str, value):
+		'''
+		The option name (what follows user.mergerfs.) of the pool at pool_mount, as its control file answers it from now on: value a
+		str, or an int, the errno its read raises (ENODATA: a mergerfs that does not know the name).
+		'''
+		self.options.setdefault(os.path.realpath(pool_mount), {})[name] = value
+
+	def option_reader(self, real_getxattr):
+		'''
+		A stand-in for os.getxattr: a read of user.mergerfs.<option>, an option of OPTION_DEFAULTS or one set_option() gave, on the
+		control file of a pool of this table answers its value (UTF-8 bytes, as mergerfs gives it) or raises its errno, and is
+		recorded in option_reads; every other call goes to real_getxattr, the function current when it was made.
+		'''
+		def getxattr(path, attribute, *args, **kwargs):
+			if isinstance(path, (str, bytes, os.PathLike)) and isinstance(attribute, (str, bytes)):
+				spelled, name = os.fsdecode(path), os.fsdecode(attribute)
+				if os.path.basename(spelled) == rv.MERGERFS_CONTROL_FILE and name.startswith(self.OPTION_PREFIX):
+					pool = os.path.realpath(os.path.dirname(spelled))
+					options = {**self.OPTION_DEFAULTS, **self.options.get(pool, {})}
+					option = name[len(self.OPTION_PREFIX):]
+					if pool in self.pools and option in options:
+						self.option_reads.append((pool, option))
+						value = options[option]
+						if isinstance(value, int):
+							raise OSError(value, os.strerror(value), spelled)
+						return value.encode()
+			return real_getxattr(path, attribute, *args, **kwargs)
+		return getxattr
 
 	def statx_mount(self, path:str) -> tuple:
 		'''(unique mount id, whether path is a mount root) as rv.statx_mount gives them, and its errors.'''

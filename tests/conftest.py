@@ -132,13 +132,16 @@ def job(tmp_path):
 def fake_pool(tmp_path, monkeypatch):
 	'''
 	mergerfs pools in a fake mount table that current_mount_table and a fresh shared monitor read, with a patched branch
-	reader, statx and f2fs sysfs. Every pool check runs, as POOL_CHECK_SECONDS is 0.
+	reader, statx and f2fs sysfs. Every pool check runs, as POOL_CHECK_SECONDS is 0. os.getxattr answers each pool's options on
+	its control file (FakePool.option_reader(), set_option()), passing every other call to the function current here, so a
+	stand-in made before this fixture (or after it, wrapping this one) still answers.
 	'''
 	monitor = rv.fs_signature_monitor(mountinfo_path=str(tmp_path / 'fake_mountinfo'))
 	pool = FakePool(tmp_path, monkeypatch, monitor)
 	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', pool.mountinfo_path)
 	monkeypatch.setattr(rv, 'FS_SIGNATURE_MONITOR', monitor)
 	monkeypatch.setattr(rv, 'read_pool_branches', pool.read)
+	monkeypatch.setattr(os, 'getxattr', pool.option_reader(os.getxattr))
 	monkeypatch.setattr(rv, 'statx_mount', pool.statx_mount)
 	monkeypatch.setattr(rv, 'F2FS_SYSFS_PATH', pool.f2fs_sysfs)
 	monkeypatch.setattr(rv, 'SYS_DEV_BLOCK_PATH', pool.sys_dev_block)

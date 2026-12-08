@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,7 +26,7 @@ from tests import version_view_ground_truth as view_truth
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_batches import after_retries, backup_events, batch3_of, OPTIONS, past_inline, prepare, put_text, restore
 from tests.crash_child import in_child, kill_run, KillPoints, retry, run_do_backup
-from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, write_rule
+from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_fstab, write_rule
 from tests.scratch_images import LoopImage, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
 from tests.test_migration import cli_differences, expected, folders_of, migrate, plain_links, SMALL
@@ -796,11 +797,12 @@ def test_a_prunes_list_with_no_folder_makes_no_reader_wait(job, monkeypatch):
 # --- a real pool ---
 
 @contextlib.contextmanager
-def real_pool(size_mib=256, options=MERGERFS_OPTIONS):
+def exdev_pool(options=MERGERFS_OPTIONS, size_mib=256):
 	"""
-	A folder under REVERB_SCRATCH to make a job in, its vault a mergerfs over two new f2fs images, with options, by default those the pool tests run with. The
-	monitored tree stays off the pool unless a test puts it on (create_job()'s own folder is beside the vault): a pool moves the mtime of folders
-	above a new entry, and no event says so. test_a_tmpfs_under_a_real_branch_is_paused_when_unmounted() monitors a folder of the pool.
+	A folder under REVERB_SCRATCH to make a job in, its vault a mergerfs over two new f2fs images, with options, by default those the pool tests run
+	with: SimpleNamespace(root, vault, branches, mount(options), unmount()). unmount() takes the pool off (fusermount3 -u -z) and mount(options) mounts
+	the same branches at the vault again with options, so a test can mount the pool again with other options. Its teardown takes a pool still
+	mounted off lazily, as tests/test_restore_sync.py's a_real_pool() does, so a pool mergerfs aborted (ENOTCONN) comes off too.
 	"""
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='pool-writer-', dir=SCRATCH)
@@ -808,13 +810,34 @@ def real_pool(size_mib=256, options=MERGERFS_OPTIONS):
 	os.mkdir(vault)
 	try:
 		with LoopImage(os.path.join(root, 'a'), size_mib) as first, LoopImage(os.path.join(root, 'b'), size_mib) as second:
-			subprocess.run(['mergerfs', f'{first.mount_point}:{second.mount_point}', vault, '-o', options], check=True)
+			branches = [first.mount_point, second.mount_point]
+			mounted = []
+			def mount(given):
+				subprocess.run(['mergerfs', ':'.join(branches), vault, '-o', given], check=True)
+				mounted.append(given)
+			def unmount():
+				subprocess.run(['fusermount3', '-u', '-z', vault], check=True)
+				mounted.clear()
+			mount(options)
 			try:
-				yield root
+				yield SimpleNamespace(root=root, vault=vault, branches=branches, mount=mount, unmount=unmount)
 			finally:
-				subprocess.run(['fusermount3', '-u', vault], check=True)
+				if mounted:
+					unmount()
 	finally:
 		shutil.rmtree(root)
+
+
+@contextlib.contextmanager
+def real_pool(size_mib=256, options=MERGERFS_OPTIONS):
+	"""
+	A folder under REVERB_SCRATCH to make a job in, its vault a mergerfs over two new f2fs images, with options, by default those the pool tests run with
+	(exdev_pool()'s, its root yielded). The monitored tree stays off the pool unless a test puts it on (create_job()'s own folder is beside the vault):
+	a pool moves the mtime of folders above a new entry, and no event says so. test_a_tmpfs_under_a_real_branch_is_paused_when_unmounted() monitors
+	a folder of the pool.
+	"""
+	with exdev_pool(options, size_mib) as pool:
+		yield pool.root
 
 
 @pytest.mark.privileged
@@ -858,6 +881,55 @@ def test_hard_links_on_a_pool_read_as_one_inode_and_their_count_as_it_is():
 		assert rv.links_now(second) == 1
 
 
+def on_branch(job, branch, *rels):
+	'''The path of rels in the job's vault folder on one disk of its pool, read there directly.'''
+	return os.path.join(branch, job.job_name, *rels)
+
+
+def there_on_disk(path):
+	'''Whether path, read on a disk directly, is there: nothing there is ENOENT or ENOTDIR (False), any other failed look raises (VersionLookError), never "not there".'''
+	return rv.kind_in_version(path) is not None
+
+
+def free_bytes(branch):
+	st = os.statvfs(branch)
+	return st.f_bavail * st.f_frsize
+
+
+def kept_on_the_fuller_disk(job, branches):
+	'''
+	kept.bin (past the inline size) backed up with what else the monitored folder holds into a vault on a real pool of branches (two disks), V0
+	committed, and the disk holding kept.bin's copy (old) made the fuller by a 64 MiB filler at its top, outside the job, so a create policy that
+	weighs free space puts new entries on the other (new). Under a create policy that keeps paths, everything V0 holds is on old, as its
+	folder is made on one disk. SimpleNamespace(v0, old, new, expected): V0's folder name, and {0: the monitored tree V0 holds}.
+	'''
+	put_text(job.monitor, 'kept.bin', past_inline('KB'))
+	run_backup(job, only_sync_attributes=False)
+	expected = {0: snapshot_tree(job.monitor)}
+	v0 = os.path.basename(committed_versions(job)[0])
+	[old] = [branch for branch in branches if there_on_disk(on_branch(job, branch, v0, 'kept.bin'))]
+	[new] = [branch for branch in branches if branch != old]
+	with open(os.path.join(old, 'filler'), 'wb') as f:
+		os.posix_fallocate(f.fileno(), 0, 64 << 20)
+	assert free_bytes(old) + (32 << 20) < free_bytes(new), (free_bytes(old), free_bytes(new))
+	return SimpleNamespace(v0=v0, old=old, new=new, expected=expected)
+
+
+def split_layout(job, branches):
+	'''
+	The split layout of a vault on a real pool whose create policy keeps paths (epmfs), as P19 ran it on mergerfs 2.42.0 (2026-11-23):
+	kept_on_the_fuller_disk(), then the job's folder and V0's made on the other disk too, with the attributes they have on the old copy's
+	(as a pool that ran pfrd before, or mergerfs.balance, leaves them). epmfs then makes a new folder on the other disk, so a link or a rename
+	from the old copy's disk into it crosses the disks; staging is on the old copy's disk alone, so the hand-over and the record stay there.
+	Its SimpleNamespace(v0, old, new, expected).
+	'''
+	layout = kept_on_the_fuller_disk(job, branches)
+	for rels in ((), (layout.v0,)):
+		os.makedirs(on_branch(job, layout.new, *rels), exist_ok=True)
+		shutil.copystat(on_branch(job, layout.old, *rels), on_branch(job, layout.new, *rels))
+	return layout
+
+
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('answer', ['linked', 'exdev'])
@@ -874,34 +946,22 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 	#   paths, so a link into a folder that only the other disk holds answers EXDEV, and the file is copied there. The version's folder is on both
 	#   disks (as a pool that ran pfrd before, or mergerfs.balance, leaves it) and the old copy's disk is the fuller, so epmfs makes the new
 	#   folder on the other; staging is on the old copy's disk alone, so the hand-over and the record stay there
-	# No run sets a link-exdev symlink mode: on 2.42.0 each aborts mergerfs at a link across disks under epmfs (P19), so such a run could only kill
-	# the pool. The symlink is forced by the unit stand-ins at the copy name, and link_kept()'s inode check stays the guard for a mergerfs that
-	# fixes the abort
+	# This test sets no link-exdev symlink mode: on 2.42.0 each aborts mergerfs at a link across disks under epmfs (P19). Only the symlink mode
+	# tests below set one, and only their runs on 0.55.8, which never waits for it, meet the abort. The symlink is forced by the unit stand-ins
+	# at the copy name, and link_kept()'s inode check stays the guard for a mergerfs that fixes the abort
 	options = MERGERFS_OPTIONS
 	if answer == 'exdev':
 		assert 'category.create=pfrd' in options
 		options = options.replace('category.create=pfrd', 'category.create=epmfs') + ',link-exdev=passthrough'
 	with real_pool(options=options) as root:
 		job = create_job(root)
-		put_text(job.monitor, 'kept.bin', past_inline('KB'))
-		run_backup(job, only_sync_attributes=False)
-		expected = {0: snapshot_tree(job.monitor)}
-		v0 = os.path.basename(committed_versions(job)[0])
 		branches = rv.read_pool_branches(job.vault)
+		# V0, and the old copy's disk the fuller, by a quarter of its image, at its top, outside the job; for 'exdev' the split layout
+		layout = (split_layout if answer == 'exdev' else kept_on_the_fuller_disk)(job, branches)
+		v0, old, new, expected = layout.v0, layout.old, layout.new, layout.expected
 		def on(branch, *rels):
-			return os.path.join(branch, job.job_name, *rels)
-		def there(path):
-			# read on a disk directly: nothing there is ENOENT or ENOTDIR (None), any other failed look raises (VersionLookError), never "not there"
-			return rv.kind_in_version(path) is not None
-		def free(branch):
-			st = os.statvfs(branch)
-			return st.f_bavail * st.f_frsize
-		[old] = [branch for branch in branches if there(on(branch, v0, 'kept.bin'))]
-		[new] = [branch for branch in branches if branch != old]
-		# the old copy's disk the fuller, by a quarter of its image, at its top, outside the job
-		with open(os.path.join(old, 'filler'), 'wb') as f:
-			os.posix_fallocate(f.fileno(), 0, 64 << 20)
-		assert free(old) + (32 << 20) < free(new), (free(old), free(new))
+			return on_branch(job, branch, *rels)
+		there, free = there_on_disk, free_bytes
 		if answer == 'linked':
 			control, floor = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), (free(old) + free(new)) // 2
 			os.setxattr(control, 'user.mergerfs.minfreespace', str(floor).encode())
@@ -917,11 +977,6 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 			for name in probes:
 				os.rmdir(os.path.join(job.vault, name))
 			assert all(disks == [new] for disks in landed.values()), landed
-		else:
-			# the job's folder and the version's on the other disk too, with the attributes they have on the old copy's
-			for rels in ((), (v0,)):
-				os.makedirs(on(new, *rels), exist_ok=True)
-				shutil.copystat(on(old, *rels), on(new, *rels))
 		# what each link into a folder new answers: 0 when made, else its errno
 		answers = []
 		real_link = os.link
@@ -965,6 +1020,271 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 		assert made == (branches if answer == 'linked' else [new])
 		for branch in made:
 			assert os.lstat(on(branch, v1, 'new')).st_mtime_ns == expected[1]['new'].mtime_ns, branch
+
+
+# ---- spec 1 (round 0.55.9): a symlink mode of a vault pool's exdev options, on mergerfs 2.42.0 (the VM gate). Every runtime value set is
+# rel-symlink, then passthrough again (Step 0's probe ran both on 2.42.0)
+
+EPMFS_OPTIONS = MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=epmfs')
+
+
+def pool_answers(vault):
+	'''None while a look through the pool at vault works, else its errno (ENOTCONN once mergerfs has aborted).'''
+	try:
+		os.listdir(vault)
+	except OSError as e:
+		return e.errno
+	return None
+
+
+def symlink_marker(job, option):
+	'''The job vault's waiting marker while option is rel-symlink on the vault's pool under epmfs (spec 1's reason, word for word).'''
+	pool = os.path.realpath(job.vault)
+	return (f'reverberator job {job.job_name} FAILED: waiting 0 min for {job.job_vault}: {option}=rel-symlink on pool {pool}, whose create policy '
+		f'epmfs keeps paths, where a vault needs passthrough: waiting for it (setfattr -n user.mergerfs.{option} -v passthrough {pool}/.mergerfs, '
+		'or mount the pool without it)')
+
+
+def goes_on_line(job):
+	return f'reverberator job {job.job_name} goes on: {job.job_vault} is ready again after 0 min'
+
+
+def set_pool_option(vault, option, value):
+	'''option set at runtime through the pool's control file, and read back.'''
+	control = os.path.join(vault, rv.MERGERFS_CONTROL_FILE)
+	os.setxattr(control, f'user.mergerfs.{option}', value.encode())
+	assert os.getxattr(control, f'user.mergerfs.{option}') == value.encode()
+
+
+class Captured:
+	'''What capsys captured so far, kept across reads (tests/test_pool_pause.py's Output, which imports this module).'''
+	def __init__(self, capsys):
+		self.capsys = capsys
+		self.text = ''
+
+	def __call__(self) -> str:
+		out = self.capsys.readouterr()
+		self.text += out.out + out.err
+		return self.text
+
+
+def backuper_on(job):
+	'''
+	rv.backuper() of job in a thread, as the daemon runs it (Only Sync Attributes off, every version kept): SimpleNamespace(queue(*events), stop()).
+	queue() hands it events (is_dir, event, rel, moved-from rel or None) as the watcher would; stop() ends the job and its thread.
+	'''
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	to_process, lock, flag, monitor_flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(), threading.Event()
+	monitor_flag.set()
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, to_process, lock, job.monitor, job.vault, 'N/A', flag, monitor_flag),
+		kwargs=dict(job=control, only_sync_attributes=False, keep_n_versions=0), daemon=True)
+	thread.start()
+	def queue(*events):
+		now = time.monotonic()
+		with lock:
+			for number, (is_dir, event, rel, source) in enumerate(events):
+				to_process.append(rv.ChangeEvent(now + number * 0.001, is_dir, event, os.path.join(job.monitor, rel),
+					None if source is None else os.path.join(job.monitor, source)))
+		flag.set()
+	def stop():
+		control.fail('test done')
+		thread.join(timeout=60)
+		assert not thread.is_alive()
+	return SimpleNamespace(queue=queue, stop=stop)
+
+
+def moves_across_the_disks(job, pool, split=True):
+	'''
+	On the pool (exdev_pool(), epmfs), the split layout with moved.bin beside kept.bin in V0 (so on the old copy's disk), then the backuper started
+	and a folder d committed in its first batch (V1), which epmfs makes on the other disk alone; then, in the monitored folder, the two moves
+	spec 1 names: a cross-disk move (kept.bin renamed into d, a folder only the other disk holds) and a move into a new folder (moved.bin into n,
+	made with it), whose events are not queued yet. split False: the layout's V0 alone, for a pool whose create policy keeps no path, where d may
+	land on either disk. SimpleNamespace(layout, run, events), the layout's expected holding V1's and the moves' trees (2).
+	'''
+	put_text(job.monitor, 'moved.bin', past_inline('MB'))
+	layout = (split_layout if split else kept_on_the_fuller_disk)(job, pool.branches)
+	if split:
+		assert there_on_disk(on_branch(job, layout.old, layout.v0, 'moved.bin'))
+	os.mkdir(os.path.join(job.monitor, 'd'))
+	layout.expected[1] = snapshot_tree(job.monitor)
+	run = backuper_on(job)
+	try:
+		wait_for_committed_count(job, 2, timeout=60)
+		v1 = os.path.basename(committed_versions(job)[1])
+		if split:
+			assert [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, v1, 'd'))] == [layout.new]
+		os.rename(os.path.join(job.monitor, 'kept.bin'), os.path.join(job.monitor, 'd', 'kept.bin'))
+		os.mkdir(os.path.join(job.monitor, 'n'))
+		os.rename(os.path.join(job.monitor, 'moved.bin'), os.path.join(job.monitor, 'n', 'moved.bin'))
+		layout.expected[2] = snapshot_tree(job.monitor)
+	except BaseException:
+		run.stop()
+		raise
+	# a move into a watched folder is a move event; one into a folder new to the batch, the source's delete and the new folder's create
+	events = [(False, 'move', 'd/kept.bin', 'kept.bin'), (False, 'delete', 'moved.bin', None), (True, 'create', 'n', None)]
+	return SimpleNamespace(layout=layout, run=run, events=events)
+
+
+def moves_copied(job, pool, layout, number=2):
+	'''The vault after the moves' version (number) committed: what is wrong with it, as lines (empty: right).'''
+	version = os.path.basename(committed_versions(job)[number])
+	wrong = check_vault(job.job_vault, layout.expected, set()) + view_truth.wrong_lists(job.job_vault)
+	for rels in (('d', 'kept.bin'), ('n', 'moved.bin')):
+		if not os.path.isfile(on_branch(job, layout.new, version, *rels)):
+			wrong.append(f'{"/".join(rels)} not copied onto the other disk')
+	# what a symlink mode's rename across the disks leaves (spec 1): nothing
+	for branch in pool.branches:
+		hidden = os.path.join(branch, '.mergerfs_rename_exdev')
+		if os.path.lexists(hidden) and os.listdir(hidden):
+			wrong.append(f'{hidden} holds {os.listdir(hidden)}')
+	return wrong
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('option', ['link-exdev', 'rename-exdev'])
+def test_a_symlink_mode_set_at_runtime_holds_the_job_until_it_is_set_back(option, capsys, monkeypatch, poll_fast):
+	# FAILS: on 0.55.8, which reads no option, the batch's first link (link-exdev) or rename (rename-exdev) across the disks aborts mergerfs
+	# 2.42.0: ECONNABORTED, then ENOTCONN from every look through the pool, which the teardown takes off lazily. Each option on a fresh pool
+	# (epmfs, the split layout), set to rel-symlink with os.setxattr() once V1 is committed, then a cross-disk move and a move into a new
+	# folder: the batch waits with the reason, and the pool still answers. Set back to passthrough: the batch commits, the moves copied onto
+	# the other disk, check_vault() right, .mergerfs_rename_exdev/ empty
+	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+	output = Captured(capsys)
+	with exdev_pool(EPMFS_OPTIONS) as pool:
+		job = create_job(pool.root)
+		moved = moves_across_the_disks(job, pool)
+		try:
+			set_pool_option(pool.vault, option, 'rel-symlink')
+			moved.run.queue(*moved.events)
+			marker = symlink_marker(job, option)
+			wait_until(lambda: marker in output() or pool_answers(pool.vault) is not None, timeout=60, message='no waiting marker')
+			assert pool_answers(pool.vault) is None, 'the pool aborted'
+			assert marker in output() and len(committed_versions(job)) == 2
+			set_pool_option(pool.vault, option, 'passthrough')
+			wait_for_committed_count(job, 3, timeout=60)
+			wait_until(lambda: goes_on_line(job) in output(), timeout=10, message='no goes on line')
+			assert moves_copied(job, pool, moved.layout) == []
+		finally:
+			moved.run.stop()
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_symlink_mode_gone_with_a_remount_lets_the_job_go_on(capsys, monkeypatch, poll_fast):
+	# FAILS: on 0.55.8 the batch's link across the disks aborts mergerfs 2.42.0, as above. The way out a remount gives (spec 1): link-exdev set
+	# to rel-symlink at runtime, the moves' batch waits; the pool unmounted (fusermount3 -u -z) and mounted again with its own options, which
+	# name no mode: the runtime setting is gone, so the batch goes on and commits, check_vault() right. Mounted again with the mode among its
+	# options, the next batch waits again; set back to passthrough at runtime, it commits. The pool is in fstab, as one the job's vault is on
+	# should be: while it is off, the wait is for it to be mounted, and nothing is made under its bare mount point
+	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+	output = Captured(capsys)
+	with exdev_pool(EPMFS_OPTIONS) as pool:
+		write_fstab(pool.vault)
+		job = create_job(pool.root)
+		moved = moves_across_the_disks(job, pool)
+		try:
+			set_pool_option(pool.vault, 'link-exdev', 'rel-symlink')
+			moved.run.queue(*moved.events)
+			marker = symlink_marker(job, 'link-exdev')
+			wait_until(lambda: marker in output() or pool_answers(pool.vault) is not None, timeout=60, message='no waiting marker')
+			assert pool_answers(pool.vault) is None, 'the pool aborted'
+			assert marker in output() and len(committed_versions(job)) == 2
+			pool.unmount()
+			pool.mount(EPMFS_OPTIONS)
+			assert os.getxattr(os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.link-exdev') == b'passthrough'
+			wait_for_committed_count(job, 3, timeout=60)
+			assert moves_copied(job, pool, moved.layout) == []
+			pool.unmount()
+			pool.mount(f'{EPMFS_OPTIONS},link-exdev=rel-symlink')
+			put_text(job.monitor, 'again.txt', 'again')
+			moved.layout.expected[3] = snapshot_tree(job.monitor)
+			moved.run.queue((False, 'create', 'again.txt', None))
+			wait_until(lambda: output().count(marker) >= 2, timeout=60, message='no second waiting marker')
+			assert len(committed_versions(job)) == 3 and pool_answers(pool.vault) is None
+			set_pool_option(pool.vault, 'link-exdev', 'passthrough')
+			wait_for_committed_count(job, 4, timeout=60)
+			assert check_vault(job.job_vault, moved.layout.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		finally:
+			moved.run.stop()
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_mergerfs_answers_enodata_for_an_option_it_does_not_know():
+	# pin: mergerfs's own behaviour, which read_pool_option() reads as passthrough (spec 1): the control file's getxattr of a name it does not
+	# know answers ENODATA (Step 0 on 2.42.0)
+	with exdev_pool() as pool:
+		with pytest.raises(OSError) as raised:
+			os.getxattr(os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.no-such-option-reverb')
+		assert raised.value.errno == errno.ENODATA
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_each_exdev_option_takes_at_runtime():
+	# pin: mergerfs's own behaviour, which the reason's way out (setfattr) relies on: link-exdev and rename-exdev each read passthrough by default
+	# and take rel-symlink, then passthrough again, at runtime (Step 0 on 2.42.0)
+	with exdev_pool() as pool:
+		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
+		for option in ('link-exdev', 'rename-exdev'):
+			assert os.getxattr(control, f'user.mergerfs.{option}') == b'passthrough'
+			for value in ('rel-symlink', 'passthrough'):
+				set_pool_option(pool.vault, option, value)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('policy', ['pfrd', 'epmfs'])
+def test_the_create_policy_reads_one_name(policy):
+	# pin: mergerfs's own behaviour, which vault_pool_symlinks() judges by name: category.create reads the one policy the mount set (Step 0 on
+	# 2.42.0), and ignorepponrename reads false by default
+	with exdev_pool(MERGERFS_OPTIONS if policy == 'pfrd' else EPMFS_OPTIONS) as pool:
+		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
+		assert os.getxattr(control, 'user.mergerfs.category.create') == policy.encode()
+		assert os.getxattr(control, 'user.mergerfs.ignorepponrename') == b'false'
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_ignorepponrename_true_keeps_a_symlink_mode_from_aborting(capsys, monkeypatch, poll_fast):
+	# pin: mergerfs's own behaviour, on 0.55.8 and now (which does not wait there): with ignorepponrename true (a mount option) under epmfs and
+	# link-exdev=rel-symlink, a cross-disk move and a move into a new folder do not abort the pool (Step 0 on 2.42.0): the job goes on, the batch
+	# commits, check_vault() right
+	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+	output = Captured(capsys)
+	with exdev_pool(f'{EPMFS_OPTIONS},ignorepponrename=true') as pool:
+		job = create_job(pool.root)
+		moved = moves_across_the_disks(job, pool)
+		try:
+			set_pool_option(pool.vault, 'link-exdev', 'rel-symlink')
+			moved.run.queue(*moved.events)
+			wait_for_committed_count(job, 3, timeout=60)
+			assert pool_answers(pool.vault) is None and 'FAILED: waiting' not in output()
+			assert check_vault(job.job_vault, moved.layout.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		finally:
+			moved.run.stop()
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_pfrd_pool_with_a_symlink_mode_goes_on(capsys, monkeypatch, poll_fast):
+	# pin: on 0.55.8 and now: link-exdev=rel-symlink under pfrd, a create policy that keeps no path, where mergerfs makes a link or rename on its
+	# source's disk and the option does nothing: the job goes on, the batch commits, check_vault() right
+	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+	output = Captured(capsys)
+	with exdev_pool() as pool:
+		job = create_job(pool.root)
+		moved = moves_across_the_disks(job, pool, split=False)
+		try:
+			set_pool_option(pool.vault, 'link-exdev', 'rel-symlink')
+			moved.run.queue(*moved.events)
+			wait_for_committed_count(job, 3, timeout=60)
+			assert pool_answers(pool.vault) is None and 'FAILED: waiting' not in output()
+			assert check_vault(job.job_vault, moved.layout.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		finally:
+			moved.run.stop()
 
 
 @pytest.mark.privileged
