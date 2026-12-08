@@ -1827,10 +1827,12 @@ FULL_SCAN_TAKEN = 'Full scan requested, forcing delta generation'
 class _Run:
 	'''
 	What _a_supervised_job() yields: the attempts run_job() started; the (event, path) of each event the watcher queued; the watcher's and the
-	backuper's lines, each (message, 'error', 'warning' or 'info'); all from the job's start.
+	backuper's lines, each (message, 'error', 'warning' or 'info'); all from the job's start. queue is the job's (to_process, lock, flag),
+	which every attempt shares.
 	'''
 	def __init__(self, appended):
 		self.attempts, self.appended, self.watcher_lines, self.backuper_lines = [], appended, [], []
+		self.queue = None
 
 	def watcher_said(self, start):
 		return [message for message, _ in self.watcher_lines if message.startswith(start)]
@@ -1861,6 +1863,7 @@ def _a_supervised_job(job, monkeypatch, monitor=None, min_snapshot_delay_seconds
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', recorder(run.watcher_lines, rv.watcherTeeLogToTl))
 	monkeypatch.setattr(rv, 'backuperTeeLogToTl', recorder(run.backuper_lines, rv.backuperTeeLogToTl))
 	to_process, lock, flag = rv.ChangeEventQueue(m), threading.Lock(), threading.Event()
+	run.queue = (to_process, lock, flag)
 	fs_flag = rv.FS_SIGNATURE_MONITOR.register(m, 'N/A')
 	starter = rv.job_attempt_starter(job.job_name, (job.job_name, m), (fs_flag, m, to_process, lock, flag, rv.inotify_resource_manager(), min_snapshot_delay_seconds, 60),
 		(job.job_name, to_process, lock, m, job.vault, 'N/A', flag, fs_flag, True, 0, '0', False), None, 'N/A')
@@ -2091,3 +2094,132 @@ def test_a_root_removed_and_made_again_takes_the_lost_roots_way_once(job, poll_f
 		assert len(run.watcher_said('Adding watch for ')) == 2
 		assert run.queued('full_scan') == [job.monitor] and run.full_comparisons() == 1
 		assert run.attempts == [1]
+
+
+# ---- round 0.55.9, spec section 14 (Task 10, C-n and C-q): after a lost root, each full comparison reads every entry's extended attributes,
+# with no matched-time cutoff, until a full comparison's commit moves the matched time
+
+def _full_comparisons_ended(monkeypatch):
+	'''Whether each full comparison's do_backup() call (no entries, no touched scopes) committed, from now on, in the order they returned.'''
+	ended = []
+	real = rv.do_backup
+	def do_backup(entries, *args, **kwargs):
+		full = not entries and kwargs.get('touched') is None
+		committed = False
+		try:
+			result = real(entries, *args, **kwargs)
+			committed = result[2]
+			return result
+		finally:
+			if full:
+				ended.append(committed)
+	monkeypatch.setattr(rv, 'do_backup', do_backup)
+	return ended
+
+
+def _xattrs_read(monkeypatch):
+	'''The monitored entries, with no trailing /, whose extended attributes a comparison reads from now on (rv.xattrs_differ()'s first argument).'''
+	read = set()
+	real = rv.xattrs_differ
+	def xattrs_differ(monitor_entry, vault_entry):
+		read.add(monitor_entry.rstrip('/'))
+		return real(monitor_entry, vault_entry)
+	monkeypatch.setattr(rv, 'xattrs_differ', xattrs_differ)
+	return read
+
+
+def _a_full_comparison(run, monitor, ended):
+	'''Queue a full comparison of monitor, as the Full Comparison Interval does, and wait until it has returned.'''
+	to_process, lock, flag = run.queue
+	count = len(ended)
+	with lock:
+		to_process.append(rv.ChangeEvent(time.monotonic(), False, 'full_scan', monitor, None))
+	flag.set()
+	wait_until(lambda: len(ended) > count, message='the full comparison queued did not end')
+
+
+def _attribute(path, name='user.k'):
+	try:
+		return os.getxattr(path, name, follow_symlinks=False)
+	except OSError as e:
+		if e.errno == errno.ENODATA:
+			return None
+		raise
+
+
+def _matched(job):
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		return manifest.matched
+	finally:
+		manifest.close()
+
+
+@pytest.mark.parametrize('then', ['plain', 'mount_check_fails_once', pytest.param('matched_time_held', marks=needs_unreadable)])
+def test_a_lost_roots_comparison_reads_every_entrys_extended_attributes(job, tmp_path, poll_fast, monkeypatch, then):
+	# FAILS: C-n. The monitored path is a link to folder A (the job's folder); B is A's copy but for one user.* attribute of its x, set before
+	# the link is pointed at B; a change in A is backed up after that and before the pass (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), so the
+	# vault's matched time is past every ctime in B. plain: the comparison after the pass reads every entry's extended attributes, and its
+	# version holds B/x's attribute; its commit moved the matched time, so a full comparison after it reads none. mount_check_fails_once (a
+	# stand-in check_monitored_mount() failing that comparison once, as another disk's fingerprint fails it): the next attempt's start
+	# comparison holds it, and clears the mark the same way. matched_time_held (a file in B that cannot be read, so the commit carries the old
+	# matched time): the mark stays, and the next full comparison reads every entry's attributes again. 0.55.8 (and 1ef4a0b) reads the
+	# extended attributes only of entries whose ctime is past the matched time: the version lacks x's attribute
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	user_xattrs_or_skip(job.monitor)
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
+	link = str(tmp_path / 'monitor-link')
+	os.symlink(job.monitor, link)
+	b = str(tmp_path / 'b')
+	# copy2 keeps each file's size, mtime and mode, so B's x compares as A's but for its attribute
+	shutil.copytree(job.monitor, b)
+	entries = {os.path.join(link, 'x'), os.path.join(link, 'd'), os.path.join(link, 'd', 'x.txt')}
+	with _a_supervised_job(job, monkeypatch, monitor=link) as run:
+		os.setxattr(os.path.join(b, 'x'), 'user.k', b'b')
+		if then == 'matched_time_held':
+			locked = os.path.join(b, 'locked.txt')
+			with open(locked, 'w') as f:
+				f.write('cannot be read')
+			os.chmod(locked, 0)
+		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
+			f.write('a change in A')
+		wait_until(_in_a_version(job, 'late.txt'), message='the change in A is in no version')
+		before = _matched(job)
+		# the premise: the matched time is past B's x's ctime, so only C-n's mark has its attribute read
+		assert before is not None and before[1] > os.lstat(os.path.join(b, 'x')).st_ctime_ns
+		ended = _full_comparisons_ended(monkeypatch)
+		read = _xattrs_read(monkeypatch)
+		checks = []
+		if then == 'mount_check_fails_once':
+			real_check = rv.check_monitored_mount
+			def check_monitored_mount(monitor_path, mount_table, root_mount):
+				if not checks:
+					checks.append(monitor_path)
+					raise rv.JobFailure(f'the monitored filesystem changed under {monitor_path}')
+				return real_check(monitor_path, mount_table, root_mount)
+			monkeypatch.setattr(rv, 'check_monitored_mount', check_monitored_mount)
+		# pointed at B in one step, as ln -sfn does, then a monitor pass
+		os.symlink(b, link + '.new')
+		os.rename(link + '.new', link)
+		rv.FS_SIGNATURE_MONITOR.wake()
+		wait_until(lambda: ended and ended[-1], message='no full comparison of B committed')
+		version = committed_versions(job)[-1]
+		assert not os.path.lexists(os.path.join(version, 'late.txt'))
+		assert _attribute(os.path.join(version, 'x')) == b'b', "the version lacks B's x's attribute: its comparison did not read it"
+		assert entries <= read
+		if then == 'mount_check_fails_once':
+			assert checks == [link] and ended == [False, True] and run.attempts == [1, 2]
+		else:
+			assert ended == [True] and run.attempts == [1]
+		read.clear()
+		if then == 'matched_time_held':
+			# the commit carried the old matched time onto its version: the mark stays
+			assert _matched(job) == (os.path.basename(version), before[1])
+			_a_full_comparison(run, link, ended)
+			assert entries <= read, 'the mark was cleared by a commit that did not move the matched time'
+		else:
+			# the commit moved the matched time: the mark is cleared, and a full comparison after it reads none
+			assert _matched(job)[1] > before[1]
+			_a_full_comparison(run, link, ended)
+			assert not entries & read, 'the mark stayed after a commit that moved the matched time'

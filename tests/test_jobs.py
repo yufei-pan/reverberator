@@ -35,6 +35,25 @@ def test_job_control_first_failure_wins():
 
 
 @pytest.mark.unit
+def test_a_lost_root_marked_during_a_comparison_stays_after_its_commit():
+	# FAILS: C-n's mark (spec 14, C-q): rv.JobControl has no note_lost_root(), lost_roots() or clear_lost_roots() on the base. A lost root
+	# marked while a full comparison runs stays once that comparison's commit clears what it read; the mark goes once a clear finds it as read
+	job = rv.JobControl('j')
+	assert job.lost_roots() == 0
+	job.note_lost_root()
+	seen = job.lost_roots()
+	job.note_lost_root()
+	job.clear_lost_roots(seen)
+	assert job.lost_roots() == 2
+	job.clear_lost_roots(job.lost_roots())
+	assert job.lost_roots() == 0
+	# a new attempt keeps it: the mark is the job's, across its attempts
+	job.note_lost_root()
+	job.start_attempt()
+	assert job.lost_roots() == 1
+
+
+@pytest.mark.unit
 def test_marker_helpers_exact_text(capsys):
 	assert rv.job_log('j', 'STOPPED: bad pattern') == 'reverberator job j STOPPED: bad pattern'
 	assert rv.daemon_error_log('every job is stopped') == 'reverberator EXITING with error: every job is stopped'

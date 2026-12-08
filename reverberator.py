@@ -643,6 +643,10 @@ class JobControl:
 		# the inner mount points (folder rels ending with /) every mount table the monitor read showed since the backuper emptied it, right
 		# before a batch's waits: a disk mounted and gone between the tables a batch reads itself ( note_inner_mounts(), do_backup() )
 		self._inner_mounts_seen = set()
+		# the lost roots the watcher met since a full comparison's commit last moved the matched time ( note_lost_root() ): while it is not 0,
+		# each full comparison reads every entry's extended attributes, as the folder now at the path was never matched with the vault (spec 14,
+		# C-n). In memory, across attempts: a restart compares from the stored matched time, as every start does
+		self._lost_roots = 0
 
 	def start_attempt(self):
 		with self._lock:
@@ -728,6 +732,22 @@ class JobControl:
 		'''A copy of the set: the inner mount points every table showed since it was emptied, whether mounted still or not.'''
 		with self._lock:
 			return set(self._inner_mounts_seen)
+
+	def note_lost_root(self):
+		'''Count a lost root: the watcher's monitored folder gone, or found to be another folder than the one its watch was set on ( watcher() ).'''
+		with self._lock:
+			self._lost_roots += 1
+
+	def lost_roots(self) -> int:
+		'''The lost roots counted since the last clear: the backuper reads it at each full comparison's start.'''
+		with self._lock:
+			return self._lost_roots
+
+	def clear_lost_roots(self, seen:int):
+		'''Back to 0 once a full comparison that read seen committed with the matched time moved, unless a lost root was counted since.'''
+		with self._lock:
+			if self._lost_roots == seen:
+				self._lost_roots = 0
 
 	def _publish(self) -> tuple:
 		'''
@@ -3053,6 +3073,11 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 			clock[0] = None
 		if result == WATCH_RESULT_SELF_DESTRUCT:
 			watcherTeeLogToTl(monitor_path,f'Watch root disappeared for {monitor_path}; waiting for filesystem recovery',error=True)
+		if result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED) and job is not None:
+			# no time tells what the folder now at the path changed before it was watched: the full comparison the next watch queues, and
+			# each after it until one's commit moves the matched time, reads every entry's extended attributes (spec 14, C-n). Counted
+			# before that watch queues it
+			job.note_lost_root()
 		if result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED) and monitor_signature is not None:
 			# the flag stays set until the monitor sees the mount table change, which would let the wait pass at once; for a
 			# root replaced too, as the monitor hands the watcher a table before it checks the signatures, so a disk mounted at
@@ -6281,10 +6306,14 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				# read again after a walk of scanned folders: an inner disk unmounted while it ran is paused by do_backup(), which
 				# drops their deletes
 				batch_table = current_mount_table() if walked else table[0].mount_table
+				# the lost roots counted as a full comparison starts: while there are any, it reads every entry's extended attributes, and
+				# one counted from here on stays for the next ( JobControl.lost_roots(), spec 14, C-n )
+				lost = job.lost_roots() if job is not None and full_comparison else 0
 				vaultInfo,manifest,committed = do_backup(backupEntries,job_name=job_name,monitor_path=monitor_path,vault_path=vault_path,
 					  only_sync_attributes=only_sync_attributes, keep_n_versions=keep_n_versions, 
 					  backup_size_limit=backup_size_limit, log_journal=log_journal,vaultInfo=vaultInfo,manifest=manifest,skip_list=skip_list,root_mount=root_mount,
-					  reported=reported,touched=None if full_comparison else touched,pool_guard=pool_guard,matched_since=matched_since,job=job,mount_table=batch_table)
+					  reported=reported,touched=None if full_comparison else touched,pool_guard=pool_guard,matched_since=matched_since,job=job,mount_table=batch_table,
+					  xattrs_all=lost > 0)
 				if not committed:
 					# a stop, or the job's own failure, is no failure to commit
 					if running():
@@ -6297,6 +6326,13 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					break
 				if full_comparison:
 					last_full_comparison = time.monotonic()
+				if lost:
+					# cleared once its commit recorded this comparison's own matched time, which a version's and a no-differences commit do only
+					# with nothing paused, unreadable or unsynced ( record_matched() ): the vault then matches the folder now at the path. While
+					# the old time is carried, each full comparison reads them all again (spec 14, C-q)
+					recorded = manifest.matched
+					if recorded is not None and recorded[1] == matched_since:
+						job.clear_lost_roots(lost)
 				if job is not None:
 					job.mark_committed()
 					release_idle_memory(manifest)
@@ -7002,7 +7038,8 @@ def do_backup(backup_entries:dict,
 			 only_sync_attributes:bool, keep_n_versions:int , 
 			 backup_size_limit:str,log_journal:bool = False,
 			 vaultInfo:VaultInfo = None,manifest:'VaultManifest' = None,skip_list:'SkipList' = None,root_mount = None,reported:set = None,
-			 touched:'TouchedScopes' = None,pool_guard:'PoolGuard' = None,matched_since:int = None,job:'JobControl' = None,mount_table:list = None):
+			 touched:'TouchedScopes' = None,pool_guard:'PoolGuard' = None,matched_since:int = None,job:'JobControl' = None,mount_table:list = None,
+			 xattrs_all:bool = False):
 	# returns (vaultInfo, manifest, committed): pass both back in for the next backup of this job
 	# root_mount: the fingerprint of the mount the monitored path showed when the job started, when it is to be checked
 	# reported: the unreadable paths already logged for this batch, so each is logged once
@@ -7033,6 +7070,9 @@ def do_backup(backup_entries:dict,
 	# a vaultInfo with a tree (design R) holds a cut batch's tree: this backup rolls it forward, a batch with no hand-over that
 	# compares the whole tree and always commits (spec section 3, plan S4); it is the first batch of an attempt, the start's full
 	# comparison, and the entries given are not used (roll_forward_entries())
+	# xattrs_all: a full comparison or a roll-forward compares every entry's extended attributes, with no matched-time cutoff
+	# ( full_comparison_since() ): the backuper's after a lost root, whose folder now at the path was never matched with the vault
+	# ( JobControl.lost_roots(), spec 14, C-n ). A batch's comparison of the places it touched keeps its own times
 	global DEBUG
 	global BACKUP_SEMAPHORE
 	global BACKUP_JOURNAL_HEADER
@@ -7303,7 +7343,7 @@ def do_backup(backup_entries:dict,
 			if tree is not None:
 				backuperTeeLogToTl(job_name,f'Rolling forward {tree}, the tree of a batch that was cut')
 				rolled = roll_forward_entries(vaultInfo,manifest,monitor_path,skip=None if skip_list is None else skip_list.skips,paused=paused,job_name=job_name,reported=reported,
-					changed_since_wall=full_comparison_since(vault_info_dict,manifest.matched),pool_guard=pool_guard)
+					changed_since_wall=0 if xattrs_all else full_comparison_since(vault_info_dict,manifest.matched),pool_guard=pool_guard)
 				if not GREEN_LIGHT.is_set():
 					# the tree stays, and the next attempt compares it whole again
 					manifest.rollback()
@@ -7327,7 +7367,8 @@ def do_backup(backup_entries:dict,
 					# tree: what they touched is compared, and what differs is replayed and verified as a batch is
 					backuperTeeLogToTl(job_name,'The batch has no backup entries left, comparing the places it touched with the vault')
 				delta_generate_backup_entries(backupEntries=backup_entries,latest_version_info=latest_version_info,monitor_path=monitor_path,manifest=manifest,skip_list=skip_list,job_name=job_name,reported=reported,
-					scope_rel='' if touched is None else touched,paused=paused,pool_guard=pool_guard,changed_since_wall=full_comparison_since(vault_info_dict,manifest.matched))
+					scope_rel='' if touched is None else touched,paused=paused,pool_guard=pool_guard,
+					changed_since_wall=0 if xattrs_all else full_comparison_since(vault_info_dict,manifest.matched))
 				if not GREEN_LIGHT.is_set():
 					# a partial delta is no batch: the next start compares the whole tree again
 					backup_entries.clear()
