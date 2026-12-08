@@ -11,7 +11,7 @@ from collections import deque, OrderedDict
 import pytest
 import reverberator as rv
 from tests.harness import a_mode_other_than, seed_monitor, run_backup, write_rule, rule_row, event_entry
-from tests.test_restore import Terminal, write, backup, versions, version_path, restore, destination, tree, partial_files
+from tests.test_restore import Terminal, write, backup, versions, version_path, restore, destination, tree, partial_files, stopped_during_its_copy
 from tests.test_status_command import write_state, daemon_record, job_record
 
 pytestmark = pytest.mark.unit
@@ -142,6 +142,25 @@ def test_in_place_moves_the_current_file_aside(job, tmp_path, capsys):
 	code, stdout, _ = restore(tmp_path, capsys, path, '--in-place', '--version', '0')
 	assert code == 0 and stdout.startswith('Restored 1 entries')
 	assert asides(job.monitor, 'a.txt') == [aside]
+
+
+def test_a_file_restore_in_place_stopped_during_its_copy_leaves_no_partial_file(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 0.55.8 leaves .<32 hex>.reverberator-partial in the monitored folder, beside the target, where the next backup
+	# keeps it
+	seed_monitor(job, {'a.txt': 'x' * 100_000, 'b.txt': 'b'})
+	run_backup(job)
+	write_rule(job)
+	path = f'{job.monitor}/a.txt'
+	# gone from the monitored folder first: a new restore, which moves nothing aside
+	os.remove(path)
+	held = tree(job.monitor)
+	sent = stopped_during_its_copy(monkeypatch, job.monitor, 'SIGINT')
+	code, stdout, err = restore(tmp_path, capsys, path, '--in-place', '--version', '0')
+	assert (code, stdout, err) == (rv.EXIT_COMMAND_FAILED, '', 'Interrupted\n')
+	assert sent == ['SIGINT']
+	assert partial_files(job.monitor) == []
+	# what it held, without the file
+	assert tree(job.monitor) == held == {'b.txt': 'b'}
 
 
 def test_move_aside_never_takes_a_name_in_use(tmp_path, monkeypatch):

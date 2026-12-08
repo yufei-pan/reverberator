@@ -11229,7 +11229,7 @@ def failed_removal(removals:list) -> 'str | None':
 	removals.clear()
 	return reason
 
-def stop_copies(mcae:multiCMD.AsyncExecutor, pending:list, version_path:str, discard:bool = True):
+def stop_copies(mcae:multiCMD.AsyncExecutor, pending:list, version_path:str, discard:bool = True, discard_path:str = ...):
 	'''
 	Stop what still runs on mcae, then discard the copies of pending, which will not be finished.
 
@@ -11237,7 +11237,8 @@ def stop_copies(mcae:multiCMD.AsyncExecutor, pending:list, version_path:str, dis
 	COPY_STOP_WAIT_SECONDS at most, COPY_STOP_GRACE_SECONDS once the daemon is stopping. The ones still running then are
 	named in an error line and left to finish on their own.
 	With discard False, pending is only emptied: for a version_path that is never committed now, whose partial files go
-	with it when it is removed.
+	with it when it is removed. discard_path is the path discard_copies() keeps to, version_path by default: None for a
+	restore's file target, whose partial file is beside it, which is then removed by its path, as a failed copy's is.
 	'''
 	mcae.stop(timeout=0)
 	deadline = time.monotonic() + COPY_STOP_WAIT_SECONDS
@@ -11253,7 +11254,7 @@ def stop_copies(mcae:multiCMD.AsyncExecutor, pending:list, version_path:str, dis
 		shown = '; '.join(running[:10]) + (f'; and {len(running) - 10} more' if len(running) > 10 else '')
 		backuperTeeLogToTl(path=version_path,error=True,message=f'{len(running)} stopped commands still running after {COPY_STOP_WAIT_SECONDS}s, no longer waiting for them: {shown}')
 	if discard:
-		discard_copies(pending, version_path)
+		discard_copies(pending, version_path if discard_path is ... else discard_path)
 	else:
 		pending.clear()
 
@@ -20881,7 +20882,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	run's leftovers of it would be handed over as done), leaves it for the next run, which names the way out when it
 	keeps failing (recopy_way_out()). --accept is refused while either stands (refuse_accept_unsynced()). A marker of
 	0.55.1, with neither, is picked up as before. The marker also says "made" when a restore made the target, for that.
-	However the restore ends, no partial file is left in target:
+	However the restore ends, no partial file is left in target, nor beside a file target, short of a kill:
 	a RESTORE_STOP_SIGNALS signal stops it, as a KeyboardInterrupt, once its copies can be stopped.
 	The caller holds the restore lock: no batch changes the vault, so nothing is read twice.
 	'''
@@ -21148,8 +21149,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		raise
 	finally:
 		try:
-			# however the restore ends, no copy is left writing into target, nor a partial file in it
-			stop_copies(mcae, pending, target)
+			# however the restore ends, no copy is left writing into target, nor a partial file in it, nor beside a file target:
+			# folders is not empty once a folder target is claimed, before any copy, and a file target's partial file, in
+			# its folder, is removed by its path
+			stop_copies(mcae, pending, target, discard_path=target if folders else None)
 		finally:
 			if report.marker is not None and not report.target_handing_over:
 				if stopped and report.record[0]:

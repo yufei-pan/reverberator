@@ -537,6 +537,53 @@ def test_restore_stops_cleanly_on_a_signal(job, tmp_path, capsys, monkeypatch):
 	assert stat.S_IMODE(os.lstat(os.path.join(out, 'monitor')).st_mode) == 0o700
 
 
+def stopped_during_its_copy(monkeypatch, folder, stop):
+	'''
+	A file restore into folder whose copy keeps running once its partial file is written (the real cp, then exec sleep 30), stopped
+	from AsyncExecutor.wait once that partial file is there: stop, a signal's name, sent to this process, or 'error', a RuntimeError
+	raised there. Once only, as stop_copies() waits again before its discard. The list of stops sent, for the test to assert.
+	'''
+	copy_command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', '"$@" && exec sleep 30', 'sh', *copy_command(source, dest)])
+	wait = rv.multiCMD.AsyncExecutor.wait
+	sent = []
+
+	def stopping_wait(self, *args, **kwargs):
+		if not sent and partial_files(folder):
+			sent.append(stop)
+			if stop == 'error':
+				raise RuntimeError('stand-in error in the wait for the copy')
+			os.kill(os.getpid(), getattr(signal, stop))
+			time.sleep(0.05)
+		return wait(self, *args, **kwargs)
+	monkeypatch.setattr(rv.multiCMD.AsyncExecutor, 'wait', stopping_wait)
+	return sent
+
+
+@pytest.mark.parametrize('stop', ['SIGINT', 'SIGTERM', 'SIGHUP', 'error'])
+def test_a_file_restore_stopped_during_its_copy_leaves_no_partial_file(job, tmp_path, capsys, monkeypatch, stop):
+	# FAILS: 0.55.8 leaves .<32 hex>.reverberator-partial beside the target: the discard of a stop kept to the target, which a
+	# file target's partial file is beside
+	seed_monitor(job, {'a.txt': 'x' * 100_000})
+	run_backup(job)
+	write_rule(job)
+	handlers = {sig: signal.getsignal(sig) for sig in rv.RESTORE_STOP_SIGNALS}
+	out = destination(tmp_path)
+	sent = stopped_during_its_copy(monkeypatch, out, stop)
+	if stop == 'error':
+		# run_command() catches only CommandError and KeyboardInterrupt: anything else raises out of it
+		with pytest.raises(RuntimeError, match='stand-in error'):
+			restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+	else:
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+		assert (code, stdout, err) == (rv.EXIT_COMMAND_FAILED, '', 'Interrupted\n')
+	assert sent == [stop]
+	assert partial_files(out) == []
+	# nothing is put in the target's place either
+	assert os.listdir(out) == []
+	assert {sig: signal.getsignal(sig) for sig in handlers} == handlers
+
+
 def test_a_signal_ignored_at_the_start_stays_ignored_for_the_restore(job, tmp_path, capsys, monkeypatch):
 	# nohup leaves SIGHUP ignored: a restore it starts goes on after the terminal hangs up, and puts every handler back
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b'})

@@ -1447,18 +1447,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   failing.
 - **Approved:** chief's decision, 2026-12-07 (Q54 (a)).
 
-### A file restore stopped during its copy leaves its partial copy
+### A file restore killed or cut by a power cut during its copy leaves its partial copy
 
-- **Kind:** deferred.
-- **What the operator sees:** a restore of a file (not a folder) stopped while its copy runs (Ctrl-C, SIGTERM or SIGHUP, or
-  any error in that wait; a kill or a power cut too) leaves the copy it was writing beside the target, a hidden file named
-  `.<32 hex digits>.reverberator-partial`, as large as the copy got. No later run removes it: the clean-up of a stopped
-  copy keeps to the restore's own folder, which a file target's partial file is beside, and the clean-up of an earlier run's
-  partial files runs for a folder target only. A restore of the folder holding it may remove it. 0.55.6 did the same.
-  Read from the code (`discard_copies()`, `clear_partials()`), not run.
-- **Why:** found by round 0.55.7's final review (Haiku s-13 1), outside its spec.
-- **Revisit when:** the round after 0.55.7: a file restore's stop discards its own partial file, as one with no version does
-  (`finish_restore_copies()`).
+- **Kind:** known limitation.
+- **What the operator sees:** a restore of a file (not a folder) killed (SIGKILL, the OOM killer) or cut by a crash or
+  power cut during its copy leaves the hidden `.<32 hex digits>.reverberator-partial` beside the target, as large as the
+  copy got, and no later restore of that file removes it (a resumed or accepted restore of the folder holding it may);
+  restored in place, the next backup keeps it until it is removed and that version pruned. A stop (Ctrl-C, SIGTERM,
+  SIGHUP, an error) removes it from 0.55.9 on (`restore_entry()`'s `stop_copies()` discards it by its path, as
+  `finish_restore_copies()` does a failed copy's). Remove the file by hand. The kill and the power cut are read from the
+  code, not run; the stops are run in the tests.
+- **Why:** telling a dead run's leftover from a running copy takes a partial name fixed per target and a lock held through
+  the copy; restores may write into one folder at once (the command locks are shared), and `cp -a` replaces the locked
+  file for a symlink, which needs a route of its own. A folder restore's marker covers it already.
+- **Revisit when:** such a file is found after a kill, or something kills file restores.
+- **Approved:** chief's decision, 2026-12-07 (Q47 (a)).
 
 ### A run again right after a failed restore on a mergerfs pool can be refused as already there
 
