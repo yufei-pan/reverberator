@@ -762,7 +762,6 @@ def test_ignored_and_unknown_watch_events_log_quietly(monkeypatch, poll_fast, tm
 
 
 def _fake_inotify_with(events_first, monkeypatch):
-	flags = rv.inotify_simple.flags
 	class FakeINotify:
 		reads = 0
 		def __enter__(self):

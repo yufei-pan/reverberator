@@ -10,7 +10,7 @@ import time
 import pytest
 import reverberator as rv
 from tests.harness import JobPaths, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor
-from tests.scratch_images import MKFS, MOUNT_OPTIONS
+from tests.scratch_images import missing, MKFS, MOUNT_OPTIONS
 from tests.test_long_paths import name_lines, read, version_names, watched, write
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
@@ -59,7 +59,11 @@ def test_unmount_self_destruct_does_not_delete_vault(job, poll_fast, tmp_path):
 		wait_until(ready, timeout=2, message='watcher did not start')
 		subprocess.check_call(['umount', job.monitor])
 		t.join(timeout=5)
-		assert result == [rv.WATCH_RESULT_SELF_DESTRUCT]
+		# the root's IN_UNMOUNT, or the watcher's look at the mount table the umount brings, whichever it reads first (spec section 14): the
+		# monitor's thread can hand that table over before the watcher reads the event, and a table taken in the same loop turn is looked at
+		# before the events, finding the bare folder there (WATCH_RESULT_ROOT_REPLACED). Both queue the self_destruct event and leave the vault
+		# as it is
+		assert result in ([rv.WATCH_RESULT_SELF_DESTRUCT], [rv.WATCH_RESULT_ROOT_REPLACED])
 		assert os.path.isdir(v0)
 		assert committed_versions(job) == [v0]
 		with lock:
@@ -380,7 +384,10 @@ Q41_DELAY, Q41_RETRY = 5, 2
 NEEDS_POOL = pytest.mark.skipif(not shutil.which('mergerfs') or not shutil.which('fusermount3') or not os.path.exists('/dev/fuse'),
 	reason='needs mergerfs, fusermount3 and /dev/fuse')
 Q41_KINDS = ['ext4', pytest.param('pool', marks=NEEDS_POOL)]
-needs_ext4 = pytest.mark.skipif(not shutil.which('mkfs.ext4'), reason='needs mkfs.ext4')
+# scratch_images.py's check of what an ext4 loop needs (root with CAP_SYS_ADMIN, the tools), less its REVERB_SCRATCH: these images are made
+# under tmp_path
+EXT4_MISSING = missing('mkfs.ext4', 'mount', 'umount', scratch=False)
+needs_ext4 = pytest.mark.skipif(bool(EXT4_MISSING), reason=f'needs {", ".join(EXT4_MISSING)}, for ext4 on a loop image')
 
 
 def q41(*parts):
@@ -392,24 +399,28 @@ class MonitoredMount:
 	The folder <base>/m, the mount point of a disk mounted by hand (no fstab line), mounted at the start: kind 'ext4', an ext4 loop image;
 	'pool', a mergerfs pool over two ext4 loops mounted at <base>/d1 and <base>/d2. mount() and unmount() (lazy too) put it there and take
 	it away, each printing the mount's id and device (fingerprint()) and returning them; close() takes everything down and removes the
-	images.
+	images. A setup that fails part way takes down what it put up before it raises, so a test's finally has nothing to close.
 	"""
 	def __init__(self, base, kind):
 		self.kind, self.point = kind, os.path.join(base, 'm')
 		self.images, self.disks = [], []
-		os.makedirs(self.point)
-		for name in (['disk'] if kind == 'ext4' else ['d1', 'd2']):
-			image = os.path.join(base, f'{name}.img')
-			with open(image, 'wb') as f:
-				f.truncate(64 * MIB)
-			subprocess.run([*MKFS['ext4'], image], check=True, stdout=subprocess.DEVNULL)
-			self.images.append(image)
-			if kind == 'pool':
-				disk = os.path.join(base, name)
-				os.makedirs(disk)
-				subprocess.run(['mount', '-t', 'ext4', '-o', 'loop', image, disk], check=True)
-				self.disks.append(disk)
-		self.mount()
+		try:
+			os.makedirs(self.point)
+			for name in (['disk'] if kind == 'ext4' else ['d1', 'd2']):
+				image = os.path.join(base, f'{name}.img')
+				self.images.append(image)
+				with open(image, 'wb') as f:
+					f.truncate(64 * MIB)
+				subprocess.run([*MKFS['ext4'], image], check=True, stdout=subprocess.DEVNULL)
+				if kind == 'pool':
+					disk = os.path.join(base, name)
+					os.makedirs(disk)
+					subprocess.run(['mount', '-t', 'ext4', '-o', 'loop', image, disk], check=True)
+					self.disks.append(disk)
+			self.mount()
+		except BaseException:
+			self.close()
+			raise
 
 	def fingerprint(self):
 		"""The mount id and device mountinfo gives the topmost mount at the point, or None (the test paths need no unescaping)."""
@@ -440,9 +451,11 @@ class MonitoredMount:
 		return fingerprint
 
 	def close(self):
-		# lazily: a pool's mergerfs, detached with a file still open, lets its disks go only once it has ended
+		# each step tried whatever the one before it did, so a failed one leaves no more behind than its own part. lazily: a pool's
+		# mergerfs, detached with a file still open, lets its disks go only once it has ended
 		if self.fingerprint() is not None:
-			self.unmount(lazy=True)
+			with contextlib.suppress(subprocess.CalledProcessError):
+				self.unmount(lazy=True)
 		for disk in self.disks:
 			subprocess.run(['umount', '-l', disk], check=False)
 		for image in self.images:
@@ -478,13 +491,14 @@ def in_the_newest_version(job, *rels):
 @needs_ext4
 @pytest.mark.parametrize('kind', Q41_KINDS)
 def test_a_monitored_mount_point_mounted_again_is_backed_up_with_no_restart(tmp_path, poll_fast, monkeypatch, kind):
-	# FAILS: spec section 14's VM test 1. The monitored folder is unmounted, then mounted again once the watcher watches the bare folder under
-	# it (its second 'Adding watch for'): the watcher looks at the table the mount brings, finds another device and inode than the bare
-	# folder's, and watches the disk afresh, so a file written after the batch that follows the mount has ended is in a version within a
-	# minute, with no restart; an attempt fails only where the mount's logged id or device came back changed. 0.55.8, with them unchanged
-	# (the kernel hands out the lowest free mount id and loop device again), fails no attempt and keeps watching the bare folder the disk
-	# hides: that file is in no version after three minutes. Where they changed (a pool's FUSE device is new at each mount), 0.55.8 fails the
-	# batch after the mount too and watches the disk at its next attempt: not blind, as the Q41 lines show
+	# FAILS: on 0.55.8 where the mount came back with the same id and device, as the Q41 lines show (spec section 14's VM test 1). The
+	# monitored folder is unmounted, then mounted again once the watcher watches the bare folder under it (its second 'Adding watch for'):
+	# the watcher looks at the table the mount brings, finds another device and inode than the bare folder's, and watches the disk afresh,
+	# so a file written after the batch that follows the mount has ended is in a version within a minute, with no restart; an attempt fails
+	# only where the mount's logged id or device came back changed. 0.55.8, with them unchanged (a quick remount may give both back, for
+	# the pool's FUSE device too, as the kernel hands out the lowest free ones: by reading), fails no attempt and keeps watching the bare
+	# folder the disk hides: that file is in no version after three minutes. Where they changed, 0.55.8 fails the batch after the mount too
+	# and watches the disk at its next attempt: not blind, so it passes there, as the Q41 lines show
 	from tests.test_inotify import _a_supervised_job
 	disk = MonitoredMount(str(tmp_path), kind)
 	try:

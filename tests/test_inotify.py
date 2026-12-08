@@ -1819,7 +1819,7 @@ def test_with_nothing_unwatched_a_take_looks_at_nothing(job, poll_fast, monkeypa
 # rv.FS_SIGNATURE_MONITOR.wake()
 
 # the line of a difference, with the monitored path and what the look found
-DIFFERENCE = 'The monitored folder {} is no longer the folder its watch was set on ({}): watching it afresh'
+DIFFERENCE = 'The monitored folder {} is no longer the folder its watch was set on ({}): watching the folder at that path once it is ready'
 # the backuper's line for a batch it takes as a full comparison (none for an attempt's start comparison)
 FULL_SCAN_TAKEN = 'Full scan requested, forcing delta generation'
 
@@ -1884,9 +1884,9 @@ def _a_supervised_job(job, monkeypatch, monitor=None, min_snapshot_delay_seconds
 def _root_looks(job, monkeypatch, monitor=None, answers=None):
 	'''
 	From now on, in the job's watcher thread, each os.stat() of monitor (the job's monitored folder when None) as 'stat', and each table the
-	watcher takes (its follow_inner_mounts() call) as 'table', in the list returned, in order. answers (a list) stands in for the next stats'
-	answers, in turn: an errno, raised as an OSError, or 'another', the folder's own stat with another device and inode; the real stat answers
-	once it is empty.
+	watcher takes and finds no difference at (its follow_inner_mounts() call; a table that finds one returns before it, so it gets no 'table')
+	as 'table', in the list returned, in order. answers (a list) stands in for the next stats' answers, in turn: an errno, raised as an
+	OSError, or 'another', the folder's own stat with another device and inode; the real stat answers once it is empty.
 	'''
 	m = job.monitor if monitor is None else monitor
 	name = f'{job.job_name} watcher'
@@ -1995,7 +1995,7 @@ def test_a_root_answering_another_device_and_inode_once_is_watched_afresh_and_co
 
 def test_an_idle_jobs_tables_make_no_failed_attempt_and_no_second_watch(job, poll_fast, monkeypatch):
 	# pin: an idle job over three monitor passes: no difference, no second 'Adding watch for', nothing queued as a lost root's (no self_destruct,
-	# no full_scan), no full comparison and no failed attempt. Passes on 0.55.8, whose watcher looks at no table
+	# no full_scan), no full comparison and no failed attempt. Passes on 0.55.8, whose watcher stats nothing at a table
 	seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
 	with _a_supervised_job(job, monkeypatch) as run:
 		seen = _root_looks(job, monkeypatch)
@@ -2027,13 +2027,41 @@ def test_a_root_stat_answering_eio_at_a_pass_changes_nothing(job, poll_fast, mon
 		assert run.attempts == [1]
 
 
+@pytest.mark.parametrize('error', ['ENOENT', 'ENOTDIR'])
+def test_a_root_stat_answering_gone_at_a_pass_takes_the_lost_roots_way_once(job, poll_fast, monkeypatch, error):
+	# FAILS: one pass's stat of the monitored folder answers ENOENT, or ENOTDIR (a stand-in, reached), the folder still there: the path leads
+	# to no folder, so the watcher logs the difference's warning ('gone') and 'Watch root disappeared' once each, queues the self_destruct
+	# event, watches the folder again once it is there (its second 'Adding watch for') and queues one full comparison, which the next batch
+	# runs, with no failed attempt; a file written afterwards is in a version. On 0.55.8 (and 50c7baa) the stand-in is never reached: its
+	# watcher stats nothing at a table
+	seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
+	with _a_supervised_job(job, monkeypatch) as run:
+		answers = [getattr(errno, error)]
+		seen = _root_looks(job, monkeypatch, answers=answers)
+		rv.FS_SIGNATURE_MONITOR.wake()
+		wait_until(lambda: not answers, message='the stand-in was never reached: no stat of the monitored folder at a table')
+		wait_until(lambda: len(run.watcher_said('Adding watch for ')) == 2, message='the folder was not watched again')
+		wait_until(lambda: run.full_comparisons() == 1, message='no full comparison after the difference')
+		_passes(seen, 1)
+		late = os.path.join(job.monitor, 'late.txt')
+		with open(late, 'w') as f:
+			f.write('written afterwards')
+		wait_until(_in_a_version(job, 'late.txt'), message='a file written afterwards is in no version: the folder is not watched')
+		assert [line for line in run.watcher_lines if line[0].startswith(('The monitored folder ', 'Watch root disappeared'))] == [
+			(DIFFERENCE.format(job.monitor, 'gone'), 'warning'),
+			(f'Watch root disappeared for {job.monitor}; waiting for filesystem recovery', 'error')]
+		assert len(run.watcher_said('Adding watch for ')) == 2
+		assert run.queued('self_destruct') == [job.monitor] and run.queued('full_scan') == [job.monitor] and run.full_comparisons() == 1
+		assert run.attempts == [1]
+
+
 @pytest.mark.parametrize('first', ['DELETE_SELF', 'the comparison'])
 def test_a_root_removed_and_made_again_takes_the_lost_roots_way_once(job, poll_fast, monkeypatch, first):
 	# pin: the monitored folder removed and made again (the new one made before the old one goes, so its inode differs) while the watcher waits
 	# to read: the read returns the root's DELETE_SELF and, with 'the comparison', a monitor pass has handed the watcher a table first, which
 	# it looks at before the read's events. Either way the lost root's way, once: the new folder watched (a second 'Adding watch for'), one full
 	# comparison, whose version holds the new folder's files and not the old one's, and no failed attempt; a file written in it afterwards is
-	# in a version. Passes on 0.55.8, whose watcher looks at no table and takes the DELETE_SELF both times
+	# in a version. Passes on 0.55.8, whose watcher stats nothing at a table and takes the DELETE_SELF both times
 	seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
 	with _a_supervised_job(job, monkeypatch) as run:
 		passes = []

@@ -3497,7 +3497,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				# instance, as the root's own IN_UNMOUNT does: the full comparison of the next watch covers them
 				difference = root_difference()
 				if difference is not None:
-					watcherTeeLogToTl(monitor_path,f'The monitored folder {monitor_path} is no longer the folder its watch was set on ({difference}): watching it afresh',warning=True)
+					watcherTeeLogToTl(monitor_path,f'The monitored folder {monitor_path} is no longer the folder its watch was set on ({difference}): watching the folder at that path once it is ready',warning=True)
 					# not the events' monTime and isDir, set only below
 					append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'self_destruct',monitor_path,None))
 					return WATCH_RESULT_SELF_DESTRUCT if difference == 'gone' else WATCH_RESULT_ROOT_REPLACED
