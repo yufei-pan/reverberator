@@ -115,8 +115,12 @@ recommended ones of Q48, Q55 and Q56, marked), checked (one reviewer and twelve 
 building since 2026-12-07 on branch `r0559` (worktree `.worktrees/r0559`, from 21d9720) by subagent-driven development, its ledger the
 git-ignored `.superpowers/sdd/2026-12-07-r0559/progress.md` there (every ruling, the items parked for the final review, the Calls to
 confirm); Tasks 1 to 8 built, reviewed and fixed (8f0f6f7..50c7baa: the name rule, the vault asked, the folder and attribute drop-outs, the
-top folder's record, history's attrib after a move, the backuper's and the watcher's looks at what a batch could not read); Task 9 (the
-monitored mount point, P21) built (847246d) and in review; Q48, Q55 and Q56 are answered by the user (2026-12-07, each (a): Closed), so the release waits on no question (the plan builds their
+top folder's record, history's attrib after a move, the backuper's and the watcher's looks at what a batch could not read); Tasks 9
+to 20 built, reviewed and fixed (to 303f36a: the monitored mount point (P21), the lost root's attribute reads, a disk listed again in a
+monitored pool, the SQLite limit named, a short staged name, a stopped file restore's partial file, a fresh look at a restore's target,
+the folder flush asking the pool's check, history and restore reading the pool's record, a held folder restore, the exdev options' wait
+(its mergerfs answers probed in the test VM first), one WARNING for a move between a pool's disks); next: Task 21 (the VM session), Task
+22 (version and gates), the final review; Q48, Q55 and Q56 are answered by the user (2026-12-07, each (a): Closed), so the release waits on no question (the plan builds their
 recommended options, marked); Q58 and Q59 are decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -294,7 +298,9 @@ after 0.55.7 (the deferred entry "A move between a pool's disks logs an ERROR wi
 fails on the manifest's open error, whose text says to remove the manifest if the error stays. The next attempt does not
 reach it: `wait_for_path()` checks the vault path with `os.path.isdir()`, which a dead mount answers False, so the job
 waits (read from the code, not run; the run called `do_backup()` directly, so it met the error again). State: checked.
-Q26 is answered (the user posts the report: Closed); its fixes ride the round after 0.55.7. The candidate fixes: read the pool's `link-exdev` through its control file, or compare the link's inode with
+Q26 is answered (the user posts the report: Closed); its fixes ride the round after 0.55.7: built in round 0.55.9 (P1's row)
+as its Tasks 19 (the job vault's wait for a symlink mode, 063f89d) and 20 (one WARNING for a move between the disks, 303f36a), their
+VM tests in Task 21. The candidate fixes: read the pool's `link-exdev` through its control file, or compare the link's inode with
 the source's. No vault is on a pool today. Behind it: the main session's call, on the goal (a version must hold the bytes
 it backed up).
 
@@ -307,7 +313,7 @@ long unmount records. As specified (5567013, after the spec's fourth re-read; th
 watcher compares at each read that takes the monitor's table (on the watcher's own thread, no new wake-up), and a difference
 takes the lost root's way: a job whose disk is checked waits as it does today; one whose disk is not checked watches the folder
 now there and compares its tree whole, the batch's own mount check failing the attempt where the mount changed. State: in round
-0.55.9 (P1's row): its spec's §14, built as the round's Task 9 (847246d, in review; its VM tests run in Task 21). Behind it: chief's decision 2026-12-07 on Q41 (a); a backup that
+0.55.9 (P1's row): its spec's §14, built as the round's Task 9 (50c7baa..1ef4a0b, reviewed and fixed; its VM tests run in Task 21). Behind it: chief's decision 2026-12-07 on Q41 (a); a backup that
 stops without a word goes against the goal.
 
 ## Questions waiting for the user
