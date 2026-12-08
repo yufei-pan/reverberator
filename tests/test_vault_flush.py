@@ -111,7 +111,7 @@ def pool_over_one_filesystem(tmp_path, fake_pool, monkeypatch, holding):
 		os.makedirs(os.path.join(branch, 'job') if name in holding else branch)
 	monkeypatch.setattr(rv, 'read_pool_branches', lambda mount_point: branches)
 	whole = rv.PoolState(os.path.realpath(pool), tuple((branch, 1) for branch in branches), None, None)
-	monkeypatch.setattr(rv, 'pool_look', lambda path, since=None, mount_table=None, fstab=None: (whole, None))
+	monkeypatch.setattr(rv, 'pool_look', lambda path, since=None, mount_table=None, fstab=None, record=None: (whole, None))
 	os.makedirs(os.path.join(pool, 'job'), exist_ok=True)
 	return os.path.join(pool, 'job'), disk, [os.path.join(branch, 'job') for branch in branches]
 

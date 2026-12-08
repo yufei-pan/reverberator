@@ -297,17 +297,17 @@ def test_without_unique_ids_no_file_is_written(job, fake_pool, monkeypatch, tmp_
 
 @pytest.mark.unit
 def test_a_commands_look_writes_no_file(job, fake_pool, monkeypatch, tmp_path):
-	# pin: passes on 14aa707 too, but for the missing name POOL_DISKS_FILE_NAME (an AttributeError, not a behaviour). It pins what a look
-	# does with no record, as in a command's process, where POOL_BRANCHES is None (this test sets it itself, and no STATUS_BOARD, so it
-	# says nothing of what a command's start does: the process test below does). The look neither feeds nor asks a record and writes
-	# no file. Its second look pins today's behaviour, a deferred entry of docs/limitations.md ("Commands do not see a disk taken out
-	# of a pool's list"): a command's pool warning stays silent after a disk was taken out of the pool's list, as 0.55.6's did
+	# pin: passes on 14aa707 too, but for the missing name POOL_DISKS_FILE_NAME (an AttributeError, not a behaviour). It pins what a
+	# command's look does in a process where POOL_BRANCHES is None (this test sets it itself, and no STATUS_BOARD, so it says nothing of
+	# what a command's start does: the process test below does). The look feeds no record and writes no file. Its second look stays
+	# silent after a disk was taken out of the pool's list as no daemon file is there: a command reads the daemon's pool-disks.json
+	# (round 0.55.9, spec 4), and nothing else tells it of the disk
 	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
 	os.makedirs(rv.state_dir_path())
 	_, b = fake_pool.add(job.vault, ['a', 'b'])
-	assert rv.vault_pool_warning(job.job_vault) is False
+	assert rv.vault_pool_warning(job.job_vault) is None
 	fake_pool.leave(job.vault, b)
-	assert rv.vault_pool_warning(job.job_vault) is False
+	assert rv.vault_pool_warning(job.job_vault) is None
 	assert not os.path.lexists(record_path())
 	assert os.listdir(rv.state_dir_path()) == []
 

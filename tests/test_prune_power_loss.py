@@ -874,7 +874,7 @@ def test_every_cut_state_on_a_pool_loses_nothing_after_the_rerun(monkeypatch):
 	for module in (rv, daemon()):
 		monkeypatch.setattr(module.PoolGuard, 'problem', lambda self: None)
 	# each flush syncs over the branches that check's look listed: the scratch folders, whole
-	monkeypatch.setattr(rv, 'pool_look', lambda path, since=None, mount_table=None, fstab=None:
+	monkeypatch.setattr(rv, 'pool_look', lambda path, since=None, mount_table=None, fstab=None, record=None:
 		(rv.PoolState(pool.mnt, tuple((os.path.realpath(branch), 1) for branch in pool.branches), None, None), None))
 	pool.mount()
 	try:

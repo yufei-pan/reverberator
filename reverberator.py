@@ -1275,7 +1275,8 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	wait's reason is its problem while there is one, else what. Every wait, a monitored path's as well as the vault's,
 	needs the disk holding path there (vault_disk_problem()): no fstab mount at or above path unmounted, fstab read (only
 	its absence names nothing), no disk of a mergerfs pool holding it missing, and, in the daemon, no disk that pool's mount
-	listed and lists no more (POOL_BRANCHES, which pool_state() asks). flag None: no signature flag, the wait
+	listed and lists no more (POOL_BRANCHES, the daemon's record, which pool_state() feeds and asks; a command reads the
+	daemon's file instead, vault_pool_warning(), and waits for nothing). flag None: no signature flag, the wait
 	ends once the disk is there and path is a folder. create: once the disk is there and nothing is at path, it is made
 	(os.makedirs), so never under a bare mount point; a path that cannot be made raises JobFailure.
 	Logs nothing for DISK_WAIT_GRACE_SECONDS, then an alert, repeated every DISK_WAIT_REPEAT_SECONDS, and once the wait
@@ -4961,9 +4962,15 @@ class PoolBranches:
 	daemon keeps it across a restart within one boot, in its state folder (keep_in(), POOL_DISKS_FILE_NAME). changed is set
 	whenever an entry is new, replaced or gains a branch. A value is never changed in place, so a copy of pools taken under
 	the lock stays whole.
+	read_only: a command's copy of the daemon's file (vault_pool_warning()), which only answers: its look() never feeds the
+	record, its load() logs nothing and keeps an unreadable file's problem as load_error, and nothing writes it.
 	'''
-	def __init__(self, unique_ids:bool = True):
+	def __init__(self, unique_ids:bool = True, read_only:bool = False):
 		self.unique_ids = unique_ids
+		self.read_only = read_only
+		# a read-only load()'s problem with the file: one that cannot be read or decoded, which pool_state() says for a path on a
+		# pool, as a disk taken out of its list cannot be told; None otherwise, and always in the daemon
+		self.load_error = None
 		self.lock = threading.Lock()
 		self.pools = {}
 		self.changed = threading.Event()
@@ -4972,7 +4979,8 @@ class PoolBranches:
 		'''
 		Take this boot's pools (boot, boot_id()'s) from the file at path, as keep_in() writes it: a file of another boot, or
 		none, gives none. One that cannot be read or decoded, or is of another shape (pool_disks_record()), gives none and
-		one error line: the file never stops the daemon. changed is left as it is, as what was read is what the file holds.
+		one error line: the file never stops the daemon. Read-only (a command's), it gives none and logs nothing, its problem
+		kept as load_error instead, for the command's warning. changed is left as it is, as what was read is what the file holds.
 		'''
 		try:
 			with open(path, 'rb') as f:
@@ -4981,7 +4989,11 @@ class PoolBranches:
 			return
 		except (OSError, ValueError, RecursionError) as e:
 			# RecursionError: JSON nested past Python's limit (json.loads raises it, and it is no ValueError)
-			tl.teeerror(log_text(f"Cannot read {path}: {getattr(e, 'strerror', None) or e}; starting with no record of the pools' disks"))
+			error = getattr(e, 'strerror', None) or e
+			if self.read_only:
+				self.load_error = f"{path} cannot be read: {error}, so a disk taken out of a pool's list cannot be told"
+			else:
+				tl.teeerror(log_text(f"Cannot read {path}: {error}; starting with no record of the pools' disks"))
 			return
 		if written_in == boot:
 			with self.lock:
@@ -5015,11 +5027,14 @@ class PoolBranches:
 		Take branches (resolved), the list the pool mounted at pool with mount id pool_id gives now, and return, sorted, the
 		branches this mount listed and the list lacks. A mount new to the record (no entry, or one of another id, which this
 		list replaces) lacks none: when the entry it replaces held a branch the list lacks, one INFO line says reverberator
-		no longer waits for it.
+		no longer waits for it. Read-only, it only answers: the record is neither fed nor replaced, nothing is logged, and
+		changed is not set.
 		'''
 		listed = frozenset(branches)
 		with self.lock:
 			entry = self.pools.get(pool)
+			if self.read_only:
+				return sorted(entry[1] - listed) if entry is not None and entry[0] == pool_id else []
 			if entry is not None and entry[0] == pool_id:
 				held = entry[1]
 				if not listed <= held:
@@ -5037,21 +5052,31 @@ class PoolBranches:
 	def left_text(self, pool:str, left:list) -> str:
 		'''
 		The problem of the pool at pool for the branches in left (look()'s answer), the way out it names as this kernel allows.
+		Read-only, in a command's voice: what it saw, as the daemon's wait is not the command's, and the ways out (a pool
+		mounted again has a new mount id, which the daemon's record holds nothing for).
 
 		Examples:
 			>>> PoolBranches().left_text('/mnt/pool', ['/mnt/disk2'])
 			'disk /mnt/disk2 left pool /mnt/pool: waiting for it to be listed again (mount the pool again if it was taken out for good)'
 			>>> PoolBranches(unique_ids=False).left_text('/mnt/pool', ['/mnt/disk1', '/mnt/disk2'])
 			'disks /mnt/disk1, /mnt/disk2 left pool /mnt/pool: waiting for them to be listed again (restart reverberator if they were taken out for good)'
+			>>> PoolBranches(read_only=True).left_text('/mnt/pool', ['/mnt/disk2'])
+			'disk /mnt/disk2 left pool /mnt/pool, which no longer lists it (list it again, or mount the pool again if it left for good)'
+			>>> PoolBranches(read_only=True).left_text('/mnt/pool', ['/mnt/disk1', '/mnt/disk2'])
+			'disks /mnt/disk1, /mnt/disk2 left pool /mnt/pool, which no longer lists them (list them again, or mount the pool again if they left for good)'
 		'''
 		many = len(left) > 1
+		if self.read_only:
+			return (f'{"disks" if many else "disk"} {", ".join(left)} left pool {pool}, which no longer lists {"them" if many else "it"} '
+				f'(list {"them" if many else "it"} again, or mount the pool again if {"they" if many else "it"} left for good)')
 		way_out = 'mount the pool again' if self.unique_ids else 'restart reverberator'
 		return (f'{"disks" if many else "disk"} {", ".join(left)} left pool {pool}: waiting for {"them" if many else "it"} to be listed '
 			f'again ({way_out} if {"they were" if many else "it was"} taken out for good)')
 
 # the daemon's record of the disks each pool mount has listed: run_daemon() sets it (start_pool_record()), the one place that
-# does. In every other process (history, restore and the other commands) it is None, and pool_state() neither feeds nor asks
-# it, so no command writes its file with a view of its own
+# does. In every other process (history, restore and the other commands) it is None, so no command feeds it or writes its file
+# with a view of its own: history and restore read the daemon's file into a read-only record of their own instead, which they
+# hand to pool_problem() (vault_pool_warning())
 POOL_BRANCHES = None
 # the record's file in the state folder, one line of JSON: {"v": 1, "boot_id": <str>, "pools": {<pool mount point>: {"id":
 # <mount id>, "disks": [<branch>, ...]}}}. The default state folder, /run/reverberator, is a tmpfs a reboot empties; the boot
@@ -5104,14 +5129,14 @@ def start_pool_record() -> None:
 	POOL_BRANCHES = record
 
 # pool: the mergerfs mount point; ids: (branch realpath, mount id or None while it is missing) in branch order;
-# problem: what is wrong with the pool, or None; pool_id: the pool's own mount id; recorded: whether this look fed
-# POOL_BRANCHES and asked it (a pool_id and a record, the branch list read); left: the branches this mount listed that the
-# list lacks, resolved and sorted (PoolBranches.look()'s answer), () where the record is not asked: a folder flush flushes
-# each of them still mounted too (fsync_vault_folder()).
+# problem: what is wrong with the pool, or None; pool_id: the pool's own mount id; recorded: whether this look asked the record
+# (POOL_BRANCHES, or the one the look was given), and fed it unless it is read-only (a pool_id and a record, the branch list
+# read); left: the branches this mount listed that the list lacks, resolved and sorted (PoolBranches.look()'s answer), () where
+# the record is not asked: a folder flush flushes each of them still mounted too (fsync_vault_folder()).
 # pool is None when the mount table cannot be read (problem says so): which pool holds the path is not known.
 PoolState = namedtuple('PoolState', ['pool', 'ids', 'problem', 'pool_id', 'recorded', 'left'], defaults=(False, ()))
 
-def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolState | None':
+def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None) -> 'PoolState | None':
 	'''
 	The state of the mergerfs pool holding path: its branches' mount ids, and what is wrong (pool_problem()'s texts).
 	None when path is on no mergerfs mount; no branch list is read then. A branch is missing when nothing is mounted at
@@ -5121,10 +5146,13 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolSta
 	read (fstab_mount_points()), is what that rule takes; with none, fstab is read here, on a pool only, after the branch list,
 	and a read that fails is a problem of the pool (fstab_unreadable()), as such a disk cannot be told. A branch list that
 	cannot be read returns first, with that problem alone: fstab is not read then, so its failure is not told with it, and
-	the record is neither fed nor asked. With POOL_BRANCHES (the daemon) and the pool's mount id, the resolved list goes to it
-	(PoolBranches.look()), and a branch this mount listed that the list lacks is a problem of the pool (left_text()), named
-	after the disks not mounted, and is in left; recorded is True then. With no record or no pool_id, it is neither fed nor
-	asked: the record keeps what it holds, and the next look with an id asks it.
+	the record is neither fed nor asked. record is the record of the disks each pool mount has listed: None for POOL_BRANCHES,
+	the daemon's (None in a command, as only the daemon sets it), or a command's read-only copy of the daemon's file
+	(vault_pool_warning()). With a record and the pool's mount id, the resolved list goes to it (PoolBranches.look(), which a
+	read-only record only answers), and a branch this mount listed that the list lacks is a problem of the pool (left_text()),
+	named after the disks not mounted, and is in left; recorded is True then. With no record or no pool_id, it is neither fed
+	nor asked: the record keeps what it holds, and the next look with an id asks it. A record whose file could not be read
+	(its load_error) is a problem of the pool, after the disks out of its list, as such a disk cannot be told.
 	'''
 	if mount_table is None:
 		try:
@@ -5159,7 +5187,8 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolSta
 			failed.append(f'disk {branch} of pool {pool} cannot be read: {e.strerror or e}')
 			mount_id = None
 		ids.append((branch, mount_id))
-	record = POOL_BRANCHES
+	if record is None:
+		record = POOL_BRANCHES
 	recorded = record is not None and pool_id is not None
 	left = record.look(pool, pool_id, [branch for branch, _ in ids]) if recorded else []
 	# a disk of its own nested under a branch, where a pool's path leads (F2 serves a job vault on one): fstab names it and no
@@ -5190,25 +5219,28 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None) -> 'PoolSta
 			problems.append(f'disks {", ".join(disks)} of pool {pool} are not mounted{named}')
 	if left:
 		problems.append(record.left_text(pool, left))
+	if record is not None and record.load_error is not None:
+		problems.append(record.load_error)
 	if unread is not None:
 		problems.append(unread)
 	problems.extend(failed)
 	return PoolState(pool, tuple(ids), '; '.join(problems) or None, pool_id, recorded, tuple(left))
 
-def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None) -> 'str | None':
+def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None) -> 'str | None':
 	'''
 	What is wrong now with the mergerfs pool holding path, None when nothing is or path is on no pool. A disk the pool's
 	mount listed and lists no more, taken out through mergerfs's control file while still mounted, is pool_state()'s problem
-	in the daemon (POOL_BRANCHES): what the pool shows hides what that disk holds, and a step's flush syncs only the disks
-	listed by then. With since (a pool_state() taken when a step began), the pool gone or mounted again since then counts
-	too, and so does a disk mounted since then, even one dropped and back; and, for a look that did not ask the record (no
-	record, as in a command, or no pool id now), a disk of since's list the pool no longer lists. A step that began with a
-	problem (since's) keeps it: with no whole pool to compare with, the step fails, and the next one takes a fresh state.
-	fstab goes to pool_state(). The text of pool_look()'s answer.
+	where a record of the pool's disks is asked (record: None for POOL_BRANCHES, the daemon's; a command's read-only copy of
+	the daemon's file): what the pool shows hides what that disk holds, and a step's flush syncs only the disks listed by
+	then. With since (a pool_state() taken when a step began), the pool gone or mounted again since then counts too, and so
+	does a disk mounted since then, even one dropped and back; and, for a look that did not ask the record (no record, or no
+	pool id now), a disk of since's list the pool no longer lists. A step that began with a problem (since's) keeps it: with
+	no whole pool to compare with, the step fails, and the next one takes a fresh state.
+	fstab and record go to pool_state(). The text of pool_look()'s answer.
 	'''
-	return pool_look(path, since, mount_table, fstab)[1]
+	return pool_look(path, since, mount_table, fstab, record=record)[1]
 
-def pool_look(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None) -> tuple:
+def pool_look(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None) -> tuple:
 	'''
 	(state, problem): pool_state() of one look at the pool holding path, and pool_problem()'s answer for it (the arguments are
 	pool_problem()'s). A caller that goes on over the pool's disks when there is no problem, a flush, takes them from that state,
@@ -5218,7 +5250,7 @@ def pool_look(path:str, since:'PoolState' = None, mount_table:list = None, fstab
 	'''
 	if since is not None and since.problem:
 		return None, since.problem
-	state = pool_state(path, mount_table, fstab)
+	state = pool_state(path, mount_table, fstab, record=record)
 	if state is None:
 		# a lazy umount of the pool leaves the path on its empty mount folder
 		return None, (None if since is None else f'pool {since.pool} is not mounted')
@@ -19526,21 +19558,25 @@ def require_job_vault(job_vault:str):
 	if not there:
 		raise CommandError(f'The vault {job_vault} is not there (is its disk mounted?)', EXIT_COMMAND_FAILED)
 
-def vault_pool_warning(job_vault:str) -> bool:
+def vault_pool_warning(job_vault:str, state_dir:str = None) -> 'str | None':
 	'''
-	Warn on stderr when a disk of the mergerfs pool job_vault is on is missing (or the pool cannot be read, or FSTAB_PATH, which
-	can name a disk under a branch, cannot), as what is
-	shown of the vault may be incomplete, and say whether it did. Nothing is printed for a vault off any pool, or on a
-	whole one.
+	Warn once on stderr when a disk of the mergerfs pool job_vault is on is missing, or out of the pool's list as the daemon's
+	record has it, or when the pool, FSTAB_PATH (which can name a disk under a branch) or that record cannot be read, as what is
+	shown of the vault may be incomplete, and return the problem it warned of (pool_problem()'s text; None for none). Nothing
+	is printed for a vault off any pool, or on a whole one. The record is the daemon's POOL_DISKS_FILE_NAME in state_dir
+	(state_dir_path()'s, as --state_dir gives it), of this boot only, read into a read-only PoolBranches: a disk the daemon saw
+	the pool's mount list in this boot and the pool lists no more (with unique mount ids; before kernel 6.8 the daemon writes
+	no file). The command feeds nothing and writes nothing (POOL_BRANCHES stays the daemon's alone).
 	'''
-	problem = pool_problem(job_vault)
-	if problem is None:
-		return False
-	print(shown(f'Warning: {problem}: {job_vault} may be incomplete'), file=sys.stderr)
-	return True
+	record = PoolBranches(read_only=True)
+	record.load(os.path.join(state_dir_path(state_dir), POOL_DISKS_FILE_NAME), boot_id())
+	problem = pool_problem(job_vault, record=record)
+	if problem is not None:
+		print(shown(f'Warning: {problem}: {job_vault} may be incomplete'), file=sys.stderr)
+	return problem
 
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too, 1 when a disk of the vault's pool is missing, or when FSTAB_PATH cannot be read, as a disk it names under a branch cannot then be told (warned on stderr).'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too, 1 when a disk of the vault's pool is missing or out of its list (as the daemon's record in --state_dir has it), or when FSTAB_PATH or that record cannot be read, as a disk it names under a branch, or one out of the list, cannot then be told (warned on stderr: vault_pool_warning()).'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -19548,7 +19584,7 @@ def history_command(args) -> int:
 	# only postpones pruning: backups go on
 	output_closed = False
 	with command_lock(rule.job_name, 'history', args.state_dir):
-		warned = vault_pool_warning(job_vault)
+		incomplete = vault_pool_warning(job_vault, args.state_dir)
 		try:
 			require_job_vault(job_vault)
 			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
@@ -19583,7 +19619,7 @@ def history_command(args) -> int:
 	if kind is None:
 		# the header alone, then why there is nothing to show
 		print(format_history(rule, job_vault, [], 'file', False) + '\n' + never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
-	return EXIT_COMMAND_FAILED if warned else 0
+	return EXIT_COMMAND_FAILED if incomplete else 0
 
 # --- restore: a file, a folder or a whole job copied out of a kept version ---
 
@@ -19715,9 +19751,9 @@ class RestoreReport:
 	restores, the marker of a folder target while it is there, and whether it left a folder target private as not
 	everything was restored.
 	'''
-	def __init__(self, vault_incomplete:bool = False):
-		# whether a disk of the vault's pool is missing, or FSTAB_PATH cannot be read (vault_pool_warning()), so the walk of the vault may not
-		# meet what it holds
+	def __init__(self, vault_incomplete:'str | None' = None):
+		# the problem vault_pool_warning() warned of (a disk of the vault's pool missing or out of its list, or FSTAB_PATH or the daemon's
+		# record of the pool's disks unreadable), so the walk of the vault may not meet what it holds; None when it warned of none
 		self.vault_incomplete = vault_incomplete
 		self.version = None
 		self.rel = ''
@@ -19744,7 +19780,7 @@ class RestoreReport:
 		self.left_private = False
 		# the "unsynced" and the "recopy" of the marker this run leaves now (restore_entry(), accept_restore())
 		self.record = (False, None)
-		# set when a recopy was kept because a disk of the vault's pool was missing (restore_entry())
+		# set when a recopy was kept because the vault may be incomplete (vault_incomplete; restore_entry())
 		self.held_for_vault = False
 		# a pool's branches, and the folders on them, the user could not open to sync them, each warned of once
 		self.unsynced_folders = set()
@@ -19905,11 +19941,12 @@ class RestoreReport:
 		again = 'can be looked at again' if self.moved == 'look' else 'is on its own filesystem again'
 		back = f'once {self.target} {again}, ' if self.moved else ''
 		if self.recopy and self.marker is not None:
+			# the problem the vault's warning named, after a colon, as it has parentheses of its own
 			if self.held_for_vault:
-				lines.append(f"What {self.target} holds is not known to be on disk, and the vault may be incomplete (a disk of its pool is missing, or {FSTAB_PATH} cannot be read), so entries this run did not meet may be missing: run the same restore again once all the vault's disks are there and {FSTAB_PATH} can be read, which copies everything again. {unfinished_note(self.target)}")
+				lines.append(f'What {self.target} holds is not known to be on disk, and the vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which copies everything again. {unfinished_note(self.target)}')
 			else:
-				# a failed sync, or a recopy not done, keeps its own line; a disk of the pool missing is another cause that stands too
-				missing = f" The vault may be incomplete (a disk of its pool is missing, or {FSTAB_PATH} cannot be read), so entries this run did not meet may be missing: run it again once all the vault's disks are there and {FSTAB_PATH} can be read." if self.vault_incomplete else ''
+				# a failed sync, or a recopy not done, keeps its own line; the vault's problem is another cause that stands too
+				missing = f' The vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: run it again once that is fixed.' if self.vault_incomplete else ''
 				lines.append(f'What {self.target} holds is not known to be on disk: {back}run the same restore again, which copies everything again. {recopy_way_out(self.target, self.made)}{missing} {unfinished_note(self.target)}')
 		elif self.failed > self.final and self.marker is not None and self.walk_stopped:
 			# its pool's list could not be read, or a disk's place was found unmounted, replaced or not to be looked at, at a look: a run
@@ -20023,9 +20060,9 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 		discard_copies(rest)
 
 # the kinds of entry (restore_failure()) no run again can restore: a chain that leads nowhere, and a link to the live file
-# of a referenced backup. a run again reads the same vault, so they fail again and hold nothing back for it. but while a
-# disk of the vault's pool is missing a chain may lead to what it holds: a dangling one is then a failure a run again may
-# fix (RestoreReport.vault_incomplete)
+# of a referenced backup. a run again reads the same vault, so they fail again and hold nothing back for it. but while the
+# vault may be incomplete (a disk of its pool missing or out of its list) a chain may lead to what that disk holds: a dangling
+# one is then a failure a run again may fix (RestoreReport.vault_incomplete)
 RESTORE_FINAL_KINDS = ('dangling', 'referenced')
 
 def restore_failure(resolved:ResolvedEntry, version:KeptVersion):
@@ -21009,10 +21046,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	may have lost bytes of what was copied, and no run can tell afterwards: it reads as recopy 'cut'. A run that finds a
 	recopy keeps nothing already there, copies everything again, and keeps the recopy in the marker until every entry
 	was copied again and a sync of them succeeded: a stop, which then needs no sync, any failure a run again may fix, or a
-	vault whose pool is missing a disk (report.vault_incomplete: the walk never met what that disk holds, which the killed
-	run's leftovers of it would be handed over as done), leaves it for the next run, which names the way out when it
-	keeps failing (recopy_way_out()). --accept is refused while either stands (refuse_accept_unsynced()). A marker of
-	0.55.1, with neither, is picked up as before. The marker also says "made" when a restore made the target, for that.
+	vault that may be incomplete (report.vault_incomplete: a disk of its pool missing or out of its list, whose entries the
+	walk never met, which the killed run's leftovers of them would be handed over as done), leaves it for the next run,
+	which names the way out when it keeps failing (recopy_way_out()). --accept is refused while either stands
+	(refuse_accept_unsynced()). A marker of 0.55.1, with neither, is picked up as before. The marker also says "made" when a restore made the target, for that.
 	However the restore ends, no partial file is left in target, nor beside a file target, short of a kill:
 	a RESTORE_STOP_SIGNALS signal stops it, as a KeyboardInterrupt, once its copies can be stopped.
 	The caller holds the restore lock: no batch changes the vault, so nothing is read twice.
@@ -21251,9 +21288,9 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			report.left_private = True
 			return
 		if recopy and report.vault_incomplete:
-			# a disk of the vault's pool is missing (or FSTAB_PATH cannot be read): the walk never met what it holds, so "every entry copied again" is not
-			# known, and what the killed run left of those entries would be handed over as done. the recopy stays, for a run
-			# again once the vault's disks are all there
+			# the vault may be incomplete (a disk of its pool missing or out of its list, or FSTAB_PATH or the daemon's record unreadable): the
+			# walk may not have met what that disk holds, so "every entry copied again" is not known, and what the killed run left of those
+			# entries would be handed over as done. the recopy stays, for a run again once that is fixed
 			report.held_for_vault = True
 			report.left_private = True
 			return
@@ -21741,7 +21778,9 @@ def restore_command(args) -> int:
 	own path, moving what is there aside first (the whole job only into its empty monitored path, once asked). A folder
 	restore that stopped or failed part way is picked up by running it again, or kept as it is by running it again
 	with --accept. One run of a restore into a target at a time. Exits 0 once everything was restored (or kept),
-	EXIT_COMMAND_FAILED when anything was not (each named) or a disk of the vault's pool is missing (warned), EXIT_USAGE when it cannot start.
+	EXIT_COMMAND_FAILED when anything was not (each named) or the vault may be incomplete (vault_pool_warning(): a disk of its pool
+	missing or out of its list, or FSTAB_PATH or the daemon's record of the pool's disks unreadable; warned), EXIT_USAGE when it
+	cannot start.
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()
@@ -21760,7 +21799,7 @@ def restore_command(args) -> int:
 	# taken before the versions are listed and held to the last copy, so the daemon removes none of them meanwhile; the
 	# picker and the prompt hold only this, so a restore left at its prompt never holds a backup off
 	with command_lock(rule.job_name, 'history', args.state_dir):
-		warned = vault_pool_warning(job_vault)
+		incomplete = vault_pool_warning(job_vault, args.state_dir)
 		try:
 			require_job_vault(job_vault)
 			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
@@ -21808,7 +21847,7 @@ def restore_command(args) -> int:
 					entry = None
 				if entry is None or restore_failure(entry, version) is None:
 					aside = move_target_aside(target)
-			report = RestoreReport(vault_incomplete=warned)
+			report = RestoreReport(vault_incomplete=incomplete)
 			try:
 				if args.accept:
 					accept_restore(job_vault, version, rule.mon_path, rel, target, report)
@@ -21829,7 +21868,7 @@ def restore_command(args) -> int:
 			finally:
 				report.progress(sys.stderr, done=True)
 	print(report.summary())
-	return EXIT_COMMAND_FAILED if report.failed or warned else 0
+	return EXIT_COMMAND_FAILED if report.failed or incomplete else 0
 
 def run_command(argv:list) -> int:
 	'''Run the command argv names and return its exit status; a CommandError prints its message on stderr.'''

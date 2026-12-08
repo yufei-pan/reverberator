@@ -1683,6 +1683,10 @@ def test_a_run_again_after_a_kill_over_such_a_failure_that_stops_in_its_hand_ove
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and whole(target)
 
 
+# the problem a stand-in vault_pool_warning() warned of, which the restore's lines name
+VAULT_PROBLEM = 'disk /mnt/disk2 of pool /mnt/pool is not mounted'
+
+
 @pytest.mark.unit
 def test_a_recopy_of_a_vault_missing_a_disk_keeps_its_recopy_and_the_target_private(job, tmp_path, capsys, monkeypatch):
 	target = killed_at_its_sync(job, tmp_path, capsys, monkeypatch)
@@ -1698,7 +1702,7 @@ def test_a_recopy_of_a_vault_missing_a_disk_keeps_its_recopy_and_the_target_priv
 	handed = []
 	hand_over_folders = rv.hand_over_folders
 	with monkeypatch.context() as incomplete:
-		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault: True)
+		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
 		incomplete.setattr(rv, 'iter_version_entries', without_a_txt)
 		incomplete.setattr(rv, 'hand_over_folders', lambda *args, **kwargs: handed.append(args) or hand_over_folders(*args, **kwargs))
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0')
@@ -1706,7 +1710,7 @@ def test_a_recopy_of_a_vault_missing_a_disk_keeps_its_recopy_and_the_target_priv
 	assert code == rv.EXIT_COMMAND_FAILED and handed == []
 	assert marker_of(target).get('recopy') == 'cut' and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
 	assert not whole(target)
-	assert stdout.splitlines()[-1] == f"What {target} holds is not known to be on disk, and the vault may be incomplete (a disk of its pool is missing, or {rv.FSTAB_PATH} cannot be read), so entries this run did not meet may be missing: run the same restore again once all the vault's disks are there and {rv.FSTAB_PATH} can be read, which copies everything again. {rv.unfinished_note(target)}"
+	assert stdout.splitlines()[-1] == f'What {target} holds is not known to be on disk, and the vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which copies everything again. {rv.unfinished_note(target)}'
 	assert 'If that keeps failing' not in stdout
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0', '--accept')
 	assert code == rv.EXIT_USAGE and 'no sync of what it holds is known to have succeeded' in err
@@ -1722,7 +1726,7 @@ def test_a_first_restore_of_a_vault_missing_a_disk_is_not_held_for_it(job, tmp_p
 	backed_up(job)
 	out = destination(tmp_path)
 	target = os.path.join(out, 'proj')
-	monkeypatch.setattr(rv, 'vault_pool_warning', lambda job_vault: True)
+	monkeypatch.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED and 'FAILED' not in stdout
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and whole(target)
@@ -1803,7 +1807,7 @@ def test_a_dangling_chain_on_a_vault_missing_a_disk_is_not_final(job, tmp_path, 
 	with monkeypatch.context() as incomplete:
 		# a chain of a 0.54 vault to a file on the missing disk reads as leading nowhere
 		a_final_failure('dangling', job, incomplete)
-		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault: True)
+		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	# a run again may find it once the disk is back: the target is held for it
 	assert code == rv.EXIT_COMMAND_FAILED
@@ -1817,7 +1821,7 @@ def test_a_dangling_chain_on_a_vault_missing_a_disk_is_not_final(job, tmp_path, 
 def recopy_summary(target, made=True, missing=False):
 	line = f'What {target} holds is not known to be on disk: run the same restore again, which copies everything again. {way_out(target, made)}'
 	if missing:
-		line += f" The vault may be incomplete (a disk of its pool is missing, or {rv.FSTAB_PATH} cannot be read), so entries this run did not meet may be missing: run it again once all the vault's disks are there and {rv.FSTAB_PATH} can be read."
+		line += f' The vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run it again once that is fixed.'
 	return f'{line} {rv.unfinished_note(target)}'
 
 
@@ -1832,7 +1836,7 @@ def test_a_failed_sync_on_a_vault_missing_a_disk_keeps_its_own_line_and_the_way_
 		target = killed_at_its_sync(job, tmp_path, capsys, monkeypatch)
 		out = os.path.dirname(target)
 	with monkeypatch.context() as incomplete:
-		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault: True)
+		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
 		record(incomplete, fail=write_error)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED and marker_of(target).get('recopy') == 'sync failed'
@@ -1849,7 +1853,7 @@ def test_a_stopped_recopy_on_a_vault_missing_a_disk_keeps_its_own_line(job, tmp_
 		rv.RESTORE_STOP.set()
 		return copy_command(source, dest)
 	with monkeypatch.context() as stopped:
-		stopped.setattr(rv, 'vault_pool_warning', lambda job_vault: True)
+		stopped.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
 		stopped.setattr(rv, 'copy_command', stopping)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0')
 	assert (code, stdout) == (rv.EXIT_COMMAND_FAILED, '')

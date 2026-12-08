@@ -78,15 +78,23 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   hidden once the disk is mounted again; for the bind mount, what the restore put on it before the unmount is out of the
   pool's view. Either way the restore says done (reasoned from the code, not run). On 6.8 or later each of
   these fails the restore, naming the disk or the folder, as the restore also compares the unique id of the mount each
-  place is reached through; and the disks are kept across a restart, in pool-disks.json. This host runs 7.0.
+  place is reached through; and the disks are kept across a restart, in pool-disks.json. This host runs 7.0. And before
+  6.8 `history` and `restore` do not warn of a disk out of a pool's list: they read the daemon's pool-disks.json, which
+  it writes only with unique mount ids, so they read the pool without that disk's files and say nothing of it, as before
+  0.55.9. What this entry says of a kernel before 6.8 holds on any kernel where a seccomp filter
+  answers statx with EPERM or ENOSYS (a container's can): reverberator then takes statx for missing, and reads no unique
+  mount id.
 - **Why:** statx gives no unique mount id before 6.8, so the check falls back to mountinfo ids, which the kernel reuses: a
   pool mounted again can come back with its old id, so mounting it again cannot be counted on to let a disk go, and a
   record kept across a restart would leave no way out short of a reboot or removing the file. A restore tells a place by
   its device number alone there: reading mountinfo's id as well, which a remount can reuse, would narrow its three
-  shapes, not close them.
+  shapes, not close them. A file kept for the commands alone would hold the last run's record after a restart (the way
+  out the daemon's text names), until the daemon's first look rewrote it, so a command would warn of a disk the restart
+  let go of.
 - **Revisit when:** reverberator runs on an older kernel.
 - **Approved:** 2026-10-26, the user's choice "Known limitation (Recommended)"; widened: chief's decision, 2026-11-22 (Q21
-  (a), the disk taken out of a pool's list); widened: chief's decision, 2026-12-05 (Q34 (a), a restore's lazy unmounts).
+  (a), the disk taken out of a pool's list); widened: chief's decision, 2026-12-05 (Q34 (a), a restore's lazy unmounts);
+  widened: chief's decision, 2026-12-07 (Q42 (a), Q51 (a)).
 
 ### Kernels without f2fs's checkpoint status
 
@@ -1347,31 +1355,26 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the round after 0.55.7: such a move logs one WARNING, "Not renaming <source> to <target>: ...;
   copying it instead", with no traceback, as a move whose source is not in the version does.
 
-### Commands do not see a disk taken out of a pool's list
+### A disk already out of a pool's list when the daemon first looks is not seen
 
-- **Kind:** deferred.
-- **What the operator sees:** `history` and `restore` warn on stderr while a disk of the vault's mergerfs pool is not
-  mounted, and exit 1. A disk taken out of the pool's list through mergerfs's control file, still mounted, which the
-  daemon's jobs wait for since 0.55.7, is not seen by a command: its process has no record of the disks the pool's mount
-  has listed, so it reads the pool without that disk's files and prints no warning for the disk. `history` shows the
-  versions without those files and exits 0 (a missing disk makes it exit 1), and a path whose copies are all on that
-  disk reads as never backed up. `restore` copies without the entries whose own copy is on that disk, with no line for
-  them. A link of an older version that leads to a copy on that disk reads as missing from the version (`FAILED ...: not
-  in V<n>: ...`): the restore exits 1, and a folder restore keeps its marker, so the same restore run again once the disk
-  is listed again picks the entry up. Only on a vault still in 0.54's chain layout does such a link read as a dangling chain, which a
-  restore takes for a failure no run again can fix (while a disk is not mounted it keeps a dangling chain for a run
-  again, as the disk may hold what it leads to): it finishes without the entry, exits 1 and removes its marker (a folder
-  restore's), so running it again once the disk is listed again does not pick the entry up (restore into a new folder, or remove the
-  target and restore it fresh). 0.55.6 did the same. Reasoned from the code (`vault_pool_warning()` reads the pool
-  through a process with no record, so `RestoreReport` gets no `vault_incomplete`; `walk_folder()` reads a forward link
-  that leads nowhere as missing, and a 0.54 chain link as dangling), not run.
-- **Why:** only the daemon keeps the record (`POOL_BRANCHES`, and `pool-disks.json` in its state folder, written by it
-  alone): a record a command fed would start empty, and a file a command wrote would replace the daemon's with a view of
-  its own.
-- **Revisit when:** the round after 0.55.7: a command reads the daemon's `pool-disks.json`, a read that feeds nothing and
-  writes nothing (the file's boot and the pool's mount id checked as the daemon's start does), and warns, as for a
-  disk not mounted, for each disk the file holds for the vault's pool that the pool no longer lists (the commands then
-  exit 1, and a restore keeps a dangling chain for a run again, as for a disk not mounted).
+- **Kind:** known limitation.
+- **What the operator sees:** on kernel 6.8 or later the daemon waits for a disk taken out of a mergerfs pool's list
+  (through mergerfs's control file, still mounted) once it has seen the pool's mount list that disk in this boot, and
+  `history` and `restore` warn of such a disk as the daemon's pool-disks.json holds it. A disk already out of the list at
+  the daemon's first look after a reboot, or at its first start after the upgrade to 0.55.7, is in no record: the daemon
+  does not wait for it, and the commands do not warn of it. Meanwhile backups run on the pool without that disk, as the
+  pool's check judges the listed disks only: on a monitored pool the start's comparison takes that disk's files for
+  deleted, and the versions made while it is out lack them (`history` shows them deleted there); under Keep N Versions or
+  a size limit the older versions holding their last copies can be pruned meanwhile, so while the disk stays out longer
+  than those versions last, its unchanged files are in no version, with no line. Once the disk is listed again in a
+  monitored pool, the watcher sees it in the pool's list at its next look (a minute at most) and the job's next batch
+  compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). Reasoned
+  from the code; the comparison when the disk is listed again is run in the tests on a stand-in pool.
+- **Why:** the record is per boot, keyed by the mount ids a boot renews, so nothing the daemon keeps says the pool listed
+  a disk before its first look; a record kept across boots would hold disks taken out on purpose while the machine was
+  off (reasoned).
+- **Revisit when:** a disk out of a pool's list at boot goes unnoticed.
+- **Approved:** chief's decision, 2026-12-07 (Q51 (a)).
 
 ### A folder deleted and made again beside a run of failed opens is taken as there
 

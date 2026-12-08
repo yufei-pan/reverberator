@@ -4,14 +4,18 @@ runs fails that step before it deletes or commits anything, and a batch's copies
 here), so nothing more is written into the version. The folders are real, so "nothing lands on the root disk" is shown
 by nothing being copied, linked or committed after the drop.
 '''
+import json
 import os
+import stat
 import threading
 import time
 from collections import OrderedDict
 import pytest
 import reverberator as rv
 from tests.harness import (committed_versions, event_entry, latest_version, seed_monitor, wait_for_committed_count,
-	wait_until, write_committed_version, write_incomplete_version)
+	wait_until, write_committed_version, write_incomplete_version, write_rule)
+from tests.test_pool_record import daemon_start, read_record
+from tests.test_restore_sync import killed_at_its_sync, marker_of, restore
 from tests.vault_oracle import read_view
 
 pytestmark = pytest.mark.unit
@@ -497,9 +501,10 @@ def test_a_branch_taken_out_during_a_step_fails_it_with_the_records_text(job, fa
 
 
 def test_with_no_record_a_look_feeds_nothing_and_the_step_comparison_stays(job, fake_pool, monkeypatch):
-	# fails on 6cab34b (no POOL_BRANCHES): a command's process (history, restore) has no record, POOL_BRANCHES None, as only run_daemon()
-	# sets it: its looks at a pool neither feed nor ask one, so a disk taken out of the list between two looks is no problem there, and a
-	# step's guard keeps 0.55.6's comparison of the pool's list with its start's, the "during this step" text
+	# fails on 6cab34b (no POOL_BRANCHES): a look given no record (POOL_BRANCHES None, as in a command's process, where only run_daemon()
+	# sets it, and no record of its own handed to it) neither feeds nor asks one, so a disk taken out of the list between two such looks
+	# is no problem there, and a step's guard keeps 0.55.6's comparison of the pool's list with its start's, the "during this step" text.
+	# (A command hands its pool check a read-only record of the daemon's file instead: the tests of spec 4 below)
 	fresh = rv.POOL_BRANCHES
 	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
 	_, b = fake_pool.add(job.vault, ['a', 'b'])
@@ -565,3 +570,169 @@ def test_a_branch_listed_again_through_a_link_or_with_a_trailing_slash_is_the_sa
 	assert guard.problem() is None
 	assert rv.pool_problem(job.vault) is None
 	assert [branch for branch, _ in rv.pool_state(job.vault).ids] == [os.path.realpath(fake_pool.named('a')), b]
+
+
+# ---- spec 4 (round 0.55.9): history and restore read the daemon's pool-disks.json read-only (a PoolBranches of their own, never
+# POOL_BRANCHES, which only the daemon sets), and warn of a disk the pool's mount listed in this boot and lists no more
+
+def pooled_versions(job, fake_pool):
+	'''A vault on a pool of disks a and b holding two versions of keep (V1 modified it), and the job's rule file: (a, b), real paths.'''
+	write_rule(job)
+	a, b = fake_pool.add(job.vault, ['a', 'b'])
+	seed_monitor(job, {'keep': 'k0'})
+	assert backup(job)
+	with open(os.path.join(job.monitor, 'keep'), 'w', encoding='utf-8') as f:
+		f.write('k1')
+	assert backup(job, OrderedDict([event_entry(job, 'keep', 'modify')]))
+	return a, b
+
+
+def the_daemons_file(job, monkeypatch, disks):
+	'''
+	pool-disks.json in the state folder ($REVERB_STATE_DIR) as the daemon writes it: the record as its start sets it, a look at the
+	pool at job.vault listing disks, the writer thread's write awaited; then POOL_BRANCHES None, as a command's process has it.
+	The file's path.
+	'''
+	daemon_start()
+	assert rv.vault_disk_problem(job.vault) is None
+	pool = os.path.realpath(job.vault)
+	wait_until(lambda: (read_record() or {}).get('pools', {}).get(pool, {}).get('disks') == sorted(disks), timeout=5,
+		message='the daemon did not write its record of the pool')
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	return os.path.join(rv.state_dir_path(), rv.POOL_DISKS_FILE_NAME)
+
+
+def command_left_text(pool, branch):
+	'''A command's problem for branch, which the pool's mount listed and lists no more (PoolBranches.left_text(), read-only).'''
+	return f'disk {branch} left pool {os.path.realpath(pool)}, which no longer lists it (list it again, or mount the pool again if it left for good)'
+
+
+def file_state(path):
+	'''(bytes, mtime) of the file at path, None while there is none.'''
+	try:
+		found = os.stat(path)
+	except FileNotFoundError:
+		return None
+	with open(path, 'rb') as f:
+		return f.read(), found.st_mtime_ns
+
+
+def command(capsys, *argv):
+	'''run_command(argv) as a command's process runs it: (exit code, stdout, stderr); what came before is not its output.'''
+	capsys.readouterr()
+	code = rv.run_command(list(argv))
+	captured = capsys.readouterr()
+	return code, captured.out, captured.err
+
+
+def writer_threads():
+	return {thread for thread in threading.enumerate() if thread.name == 'pool-disks writer'}
+
+
+@pytest.mark.parametrize('shape', ['left', 'listed', 'other_boot', 'mounted_again', 'garbled', 'no_file'])
+def test_history_reads_the_daemons_record_of_the_pools_disks(job, fake_pool, monkeypatch, capsys, shape):
+	# FAILS: for 'left' and 'garbled'. 0.55.8's history has no record (POOL_BRANCHES is None in a command) and reads no file, so a disk
+	# out of the pool's list (FakePool.leave(): still mounted, which only the daemon's file tells), and a file it cannot read, are no
+	# problem: exit 0, no warning. Now 'left' warns with the command's text and exits 1, and 'garbled' warns that the file cannot be
+	# read, exit 1, no other stderr line. Pins: the pool listing the disk; a file of another boot, or for the pool's earlier mount
+	# (another mount id), holds nothing for this pool's mount; with no file nothing is told either. Each with no --state_dir (the
+	# state folder is $REVERB_STATE_DIR's): the file's bytes and mtime unchanged, no writer thread started, stdout only the rows,
+	# POOL_BRANCHES None after, as the command holds its record in a parameter, never the global
+	a, b = pooled_versions(job, fake_pool)
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	history = lambda: command(capsys, 'history', os.path.join(job.monitor, 'keep'), '--rule', job.rule_path)
+	code, rows, err = history()
+	assert (code, err) == (0, '') and 'V1' in rows and 'modified' in rows
+	path = os.path.join(rv.state_dir_path(), rv.POOL_DISKS_FILE_NAME)
+	if shape != 'no_file':
+		assert the_daemons_file(job, monkeypatch, [a, b]) == path
+	if shape == 'other_boot':
+		with open(path, encoding='utf-8') as f:
+			written = json.load(f)
+		with open(path, 'w', encoding='utf-8') as f:
+			json.dump({**written, 'boot_id': 'another boot'}, f)
+	elif shape == 'garbled':
+		with open(path, 'wb') as f:
+			f.write(b'not json')
+	elif shape == 'mounted_again':
+		fake_pool.mount(job.vault)
+	if shape != 'listed':
+		fake_pool.leave(job.vault, b)
+	before, writers = file_state(path), writer_threads()
+	code, out, err = history()
+	assert rv.POOL_BRANCHES is None
+	assert file_state(path) == before and writer_threads() == writers
+	assert out == rows
+	problem = {'left': command_left_text(job.vault, b),
+		'garbled': f"{path} cannot be read: Expecting value: line 1 column 1 (char 0), so a disk taken out of a pool's list cannot be told"}.get(shape)
+	if problem is None:
+		assert (code, err) == (0, '')
+	else:
+		assert (code, err) == (rv.EXIT_COMMAND_FAILED, f'Warning: {problem}: {job.job_vault} may be incomplete\n')
+
+
+def test_a_file_restore_with_a_disk_out_of_the_list_warns_once(job, fake_pool, monkeypatch, tmp_path, capsys):
+	# FAILS: 0.55.8's restore reads no record, so a disk out of the vault pool's list is no problem: exit 0, no warning. Now the warning
+	# once, exit 1, and the file restored as the version holds it (a file restore has no marker: what it met is copied). The state
+	# folder is the command's --state_dir, $REVERB_STATE_DIR naming another, so restore passes its own on
+	a, b = pooled_versions(job, fake_pool)
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	state = rv.state_dir_path()
+	the_daemons_file(job, monkeypatch, [a, b])
+	fake_pool.leave(job.vault, b)
+	monkeypatch.setenv('REVERB_STATE_DIR', str(tmp_path / 'elsewhere'))
+	out = tmp_path / 'out'
+	out.mkdir()
+	code, stdout, err = command(capsys, 'restore', '--version', '1', os.path.join(job.monitor, 'keep'), str(out), '--rule', job.rule_path,
+		'--state_dir', state)
+	warning = f'Warning: {command_left_text(job.vault, b)}: {job.job_vault} may be incomplete'
+	assert code == rv.EXIT_COMMAND_FAILED and err.count(warning) == 1 and err.startswith(warning), (stdout, err)
+	held = os.path.join(rv.list_versions(job.job_vault)[1].path, 'keep')
+	with open(out / 'keep', 'rb') as f:
+		assert f.read() == b'k1'
+	assert os.stat(out / 'keep').st_mtime_ns == os.stat(held).st_mtime_ns
+	assert rv.POOL_BRANCHES is None
+
+
+def test_a_held_recopy_with_a_disk_out_names_the_left_text(job, fake_pool, monkeypatch, tmp_path, capsys):
+	# FAILS: 0.55.8 says nothing of b. A run again of a restore killed before its sync copies everything again; with a disk out of the
+	# vault pool's list (the daemon's file its only witness) the walk may not meet what that disk holds, so the recopy is held, the
+	# target private, and its line names the problem, the command's text for the disk, in place of a missing disk or an fstab.
+	# 0.55.8 reads no file: it finishes the recopy, exit 0. Once the pool lists b again, the run again finishes
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	a, b = fake_pool.add(job.vault, ['a', 'b'])
+	target = killed_at_its_sync(job, tmp_path, capsys, monkeypatch)
+	the_daemons_file(job, monkeypatch, [a, b])
+	fake_pool.leave(job.vault, b)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0')
+	problem = command_left_text(job.vault, b)
+	assert code == rv.EXIT_COMMAND_FAILED and err.count(f'Warning: {problem}: {job.job_vault} may be incomplete') == 1, (stdout, err)
+	assert stdout.splitlines()[-1] == (f'What {target} holds is not known to be on disk, and the vault may be incomplete: {problem}. So '
+		f'entries this run did not meet may be missing: run the same restore again once that is fixed, which copies everything again. '
+		f'{rv.unfinished_note(target)}')
+	assert marker_of(target).get('recopy') == 'cut' and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+	assert rv.POOL_BRANCHES is None
+	fake_pool.come_back(job.vault, b)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+def test_a_garbled_record_off_a_pool_says_nothing(job, fake_pool, tmp_path, capsys):
+	# pin: the record is asked only of a vault on a pool, so off any pool (the fake mount table holds none) a file that cannot be read
+	# is no problem of the vault's: history and a file restore exit 0 with nothing on stderr, on 0.55.8 (which reads no file) and now
+	write_rule(job)
+	seed_monitor(job, {'keep': 'k0'})
+	assert backup(job)
+	os.makedirs(rv.state_dir_path(), exist_ok=True)
+	path = os.path.join(rv.state_dir_path(), rv.POOL_DISKS_FILE_NAME)
+	with open(path, 'wb') as f:
+		f.write(b'not json')
+	code, out, err = command(capsys, 'history', os.path.join(job.monitor, 'keep'), '--rule', job.rule_path)
+	assert (code, err) == (0, '') and 'V0' in out
+	dest = tmp_path / 'out'
+	dest.mkdir()
+	code, out, err = command(capsys, 'restore', '--version', '0', os.path.join(job.monitor, 'keep'), str(dest), '--rule', job.rule_path)
+	assert (code, err) == (0, ''), out
+	with open(dest / 'keep', 'rb') as f:
+		assert f.read() == b'k0'
