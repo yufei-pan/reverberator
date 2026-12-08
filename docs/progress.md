@@ -321,23 +321,7 @@ stops without a word goes against the goal.
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
-- Round 0.55.9's questions Q41 to Q59 are all answered or decided (Closed). Q60 below came from its VM session; the release
-  waits on none of them.
-- **Q60. A name the vault's filesystem cannot encode** (round 0.55.9's VM session, 2026-12-08, its step 6). On a vault of NTFS,
-  a name of bytes that are not UTF-8 is refused as unencodable: ntfs3 answers EINVAL, ntfs-3g EILSEQ (run in the test VM; vfat
-  and exFAT answer the same, and EINVAL for a colon, but they cannot be vaults, as they hold no symlinks). Today such a name fails
-  the job's attempt at every backup until it is renamed in the monitored tree: past 255 bytes at the vault's probe, as Q48 (a)
-  was approved ("one saying the vault cannot encode the name, EINVAL or EILSEQ, too, until the build's VM test shows what the
-  drivers it can make answer"), and at any length at the rename of its copy into place, as on 0.55.8 (read from the code, not
-  run). What the operator sees: `Job failed: ...` at each attempt naming the path, and no new versions of the job until the name
-  is renamed. No vault of the user's is on NTFS (chief's check, 2026-12-07).
-  - (a) Recommended: such a name is left out with its NOT BACKED UP line (the vault's filesystem cannot store the name), at the
-    probe and at its copy's rename, and the job goes on; on the user's words "Accept: leave it out, warn (Recommended)"
-    (2026-11-09), for an entry the vault cannot hold. Built in round 0.55.9's last fix wave if answered before it, otherwise a
-    deferred entry for the next round.
-  - (b) A known limitation: the attempt fails until the name is renamed, as built and as 0.55.8 does; an entry and a README line.
-  - What waits on it: nothing in the release (as built is what Q48 (a) approved). It narrows none of the user's words; (b) keeps
-    a job stopped where their 2026-11-09 pick left such entries out.
+- Round 0.55.9's questions (Q41 to Q60) are all answered or decided (Closed); its release waits on none of them.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -369,6 +353,12 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- Q60, a name the vault's filesystem cannot encode (round 0.55.9's VM session, 2026-12-08: on an NTFS vault a name of bytes that
+  are not UTF-8 is refused, ntfs3 with EINVAL, ntfs-3g with EILSEQ, and failed the job's attempt at every backup until renamed): (a),
+  such a name is left out with its NOT BACKED UP line (the vault's filesystem cannot store the name), at the vault's probe and at its
+  copy's rename, and the job goes on; built in round 0.55.9's last fix wave. The user's answer, Tue 2026-12-08 (through chief, a dialog
+  pick), "Leave it out, warn (Recommended)", offered with their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", and
+  with chief's check that no vault of theirs is on NTFS.
 - Q43, Q48, Q55 and Q56, the user's answers, Mon 2026-12-07 about 15:20 to 15:25 PST (their picks in chief's dialogs, each the
   recommended option, each question carrying the revised text of b63e342 in short, with chief's check that no vault of theirs is on
   such a filesystem or on a pool):
