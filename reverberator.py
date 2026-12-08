@@ -1316,6 +1316,9 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 WATCH_RESULT_OK = 'ok'
 WATCH_RESULT_INIT_FAILED = 'init_failed'
 WATCH_RESULT_SELF_DESTRUCT = 'self_destruct'
+# the monitored path leads to another folder than the one its root watch was set on (a disk mounted at it or again, a link
+# pointed elsewhere): watcher() takes it as a lost root, but for the line saying the root disappeared, as a folder is there
+WATCH_RESULT_ROOT_REPLACED = 'root_replaced'
 # an event queue overflow: nothing tells what the lost events did to the watches, so watcher() watches the tree afresh
 WATCH_RESULT_OVERFLOW = 'overflow'
 
@@ -3005,7 +3008,9 @@ class WatchNotes:
 #%% ---- Watcher ----
 def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,startup:JobStartup = None,job:JobControl = None,monitor_signature:str = None):
 	global GREEN_LIGHT
-	# main monitoring function to deal with one reverb. with a job, a failure stops only that job, and so does the job failing
+	# main monitoring function to deal with one reverb. with a job, a failure stops only that job, and so does the job failing.
+	# a root lost (unmounted, deleted, moved, or no longer the folder its watch was set on: watchFolder()'s look at each mount
+	# table) or an overflow starts a new watch of the folder at the path once it is there, which compares the whole tree
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
 	root_lost = False
 	# when the maximum delay counts from: a new watch after an overflow counts from the old watch's last take, or events
@@ -3040,20 +3045,32 @@ def watcher(monitor_fs_flag:threading.Event,monitor_path:str,to_process:ChangeEv
 				watcherTeeLogToTl(monitor_path,f'Watch init/loop failed for {monitor_path}',error=True)
 				job.fail(f'watching {monitor_path} failed')
 			return False
-		# the self_destruct event queued for it changes nothing in the vault: the next watch of the root compares it. so
-		# after an overflow: the next watch is a new instance, which takes the raised queue limit, and walks the tree
-		root_lost = result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_OVERFLOW)
+		# the self_destruct event queued for it changes nothing in the vault: the next watch of the root compares it, the
+		# folder now at the path for a root replaced. so after an overflow: the next watch is a new instance, which takes the
+		# raised queue limit, and walks the tree
+		root_lost = result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED, WATCH_RESULT_OVERFLOW)
 		if result != WATCH_RESULT_OVERFLOW:
 			clock[0] = None
 		if result == WATCH_RESULT_SELF_DESTRUCT:
 			watcherTeeLogToTl(monitor_path,f'Watch root disappeared for {monitor_path}; waiting for filesystem recovery',error=True)
-			if monitor_signature is not None:
-				# the flag stays set until the monitor sees the mount table change, which would let the wait pass at once
-				FS_SIGNATURE_MONITOR.invalidate(monitor_path, monitor_signature)
+		if result in (WATCH_RESULT_SELF_DESTRUCT, WATCH_RESULT_ROOT_REPLACED) and monitor_signature is not None:
+			# the flag stays set until the monitor sees the mount table change, which would let the wait pass at once; for a
+			# root replaced too, as the monitor hands the watcher a table before it checks the signatures, so a disk mounted at
+			# the path is checked before it is watched
+			FS_SIGNATURE_MONITOR.invalidate(monitor_path, monitor_signature)
 
 def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:threading.Lock,to_process_flag:threading.Event,irm:inotify_resource_manager,min_snapshot_delay_seconds:int=DEFAULT_SNAPSHOT_DELAY,max_shapshot_delay_seconds:int=DEFAULT_MAX_DELAY,skip_list:'SkipList' = None,watching:threading.Event = None,job:JobControl = None,root_returned:bool = False,clock:list = None):
 	'''
 	Watch monitor_path and queue its changes for the backuper until told to stop; returns a WATCH_RESULT_*.
+	The root watch follows an inode, not the path: a disk mounted over the monitored folder, or uncovered there, or a link
+	given as monitor_path pointed elsewhere, raises no event on it. So the device and inode of the folder the path leads to
+	(following a link, as the root watch does) are recorded right before the root watch is set, and each mount table the
+	filesystem monitor hands over is followed by one stat of the path, outside the lock the monitor hands it under, before
+	the inner mounts are followed and the read's events are handled: a path that leads to no folder any more (ENOENT,
+	ENOTDIR) returns WATCH_RESULT_SELF_DESTRUCT, and one that leads to another device or inode WATCH_RESULT_ROOT_REPLACED,
+	each after its warning, queuing the 'self_destruct' event as the root's own IN_UNMOUNT does; any other error of the
+	stat tells nothing, and the next table looks again. A root lost so is watched afresh by watcher(), which records the
+	folder then at the path and has it compared whole (root_returned).
 	clock is a one-item list holding the monotonic time the maximum delay counts from: None starts it now; it moves at
 	each take, so watcher() can hand it to the watch it starts after an overflow.
 	'''
@@ -3373,6 +3390,19 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),not is_root,'full_scan' if is_root else 'scan',path,None))
 			queued += 1
 		return queued
+	def root_difference() -> 'str | None':
+		'''
+		Whether monitor_path still leads to the folder its root watch was set on (root_id, recorded before the watch), by one
+		stat following a link, as the watch does: None when it does, and for an error that tells nothing (EIO, EACCES: the
+		next table looks again, and the batches meet a root that cannot be read); 'gone' when the path leads to no folder
+		(ENOENT, ENOTDIR); 'another device and inode' when it leads to another (a disk mounted there or again, one
+		unmounted, lazily too, a link pointed elsewhere, a folder made again).
+		'''
+		try:
+			st = os.stat(monitor_path)
+		except OSError as e:
+			return 'gone' if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
+		return None if (st.st_dev, st.st_ino) == root_id else 'another device and inode'
 	newDirWDs = set()
 	# the folders of newDirWDs whose discarded events were logged: one line per folder until a take clears both, as one
 	# busy new folder (a test run's traces) wrote hundreds of thousands of lines
@@ -3416,6 +3446,15 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	removal_cap = max((irm.max_queued_events if irm.max_queued_events > 0 else 16384) // 2, 1)
 	with irm, inotify_simple.INotify() as inotify_obj, FS_SIGNATURE_MONITOR.subscription(store_mount_table):
 		job_name = None if job is None else job.job_name
+		# the folder the root watch is set on, for root_difference(): before the watch, not after, so a mount landing between
+		# the two shows as a difference at the next table (one more watch afresh), never as a match over a watch on the folder
+		# below it
+		try:
+			st = os.stat(monitor_path)
+		except OSError:
+			watcherTeeLogToTl(monitor_path,f'Failed to initialize folder watchers for {monitor_path}',error=True)
+			return WATCH_RESULT_INIT_FAILED
+		root_id = (st.st_dev, st.st_ino)
 		mainWatchDescriptor = initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched)
 		if mainWatchDescriptor == -1:
 			watcherTeeLogToTl(monitor_path,f'Failed to initialize folder watchers for {monitor_path}',error=True)
@@ -3452,9 +3491,19 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					clock[0] = lastProcessTime
 			with mount_table_lock:
 				mount_table, latest_mount_table[0] = latest_mount_table[0], None
-			if mount_table is not None and follow_inner_mounts(inotify_obj,monitor_path,mount_table,inner_mounts,pool_seen,wdDic,irm,watch_flags,to_process,to_process_lock,skip_list,job_name,unwatched,found=notes.found,forget=notes.forget):
-				# like an event, so the backuper waits for the tree to settle before comparing the folders
-				lastReadTime = time.monotonic()
+			if mount_table is not None:
+				# out of the lock, which the monitor's thread takes to hand a table over: a stat of a folder that hangs would hold
+				# every job's flags there. before the inner mounts and the read's events, which a root lost drops with this
+				# instance, as the root's own IN_UNMOUNT does: the full comparison of the next watch covers them
+				difference = root_difference()
+				if difference is not None:
+					watcherTeeLogToTl(monitor_path,f'The monitored folder {monitor_path} is no longer the folder its watch was set on ({difference}): watching it afresh',warning=True)
+					# not the events' monTime and isDir, set only below
+					append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'self_destruct',monitor_path,None))
+					return WATCH_RESULT_SELF_DESTRUCT if difference == 'gone' else WATCH_RESULT_ROOT_REPLACED
+				if follow_inner_mounts(inotify_obj,monitor_path,mount_table,inner_mounts,pool_seen,wdDic,irm,watch_flags,to_process,to_process_lock,skip_list,job_name,unwatched,found=notes.found,forget=notes.forget):
+					# like an event, so the backuper waits for the tree to settle before comparing the folders
+					lastReadTime = time.monotonic()
 			if taken and unwatched and retry_unwatched():
 				# its scans too, as the inner mounts' above: the backuper waits for the tree to settle before comparing them
 				lastReadTime = time.monotonic()
@@ -3726,7 +3775,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				to_process.pending_move_outs = unpaired
 	return WATCH_RESULT_OK
 
-def watcherTeeLogToTl(monitor_path:str,message:str,error=False,ok=False):
+def watcherTeeLogToTl(monitor_path:str,message:str,error=False,ok=False,warning=False):
 	global tl
 	global DEBUG
 	# the whole line is cut once, so that its notice counts every byte left out
@@ -3735,6 +3784,9 @@ def watcherTeeLogToTl(monitor_path:str,message:str,error=False,ok=False):
 		tl.teeerror(message,callerStackDepth=4)
 	elif ok:
 		tl.teeok(message,callerStackDepth=4)
+	elif warning:
+		# Tee_Logger before 6.42 has no teewarning
+		getattr(tl,'teewarning',tl.teeprint)(message,callerStackDepth=4)
 	elif DEBUG:
 		tl.teeprint(message,callerStackDepth=4)
 	else:

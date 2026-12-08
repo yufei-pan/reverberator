@@ -136,13 +136,15 @@ def test_backuper_marks_committed_and_stops_with_its_job(job, poll_fast):
 
 
 @pytest.mark.unit
-def test_watch_folder_stops_with_its_job(monkeypatch, poll_fast):
+def test_watch_folder_stops_with_its_job(monkeypatch, poll_fast, tmp_path):
+	reads = []
 	class FakeINotify:
 		def __enter__(self):
 			return self
 		def __exit__(self, *args):
 			return False
 		def read(self, timeout=None):
+			reads.append(timeout)
 			time.sleep(timeout / 1000)
 			return []
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
@@ -150,9 +152,13 @@ def test_watch_folder_stops_with_its_job(monkeypatch, poll_fast):
 	control = rv.JobControl('j')
 	control.start_attempt()
 	result = []
-	thread = threading.Thread(target=lambda: result.append(rv.watchFolder('/monitor', rv.ChangeEventQueue('/monitor'),
+	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
+	monitor = str(tmp_path)
+	thread = threading.Thread(target=lambda: result.append(rv.watchFolder(monitor, rv.ChangeEventQueue(monitor),
 		threading.Lock(), threading.Event(), rv.inotify_resource_manager(), job=control)), daemon=True)
 	thread.start()
+	# its loop runs before the job fails
+	wait_until(lambda: reads, timeout=5, message='the watcher never read')
 	control.fail('backuper failed')
 	thread.join(timeout=2)
 	assert not thread.is_alive() and result == [rv.WATCH_RESULT_OK] and rv.GREEN_LIGHT.is_set()
@@ -719,7 +725,7 @@ def test_job_attempt_starter_passes_the_backuper_keywords(monkeypatch):
 
 
 @pytest.mark.unit
-def test_ignored_and_unknown_watch_events_log_quietly(monkeypatch, poll_fast):
+def test_ignored_and_unknown_watch_events_log_quietly(monkeypatch, poll_fast, tmp_path):
 	flags = rv.inotify_simple.flags
 	class FakeEvent:
 		def __init__(self, wd, mask, name=''):
@@ -744,8 +750,12 @@ def test_ignored_and_unknown_watch_events_log_quietly(monkeypatch, poll_fast):
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
 	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda *args, **kwargs: 42)
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, error=False, ok=False: logged.append(message))
-	rv.watchFolder('/monitor', rv.ChangeEventQueue('/monitor'), threading.Lock(), threading.Event(), rv.inotify_resource_manager())
+	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
+	monitor = str(tmp_path)
+	rv.watchFolder(monitor, rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event(), rv.inotify_resource_manager())
 	rv.GREEN_LIGHT.set()
+	# its loop read the events, then the read that stops it
+	assert FakeINotify.reads == 2
 	assert not any('Event name not found' in message for message in logged)
 	unknown = [message for message in logged if 'not found' in message]
 	assert unknown and '{' not in unknown[0]
@@ -771,22 +781,26 @@ def _fake_inotify_with(events_first, monkeypatch):
 			pass
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
 	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda *args, **kwargs: 42)
-	return flags
+	return FakeINotify
 
 
 @pytest.mark.unit
-def test_delete_self_for_an_unmapped_watch_does_not_decrement(monkeypatch, poll_fast):
+def test_delete_self_for_an_unmapped_watch_does_not_decrement(monkeypatch, poll_fast, tmp_path):
 	class FakeEvent:
 		def __init__(self, wd, mask):
 			self.wd, self.mask, self.cookie, self.name = wd, mask, 0, ''
 	flags = rv.inotify_simple.flags
-	_fake_inotify_with([FakeEvent(77, flags.DELETE_SELF)], monkeypatch)
+	fake = _fake_inotify_with([FakeEvent(77, flags.DELETE_SELF)], monkeypatch)
 	irm = rv.inotify_resource_manager()
 	decreased = []
 	monkeypatch.setattr(irm, 'decreaseUserWatches', lambda count=1: decreased.append(count))
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda *args, **kwargs: None)
-	rv.watchFolder('/monitor', rv.ChangeEventQueue('/monitor'), threading.Lock(), threading.Event(), irm)
+	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
+	monitor = str(tmp_path)
+	rv.watchFolder(monitor, rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event(), irm)
 	rv.GREEN_LIGHT.set()
+	# its loop read the DELETE_SELF, then the read that stops it
+	assert fake.reads == 2
 	# the watcher releases its own count (0 here) on exit; a DELETE_SELF decrement would be 1
 	assert 1 not in decreased
 
@@ -890,7 +904,7 @@ def test_firewatcher_patterns_ignore_markers_in_file_names(prefix):
 
 @pytest.mark.unit
 @pytest.mark.parametrize('debug', [False, True])
-def test_unmount_of_an_already_removed_watch_logs_only_in_debug(monkeypatch, poll_fast, debug):
+def test_unmount_of_an_already_removed_watch_logs_only_in_debug(monkeypatch, poll_fast, debug, tmp_path):
 	# follow_inner_mounts removed the unmounted disk's watches before their IN_UNMOUNT events were read: one per folder
 	flags = rv.inotify_simple.flags
 	class FakeEvent:
@@ -917,8 +931,12 @@ def test_unmount_of_an_already_removed_watch_logs_only_in_debug(monkeypatch, pol
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
 	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda *args, **kwargs: 42)
 	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, error=False, ok=False: logged.append(message))
-	rv.watchFolder('/monitor', rv.ChangeEventQueue('/monitor'), threading.Lock(), threading.Event(), rv.inotify_resource_manager())
+	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
+	monitor = str(tmp_path)
+	rv.watchFolder(monitor, rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event(), rv.inotify_resource_manager())
 	rv.GREEN_LIGHT.set()
+	# its loop read the unmounts, then the read that stops it
+	assert FakeINotify.reads == 2
 	assert len([message for message in logged if 'unmount event' in message]) == (3 if debug else 0)
 
 

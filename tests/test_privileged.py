@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 import pytest
 import reverberator as rv
 from tests.harness import JobPaths, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor
@@ -365,3 +366,228 @@ def test_the_vaults_answer_to_a_long_name_on_each_filesystem(tmp_path):
 			answered.append(filesystem)
 	assert not_mounted == [], f'not made or mounted: {not_mounted}'
 	assert [filesystem for filesystem in ('ext4', 'f2fs', 'xfs', 'vfat') if filesystem not in answered] == []
+
+
+# ---- round 0.55.9, spec section 14 (Task 9): a monitored folder that is itself the mount point of a disk mounted outside fstab, with an N/A
+# signature: an ext4 loop mounted there by hand, or a real mergerfs pool over two ext4 loops mounted there. The VM gate's (Task 21), each run on
+# 0.55.8 first. The job's two threads run as the daemon starts them, through run_job() (tests/test_inotify.py's _a_supervised_job()), the retry
+# shortened to 2 s and the minimum snapshot delay 5 s, so the batch a mount's look queues comes after the mount. The mount's mountinfo id and
+# device are printed as Q41 lines before each unmount and after each mount: where they come back changed, the batch after the mount fails its
+# attempt on 0.55.8 too, which is then not blind, and the lines say so
+
+# the minimum snapshot delay and the first retry of these tests, in seconds (above)
+Q41_DELAY, Q41_RETRY = 5, 2
+NEEDS_POOL = pytest.mark.skipif(not shutil.which('mergerfs') or not shutil.which('fusermount3') or not os.path.exists('/dev/fuse'),
+	reason='needs mergerfs, fusermount3 and /dev/fuse')
+Q41_KINDS = ['ext4', pytest.param('pool', marks=NEEDS_POOL)]
+needs_ext4 = pytest.mark.skipif(not shutil.which('mkfs.ext4'), reason='needs mkfs.ext4')
+
+
+def q41(*parts):
+	print('Q41', *parts, file=sys.__stdout__, flush=True)
+
+
+class MonitoredMount:
+	"""
+	The folder <base>/m, the mount point of a disk mounted by hand (no fstab line), mounted at the start: kind 'ext4', an ext4 loop image;
+	'pool', a mergerfs pool over two ext4 loops mounted at <base>/d1 and <base>/d2. mount() and unmount() (lazy too) put it there and take
+	it away, each printing the mount's id and device (fingerprint()) and returning them; close() takes everything down and removes the
+	images.
+	"""
+	def __init__(self, base, kind):
+		self.kind, self.point = kind, os.path.join(base, 'm')
+		self.images, self.disks = [], []
+		os.makedirs(self.point)
+		for name in (['disk'] if kind == 'ext4' else ['d1', 'd2']):
+			image = os.path.join(base, f'{name}.img')
+			with open(image, 'wb') as f:
+				f.truncate(64 * MIB)
+			subprocess.run([*MKFS['ext4'], image], check=True, stdout=subprocess.DEVNULL)
+			self.images.append(image)
+			if kind == 'pool':
+				disk = os.path.join(base, name)
+				os.makedirs(disk)
+				subprocess.run(['mount', '-t', 'ext4', '-o', 'loop', image, disk], check=True)
+				self.disks.append(disk)
+		self.mount()
+
+	def fingerprint(self):
+		"""The mount id and device mountinfo gives the topmost mount at the point, or None (the test paths need no unescaping)."""
+		found = None
+		with open('/proc/self/mountinfo', encoding='utf-8') as f:
+			for line in f:
+				fields = line.split()
+				if fields[4] == self.point:
+					found = (fields[0], fields[2])
+		return found
+
+	def mount(self):
+		if self.kind == 'ext4':
+			subprocess.run(['mount', '-t', 'ext4', '-o', 'loop', self.images[0], self.point], check=True)
+		else:
+			subprocess.run(['mergerfs', ':'.join(self.disks), self.point, '-o', MERGERFS_OPTIONS], check=True)
+		fingerprint = self.fingerprint()
+		q41(self.kind, 'mounted: mount id and device', fingerprint)
+		return fingerprint
+
+	def unmount(self, lazy=False):
+		fingerprint = self.fingerprint()
+		q41(self.kind, 'before the', 'lazy unmount' if lazy else 'unmount', ': mount id and device', fingerprint)
+		if self.kind == 'ext4':
+			subprocess.run(['umount', *(['-l'] if lazy else []), self.point], check=True)
+		else:
+			subprocess.run(['fusermount3', '-u', *(['-z'] if lazy else []), self.point], check=True)
+		return fingerprint
+
+	def close(self):
+		# lazily: a pool's mergerfs, detached with a file still open, lets its disks go only once it has ended
+		if self.fingerprint() is not None:
+			self.unmount(lazy=True)
+		for disk in self.disks:
+			subprocess.run(['umount', '-l', disk], check=False)
+		for image in self.images:
+			with contextlib.suppress(FileNotFoundError):
+				os.remove(image)
+
+
+def mount_point_job(base, monitor):
+	"""A job whose monitored folder is monitor and whose vault is <base>/vault, off the monitored disk."""
+	vault = os.path.join(base, 'vault')
+	os.makedirs(vault)
+	return JobPaths(base, monitor, vault, 'job', os.path.join(vault, 'job'), os.path.join(base, 'rule.tsv'))
+
+
+def backups_ended(monkeypatch):
+	"""A list that gets one item for each rv.do_backup() call that returns or raises from now on."""
+	ended = []
+	real = rv.do_backup
+	def do_backup(*args, **kwargs):
+		try:
+			return real(*args, **kwargs)
+		finally:
+			ended.append(None)
+	monkeypatch.setattr(rv, 'do_backup', do_backup)
+	return ended
+
+
+def in_the_newest_version(job, *rels):
+	versions = committed_versions(job)
+	return bool(versions) and all(os.path.lexists(os.path.join(versions[-1], rel)) for rel in rels)
+
+
+@needs_ext4
+@pytest.mark.parametrize('kind', Q41_KINDS)
+def test_a_monitored_mount_point_mounted_again_is_backed_up_with_no_restart(tmp_path, poll_fast, monkeypatch, kind):
+	# FAILS: spec section 14's VM test 1. The monitored folder is unmounted, then mounted again once the watcher watches the bare folder under
+	# it (its second 'Adding watch for'): the watcher looks at the table the mount brings, finds another device and inode than the bare
+	# folder's, and watches the disk afresh, so a file written after the batch that follows the mount has ended is in a version within a
+	# minute, with no restart; an attempt fails only where the mount's logged id or device came back changed. 0.55.8, with them unchanged
+	# (the kernel hands out the lowest free mount id and loop device again), fails no attempt and keeps watching the bare folder the disk
+	# hides: that file is in no version after three minutes. Where they changed (a pool's FUSE device is new at each mount), 0.55.8 fails the
+	# batch after the mount too and watches the disk at its next attempt: not blind, as the Q41 lines show
+	from tests.test_inotify import _a_supervised_job
+	disk = MonitoredMount(str(tmp_path), kind)
+	try:
+		job = mount_point_job(str(tmp_path), disk.point)
+		seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
+		ended = backups_ended(monkeypatch)
+		with _a_supervised_job(job, monkeypatch, min_snapshot_delay_seconds=Q41_DELAY, retry_seconds=Q41_RETRY) as run:
+			before = disk.unmount()
+			wait_until(lambda: len(run.watcher_said('Adding watch for ')) == 2, timeout=10, message='the bare folder under the mount point is not watched')
+			after = disk.mount()
+			count = len(ended)
+			wait_until(lambda: len(ended) > count, timeout=60, message='no batch after the mount')
+			write(os.path.join(disk.point, 'late.txt'), 'written after the mount')
+			started = time.monotonic()
+			wait_until(lambda: in_the_newest_version(job, 'late.txt', 'a.txt', 'd/x.txt'), timeout=180,
+				message='the file written after the mount is in no version after three minutes')
+			took = time.monotonic() - started
+			q41(kind, 'the file written after the mount is in a version after', f'{took:.1f} s; attempts', run.attempts)
+			assert took <= 60
+			assert run.attempts == ([1] if after == before else [1, 2])
+	finally:
+		disk.close()
+
+
+@needs_ext4
+@pytest.mark.parametrize('kind', Q41_KINDS)
+def test_a_monitored_mount_point_out_past_the_retry_is_compared_whole_when_back(tmp_path, poll_fast, monkeypatch, kind):
+	# FAILS: spec section 14's VM test 2. Unmounted past the retry: the batch after the unmount fails the attempt, and the retry over the bare
+	# folder commits the empty version (Q38's, approved), as on 0.55.8. Mounted again: the watcher looks at the table the mount brings and
+	# watches the disk afresh, the next batch fails that attempt (the mount differs from the bare folder's), and the next attempt's version
+	# holds every file again and one written after the mount, within a minute, with no restart. On 0.55.8 the retry's watcher stays on the
+	# bare folder the disk hides: nothing written after the mount is backed up within three minutes
+	from tests.test_inotify import _a_supervised_job
+	disk = MonitoredMount(str(tmp_path), kind)
+	try:
+		job = mount_point_job(str(tmp_path), disk.point)
+		seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
+		with _a_supervised_job(job, monkeypatch, min_snapshot_delay_seconds=Q41_DELAY, retry_seconds=Q41_RETRY) as run:
+			disk.unmount()
+			wait_until(lambda: len(run.attempts) == 2, timeout=30, message='the batch after the unmount did not fail the attempt')
+			wait_until(lambda: len(committed_versions(job)) == 2 and not in_the_newest_version(job, 'a.txt'), timeout=30,
+				message='the retry over the bare folder committed no empty version')
+			disk.mount()
+			write(os.path.join(disk.point, 'late.txt'), 'written after the mount')
+			started = time.monotonic()
+			wait_until(lambda: in_the_newest_version(job, 'a.txt', 'd/x.txt', 'late.txt'), timeout=180,
+				message='nothing written after the mount is in a version after three minutes')
+			took = time.monotonic() - started
+			q41(kind, 'every file and the one written after the mount are in a version after', f'{took:.1f} s; attempts', run.attempts)
+			assert took <= 60
+			assert run.attempts == [1, 2, 3]
+	finally:
+		disk.close()
+
+
+@needs_ext4
+@pytest.mark.parametrize('kind', Q41_KINDS)
+def test_a_lazy_unmount_of_the_monitored_mount_point_fails_the_next_batch(tmp_path, poll_fast, monkeypatch, kind):
+	# FAILS: spec section 14's VM test 3. A lazy unmount with a file on the disk held open read-only and nothing under the disk changed, so
+	# no IN_UNMOUNT comes while it is held: the watcher looks at the table the detach brings, finds the bare folder there and watches it
+	# afresh, and the job's next batch fails the attempt (the monitored filesystem changed under it) within the minimum snapshot delay and a
+	# few seconds. 0.55.8 does not until that file is let go (a write under the detached disk would reach its old root watch and fail its
+	# batch, so none is made)
+	from tests.test_inotify import _a_supervised_job
+	disk = MonitoredMount(str(tmp_path), kind)
+	held = None
+	try:
+		job = mount_point_job(str(tmp_path), disk.point)
+		seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
+		with _a_supervised_job(job, monkeypatch, min_snapshot_delay_seconds=Q41_DELAY, retry_seconds=Q41_RETRY) as run:
+			held = open(os.path.join(disk.point, 'a.txt'), 'rb')
+			disk.unmount(lazy=True)
+			started = time.monotonic()
+			wait_until(lambda: len(run.attempts) >= 2, timeout=60, message='no failed attempt while a file on the detached disk is held open')
+			took = time.monotonic() - started
+			q41(kind, 'the attempt failed', f'{took:.1f} s after the lazy unmount')
+			assert took <= Q41_DELAY + 10
+			assert (f'Job failed: the monitored filesystem changed under {disk.point}', 'error') in run.backuper_lines
+	finally:
+		if held is not None:
+			held.close()
+		disk.close()
+
+
+@needs_ext4
+@NEEDS_POOL
+def test_a_mergerfs_root_keeps_its_device_and_inode_across_tables(tmp_path, poll_fast, monkeypatch):
+	# FAILS: spec section 14's VM test 4, the pool alone (the container's idle job): a mergerfs root's device and inode stay the same across
+	# tables, so over three monitor passes one stat of the monitored folder a table, no difference, no second watch and no full comparison.
+	# The stat count is new: 0.55.8 stats nothing after its start, and passes the rest
+	from tests.test_inotify import _a_supervised_job, _passes, _root_looks
+	disk = MonitoredMount(str(tmp_path), 'pool')
+	try:
+		job = mount_point_job(str(tmp_path), disk.point)
+		seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
+		with _a_supervised_job(job, monkeypatch, min_snapshot_delay_seconds=Q41_DELAY, retry_seconds=Q41_RETRY) as run:
+			seen = _root_looks(job, monkeypatch)
+			for _ in range(3):
+				_passes(seen, 1)
+				root = os.stat(disk.point)
+				q41('pool root: device and inode', root.st_dev, root.st_ino)
+			assert seen.count('table') >= 3 and seen == ['stat', 'table'] * seen.count('table'), seen
+			assert run.watcher_said('The monitored folder ') == [] and len(run.watcher_said('Adding watch for ')) == 1
+			assert run.full_comparisons() == 0 and run.attempts == [1]
+	finally:
+		disk.close()

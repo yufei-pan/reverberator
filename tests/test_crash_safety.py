@@ -79,8 +79,9 @@ def test_watcher_clears_green_light_when_watchfolder_fails(tmp_path, monkeypatch
 	assert not rv.GREEN_LIGHT.is_set()
 
 
-def test_watchfolder_reports_self_destruct_without_clearing_green_light(monkeypatch):
+def test_watchfolder_reports_self_destruct_without_clearing_green_light(monkeypatch, tmp_path):
 	rv.GREEN_LIGHT.set()
+	reads = []
 
 	class FakeEvent:
 		def __init__(self, wd, mask):
@@ -97,17 +98,21 @@ def test_watchfolder_reports_self_destruct_without_clearing_green_light(monkeypa
 			return False
 
 		def read(self, timeout=None):
+			reads.append(timeout)
 			return [FakeEvent(42, rv.inotify_simple.flags.UNMOUNT)]
 
 	monkeypatch.setattr(rv.inotify_simple, 'INotify', FakeINotify)
 	monkeypatch.setattr(rv, 'initializeFolderWatchers', lambda *a, **k: 42)
+	# a folder that is there: the watcher records the folder its root watch is set on before the (stubbed) walk
+	monitor = str(tmp_path)
 	result = rv.watchFolder(
-		'/monitor',
-		rv.ChangeEventQueue('/monitor'),
+		monitor,
+		rv.ChangeEventQueue(monitor),
 		threading.Lock(),
 		threading.Event(),
 		rv.inotify_resource_manager(),
 	)
+	assert len(reads) == 1
 	assert result == 'self_destruct'
 	assert rv.GREEN_LIGHT.is_set()
 
