@@ -1,3 +1,4 @@
+import errno
 import io
 import os
 import re
@@ -237,6 +238,79 @@ def test_restore_refuses_an_existing_destination_name(job, tmp_path, capsys):
 	os.symlink('nowhere', os.path.join(out, 'a.txt'))
 	assert restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '1')[0] == rv.EXIT_USAGE
 	assert tree(out) == {'a.txt': ('->', 'nowhere')}
+
+
+def test_a_name_only_a_cache_holds_is_not_taken_for_the_target(job, tmp_path, monkeypatch, capsys):
+	# FAILS: 0.55.8 exits 2 (<target> already exists): check_target() took os.path.lexists(), which the kernel's FUSE name cache
+	# answers on a mergerfs pool for its cache times after the folder went (spec §13), for the target being there. Here
+	# os.path.lexists answers true for the absent target until the restore's mkdir, and there_now(), the look the kernel takes to
+	# the filesystem, stands in to answer false for it, so a container whose seccomp blocks statx cannot fail it (the wiring)
+	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b'})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	made, asked = [], []
+	lexists, mkdir = os.path.lexists, os.mkdir
+
+	def cached(path):
+		# the cache's answer, until the restore's own mkdir looks the name up again
+		return True if os.fspath(path) == target and not made else lexists(path)
+
+	def making(path, *args, **kwargs):
+		if os.fspath(path) == target:
+			made.append(path)
+		return mkdir(path, *args, **kwargs)
+
+	def fresh(path):
+		if path == target:
+			asked.append(path)
+			return False
+		return lexists(path)
+	monkeypatch.setattr(os.path, 'lexists', cached)
+	monkeypatch.setattr(os, 'mkdir', making)
+	monkeypatch.setattr(rv, 'there_now', fresh, raising=False)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert asked and made == [target]
+	assert tree(target) == {'a.txt': 'a', 'sub/': None, 'sub/b.txt': 'b'}
+
+
+def test_a_marker_its_open_no_longer_finds_is_no_marker(tmp_path, monkeypatch):
+	# FAILS: 0.55.8 raises '<marker> cannot be read as a restore marker: [Errno 2] ...': its lstat found the marker, as the kernel's
+	# FUSE name cache can show one gone on a mergerfs pool (spec §13), and its open, which goes to the filesystem, did not. Here
+	# os.open answers FileNotFoundError, then NotADirectoryError, for the marker: no marker, as its lstat finding none is; any other
+	# error at the open is still the refusal
+	target = tmp_path / 'target'
+	target.mkdir()
+	os.chmod(target, 0o700)
+	class Version:
+		name = 'v0'
+	rv.write_restore_marker(str(target), 'job', 'proj', Version)
+	marker = os.path.join(str(target), rv.RESTORE_MARKER_NAME)
+	assert rv.read_restore_marker(str(target)) == {'job': 'job', 'path': 'proj', 'version': 'v0'}
+	opened, failing = [], []
+	real_open = os.open
+
+	def opening(path, *args, **kwargs):
+		if os.fspath(path) == marker and failing:
+			opened.append(failing[0])
+			raise failing[0]
+		return real_open(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', opening)
+	failing.append(FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), marker))
+	assert rv.read_restore_marker(str(target)) is None
+	# under the lock, the run whose output it was finished meanwhile
+	with pytest.raises(rv.CommandError, match='no longer holds an unfinished restore'):
+		rv.held_marker(str(target), 'job', 'proj', Version)
+	with pytest.raises(rv.CommandError, match='holds no unfinished restore to keep'):
+		rv.held_marker(str(target), 'job', 'proj', Version, accept=True)
+	failing[:] = [NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), marker)]
+	assert rv.read_restore_marker(str(target)) is None
+	failing[:] = [OSError(errno.EIO, os.strerror(errno.EIO), marker)]
+	with pytest.raises(rv.CommandError, match='cannot be read as a restore marker: .*Input/output error'):
+		rv.read_restore_marker(str(target))
+	assert len(opened) == 5 and os.path.lexists(marker)
 
 
 def test_restore_refuses_destination_inside_vault(job, tmp_path, capsys):

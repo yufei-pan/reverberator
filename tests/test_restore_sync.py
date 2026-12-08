@@ -4043,3 +4043,77 @@ def test_a_real_pool_listing_a_branch_whose_folder_is_gone(job, tmp_path, capsys
 		assert (code, err) == (0, ''), stdout
 		assert 'FAILED' not in stdout
 		assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+# spec §13 on a real mergerfs (the test VM, as its probe ran it): a run again at once after a restore that failed as its disk went. The pool
+# creates by ff (first found), so a pool of b, listed first, and a, holding out (a_real_pool keeps the order given), puts the claim's
+# mkdir, the marker and every copy on b, and b removed at the first copy fails the run every time (under pfrd the folder can land on a,
+# and the run finishes). Its name and attribute caches at 5 s outlast the failed run (about 0.1 to 0.3 s in the VM, with room on a
+# loaded one), where the default 1 s is a race
+CACHED_FF_OPTIONS = MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=ff') + ',cache.entry=5,cache.attr=5'
+
+
+def failed_as_its_first_disk_went(job, tmp_path, capsys, monkeypatch, pool, branch_a, branch_b, before=None):
+	'''
+	The failed run of spec §13's VM tests: a folder restore of proj into out on pool, b removed as its first copy starts (before(target)
+	run just before). The target, whose name the kernel's cache still shows, on neither disk.
+	'''
+	out = os.path.join(pool, 'out')
+	target = os.path.join(out, 'proj')
+
+	def removing():
+		if before is not None:
+			before(target)
+		shutil.rmtree(branch_b)
+	ran = at_the_first_copy(monkeypatch, removing)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout + err
+	assert os.path.lexists(target) and not os.path.lexists(branch_a / 'out' / 'proj') and not os.path.lexists(branch_b), stdout
+	return target
+
+
+def restored_whole(job, target):
+	'''Every file of proj at target as the monitored folder holds it, and no marker.'''
+	for rel in FILES:
+		with open(os.path.join(os.path.dirname(target), rel), 'rb') as f, open(os.path.join(job.monitor, rel), 'rb') as g:
+			if f.read() != g.read():
+				return False
+	return not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_run_again_at_once_after_a_failed_restore_on_a_real_pool_is_not_refused(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 0.55.8 exits 2 at the run again, '<target> already exists: restore into another folder, or move it out of the way first':
+	# its check_target() looked with an lstat, which the kernel answers from its FUSE name cache for the pool's cache times, so it saw
+	# the failed run's folder, gone with b. there_now()'s statx goes to mergerfs, which finds none: the run again makes its folder on a
+	# and finishes
+	backed_up(job)
+	branch_a, branch_b = tmp_path / 'a', tmp_path / 'b'
+	os.makedirs(branch_a / 'out')
+	branch_b.mkdir()
+	with a_real_pool(tmp_path, [branch_b, branch_a], CACHED_FF_OPTIONS) as pool:
+		target = failed_as_its_first_disk_went(job, tmp_path, capsys, monkeypatch, pool, branch_a, branch_b)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0')
+		assert (code, err) == (0, ''), stdout
+		assert 'FAILED' not in stdout and restored_whole(job, target), stdout
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_run_again_whose_marker_only_the_cache_holds_is_not_refused(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 0.55.8 exits 2 at the run again, '<marker> cannot be read as a restore marker: [Errno 2] ...': the failed run's copy hook
+	# lstats the marker just before b goes, as a resumed run's look at it does, so the run again's lstat finds it in the kernel's
+	# cache, and its open, which goes to mergerfs, finds none. read_restore_marker() takes that for no marker, and there_now() finds no
+	# folder: the run again makes its folder afresh on a and finishes. The pool of the test above
+	backed_up(job)
+	branch_a, branch_b = tmp_path / 'a', tmp_path / 'b'
+	os.makedirs(branch_a / 'out')
+	branch_b.mkdir()
+	with a_real_pool(tmp_path, [branch_b, branch_a], CACHED_FF_OPTIONS) as pool:
+		target = failed_as_its_first_disk_went(job, tmp_path, capsys, monkeypatch, pool, branch_a, branch_b,
+			lambda target: os.lstat(os.path.join(target, rv.RESTORE_MARKER_NAME)))
+		assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0')
+		assert (code, err) == (0, ''), stdout
+		assert 'FAILED' not in stdout and restored_whole(job, target), stdout

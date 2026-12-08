@@ -4666,6 +4666,8 @@ def current_mount_table() -> list:
 AT_FDCWD = -100
 STATX_MNT_ID_UNIQUE = 0x4000
 STATX_NLINK = 0x4
+# the type: a mask that asks for something, as FUSE answers a statx asking for nothing from its cache, AT_STATX_FORCE_SYNC or not
+STATX_TYPE = 0x1
 AT_SYMLINK_NOFOLLOW = 0x100
 AT_EMPTY_PATH = 0x1000
 AT_STATX_FORCE_SYNC = 0x2000
@@ -4777,6 +4779,27 @@ def links_now(path:str) -> int:
 		raise OSError(code, os.strerror(code), path)
 	# struct statx: stx_nlink at 16
 	return int.from_bytes(buffer.raw[16:20], sys.byteorder)
+
+def there_now(path:str) -> bool:
+	'''
+	Whether anything is at path, not followed, as the filesystem says at this moment: one statx the kernel takes to it, as
+	links_now() makes it. The kernel keeps a FUSE filesystem's names and attributes for the times it gives (mergerfs's cache.entry
+	and cache.attr, 1 s by default), so an lstat on a pool can show a name for that long after it went from every disk; an NFS
+	client does the same. False on any error, as os.path.lexists() answers; os.path.lexists() itself without statx.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     os.symlink('nowhere', os.path.join(folder, 'link'))
+		...     open(os.path.join(folder, 'f'), 'w').close()
+		...     [there_now(os.path.join(folder, name)) for name in ('link', 'missing', 'f/under')]
+		[True, False, False]
+	'''
+	if LIBC_STATX is None:
+		return os.path.lexists(path)
+	buffer = ctypes.create_string_buffer(STATX_SIZE)
+	if LIBC_STATX(AT_FDCWD, os.fsencode(path), AT_SYMLINK_NOFOLLOW | AT_STATX_FORCE_SYNC, STATX_TYPE, buffer) != 0:
+		return os.path.lexists(path) if ctypes.get_errno() == errno.ENOSYS else False
+	return True
 
 def read_pool_branches(mount_point:str) -> list:
 	'''
@@ -19999,7 +20022,8 @@ def read_restore_marker(target:str):
 	"recopy" when everything has to be copied again: 'sync failed' or 'cut' (write_restore_marker(); a marker of 0.55.1
 	has neither, and reads as before), and "made" (True) when a restore made the target folder, which a marker of 0.55.1
 	never says (so it is never told to be removed, recopy_way_out()); None when
-	target is not a folder (a symlink to one is not) or holds no marker. Picking a marker up lets a restore write into
+	target is not a folder (a symlink to one is not) or holds no marker, its lstat or then its open finding none. Picking a
+	marker up lets a restore write into
 	the folder, so only one this user wrote counts: a marker in a folder another user owns or can write to, one that is
 	not a regular file of this user's, or one that cannot be read is a CommandError saying what was found.
 	'''
@@ -20032,6 +20056,13 @@ def read_restore_marker(target:str):
 		raise CommandError(f'{found}: not picking up a restore from it; restore somewhere else, or move {target} out of the way')
 	try:
 		fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+	except (FileNotFoundError, NotADirectoryError):
+		# gone since its lstat, which on a pool the kernel's cache can answer for one that went with its disk: no marker, as an
+		# lstat finding none is
+		return None
+	except OSError as e:
+		raise unreadable(e)
+	try:
 		try:
 			opened = os.fstat(fd)
 			if (opened.st_dev, opened.st_ino) != (held.st_dev, held.st_ino):
@@ -21529,11 +21560,12 @@ def move_target_aside(target:str):
 def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptVersion = None, accept:bool = False) -> str:
 	'''
 	What restoring rel of job_name (from version, once it is picked) to target does with what is there: 'new' when
-	nothing is, 'resume' when an earlier run of this same restore left its unfinished output there (as
-	read_restore_marker() reads its marker), in place 'move aside' when anything else is, and 'into root' for the whole
-	job, restored into its empty monitored path (require_empty_root()). A CommandError otherwise: the marker of another
-	restore, or a destination's name already taken. With accept, whatever is there but a marker is nothing to accept
-	(nothing_to_accept()): the marker is read once, here, and 'resume' is the only answer that goes on.
+	nothing is, as the filesystem says (there_now()), 'resume' when an earlier run of this same restore left its
+	unfinished output there (as read_restore_marker() reads its marker), in place 'move aside' when anything else is,
+	and 'into root' for the whole job, restored into its empty monitored path (require_empty_root()). A CommandError
+	otherwise: the marker of another restore, or a destination's name already taken. With accept, whatever is there
+	but a marker is nothing to accept (nothing_to_accept()): the marker is read once, here, and 'resume' is the only
+	answer that goes on.
 	'''
 	marker = read_restore_marker(target)
 	if marker is not None:
@@ -21543,7 +21575,9 @@ def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptV
 		return 'resume'
 	if accept:
 		raise nothing_to_accept(target)
-	if not os.path.lexists(target):
+	# asked of the filesystem: on a pool the kernel's cache can still show a failed run's folder that went with its disk, for the
+	# pool's cache times, where the restore's mkdir, which looks the name up again, makes it
+	if not there_now(target):
 		return 'new'
 	if not in_place:
 		raise target_exists(target)

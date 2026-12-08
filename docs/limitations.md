@@ -1199,16 +1199,20 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   holds the folder (one mounted over the restore's folder on a pool's disk holds the target), and a folder's copy on the
   disk it covers, or on a disk out of the pool's list then, gets none, and is back in the pool's view with the owner and
   mode the restore made it with once that disk is unmounted or listed again (by mergerfs's documented policies, not run).
+  A file restore onto a pool has no look between its start and its sync, so a disk added to the pool or mounted under it
+  in that time and gone again before the sync is never judged.
   For a restore run by a user other than root, a disk mounted beyond a folder on a pool's disk that the user cannot
   search, or at the restore's folder there and refusing that user (a FUSE mount another user made without allow_other),
   is told by the mount table alone, which the restore reads at its start and at its sync: one there at the start gets
   the start's warning alone, and the restore says done, exit 0 ("A restore that cannot open its folder's place on a
   pool's disk says done with a warning"); one mounted after the start and still there at the sync fails it; one mounted
   after the start and unmounted again before the sync is not seen, however many batches it stayed, and what the restore
-  put in place on it is lost the same way. It takes an operator adding or mounting a disk under the pool and taking it
-  out or unmounting it again during a restore they run. Reasoned from the code, not run (a disk mounted over one of a
-  pool's disks and unmounted again within one batch, the same renames through the pool, was run on a real mergerfs: each
-  file copied onto it failed at its rename).
+  put in place on it is lost the same way. A FUSE mount that refuses the restore's user, root too when another user
+  mounted it, at the restore's folder's place on a pool's disk or on the way to it, made after the start and gone again
+  before the sync, is not seen either, for the whole restore, not one batch. It takes an operator adding or mounting a
+  disk under the pool and taking it out or unmounting it again during a restore they run. Reasoned from the code, not
+  run (a disk mounted over one of a pool's disks and unmounted again within one batch, the same renames through the
+  pool, was run on a real mergerfs: each file copied onto it failed at its rename).
 - **Why:** a look per copy would narrow the window, not close it, and a user other than root cannot look beyond a folder
   they cannot search, so only the mount table, read at the start and the sync, tells a disk mounted there. Closing it
   would take, before the sync, a look through the pool at every entry the restore copied (one lstat each, mostly from
@@ -1219,7 +1223,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   deferred entry "A disk that joins a pool and leaves it within one restore is not seen" that 0.55.7 keeps; that entry
   was in the round after 0.55.6 by "Fixes round (Recommended)" (2026-11-14); widened: chief's decision, 2026-12-05 (Q35
   (a), a disk mounted at a disk the pool lists or over the restore's folder on one, and for a user other than root beyond
-  a folder they cannot search).
+  a folder they cannot search); widened to a FUSE mount that refuses the restore's user, root too, and to a file restore's
+  time from its start to its sync: chief's decision, 2026-12-07 (Q42 (a)).
 
 ### A mount over a restore's folder, or inside the restored tree, that comes and goes is not seen
 
@@ -1462,19 +1467,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   file for a symlink, which needs a route of its own. A folder restore's marker covers it already.
 - **Revisit when:** such a file is found after a kill, or something kills file restores.
 - **Approved:** chief's decision, 2026-12-07 (Q47 (a)).
-
-### A run again right after a failed restore on a mergerfs pool can be refused as already there
-
-- **Kind:** deferred.
-- **What the operator sees:** on a real mergerfs pool with a random create policy (pfrd), a folder restore that failed
-  because the branch holding its folder went while it ran (in the VM run its folder was removed while the pool still listed
-  it; the restore said the disk was unmounted or replaced), run again within about a second, can exit 2 with `<folder>
-  already exists: restore into another folder, or move it out of the way first`, though the folder is no longer in the pool's
-  view; run again a few seconds later, it finishes (seen in the test VM: 5 to 8 of 25 runs at once, none of 25 after a 3 s
-  pause). Nothing is written by the refused run. The cause is thought to be mergerfs's entry cache showing the removed
-  branch's folder for about a second; not checked.
-- **Why:** seen in round 0.55.7's VM run of Task 15 (lead 14 of its final review), not judged: it needs a real mergerfs.
-- **Revisit when:** the round after 0.55.7: find the cause on a real pool, and make the run again wait it out or say so.
 
 ### A touch of the top folder just before a backup reads it is kept but not named
 
