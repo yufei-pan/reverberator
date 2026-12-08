@@ -10,7 +10,7 @@ import time
 import pytest
 import reverberator as rv
 from tests.harness import JobPaths, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor
-from tests.scratch_images import missing, MKFS, MOUNT_OPTIONS
+from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS
 from tests.test_long_paths import name_lines, read, version_names, watched, write
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
@@ -236,10 +236,10 @@ def test_e1_a_long_name_on_a_vfat_monitored_disk(tmp_path, capsys, vault_filesys
 
 @needs_mergerfs
 def test_e1_a_long_name_beside_a_sibling_on_the_real_pool(tmp_path, capsys):
-	# FAILS: 0.55.8 fails at every attempt with "cannot look at <path> in the version: File name too long; ...". E1's step (b) on a real
-	# mergerfs pool of two f2fs disks, the monitored disk a vfat loop holding a name of 300 bytes: the long file alone makes no version, with
-	# its line; with a sibling change, the sibling is backed up. The pool's PC_NAME_MAX and each disk's are logged: mergerfs reports its
-	# disks' smallest
+	# FAILS: 0.55.8 fails at every attempt with a traceback ending OSError: [Errno 36] File name too long, raised by the rename of the long
+	# file's copy, from its .reverberator-partial temporary name onto its own (replace_entry()). E1's step (b) on a real mergerfs pool of two
+	# f2fs disks, the monitored disk a vfat loop holding a name of 300 bytes: the long file alone makes no version, with its line; with a
+	# sibling change, the sibling is backed up. The pool's PC_NAME_MAX and each disk's are logged: mergerfs reports its disks' smallest
 	with real_pool() as root, loop_filesystem(str(tmp_path), 'monitored', *E1_FILESYSTEMS['vfat']) as monitored:
 		vault = os.path.join(root, 'vault')
 		branches = [branch.rpartition('=')[0] for branch in os.getxattr(os.path.join(vault, '.mergerfs'), 'user.mergerfs.branches').decode().split(':')]
@@ -386,7 +386,7 @@ NEEDS_POOL = pytest.mark.skipif(not shutil.which('mergerfs') or not shutil.which
 Q41_KINDS = ['ext4', pytest.param('pool', marks=NEEDS_POOL)]
 # scratch_images.py's check of what an ext4 loop needs (root with CAP_SYS_ADMIN, the tools), less its REVERB_SCRATCH: these images are made
 # under tmp_path
-EXT4_MISSING = missing('mkfs.ext4', 'mount', 'umount', scratch=False)
+EXT4_MISSING = missing('mkfs.ext4', 'losetup', 'mount', 'umount', scratch=False)
 needs_ext4 = pytest.mark.skipif(bool(EXT4_MISSING), reason=f'needs {", ".join(EXT4_MISSING)}, for ext4 on a loop image')
 
 
@@ -396,14 +396,16 @@ def q41(*parts):
 
 class MonitoredMount:
 	"""
-	The folder <base>/m, the mount point of a disk mounted by hand (no fstab line), mounted at the start: kind 'ext4', an ext4 loop image;
-	'pool', a mergerfs pool over two ext4 loops mounted at <base>/d1 and <base>/d2. mount() and unmount() (lazy too) put it there and take
-	it away, each printing the mount's id and device (fingerprint()) and returning them; close() takes everything down and removes the
-	images. A setup that fails part way takes down what it put up before it raises, so a test's finally has nothing to close.
+	The folder <base>/m, the mount point of a disk mounted by hand (no fstab line), mounted at the start: kind 'ext4', an ext4 loop image
+	attached to one loop device for the whole test, so it comes back on the same device as a real disk does (a mount -o loop of the image
+	each time would take a new device, a change 0.55.8 sees); 'pool', a mergerfs pool over two ext4 loops mounted at <base>/d1 and <base>/d2.
+	mount() and unmount() (lazy too) put it there and take it away, each printing the mount's id and device (fingerprint()) and returning
+	them; close() takes everything down and removes the images. A setup that fails part way takes down what it put up before it raises, so a
+	test's finally has nothing to close.
 	"""
 	def __init__(self, base, kind):
 		self.kind, self.point = kind, os.path.join(base, 'm')
-		self.images, self.disks = [], []
+		self.images, self.disks, self.device = [], [], None
 		try:
 			os.makedirs(self.point)
 			for name in (['disk'] if kind == 'ext4' else ['d1', 'd2']):
@@ -412,7 +414,9 @@ class MonitoredMount:
 				with open(image, 'wb') as f:
 					f.truncate(64 * MIB)
 				subprocess.run([*MKFS['ext4'], image], check=True, stdout=subprocess.DEVNULL)
-				if kind == 'pool':
+				if kind == 'ext4':
+					self.device = attach_loop(image)
+				else:
 					disk = os.path.join(base, name)
 					os.makedirs(disk)
 					subprocess.run(['mount', '-t', 'ext4', '-o', 'loop', image, disk], check=True)
@@ -434,7 +438,7 @@ class MonitoredMount:
 
 	def mount(self):
 		if self.kind == 'ext4':
-			subprocess.run(['mount', '-t', 'ext4', '-o', 'loop', self.images[0], self.point], check=True)
+			subprocess.run(['mount', '-t', 'ext4', self.device, self.point], check=True)
 		else:
 			subprocess.run(['mergerfs', ':'.join(self.disks), self.point, '-o', MERGERFS_OPTIONS], check=True)
 		fingerprint = self.fingerprint()
@@ -458,6 +462,9 @@ class MonitoredMount:
 				self.unmount(lazy=True)
 		for disk in self.disks:
 			subprocess.run(['umount', '-l', disk], check=False)
+		if self.device is not None:
+			# a device still held by a lazy unmount is detached once the last user lets it go
+			subprocess.run(['losetup', '-d', self.device], check=False)
 		for image in self.images:
 			with contextlib.suppress(FileNotFoundError):
 				os.remove(image)
