@@ -3149,7 +3149,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				inotify_obj.rm_watch(wd)
 			except OSError:
 				pass
-	def at_or_under(path_norm:str, tops:set) -> bool:
+	def held_at_or_above(path_norm:str, tops:set) -> bool:
 		# whether path_norm (normalized, in the tree) or a folder above it, up to the root, is one of tops
 		while path_norm not in tops:
 			if path_norm == root_norm or path_norm == '/':
@@ -3261,7 +3261,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			# with or without its trailing slash
 			outer = set()
 			for top in sorted(moved_on, key=len):
-				if not at_or_under(top, outer):
+				if not held_at_or_above(top, outer):
 					outer.add(top)
 			tops = tuple(top + '/' if top != '/' else '/' for top in outer)
 			for wd, path in wdDic.items():
@@ -3294,11 +3294,11 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		walked = set()
 		copied = set()
 		for place, copy in sorted(placed):
-			if not at_or_under(place, walked):
+			if not held_at_or_above(place, walked):
 				walked.add(place)
 				# into newDirWDs: the batch holds a create that copies it (this one, or the one whose walk noted it)
 				initializeFolderWatchers(inotify_obj,place,wdDic,irm,watch_flags,newDirWDs,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=notes.found,follow_root=False)
-			if copy and not at_or_under(place, copied):
+			if copy and not held_at_or_above(place, copied):
 				copied.add(place)
 				watcherTeeLogToTl(monitor_path,f'Copying {place}: its changes came at another path until the event queue ran empty')
 				# after its walk: a change made after the copy passed it raises its event
@@ -4159,20 +4159,36 @@ def unreadable_path(root:str, rel:str) -> str:
 # copied by its own event). A file whose copy fails keeps unreadable_end()'s words, as its own copy's state is known where it is printed
 UNREADABLE_END = 'the vault keeps what it holds of it, and adds only what this backup could read of it'
 
+def feed_unread(reported:set, path:str, error:OSError):
+	'''
+	Put ('unread', path) in reported, a batch's, for a look or a listing of path that failed with error: the backuper looks at it again
+	before each batch (unread_paths(), spec 11). Not for a path the kernel refuses as too long (ENAMETOOLONG), which no look can ever
+	read: it would hold the matched time until the next full comparison and cost a failed look a batch. Each feed calls it before its
+	once-a-batch test, so a path another line named earlier in the batch is fed too.
+
+	Examples:
+		>>> reported = set()
+		>>> feed_unread(reported, '/m/d', OSError(errno.EIO, 'Input/output error'))
+		>>> feed_unread(reported, '/m/long', OSError(errno.ENAMETOOLONG, 'File name too long'))
+		>>> reported
+		{('unread', '/m/d')}
+	'''
+	if error.errno != errno.ENAMETOOLONG:
+		reported.add(('unread', path))
+
 def log_unreadable(job_name:str, root:str, errors:list, reported:set = None):
 	'''Log one UNREADABLE line for each unreadable folder in errors, as collected by a walk of root, but a folder gone when the walk
 	reached it (FolderGone), which is no unreadable folder. reported holds the paths already logged by this backup, so a folder
-	walked twice is logged once, and gets ('unread', path) for each, logged now or before: the backuper looks at it again before
-	each batch (unread_paths()). A line ends with UNREADABLE_END for any path, a folder or not, as it asks nothing of a version: the same
-	words from every caller, whichever prints first.'''
+	walked twice is logged once, and gets ('unread', path) for each, logged now or before, as feed_unread() says: the backuper looks
+	at it again before each batch (unread_paths()). A line ends with UNREADABLE_END for any path, a folder or not, as it asks nothing of a
+	version: the same words from every caller, whichever prints first.'''
 	for rel, error in errors:
 		if isinstance(error, FolderGone):
 			continue
 		path = unreadable_path(root, rel)
 		if reported is not None:
-			# a failed look or listing: the backuper looks at it again before each batch ( unread_paths(), spec 11 ). fed before the
-			# once-a-batch test, so a path another line named earlier in the batch is fed too
-			reported.add(('unread', path))
+			# a failed look or listing: the backuper looks at it again before each batch ( feed_unread(), spec 11 )
+			feed_unread(reported, path, error)
 			if path in reported:
 				continue
 			reported.add(path)
@@ -5540,10 +5556,12 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
 	stops answering would hold every batch at its look; it waits for a full comparison or its mount's scan, as on 0.55.8. Then, once for
 	a parent with a path still to look at, link_on_the_way() (C-u): a level that is no folder answers for those paths as their own look
 	would, readable and no folder: they leave, and the level's folder, a real folder as every level above it is, joins, whose walk
-	compares the link as the link it is and follows nothing through it. Else each path's quiet_look(): 'refused' (the parent cannot be
-	searched) skips the parent's other paths for the batch, so a folder the daemon cannot search costs one failed lstat a batch (C-k);
-	'folder' joins, 'other' its parent; 'gone' leaves; 'failing' stays. folder_gone()'s listing of a parent is read once for the call.
-	The monitored root is never in the set (C-v): a walk error at the root fails the attempt before anything is fed.
+	compares the link as the link it is and follows nothing through it. Else each path's quiet_look(): 'refused' stays, and the parent
+	is asked once whether it can be searched (os.access()): when not, its other paths are skipped for the batch, so a folder the daemon
+	cannot search costs one failed lstat a batch and that question (C-k); when it can (a refusal of that name alone), the others are
+	looked at; 'folder' joins, 'other' its parent; 'gone' leaves; 'failing' stays. folder_gone()'s listing of a parent is read once for
+	its paths, and let go at the next parent. The monitored root is never in the set (C-v): a walk error at the root fails the attempt
+	before anything is fed. What the batch's scans then compare leaves the set too (drop_compared()).
 
 	Examples:
 		>>> root = tempfile.mkdtemp()
@@ -5570,7 +5588,6 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
 			parent = above
 		return True
 	folders = {}
-	listings = {}
 	for parent in sorted(unread):
 		paths = unread[parent]
 		if under_a_held_path(parent):
@@ -5584,10 +5601,19 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
 			paths.difference_update(to_look)
 			folders[os.path.dirname(level)] = None
 		else:
+			# this parent's listing alone ( folder_gone() ): no other parent's paths ask it, so it goes at the next parent
+			listings = {}
+			searchable = None
 			for path in to_look:
 				answer = quiet_look(path, listings=listings)
 				if answer == 'refused':
-					break
+					# whose refusal it is, asked of the parent once (C-k): one the daemon cannot search skips its other paths for the batch;
+					# one it can (a security module's or a FUSE server's rule on this name alone) passes over the refused path only
+					if searchable is None:
+						searchable = os.access(parent, os.X_OK)
+					if not searchable:
+						break
+					continue
 				if answer != 'failing':
 					paths.discard(path)
 				if answer in ('folder', 'other'):
@@ -5595,6 +5621,26 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
 		if not paths:
 			del unread[parent]
 	return list(folders)
+
+def drop_compared(unread:dict, monitor_path:str, scopes:list):
+	'''
+	Take out of unread, the backuper's set by parent (unread_to_scan()), each path at or under a folder of scopes, the rels of the folders a
+	batch's scans compared whole (scan_scopes()), and a parent whose set empties (C-w): that comparison read it, and a path that failed again
+	there was fed again by its line, and joins the set at the batch's end. So a path no look reaches leaves once a comparison has read it:
+	one at or under an inner mount ([Q59]) at its mount's scan, one under another path of the set once that one is compared. String work
+	alone.
+
+	Examples:
+		>>> unread = {'/m': {'/m/d', '/m/e'}, '/m/d/s': {'/m/d/s/x'}, '/m/usb': {'/m/usb/x'}}
+		>>> drop_compared(unread, '/m', ['d/', 'usb/x/'])
+		>>> unread
+		{'/m': {'/m/e'}}
+	'''
+	for parent in list(unread):
+		paths = unread[parent]
+		paths.difference_update([path for path in paths if at_or_under(os.path.relpath(path, monitor_path) + '/', scopes)])
+		if not paths:
+			del unread[parent]
 
 def drop_untracked_deletes(backup_entries:dict, manifest:'VaultManifest', monitor_path:str) -> int:
 	'''
@@ -5944,8 +5990,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 	full_comparison = False
 	# what a batch of this attempt could not look at or list (a failed lstat or listing, not a file's failed open or read), by parent
 	# folder: {parent: its paths} ( unread_paths(), spec 11 ). each batch that is not a full comparison looks at it again first, quietly,
-	# and compares what reads ( unread_to_scan() ); a full comparison replaces it. nothing on disk: each attempt's first batch is a full
-	# comparison
+	# and compares what reads ( unread_to_scan() ), and what its scans compare leaves it ( drop_compared() ); a full comparison replaces
+	# it. nothing on disk: each attempt's first batch is a full comparison
 	unread = {}
 	# when the last full comparison of any kind (the start's, a scans escalation, a lost-events full scan or the interval's
 	# own) committed, counted from its end. it is in memory: a restart begins with a full comparison anyway. a
@@ -6057,6 +6103,11 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				if not running():
 					break
 				walked = not full_comparison
+				if walked and unread:
+					# what these scans compared whole leaves the set (C-w), before the matched time is read: a path no look reaches too, one at
+					# or under an inner mount ([Q59]) or under another path of the set. one that failed again there was fed again, and joins
+					# the set at the batch's end
+					drop_compared(unread, monitor_path, scan_scopes(monitor_path, scan_folders))
 				if full_comparison:
 					backupEntries.clear()
 				elif not backupEntries and touched is None:
@@ -6072,8 +6123,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			if backupEntries or full_comparison or touched is not None:
 				# from when the attempt sees the whole tree: a full comparison's walk sees every change made before it
 				# begins; a batch, the one taken last, holds every change made before the watcher's read time it carries, but
-				# none while a path earlier batches could not read still fails its look: an xattr-only change there would escape
-				# every later full comparison. a full comparison's follows unreadable_reported() alone ( do_backup() )
+				# none while a path earlier batches could not read is still in the set after its look and this batch's scans: an
+				# xattr-only change there would escape every later full comparison. a full comparison's follows unreadable_reported()
+				# alone ( do_backup() )
 				matched_since = time.time_ns() if full_comparison else (None if unread else to_process_temp.read_wall_ns)
 				# read again after a walk of scanned folders: an inner disk unmounted while it ran is paused by do_backup(), which
 				# drops their deletes
@@ -10117,7 +10169,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	When none would (True), each entry has been logged as the copy or the replay would log it: UNREADABLE and NOT BACKED UP
 	once per batch through reported, and the replay's own line for a path gone. An UNREADABLE line of a failed look (an lstat, or
 	a folder's listing), not of a file's failed open or read, also puts ('unread', path) in reported, for the backuper to look at
-	it again before each batch (unread_paths(), spec 11). A file that turns unreadable or goes between
+	it again before each batch (feed_unread(), spec 11). A file that turns unreadable or goes between
 	this check and its copy still makes a version that changes nothing (a known limitation), as does one whose read fails
 	only before its last 64 KiB, which the check does not read (a known limitation).
 	'''
@@ -10370,10 +10422,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			report_path_too_long(job_name, path, reported, kind == 'kept')
 			continue
 		if kind in ('unreadable folder', 'unreadable look'):
-			# a failed look or listing: the backuper looks at it again before each batch ( unread_paths(), spec 11 ), fed here, where its line
+			# a failed look or listing: the backuper looks at it again before each batch ( feed_unread(), spec 11 ), fed here, where its line
 			# prints, and before the once-a-batch test. a file whose open or read failed ('unreadable') is not: a chmod that makes it readable
 			# is its own attrib event
-			reported.add(('unread', path))
+			feed_unread(reported, path, error)
 		if path in reported:
 			continue
 		reported.add(path)
@@ -10768,7 +10820,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	failed leaves the destination as it was, keeping the last backed-up copy, when its source failed: silently when the
 	source is gone, with an UNREADABLE line (once per backup, with reported; unreadable_end() says what stays) when it could not be read; one
 	whose lstat fails too (one lstat, on that path alone) also puts ('unread', its path) in reported, for the backuper to look at it again
-	before each batch (unread_paths()). A destination holding nothing then stops being tracked in manifest, whose paths
+	before each batch (feed_unread()). A destination holding nothing then stops being tracked in manifest, whose paths
 	are relative to version_path. The source of a copy put in place without all of its metadata is appended to unsynced,
 	when given, as copy_file_meta() appends to failed. Each copy put in place is recorded in manifest as held by version_path, in the
 	transaction committing that version, and returned (as its path relative to version_path). When writing into the
@@ -10845,11 +10897,11 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 						if reported is not None:
 							try:
 								os.lstat(copy.source_path)
-							except OSError:
+							except OSError as e:
 								# a source that cannot be looked at either (under a folder the daemon can list but not search): the backuper
-								# looks at it again before each batch ( unread_paths(), spec 11 ). one that lstats is not: a chmod that makes
+								# looks at it again before each batch ( feed_unread(), spec 11 ). one that lstats is not: a chmod that makes
 								# it readable is its own attrib event
-								reported.add(('unread', copy.source_path))
+								feed_unread(reported, copy.source_path, e)
 						if reported is None or copy.source_path not in reported:
 							if reported is not None:
 								reported.add(copy.source_path)

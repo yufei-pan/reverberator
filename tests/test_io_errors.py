@@ -4338,6 +4338,18 @@ def _lstats_of(monkeypatch, paths):
 	return calls
 
 
+def _counting_looks(monkeypatch):
+	'''A stand-in for rv.unread_to_scan() that lists each call in the list returned: a call is a batch whose look found the set holding
+	something. Set where the name is missing too (a build with no look), where it is never called.'''
+	looks = []
+	real_look = getattr(rv, 'unread_to_scan', None)
+	def unread_to_scan(*args, **kwargs):
+		looks.append(args)
+		return real_look(*args, **kwargs)
+	monkeypatch.setattr(rv, 'unread_to_scan', unread_to_scan, raising=False)
+	return looks
+
+
 def _write(job, rel, text):
 	with open(os.path.join(job.monitor, rel), 'w') as f:
 		f.write(text)
@@ -4721,8 +4733,8 @@ def test_a_folder_whose_entries_types_fail_to_read_is_not_compared_at_every_batc
 
 def test_a_retried_folder_whose_listing_still_fails_logs_nothing_and_makes_no_version(job, poll_fast, monkeypatch, capsys):
 	# pin: d, whose listing fails (a stand-in, EIO), is fed at its create's batch; two later batches of a.txt's attrib that changes nothing
-	# (spec 9, p2e) log no line for d and make no version, as its look is quiet and a look that fails compares nothing. Passes on 0.55.8,
-	# which never looks
+	# (spec 9, p2e) log no line naming d, compare nothing (no Comparing line) and make no version, as its look is quiet and a look that
+	# fails compares nothing. Passes on 0.55.8, which never looks
 	seed_monitor(job, {'a.txt': 'a'})
 	_settled(job)
 	folder = os.path.join(job.monitor, 'd')
@@ -4742,7 +4754,8 @@ def test_a_retried_folder_whose_listing_still_fails_logs_nothing_and_makes_no_ve
 	assert committed_versions(job) == before
 	assert [message for message, _ in lines if folder in message] == []
 	out = capsys.readouterr()
-	assert f'{folder}: ' not in out.out + out.err
+	assert folder not in out.out + out.err
+	assert 'Comparing ' not in out.out + out.err
 
 
 def test_a_retried_folder_its_parent_lists_whose_lstat_answers_enoent_stays(job, poll_fast, monkeypatch):
@@ -4772,10 +4785,10 @@ def test_a_retried_folder_its_parent_lists_whose_lstat_answers_enoent_stays(job,
 
 
 @needs_unreadable
-def test_a_refused_link_and_a_failed_copy_whose_source_lstats_are_never_looked_at_again(job, poll_fast, monkeypatch):
+def test_a_refused_link_and_a_failed_copy_whose_source_lstats_are_never_looked_at_again(job, poll_fast, monkeypatch, capsys):
 	# pin: a link the vault refuses (a stand-in for link_refused_by_vault()) is left out with its NOT BACKED UP line, and a file whose copy
-	# fails while its lstat works (mode 000, its own) keeps its UNREADABLE line: neither is fed, so no later batch looks at them (a counting
-	# os.lstat sees neither); a chmod that makes the file readable is its own attrib event. Passes on 0.55.8, which never looks
+	# fails while its lstat works (mode 000, its own) keeps its UNREADABLE line, one each: neither is fed, so no later batch looks at them (a
+	# counting os.lstat sees neither); a chmod that makes the file readable is its own attrib event. Passes on 0.55.8, which never looks
 	seed_monitor(job, {'a.txt': 'a'})
 	_settled(job)
 	link, path = os.path.join(job.monitor, 'l'), os.path.join(job.monitor, 'u.txt')
@@ -4790,12 +4803,15 @@ def test_a_refused_link_and_a_failed_copy_whose_source_lstats_are_never_looked_a
 	backuper = _Batches(job)
 	try:
 		os.symlink('refused-text', link)
+		capsys.readouterr()
 		backuper.batch((False, 'create', 'l'))
 		assert refused, 'the stand-in was never reached'
+		assert _lines(capsys, 'NOT BACKED UP', link) == 1
 		_write(job, 'u.txt', 'u')
 		os.chmod(path, 0)
 		_write(job, 'a.txt', 'a1')
 		backuper.batch((False, 'create', 'u.txt'), (False, 'modify', 'a.txt'))
+		assert _lines(capsys, 'UNREADABLE', path) == 1
 		lstats = _lstats_of(monkeypatch, [link, path])
 		for round in range(2):
 			_write(job, 'a.txt', f'a{round + 2}')
@@ -4861,23 +4877,28 @@ def test_a_full_comparison_rebuilds_the_set(job, poll_fast, monkeypatch):
 
 @needs_unreadable
 @pytest.mark.parametrize('only_sync_attributes', [True, False], ids=['only_sync_attributes', 'copies'])
-def test_a_file_unreadable_at_its_create_is_copied_by_its_chmods_batch(job, poll_fast, only_sync_attributes):
-	# pin: u.txt, mode 000 (its own) at its create's batch, whose check cannot open it (its UNREADABLE line, no version, and nothing fed, as a
-	# failed open is no failed look); chmodded readable, its own attrib's batch copies it, Only Sync Attributes on and off, as on 0.55.8
+def test_a_file_unreadable_at_its_create_is_copied_by_its_chmods_batch(job, poll_fast, monkeypatch, capsys, only_sync_attributes):
+	# pin: u.txt, mode 000 (its own) at its create's batch, whose check cannot open it (its UNREADABLE line, one, no version, and nothing fed,
+	# as a failed open is no failed look: the next batch makes no look, unread_to_scan() never called); chmodded readable, its own attrib's
+	# batch copies it, Only Sync Attributes on and off, as on 0.55.8
 	seed_monitor(job, {'a.txt': 'a'})
 	before = _settled(job)
 	path = os.path.join(job.monitor, 'u.txt')
+	looks = _counting_looks(monkeypatch)
 	backuper = _Batches(job, only_sync_attributes=only_sync_attributes)
 	try:
 		_write(job, 'u.txt', 'u')
 		os.chmod(path, 0)
+		capsys.readouterr()
 		backuper.batch((False, 'create', 'u.txt'))
 		assert committed_versions(job) == before
+		assert _lines(capsys, 'UNREADABLE', path) == 1
 		os.chmod(path, 0o644)
 		backuper.batch((False, 'attrib', 'u.txt'))
 	finally:
 		os.chmod(path, 0o644)
 		backuper.stop()
+	assert looks == []
 	assert _read(committed_versions(job)[-1], 'u.txt') == 'u'
 
 
@@ -4929,3 +4950,148 @@ def test_a_retried_path_whose_folder_became_a_link_backs_up_the_link_alone(job, 
 	assert _read(newest, 'd.old/f/x.txt') == 'x'
 	held = [name for version in committed_versions(job) for _, _, names in os.walk(version) for name in names]
 	assert 'secret.txt' not in held and 'other.txt' not in held
+
+
+# ---- round 0.55.9, spec 11, the fix round of the backup's half: what a batch's scans compared leaves the set (C-w); a refusal of one name
+# holds back no sibling (C-k); a path too long for the kernel is never fed; the look holds one parent's listing at a time
+
+def test_a_path_under_an_inner_mount_leaves_the_set_once_its_mounts_scan_reads_it(job, poll_fast, monkeypatch):
+	# FAILS: on 8922d52 (Task 7 as first built): a path at or under an inner mount ([Q59]), which no look reaches, left the set only at a full
+	# comparison, so the matched time stayed held after its mount's scan had read it. disk/s, under a fake inner mount, cannot be listed at the
+	# start's full comparison (a stand-in), which feeds it; a batch while it still fails records no matched time of its own. Once it lists, the
+	# batch of its mount's scan compares it, and it leaves the set before that batch's matched time is read: that batch records its own, and
+	# the next batch makes no look
+	from tests.test_inner_mounts import _fake_mounts
+	from tests.test_matched_time import matched, record_matched_since
+	seed_monitor(job, {'a.txt': 'a', 'disk/s/g.txt': 'g'})
+	_fake_mounts(monkeypatch, job, ['disk/'])
+	_settled(job)
+	seed_monitor(job, {'disk/s/new.txt': 'n'})
+	listing = _listing_fails(monkeypatch, os.path.join(job.monitor, 'disk', 's'))
+	calls = record_matched_since(monkeypatch)
+	looks = _counting_looks(monkeypatch)
+	backuper = _Batches(job)
+	try:
+		assert listing['count'] > 0, 'the stand-in was never reached'
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'), read_wall_ns=111)
+		assert calls[-1] is None and looks
+		listing['on'] = False
+		backuper.batch((True, 'scan', 'disk'), read_wall_ns=222)
+		compared = committed_versions(job)[-1]
+		assert _read(compared, 'disk/s/new.txt') == 'n'
+		assert calls[-1] == 222 and matched(job) == (os.path.basename(compared), 222)
+		del looks[:]
+		_write(job, 'a.txt', 'a2')
+		backuper.batch((False, 'modify', 'a.txt'), read_wall_ns=333)
+		assert looks == [] and calls[-1] == 333
+	finally:
+		backuper.stop()
+
+
+def test_a_path_under_a_retried_folder_leaves_the_set_once_that_folder_is_compared_unless_it_failed_again(job, poll_fast, monkeypatch):
+	# FAILS: on 8922d52 (Task 7 as first built): a path of the set under another path of the set, which the look passes over, stayed after that
+	# one read and was compared, and was looked at (and compared) again at the next batch. d/s and d/t cannot be listed at the start's full
+	# comparison, which feeds them, nor d at its create's batch, which feeds d (stand-ins). Once d and d/s list, the next batch compares d
+	# whole: d/s leaves the set with d, while d/t, failing again in d's walk, is fed again and stays, so the batch after looks at d/t alone (a
+	# counting os.lstat)
+	seed_monitor(job, {'a.txt': 'a', 'd/s/x.txt': 'x', 'd/t/y.txt': 'y'})
+	_settled(job)
+	folder = os.path.join(job.monitor, 'd')
+	s, t = os.path.join(folder, 's'), os.path.join(folder, 't')
+	seed_monitor(job, {'d/s/new.txt': 'n1', 'd/t/new.txt': 'n2'})
+	listings = {path: _listing_fails(monkeypatch, path) for path in (s, t)}
+	backuper = _Batches(job)
+	try:
+		assert all(listing['count'] for listing in listings.values()), 'a stand-in was never reached'
+		parent = _listing_fails(monkeypatch, folder)
+		backuper.batch((True, 'create', 'd'))
+		assert parent['count'] > 0, 'the stand-in was never reached'
+		parent['on'] = listings[s]['on'] = False
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'))
+		newest = committed_versions(job)[-1]
+		assert _read(newest, 'd/s/new.txt') == 'n1' and not os.path.lexists(os.path.join(newest, 'd', 't', 'new.txt'))
+		lstats = _lstats_of(monkeypatch, [s, t])
+		_write(job, 'a.txt', 'a2')
+		backuper.batch((False, 'modify', 'a.txt'))
+	finally:
+		backuper.stop()
+	assert lstats == [t]
+
+
+def test_a_refusal_of_one_name_holds_back_no_sibling(job, poll_fast, monkeypatch):
+	# FAILS: on 8922d52 (Task 7 as first built): a set path whose lstat answered EACCES skipped its parent's other paths for the batch, whoever
+	# refused it. d/f1.txt and d/f2.txt, tracked and changed, are refused at the start's full comparison (EACCES lstat stand-ins: a rule on
+	# those names alone, as a security module or a FUSE server gives, in a folder the daemon can search), which feeds them. Then f2.txt lstats
+	# again while f1.txt stays refused: f1.txt's look asks d once, which can be searched, and f2.txt's look has d compared at the next batch
+	# from elsewhere
+	seed_monitor(job, {'a.txt': 'a', 'd/f1.txt': '1', 'd/f2.txt': '2'})
+	_settled(job)
+	_write(job, 'd/f1.txt', '1, changed')
+	_write(job, 'd/f2.txt', '2, changed')
+	first, second = (_lstat_fails(monkeypatch, os.path.join(job.monitor, 'd', name), errno.EACCES) for name in ('f1.txt', 'f2.txt'))
+	backuper = _Batches(job)
+	try:
+		assert first['count'] and second['count'], 'a stand-in was never reached'
+		assert _read(committed_versions(job)[-1], 'd/f2.txt') == '2'
+		second['on'] = False
+		count = first['count']
+		_write(job, 'a.txt', 'a1')
+		backuper.batch((False, 'modify', 'a.txt'))
+		assert first['count'] > count, 'no look at d/f1.txt'
+	finally:
+		backuper.stop()
+	assert _read(committed_versions(job)[-1], 'd/f2.txt') == '2, changed'
+
+
+def test_a_path_the_kernel_refuses_as_too_long_is_never_fed(job, poll_fast, monkeypatch, capsys):
+	# FAILS: on 8922d52 (Task 7 as first built): a path whose look failed with ENAMETOOLONG was fed, and no look can ever read it: it would
+	# cost a failed look a batch and hold the matched time until the next full comparison. A walk's error (log_unreadable()) and the check's
+	# failed lstat of f.txt (a stand-in) each print their UNREADABLE line and hold the batch's matched time (the plain path) with no ('unread',
+	# path) key, while a walk's EIO is fed
+	from tests.harness import event_entry
+	seed_monitor(job, {'a.txt': 'a', 'f.txt': 'f'})
+	before = _settled(job)
+	long, failing = os.path.join(job.monitor, 'deep'), os.path.join(job.monitor, 'io')
+	reported = set()
+	capsys.readouterr()
+	rv.log_unreadable(job.job_name, job.monitor, [('deep/', OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG))),
+		('io/', OSError(errno.EIO, os.strerror(errno.EIO)))], reported)
+	out = capsys.readouterr()
+	assert [(out.out + out.err).count(f'UNREADABLE: {path}: ') for path in (long, failing)] == [1, 1]
+	assert reported == {long, failing, ('unread', failing)}
+	path = os.path.join(job.monitor, 'f.txt')
+	refused = _lstat_fails(monkeypatch, path, errno.ENAMETOOLONG)
+	reported = set()
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		dropped = rv.entries_all_drop_out(OrderedDict([event_entry(job, 'f.txt', 'modify')]), job.monitor, before[-1], job.job_vault, None, job.job_name, reported, manifest, True, vault_names=None)
+	finally:
+		manifest.close()
+	assert refused['count'] > 0, 'the stand-in was never reached'
+	assert dropped is True and _lines(capsys, 'UNREADABLE', path) == 1
+	assert reported == {path}
+
+
+def test_the_look_holds_one_parents_listing_at_a_time(tmp_path, monkeypatch):
+	# FAILS: on 8922d52 (Task 7 as first built): one dict held every parent's listing (all its names) until the look's end. p1/x and p2/y,
+	# names their parents list whose lstat answers ENOENT (stand-ins, a FUSE, CIFS or NTFS mount's name trouble), each have folder_gone() list
+	# their parent, with no other parent's listing held; both stay, as their parents list them
+	for rel in ('p1/x', 'p2/y'):
+		os.makedirs(tmp_path / rel)
+	paths = [str(tmp_path / 'p1' / 'x'), str(tmp_path / 'p2' / 'y')]
+	lookups = [_lstat_fails(monkeypatch, path, errno.ENOENT) for path in paths]
+	held = []
+	real_gone = rv.folder_gone
+	def folder_gone(path, listings=None):
+		held.append(sorted(listings))
+		return real_gone(path, listings)
+	monkeypatch.setattr(rv, 'folder_gone', folder_gone)
+	unread = {}
+	for path in paths:
+		unread.setdefault(os.path.dirname(path), set()).add(path)
+	assert rv.unread_to_scan(unread, str(tmp_path), set()) == []
+	assert all(lookup['count'] for lookup in lookups), 'a stand-in was never reached'
+	assert held == [[], []]
+	assert sorted(path for parent in unread.values() for path in parent) == paths
