@@ -26,13 +26,13 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   `msp` ones counting, and not with `ignorepponrename` true (a mount option), under which rename and link always take the
   non-path-preserving way. At passthrough, a link or rename across the disks answers EXDEV. A symlink mode is meant to make a
   symlink there, but 2.42.0 aborted inside the call instead in the runs (an assertion in `ugid::set()`, SIGABRT, in a foreground
-  run): the call got ECONNABORTED and every program on the pool ENOTCONN until it was mounted again, which loses a runtime
-  setting; under `rename-exdev` the source was left in `.mergerfs_rename_exdev/` on its disk. The abort was seen for a link across
-  the disks, in the flat and in the split layout, and for a rename of a file and of a folder in the split layout (a folder
-  both disks hold, the destination's folder only the other disk's); the same rename in the flat layout (a top-level file into
-  a top-level folder only the other disk holds) answered EXDEV with no abort, and why the two differ was not found. So the
-  job vault's wait holds the job while a mode is set where mergerfs applies it, with the `setfattr` that sets it back; one
-  set during a backup still aborts the pool.
+  run; every run set `rel-symlink`, and the other modes were not tried): the call got ECONNABORTED and every program on the pool
+  ENOTCONN until it was mounted again, which loses a runtime setting; under `rename-exdev` the source was left in
+  `.mergerfs_rename_exdev/` on its disk. The abort was seen for a link across the disks, in the flat and in the split layout, and
+  for a rename of a file and of a folder in the split layout (a folder both disks hold, the destination's folder only the other
+  disk's); the same rename in the flat layout (a top-level file into a top-level folder only the other disk holds) answered EXDEV
+  with no abort, and why the two differ was not found. So the job vault's wait holds the job while a mode is set where mergerfs
+  applies it, with the `setfattr` that sets it back; one set during a backup still aborts the pool.
 - `category.create` reads one policy name while the category's functions share it, and a list when they were set apart (a
   pool mounted with `category.create=pfrd,func.create=epmfs` read `epmfs,pfrd`, and a link across its disks with
   `link-exdev` at a symlink mode aborted it, run on 2.42.0), which is none of the policies the job vault's wait knows to
@@ -45,8 +45,8 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   a pool's disks under a create policy that keeps paths fails every attempt"). With `ignorepponrename` true they take the way
   that keeps no path and succeed: a rename of a file and of a folder into a folder only the other disk held, with
   `rename-exdev` at a symlink mode, made real entries on the source's disk, the folder made there too (run on 2.42.0 under
-  epmfs); a link across the disks with `link-exdev` at one did the same in an earlier probe, not run again, which a test
-  pins as no abort and a right vault.
+  epmfs); a link across the disks with `link-exdev` at one did the same in an earlier probe, and a test pins it as no abort and
+  a right vault, which passed in the test VM's root suite (2026-12-08, at 4d8af4b).
 - A directory's fsync (fsyncdir) answers ENOSYS, so a folder's flush is made on each branch the pool lists that holds it, and
   on each disk out of the list that is still mounted (`fsync_vault_folder()`).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
@@ -151,9 +151,9 @@ until `main()` makes the daemon's, writes no file.
 - `info()` and `error()` write to the log file only; the `tee` methods also print, unless `--quiet`. A line the journal,
   and an alert reading it, must see goes through a `tee` method.
 - It prints a line with its line break in one write (6.44's `printWithColor()`), so lines from two threads do not meet
-  mid-line, and its log file's handler appends each record whole under the handler's own lock; `LockedLogger` holds one
-  lock around every call all the same (with that lock a no-op, 16 threads logging 400 markers each came out whole in 5
-  runs of 6.44, 2026-12-08).
+  mid-line, and its log file's handler appends each record whole under the handler's own lock (both read from 6.44's
+  source; no run tests the output without the lock); `LockedLogger` holds one lock around every call all the same, which
+  keeps one call's file record and its line together.
 - Day folders older than `deleteLogAfterYears` are deleted at the start and after each midnight, by a thread of its own
   that is not a daemon thread (the interpreter's exit waits for it); compressing old ones is off (0).
 - A log folder it cannot make falls back to a private folder under the system's temp folder, then to stderr.

@@ -1199,26 +1199,27 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   its times kept. One line says so in the log at each attempt of the batch, before its commit (`Reused <n> files,
   <size>, from <version> by hard links in place of copies: ...`). An unchanged move linked so costs about 0.1 MB on the
   real daemon (102,400 to 106,496 bytes for a 100 MB folder of 1,000 files, 4 KiB for a 100 MB file, where 0.55.7's copy
-  took 102.5 MB and 100 MB), and with a size limit the estimate charges nothing for its files, so it prunes nothing for
-  them. The read of both is made on every filesystem (reasoned from the code, which makes no test for cloning); on a
-  vault kept on the monitored tree's own filesystem where that filesystem clones (XFS with reflink, btrfs) it costs more
-  than a copy would: such a file is read in full, both copies, before its link, where a copy would be a clone of a few
-  milliseconds that writes no data (a 1 GiB file in 3 ms, measured in round 0.55.8; cloning there in place of the read
-  is not built): a 1 GiB file took 1.93 s right after a boot (about 1.1 GB/s over the two files read) and 0.24 s, then
-  0.06 s, from the page cache (run in the test VM, 2026-12-08, on XFS with reflink, the vault's copy sharing the tree
-  file's extents); the link itself writes no data. Still copied, with no line: an entry renamed in the move (`mv big
-  new/other`); two entries of one name deleted in one batch; an entry moved or copied out of a folder the same batch
-  deletes (`mkdir n; mv a/big n/; rm -r a`); a file changed in the move's batch (its contents, mode, owner, group, mtime
-  or an extended attribute); a file made in the batch and then moved, unless it is the same as the file the rule above
-  finds (`cp -p big tmp; rm big; mv tmp n/big` links it); a tree deleted and unpacked again at its own place (each file
-  copied over its old copy, as any change); every file of the move when its old place leaves the version after the copy
-  (a batch the maximum delay takes while the move-out still waits for its pair, a move landing in the instant a batch is
-  taken, or a folder moved into a new folder after a move out of it in the same batch, `mv d/g y; mkdir n; mv d n/d`),
-  or in a batch cut before its commit and finished at the next start; the second of two new files that match one removed
-  file; and, on a vault that refuses hard links or whose filesystem keeps other metadata than the monitored file has (an
-  extended attribute it refuses or sets itself, an owner it cannot keep), every such file. Such a copy costs its size (a
-  100 MB file 100.11 MB), and with a size limit it can prune older versions to make room, as on 0.55.7, where every such
-  move is copied.
+  took 102.5 MB and 100 MB; measured on the daemon itself in the test container, 96 runs a version over every gap, form,
+  place and poke, round 0.55.8's Task 9, d32ee68), and with a size limit the estimate charges nothing for its files, so
+  it prunes nothing for them. On a vault kept on the monitored tree's own filesystem where that filesystem clones (XFS
+  with reflink, btrfs), the read of both takes its time: such a file is read in full, both copies (a range that is a
+  hole in both of two sparse files is skipped), before its link, where a copy would be a clone of a few milliseconds
+  that writes no data (a 1 GiB file in 3 ms, and compared in 74 ms from the page cache, measured in round 0.55.8;
+  cloning there in place of the read is not built): a 1 GiB file took 1.93 s right after a boot (about 1.1 GB/s over the
+  two files read) and 0.24 s, then 0.06 s, from the page cache (run in the test VM, 2026-12-08, at 4d8af4b, on XFS with
+  reflink, the vault's copy sharing the tree file's extents); the link itself writes no data. Still copied, with no
+  line: an entry renamed in the move (`mv big new/other`); two entries of one name deleted in one batch; an entry moved
+  or copied out of a folder the same batch deletes (`mkdir n; mv a/big n/; rm -r a`); a file changed in the move's batch
+  (its contents, mode, owner, group, mtime or an extended attribute); a file made in the batch and then moved, unless it
+  is the same as the file the rule above finds (`cp -p big tmp; rm big; mv tmp n/big` links it); a tree deleted and
+  unpacked again at its own place (each file copied over its old copy, as any change); every file of the move when its
+  old place leaves the version after the copy (a batch the maximum delay takes while the move-out still waits for its
+  pair, a move landing in the instant a batch is taken, or a folder moved into a new folder after a move out of it in
+  the same batch, `mv d/g y; mkdir n; mv d n/d`), or in a batch cut before its commit and finished at the next start;
+  the second of two new files that match one removed file; and, on a vault that refuses hard links or whose filesystem
+  keeps other metadata than the monitored file has (an extended attribute it refuses or sets itself, an owner it cannot
+  keep), every such file. Such a copy costs its size (a 100 MB file 100.11 MB), and with a size limit it can prune older
+  versions to make room, as on 0.55.7, where every such move is copied.
 - **Why:** the watcher drops the events in a folder made during the batch until the batch's copy of that folder runs, the
   move's arrival with them, and a program's `mkdir` and `rename`, one right after the other, leave no moment in which the
   new folder has a watch. 0.55.1 was built to keep the arrival as a move; four reviews and the fix passes after them each
@@ -1385,20 +1386,20 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A record across a pool's disks under a create policy that keeps paths fails every attempt
 
 - **Kind:** deferred.
-- **What the operator sees:** on a vault on a mergerfs pool whose create policy keeps paths (epmfs, say), with both exdev
-  options at `passthrough` and `ignorepponrename` not true, a backup keeps the version before's copy of an entry it
-  changes, deletes or moves another onto by a hard link into `.reverberator_staging` and a rename from there into the
+- **What the operator sees:** on a vault on a mergerfs pool whose create policy keeps paths (epmfs, say), with both
+  exdev options at `passthrough` and `ignorepponrename` not true, a backup keeps the version before's copy of an entry
+  it changes, deletes or moves another onto by a hard link into `.reverberator_staging` and a rename from there into the
   version before. Where that version's folder at the entry's place is on another disk than the entry (a new version's
-  folders go where the policy puts them, so the version before's can be made on another disk than its files), the
-  rename answers EXDEV and the attempt fails, `Job failed: recording <path> in <version before> failed: [Errno 18]
-  Invalid cross-device link: '<job vault>/.reverberator_staging/<name>' -> '<version before>/<path>'`, and so does every
-  attempt after it (a move onto an entry fails on the destination's record, then on the source's), so the job makes no
-  version while that lasts. No committed version is wrong: the new one stays cut, with no change list, and one staging
-  link is left, which the next attempt's scan removes. Run in the test VM, 2026-12-08, on 0.55.8 and on 0.55.9's build
-  alike, for a file's change and a move onto a file; a delete and a folder are reasoned from the code, as on a pool every
-  record is a link into staging and a rename. Until the fix, mounting the pool with `ignorepponrename=true` or a create
-  policy that keeps no path (pfrd, mergerfs's default) lets such a rename land on the entry's disk (reasoned from the
-  runs of such renames on 2.42.0, docs/deps.md; not run for this record).
+  folders go where the policy puts them, so the version before's can be made on another disk than its files), the rename
+  answers EXDEV and the attempt fails, `Job failed: recording <path> in <version before> failed: [Errno 18] Invalid
+  cross-device link: '<job vault>/.reverberator_staging/<name>' -> '<version before>/<path>'`, and so does every attempt
+  after it (a move onto an entry fails on the destination's record, then on the source's), so the job makes no version
+  while that lasts. No committed version is wrong: the new one stays cut, with no change list, and one staging link is
+  left, which the next attempt's scan removes. Run in the test VM, 2026-12-08, on 0.55.8 and on the branch at 4d8af4b
+  alike, for a file's change and a move onto a file; a delete and a folder are reasoned from the code, as on a pool
+  every record is a link into staging and a rename. Until the fix, mounting the pool with `ignorepponrename=true` or a
+  create policy that keeps no path (pfrd, mergerfs's default) lets such a rename land on the entry's disk (reasoned from
+  the runs of such renames on 2.42.0, docs/deps.md; not run for this record).
 - **Why:** the record stages its link on the entry's disk and then renames it into the version before in a second call,
   which mergerfs refuses across its disks under a create policy that keeps paths (its docs); found by the design's
   re-read (spec section 2), from before 0.55.9, whose changes do not reach it.
@@ -1564,18 +1565,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). The
   monitored pool's case is reasoned from the code; the comparison when the disk is listed again is run in the tests on a
   stand-in pool and in the test VM on a real one. On a vault on a pool, what the backups do while such a disk is out
-  depends on which of the vault's own files it holds (run in the test VM, 2026-12-08, on a pfrd pool of two disks, one
-  run for each case, on 0.55.9's build; the vault's files were where pfrd put them, or put by hand on the disks):
+  depends on which of the vault's own files it holds (run in the test VM, 2026-12-08, on a pfrd pool of two disks, two
+  runs for each case, the vault's files where pfrd put them or put by hand on the disks; the first and third cases on
+  round 0.55.9's branch at 4d8af4b, the second at 0fe5baf):
   - The newest version's change list on it, with the vault database on it or on a listed disk: every attempt fails until
     the disk is listed again, so no version is made meanwhile, and `history` says every file was never backed up, a file
-    whose copies are on the listed disk too, with exit 0 and no warning. The first attempt can fail otherwise than the
-    later ones: with the database on the listed disk it logged a traceback, a `FileNotFoundError` on the database's
-    `.reverberator_manifest.sqlite-journal`, before its FAILED line, and with the database on the disk out its FAILED
-    line said the vault's layout cannot be told and, if that stays, to remove the database, which listing the disk again
-    makes needless. The daemon had started right after the disk was taken out, within the kernel's second of cached
-    names of the pool, which is the likely cause (reasoned): a start with the disk already out may take the later
-    attempts' path at once, `V0 ... has no change list, and the latest committed version cannot be told` or `the
-    manifest ... records V0 ... as committed, but its change list is not there`.
+    whose copies are on the listed disk too, with exit 0 and no warning. The runs did not log where the list sat; the
+    lines say it was not there. The first attempt can fail otherwise than the later ones: with the database on the
+    listed disk it logged a traceback, a `FileNotFoundError` on the database's `.reverberator_manifest.sqlite-journal`,
+    before its FAILED line, and with the database on the disk out its FAILED line said the vault's layout cannot be told
+    and, if that stays, to remove the database, which listing the disk again makes needless. The test started the daemon
+    right after it took the disk out of the list, so the names of the pool that the kernel still cached (mergerfs's
+    `cache.entry` and `cache.attr`, a second by default) are the likely cause (reasoned: the interval was not logged): a
+    start with the disk already out may take the later attempts' path at once, `V0 ... has no change list, and the
+    latest committed version cannot be told` or `the manifest ... records V0 ... as committed, but its change list is
+    not there`.
   - The vault database on it and the newest version's change list on a listed disk: the daemon takes the vault for one
     to convert (`Converting job vault: V0 (1 of 1)`) and makes a second database on a listed disk. With the file of
     inner mount points (`.reverberator_inner_mounts`) on a listed disk, the backups go on meanwhile: the first makes a
@@ -1584,23 +1588,32 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     failed: ... .reverberator_inner_mounts is not there and the vault database lost the inner mount points it held:
     ...`, with its advice to write the file) until the disk is listed again, no version is made meanwhile, and `history`
     of a file whose copies are on the disk out says it was never backed up; the first attempt after the listing goes on,
-    with no file written.
+    so the file need not be written, and listing the disk again makes its advice needless.
   - Only files on it, the database and the newest version's change list on a listed disk: the first attempt can fail as
     the first case's did with the database listed, then the backups go on, and each file whose copy in the version
     before is on that disk is copied into the new version again, with an ERROR line each (`Error comparing <path>:
-    [Errno 2] No such file or directory: <its copy in the vault>, treating as modify`; 14 files in the run), and
+    [Errno 2] No such file or directory: <its copy in the vault>, treating as modify`; 14 files in one run), and
     `history` of such a file shows the versions made since alone.
   - Once the disk is listed again no version and no file was lost in these runs, `history` shows every version, and the
     job goes on with no restart (`RECOVERED after <n> failed attempts` where they failed). Where the vault was converted
     (the second case), two `.reverberator_manifest.sqlite` files stay: the old one on the disk that was out, frozen at
     the version it held, and the new one on the listed disk, with every later version; the pool shows the first listed
     disk's, and nothing merges or removes the other. What a later start that reads the old one first does (the disk with
-    the new one out, or the disks listed in another order) was not run; reasoned, it would read the vault as it stood at the old one's version, with the later versions present. Where backups went on or the vault was
-    converted, the change list of the version made before the disk went out is renamed from what the pool shows while it
-    is out, so its name keeps a size and an inode count that are too low and stay so (0.00 B and 10 inodes where 86.13
-    KiB and 24 were right, with only files out); the code takes each version's size and inodes from that name, so a size
-    limit counts the version low until it is pruned (reasoned: no size limit was run). The second case ran on 0.55.8
-    too, in both placements of the inner mount points' file, with the same log lines and files.
+    the new one out, or the disks listed in another order) was not run; reasoned from the code, it meets a manifest that
+    does not describe the newest version, which the code lists anew from the vault (`Manifest does not describe
+    <version>, listing it to read from the vault`). Where backups went on while the disk was out (the second case with
+    the file of inner mount points on a listed disk, and the third), the change list of the version made before the disk
+    went out was renamed from what the pool showed meanwhile, so its name keeps a size and an inode count that are too
+    low, through the later versions and the listing of the disk (0.00 B and 10 inodes where 86.13 KiB and 24 were right,
+    with only files out; where 87.30 KiB and 24 were, in the second case); where every attempt failed meanwhile (the
+    first case, and the second with that file on the disk out), its name was right again after the first backup that
+    followed the listing, and the test's check of the vault found no wrong list. The code takes each version's size and
+    inodes from that name, so a size limit counts the version low until it is pruned (reasoned: no size limit was run),
+    and a vault of several versions converted with the disk out has each one's list named from the pool's view without
+    that disk (reasoned: the probe's vault held V0 alone). The second case ran on 0.55.8 too (16310f3's
+    reverberator.py), in both placements of the inner mount points' file, with the same log lines and files. This
+    paragraph on a vault on a pool, which the decided text left to the VM run (the second database a conversion leaves
+    and the size count that stays low included), is pending chief's OK.
 - **Why:** the record is per boot, keyed by the mount ids a boot renews, so nothing the daemon keeps says the pool listed
   a disk before its first look; a record kept across boots would hold disks taken out on purpose while the machine was
   off (reasoned).
@@ -1620,26 +1633,32 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the call, the attempt fails (`Job failed: ...: Transport endpoint is not connected`, under `rename-exdev` after an
   ERROR line `Failed to move <source> to <target>` with a traceback), and the pool answers every program with `Transport
   endpoint is not connected` until it is mounted again. The way out is to mount it again: while reverberator runs, a
-  plain `umount` answers `target is busy` (run, with the test's backup thread idle and during a backup; that the daemon
-  holds the vault's database open is why is reasoned), so take the pool off with `fusermount3 -uz <pool>` and mount it,
-  or stop reverberator first (run with the test's own backup thread stopped before the mount and a new one started after
-  it, not with the service). A mode set at runtime is gone after the mount, and the next attempt rolls the cut backup
-  forward by itself, every version right (a mode in the pool's mount options makes the job wait again, naming it:
-  reasoned from the code, as the runs mounted it at `passthrough`); meanwhile `history` through the new mount answers as
-  before. What stays in `.mergerfs_rename_exdev/` at the top of a disk: nothing under `link-exdev`; under
-  `rename-exdev`, the file or folder the rename moved (below it, the entry's path below the pool's root), an extra name
-  of a file the version before holds (for a folder, of the files it holds: reasoned), which no version needs: remove it
-  by hand. Run in the test VM, 2026-12-08, on mergerfs 2.42.0, an epmfs pool over two disks, each option set right after
-  a backup's wait, the pool mounted again with the test's own backup thread stopped before the mount and a new one
-  started after it: the cut backup rolled forward with every version and a restore of the newest right, under
-  `rename-exdev` both before and after the leftover's removal, and the next backup committed; the plain `umount`, the
-  lazy one and `history` through the new mount were run on a pool that had not aborted, with the test's backup thread
-  idle and during a backup. The roll-forward with the daemon still running through a lazy mount, an option set later in
-  the backup and a policy set while a mode is are reasoned from the code (a failed attempt's next one starts again from
-  the vault's path). A restore into a folder on such a pool runs its own renames and links in its target, which no wait
-  covers: one that crosses the pool's disks while a mode is set meets the same abort (reasoned; each stays within one
-  folder, so rarely). On a mergerfs that fixed the abort, that backup's links across the disks would be symlinks, an
-  older version showing the tree's later bytes with no line, and a rename a symlink into the hidden folder (reasoned).
+  plain `umount` answers `target is busy` (run, with the test's backup thread idle and during a backup; the daemon's
+  open vault database being why: reasoned), so take the pool off with `fusermount3 -uz <pool>` and mount it, or stop
+  reverberator first (run with the test's own backup thread stopped before the mount and a new one started after it, not
+  with the service). A mode set at runtime is gone after the mount, and the next attempt rolls the cut backup forward by
+  itself, every version right (a mode in the pool's mount options makes the job wait again, naming it: reasoned from the
+  code, as the runs mounted it at `passthrough`); meanwhile `history` through the new mount answers as before. What
+  stays in `.mergerfs_rename_exdev/` at the top of a disk: nothing under `link-exdev`; under `rename-exdev`, the file or
+  folder the rename moved (below it, the entry's path below the pool's root), an extra name of a file the version before
+  holds (for a folder, of the files it holds: a direct folder rename was run and left the folder there, the backup's own
+  folder move is reasoned), which no version needs: remove it by hand. Run in the test VM, 2026-12-08, on mergerfs
+  2.42.0 and the branch at 4d8af4b, an epmfs pool over two disks, each option set to `rel-symlink` right after a
+  backup's wait, the one symlink mode run (`abs-base-symlink`, `abs-pool-symlink` and `abs-symlink` are reasoned to
+  abort alike, as mergerfs's documentation differs between the modes only in the target), the pool mounted again with
+  the test's own backup thread stopped before the mount and a new one started after it: the cut backup rolled forward
+  with every version and a restore of the newest right, under `rename-exdev` both before and after the leftover's
+  removal, and the next backup committed; the plain `umount`, the lazy one and `history` through the new mount were run
+  on a pool that had not aborted, with the test's backup thread idle and during a backup. The roll-forward with the
+  daemon still running through a lazy mount, an option set later in the backup and a policy set while a mode is are
+  reasoned from the code (a failed attempt's next one starts again from the vault's path). A restore into a folder on
+  such a pool runs its own renames and links in its target, which no wait covers: one that crosses the pool's disks
+  while a mode is set meets the same abort (reasoned; each stays within one folder, so rarely). On a mergerfs that fixed
+  the abort, that backup's links across the disks would be symlinks, an older version showing the tree's later bytes
+  with no line, and a rename a symlink into the hidden folder (reasoned). Beyond the decided text of Q50 (a), and
+  pending chief's OK: the wait for `ignorepponrename` when it cannot be read, the way out by stopping reverberator
+  first, and the roll-forward through a lazy mount, an option set later in the backup and a policy set while a mode is,
+  which are reasoned.
 - **Why:** on 2.42.0 the mode aborts the pool inside mergerfs's call, never making a symlink, and no check of ours runs
   there (the options read again at every pool check of a backup's steps is not built). A symlink needs a future mergerfs
   that fixes the abort. It takes an operator changing a live pool's option during a backup.
