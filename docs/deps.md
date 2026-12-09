@@ -64,11 +64,11 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   from a disk can still show; a look that must be fresh asks with a statx that the kernel takes to the filesystem.
 - A folder's number is computed from its path (`inodecalc`, `hybrid-hash` by default), so a rename through the pool gives each
   folder moved a new one while the kernel keeps the old one of a folder looked at within the pool's cache time (`cache.entry`
-  and `cache.attr`, 1 s each by default; the runs held both at 10 s, so which of the two keeps the number was not told apart): an
+  and `cache.attr`, 1 s each by default; the chain runs held both at 10 s, so which of the two keeps the number was not told apart): an
   `rm -rf` through the pool of a deep folder renamed after such a look stops on its way back out (`rm: fts_read failed: No such
   file or directory`; on 2.42.0 a 12-deep chain failed so). So a staged name (a pruned version, a conversion's old tree, a
   leftover) is removed on each disk directly (`remove_staged()`), where rm also reaches entries past the pool's path limit (run
-  on a real pool by the leftover half of the near-the-limit test, 3 runs of 3 in the test VM, 2026-12-08, at 618b333; and off a
+  on a real pool by the leftover half of the near-the-limit test, the repeat module's 36 of 36 in the test VM, 2026-12-08, at 618b333, the leftover half among them; and off a
   pool, by its control).
 - Without the forget command (a mergerfs before it), a power cut can leave a wrong folder time (docs/limitations.md, "A mergerfs
   with no forget command"); during an `rm -rf` through it, an lstat in that folder can answer EBADF ("mergerfs answers EBADF to a

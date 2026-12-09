@@ -402,7 +402,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** a batch waits while the watcher adds the watches of a folder renamed inside the tree. If the
   disk hangs at that moment, the backuper hangs with it: status shows no wait, and after a forced kill the next start
-  compares the whole tree. No wrong result and nothing lost.
+  compares the whole tree. No wrong result and nothing lost. On a vault on a mergerfs pool a disk out of its list that
+  is still mounted and hangs holds the job vault's folder flush the same way (the flush reaches it, as it reaches each
+  listed disk: a step waits until it answers), and so the job's backup, with the pool's text only once it answers (new in
+  0.55.9, which flushes such a disk; pending chief's OK, the main session's wording, 2026-12-09, from the final review:
+  spec Call 3; reasoned from the code, not run).
 - **Why:** the wait is what keeps a rename and its folder's changes in one batch, and a stop already hangs in this state;
   showing it would add parts for a state that already stalls the daemon.
 - **Revisit when:** a hung disk during a rename is seen on the live jobs.
@@ -498,10 +502,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   entry and of its copy in the vault. But a disk or a link's target swapped while reverberator is stopped, or in the
   wait between a failed attempt and its retry, is compared as at any start, by what changed since the vault last
   matched the tree; and so is a swap reverberator saw, when it is restarted before the job's next batch has recorded it
-  in the vault, the first thing that batch does (about the minimum snapshot delay after the watcher saw it, the retry
-  delay after a failed attempt, longer while a disk is waited for), or killed in a version's commit that the next start
-  undoes (one cut off before its change list was placed), as the undo forgets that record with the version: an entry
-  whose extended attributes alone differ, changed before then, is not backed up until it changes again (as on 0.55.8).
+  in the vault, which that batch does before it compares anything (about the minimum snapshot delay after the watcher
+  saw it, the retry delay after a failed attempt, longer while a disk is waited for): an entry whose extended attributes
+  alone differ, changed before then, is not backed up until it changes again (as on 0.55.8). A version's commit cut off
+  after the record was stored keeps it: the scan of such a vault finishes or rolls forward the commit, and never undoes it. A
+  batch with a copy that could not be given all of its metadata (an unsynced one) records no matched time, so the stored 0
+  stays, and every full comparison reads every entry's extended attributes for as long as that goes on: a cost, and no
+  wrong version.
   The times above hold while an attempt runs: no watcher runs in the wait between a failed attempt and its retry, so a disk
   mounted again, or a link pointed elsewhere, during that wait is watched from the next attempt's start, whose first
   batch compares the tree whole. Stop reverberator before unmounting such a disk, and start it once it is mounted again,
@@ -798,9 +805,19 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     version`: the vault's answer is read from cp's own line (EINVAL or EILSEQ), and off a mergerfs pool also from the
     check's probe link in staging (on a pool a link is never probed, as the probe's disk need not be the one the copy
     lands on), for such a text alone (the same errors for any other text are another failure's, and fail the attempt).
-    A restore asks the target's answer for a text too long alone: a link whose text the target's filesystem cannot store
-    is named with cp's own words (`FAILED <rel>: cp: cannot create symbolic link ...: Invalid argument`, or the
-    multibyte error) and counted as one a run again may fix, though none can (read from the code, not run).
+    A restore also takes the target's answer for a text it cannot store, alone for a text with such bytes: a link whose
+    text the target's filesystem cannot store is named with cp's own words (`FAILED <rel>: cp: cannot create symbolic link
+    ...: Invalid argument`, or the multibyte error), the restore finishes without it and exits 1, and asks for no run again,
+    as for a link too long (the same errors for a text that is valid UTF-8, an ntfs3 target mounted with an 8-bit `iocharset`
+    included, are a failure a run again may fix). The same holds for a file, a link or a folder whose NAME holds such bytes,
+    restored onto a target that cannot store it (NTFS: EINVAL or EILSEQ at the rename of its copy into place, or at its
+    folder's mkdir): named, counted as one no run again fixes (`RestoreReport.fail()`, as for ENAMETOOLONG), the rest
+    restored, the folders handed over, the marker gone, no run again offered; an ntfs3 target mounted with an 8-bit `iocharset`
+    stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
+    run; the failure's own text names the entry). Pending chief's OK, the main session's call of 2026-12-09, beyond the
+    user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
+    stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
+    below, not a restore onto them).
   - Any entry whose path in the vault would pass Linux's 4,095 bytes (4,096 with its terminating NUL), whatever the
     filesystem: a file, a link or an entry of another kind, or a folder with everything under it, with `reverberator job
     <name> NOT BACKED UP: <path>: its path in the vault would be longer than Linux takes (4,095 bytes); left out of this
@@ -928,18 +945,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     disk <its mount point> does not store); <the same tail>`, naming the pool's first such disk; with none, the name is
     judged by the pool's limit like any name, backed up within it and left out by it past it. ntfs3 and ntfs-3g refused such
     a name in the test VM (2026-12-08), and the mount table names an ntfs-3g mount fuseblk (run in the test VM,
-    2026-12-09); fuseblk is the type of any FUSE mount from a block device, not only ntfs-3g's, so a fuseblk disk of another
-    filesystem counts too, whatever it holds (reasoned from the kernel's naming of such mounts, not run). A pool that mixes
+    2026-12-09); fuseblk is the type a FUSE mount from a block device shows when it sets no subtype, not only ntfs-3g's, so a fuseblk disk of
+    another filesystem counts too, whatever it holds (reasoned from the kernel's naming of such mounts, not run; a FUSE block mount that
+    sets a subtype may show as `fuseblk.<subtype>`, which the rule does not count: from memory of the kernel's `show_type()`, not checked). A pool that mixes
     such a disk with one that keeps a name's bytes as they are leaves out a name the second could hold, with its line (run
     in the test VM, 2026-12-09, on a pool of an NTFS disk, first, and an ext4 one, under `category.create=ff`, with ntfs3
     and with ntfs-3g: the name left out with the line naming the NTFS disk and its type, and kept where both disks were
     ext4). Pending chief's OK, the main session's call of 2026-12-08, after a design check, beyond the user's Q60 answer
-    (whose words are "the vault's filesystem cannot store the name"): a name is left out too, where 0.55.8 backed it up, on a
-    pool whose NTFS-typed disk can store it or is never written to: an ntfs3 disk mounted with an 8-bit character set (its
+    (whose words are "the vault's filesystem cannot store the name"): the name left out of a pool that mixes such a disk with one
+    that holds it, above, and a name left out too, where 0.55.8 backed it up, on a pool whose NTFS-typed disk can store it or is
+    never written to: an ntfs3 disk mounted with an 8-bit character set (its
     `iocharset` option), which can store such a name, and a fuseblk disk that is not NTFS (both read from the drivers, not
     run); and an NTFS disk mergerfs never creates on, one mounted read-only (ntfs-3g mounts a hibernated disk so) or a
     branch set RO or NC, where the write could not have failed (reasoned from mergerfs's docs, not run). The rule reads
-    the mount table's types, never an option or a branch mode. A symlink's text is not judged by disk type: on a pool a
+    the mount table's types, never an option or a branch mode. Pending chief's OK as well, the main session's calls, beyond the
+    user's Q60 answer: the next sentence, a symlink's text not judged by disk type, and the held names kept as they are,
+    further below. A symlink's text is not judged by disk type: on a pool a
     link is never probed or judged beforehand, and one whose text is not UTF-8 is left out only where cp's copy onto the
     disk the create policy picks is refused (EINVAL or EILSEQ), with the link's line above (run in the test VM,
     2026-12-09, a link of such a text beside a change on a pool whose first disk was ntfs3 or ntfs-3g). A disk of another
@@ -952,19 +973,26 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     table that cannot be read then fails the attempt (`the mount table cannot be read, so the filesystems of the disks of
     the pool holding <job vault> cannot be told: <error>`), as does a pool whose disks are not known (the pool's own
     problem). Run in the container with a fake pool (each disk a folder with its type in a fake mount table), and in the test VM
-    (above). On a pool, a name a version already holds that the rule now leaves out (one past the limit the pool reports,
+    (above), but for the unreadable mount table, whose VM test failed at 2b08ad0 and whose fix was checked in the container
+    alone. On a pool, a name a version already holds that the rule now leaves out (one past the limit the pool reports,
     held before a disk with a shorter name limit joined the pool, which lowers the pool's report to that disk's; or one whose
     bytes are not UTF-8, of any length, backed up before 0.55.9 onto such NTFS disks, or while the pool had no such disk) is kept
     as it is: a change to it is not backed up, with the line above at each backup that meets it, and the newest version keeps
-    its last copy (it reads as before the change). The delete of a name past the limit is not backed up either, so the newest
-    version keeps it, as still there after the delete, and its move is copied where its new name fits, the old place kept; but
-    the delete of a name whose bytes are not UTF-8 is backed up (the entry is recorded into the version before, and the newest
-    no longer holds it), and so is a move from it (a rename in the version), with no line, as a delete writes no name (pending
-    chief's OK, the main session's call of 2026-12-09, beyond the user's Q60 answer; reasoned from the code and run in the
-    container with a fake pool, not run on a real one). One whose path in the next version would pass 4,095 bytes is removed
-    from it by the growth scan, as any entry grown past the limit is, moved or not (a move then copies it where it
-    lands, and the old place is not kept); and the delete of a folder above it takes it with that folder, with no line
-    of its own, as the delete does in the tree. Where the vault answers File name
+    its last copy (it reads as before the change). The delete of such a name is backed up, with no line (the entry is
+    recorded into the version before, and the newest no longer holds it), and so is a move from it (a rename in the version,
+    the old name gone from the new one), as a delete writes no name and the entry stays on the disk that holds it: for its
+    delete and a move's source a name the version holds is judged by the path's 4,095 bytes alone, whether it is past the
+    limit the pool reports or its bytes are not UTF-8. A name the version does not hold stays refused: nothing of it is there to
+    remove, and a look at a name on no disk of a pool answers ENOENT (run through mergerfs 2.42.0 on pools of an NTFS disk
+    and an ext4 one, with names that are not UTF-8, in the test VM, 2026-12-09: the calls through the pool, not the daemon's
+    delete). Pending chief's OK, the main session's calls of 2026-12-09, beyond the user's Q60 answer: C-ag, the delete of a name
+    whose bytes are not UTF-8, and C-ah, that of a name past the pool's fallen limit, which reverses what Q56 (a) said of the
+    delete (kept, so the newest version holds the name the tree no longer has, and the way out below could not work); run in
+    the container with a fake pool, and in the test VM a look, a link, a rename and an unlink of a 200-byte name held past a
+    limit that fell to 60 reached the disk that holds it and worked, under pfrd and epmfs (below). One whose path in the next
+    version would pass 4,095 bytes is removed from it by the growth scan, as any entry grown past the limit is, moved or not
+    (a move then copies it where it lands, and the old place is not kept); and the delete of a folder above it takes it
+    with that folder, with no line of its own, as the delete does in the tree. Where the vault answers File name
     too long for such a copy (or EINVAL or EILSEQ to the look at a name that is not UTF-8: the same line follows any
     OSError of a look at the vault's copy), full comparisons also log `Cannot read <path> from the vault, treating as create` (a row
     with no record yet) or `Error comparing <path>: ..., treating as modify` (its extended attributes compared), or, for a
@@ -975,7 +1003,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     and is copied) fails the attempt, as before 0.55.9, and as every attempt's start comparison meets that change again,
     each attempt fails where the create policy puts the name on that disk again (pfrd, its default, picks a disk at
     random, weighted by free space; mfs the one with the most), so the job's backups can stop until the name is renamed or
-    removed in the monitored tree. Reasoned from the code and mergerfs's docs; in the test VM, on a pool of an ext4 disk
+    removed in the monitored tree, which works (its delete is backed up, above) except where the forward link of a name the
+    version still holds lands on the disk that refuses it, before the batch's delete applies (the deferred entry "A name a
+    version holds whose bytes are not UTF-8 can stop the job on a pool with an NTFS disk"). Reasoned from the code and mergerfs's docs; in the test VM, on a pool of an ext4 disk
     holding a 200-byte name and a disk of 60-byte names, which reports 60, a look, a link, a rename and an unlink of that
     name within its folder all reached the ext4 disk and worked, under pfrd and epmfs.
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
@@ -1031,14 +1061,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   user's answer, 2026-12-07 (through chief), "Ask the vault first (Recommended)" (Q48 (a)). A name a version holds past
   the limit of a pool whose limit fell kept as it is and named at each backup that meets it, a write of it anew on the
   shorter disk failing the attempt: the user's answer, 2026-12-07 (through chief), "Known limitation (Recommended)" (Q56
-  (a)). Off a pool, a name past 255 bytes on a vault reporting more, or nothing, asked the same way, and left out with the
+  (a)); its delete, and a move from it, are backed up, the main session's call C-ah, 2026-12-09, pending chief's OK (in the body
+  above). Off a pool, a name past 255 bytes on a vault reporting more, or nothing, asked the same way, and left out with the
   probe's line when refused: the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a)). A name
   the vault's filesystem cannot store left out with its NOT BACKED UP line, the job going on: the user's answer,
   2026-12-08 (through chief, a dialog pick), "Leave it out, warn (Recommended)" (Q60 (a)), whose text read "such a name is
   left out with its NOT BACKED UP line (the vault's filesystem cannot store the name) and the job goes on". A symlink
   whose text is not UTF-8, on a vault that cannot store one, left out the same way: the main session's ruling, 2026-12-08,
   under the user's pick of 2026-11-09 for a symlink the vault cannot hold (for chief's OK). On a pool, a disk of
-  another type that refuses names whose bytes are not UTF-8 not recognised (a write of such a name the create policy puts on
+  another type that refuses names whose bytes are not UTF-8 is not recognised (a write of such a name the create policy puts on
   it failing the attempt), a known limit: the user's answer, 2026-12-09, "Known limitation (Recommended)" (Q61 (a)), whose
   text, as they saw the option, read "One clause in the limitations entry and README; the disk's type joins the list once such a
   disk is in a pool and measured. Pools of ext4, XFS, f2fs or btrfs keep backing such names up as 0.55.8 does." (The pool
@@ -1103,23 +1134,43 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   change beside the name makes its folder real in the previous version, and the links the start's put-back makes again
   after a cut. On the NTFS disk that write answers EINVAL (ntfs3) or EILSEQ (ntfs-3g) and fails the attempt, as before
   0.55.9, at every backup the create policy puts it there again (pfrd, mergerfs's default, picks a disk at random,
-  weighted by free space), so the job's backups can stop while the monitored tree still holds the name. Its way out is to
-  delete or rename the name in the monitored tree: the delete is backed up (the rule does not hold back what writes no
-  name; pending chief's OK, the main session's call of 2026-12-09, beyond the user's Q60 answer), so the next backup that
-  gets past its hand-over records it, and the newest version then no longer holds the name. Under pfrd that is an attempt
-  whose forward link lands on another disk, which comes by chance; where the create policy always picks the NTFS disk (ff,
-  with it first), every attempt's hand-over fails whatever the tree holds, the delete included, until the disk is out of
-  the pool's list or the name is out of the newest version by hand. What stays deferred is the forward-link write while
-  the tree still holds the name. Reasoned from the code (`hand_over()`, `TreeWriter.unfold()`, `put_back_forward_links()`,
-  `put_back_staged_links()`) and the drivers' answers to a create of such a name, not run; the delete's own step is run in
-  the container on a fake pool only.
+  weighted by free space), so the job's backups can stop while the monitored tree still holds the name. The same holds for
+  a name past the limit of a pool whose limit fell (a disk of shorter names joined it): the write that makes it anew on the
+  shorter disk answers ENAMETOOLONG. Its way out is to delete or rename the name in the monitored tree: the delete is backed up
+  (the rule does not hold back what writes no name; pending chief's OK, the main session's calls of 2026-12-09, beyond the
+  user's Q60 answer, for a name past the limit too), so the next backup that gets past its hand-over records it, and the
+  newest version then no longer holds the name. For a name below the top level the write is not the hand-over's but the
+  unfold the delete's own record makes in the version before, where the tree's folder is still a forward link there: it
+  writes the name's link anew where the create policy puts it, after the tree has lost the name, and so does a change beside
+  the name (a sibling's), or the folder's times at a full comparison (run in the container with a fake pool whose NTFS
+  disk refuses the link, in the final review of round 0.55.9: the delete fails its attempt at `recording <path> in
+  <version> failed: [Errno 22]`, where before the delete was backed up it was left out and the next full comparison failed
+  at the same unfold). Under pfrd that is an attempt whose forward link lands on another disk, which comes by chance;
+  where the create policy always picks the NTFS disk (ff, with it first), every attempt fails whatever the tree holds, the
+  delete included, until the disk is out of the pool's list or the name is out of the newest version by hand: so Q60's
+  answer, that such a name is left out with its line "and the job goes on", is not delivered for a name a version holds
+  where the policy always picks the NTFS disk, as on 0.55.8. Leaving the link unwritten instead (`hand_over()` skipping a
+  held name) would drop an entry from the version before without a word, which is worse than a failed attempt: so no
+  smaller fix is made now, and where the fix of the round after 0.55.9 finds no route for folders this becomes a question
+  for the user. The doors are `hand_over()`'s forward links (no fallback), `TreeWriter.unfold()`'s links and its folder
+  branch (a held folder of such a name is made anew in staging, where the policy puts it), a record's own folder making
+  (`hard_link_tree()`'s mkdir) and the put-backs; a held file whose name is too long gets a hard link from unfold() when the
+  link answers ENAMETOOLONG (it should land on the disk that holds the file: reasoned), so for a file of that kind
+  `hand_over()` is the only stop, and EINVAL and EILSEQ have a fallback nowhere. What stays deferred is the forward-link
+  write while the newest version holds the name, whether or not the tree still does, and the unfold's. Reasoned from the code (`hand_over()`,
+  `TreeWriter.unfold()`, `put_back_forward_links()`, `put_back_staged_links()`) and the drivers' answers to a create of such
+  a name, not run for the write itself; in the test VM, 2026-12-09, on mergerfs 2.42.0 with `category.create=ff`, a symlink to
+  a new name that is not UTF-8 answered EINVAL (ntfs3) or EILSEQ (ntfs-3g) when the NTFS disk came first, and landed on the
+  ext4 disk when that came first (the calls through the pool, not the daemon's); the delete's own step is run in the
+  container on a fake pool only.
 - **Why:** the name rule of round 0.55.9 is asked where a monitored entry comes into a backup, before anything is written
   for it; these writes come from what a version already holds, at doors of their own, which the round does not change.
-  Before 0.55.9 the same writes failed alike, and a delete of the name in the monitored tree was backed up once an
-  attempt's writes landed on another disk; now it is backed up as for any name, as a delete writes none.
+  On 0.55.8, which has no name rule, the same writes failed alike, and a delete of the name in the monitored tree was
+  backed up once an attempt's writes landed on another disk; it still is, as a delete writes none (the round's rule left out
+  such a delete first, and its fix rounds took that back, for a name whose bytes are not UTF-8 and for one past a pool's limit).
 - **Revisit when:** the round after 0.55.9, with its fix: a name rule at those doors (the hand-over's forward links, an
-  unfold's links and folders, the put-backs), so such a name is never written anew on a disk that cannot store it while the
-  tree holds it.
+  unfold's links and folders, a record's own folder making, the put-backs), so such a name is never written anew on a disk
+  that cannot store it, whether the tree still holds it or the delete's own record (the unfold) would write it.
 
 ### A pool disk with a longer path stops a job whose vault holds an entry only the shorter disks can hold
 
@@ -1231,14 +1282,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   took 102.5 MB and 100 MB; measured on the daemon itself in the test container, 96 runs a version over every gap, form,
   place and poke, round 0.55.8's Task 9, d32ee68), and with a size limit the estimate charges nothing for its files, so
   it prunes nothing for them. On a vault kept on the monitored tree's own filesystem where that filesystem clones (XFS
-  with reflink, btrfs), the read of both takes its time: such a file is read, both copies, but for a range that is a
+  with reflink, btrfs), the read of both takes its time: such a file is read in both copies, except for a range that is a
   hole in both of two sparse files, before its link, where a copy would be a clone of a few milliseconds
   that writes no data (a 1 GiB file in 3 ms, and compared in 74 ms from the page cache, measured in round 0.55.8;
   cloning there in place of the read is not built): a 1 GiB file took 1.93 s right after a boot (about 1.1 GB/s over the
   two files read) and 0.24 s, then 0.06 s, from the page cache (run in the test VM, 2026-12-08, at 4d8af4b, on XFS with
   reflink, the vault's copy sharing the tree file's extents); the link itself writes no data (pending chief's OK, beyond the
-  decided text: the parenthesis on sparse files, the figures of the test VM's run, the 74 ms figure of round 0.55.8 and
-  the sources of the 0.1 MB figures; they come out if not approved). Still copied, with no
+  decided text: the clause on sparse files, the figures of the test VM's run, the 74 ms figure of round 0.55.8, the
+  sources of the 0.1 MB figures and the Revisit trigger below for a read before a link noticed in a backup's time; they come
+  out if not approved). Still copied, with no
   line: an entry renamed in the move (`mv big new/other`); two entries of one name deleted in one batch; an entry moved
   or copied out of a folder the same batch deletes (`mkdir n; mv a/big n/; rm -r a`); a file changed in the move's batch
   (its contents, mode, owner, group, mtime or an extended attribute); a file made in the batch and then moved, unless it
@@ -1278,8 +1330,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   - a folder the vault already holds, moved out and back (or made again) with nothing in it changed, whose listing finds
     a name a backup would copy, readable or not: the check counts the folder as a change by the first such name, without
     reading on into it, so the version comes both when every name in it is unreadable (each with its UNREADABLE line)
-    and when they are readable and unchanged. A folder that lists no such name (empty, or only names skipped or left
-    out, each with its line), or cannot be listed (its UNREADABLE line), makes none.
+    and when they are readable and unchanged. A folder that lists no such name (empty, or only names skipped, which have no line,
+    or left out, each with its NOT BACKED UP line), or cannot be listed (its UNREADABLE line), makes none.
 
   A file whose read fails only before its last 64 KiB makes such a version too, at every comparison that meets it: a
   known limitation, in its own entry ("A file whose read fails only before its last 64 KiB makes a version at every
@@ -1397,22 +1449,24 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A flush not redone
 
 - **Kind:** deferred.
-- **What the operator sees:** three flushes of the job vault's folder are not done again by the next attempt when they
+- **What the operator sees:** four flushes of the job vault's folder are not done again by the next attempt when they
   fail, as the write they were to make durable stands and the next attempt finds it done: the one after the job vault's
   file of inner mount points is written (the next commit finds the file holding the set and leaves it), the one after
   the scan undoes a commit cut off before its list was placed when no newer version is left (current_version removed
-  and the vault database's version forgotten, so the next scan finds no cut-off commit to undo), and the one after the
-  0.54 prune's secret is made (a warning, and the secret is used). Such a flush fails on an I/O error, or on a vault on
+  and the vault database's version forgotten, so the next scan finds no cut-off commit to undo), the one after the
+  0.54 prune's secret is made (a warning, and the secret is used), and the one after a version's change list is placed
+  (a warning: the version is committed, and the next attempt, finding it so, does not flush it again). Such a flush fails on an I/O error, or on a vault on
   a mergerfs pool when the pool's own check, which the flush asks first, finds a disk out of its list, not mounted or
   failed. The first fails its attempt and the second its scan, each with the error or the pool's text, and the third
-  warns, so each is said; but a power cut soon after, within a disk's writeback or checkpoint interval, can bring back
-  a removed current_version link or the old set of inner mount points (which counts only with the vault database lost
-  too), or lose the secret's name, so a later prune names its temporary files under a new secret and a temporary file a
-  cut-off prune left stays a stray, as the secret's own warning says. Reasoned from the code, not run.
+  and the fourth warn, so each is said; but a power cut soon after, within a disk's writeback or checkpoint interval, can
+  bring back a removed current_version link or the old set of inner mount points (which counts only with the vault
+  database lost too), or lose the secret's name, so a later prune names its temporary files under a new secret and a
+  temporary file a cut-off prune left stays a stray, as the secret's own warning says, or hide the new version until the
+  next start ("A power cut right after a backup hides its version until the next start"). Reasoned from the code, not run.
 - **Why:** none is a line to fix: each needs the flush redone where the next attempt finds the write standing, by state
   kept or a flush at every pass. The same as 0.55.8, which did not redo them either; round 0.55.9 made the flush ask the
   pool's own check (spec section 3), which names a disk out where 0.55.8 passed over it.
-- **Revisit when:** the round after 0.55.9: each of the three writes keeps its flush owed until one succeeds, or the
+- **Revisit when:** the round after 0.55.9: each of the four writes keeps its flush owed until one succeeds, or the
   step that finds the write standing flushes the folder once more.
 
 ### A record across a pool's disks under a create policy that keeps paths fails every attempt
@@ -1431,7 +1485,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   alike, for a file's change and a move onto a file; a delete and a folder are reasoned from the code, as on a pool
   every record is a link into staging and a rename. Until the fix, mounting the pool with `ignorepponrename=true` or a
   create policy that keeps no path (pfrd, mergerfs's default) lets such a rename land on the entry's disk (reasoned from
-  the runs of such renames on 2.42.0, docs/deps.md; not run for this record).
+  the runs of such renames on 2.42.0, docs/deps.md; not run for this record). A name a version holds past a pool's fallen
+  limit meets it too, in the record's `keep_entry()`: its hard link into the staged folder answers the same EXDEV, and its
+  fallback copy is made in that folder, on whichever disk the policy keeps the folder, which may be the shorter disk and
+  answers ENAMETOOLONG for the copy, at every attempt, while the tree no longer holds the name (reasoned from the code and
+  mergerfs's docs, not run): Q56's text, which covers the names' own changes, does not cover it.
 - **Why:** the record stages its link on the entry's disk and then renames it into the version before in a second call,
   which mergerfs refuses across its disks under a create policy that keeps paths (its docs); found by the design's
   re-read (spec section 2), from before 0.55.9, whose changes do not reach it.
@@ -1588,7 +1646,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (through mergerfs's control file, still mounted) once it has seen the pool's mount list that disk in this boot, and
   `history` and `restore` warn of such a disk as the daemon's pool-disks.json holds it. A disk already out of the list at
   the daemon's first look after a reboot, or at its first start after the upgrade to 0.55.7, is in no record: the daemon
-  does not wait for it, and the commands do not warn of it. Meanwhile backups run on the pool without that disk, as the
+  does not wait for it, and the commands do not warn of it: `history` and `restore` exit 0 with nothing said of the disk, and
+  read what the pool shows, so a file whose copies are on it is "never backed up" (the cases below). Meanwhile backups run on
+  the pool without that disk, as the
   pool's check judges the listed disks only: on a monitored pool the start's comparison takes that disk's files for
   deleted, and the versions made while it is out lack them (`history` shows them deleted there); under Keep N Versions or
   a size limit the older versions holding their last copies can be pruned meanwhile, so while the disk stays out longer
@@ -1669,7 +1729,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   restore's lock, or writes), or such a policy set while a mode is, still breaks the pool on mergerfs 2.42.0: the
   backup's first link (`link-exdev`) or rename (`rename-exdev`) across the pool's disks after it aborts mergerfs inside
   the call (a rename did so on the split layout the backup's moves make, with `ignorepponrename` false; the same rename on a
-  flat layout answered EXDEV with no abort: run), the attempt fails (`Job failed: ...: Transport endpoint is not connected`, under `rename-exdev` after an
+  flat layout answered EXDEV with no abort: run; pending chief's OK, the run's evidence added to the decided text), the attempt fails (`Job failed: ...: Transport endpoint is not connected`, under `rename-exdev` after an
   ERROR line `Failed to move <source> to <target>` with a traceback), and the pool answers every program with `Transport
   endpoint is not connected` until it is mounted again. The way out is to mount it again: while reverberator runs, a
   plain `umount` answers `target is busy` (run, with the test's backup thread idle and during a backup; the daemon's
@@ -1696,8 +1756,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the abort, that backup's links across the disks would be symlinks, an older version showing the tree's later bytes
   with no line, and a rename a symlink into the hidden folder (reasoned). Beyond the decided text of Q50 (a), and
   pending chief's OK: the wait for `ignorepponrename` when it cannot be read, the way out by stopping reverberator first
-  (run with that stand-in, as above), and, reasoned from the code, an option set later in the backup and a policy set
-  while a mode is.
+  (run with that stand-in, as above), the run's evidence of the split layout's rename above, and, reasoned from the code,
+  the roll-forward through a lazy mount, an option set later in the backup and a policy set while a mode is.
 - **Why:** on 2.42.0 the mode aborts the pool inside mergerfs's call, never making a symlink, and no check of ours runs
   there (the options read again at every pool check of a backup's steps is not built). A symlink needs a future mergerfs
   that fixes the abort. It takes an operator changing a live pool's option during a backup.
@@ -1759,9 +1819,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   row while the hand-over's copy of the record worked at the first: a passing error twice, or, reasoned, a pool disk
   refusing what staging's disk takes (an error that lasts fails at the hand-over first, with no version, as on 0.55.8; a
   record grown past a folder's room is trimmed, not failed, as no space, E2BIG and ERANGE write it without the folder's
-  extended attributes, while a quota's EDQUOT fails it). At most one such version each daemon run, and one more each time
-  a write that worked fails twice in a row again: with the trouble mark set (kept in memory only), such a backup commits as
-  0.55.8 did. For a monitored folder that holds nothing, the failed attempt has pruned the oldest under Keep N Versions, its
+  extended attributes, while a quota's EDQUOT fails it). A batch cut after its hand-over (a kill, a power cut) and rolled
+  forward is no fresh batch, which the rule that fails the attempt asks for: its roll-forward's own failing write commits the
+  empty version at its first failure, and the empty-folder retry that follows logs `No differences after delta` and a
+  recovery while the folder still differs from the record (pending chief's OK, the main session's wording, 2026-12-09,
+  from the final review of round 0.55.9: it needs the cut and the failing write both, reasoned from the code, not run). At
+  most one such version each daemon run, but for that one and for a fresh batch whose entries all vanish before their copy,
+  with the folder changed, while the trouble mark says 'failed' (it commits one each time, as 0.55.8 did), and one more each
+  time a write that worked fails twice in a row again: with the trouble mark set (kept in memory only), such a backup commits
+  as 0.55.8 did. For a monitored folder that holds nothing, the failed attempt has pruned the oldest under Keep N Versions, its
   empty tree is removed by the next scan, the retry makes no version and no failure (the trouble mark holds a backup of the
   folder's change alone before it waits for the locks), and the folder's change waits, as in the window below, for a
   backup with a change or a restart: the vault holds one version fewer than a run with no error, one failed attempt each
@@ -1816,3 +1882,123 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   folder's own event when its record already holds the change, which makes versions that change nothing.
 - **Revisit when:** a top folder's `history` is found missing a change its versions hold.
 - **Approved:** chief's decision, 2026-12-01 (Q32 (a), "Known limitation (Recommended)").
+
+### The watcher's retry ends its take at any failed watch, not only at the watch limit
+
+- **Kind:** deferred.
+- **What the operator sees:** at each backup the watcher looks again at each folder it left unwatched, in name order
+  (`retry_unwatched()`), and ends the take at the first folder that reads but whose own watch fails. The README says the
+  tries end at the inotify watch limit (ENOSPC); the code ends them at any failed watch. A readable folder whose
+  `add_watch` is refused for good (an LSM's EACCES, say) is then listed whole at every take, and every unwatched folder that
+  sorts after it is never looked at again: files written there wait for the first backup of any change and the comparison
+  of that folder that follows, or the next full comparison, as for an unwatched folder before. No worse than 0.55.8, which
+  never looked again. Reasoned from the code, not run.
+- **Why:** the stop is the watch limit's guard (a take that meets the limit has nothing to gain from the folders after it);
+  telling the limit from a refusal for good means keeping the failed watch's errno, a change to `initializeFolderWatchers()`
+  and its callers that the final review found too late for this round.
+- **Revisit when:** the round after 0.55.9: the take ends only where the folder's own watch failed with ENOSPC.
+
+### A daemon not run as root cannot search its own vault copy of a folder of mode 0644 or 000
+
+- **Kind:** deferred.
+- **What the operator sees:** where a vault's rows have no record yet (a database listed again from the tree after it was
+  lost), `tree_totals()` looks at each such file in the newest version to count its bytes, and catches only a missing name
+  (`FileNotFoundError`, `NotADirectoryError`). The version keeps a monitored folder's mode, so a copy of a folder of mode 0644
+  or 000 cannot be searched by a daemon that is not root: its lstat answers EACCES, which is not caught, and the attempt
+  fails with that error while such a row has no record. The live service runs as root, which searches any folder. Read from
+  the code, not run as another user.
+- **Why:** older than 0.55.9 and outside what the round changes; the guard is one more errno in a tuple, but a size count that
+  leaves a file out silently would be a wrong size, so the error needs a decision (fail with the folder named, or count the
+  rows' own sizes).
+- **Revisit when:** the round after 0.55.9, or a daemon is run as another user.
+
+### A folder's history lists a moved-in file's attribute change as a raw row
+
+- **Kind:** deferred.
+- **What the operator sees:** `history --files` of a folder that a file was moved into in the same batch as its chmod (`mv e d;
+  chmod d/f`) lists the file's row as `attributes changed`, with its count in the version's line (`1 attributes changed`),
+  while the file's own `history` reads that row as the move from `e/f` (round 0.55.9's rule in `held_event()`, for a file's
+  own history and a folder's own row). A folder's listing is the version's change list read as it is.
+- **Why:** extending the rule to each row below a folder asks the move's source of every such row, a look in the listing
+  that costs for each row of a large folder's version; the rows are true, as the attributes did change.
+- **Revisit when:** the round after 0.55.9, with a cheap way to ask a row's move, or someone reads a folder's listing of such a
+  version.
+
+### A mergerfs pool mounted inside the monitored tree gets nothing on a re-listed disk
+
+- **Kind:** deferred.
+- **What the operator sees:** a disk listed again in a mergerfs pool (or added to it) that the monitored folder is on has the
+  tree walked for watches and compared within about two minutes. A pool mounted at a folder inside the monitored tree is not
+  that pool: the watcher reads only the pool holding the monitored folder, so a disk listed again in it queues nothing, its
+  files show in the tree with no event, and they stay out of every new version until the next full comparison (the Full
+  Comparison Interval, or a restart), which can be past what Keep N Versions or a size limit keeps of the older versions
+  holding them. Read from the code, not run on such a layout.
+- **Why:** the watcher keeps one pool's list for its monitored folder (`pool_seen`); a list for each pool inside the tree is
+  the inner mounts' own state, a larger change than the final fix wave takes.
+- **Revisit when:** the round after 0.55.9, or a job monitors a folder with a pool mounted inside it.
+
+### A file restore prints its layout note twice
+
+- **Kind:** deferred.
+- **What the operator sees:** where the vault database cannot be read for a reason other than a write of the daemon waiting
+  (`vault_reading()`), a restore of one file prints `Note: the vault's layout cannot be read; links of either kind are
+  followed by their text` twice on stderr, as a file restore reads the layout twice (pre-existing; from the final review's
+  read of the code, not run). Cosmetic: the restore itself is right.
+- **Why:** each read of the layout prints the note where it fails; reading the layout once for the whole command, as a
+  restore's walk needs it, is a change to the command's structure that nothing else asks for yet.
+- **Revisit when:** the round after 0.55.9: the layout is read once a run.
+
+### The first attempt after a disk with the change list went out can end in a traceback
+
+- **Kind:** deferred.
+- **What the operator sees:** on a vault on a mergerfs pool whose newest version's change list is on a disk already out of the
+  pool's list when the daemon first looks (the entry "A disk already out of a pool's list when the daemon first looks is not
+  seen"), with the vault database on a listed disk, the first attempt can log a traceback, a `FileNotFoundError` on the
+  database's `.reverberator_manifest.sqlite-journal`, before its FAILED line (run in the test VM, 2026-12-08). The later
+  attempts fail with the FAILED line alone and no traceback; nothing is lost and the job goes on once the disk is listed again.
+- **Why:** the database's open reads the journal's name through the pool, which the kernel's name cache (mergerfs's
+  `cache.entry` and `cache.attr`) can still show for a second or so; the open does not catch the miss. A catch is one line,
+  but the fix belongs with the vault database's open as a whole, which the removal of the conversion (the entry above) rewrites.
+- **Revisit when:** the round after 0.55.9, with that removal.
+
+### The first-version line is logged at error level for every new job
+
+- **Kind:** deferred.
+- **What the operator sees:** the first backup of every new job logs `Failed to get any version for <vault>, treating the
+  vault as new.` at error level, which alerts, though nothing failed. It is also logged for a vault that lost every version.
+- **Why:** the line says what a vault with no version means, which for a job just made is no fault; it should be an info line
+  where the job vault has no recorded version and no staging folder, and an error otherwise. It is a log line the alerts act
+  on, so changing its level is an API change, which the final fix wave of 0.55.9 does not make.
+- **Revisit when:** the round after 0.55.9: info where the job vault has no recorded version and no staging, error otherwise.
+
+### multiCMD polls a running command about 600 times a second
+
+- **Kind:** deferred.
+- **What the operator sees:** while a command it runs (a cp or an rm) is running, the multiCMD library wakes about every 1.6 ms
+  (about 610 wakeups a second, measured in the final review of round 0.55.9 on the test host) to look at it, for as long as the
+  command runs. A copy of a large file keeps a thread busy that long. Nothing is wrong with a result; it is a cost the user
+  asked to keep small ("as light and as fast as possible").
+- **Why:** the poll is inside multiCMD, a library of the user's own (a repo of its own): the fix belongs at the source, a wait
+  on the process's end instead of a poll, and not in a workaround here.
+- **Revisit when:** the round after 0.55.9: the fix at the source in multiCMD, measured first on the daemon's own copy walks.
+
+### A failed look at a file directly under the monitored folder makes the next batch compare the whole tree
+
+- **Kind:** deferred.
+- **What the operator sees:** a file or a link directly in the monitored folder whose lstat fails once (EIO, ESTALE, say) and
+  then answers makes the next batch a comparison of the whole tree, once for each such failure, because a file's own scope
+  is its folder, which for these is the root. On a network mount where that file keeps failing, one whole-tree walk for each
+  failure. A file in a deeper folder only has its own folder compared. The full walk finds what the file did; no result is wrong.
+- **Why:** `scope_rel()` takes only folders, so a single file cannot be compared alone; a scope of one file is a new part.
+- **Revisit when:** the round after 0.55.9, or a mount that fails on one file at the top is seen.
+
+### The check logs "Fixing N differences" for a tracked name a rule refuses
+
+- **Kind:** deferred.
+- **What the operator sees:** a tracked entry whose name or path the name rule or the length rule leaves out of a write (a
+  modified file whose name a pool's NTFS disk cannot store, or one whose path has grown past the limit) differs from the
+  version, so each batch that touches it logs `Fixing <n> differences` beside its NOT BACKED UP line, while the replay applies
+  nothing of it. Cosmetic: no version is wrong and none is made for it alone.
+- **Why:** the comparison of the touched places asks neither rule (it compares the tree with the rows), so it reports the
+  entry as a difference each time; asking the rules there would add a door to the comparison for a line.
+- **Revisit when:** the round after 0.55.9, or the line misleads someone reading a log.
