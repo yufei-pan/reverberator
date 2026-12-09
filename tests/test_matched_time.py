@@ -264,8 +264,9 @@ def test_a_full_comparison_reads_xattrs_only_of_entries_changed_since_the_matche
 def test_a_roll_forward_after_a_lost_root_reads_every_entrys_extended_attributes(job, monkeypatch, void):
 	# C-n at the roll-forward (spec 14, Task 10's fix rounds 1 and 2): a cut batch's tree, rolled forward by the full comparison after a lost
 	# root, whose batch stored the void, (V0, 0) as the backuper writes it, has every entry's extended attributes compared; with none lost (V0's
-	# own matched time), only those of entries changed since (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), none here. Passes on 682ebb3 too,
-	# whose roll-forward reads the stored key the same way
+	# own matched time), only those of entries changed since (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), none here. A pin of what the
+	# roll-forward reads: it passes on 682ebb3 too, whose roll-forward reads the stored key the same way. That the backuper writes the void
+	# is pinned by test_inotify.py's tests of a lost root (the batch's, the restart's and the overflow's), which fail on 682ebb3
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
 	v0 = run_backup(job, matched_since=time.time_ns())[-1]

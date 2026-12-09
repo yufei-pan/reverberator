@@ -36,9 +36,11 @@ def test_job_control_first_failure_wins():
 
 @pytest.mark.unit
 def test_a_lost_root_noted_stays_across_attempts_until_the_backuper_clears_it():
-	# FAILS: C-n's note (spec 14, C-q2): rv.JobControl has no note_lost_root(), lost_roots() or clear_lost_roots() on 1ef4a0b. Each lost root
+	# FAILS: C-n's note (spec 14, C-q2): rv.JobControl has no note_lost_root(), lost_roots() or clear_lost_roots() on 1ef4a0b; on 26e1b43 and
+	# 682ebb3 it has them, but clear_lost_roots(seen) takes the count its caller saw, so the bare clear fails with a TypeError. Each lost root
 	# noted counts, a new attempt keeps them (the note is the job's, across its attempts), and the backuper's clear, once its batch has stored
-	# the void, takes them all
+	# the void, takes them all. That the void is stored, as the matched key's 0 (the stored key, not this count), is pinned by the batch tests in
+	# test_inotify.py
 	job = rv.JobControl('j')
 	assert job.lost_roots() == 0
 	job.note_lost_root()

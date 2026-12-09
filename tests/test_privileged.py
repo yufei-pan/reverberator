@@ -480,6 +480,9 @@ def test_q60_names_that_are_not_utf8_on_an_ntfs_vault(tmp_path, capsys, driver):
 # the type the mount table names for each driver's disk, which the name rule reads on a pool (rv.NAMES_AS_UTF16): ntfs-3g's as fuseblk, with no
 # subtype (run in the test VM on 2026-12-09: test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk asserts it before it goes on, and passed)
 Q60_TYPES = {'ntfs3': b'ntfs3', 'ntfs-3g': b'fuseblk', 'ext4': b'ext4'}
+# what each driver does with a name that is not UTF-8, as a literal and not read from the code under test (rv.NAMES_AS_UTF16): ntfs3 and ntfs-3g
+# refuse it (the cannot-store line names the disk and its type), ext4 stores it
+Q60_REFUSES = {'ntfs3': True, 'ntfs-3g': True, 'ext4': False}
 
 
 def probe_entries(*disks):
@@ -492,9 +495,11 @@ def probe_entries(*disks):
 	reason='needs mergerfs, mkfs.ext4, fusermount3 and /dev/fuse')
 @pytest.mark.parametrize('second', ['ntfs3', 'ntfs-3g', 'ext4'])
 def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsys, second):
-	# FAILS: on 2cbfe8e (the Q60 build's base) every case, the ext4 control too, fails before step (a), at the test's own cause line, with
-	# AttributeError: module 'reverberator' has no attribute 'NAMES_AS_UTF16' (run in the test VM on 2026-12-09, this test's file against that
-	# base's reverberator.py): the base has no such constant, so no case reaches step (a). On the commits between, reasoned, not run: on c587acc,
+	# FAILS: on 2cbfe8e (the Q60 build's base) every case, the ext4 control too, failed before step (a), at the test's own cause line, with
+	# AttributeError: module 'reverberator' has no attribute 'NAMES_AS_UTF16' (run in the test VM on 2026-12-09, this test's file as it was
+	# then, which read that constant for the expected answer against that base's reverberator.py): the base has no such constant, so no case
+	# reached step (a). The expected answer is now the literal Q60_REFUSES, so a base reaches step (a); no run of this version on 2cbfe8e
+	# was made, and what step (a) does there is not known. On the commits between, reasoned, not run: on c587acc,
 	# which asks nothing of a name that is not UTF-8 on a pool, the copy lands on the NTFS disk, first under ff, and fails every attempt there
 	# (EINVAL on ntfs3, EILSEQ on ntfs-3g, as step (a) of the NTFS vault test met them on 0.55.8); from 5913a03 to 861e975, which asked each disk
 	# by a probe written on it, the line's cause names the driver's error, not the disk and its type (the 'ext4' control passes on both).
@@ -519,7 +524,7 @@ def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsy
 		fstype = rv.mount_fingerprint(rv.read_mount_table(), first)[4]
 		q60(label, 'first disk', first, 'type', os.fsdecode(fstype))
 		assert fstype == Q60_TYPES[second]
-		cause = unstored_on_disk_line(os.fsdecode(fstype), first) if fstype in rv.NAMES_AS_UTF16 else None
+		cause = unstored_on_disk_line(os.fsdecode(fstype), first) if Q60_REFUSES[second] else None
 		os.makedirs(pool)
 		subprocess.run(['mergerfs', f'{a}:{b}', pool, '-o', MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=ff')], check=True)
 		try:

@@ -710,12 +710,15 @@ def test_a_disk_out_at_the_flush_after_the_swap_fails_the_batch_after_flushing_b
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('unmounted', [False, True], ids=['still_mounted', 'unmounted_too'])
+@pytest.mark.parametrize('unmounted', [False, True, 'listed'], ids=['still_mounted', 'unmounted_too', 'listed_and_unmounted'])
 def test_a_disk_out_of_the_list_still_mounted_at_the_lists_placement_is_flushed(r_job, fake_pool, monkeypatch, capsys, unmounted):
 	# FAILS: 0.55.8's flush at the list's placement, a backup's last act, read the list with b out and flushed a's folder alone, with no
 	# line. Armed by its caller, place_change_list (0.55.8 passes it no committed keyword, so an arming by committed=True would never fire
 	# there). A disk out of the list but still mounted is flushed through its branch: no WARNING, the version committed. One also
-	# unmounted there cannot be flushed: one WARNING naming it, and the version is committed all the same, as it was before that flush
+	# unmounted there cannot be flushed: one WARNING naming it, and the version is committed all the same, as it was before that flush.
+	# listed_and_unmounted (Q52's plainest case, a pin on 83c04b0; by reading, 0.55.8 fails it: it flushed the folder on each listed
+	# branch, passed over b's, which holds none under its bare mount point, and logged nothing): b still in the pool's list and unmounted
+	# just as the flush runs: one WARNING naming b as not mounted, a's folder flushed alone
 	branches = pool_vault(r_job, fake_pool)
 	base(r_job)
 	before = committed_versions(r_job)
@@ -730,14 +733,28 @@ def test_a_disk_out_of_the_list_still_mounted_at_the_lists_placement_is_flushed(
 		if unmounted:
 			fake_pool.drop(branches[1])
 		return True
-	out = out_during(monkeypatch, fake_pool, r_job.vault, branches[1], 'fsync_vault_folder', placing)
+	if unmounted == 'listed':
+		# b stays in the pool's list: the wrapper only unmounts it at the placement's call, as out_during() would take it out
+		real_flush, out = rv.fsync_vault_folder, []
+		def flushing(job_vault, *args, **kwargs):
+			if not out and placing():
+				out.append((job_vault,))
+			return real_flush(job_vault, *args, **kwargs)
+		monkeypatch.setattr(rv, 'fsync_vault_folder', flushing)
+	else:
+		out = out_during(monkeypatch, fake_pool, r_job.vault, branches[1], 'fsync_vault_folder', placing)
 	capsys.readouterr()
 	backup_events(r_job, events, **KEPT)
 	text = capsys.readouterr().out
 	assert out == [(r_job.job_vault,)] and len(committed_versions(r_job)) == len(before) + 1
 	on_disks = [os.path.join(branch, r_job.job_name) for branch in branches]
 	warnings = [line for line in text.splitlines() if 'Could not sync the folder of' in line]
-	if unmounted:
+	if unmounted == 'listed':
+		placed, = [name for name in lists_of(r_job) if name.startswith(os.path.basename(committed_versions(r_job)[-1]) + '--')]
+		assert folders[marks[0]:] == on_disks[:1]
+		assert len(warnings) == 1 and warnings[0].split(' to disk: ')[0].endswith(f'Could not sync the folder of {os.path.join(r_job.job_vault, placed)}'), warnings
+		assert branches[1] in warnings[0] and 'not mounted' in warnings[0], warnings
+	elif unmounted:
 		placed, = [name for name in lists_of(r_job) if name.startswith(os.path.basename(committed_versions(r_job)[-1]) + '--')]
 		assert folders[marks[0]:] == on_disks[:1]
 		assert len(warnings) == 1 and warnings[0].endswith(f'Could not sync the folder of {os.path.join(r_job.job_vault, placed)} to disk: '
@@ -825,8 +842,10 @@ def test_a_left_disks_mount_that_cannot_be_read_is_worded_as_that_not_as_a_faile
 @pytest.mark.unit
 def test_the_054_prunes_marker_flush_with_a_disk_out_keeps_the_oldest(tmp_path, v054, fake_pool, monkeypatch, capsys):
 	# FAILS: 0.55.8's marker flush read the list with b out, flushed a's folder alone, and the prune went on: the oldest version removed.
-	# The 0.54 layout's prune (decrement_stepper(), reached through prune_oldest() without on_tree, as the conversion reaches it) is the
-	# one that writes a marker; on a pool it makes it, and flushes the job vault's folder for its name, before the walk. b out at that
+	# The 0.54 layout's prune (decrement_stepper(), reached through prune_oldest() without on_tree) is the one that writes a marker; on a
+	# pool it makes it, and flushes the job vault's folder for its name, before the walk. The conversion reaches it only through
+	# finish_cut_prune(), for a marker already there, whose first write flushes nothing, so this test, which starts with none, is no path
+	# of the daemon's: it pins write_prune_marker()'s own raise. b out at that
 	# flush (armed by its caller, write_prune_marker, so make_secret()'s flush before it does not take it): the marker made is removed,
 	# the oldest kept with its FAILED line, then PoolNotReady with the pool's text, as a flush of the disks does (flush_disks())
 	from tests.test_migration import SMALL

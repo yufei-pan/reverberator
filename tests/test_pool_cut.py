@@ -1943,11 +1943,13 @@ def test_a_disk_listed_again_in_a_monitored_pool_is_backed_up_with_no_restart(ru
 	# folder on a real mergerfs pool (real_pool()'s, with category.create=epmfs, the vault off it), disk b holding data/x.txt and
 	# data/only_b/y.txt, written on the disk itself, and b taken out of the pool's list through mergerfs's control file before the daemon's
 	# first look (the fixture's fresh state folder, as after a reboot: no record holds b, so nothing waits for it): the first version lacks
-	# both. b listed again ('+>'): its files and folders show in the pool with no event, and a version holds both within README line 81's
-	# figure: the monitor's next pass (at least every FS_RECHECK_SECONDS, 60) and the snapshot delay (1 s), from the same daemon. Then a file
+	# both. b listed again ('+>'): its files and folders show in the pool with no event, and a version holds both within the README's figure
+	# for a disk listed again (a minute and the job's minimum snapshot delay): the monitor's next pass (at least every FS_RECHECK_SECONDS, 60,
+	# noticed within its 3 s poll) and the snapshot delay (1 s), from the same daemon. Then a file
 	# written through the pool into only_b/, a folder only b holds (epmfs keeps paths, so the write goes to the one disk holding only_b/;
 	# pfrd, real_pool()'s own, would put it on either disk, and only_b/ with it), and x.txt moved into it through the pool are in a version,
-	# the move as a move (no x.txt left at the top). On 0.55.8 nothing starts a full comparison: x.txt is in no version after three minutes
+	# with no x.txt left at the top (a copy of x.txt, then its delete, would give the same tree: what the vault stores of the move, a link or
+	# a copy, is not asserted). On 0.55.8 nothing starts a full comparison: x.txt is in no version after three minutes
 	# (the timeout, the spec's figure: about three times what the branch takes); on 1e49e2d (the comparison, with no walk for watches before
 	# it) only_b/ has no watch, so the new file is in no version and x.txt's move is recorded as its delete
 	with real_pool(options=EPMFS_OPTIONS) as root:
@@ -1983,8 +1985,9 @@ def test_a_disk_listed_again_in_a_monitored_pool_is_backed_up_with_no_restart(ru
 			record_property('x_txt_seconds_after_listed_again', round(took, 1))
 			print(f'x.txt reached a version {took:.1f} s after its disk was listed again')
 			assert text(newest('x.txt')) == 'x' and text(newest('only_b', 'y.txt')) == 'y'
-			# README line 81's figure: the pass, within FS_RECHECK_SECONDS, and the rule's 1 s snapshot delay; then the 30 s this test gives the
-			# first version (a start, a comparison and a commit of these few files) for the watcher's walk, the comparison and the commit
+			# the README's figure for a disk listed again: the monitor's pass (FS_RECHECK_SECONDS, and up to its 3 s poll wait more) and the
+			# rule's 1 s snapshot delay; then the 30 s this test gives the first version (a start, a comparison and a commit of these few
+			# files) for the watcher's walk, the comparison and the commit, which also cover the 3 s
 			assert took <= rv.FS_RECHECK_SECONDS + 1 + 30, f'x.txt took {took:.1f} s to reach a version after its disk was listed again'
 			# through the pool, after the comparison: only_b/'s watch, set by the watcher's walk, raises the create and the move-in
 			put_text(job.monitor, 'only_b/new.txt', 'new')

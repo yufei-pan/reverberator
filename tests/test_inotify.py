@@ -662,6 +662,27 @@ def test_a_new_folder_gone_before_its_walk_opens_it_is_one_info_line(tmp_path, m
 	assert len([message for message, _ in lines if message.startswith(f'{new} was gone when the walk reached it: ')]) == 1
 
 
+def test_a_walk_again_of_a_folder_that_keeps_its_watch_logs_no_second_adding_watch_line(tmp_path, monkeypatch):
+	# pin (the retry walks a folder that is no monitored root as its own root): d, watched by a walk that could not list it (a stand-in, EIO),
+	# keeps its watch and stays unwatched; walked again as retry_unwatched() walks it ( quiet for d ), it still fails and finds the watch held:
+	# the first walk logged the one 'Adding watch for d' line, the second adds no watch and logs none, and no watch is added twice. 0194c36 logged
+	# a second line, nothing added
+	from tests.test_io_errors import _listing_fails
+	d = str(tmp_path / 'm' / 'd')
+	os.makedirs(os.path.join(d, 'x'))
+	listing = _listing_fails(monkeypatch, d)
+	lines = _watcher_lines(monkeypatch)
+	irm = rv.inotify_resource_manager()
+	wdDic, unwatched = {}, set()
+	with rv.inotify_simple.INotify() as inotify_obj:
+		for quiet in (frozenset(), frozenset({d})):
+			assert rv.initializeFolderWatchers(inotify_obj, d, wdDic, irm, WATCH_FLAGS, unwatched=unwatched, follow_root=False, quiet=quiet) != -1
+			assert unwatched == {d} and [path.rstrip('/') for path in wdDic.values()] == [d]
+		assert listing['count'] == 2, 'the stand-in was not reached by both walks'
+		assert irm.current_user_watches == len(wdDic) == _kernel_watches(inotify_obj)
+	assert [message for message, _ in lines if message.startswith('Adding watch for ')] == [f'Adding watch for {d}']
+
+
 def _outside_and_swap(tmp_path, folder):
 	'''
 	A folder beside the tree, with a subfolder, and the swap of folder for a link to it, as mv folder folder.old; ln -s /srv/other
@@ -2234,7 +2255,7 @@ def test_a_lost_roots_comparison_reads_every_entrys_extended_attributes(job, tmp
 			# the commit carried the void onto its version
 			assert _matched(job) == (os.path.basename(version), 0)
 			_a_full_comparison(run, link, ended)
-			assert entries <= read, 'the void was replaced by a commit that held something'
+			assert entries <= read, 'a commit that held something recorded its own matched time over the void: the comparison read fewer entries'
 		else:
 			# the commit recorded its own time over the void, and a full comparison after it reads none
 			assert _matched(job)[1] > before[1]
@@ -2281,9 +2302,9 @@ def test_a_folder_the_lost_roots_comparison_could_not_read_has_every_entrys_exte
 		rv.FS_SIGNATURE_MONITOR.wake()
 		wait_until(lambda: ended and ended[-1], message='no full comparison of B committed')
 		version = committed_versions(job)[-1]
-		# the premise: f could not be listed, so its commit did not move the matched time (26e1b43 carried the old one, the void here), and
-		# f/y is A's still
-		assert _matched(job)[0] == os.path.basename(version) and _matched(job)[1] <= before[1]
+		# the premise: f could not be listed, so its commit held the matched time and carried the void's 0 onto its version (26e1b43 carried the
+		# time before), and f/y is A's still
+		assert _matched(job) == (os.path.basename(version), 0)
 		assert _attribute(os.path.join(version, 'f', 'y')) is None
 		unlistable['on'] = False
 		with open(os.path.join(b, 'new.txt'), 'w') as f:
@@ -2335,7 +2356,7 @@ def test_a_batch_while_a_lost_root_is_counted_keeps_the_matched_time(job, poll_f
 			f.write('a batch while a lost root is counted')
 		wait_until(_in_a_version(job, 'late.txt'), message='the batch is in no version')
 		assert not ended
-		assert _matched(job) == (os.path.basename(committed_versions(job)[-1]), 0), 'the batch moved the matched time while a lost root was noted'
+		assert _matched(job) == (os.path.basename(committed_versions(job)[-1]), 0), 'the batch did not store the 0 (the void) while a lost root was noted'
 		_a_full_comparison(run, job.monitor, ended)
 		assert ended == [True] and entries <= read
 		assert _matched(job)[1] > before[1]
@@ -2356,6 +2377,8 @@ def test_a_restart_after_a_lost_roots_void_reads_every_entrys_extended_attribute
 		with open(os.path.join(job.monitor, 'late.txt'), 'w') as f:
 			f.write('a batch while a lost root is noted')
 		wait_until(_in_a_version(job, 'late.txt'), message='the batch is in no version')
+	# the 0 is in the vault between the two jobs, whose restart reads it (682ebb3 carries the time before)
+	assert _matched(job) == (os.path.basename(committed_versions(job)[-1]), 0)
 	read = _xattrs_read(monkeypatch)
 	with _a_supervised_job(job, monkeypatch):
 		assert entries <= read, "the restart's start comparison cut the extended attributes off at the matched time"
@@ -2443,12 +2466,13 @@ def _pool_check_fails_once(monkeypatch, job, monitored):
 
 @pytest.mark.parametrize('pool', ["the monitored folder's", "the vault's"])
 def test_a_pool_problem_of_the_monitored_folder_has_the_next_attempts_comparison_read_every_entrys_extended_attributes(job, poll_fast, monkeypatch, pool):
-	# FAILS: C-n at the pool guard (Task 10's fix round 2; t10f1-review A 1). A batch fails on a pool's problem its guard meets first (a remount
-	# or a lazy unmount of a pool at the monitored folder, met by its poll() before the watcher's look). the monitored folder's: the backuper's
-	# look at the monitored folder's own pool finds the problem, so the next attempt's first batch stores the void and its start comparison
-	# reads every entry's extended attributes (VERIFY_CTIME_MARGIN_SECONDS stood in at 0). the vault's: the monitored folder's pool has none,
-	# and that comparison reads the attributes only of entries changed since the matched time, none of these. Each commit records its own
-	# time. 682ebb3 notes no lost root at a pool's problem: the first reads none
+	# FAILS (the monitored folder's variant alone; the vault's passes on 682ebb3 as a control): C-n at the pool guard (Task 10's fix round 2;
+	# t10f1-review A 1). A batch fails on a pool's problem its guard meets first (a remount or a lazy unmount of a pool at the monitored folder,
+	# met by its poll() before the watcher's look). the monitored folder's: the backuper's look at the monitored folder's own pool finds the
+	# problem, so the next attempt's first batch stores the void and its start comparison reads every entry's extended attributes
+	# (VERIFY_CTIME_MARGIN_SECONDS stood in at 0). the vault's: the monitored folder's pool has none, and that comparison reads the
+	# attributes only of entries changed since the matched time, none of these. Each commit records its own time. 682ebb3 notes no lost root
+	# at a pool's problem: the monitored folder's variant's comparison reads none of the attributes
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
 	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}

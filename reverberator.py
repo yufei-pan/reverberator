@@ -653,7 +653,7 @@ class JobControl:
 		# before a batch's waits: a disk mounted and gone between the tables a batch reads itself ( note_inner_mounts(), do_backup() )
 		self._inner_mounts_seen = set()
 		# the lost roots noted ( note_lost_root(): the watcher's, a batch's mount check, a problem of the monitored folder's pool ) since a
-		# batch last took them: it stores the matched time 0 first, the void that has every comparison read every entry's extended attributes
+		# batch last took them: it stores the matched time 0 first, the void that has each full comparison and each scan read every entry's extended attributes
 		# until a full comparison with nothing held commits ( backuper(), spec 14, C-n ). In memory, across attempts, only until that batch
 		self._lost_roots = 0
 
@@ -3963,7 +3963,8 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	logs no 'Failed to add watch', 'Error scanning' ( iter_tree_entries()'s quiet ) or 'Not watching unreadable folder' line now. The
 	'Adding watch for' line of monitor_path comes, for every walk, only once this walk adds its own watch: a folder whose own watch keeps
 	failing (its 'Failed to add watch' line is the truer), or one whose watch is held already (a walk's root that could not be listed
-	keeps it, and the root of a pool's new disk's walk), logs none at each take.
+	keeps it, and the root of a pool's new disk's walk), logs no such line at each take ( its 'Watching N sub folders' line comes at each
+	walk that gets as far as that watch ).
 	'''
 	if not os.path.exists(monitor_path):
 		return -1
@@ -4130,11 +4131,14 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	pool shows it at (watched_inner_mounts()); the pool's disks are read with each table, alone (watched_pool()), and pool_seen,
 	a one-item list that holds what the table before gave, keeps its list when a read fails.
 	When the pool's list holds a disk the one before lacked (a disk listed again, or added; a list before that read empty too,
-	as after a failed first read), what that disk holds shows in the pool with no event, its folders too, which have no watch:
+	as after a failed first read), what that disk holds shows in the pool with no event, its folders too, which have no watch
+	unless the disk showed them before it left:
 	one line says so, monitor_path's tree is walked for watches as at the start, and then a full comparison of it is queued,
-	after the inner mounts' walks, and counted; it absorbs the scans they queued (spec 4, C-h). Nothing is queued off a
-	pool, nor when a pool at or above the path is mounted, unmounted or another (the folder at the path changes with it, which
-	the watcher's root_difference() meets first).
+	after the inner mounts' walks, and counted; it absorbs the scans they queued (spec 4, C-h). A walk that cannot start (the
+	root's stat fails with EIO or EACCES, which root_difference() lets pass, or its own watch fails) leaves the root unwatched, with
+	what was unwatched under it, so that retry_unwatched() walks it again at a take; the comparison is queued all the same. Nothing is
+	queued off a pool, nor when a pool at or above the path is mounted, unmounted or another (the folder at the path changes with
+	it, which the watcher's root_difference() meets first).
 	'''
 	before = pool_seen[0]
 	pool_seen[0] = watched_pool(monitor_path, mount_table, before)
@@ -4167,10 +4171,19 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 			# 'now', not 'again' or 'joined': the watcher cannot tell a disk listed again from one added, nor either from a list
 			# whose read before failed
 			watcherTeeLogToTl(monitor_path,f'Pool {now.pool} lists {"disks" if len(new) > 1 else "disk"} {", ".join(new)} now, watching the whole tree again and comparing it with the vault')
-			# the folders only the new disk holds show with no event, so none of them has a watch, and a file written or moved
+			# the folders only the new disk holds show with no event, so none of them has a watch (unless the disk showed it before it left), and a file written or moved
 			# into one later would raise none: walked as the start walks the root, the watches held kept, quiet for what was
 			# unwatched already ( retry_unwatched()'s walk of the root ); not into newDirWDs: the comparison copies what is there
-			initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,quiet=frozenset(unwatched or ()))
+			quiet = frozenset(unwatched or ())
+			if initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,quiet=quiet) == -1 and unwatched is not None and not folder_gone(monitor_path):
+				# no walk: the root answered an error that root_difference() lets pass (EIO or EACCES at its stat: no line), or its own watch failed
+				# (a 'Failed to add watch' line, the root in unwatched already, and what was dropped under it with it). The folders the disk brought
+				# have no watch, and the batch's matched time must not pass them: the root is unwatched and what was dropped is put back, so that
+				# retry_unwatched() walks the root at a take, as it does a root the first walk could not list
+				if (monitor_path.rstrip('/') or '/') not in unwatched:
+					watcherTeeLogToTl(monitor_path,f'Could not walk {monitor_path} for watches: its folders stay unwatched, and are tried again at each backup',error=True)
+				unwatched.update(quiet)
+				unwatched.add(monitor_path.rstrip('/') or '/')
 			# after its watches, so the comparison cannot run first and miss a change made in between; under the queue's lock, as
 			# the backuper takes the queue under it: a bare append could race the take and be lost
 			append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),False,'full_scan',monitor_path,None))
@@ -4875,7 +4888,8 @@ def there_now(path:str) -> bool:
 	links_now() makes it. The kernel keeps a FUSE filesystem's names and attributes for the times it gives (mergerfs's cache.entry
 	and cache.attr, 1 s by default), so an lstat on a pool can show a name for that long after it went from every disk. An NFS
 	client keeps them too; there the statx gets past them for a name whose file the server no longer has (the kernel then looks
-	the name up again), not for a name removed from a file the server still keeps. True when the statx answers, False when it
+	the name up again), not for a name removed from a file the server still keeps (read from the kernel's source, not run on NFS, and
+	maybe only for as long as the client keeps the parent folder's attributes). True when the statx answers, False when it
 	finds no name there (ENOENT, or ENOTDIR for a name under a file); when it fails otherwise (EIO, ESTALE, EACCES) and without statx
 	an lstat, the cached look, decides, with the same two errors for gone and any other failure of it for there: a name not known to
 	be gone is there, so the start refuses it or moves it aside, where os.path.lexists(), 0.55.8's look, read it as absent.
@@ -6590,8 +6604,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			pool_guard = PoolGuard([job_vault, monitor_path], mount_table=table[0].mount_table, fstab=table[0].fstab)
 			if job is not None and job.lost_roots():
 				# a lost root noted ( the watcher's, a batch's mount check, a problem of the monitored folder's pool ): the folder now at the path
-				# was never matched with the vault, so before this batch compares anything the matched key says so, the newest version from 0
-				# (the void, spec 14, C-n). Every cutoff reads it ( full_comparison_since() ), each commit that holds something, or of a batch
+				# may not be the one the matched time was recorded for, so before this batch compares anything the matched key says it matches
+				# nothing, the newest version from 0 (the void, spec 14, C-n). A full comparison's and a scan's cutoff read it
+				# ( full_comparison_since() ; a batch's touched comparison keeps its own times ), each commit that holds something, or of a batch
 				# that is no full comparison, carries it over ( matched_since below ), and a full comparison with nothing held records its own
 				# time over it; a restart keeps it. Cleared once written, so a write that fails keeps the note. With no version yet there is
 				# nothing to void: the first copies every entry whole
@@ -6644,8 +6659,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				# lost root: a batch's events tell what changed in the folder its watch was set on, not how the folder now at the path differs
 				# from the vault, so only a full comparison with nothing held records a time over the void (spec 14, C-n). That rule is here,
 				# where a batch's kind is known (record_matched() is told only a time); a batch that is no full comparison comes after a
-				# committed one, which left the manifest open (none only where a test stands in for do_backup()). a full comparison's time
-				# follows unreadable_reported() alone ( do_backup() )
+				# committed one, which left the manifest open (none only where a test stands in for do_backup()). a full comparison's time is
+				# held back by what do_backup() holds back alone: a paused inner mount, an unreadable path, an unsynced copy
 				voided = not full_comparison and manifest is not None and (manifest.matched or (None, None))[1] == 0
 				matched_since = time.time_ns() if full_comparison else (None if unread or voided else to_process_temp.read_wall_ns)
 				# read again after a walk of scanned folders: an inner disk unmounted while it ran is paused by do_backup(), which
@@ -8505,7 +8520,7 @@ def undo_cut_off_commit(job_vault_path:str, listing:VaultListing) -> None:
 	leftover the next scan removes. Only once the vault was read whole with no disk of it missing, as nothing can hide
 	a list then. Raises VaultScanError, the orphan not removed, when that fails: it would be removed with the link still on it, or the
 	undo is not on the disks. A problem of the pool the flush's own check finds (fsync_vault_folder()) passes unwrapped, as
-	PoolNotReady with its text, the orphan not removed either. Where no newer version is left, the removed link and the forgotten
+	PoolNotReady with its text, the orphan not removed either. Where no committed version is left, the removed link and the forgotten
 	version are done before the flush, so a flush that fails then leaves them done: it is not done again by the next scan, which
 	finds no cut-off commit to undo (docs/limitations.md, "A flush not redone").
 	'''
@@ -12217,8 +12232,10 @@ def sqlite_path_too_long(database:str, error) -> 'str | None':
 	'''
 	The reason an open of the vault database at database that failed with error gives when the database's real path (links followed,
 	as SQLite follows them), counted in bytes, is past SQLITE_PATH_LIMIT: the limit and the bytes to take off, quoting error. None
-	within the limit, where the failure has another cause. Asked only after a failed open, so a SQLite with a larger limit is never
-	refused: this count decides, and SQLite's words are only quoted.
+	within the limit, where the failure has another cause. Asked after a failed open, so a SQLite with a larger limit never refuses a
+	path it opens: this count decides, and SQLite's words are only quoted. The scan (scan_gets_r_rules()) asks it for any SQLite error it
+	meets reading the layout, a failed query of an open database too: on a SQLite built with a larger limit, a lock error at a path past
+	the limit is then named as the path's, with the error quoted (with this limit nothing past it opens, so the error is the open's).
 
 	Examples:
 		>>> job_vault = '/' + '/'.join(('v' * 200, 'v' * 200, 'v' * 72))
@@ -12447,8 +12464,8 @@ class VaultManifest:
 
 	# matched, JSON [version folder name, wall clock ns]: from when the vault is known to match the whole tree, as that
 	# version holds it ( full_comparison_since() ). written only by do_backup()'s commits, in their transaction, and by the
-	# backuper's batch after a lost root, which stores 0, the void (the vault never matched the folder now at the path: every
-	# cutoff is 0 until a full comparison with nothing held commits, spec 14, C-n), never by the commit
+	# backuper's batch after a lost root, which stores 0, the void (the folder now at the path may not be the one the time was recorded
+	# for: every full comparison's and scan's cutoff is 0 until a full comparison with nothing held commits, spec 14, C-n), never by the commit
 	# delta_generate_backup_entries() makes of what it read; the vault scan deletes it when it names a version folder the scan
 	# removes ( get_vault_info() )
 	@property
@@ -12459,11 +12476,11 @@ class VaultManifest:
 
 	def record_matched(self, version_path:str, since:int = None, base_path:str = None):
 		'''
-		Record that the vault matches the whole tree from since (wall clock ns) on, as version_path holds it (0: it never
-		matched the folder now at the path, the backuper's void). With no
+		Record that the vault matches the whole tree from since (wall clock ns) on, as version_path holds it (0: it matches nothing,
+		the folder now at the path may not be the one the time was recorded for, the backuper's void). With no
 		since, the time recorded for base_path, the version version_path builds on, is carried over to version_path;
-		nothing is written when the key names another version or there is none, or when it holds that value already
-		(carried over onto the version it names). The caller holds the transaction.
+		nothing is written when no base_path is given, the key names another version than base_path, or there is none. A time carried
+		over is written whether or not the key holds it already. The caller holds the transaction.
 		'''
 		if since is None:
 			recorded = self.matched
@@ -17394,7 +17411,8 @@ class TreeWriter:
 
 		An OSError of alone(): False, with nothing done, and the caller copies. Any OSError of the link or of the look after it, or a copy
 		name that is not the kept inode (a symlink, as mergerfs's documentation says a link-exdev symlink mode answers a link across the
-		pool's disks; 2.42.0 aborts there instead, inside the link, which the job vault's wait for such a mode keeps from happening): False,
+		pool's disks; 2.42.0 aborts there instead, inside the link, which the job vault's wait for such a mode keeps from happening but for a mode
+		set during a batch, after that wait: docs/limitations.md, "A symlink mode set on a vault's pool during a backup breaks the pool"): False,
 		with whatever is at the copy name removed, and the caller copies. A link refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP,
 		ENOSYS) also sets links_refused; EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file. Raises JobFailure as copy() does (a record, a flush, the look for a copy name: VersionLookError),
 		and when the copy name cannot be removed, as that name of the kept inode would be committed beside the copy that follows;

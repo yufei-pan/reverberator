@@ -282,9 +282,10 @@ def test_an_existing_target_whose_fresh_look_fails_is_refused_as_before(job, tmp
 	# FAILS: ef2a0de exits 1 ('<target> appeared while restoring; left untouched'): its there_now() took any statx error for nothing
 	# there, so a file target whose forced statx alone fails (EIO here; ESTALE, ENOTCONN, a FUSE daemon's or an NFS server's
 	# refusal) read 'new', and the restore copied it and met it at the link. Only ENOENT or ENOTDIR says the name is gone; any other
-	# error answers with the cached look, os.path.lexists(), as 0.55.8 did: the target is refused at the start, nothing written. The
-	# statx stand-in also records the mask the look asks: the link count, as links_now() asks it (FUSE answers a mask asking for
-	# nothing from its cache, and NFS one asking for the type alone)
+	# error is answered by an lstat, the cached look, and a failure of that one but 'gone' reads as there too (when unsure, the target is
+	# there; 0.55.8's os.path.lexists() read it as absent). Here the lstat finds the target, so it is refused at the start, nothing
+	# written. The statx stand-in also records the mask the look asks: the link count, as links_now() asks it (FUSE answers a mask asking
+	# for nothing from its cache, and NFS one asking for the type alone)
 	three_versions(job)
 	out = destination(tmp_path)
 	target = os.path.join(out, 'a.txt')

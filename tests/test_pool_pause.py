@@ -1720,6 +1720,60 @@ def test_the_folders_a_disk_listed_again_brings_are_watched_before_the_compariso
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('failure', ['its stat answers EIO', 'its own watch fails with EIO', 'it is gone'])
+def test_a_walk_that_cannot_start_leaves_the_root_unwatched_for_the_retry(tmp_path, fake_pool, monkeypatch, failure):
+	# FAILS: as the folders test above (b out of the list, listed again), with data/refused unwatched already (its watch refused earlier) and the
+	# root failing: (1) the root's stat answers EIO at that table, which root_difference() lets pass, so the walk starts nowhere and logs nothing
+	# (os.path.exists() is False for it); (2) the root's own watch fails with EIO ( 'Failed to add watch', and the walk's forget has dropped
+	# refused ). Either way follow_inner_mounts() queues the full comparison all the same, and the root is in unwatched with refused, so that no
+	# read time publishes over the folders b brought and retry_unwatched() walks the root at a take; (1) logs one line of its own, (2) only the
+	# walk's. (3) the root gone (the parent no longer lists it): nothing joins unwatched, and no line, a pin. On 83c04b0 (1) leaves unwatched
+	# holding refused alone, (2) the root alone, and (3) passes
+	monitor, pool = _a_monitored_pool(tmp_path, fake_pool)
+	fake_pool.leave(pool, 'b')
+	seen = [rv.watched_pool(monitor, rv.read_mount_table(), None)]
+	refused = os.path.join(monitor, 'refused')
+	os.makedirs(os.path.join(monitor, 'only_b'))
+	os.mkdir(refused)
+	queue = rv.ChangeEventQueue(monitor)
+	lines = []
+	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: lines.append(message))
+	asked = []
+	class Inotify(_NoWatches):
+		def add_watch(self, path, mask):
+			asked.append(path.rstrip('/'))
+			if failure == 'its own watch fails with EIO':
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+			return 1
+	real_stat = os.stat
+	def stat(path, *args, **kwargs):
+		if failure == 'its stat answers EIO' and os.fspath(path).rstrip('/') == monitor:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_stat(path, *args, **kwargs)
+	unwatched = {refused}
+	fake_pool.come_back(pool, 'b')
+	if failure == 'it is gone':
+		shutil.rmtree(monitor)
+	with monkeypatch.context() as patch:
+		patch.setattr(os, 'stat', stat)
+		assert rv.follow_inner_mounts(Inotify(), monitor, rv.read_mount_table(), {}, seen, {}, rv.inotify_resource_manager(), 0, queue,
+			threading.Lock(), unwatched=unwatched, found={}) == 1
+	assert [(event.event, event.path) for event in queue] == [('full_scan', monitor)]
+	assert lines[0] == _POOL_LISTS.format(pool, 'disk', fake_pool.branch_path('b'))
+	walk_says = [line for line in lines[1:] if line.startswith('Could not walk ')]
+	if failure == 'it is gone':
+		assert unwatched == {refused} and walk_says == [] and asked == []
+	else:
+		assert unwatched == {refused, monitor}
+		assert [line for line in lines if refused in line] == []
+		if failure == 'its stat answers EIO':
+			assert asked == [] and len(walk_says) == 1 and monitor in walk_says[0]
+		else:
+			failed = [line for line in lines if line.startswith('Failed to add watch for ')]
+			assert asked == [monitor] and walk_says == [] and len(failed) == 1 and failed[0].startswith(f'Failed to add watch for {monitor}: ')
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('change', ['b swapped for c', 'c added'])
 def test_a_disk_the_list_never_held_queues_one_comparison_whatever_the_count(tmp_path, fake_pool, change):
 	# pin: the watcher's state read with disks a and b listed; then, in one step, b leaves and a new disk c joins (the count unchanged), or c
