@@ -12226,7 +12226,7 @@ def sqlite_path_too_long(database:str, error) -> 'str | None':
 		>>> reason[:40], reason.count(job_vault)
 		("the job vault's path is too long for SQL", 1)
 		>>> print(reason.replace(job_vault, '<the job vault>'))
-		the job vault's path is too long for SQLite: the vault database <the job vault>/.reverberator_manifest.sqlite is 505 bytes, past the 504 SQLite opens (unable to open database file); it opens once the job vault's real path is at least 1 bytes shorter (a link to the vault does not shorten it, as SQLite follows links: move the vault, or rename a folder above it, and point the job's Vault Path at its new place)
+		the job vault's path is too long for SQLite: the vault database <the job vault>/.reverberator_manifest.sqlite is 505 bytes, past the 504 SQLite opens (unable to open database file); it opens once the job vault's real path is at least 1 bytes shorter (a link to the vault does not shorten it, as SQLite follows links: move the vault, or rename a folder above it, then point the job's Vault Path at its new place and restart reverberator)
 		>>> sqlite_path_too_long(os.path.join(job_vault[:-1], MANIFEST_FILE_NAME), 'unable to open database file') is None
 		True
 	'''

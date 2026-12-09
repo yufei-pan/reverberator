@@ -746,7 +746,7 @@ def stopped_during_its_copy(monkeypatch, folder, stop):
 	A file restore into folder, run in the block, whose copy keeps running once its partial file is written (the real cp, then exec sleep
 	30), stopped from AsyncExecutor.wait once that partial file is there: stop, a signal's name, sent to this process, or 'error', a
 	RuntimeError raised there. Once only, as stop_copies() waits again before its discard. Yields the list of stops sent, for the test to
-	assert. The signal is at its default (SIG_DFL) for the block, and put back after: one ignored when pytest started (nohup leaves SIGHUP
+	assert. The signal is at its default (SIG_DFL, and for SIGINT Python's default_int_handler) for the block, and put back after: one ignored when pytest started (nohup leaves SIGHUP
 	so, a background job of a shell with no job control SIGINT) the restore keeps ignored, and it would stop nothing.
 	'''
 	copy_command = rv.copy_command
@@ -767,7 +767,8 @@ def stopped_during_its_copy(monkeypatch, folder, stop):
 		yield sent
 		return
 	sig = getattr(signal, stop)
-	before = signal.signal(sig, signal.SIG_DFL)
+	# SIGINT is Python's own handler, not SIG_DFL: a restore that failed to install its handler would else kill the worker
+	before = signal.signal(sig, signal.default_int_handler if sig == signal.SIGINT else signal.SIG_DFL)
 	try:
 		yield sent
 	finally:

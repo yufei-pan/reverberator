@@ -2048,8 +2048,8 @@ def _reads_of_a_batch(job, fake_pool, options):
 
 @pytest.mark.unit
 def test_both_options_at_passthrough_read_nothing_more(job, fake_pool, grace):
-	# FAILS: 0.55.8 reads no option. mergerfs's defaults (both exdev options at passthrough): the wait reads those two alone, two getxattrs a
-	# poll (spec 1's cost), never the policy or ignorepponrename
+	# FAILS: 0.55.8 reads no option. mergerfs's defaults (both exdev options at passthrough): the wait reads those two alone (spec 1's cost is two
+	# getxattrs a poll; the assert is of the set of options read, not of how many reads), never the policy or ignorepponrename
 	assert _reads_of_a_batch(job, fake_pool, {}) == {'link-exdev', 'rename-exdev'}
 
 

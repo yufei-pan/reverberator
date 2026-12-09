@@ -396,7 +396,7 @@ def tree_to_length(top, length):
 
 
 def left_by_an_older_prune(job):
-	'''V0 as 0.55.8's prune left it when its rm failed: renamed into staging under its own name, its list still there. Its path in staging.'''
+	'''V0 as 0.55.8's prune left it when cut off during its rm: renamed into staging under its own name, its list still there. Its path in staging.'''
 	v0 = folder_of(job, 0)
 	leftover = os.path.join(rv.staging_path(job.job_vault), os.path.basename(v0))
 	os.rename(v0, leftover)
