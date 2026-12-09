@@ -356,8 +356,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   NOT BACKED UP line names the copy when the pool shows entries in it), until that copy is removed or given files of its
   own. Files written in an unwatched folder wait for the first backup after it reads and can be watched, and the scan that
   follows, or the next full comparison. The watcher tries unwatched folders in turn: the first one that reads but whose
-  watch fails (at the inotify watch limit while it holds, or for good, as an LSM's refusal does: the deferred entry "The
-  watcher's retry ends its take at any failed watch" plans the stop for the limit alone) is listed whole at each backup and the ones after it are not
+  watch fails (at the inotify watch limit while it holds, or for good, as an LSM's refusal does, reasoned from the code, not run:
+  the deferred entry "The watcher's retry ends its take at any failed watch" plans the stop for the limit alone) is listed whole at each backup and the ones after it are not
   looked at, so their files wait for the next full comparison, the watcher reading no events meanwhile, so on a very large folder (hundreds of thousands of entries, or over NFS) the kernel's event queue can
   overflow, which brings a full comparison. Nothing is lost while the path can be read again; a path unreadable for good (a
   file under a folder a daemon not running as root cannot search, a folder on a FUSE or NFS mount that refuses root) holds
@@ -511,9 +511,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   after the record was stored keeps it: the scan of such a vault finishes or rolls forward the commit, and never undoes it. A
   batch with a copy that could not be given all of its metadata (an unsynced one) records no matched time, so the stored 0
   stays, and every full comparison reads every entry's extended attributes for as long as such a copy fails, which can be for
-  good where the vault refuses an entry's extended attributes: that entry is then copied again at each full comparison, a
-  version each time (the deferred entry "A copy whose extended attributes the vault refuses keeps the stored 0 after a lost
-  root"), where off the void such a failure is tried once more and left. No wrong version.
+  good where the vault refuses an entry's extended attributes: that entry, a file or a folder, is then copied again at each
+  full comparison, a version each time, for as long as it stays in the tree (the deferred entry "An entry whose extended
+  attributes the vault refuses is copied again at each full comparison"); off the void the same copy holds the matched time
+  before it, so it is copied again at each full comparison until a backup of other changes records a later time. No wrong
+  version.
   The times above hold while an attempt runs: no watcher runs in the wait between a failed attempt and its retry, so a disk
   mounted again, or a link pointed elsewhere, during that wait is watched from the next attempt's start, whose first
   batch compares the tree whole. Stop reverberator before unmounting such a disk, and start it once it is mounted again,
@@ -600,10 +602,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** when copying a folder's metadata into a version fails (an ERROR line with a traceback),
   the commit marks the folder's row, so the next comparison that meets the folder (a full comparison, or a batch that
   compares it) copies all of its metadata again, its extended attributes (ACLs among them) included, once. A failure
-  that hits every time is tried that once more, which makes one version that changes nothing, and is then left: where
-  only the folder's extended attributes fail (an inherited default ACL not removed, or the source's own attributes not
-  copied), the versions keep its xattrs as they were, so a restore gives them back that way, and the traceback is
-  logged at each copy. A failed copy that also leaves the folder's mode, owner or mtime unlike the monitored folder's
+  that hits every time is tried that once more by the mark, which makes one version that changes nothing, and is then left
+  by it: where only the folder's extended attributes fail (an inherited default ACL not removed, or the source's own
+  attributes not copied), the versions keep its xattrs as they were, so a restore gives them back that way, and the
+  traceback is logged at each copy. The mark is the folder's alone; the failed copy also holds the matched time, so a
+  folder changed after that time is copied again at each full comparison, a version each time, until a backup of other
+  changes records a later time, and for good after a lost root (the deferred entry "An entry whose extended attributes the
+  vault refuses is copied again at each full comparison", for a file too). A failed copy that also leaves the folder's mode, owner or mtime unlike the monitored folder's
   (an attribute write failing with a full disk or an I/O error before the mode is set, or a change of owner the vault's
   filesystem refuses) is copied again at every comparison that meets the folder (when only its mtime differs, at every
   full comparison), each time making a version that changes nothing, with its ERROR line, as 0.55.5 does; under Keep N
@@ -820,7 +825,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     folder's mkdir): named, counted as one no run again fixes (`RestoreReport.fail()`, as for ENAMETOOLONG), the rest
     restored, the folders handed over, the marker gone, no run again offered; an ntfs3 target mounted with an 8-bit `iocharset`
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
-    run; the failure's own text names the entry). Pending chief's OK, the main session's call of 2026-12-09, beyond the
+    run; the failure's own text names the entry). While the vault may be incomplete (a disk of its pool missing, failed or
+    out of its list), a folder restore with any of these failures keeps its marker and a private target instead, whatever
+    it failed, and offers a run again (README line 126). Pending chief's OK, the main session's call of 2026-12-09, beyond the
     user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
     stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
     below, not a restore onto them).
@@ -1658,9 +1665,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (through mergerfs's control file, still mounted) once it has seen the pool's mount list that disk in this boot, and
   `history` and `restore` warn of such a disk as the daemon's pool-disks.json holds it. A disk already out of the list at
   the daemon's first look after a reboot, or at its first start after the upgrade to 0.55.7, is in no record: the daemon
-  does not wait for it, and the commands do not warn of it: `history`, and `restore` of a folder, exit 0 with nothing said of the
-  disk, and read what the pool shows, so a file whose copies are on it is "never backed up": `history` says so, and `restore` of
-  that file prints its "was never backed up" line and exits 2 (the cases below; the exit codes are read from the code, not run). Meanwhile backups run on
+  does not wait for it, and the commands do not warn of it: `history` exits 0 with nothing said of the disk, as does `restore` of a
+  folder from the newest version, and both read what the pool shows, so a file whose copies are on it is "never backed up":
+  `history` says so, and `restore` of that file, or of a folder no kept version shows, prints its "was never backed up" line and
+  exits 2; from an older version, a folder's forward link into a copy on that disk reads as missing, that entry's FAILED line,
+  and the restore exits 1 (the cases below; the exit codes are read from the code, not run). Meanwhile backups run on
   the pool without that disk, as the
   pool's check judges the listed disks only: on a monitored pool the start's comparison takes that disk's files for
   deleted, and the versions made while it is out lack them (`history` shows them deleted there); under Keep N Versions or
@@ -1836,7 +1845,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   forward is no fresh batch, which the rule that fails the attempt asks for: its roll-forward's own failing write commits the
   empty version at its first failure, and the empty-folder retry that follows logs `No differences after delta` and a
   recovery while the folder still differs from the record (pending chief's OK, the main session's wording, 2026-12-09,
-  from the final review of round 0.55.9: it needs the cut and the failing write both, reasoned from the code, not run). At
+  from the final review of round 0.55.9: the roll-forward's commit at its own first failure is run in the tests, after a
+  failed attempt's hand-over, with the write stood in to fail; a kill or a power cut before it not run). At
   most one such version each daemon run, but for that one and for a fresh batch whose entries all vanish before their copy,
   with the folder changed, while the trouble mark says 'failed' (it commits one each time, as 0.55.8 did), and one more each
   time a write that worked fails twice in a row again: with the trouble mark set (kept in memory only), such a backup commits
@@ -2021,8 +2031,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A held name moved to a name the rules refuse is in the newest version under neither name
 
 - **Kind:** deferred.
-- **What the operator sees:** on a mergerfs pool, a name a version already holds that the name rule or the length rule now leaves
-  out (one past the limit of a pool whose limit fell, or one whose bytes are not UTF-8 on a pool with an NTFS disk), moved in
+- **What the operator sees:** on a mergerfs pool, a name a version already holds that the name rule now leaves out (one past
+  the limit of a pool whose limit fell, or one whose bytes are not UTF-8 on a pool with an NTFS disk), moved in
   the monitored tree to another name the rules refuse: a file inside a held folder past a fallen limit renamed to another name
   past it, `mv d\xff/a d\xff/b` inside a held folder of such a name on an NTFS pool, a held long name renamed to another long
   name. The source's delete is backed up (a held name's delete is: the main session's call C-ah, pending chief's OK) and the
@@ -2032,29 +2042,59 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   rename in the version hold only for a move to a name the rules accept. Read from the code (`renamed_in_place()` asks the
   rules of the target, and a refused target is replayed as the delete of the source and the target's copy, left out), not run for
   this move; the rename itself works through a real pool (a rename of a name held on ext4 to a new non-UTF-8 name, on mergerfs
-  2.42.0 in the test VM, 2026-12-09: it landed on the ext4 disk only, even with the NTFS disk first; the call through the pool,
-  not the daemon's replay).
-- **Why:** C-ah took the held name out of the rules for a delete and a move's source, and left the target to the rules as for any
-  new name, so `renamed_in_place()` and the check's pass 1 still take a refused target out of the rename. A rename in the version
+  2.42.0 with `category.create=ff` in the test VM, 2026-12-09: it landed on the ext4 disk only, even with the NTFS disk first;
+  the call through the pool, not the daemon's replay; under pfrd, the default, reasoned, not run).
+- **Why:** C-ah took the held name out of the name rule for a delete and a move's source, and left the target to the rules as for
+  any new name, so `renamed_in_place()` still takes a refused target out of the rename (the check's pass 1 counts such a move a
+  change at its tracked source, looking at no target). A rename in the version
   works on the disk that holds the entry (the probe above), so a held source's move to a target only the name rule refuses could
   stay a rename; that is a change to `renamed_in_place()` and the check's two doors that the final fix wave did not take.
 - **Revisit when:** the round after 0.55.9: rename in place a move whose held source's target the name rule alone refuses (a target
   past the length rule stays a copy), and say so in the README and the left-out entry.
 
-### A copy whose extended attributes the vault refuses keeps the stored 0 after a lost root
+### An entry whose extended attributes the vault refuses is copied again at each full comparison
 
 - **Kind:** deferred.
-- **What the operator sees:** after a lost root (the entry "Vault disks mounted outside fstab") the job's next batch stores the
-  matched time as 0, so each full comparison and each scan reads every entry's extended attributes. A file whose extended
-  attributes the vault's filesystem refuses (cp's `setting attribute` or `extended attributes` line, which keeps the bytes and not
-  all the metadata) leaves its batch with an unsynced copy, which records no matched time, so the 0 stays. Every full comparison
-  after it (each start, each lost root) finds the entry's attributes unlike its copy's, copies it again (a version each time;
-  with Only Sync Attributes, its attributes written again in place), and holds the 0 again: every entry's attributes read at
-  each full comparison and each scan, and that entry copied again, for as long as it stays in the tree, which can be for good.
-  Off the void the same failure is the approved "tried that once more, then left" of "A folder whose extended attributes alone
-  fail to copy keeps the wrong ones". No version is wrong. Read from the code (`record_matched()`, the voided rule in
-  `backuper()`, `finish_copies()`'s unsynced list, `compare_entry()`'s read of both sides' attributes), not run.
-- **Why:** the void clears only at a full comparison with nothing held back, and what is held back counts an unsynced copy as it
-  counts a paused mount or an unreadable path; a copy that can never be synced holds it for good.
-- **Revisit when:** the round after 0.55.9: the void clears at a full comparison with nothing unread, an unsynced copy not
-  counted (such a copy is then left, as off the void), or a job is seen copying the same file at each full comparison.
+- **What the operator sees:** an entry, a file or a folder, whose extended attributes the vault's filesystem refuses (a file's
+  cp line `setting attribute` or `extended attributes`, which keeps the bytes and not all the metadata; a folder's metadata
+  copy failing, its ERROR line) leaves its batch with an unsynced copy, which records no matched time: the time of the batch
+  before is carried forward. Each full comparison after it (each start) reads the extended attributes of every entry changed
+  since that time, finds this entry's unlike its copy's, copies it again (a version each time, with its line; with Only Sync
+  Attributes, its attributes written again in place), and carries the time forward again: so while the entry changed after
+  that time it is copied again at each full comparison, until a backup of other changes, with no such copy, records a later
+  time. After a lost root (the entry "Vault disks mounted outside fstab") the stored time is 0, which only a full comparison
+  with nothing held back clears, and that comparison copies the entry again: every entry's attributes are read at each full
+  comparison and each scan, and that entry copied again, for as long as it stays in the tree, which can be for good. A
+  folder's mark ("tried that once more" in "A folder whose extended attributes alone fail to copy keeps the wrong ones") is
+  for folder rows alone, and comes on top of this. No version is wrong. Read from the code (`record_matched()`, the voided rule
+  in `backuper()`, `finish_copies()`'s unsynced list, `compare_entry()`'s read of both sides' attributes, which takes a folder
+  too, `mark_meta_retry()`'s folder rows), not run.
+- **Why:** the matched time claims the whole tree, and a copy not given all its metadata holds it, as a paused mount or an
+  unreadable path does, so that a full comparison looks at it again; a copy that can never be given its attributes holds it
+  for good, and the void too.
+- **Revisit when:** the round after 0.55.9: an unsynced copy holds neither the matched time nor the void, and the once-more rule
+  covers files, so such an entry is tried once more and then left; or a job is seen copying the same entry at each full
+  comparison.
+
+### The scan's repairs still move or remove folder names behind a mergerfs pool
+
+- **Kind:** deferred.
+- **What the operator sees:** on a vault on a mergerfs pool, the scan's repairs after a cut (`finish_tree_rename()`,
+  `finish_skeleton_rename()`, `finish_conversion_renames()`, `remove_mixed_names()`) still rename or remove folder names on
+  each disk directly, behind the pool, as on 0.55.8. mergerfs 2.42.0 keeps a node for a folder the kernel looked into once
+  it is gone from the disks, and a rename through the pool onto that name can abort mergerfs (docs/deps.md): the pool then
+  answers every program on it `Transport endpoint is not connected` until it is mounted again, and the attempt fails. The
+  corner reasoned to reach it: a conversion from 0.54 that failed or was killed between its renames with mergerfs still up (a
+  power cut is not one: the pool's next mount holds no such node), then the retry's rename through the pool onto `old` or `n`.
+  Not measured: the release gate's sweep cuts with a power loss, which mounts the pool again. Whether every version reads exact
+  once such an abort is followed by a new mount was not run either (the gate's runs that met the abort ended in errors before
+  the oracle read the vault).
+- **Why:** these repairs read the conversion's and the hand-over's fixed names (`old`, `m`, `n`, `skel-<V>`, the version's) for
+  their meaning on each disk, as a cut leaves each disk at its own checkpoint, so they act on each disk; they nearly always run
+  on a fresh mount after a power cut, and on 2.41.0 and later the scan writes the pool's forget after them. Round 0.55.9's last
+  pass made what leaves staging leave through the pool (`empty_staging()`, `prune_version()`: a rename there to a name used
+  once, then the removal on each disk), for the gate's failure, the conversion's rename onto `old` right after `old` was
+  removed on the disks (its check is the gate's sweep, in the test VM), and left these repairs as 0.55.8 has them; the
+  conversion's code goes with the 0.54 reader.
+- **Revisit when:** the round after 0.55.9: measure the corner with the cut probe's kill variant (a kill with no new mount
+  between the conversion's renames, then the retry) and bucket it; or with the removal of the 0.54 reader.

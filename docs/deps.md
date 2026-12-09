@@ -24,7 +24,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   `read_pool_option()` gives None, which the job vault's wait reads as passthrough.
 - `link-exdev` and `rename-exdev` apply only "if using path preservation" (its docs): under a create policy that keeps paths, the
   `msp` ones counting, and not with `ignorepponrename` true (a mount option), under which rename and link always take the
-  non-path-preserving way. At passthrough, with `ignorepponrename` false, under such a policy, a link or rename into a folder that the source's disk lacks answers EXDEV. A symlink mode is meant to make a
+  non-path-preserving way. At passthrough, with `ignorepponrename` false, under such a policy, a link or rename into a folder that the source's disk lacks answers EXDEV (its docs, and run under epmfs: below). A symlink mode is meant to make a
   symlink there, but 2.42.0 aborted inside the call instead in the runs (an assertion in `ugid::set()`, SIGABRT, in a foreground
   run; every run set `rel-symlink`, and the other modes were not tried): the call got ECONNABORTED and every program on the pool
   ENOTCONN until it was mounted again, which loses a runtime setting; under `rename-exdev` the source was left in
@@ -69,7 +69,23 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   file or directory`; on 2.42.0 a 12-deep chain failed so). So a staged name (a pruned version, a conversion's old tree, a
   leftover) is removed on each disk directly (`remove_staged()`), where rm also reaches entries past the pool's path limit (run
   on a real pool by the leftover half of the near-the-limit test, the repeat module's 36 of 36 in the test VM, 2026-12-08, at 618b333, the leftover half among them; and off a
-  pool, by its control).
+  pool, by its control), once it has left through the pool under a name used once (the next bullet).
+- A folder removed behind the pool (directly on its disks) that the kernel had looked into keeps a node in mergerfs's name
+  table while nodes under it hold references, after the kernel's forget drops its own. A rename through the pool onto that
+  name write-locks the stale node and unlinks it from the table, and 2.42.0's `unlock_path()` then drops a reference the forget already
+  dropped, so a later forget of a node under it fails an assertion (`unref_node: node->refctr > 0`); a forget during the
+  rename can fail another (`delete_node: node->treelock == 0`). Either aborts mergerfs (SIGABRT): the call in flight gets
+  ECONNABORTED and every program on the pool ENOTCONN until it is mounted again. Seen in round 0.55.9's release gate (the
+  pool cut sweep's conversion shapes, where each version is renamed onto `old` in staging right after the version before's
+  `old` was removed on the disks: 54 aborts, 44 and 10 of the two, in about 6,400 runs under 16 workers; none in 19,000
+  iterations of a reproducer, one process on an idle VM); the cause read from 2.42.0's `vendored/libfuse/lib/fuse.cpp`, the
+  threads' order not traced. The `unref_node_if_unused()` call in `unlock_path()` is new in 2.42.0 (2.33.5, 2.36.0, 2.40.2
+  and 2.41.1 lack it); the `delete_node` abort may reach older releases too (their `delete_node` not read). An rmdir, unlink
+  or rename through the pool unhashes the name at once, so what the daemon removes from staging behind the pool first leaves
+  through the pool, renamed there to a name used once, which nothing names again (`once_only_name()`, a whole uuid:
+  `empty_staging()` for each leftover, `prune_version()` for the version it prunes). The scan's repairs after a cut still move
+  or remove names behind the pool (docs/limitations.md, "The scan's repairs still move or remove folder names behind a
+  mergerfs pool").
 - Without the forget command (a mergerfs before it), a power cut can leave a wrong folder time (docs/limitations.md, "A mergerfs
   with no forget command"); during an `rm -rf` through it, an lstat in that folder can answer EBADF ("mergerfs answers EBADF to a
   lstat during an rm").
