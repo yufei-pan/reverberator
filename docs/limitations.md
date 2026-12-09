@@ -1289,6 +1289,29 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the round after 0.55.9: each of the three writes keeps its flush owed until one succeeds, or the
   step that finds the write standing flushes the folder once more.
 
+### A record across a pool's disks under a create policy that keeps paths fails every attempt
+
+- **Kind:** deferred.
+- **What the operator sees:** on a vault on a mergerfs pool whose create policy keeps paths (epmfs, say), with both exdev
+  options at `passthrough` and `ignorepponrename` not true, a backup keeps the version before's copy of an entry it
+  changes, deletes or moves another onto by a hard link into `.reverberator_staging` and a rename from there into the
+  version before. Where that version's folder at the entry's place is on another disk than the entry (a new version's
+  folders go where the policy puts them, so the version before's can be made on another disk than its files), the
+  rename answers EXDEV and the attempt fails, `Job failed: recording <path> in <version before> failed: [Errno 18]
+  Invalid cross-device link: '<job vault>/.reverberator_staging/<name>' -> '<version before>/<path>'`, and so does every
+  attempt after it (a move onto an entry fails on the destination's record, then on the source's), so the job makes no
+  version while that lasts. No committed version is wrong: the new one stays cut, with no change list, and one staging
+  link is left, which the next attempt's scan removes. Run in the test VM, 2026-12-08, on 0.55.8 and on 0.55.9's build
+  alike, for a file's change and a move onto a file; a delete and a folder are reasoned from the code, as on a pool every
+  record is a link into staging and a rename. Until the fix, mounting the pool with `ignorepponrename=true` or a create
+  policy that keeps no path (pfrd, mergerfs's default) lets such a rename land on the entry's disk (reasoned from the
+  runs of such renames on 2.42.0, docs/deps.md; not run for this record).
+- **Why:** the record stages its link on the entry's disk and then renames it into the version before in a second call,
+  which mergerfs refuses across its disks under a create policy that keeps paths (its docs); found by the design's
+  re-read (spec section 2), from before 0.55.9, whose changes do not reach it.
+- **Revisit when:** the round after 0.55.9: a record staged on its destination's disk, so its rename never crosses the
+  pool's disks.
+
 ### A disk that joins a pool or is mounted under one, and goes again during a restore, is not seen
 
 - **Kind:** known limitation.
