@@ -873,10 +873,14 @@ LOG_LOCK = threading.RLock()
 
 class LockedLogger:
 	'''
-	A Tee_Logger whose every call runs holding LOG_LOCK, so each logged line reaches the output whole.
+	A Tee_Logger whose every call runs holding LOG_LOCK, the lock WholeLineStream takes for each write, so one call's record
+	in the log file and its line on the output are made together, with no other thread's log call between them.
 
-	Tee_Logger prints a line's text and its line break as two writes; a marker another thread logs
-	between them lands mid-line, where the log alerts never see it.
+	It was written for a Tee_Logger that printed a line's text and its line break as two writes, where a marker another
+	thread logged between them landed mid-line, where the log alerts never see it. tee-logger 6.44 (pyproject's least) makes
+	each line whole by itself: printWithColor() prints the line with its break in one write, and the log file's handler
+	appends each record whole under its own lock. With LOG_LOCK a no-op, 16 threads logging 400 markers each in 5 runs
+	still gave only whole lines (run 2026-12-08); the lock no longer serves the whole line.
 	A missing method raises AttributeError, so getattr(tl, name, fallback) still falls back.
 	This wrapper is one more stack frame, so a caller depth of 0 or more is passed on one deeper.
 	'''
