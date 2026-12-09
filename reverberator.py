@@ -7435,14 +7435,14 @@ def do_backup(backup_entries:dict,
 		raise
 	# the job's backup and restore locks, held from before the versions are changed (from a first version's vault scan, or a
 	# later version's estimate) to the end of this backup, so no restore reads them while they change. the comparison, which
-	# commits what it read of the vault, and the check's probes in staging (entries_all_drop_out(): a link's, and a name's,
-	# VaultNames.probe()) run without them. a name's probes met first by a first version's walk, the estimate or the replay run
-	# under them, which is harmless either way: a probe writes only in staging, which no restore reads, and what a cut leaves
-	# there is staging's, which the scan empties
+	# commits what it read of the vault, and the check's probes in staging off a pool (entries_all_drop_out(): a link's, and a
+	# name's, VaultNames.probe()) run without them. a name's probes met first by a first version's walk, the estimate or the replay
+	# run under them, which is harmless either way: a probe writes only in staging, which no restore reads, and what a cut leaves
+	# there is staging's, which the scan empties. on a pool nothing is probed: a name's rule reads the mount table (VaultNames.unstoring())
 	locks = BackupLocks(job_name, job=job)
 	try:
 		# the name rule of the batch ( spec 5 ): what the vault's filesystem takes, read once, inside this try, so a read that fails leaves
-		# nothing open
+		# nothing open; on a pool, its disks' filesystem types are read once too, at the batch's first name whose bytes are not UTF-8
 		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard)
 		if not vaultInfo or not vaultInfo.vault_info_dict:
 			# the scan can change the vault: under the locks, which a vault with no version keeps for its first backup. the
@@ -10652,7 +10652,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   reaches the entry now; and a pool's surplus: length_rule_bytes()), with no syscall for an entry (on a pool one realpath of
 	   the vault for each of the two counts; a move asks the manifest
 	   once, tracks(), and a source past the limit whose target is gone one lstat; off a pool a name the name rule asks the vault
-	   about costs its probe, once a batch, VaultNames.probe()), on the entries the replay takes: what a folder create above an entry copies
+	   about costs its probe, once a batch, VaultNames.probe(), and on a pool the batch's first name whose bytes are not UTF-8 one read
+	   of the mount table, VaultNames.unstoring()), on the entries the replay takes: what a folder create above an entry copies
 	   is pruned as the replay prunes it (prune_entries_covered_by_dir_creates()), so a folder left out is one line, not one
 	   for each entry below it. An entry the rule leaves out whole drops out, as nothing is written for it: a create, a modify
 	   or an attrib whose path, or its copy's temporary path when it is no folder, passes the limit (a file's attrib under
@@ -11022,8 +11023,9 @@ def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 # not a version holds the entry
 NAME_REFUSED_END = ("the vault keeps what it holds of it, and this version adds nothing of it; with a shorter name, or on a vault whose "
 	"filesystem takes it, it is backed up at its next change or the next full comparison")
-# [Q60] the cause of the line of a name the vault's filesystem cannot store ( VaultNames.probe() answering one of NAME_UNSTORED_ERRORS ),
-# the error's words after it, and that line's end, as a shorter name would not do there
+# [Q60] the cause of the line of a name the vault's filesystem cannot store ( VaultNames.refused(): off a pool its probe answering one of
+# NAME_UNSTORED_ERRORS, the error's words after it; on a pool a disk of a type of NAMES_AS_UTF16, named after it with its type), and that
+# line's end, as a shorter name would not do there
 NAME_UNSTORED = "the vault's filesystem cannot store a name in its path"
 NAME_UNSTORED_END = ("the vault keeps what it holds of it, and this version adds nothing of it; with a name the vault's filesystem can store, or "
 	"on a vault whose filesystem takes it, it is backed up at its next change or the next full comparison")
@@ -11032,14 +11034,21 @@ NAME_UNSTORED_END = ("the vault keeps what it holds of it, and this version adds
 # step (a), and of 300, E1's probe), as do vfat (EINVAL) and exFAT (EILSEQ) for the one of 300 bytes, which also answer EINVAL for a character
 # they refuse, a colon
 NAME_UNSTORED_ERRORS = (errno.EINVAL, errno.EILSEQ)
+# [Q60] the filesystem types, as the mount table names them, of a disk that cannot store a name whose bytes are not UTF-8, as it keeps names in
+# UTF-16: on a mergerfs pool with a disk of one of these at the job vault's place, such a name is left out ( VaultNames.unstoring() ), with no
+# write on any disk to ask. ntfs3 answered EINVAL and ntfs-3g EILSEQ to the create of one (the test VM, 2026-12-08: for a name of 8 bytes, the
+# Q60 test's step (a), and of 300, E1's probe); an ntfs-3g mount shows as fuseblk, with no subtype (from memory: the pool's Q60 test in the
+# test VM asserts it), so a fuseblk disk counts, whatever it holds. Not listed: vfat and exFAT, which hold no symlinks, so no vault's disk is
+# one; hfsplus, not run; ntfs, the kernel's older name for a read-only driver (from memory, not checked)
+NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
 # [Q60] a character os.fsdecode() gives for a byte of a name that is not UTF-8 (a lone surrogate, as storable_name() reads it): a name holding
-# one is asked about whatever its length ( VaultNames.refused() ): of the vault off a pool, of each disk of the pool on one
+# one is looked at whatever its length ( VaultNames.refused() ): asked of the vault off a pool, judged by its disks' filesystem types on one
 UNDECODED_BYTE = re.compile('[\udc80-\udcff]')
 # [Q48] [Q55] a name of up to this many bytes is never past 255 UTF-16 units, the most ntfs3, hfsplus, exFAT and vfat hold (spec 5), so off a
 # pool no shorter name of valid UTF-8 is asked of the vault ( VaultNames ), whatever limit it reports
 NAME_BYTES_WITHIN_UNITS = 255
-# [Q48] [Q55] the start of the name of the folder VaultNames.ask() makes in a staging folder for each name it asks about: with the 8 hex digits
-# after it, 20 bytes, within staging's own 21 (.reverberator_staging), so any vault that holds staging holds the probe folder, and its mkdir never
+# [Q48] [Q55] the start of the name of the folder VaultNames.probe() makes in staging for each name it asks about: with the 8 hex digits after
+# it, 20 bytes, within staging's own 21 (.reverberator_staging), so any vault that holds staging holds the probe folder, and its mkdir never
 # answers for the name it asks about
 NAME_PROBE_PREFIX = '.name-probe-'
 
@@ -11057,6 +11066,28 @@ def name_unstored(error:OSError, rel:str) -> bool:
 	'''
 	return error.errno in NAME_UNSTORED_ERRORS and UNDECODED_BYTE.search(rel) is not None
 
+def unstoring_disk(mount_table:list, places:list) -> 'tuple | None':
+	'''
+	[Q60] The first disk of a mergerfs pool that cannot store a name whose bytes are not UTF-8: (its mount point, its filesystem type) of the
+	mount holding the first of places (pool_places() of the job vault, in the pool's order) whose type is one of NAMES_AS_UTF16; None when none
+	is. The mount holding a place is the deepest at or above it (mount_fingerprint()), so a disk mounted under a branch at or above the job
+	vault's place on it, which a write there reaches, counts, and one mounted beside it does not. mount_table is parse_mount_table()'s.
+
+	Examples:
+		>>> table = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')), ('/mnt/disk1', (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs')),
+		...     ('/mnt/disk2', (b'3', b'8:33', b'/', b'/dev/sdc1', b'ntfs3')), ('/mnt/disk1/vaults', (b'4', b'8:49', b'/', b'/dev/sdd1', b'fuseblk'))]
+		>>> unstoring_disk(table, ['/mnt/disk1/job', '/mnt/disk2/job']), unstoring_disk(table, ['/mnt/disk1/vaults/job', '/mnt/disk2/vaults/job'])
+		(('/mnt/disk2', 'ntfs3'), ('/mnt/disk1/vaults', 'fuseblk'))
+		>>> unstoring_disk(table, ['/mnt/disk1/job', '/mnt/disk1/vaultsx/job']) is None, unstoring_disk(table, []) is None
+		(True, True)
+	'''
+	for place in places:
+		fingerprint = mount_fingerprint(mount_table, place)
+		if fingerprint is not None and fingerprint[4] in NAMES_AS_UTF16:
+			# the mount id makes a fingerprint the one of a single mount
+			return next(point for point, mount in mount_table if mount == fingerprint), os.fsdecode(fingerprint[4])
+	return None
+
 class VaultNames:
 	'''
 	The name rule of one batch (spec 5): a monitored entry with a name in its path longer than the vault's filesystem takes, or one it cannot
@@ -11066,14 +11097,16 @@ class VaultNames:
 	own report, one os.pathconf(job_vault, 'PC_NAME_MAX') (on a mergerfs pool its branches' smallest, never asked per disk), None
 	for 0 or less (a FUSE filesystem leaving it unset). A read that fails fails the attempt (JobFailure), as the batch cannot tell what
 	the vault takes; the next attempt reads it again. pooled: whether job_vault is on a pool (PoolGuard.covers()), guard the step's PoolGuard
-	(a pool's disks are the state it took of the pool, read once a batch).
+	(a pool's disks are the state it took of the pool as the step began).
 	threshold is the byte count a name passes to be refused, or asked about (None: no rule), and asks whether such a name is asked of the
 	vault itself (probe()) rather than refused by the limit. On a pool the limit refuses alone for a name of valid UTF-8, with no probe, as
 	there the probe's create lands where the pool's create policy puts it, not where a held name is; none reported, no rule, as on 0.55.8.
 	Off a pool the vault is asked: past the limit where it reports 255 bytes or less [Q48], past NAME_BYTES_WITHIN_UNITS where it reports more or
 	nothing [Q55], as the limit a filesystem reports can be wrong either way; and about a name whose bytes are not UTF-8, at any length, which
-	NTFS cannot store [Q60]. On a pool such a name is asked of each of its disks (probe()), whatever its length, as the encoding is the
-	filesystem's, not the disk a write lands on. answers: the vault's answer for each name asked this batch (probe()).
+	NTFS cannot store [Q60]. On a pool such a name is judged by the filesystem types of the pool's disks (unstoring()), as the encoding is each
+	disk's filesystem's: left out where one cannot store it, else judged by the limit as any name. Nothing is written on a pool's disks to
+	ask: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay. answers: the vault's answer for each name
+	asked this batch (probe()); disk, unstoring()'s answer once disks_read.
 	'''
 	def __init__(self, job_vault:str, pooled:bool, guard:'PoolGuard | None' = None):
 		self.job_vault = job_vault
@@ -11094,17 +11127,18 @@ class VaultNames:
 				# reports: a name past 255 bytes is asked
 				self.threshold, self.asks = NAME_BYTES_WITHIN_UNITS, True
 		self.answers = {}
+		self.disks_read, self.disk = False, None
 
 	def refused(self, rel:str) -> 'str | None':
 		'''
 		None when the vault takes every name in rel, else the cause clause of the NOT BACKED UP line of the rule that refused it
 		( report_path_too_long()'s name ): the line's own words, computed here, where the rule is, so each door that logs says the same. Only
 		a name past threshold is looked at (vault_name_too_long(), one comparison for nearly every rel), and one whose bytes are not UTF-8
-		[Q60] (UNDECODED_BYTE; an ASCII rel, nearly every one, holds none, which str.isascii() reads from a flag): on a pool a long one valid
-		in UTF-8 is refused by the limit; each name past threshold off a pool, and each whose bytes are not UTF-8 on a pool or off it, is asked
-		on its own (probe(), of the vault, or of each disk of the pool), in rel's order, and the first it refuses answers: by the limit where
-		it was refused as too long and passes it, else by the vault's own refusal, too long [Q48] [Q55], or a name it cannot store, with the
-		error's words [Q60]. A name the disks of a pool take that is past the pool's limit is refused by the limit, as before.
+		[Q60] (UNDECODED_BYTE; an ASCII rel, nearly every one, holds none, which str.isascii() reads from a flag), in rel's order, the first
+		refused answering. Off a pool each is asked of the vault on its own (probe()): refused by the limit where it was refused as too long
+		and passes it, else by the vault's own refusal, too long [Q48] [Q55], or a name it cannot store, with the error's words [Q60]. On a pool
+		a name whose bytes are not UTF-8 is refused as one the vault cannot store where a disk of the pool is of a type that cannot store it
+		(unstoring(), naming the disk and its type) [Q60], and any other is refused by the limit past it, as before.
 
 		Examples:
 			>>> names = VaultNames(tempfile.gettempdir(), True)
@@ -11124,15 +11158,22 @@ class VaultNames:
 			("the vault's filesystem cannot store a name in its path (Invalid argument)", "the vault's filesystem cannot store a name in its path (Invalid or incomplete multibyte or wide character)", None)
 			>>> len(names.answers)
 			6
-			>>> # on a pool the answers are the disks' (the first one that refuses): one that no disk refuses is taken within the pool's limit, and
-			>>> # refused by it past that
+			>>> # on a pool, with no disk of a type that cannot store a name whose bytes are not UTF-8 (unstoring()'s answer, given here, as its
+			>>> # read of the mount table would have it): such a name is judged by the pool's limit, taken within it, refused past it; with one,
+			>>> # it is refused at any length, the disk named, and nothing is asked
 			>>> names = VaultNames(tempfile.gettempdir(), True)
 			>>> names.limit = names.threshold = 100
-			>>> names.answers = {b'x\\xff': None, b'\\xe9' * 101: None, b'caf\\xe9': errno.EINVAL}
-			>>> names.refused(os.fsdecode(b'x\\xff')), names.refused(os.fsdecode(b'\\xe9' * 101)), names.refused(os.fsdecode(b'caf\\xe9'))
-			(None, "a name in its path is longer than the limit of 100 the vault's filesystem reports", "the vault's filesystem cannot store a name in its path (Invalid argument)")
+			>>> names.disks_read = True
+			>>> names.refused(os.fsdecode(b'x\\xff')), names.refused(os.fsdecode(b'\\xe9' * 101))
+			(None, "a name in its path is longer than the limit of 100 the vault's filesystem reports")
+			>>> names.disk = ('/mnt/disk2', 'ntfs3')
+			>>> names.refused('d/' + os.fsdecode(b'caf\\xe9')) == names.refused(os.fsdecode(b'\\xe9' * 101)), names.answers
+			(True, {})
+			>>> names.refused('d/' + os.fsdecode(b'caf\\xe9'))
+			"the vault's filesystem cannot store a name in its path (its bytes are not UTF-8, which ntfs3 on the pool's disk /mnt/disk2 does not store)"
 		'''
-		# [Q60] whether rel holds a name whose bytes are not UTF-8, where such a name is asked about: off a pool of the vault, on a pool of its disks
+		# [Q60] whether rel holds a name whose bytes are not UTF-8, where such a name is looked at: off a pool asked of the vault, on a pool
+		# judged by its disks' filesystem types
 		undecoded = (self.asks or self.pooled) and not rel.isascii() and UNDECODED_BYTE.search(rel) is not None
 		if not undecoded and not vault_name_too_long(rel, self.threshold):
 			return None
@@ -11143,13 +11184,17 @@ class VaultNames:
 			if within and not unstorable:
 				continue
 			answer = errno.ENAMETOOLONG
-			# [Q48] [Q55] [Q60] the vault's own answer off a pool; on a pool each disk's, for a name whose bytes are not UTF-8
-			if self.asks or unstorable:
-				asked = self.probe(name)
-				if asked is not None:
-					answer = asked
-				elif self.asks or within:
-					# taken: off a pool whatever its length, on a pool within its limit
+			if self.asks:
+				# [Q48] [Q55] [Q60] off a pool, the vault's own answer
+				answer = self.probe(name)
+				if answer is None:
+					continue
+			elif unstorable:
+				# [Q60] on a pool, the first disk of a type that cannot store it; with none, the limit as for any name
+				disk = self.unstoring()
+				if disk is not None:
+					return f'{NAME_UNSTORED} (its bytes are not UTF-8, which {disk[1]} on the pool\'s disk {disk[0]} does not store)'
+				if within:
 					continue
 			if answer != errno.ENAMETOOLONG:
 				# [Q60] a name it cannot store
@@ -11160,51 +11205,51 @@ class VaultNames:
 			return f"the vault's filesystem refused a name in its path ({os.strerror(errno.ENAMETOOLONG)})"
 		return None
 
+	def unstoring(self) -> 'tuple | None':
+		'''
+		[Q60] On a pool, its first disk, in the pool's order, of a filesystem type that cannot store a name whose bytes are not UTF-8
+		(unstoring_disk(): (its mount point, its type)), else None: read once a batch, at the first such name refused() meets, and kept in disk.
+		The disks are the guard's state of the pool as the step began, each at the job vault's place on it (pool_places()); none listed fails
+		the attempt (PoolNotReady, with the pool's own problem where it has one). The mount table is read here, once: a read that fails fails
+		the attempt (JobFailure, not permanent), as the batch cannot tell what the disks are, and the next attempt reads it again. Nothing is
+		written and no disk is asked, so a disk that cannot take a write (read-only, full, failing) changes nothing here; a pool that changes
+		during the batch is the step's own check's (PoolGuard.require() before the commit). Cost: one read of the mount table and one look
+		at it a disk, in a batch that meets such a name; none in any other batch.
+		'''
+		if not self.disks_read:
+			state = self.guard.state_of(self.job_vault)
+			places = pool_places(os.path.realpath(self.job_vault), state)
+			if not places:
+				# no disk is no answer that the disks store the name
+				raise PoolNotReady(state.problem or f'the pool holding {self.job_vault} lists no disks')
+			try:
+				mount_table = read_mount_table()
+			except OSError as e:
+				raise JobFailure(f'the mount table cannot be read, so the filesystems of the disks of the pool holding {self.job_vault} cannot be told: '
+					f'{e.strerror or e}') from e
+			self.disk = unstoring_disk(mount_table, places)
+			self.disks_read = True
+		return self.disk
+
 	def probe(self, name:bytes) -> 'int | None':
 		'''
-		[Q48] [Q55] [Q60] Whether the vault's filesystem takes name, one name of a monitored path: None when it does, else the errno of the
-		create's refusal, ENAMETOOLONG (too long) or one of NAME_UNSTORED_ERRORS (EINVAL or EILSEQ: a name the vault cannot store, as NTFS
-		answers for bytes that are not UTF-8, or one holding a character it refuses). Off a pool it is ask() of the job vault's staging folder.
-		On a pool [Q60], whose create lands where the create policy puts it, it is ask() of each disk of the pool in its place of staging, in
-		the pool's order, the first refusal answering: a disk's own filesystem takes the name or not, and a name held on one disk of a pool is
-		written to another by a later write, so all are asked. The pool's disks are the guard's state (poll() first: a disk missing fails the
-		attempt, PoolNotReady); a disk whose place of staging is not there has it made, as the write that comes would make its folders. Each
-		name is asked once a batch: answers keeps the answer. Any other error of a create, or of the folders' mkdir or open, fails the attempt
-		(JobFailure, not permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC.
+		[Q48] [Q55] [Q60] Whether the vault's filesystem takes name, one name of a monitored path, off a pool, asked of it by doing, as
+		link_refused_by_vault() asks of a link (a lookup would not do: vfat answers ENOENT to an lstat of an absent name past its limit,
+		and ENAMETOOLONG only to its create): a file of that name created, O_CREAT|O_EXCL, in a folder of its own made in the job vault's
+		staging folder (opened first, made only when it is not there), then removed with its folder. None when it is created; else the errno
+		of the create's refusal, ENAMETOOLONG (too long) or one of NAME_UNSTORED_ERRORS (EINVAL or EILSEQ: a name the vault cannot store, as
+		NTFS answers for bytes that are not UTF-8, or one holding a character it refuses). The folder is made, and the name created and
+		removed, through open handles of staging and of the folder (dir_fd), so the kernel is given the name alone: a job vault whose path with
+		the name's would pass Linux's 4,095 bytes never has that whole path's ENAMETOOLONG read as the vault's refusal. Each name is asked once
+		a batch: answers keeps the answer. Any other error of the create, or of the folders' open or mkdir, fails the attempt (JobFailure, not
+		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC. A removal that fails passes: a probe a cut
+		or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a mkdir, a create and an
+		rmdir in staging, and an unlink for a name it takes, per distinct such name a batch meets; one more open and staging's make when it
+		is not there. Never on a pool (refused()): there the create would land where the pool's create policy puts it.
 		'''
 		if name in self.answers:
 			return self.answers[name]
 		staging = staging_path(self.job_vault)
-		if self.pooled:
-			self.guard.poll()
-			state = self.guard.state_of(self.job_vault)
-			places = pool_places(os.path.realpath(staging), state)
-			if not places:
-				# no disk is no answer that the disks take the name
-				raise PoolNotReady(state.problem or f'the pool holding {self.job_vault} lists no disks')
-		else:
-			places = [staging]
-		refused = None
-		for place in places:
-			refused = self.ask(place, name)
-			if refused is not None:
-				break
-		self.answers[name] = refused
-		return refused
-
-	def ask(self, staging:str, name:bytes) -> 'int | None':
-		'''
-		probe()'s question put to one filesystem, asked of it by doing, as link_refused_by_vault() asks of a link (a lookup would not do:
-		vfat answers ENOENT to an lstat of an absent name past its limit, and ENAMETOOLONG only to its create): a file of that name created,
-		O_CREAT|O_EXCL, in a folder of its own made in staging, a staging folder of the job vault (a disk's place of it on a pool), made when it
-		is not there, then removed with its folder. None when it is created; else the errno of the create's refusal, ENAMETOOLONG or one of
-		NAME_UNSTORED_ERRORS. The folder is made, and the name created and removed, through open handles of staging and of the folder
-		(dir_fd), so the kernel is given the name alone: a job vault whose path with the name's would pass Linux's 4,095 bytes never has that
-		whole path's ENAMETOOLONG read as the vault's refusal. Any other error fails the attempt (JobFailure, not permanent). A removal that
-		fails passes: a probe a cut or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a
-		mkdir, a create, an unlink and an rmdir, per distinct such name a batch meets (and each disk of a pool), one more open and the folders'
-		make when staging is not there.
-		'''
 		folder = os.fsencode(NAME_PROBE_PREFIX + uuid.uuid4().hex[:8])
 		look = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 		try:
@@ -11235,7 +11280,8 @@ class VaultNames:
 			finally:
 				os.close(staging_fd)
 		except OSError as e:
-			raise JobFailure(f'cannot ask the filesystem of {os.path.dirname(staging)} whether it takes a name of {len(name)} bytes: {e.strerror or e}') from e
+			raise JobFailure(f'cannot ask the filesystem of {self.job_vault} whether it takes a name of {len(name)} bytes: {e.strerror or e}') from e
+		self.answers[name] = refused
 		return refused
 
 def copy_command(source_path:str, dest_path:str) -> list:

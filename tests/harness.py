@@ -580,10 +580,10 @@ class FakePool:
 		with open(os.path.join(self.f2fs_sysfs, os.path.basename(os.path.realpath(source)), 'stat', 'cp_status'), 'w') as f:
 			f.write(f'{flags:x}\n')
 
-	def add(self, mount_point:str, branches:list, fstype:str = 'xfs') -> list:
+	def add(self, mount_point:str, branches:list, fstype:'str | list' = 'xfs') -> list:
 		'''
-		A pool at mount_point over branches (paths, or bare names made in tmp_path/disks) of fstype xfs or f2fs; the
-		branches' real paths.
+		A pool at mount_point over branches (paths, or bare names made in tmp_path/disks) of fstype xfs or f2fs, or of any type the
+		mount table names (ntfs3, fuseblk), or of a list of types, one for each branch; the branches' real paths.
 		'''
 		os.makedirs(mount_point, exist_ok=True)
 		pool = os.path.realpath(mount_point)
@@ -591,9 +591,10 @@ class FakePool:
 		for branch in listed:
 			os.makedirs(branch, exist_ok=True)
 		real = [os.path.realpath(b) for b in listed]
+		types = [fstype] * len(real) if isinstance(fstype, str) else list(fstype)
 		self.pools[pool] = listed
 		self.lines.append(self.line(pool, 'fuse.mergerfs', 'pool'))
-		self.lines.extend(self.line(b, fstype, self.f2fs_source(b) if fstype == 'f2fs' else '/dev/fake') for b in real)
+		self.lines.extend(self.line(b, kind, self.f2fs_source(b) if kind == 'f2fs' else '/dev/fake') for b, kind in zip(real, types))
 		self.write()
 		return real
 

@@ -12,7 +12,7 @@ import pytest
 import reverberator as rv
 from tests.harness import JobPaths, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor
 from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS
-from tests.test_long_paths import cannot_store_line, name_lines, probe_folders_left, read, shown_failure, version_names, watched, write
+from tests.test_long_paths import cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
 pytestmark = [
@@ -438,7 +438,7 @@ def test_q60_names_that_are_not_utf8_on_an_ntfs_vault(tmp_path, capsys, driver):
 		q60(driver, 'vault PC_NAME_MAX', os.pathconf(vault_disk, 'PC_NAME_MAX'), 'monitored on', subprocess.run(['stat', '-f', '-c', '%T', job.monitor],
 			capture_output=True, text=True).stdout.strip())
 		at = lambda rel: os.path.join(job.monitor, rel)
-		unprobed = SimpleNamespace(stagings=[rv.staging_path(job.job_vault)])
+		unprobed = SimpleNamespace(job_vault=job.job_vault)
 		# (a)
 		seed_monitor(job, {'a.txt': 'a', 'b/c.txt': 'c', Q60_SHORT: 's'})
 		capsys.readouterr()
@@ -478,32 +478,50 @@ def test_q60_names_that_are_not_utf8_on_an_ntfs_vault(tmp_path, capsys, driver):
 		q60(driver, 'passed')
 
 
+# the type the mount table names for each driver's disk, which the name rule reads on a pool (rv.NAMES_AS_UTF16): ntfs-3g's as fuseblk, with no
+# subtype, is from memory, and test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk asserts it before it goes on
+Q60_TYPES = {'ntfs3': b'ntfs3', 'ntfs-3g': b'fuseblk', 'ext4': b'ext4'}
+
+
+def probe_entries(*disks):
+	"""Each entry under disks whose name starts as the name rule's probe folder's does (rv.NAME_PROBE_PREFIX): none, as nothing probes on a pool."""
+	return [os.path.join(root, name) for disk in disks for root, folders, files in os.walk(disk) for name in folders + files
+		if name.startswith(rv.NAME_PROBE_PREFIX)]
+
+
 @pytest.mark.skipif(not shutil.which('mergerfs') or not shutil.which('mkfs.ext4') or not shutil.which('fusermount3') or not os.path.exists('/dev/fuse'),
 	reason='needs mergerfs, mkfs.ext4, fusermount3 and /dev/fuse')
 @pytest.mark.parametrize('second', ['ntfs3', 'ntfs-3g', 'ext4'])
 def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsys, second):
-	# FAILS: on c587acc, which asks nothing of a name that is not UTF-8 on a pool (reasoned, not run: the 'ext4' case passes there): the name's
-	# create lands where the create policy puts it, and on the NTFS disk it answers EINVAL (ntfs3) or EILSEQ (ntfs-3g), which fails every attempt
-	# there. A mergerfs pool of an ext4 disk and a second disk (pfrd, its default), the job's vault on the pool, the monitored folder on the VM's
-	# own disk: the name asked of each disk of the pool, directly, in its place of the job vault's staging; (a) a first version with a.txt and the
-	# short name: on a pool with an NTFS disk (ntfs3, ntfs-3g) V0 holds a.txt alone and the name is left out with the cannot-store line, the
-	# driver's own refusal named; on a pool of two ext4 disks (the control) V0 holds both, with no line; (b) a batch changing a.txt and the name:
-	# the same again, the version holding a.txt's change, and the name's where its disks take it. Every [ERROR] line of a step is a NOT BACKED UP
-	# line, and no probe folder is left in staging. Each step prints a Q60 line
+	# FAILS: on c587acc, which asks nothing of a name that is not UTF-8 on a pool, its copy lands on the NTFS disk, first under ff, and fails
+	# every attempt there (EINVAL on ntfs3, EILSEQ on ntfs-3g, as step (a) of the NTFS vault test met them on 0.55.8); from 5913a03 to 861e975,
+	# which asked each disk by a probe written on it, the line's cause names the driver's error, not the disk and its type (both reasoned, not
+	# run; the 'ext4' case, the control, passes on both). A mergerfs pool of a disk of the parameter's filesystem, first, and an ext4 disk,
+	# under category.create=ff, so every new name lands on the first disk; the job's vault on the pool, the monitored folder on the VM's own
+	# disk. The premise: the mount table names the first disk's type as the name rule reads it (ntfs3, fuseblk for ntfs-3g, ext4), printed and
+	# asserted. (a) a first version with a.txt and the short name: on a pool with an NTFS disk V0 holds a.txt alone and the name is left out
+	# with the cannot-store line naming that disk and its type; on the control V0 holds both, with no line; (b) a batch changing a.txt and the
+	# name: the same again, the version holding a.txt's change, and the name's on the control; (c) a symlink whose text is not UTF-8 (the
+	# short name as text) created beside a change of a.txt: the version holds the change, and the link is left out with its own line from cp's
+	# refusal on the NTFS disk (the driver's answer to such a text is reasoned from its source, not run), or kept on the control. Every
+	# [ERROR] line of a step is a NOT BACKED UP line (but a fresh vault's first-version line), and no entry of a probe's name is on either disk
+	# after each step. Each step prints a Q60 line
 	lacking = q60_lacking(second)
-	label = f'pool ext4+{second}'
+	label = f'pool {second}+ext4'
 	if lacking:
 		q60(label, f'not run: the VM has no {", ".join(lacking)}')
 		pytest.skip(f'needs {", ".join(lacking)}')
-	refusal = Q60_REFUSALS.get(second)
-	cause = None if refusal is None else cannot_store_line(refusal)
 	base, pool = str(tmp_path), os.path.join(str(tmp_path), 'pool')
-	with loop_filesystem(base, 'a', *E1_FILESYSTEMS['ext4']) as a, loop_filesystem(base, 'b', *E1_PROBE_FILESYSTEMS[second]) as b:
+	with loop_filesystem(base, 'a', *E1_PROBE_FILESYSTEMS[second]) as a, loop_filesystem(base, 'b', *E1_FILESYSTEMS['ext4']) as b:
+		first = os.path.realpath(a)
+		fstype = rv.mount_fingerprint(rv.read_mount_table(), first)[4]
+		q60(label, 'first disk', first, 'type', os.fsdecode(fstype))
+		assert fstype == Q60_TYPES[second]
+		cause = unstored_on_disk_line(os.fsdecode(fstype), first) if fstype in rv.NAMES_AS_UTF16 else None
 		os.makedirs(pool)
-		subprocess.run(['mergerfs', f'{a}:{b}', pool, '-o', MERGERFS_OPTIONS], check=True)
+		subprocess.run(['mergerfs', f'{a}:{b}', pool, '-o', MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=ff')], check=True)
 		try:
 			job = e1_job(base, pool, 'q60pool')
-			unprobed = SimpleNamespace(stagings=[rv.staging_path(job.job_vault)])
 			q60(label, 'pool PC_NAME_MAX', os.pathconf(pool, 'PC_NAME_MAX'), 'disks', [(disk, os.pathconf(disk, 'PC_NAME_MAX')) for disk in (a, b)])
 			at = lambda rel: os.path.join(job.monitor, rel)
 			def step(name, call, *args):
@@ -524,21 +542,32 @@ def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsy
 				assert version_names(job, 0) == sorted(['a.txt', Q60_SHORT]) and lines == {}
 			else:
 				assert version_names(job, 0) == ['a.txt'] and lines == {rv.shown(at(Q60_SHORT)): cause}
-			assert probe_folders_left(unprobed) == []
+			assert probe_entries(a, b) == []
 			# (b)
 			write(at('a.txt'), 'a2')
 			write(at(Q60_SHORT), 's2')
 			versions = step('(b) a batch', watched, job, ('modify', at('a.txt')), ('modify', at(Q60_SHORT)))
 			lines = name_lines(capsys, strict=True)
 			q60(label, '(b)', len(versions), version_names(job, 1) if len(versions) == 2 else None, lines)
-			assert len(versions) == 2 and read(os.path.join(versions[-1], 'a.txt')) == 'a2' and probe_folders_left(unprobed) == []
+			assert len(versions) == 2 and read(os.path.join(versions[-1], 'a.txt')) == 'a2' and probe_entries(a, b) == []
 			if cause is None:
 				assert read(os.path.join(versions[-1], Q60_SHORT)) == 's2' and lines == {}
 			else:
 				assert version_names(job, 1) == ['a.txt'] and lines == {rv.shown(at(Q60_SHORT)): cause}
+			# (c)
+			os.symlink(Q60_SHORT, at('l'))
+			write(at('a.txt'), 'a3')
+			versions = step('(c) a link whose text is not UTF-8', watched, job, ('create', at('l')), ('modify', at('a.txt')))
+			lines = name_lines(capsys, strict=True)
+			q60(label, '(c)', len(versions), version_names(job, 2) if len(versions) == 3 else None, lines)
+			assert len(versions) == 3 and read(os.path.join(versions[-1], 'a.txt')) == 'a3' and probe_entries(a, b) == []
+			if cause is None:
+				assert os.readlink(os.path.join(versions[-1], 'l')) == Q60_SHORT and lines == {}
+			else:
+				assert 'l' not in version_names(job, 2) and lines == {rv.shown(at('l')): rv.LINK_UNSTORED}
 			q60(label, 'passed')
 		finally:
-			subprocess.run(['fusermount3', '-u', pool], check=False)
+			subprocess.run(['fusermount3', '-u', '-z', pool], check=True)
 
 
 # ---- round 0.55.9, spec section 14 (Task 9): a monitored folder that is itself the mount point of a disk mounted outside fstab, with an N/A
