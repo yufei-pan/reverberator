@@ -328,7 +328,24 @@ stops without a word goes against the goal.
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
-- Round 0.55.9's questions (Q41 to Q60) are all answered or decided (Closed); its release waits on none of them.
+- Round 0.55.9's questions (Q41 to Q60) are all answered or decided (Closed); its release waits on none of them. Q61 below came from Q60's build; the
+  release waits on it only for the wording of one clause.
+- **Q61. On a vault's mergerfs pool, a disk of a filesystem not known to refuse names that are not UTF-8, which does refuse them**
+  (round 0.55.9, Q60's build, 2026-12-08). Q60's answer is built on a pool by the disks' filesystem types, read from the mount table the
+  daemon already reads, with no write on any disk (a design check after two fix rounds found writing a probe behind mergerfs harmful:
+  folders made on disks that lacked them, writes on read-only disks, a failed attempt on a full one). A name whose bytes are not UTF-8
+  is left out, with its line, on a pool with a disk of a type measured to refuse such names: ntfs3 and ntfs-3g (run in the test VM,
+  2026-12-08). A disk of another type that refuses them (none measured; ZFS with its utf8only option is one, from memory, not checked)
+  is not recognised: a write of such a name that lands on it fails the attempt at every backup until the name is renamed, as before
+  0.55.9. Off a pool the vault itself is asked, so this is a pool's case alone. No vault of the user's is on a pool or on NTFS.
+  - (a) Recommended: a known limitation, one clause in "A symlink or a path the vault can't hold is left out" and README line 23; revisit
+    when such a disk is in a vault's pool (then its type joins the list once its answer is measured). It keeps every pool of ext4, XFS,
+    f2fs or btrfs disks backing such names up, as 0.55.8 does.
+  - (b) Turn the rule round: on a pool, such a name is left out unless every disk is of a type measured to store it (ext4, XFS, f2fs so
+    far). The job never stops on it, but pools of other types (btrfs, not yet measured) leave out names 0.55.8 backed up, until measured.
+  - What waits on it: the clause's wording in the release; the code is the same under (a). It narrows the user's Q60 answer ("such a
+    name is left out with its NOT BACKED UP line (the vault's filesystem cannot store the name) and the job goes on", 2026-12-08) for that
+    unrecognised disk only, and rests on their "Support pools with a limitation" (2026-11-04).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
