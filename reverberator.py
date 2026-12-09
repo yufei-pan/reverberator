@@ -1973,9 +1973,9 @@ def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 	(os.fsync's own error names no path). A problem with no state to flush (since's own, the pool not mounted, its list unreadable) flushes nothing and
 	raises PoolNotReady. committed (the list's placement, after the version's commit, where a pool not whole is the next wait's)
 	raises the problem only for a disk the flush could not reach: a listed one not mounted or failed, one out of the list not
-	mounted or whose mount cannot be read (its error then in the VAULT WRITE ERROR line), or no state to flush; else the kept error,
-	if any. Raises OSError when the mount table cannot be read. A disk out of
-	the list that hangs holds the flush until it answers, as a listed one holds any write of a step.
+	mounted or whose mount cannot be read (the mount's error then in the VAULT WRITE ERROR line, unless an earlier error was kept:
+	the line carries the first one alone), or no state to flush; else the kept error, if any. Raises OSError when the mount table
+	cannot be read. A disk out of the list that hangs holds the flush until it answers, as a listed one holds any write of a step.
 	'''
 	unit = VAULT_UNITS.get((threading.get_ident(), vault_unit_key(job_vault)))
 	if unit is not None and unit.since is None:
@@ -2402,8 +2402,10 @@ def place_change_list(content_file_name:str, temp_path:str, sync:bool = True) ->
 	out of the list still mounted; as the version is committed by then, a pool not whole is the next wait's (committed=True):
 	a failed sync of the folder, or a disk of the pool the flush could not reach (one unmounted then, where a power cut can
 	lose the placement: docs/limitations.md, "A power cut right after a backup hides its version until the next start"), is
-	only logged, with a WARNING. A rename that fails raises, and leaves the list in its private folder: the job's next scan places it
-	(finish_r_commit()). A batch off a pool passes no sync (do_backup()).
+	logged with a WARNING. Where a disk could not be reached and the flush also kept an error (the first one: a failed sync of a
+	folder, or the mount of a disk out of the list that cannot be read), that error's VAULT WRITE ERROR line, at error level,
+	which the log alerts read, goes beside the warning. A rename that fails raises, and leaves the list in its private folder: the
+	job's next scan places it (finish_r_commit()). A batch off a pool passes no sync (do_backup()).
 	'''
 	job_vault = os.path.dirname(os.path.abspath(content_file_name))
 	os.replace(temp_path,content_file_name)

@@ -77,9 +77,10 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   rename can fail another (`delete_node: node->treelock == 0`). Either aborts mergerfs (SIGABRT): the call in flight gets
   ECONNABORTED and every program on the pool ENOTCONN until it is mounted again. Seen in round 0.55.9's release gate (the
   pool cut sweep's conversion shapes, where each version is renamed onto `old` in staging right after the version before's
-  `old` was removed on the disks: 54 aborts, 44 and 10 of the two, in about 6,400 runs under 16 workers; none in 19,000
-  iterations of a reproducer, one process on an idle VM); the cause read from 2.42.0's `vendored/libfuse/lib/fuse.cpp`, the
-  threads' order not traced. The `unref_node_if_unused()` call in `unlock_path()` is new in 2.42.0 (2.33.5, 2.36.0, 2.40.2
+  `old` was removed on the disks: wrong runs 26, 23, 9 and 9, the gate keeping no mergerfs stderr); counted in the bisect of
+  that sweep: 54 aborts in about 6,400 runs under 16 workers at 618b333 (44 and 10 of the two) and at 9b52814 (42 and 12),
+  none at 84a249b and 5913a03, nor in 19,000 iterations of a reproducer, one process on an idle VM; the cause read from
+  2.42.0's `vendored/libfuse/lib/fuse.cpp`, the threads' order not traced. The `unref_node_if_unused()` call in `unlock_path()` is new in 2.42.0 (2.33.5, 2.36.0, 2.40.2
   and 2.41.1 lack it); the `delete_node` abort may reach older releases too (their `delete_node` not read). An rmdir, unlink
   or rename through the pool unhashes the name at once, so what the daemon removes from staging behind the pool first leaves
   through the pool, renamed there to a name used once, which nothing names again (`once_only_name()`, a whole uuid:
