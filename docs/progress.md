@@ -127,10 +127,16 @@ a pool is removed on each of the pool's disks (618b333, after a design check; ru
 Q60, a name the vault cannot encode (the user's answer 2026-12-08: Closed): built 88fadb7..5913a03, its pool side rebuilt by the pool's
 disks' filesystem types, with no write on any disk (3158b6d, 7f0fcca, after a design check, the agent rules' step back; reviewed:
 approved, minor points left; Q61, from its build, answered by the user 2026-12-09 (a): Closed); a vault pool whose database is on a disk out of its list at the daemon's first look gets a second database
-(run in the test VM; as on 0.55.8; for the final review); the docs from the runs, reviewed and fixed twice (67133e4..315cc87). Next: the
-VM run of the Q60 tests, one fix round of the open minor points, then the final review and its one wave; Q48, Q55 and
-Q56 are answered by the user (2026-12-07, each (a): Closed), so the release waits on no question (the plan builds their recommended
-options, marked); Q58 and Q59 are decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+(run in the test VM; as on 0.55.8; kept in Q51 (ii)'s entry, its fix with P2); the docs from the runs, reviewed and fixed twice (67133e4..315cc87).
+Then (2026-12-09): the VM run of the Q60 tests (green; ntfs-3g's type fuseblk run), one minor fix round (9f2a452, cefbb25), the final
+whole-branch review with twenty-two second opinions (ready to merge with fixes, no Critical), its one fix wave and two residual passes with
+their re-reads (cb32e39..886f027), and the release gates, whose full pool-cut sweep found a regression of this round: the removal on each
+disk made mergerfs 2.42.0 abort when a conversion reused a staging name; after a second design check (the step back) a name now leaves the
+pool through the pool, renamed to a once-only name before its removal on each disk (c8c6bf2, reviewed: approved). The round is BUILT AND
+GATED: the release gates on c746a1d pass (the whole suite as root, every pool-cut shape 0 wrong, the crash and power-loss runs), and a
+last pass of wording and a control test followed (to 68ffb80). Its record: `docs/progress/r0559.md` (the calls for chief, the approved
+entries it changed, the seventeen deferred entries, what it leaves). Next: chief's OK on the calls and the changed approved entries, then
+the roll-out on the user's pick (Q62 below), the push with chief's OK after the scrub. Q48, Q55, Q56, Q58 to Q61 are closed. It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -330,7 +336,14 @@ stops without a word goes against the goal.
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
-- Round 0.55.9's questions (Q41 to Q61) are all answered or decided (Closed); its release waits on none of them.
+- Round 0.55.9's questions (Q41 to Q61) are all answered or decided (Closed). Its roll-out is Q62.
+- **Q62. Roll out 0.55.9** (P1; branch `r0559`, built and gated, 2026-12-09; its record `docs/progress/r0559.md`). Each release is merged and
+  rolled out on the user's pick for it (the standing decision, "I restart it with the runbook (Recommended)", 2026-10-23).
+  - (a) Recommended: roll out once chief has OK'd the round's calls and the approved entries it changed (the record lists them): merge
+    `r0559` into main, back up the rule file, restart the live backup service, health check; then the push after a healthy restart, with
+    chief's OK after the scrub. No vault of the user's is on a pool or on NTFS, where most of the round's new behaviour lives.
+  - (b) Wait, and say what for.
+  - What waits on it: the roll-out, the push, and P3's cold figure (taken from the live backups after a deploy).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
