@@ -404,3 +404,110 @@ def test_a_refused_link_under_a_folder_the_version_has_no_row_of_commits_the_fol
 	assert read(os.path.join(after[-1], 'p/s/t/b')) == 'b' and not os.path.lexists(os.path.join(after[-1], 'p/s/t/l'))
 	out = capsys.readouterr()
 	assert warned(out.out + out.err, link) == 1
+
+
+# ---- round 0.55.9, Q60's fix round (the main session's ruling, 2026-12-08): a symlink whose text holds a byte that is not UTF-8, on a vault whose
+# filesystem cannot store one (NTFS keeps a link's text in UTF-16, as it keeps a name: EINVAL on ntfs3 and EILSEQ on ntfs-3g, reasoned from the
+# drivers, not run), is left out with its own NOT BACKED UP line, as a link the vault cannot hold by its length is (the user's 2026-11-09 pick,
+# "Accept: leave it out, warn (Recommended)"), and the job goes on. cp's and the check's probe's refusals are made here, as the tests above make
+# the length's
+
+# a link text of 4 bytes, the last not UTF-8 (Latin-1's e acute)
+TEXT = os.fsdecode(b'caf\xe9')
+STORE_ERRORS = [errno.EINVAL, errno.EILSEQ]
+
+
+def refuse_text(monkeypatch, code):
+	'''
+	cp refuses to make a symlink whose text is not UTF-8, as a filesystem that cannot store it says (code's message), and so does the check's
+	probe link in staging ( link_refused_by_vault() ): the probe texts made.
+	'''
+	copy_command = rv.copy_command
+
+	def refusing(source_path, dest_path):
+		if os.path.islink(source_path) and rv.UNDECODED_BYTE.search(os.readlink(source_path)):
+			return ['sh', '-c', f'echo "cp: cannot create symbolic link \'$1\': {os.strerror(code)}" >&2; exit 1', 'sh', dest_path]
+		return copy_command(source_path, dest_path)
+	monkeypatch.setattr(rv, 'copy_command', refusing)
+	real = os.symlink
+	probes = []
+
+	def symlink(text, path, *args, **kwargs):
+		if os.path.basename(os.fspath(path)).startswith('.link-probe-') and rv.UNDECODED_BYTE.search(os.fsdecode(text)):
+			probes.append(text)
+			raise OSError(code, os.strerror(code), path)
+		return real(text, path, *args, **kwargs)
+	monkeypatch.setattr(os, 'symlink', symlink)
+	return probes
+
+
+def unstored_line(text, path):
+	return f'NOT BACKED UP: {path}: {rv.LINK_UNSTORED}; left out of this version' in text
+
+
+@pytest.mark.parametrize('code', STORE_ERRORS, ids=['EINVAL', 'EILSEQ'])
+def test_a_backup_leaves_a_link_whose_text_is_not_utf8_out_and_commits_the_rest(job, monkeypatch, capsys, code):
+	# fails on c587acc: the copy's cp line ends with Invalid argument (84, Invalid or incomplete multibyte or wide character, for EILSEQ),
+	# which link_too_long() does not take, so finish_copies() fails the attempt: "JobFailure: copying <the link> into the vault failed: cp:
+	# cannot create symbolic link ...". The batch commits its other changes, the link is left out of the version with its own line, once, and
+	# the next batch that does not meet it says nothing of it
+	seed_monitor(job, {'a': 'a', 'd/b': 'b'})
+	run_backup(job)
+	refuse_text(monkeypatch, code)
+	write(job, 'a', 'a2')
+	write(job, 'd/c', 'c')
+	link = os.path.join(job.monitor, 'd/l')
+	os.symlink(TEXT, link)
+	capsys.readouterr()
+	versions = backup(job, ('a', 'modify'), ('d/c', 'create'), ('d/l', 'create'))
+	assert len(versions) == 2
+	v1 = versions[-1]
+	assert read(os.path.join(v1, 'a')) == 'a2' and read(os.path.join(v1, 'd/c')) == 'c' and read(os.path.join(v1, 'd/b')) == 'b'
+	assert not os.path.lexists(os.path.join(v1, 'd/l')) and not tracked(job, 'd/l') and tracked(job, 'd/c')
+	out = capsys.readouterr()
+	assert warned(out.out + out.err, link) == 1 and unstored_line(out.out + out.err, link)
+	write(job, 'a', 'a3')
+	versions = backup(job, ('a', 'modify'))
+	assert len(versions) == 3
+	out = capsys.readouterr()
+	assert warned(out.out + out.err, link) == 0
+
+
+@pytest.mark.parametrize('code', STORE_ERRORS, ids=['EINVAL', 'EILSEQ'])
+def test_a_full_comparison_meeting_only_a_link_whose_text_is_not_utf8_makes_no_version(job, monkeypatch, capsys, code):
+	# fails on c587acc: the check's probe link in staging answers EINVAL or EILSEQ, which link_refused_by_vault() does not take for a refusal, so
+	# the batch is not cleared, its copy fails as above, and the attempt fails (JobFailure). Here the probe is taken for the vault's answer,
+	# once, the link is left out with its line, and the comparison, whose only difference it is, makes no version
+	seed_monitor(job, {'a': 'a', 'd/b': 'b'})
+	versions = run_backup(job)
+	run_backup(job)
+	link = os.path.join(job.monitor, 'd/l')
+	made(link, TEXT)
+	probes = refuse_text(monkeypatch, code)
+	capsys.readouterr()
+	assert run_backup(job) == versions
+	assert probes == [TEXT] and not tracked(job, 'd/l')
+	out = capsys.readouterr()
+	assert warned(out.out + out.err, link) == 1 and unstored_line(out.out + out.err, link)
+	assert not [name for name in os.listdir(rv.staging_path(job.job_vault)) if name.startswith('.link-probe-')]
+
+
+@pytest.mark.parametrize('code', STORE_ERRORS, ids=['EINVAL', 'EILSEQ'])
+def test_a_link_refused_with_einval_or_eilseq_for_a_text_that_is_utf8_still_fails_the_batch(job, monkeypatch, code):
+	# pin: the errors count for a text that holds a byte that is not UTF-8 alone. A vault answering one for a link of ASCII text, at the check's
+	# probe and at cp's copy, is another failure's: the probe is not taken for a refusal, and the copy fails the attempt, as on 0.55.8
+	seed_monitor(job, {'a': 'a'})
+	run_backup(job)
+	copy_command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', f'echo "cp: cannot create symbolic link \'$1\': {os.strerror(code)}" >&2; exit 1', 'sh', dest]
+		if os.path.islink(source) else copy_command(source, dest))
+	real = os.symlink
+	def symlink(text, path, *args, **kwargs):
+		if os.path.basename(os.fspath(path)).startswith('.link-probe-'):
+			raise OSError(code, os.strerror(code), path)
+		return real(text, path, *args, **kwargs)
+	monkeypatch.setattr(os, 'symlink', symlink)
+	assert not rv.link_refused_by_vault('t' * 100, job.job_vault)
+	os.symlink('t' * 100, os.path.join(job.monitor, 'l'))
+	with pytest.raises(rv.JobFailure):
+		backup(job, ('l', 'create'))

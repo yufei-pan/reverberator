@@ -146,18 +146,23 @@ def not_backed_up(capsys):
 	return not_backed_up_in(out.out + out.err)
 
 
-def name_lines(capsys, vault=None) -> dict:
+def name_lines(capsys, vault=None, strict=False) -> dict:
 	'''
 	{path as printed: the cause its NOT BACKED UP line gives, the text after the path's ": " up to the first "; "} of what was logged since
 	the last read: a test's key is rv.shown(path), as job_log() prints through shown(). A path with two lines fails here, so each test checks
 	one line a path. First, that nothing failed: no traceback, no UNREADABLE line, and no "cannot look at" line in any case; with vault
-	(name_limited_vault()'s), also no write the vault refused (writes_refused()), and no probe folder left in the job vault's staging.
+	(name_limited_vault()'s), also no write the vault refused (writes_refused()), and no probe folder left in the job vault's staging; with
+	strict, that every [ERROR] line is a NOT BACKED UP line (a failed copy of an owner or of metadata is logged at error level, with none of
+	the words above).
 	'''
 	out = capsys.readouterr()
 	text = out.out + out.err
 	assert 'Traceback' not in text, text
 	assert 'UNREADABLE' not in text, text
 	assert 'cannot look at' not in text.lower(), text
+	if strict:
+		other = [line for line in text.splitlines() if '[ERROR]' in line and 'NOT BACKED UP: ' not in line]
+		assert other == [], other
 	if vault is not None:
 		assert writes_refused(vault) == []
 		assert probe_folders_left(vault) == []
@@ -182,9 +187,12 @@ PROBE_PREFIX = '.name-probe-'
 
 
 def in_probe_folder(vault, path) -> bool:
-	'''Whether path, absolute, is directly in a probe folder of name_limited_vault()'s job vault: a folder of PROBE_PREFIX's name in its staging.'''
+	'''
+	Whether path, absolute, is directly in a probe folder of name_limited_vault()'s job vault: a folder of PROBE_PREFIX's name in its staging, or
+	[Q60] in the place of it on a disk of a fake pool (pool_of_disks()).
+	'''
 	folder = os.path.dirname(path)
-	return os.path.dirname(folder) == rv.staging_path(vault.job_vault) and os.path.basename(folder).startswith(PROBE_PREFIX)
+	return os.path.dirname(folder) in vault.stagings and os.path.basename(folder).startswith(PROBE_PREFIX)
 
 
 def writes_refused(vault) -> list:
@@ -207,9 +215,8 @@ def probes(vault) -> list:
 
 
 def probe_folders_left(vault) -> list:
-	'''The probe folders name_limited_vault()'s job vault's staging holds.'''
-	staging = rv.staging_path(vault.job_vault)
-	return [name for name in (os.listdir(staging) if os.path.isdir(staging) else []) if name.startswith(PROBE_PREFIX)]
+	'''The probe folders name_limited_vault()'s job vault's staging holds, and a fake pool's disks' places of it.'''
+	return [name for staging in vault.stagings for name in (os.listdir(staging) if os.path.isdir(staging) else []) if name.startswith(PROBE_PREFIX)]
 
 
 def matched(job):
@@ -2561,22 +2568,24 @@ def is_utf8(name:bytes) -> bool:
 def name_limited_vault(job, monkeypatch):
 	'''
 	The job's vault as a filesystem that takes names of up to refuse_over bytes and reports reported as its PC_NAME_MAX (0 or less as given:
-	none), both 100 and settable by the test (SimpleNamespace(reported, refuse_over, refused, creates, job_vault), job_vault the job vault's
-	absolute path). os.pathconf() answers reported for the job vault and every path under it. Every path-taking call the daemon makes on the
-	job vault or under it raises ENAMETOOLONG for a path holding a name over refuse_over bytes, as ext4 refuses one past 255, recorded as
-	(call, path) in refused: each os function of ONE_PATH and
-	TWO_PATHS (both of their paths), os.symlink()'s link, os.open() ('open', or 'open to write' with a flag that writes) and builtins.open()
-	(the same two). Each os.open() with O_CREAT there is recorded in creates, as its path, refused or not. A batch's queued cp and rm go
+	none), both 100 and settable by the test (SimpleNamespace(reported, refuse_over, not_utf8, disks, stagings, refused, creates, job_vault),
+	job_vault the job vault's absolute path). os.pathconf() answers reported for the job vault and every path under it. Every path-taking call
+	the daemon makes on the job vault or under it raises ENAMETOOLONG for a path holding a name over refuse_over bytes, as ext4 refuses one past
+	255, recorded as (call, path) in refused: each os function of ONE_PATH and TWO_PATHS (both of their paths), os.symlink()'s link,
+	os.open() ('open', or 'open to write' with a flag that writes) and builtins.open() (the same two). Each os.open() with O_CREAT there is recorded in creates, as its path, refused or not. A batch's queued cp and rm go
 	through multiCMD.AsyncExecutor.run_commands, which no os function reaches: a command with an argument at or under the job vault holding
 	such a name fails as cp or rm would, "File name too long", recorded as ('command', path). A path relative to a dir_fd is taken from the
 	folder the fd holds. Every other call goes to the function current at the fixture's setup, so a stand-in made before it (fake_pool's) still
 	answers. For the new tests only: deep_folder()'s names of 200 bytes serve the others.
 	not_utf8, None at the start and settable ([Q60]), is the errno every such call raises for a path holding a name whose bytes are not UTF-8,
-	asked before the name's length, as NTFS answers a create of one (ntfs3 EINVAL, ntfs-3g EILSEQ, whatever its length: the test VM's run of
-	2026-12-08); None, such names are taken by their bytes, as ext4 takes them.
+	asked before the name's length, as NTFS answers a create of one (ntfs3 EINVAL, ntfs-3g EILSEQ: the test VM's run of 2026-12-08, for names of
+	8 and 300 bytes); None, such names are taken by their bytes, as ext4 takes them. disks, {the path of a disk of a fake pool: the errno it
+	raises for a name that is not UTF-8, or None}, empty at the start, makes a path under a disk answer as one of the vault's (pool_of_disks()
+	fills it), by that rule alone, whatever the name's length; stagings is the job vault's staging folder and each disk's place of it, where
+	a probe's folder is made.
 	'''
 	top = os.path.abspath(job.job_vault)
-	vault = SimpleNamespace(reported=100, refuse_over=100, not_utf8=None, refused=[], creates=[], job_vault=top)
+	vault = SimpleNamespace(reported=100, refuse_over=100, not_utf8=None, disks={}, stagings=[rv.staging_path(top)], refused=[], creates=[], job_vault=top)
 	real_readlink = os.readlink
 
 	def held(path, dir_fd=None):
@@ -2590,17 +2599,21 @@ def name_limited_vault(job, monkeypatch):
 			except OSError:
 				return None
 		path = os.path.abspath(path)
-		return path if path == top or path.startswith(top + '/') else None
+		return path if any(path == root or path.startswith(root + '/') for root in (top, *vault.disks)) else None
 
 	def refuse(call, path, dir_fd=None):
 		# the call refused as ext4 refuses a name past its limit, for a path at or under the job vault with a name too long; first, with
-		# not_utf8, as NTFS refuses a name it cannot store
+		# not_utf8, as NTFS refuses a name it cannot store; under a disk of a fake pool only that disk's own rule
 		at = held(path, dir_fd)
 		if at is None:
 			return at
 		names = os.fsencode(at).split(b'/')
 		code = None
-		if vault.not_utf8 is not None and not all(is_utf8(name) for name in names):
+		disk = next((root for root in vault.disks if at == root or at.startswith(root + '/')), None)
+		if disk is not None:
+			if vault.disks[disk] is not None and not all(is_utf8(name) for name in names):
+				code = vault.disks[disk]
+		elif vault.not_utf8 is not None and not all(is_utf8(name) for name in names):
 			code = vault.not_utf8
 		elif any(len(name) > vault.refuse_over for name in names):
 			code = errno.ENAMETOOLONG
@@ -3080,8 +3093,8 @@ def test_a_folder_created_holding_long_names(job, name_limited_vault, capsys, se
 def test_a_long_name_that_is_not_utf8_is_judged_by_its_bytes(job, name_limited_vault, capsys, setup):
 	# FAILS ('limit'; 'probe': see SETUPS): 0.55.8 fails each attempt with "cannot look at <path> in the version: File name too long; ...".
 	# Review Focus 2: in 'limit' a name of 101 Latin-1 bytes, os.fsdecode(b'\xe9' * 101), is probed by its bytes and left out with its line,
-	# printed through shown(), and b'\xe9' * 100 is kept; in 'probe' b'\xe9' * 60 is probed by its bytes and backed up, and b'\xe9' * 50
-	# is not probed
+	# printed through shown(), and b'\xe9' * 100 is probed too and taken (from round 0.55.9's Q60 a name whose bytes are not UTF-8 is asked at
+	# any length); in 'probe' b'\xe9' * 60 is probed by its bytes and backed up, and so is b'\xe9' * 50
 	name_limited_vault.reported, size = SIZES[setup]
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
@@ -3225,6 +3238,22 @@ def test_the_probe_answers_by_the_name_alone_under_a_job_vault_path_near_the_lim
 	assert [name for name in os.listdir(rv.staging_path(job_vault)) if name.startswith(PROBE_PREFIX)] == []
 
 
+def test_the_probe_makes_staging_only_when_it_is_not_there(tmp_path, monkeypatch):
+	# FAILS on c587acc, whose probe made staging first on every call (os.makedirs(exist_ok=True): a stat of the parent, a mkdir that answers
+	# EEXIST and a stat of staging, three calls more for each name asked): the probe opens staging first, so its documented cost (two folder
+	# opens, a mkdir, a create, an unlink and an rmdir) is true, and makes it, once, only when that open finds nothing there
+	job_vault = str(tmp_path / 'job')
+	os.makedirs(job_vault)
+	names, made, real_makedirs = rv.VaultNames(job_vault, False), [], os.makedirs
+	def makedirs(path, *args, **kwargs):
+		made.append(path)
+		return real_makedirs(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'makedirs', makedirs)
+	assert names.probe(b'n' * 100) is None and made == [rv.staging_path(job_vault)]
+	assert names.probe(b'm' * 100) is None and names.probe(b'o' * 100) is None and made == [rv.staging_path(job_vault)]
+	assert os.listdir(rv.staging_path(job_vault)) == []
+
+
 # ---- round 0.55.9, Q60 (the user's answer, 2026-12-08, "Leave it out, warn (Recommended)"): off a pool a name whose bytes are not UTF-8 is
 # asked of the vault by the same probe, whatever its length, and one the vault cannot store (EINVAL or EILSEQ, as NTFS answers) is left out
 # with its line, the job going on
@@ -3258,9 +3287,10 @@ def shown_failure(call, *args, **kwargs):
 @pytest.mark.parametrize('code', CANNOT_STORE, ids=['EINVAL', 'EILSEQ'])
 def test_a_name_the_vault_cannot_store_is_left_out_and_the_version_committed(job, name_limited_vault, capsys, code):
 	# FAILS: the base asks nothing of a short name that is not UTF-8, so the first version's walk takes it in and fails with a traceback ending
-	# OSError: [Errno 22] Invalid argument (84: Invalid or incomplete multibyte or wide character), kind_at() of its copy's place; and a 101-byte
-	# one is asked, and its probe's refusal fails each attempt ("cannot ask the filesystem of <job vault> whether it takes a name of 101 bytes:
-	# Invalid argument"). On a vault that answers code for a name that is not UTF-8, as ntfs3 (EINVAL) and ntfs-3g (EILSEQ) do: the first
+	# OSError: [Errno 22] Invalid argument (EINVAL) or OSError: [Errno 84] Invalid or incomplete multibyte or wide character (EILSEQ), kind_at()
+	# of its copy's place; and a 101-byte one is asked, and its probe's refusal fails each attempt ("cannot ask the filesystem of <job vault>
+	# whether it takes a name of 101 bytes: Invalid argument", or Invalid or incomplete multibyte or wide character). On a vault that answers
+	# code for a name that is not UTF-8, as ntfs3 (EINVAL) and ntfs-3g (EILSEQ) do: the first
 	# version leaves the short one out, with its line; a batch creating the long one, changing the short one and a sibling commits the sibling,
 	# the two left out, one line each; each name asked once a batch; and a batch of the long one alone makes no version, with its line
 	name_limited_vault.not_utf8 = code
@@ -3336,8 +3366,9 @@ def test_a_file_renamed_to_a_name_the_vault_cannot_store_and_back(job, name_limi
 
 def test_a_name_that_is_not_utf8_on_a_vault_that_takes_it_is_backed_up_after_one_probe_a_batch(job, name_limited_vault, capsys):
 	# FAILS: the base asks the vault nothing of the short name (probes() lists the long one alone, each batch); both are backed up there as
-	# here. On a vault that takes any bytes (ext4), names of up to 255 bytes, reporting 100: the first version holds the short and the long name,
-	# each asked once; a batch changing both backs both up, each asked once again; no line
+	# here. On a vault of a model that takes any bytes, names of up to 255 bytes, and reports 100 (the stand-in's: ext4 reports 255, the test VM's
+	# run of 2026-12-08): the first version holds the short and the long name, each asked once; a batch changing both backs both up, each
+	# asked once again; no line
 	name_limited_vault.refuse_over = 255
 	seed_monitor(job, {'a.txt': 'a', SHORT_NOT_UTF8: 's', LONG_NOT_UTF8: 'l'})
 	capsys.readouterr()
@@ -3394,6 +3425,134 @@ def test_the_probe_of_a_name_that_is_not_utf8_answering_eio_fails_the_attempt(jo
 	assert str(failure.value) == f'cannot ask the filesystem of {job.job_vault} whether it takes a name of 8 bytes: {os.strerror(errno.EIO)}'
 	assert probe_folders_left(name_limited_vault) == []
 	monkeypatch.setattr(os, 'open', real_open)
+	capsys.readouterr()
+	versions = shown_failure(run_backup, job)
+	assert len(versions) == 2 and read(os.path.join(versions[-1], SHORT_NOT_UTF8)) == 's' and name_lines(capsys, name_limited_vault) == {}
+
+
+def test_a_symlink_named_with_a_name_the_vault_cannot_store_is_left_out(job, name_limited_vault, capsys):
+	# pin (Q60's build; a gap its tests left): passes on c587acc, fails on 2cbfe8e, whose check asks nothing of a short name that is not UTF-8, so
+	# the link pass of the check before the hand-over (a link alone in a batch) looks for the link's place in the version and fails the attempt:
+	# "cannot look at <its place in the version> in the version: [Errno 22] Invalid argument; ...". The link door, as
+	# test_a_link_whose_vault_path_is_4096_bytes_is_left_out_and_the_batch_commits() has it for the length rule: on a vault answering EINVAL for
+	# such a name, a symlink so named alone in a batch makes no version, with its line, and beside a sibling's change the sibling is backed up
+	# and the link left out, with its line, and no symlink is tried in the version
+	name_limited_vault.not_utf8 = errno.EINVAL
+	seed_monitor(job, {'a.txt': 'a'})
+	versions = run_backup(job)
+	link = os.path.join(job.monitor, SHORT_NOT_UTF8)
+	os.symlink('a.txt', link)
+	capsys.readouterr()
+	assert shown_failure(watched, job, ('create', link)) == versions
+	assert name_lines(capsys, name_limited_vault) == lines_of(link, cause=cannot_store_line(errno.EINVAL))
+	assert probes(name_limited_vault) == [SHORT_NOT_UTF8]
+	sibling = os.path.join(job.monitor, 'a.txt')
+	write(sibling, 'a2')
+	versions = shown_failure(watched, job, ('modify', sibling), ('create', link))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and read(os.path.join(versions[-1], 'a.txt')) == 'a2'
+	assert name_lines(capsys, name_limited_vault) == lines_of(link, cause=cannot_store_line(errno.EINVAL)) and probes(name_limited_vault) == [SHORT_NOT_UTF8]
+
+
+# ---- round 0.55.9, Q60 on a mergerfs pool: a name whose bytes are not UTF-8 is asked of each disk of the pool, in its place of the job vault's
+# staging, whatever its length; a name any disk cannot store is left out with its line, the job going on. A fake pool (FakePool): each disk a
+# folder, the stand-in refusing as the disk's own filesystem would (name_limited_vault().disks)
+
+
+def pool_of_disks(job, fake_pool, vault, *refusals):
+	'''
+	A fake pool at the job's vault of one disk for each of refusals, named a, b, ... in this order, which is the pool's: each the errno that
+	disk's stand-in raises for a name that is not UTF-8 (None: it takes it); the vault's own folder, where the writes land, takes any bytes.
+	Returns the disks' paths.
+	'''
+	disks = fake_pool.add(job.vault, list('abcdef'[:len(refusals)]))
+	place = os.path.join(os.path.relpath(os.path.realpath(job.job_vault), os.path.realpath(job.vault)), rv.STAGING_NAME)
+	for disk, refusal in zip(disks, refusals):
+		vault.disks[disk] = refusal
+		vault.stagings.append(os.path.join(disk, place))
+	return disks
+
+
+@pytest.mark.parametrize('refusals', [(None, errno.EINVAL), (errno.EILSEQ, None)], ids=['the second disk refuses', 'the first disk refuses'])
+def test_on_a_pool_a_name_a_disk_cannot_store_is_left_out_and_the_job_goes_on(job, fake_pool, name_limited_vault, capsys, refusals):
+	# FAILS: the base asks nothing on a pool, so the name goes on to its write, which the vault's own folder takes here: V0 holds it, with no
+	# line (on a pool with an NTFS disk, the create answers EINVAL or EILSEQ where the create policy puts it: every attempt fails). A pool of
+	# two disks, one refusing a name that is not UTF-8 (the first or the second): the short name is left out of the first version with its line,
+	# the disk's own refusal named; a batch creating a long one (past the pool's limit of 100), changing the short one and a sibling backs the
+	# sibling up and leaves both out, one line each, the long one with the cannot-store line, not the limit's, as the disk refuses it first;
+	# each name asked of each disk it reaches, once a batch (the first disk's refusal ends the asking: the second is never asked of it); and a
+	# batch of the long one alone makes no version, with its line
+	pool_of_disks(job, fake_pool, name_limited_vault, *refusals)
+	code = next(refusal for refusal in refusals if refusal is not None)
+	asked = 1 if refusals[0] is not None else 2
+	seed_monitor(job, {'a.txt': 'a', SHORT_NOT_UTF8: 's'})
+	short, long, sibling = (os.path.join(job.monitor, name) for name in (SHORT_NOT_UTF8, LONG_NOT_UTF8, 'a.txt'))
+	capsys.readouterr()
+	versions = shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['a.txt'] and name_lines(capsys, name_limited_vault) == lines_of(short, cause=cannot_store_line(code))
+	assert probes(name_limited_vault) == [SHORT_NOT_UTF8] * asked
+	write(long, 'l')
+	write(short, 's2')
+	write(sibling, 'a2')
+	versions = shown_failure(watched, job, ('create', long), ('modify', short), ('modify', sibling))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and read(os.path.join(versions[-1], 'a.txt')) == 'a2'
+	assert name_lines(capsys, name_limited_vault) == lines_of(short, long, cause=cannot_store_line(code))
+	assert probes(name_limited_vault) == sorted([SHORT_NOT_UTF8] * asked + [LONG_NOT_UTF8] * asked)
+	write(long, 'l2')
+	assert shown_failure(watched, job, ('modify', long)) == versions
+	assert name_lines(capsys, name_limited_vault) == lines_of(long, cause=cannot_store_line(code)) and probes(name_limited_vault) == [LONG_NOT_UTF8] * asked
+
+
+def test_on_a_pool_a_name_no_disk_refuses_is_backed_up_within_the_limit_and_left_out_past_it(job, fake_pool, name_limited_vault, capsys):
+	# FAILS: the base asks no disk (probes() lists nothing). A pool of two disks that take any bytes: the short name is asked of each disk
+	# and backed up, with no line, in the first version and in a batch that changes it (asked again, as each batch asks); the long one, 101
+	# bytes against the pool's limit of 100, is asked of each disk too, and, taken by both, is left out by the limit, as before, with the
+	# limit's line
+	pool_of_disks(job, fake_pool, name_limited_vault, None, None)
+	seed_monitor(job, {'a.txt': 'a', SHORT_NOT_UTF8: 's', LONG_NOT_UTF8: 'l'})
+	short, long = os.path.join(job.monitor, SHORT_NOT_UTF8), os.path.join(job.monitor, LONG_NOT_UTF8)
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == sorted(['a.txt', SHORT_NOT_UTF8]) and name_lines(capsys, name_limited_vault) == lines_of(long)
+	assert probes(name_limited_vault) == sorted([SHORT_NOT_UTF8] * 2 + [LONG_NOT_UTF8] * 2)
+	write(short, 's2')
+	versions = shown_failure(watched, job, ('modify', short))
+	assert len(versions) == 2 and read(os.path.join(versions[-1], SHORT_NOT_UTF8)) == 's2' and name_lines(capsys, name_limited_vault) == {}
+	assert probes(name_limited_vault) == [SHORT_NOT_UTF8] * 2
+
+
+def test_on_a_pool_a_name_of_valid_utf8_is_never_asked_of_its_disks(job, fake_pool, name_limited_vault, capsys):
+	# pin: as on the base, the pool's reported limit decides alone for a name of valid UTF-8, whatever the disks would say: names of accented
+	# Latin, CJK and an emoji within the limit are backed up with no probe, a 101-byte ASCII name past it is left out with the limit's line and no
+	# probe, though both disks refuse a name that is not UTF-8
+	pool_of_disks(job, fake_pool, name_limited_vault, errno.EINVAL, errno.EINVAL)
+	valid = ['café', '文字.txt', '\U0001f600', 'é' * 50]
+	seed_monitor(job, {**{name: name for name in valid}, 'f' * 101: 'f'})
+	capsys.readouterr()
+	run_backup(job)
+	assert version_names(job, 0) == sorted(valid) and name_lines(capsys, name_limited_vault) == lines_of(os.path.join(job.monitor, 'f' * 101))
+	assert probes(name_limited_vault) == []
+
+
+def test_on_a_pool_a_disk_that_cannot_be_asked_fails_the_attempt(job, fake_pool, name_limited_vault, capsys):
+	# FAILS: the base asks no disk, so the batch commits the name (DID NOT RAISE). A pool of two disks that take any bytes, the second holding a
+	# file where its place of the job vault's folder would be, so it cannot be asked (ENOTDIR): the attempt fails, not as permanent, naming
+	# that disk and the name's length, nothing committed, and no probe folder left on the first disk; once the file is gone, the next attempt
+	# asks both and backs the name up
+	disks = pool_of_disks(job, fake_pool, name_limited_vault, None, None)
+	seed_monitor(job, {'a.txt': 'a'})
+	versions = run_backup(job)
+	short = os.path.join(job.monitor, SHORT_NOT_UTF8)
+	write(short, 's')
+	blocked = os.path.join(disks[1], os.path.relpath(os.path.realpath(job.job_vault), os.path.realpath(job.vault)))
+	os.makedirs(os.path.dirname(blocked), exist_ok=True)
+	write(blocked, 'a file')
+	capsys.readouterr()
+	with pytest.raises(rv.JobFailure) as failure:
+		watched(job, ('create', short))
+	assert not failure.value.permanent and committed_versions(job) == versions
+	assert str(failure.value) == f'cannot ask the filesystem of {blocked} whether it takes a name of 8 bytes: {os.strerror(errno.ENOTDIR)}'
+	assert probe_folders_left(name_limited_vault) == []
+	os.remove(blocked)
 	capsys.readouterr()
 	versions = shown_failure(run_backup, job)
 	assert len(versions) == 2 and read(os.path.join(versions[-1], SHORT_NOT_UTF8)) == 's' and name_lines(capsys, name_limited_vault) == {}

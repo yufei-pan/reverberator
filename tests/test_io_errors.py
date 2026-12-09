@@ -10,7 +10,7 @@ import time
 from collections import OrderedDict, deque
 import pytest
 import reverberator as rv
-from tests.harness import on_folder_open, seed_monitor, committed_versions
+from tests.harness import on_folder_open, run_backup, seed_monitor, committed_versions
 from tests.test_long_paths import name_limited_vault, name_lines  # noqa: F401
 from tests.vault_oracle import landing, rows_match_vault, version_number
 
@@ -3258,26 +3258,73 @@ def test_an_unfold_that_kept_an_entry_by_a_hard_link_and_failed_takes_back_only_
 	assert (writer.sizes.size, writer.sizes.inodes, writer.sizes.shared) == before
 
 
-@pytest.mark.parametrize('error', [errno.EIO, errno.ENOENT, errno.ENAMETOOLONG, errno.EACCES], ids=['EIO', 'ENOENT', 'ENAMETOOLONG', 'EACCES'])
+@pytest.mark.parametrize('error', [errno.EIO, errno.EINVAL, errno.ENOENT, errno.ENAMETOOLONG, errno.EACCES], ids=['EIO', 'EINVAL', 'ENOENT', 'ENAMETOOLONG', 'EACCES'])
 def test_the_settles_look_at_a_folder_of_the_version_fails_the_attempt_on_eio_and_passes_over_no_real_folder(tmp_path, monkeypatch, error):
 	# fails on 8746d84 at EIO (the final review's S2; DID NOT RAISE: the settle's is_real() took any error of its lstat for "no real folder",
 	# and the folder got no times and no line): the settle's look at the version's folder d fails otherwise than as an absence, a path
 	# past the limit or a folder on the way it cannot search: a VersionLookError naming it, which fails the attempt (spec 7). ENOENT (a race:
 	# d went since), ENAMETOOLONG (a folder the length rule left out, which the batch touched, as test_long_paths.py's touched folder past the
 	# limit is) and EACCES (a version's copy of a mode-000 folder above it, which a daemon not run as root cannot search, as
-	# test_history.py's folder made again under an unreadable folder has it) are no real folder, passed over as before (pins)
+	# test_history.py's folder made again under an unreadable folder has it) are no real folder, passed over as before (pins). EINVAL (round
+	# 0.55.9's Q60, fixed in its fix round: fails on c587acc, DID NOT RAISE) is a failed look too, where the folder's name holds no byte that
+	# is not UTF-8: only for one that does is it a name the vault cannot store (test_the_settles_look_at_a_folder_whose_name_the_vault_cannot_store...)
 	version, monitor = tmp_path / 'V1--x', tmp_path / 'monitor'
 	for folder in (version / 'd', monitor / 'd'):
 		folder.mkdir(parents=True)
 	folders = rv.WrittenFolders()
 	folders.add('d')
 	_fail_lstat(monkeypatch, str(version / 'd'), error)
-	if error != errno.EIO:
+	if error not in (errno.EIO, errno.EINVAL):
 		assert folders.settle(str(version), str(monitor), []) == [] and folders.settled == []
 		return
 	with pytest.raises(rv.VersionLookError) as failed:
 		folders.settle(str(version), str(monitor), [])
-	assert failed.value.path == str(version / 'd') and failed.value.error.errno == errno.EIO and folders.settled == []
+	assert failed.value.path == str(version / 'd') and failed.value.error.errno == error and folders.settled == []
+
+
+@pytest.mark.parametrize('error', [errno.EINVAL, errno.EILSEQ, errno.EIO], ids=['EINVAL', 'EILSEQ', 'EIO'])
+@pytest.mark.parametrize('rel', ['d', 'e/' + os.fsdecode(b'd\xff')], ids=['utf8', 'not utf8'])
+def test_the_settles_look_at_a_folder_whose_name_the_vault_cannot_store_is_passed_over_only_for_a_name_that_is_not_utf8(tmp_path, monkeypatch, rel, error):
+	# round 0.55.9's Q60, its fix round (the EINVAL case above fails on c587acc): the settle takes EINVAL and EILSEQ for no real folder (the
+	# name rule left a touched folder of that name out, VaultNames) only where the rel it looks at holds a byte that is not UTF-8; for any other
+	# rel they, as EIO anywhere, fail the attempt. Here the look at the folder's place in the version fails; for a rel that is not UTF-8 EIO
+	# still fails it (a look that fails otherwise)
+	version, monitor = tmp_path / 'V1--x', tmp_path / 'monitor'
+	for folder in (version / rel, monitor / rel):
+		folder.mkdir(parents=True)
+	folders = rv.WrittenFolders()
+	folders.add(rel)
+	_fail_lstat(monkeypatch, str(version / rel), error)
+	if rel == 'd' or error == errno.EIO:
+		with pytest.raises(rv.VersionLookError) as failed:
+			folders.settle(str(version), str(monitor), [])
+		assert failed.value.error.errno == error and folders.settled == []
+	else:
+		assert folders.settle(str(version), str(monitor), []) == [] and folders.settled == []
+
+
+@pytest.mark.parametrize('scope', ['d/', 'd/e/'], ids=['the folder', 'below a folder'])
+@pytest.mark.parametrize('error', [errno.EINVAL, errno.EILSEQ], ids=['EINVAL', 'EILSEQ'])
+@pytest.mark.parametrize('name', ['d', os.fsdecode(b'd\xff')], ids=['utf8', 'not utf8'])
+def test_the_sweeps_look_at_a_touched_folder_is_silent_only_for_a_name_the_vault_cannot_store(job, monkeypatch, capsys, name, error, scope):
+	# round 0.55.9's Q60, its fix round (the utf8 cases fail on c587acc: no line): the sweep's lstat of a touched scope (the folder itself, or a
+	# folder above the scope) answering EINVAL or EILSEQ is a name the vault cannot store, which the name rule leaves out whole, when the rel
+	# looked at holds a byte that is not UTF-8: nothing to look at, no line. For any other rel it is a look that failed, with the "Cannot look
+	# at" line at error level (the scope goes unswept, as for any failed look), as on 0.55.8
+	seed_monitor(job, {'a.txt': 'a'})
+	version = run_backup(job)[-1]
+	scope = scope.replace('d', name)
+	failing = os.path.join(version, name)
+	_fail_lstat(monkeypatch, failing, error)
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		capsys.readouterr()
+		removed, missing = rv.sweep_version_folder(manifest, version, rv.TouchedScopes([scope], []))
+	finally:
+		manifest.close()
+	out = capsys.readouterr()
+	assert removed == [] and missing == []
+	assert ('Cannot look at ' + failing in rv.shown(out.out + out.err)) == (name == 'd')
 
 
 @pytest.mark.parametrize('shape', ['path', 'wide_path', 'name', 'name_at_the_limit'])
@@ -4803,7 +4850,7 @@ def test_a_refused_link_and_a_failed_copy_whose_source_lstats_are_never_looked_a
 	def link_refused_by_vault(text, *args, **kwargs):
 		if text == 'refused-text':
 			refused.append(text)
-			return True
+			return rv.LINK_TOO_LONG
 		return real_refused(text, *args, **kwargs)
 	monkeypatch.setattr(rv, 'link_refused_by_vault', link_refused_by_vault)
 	backuper = _Batches(job)
