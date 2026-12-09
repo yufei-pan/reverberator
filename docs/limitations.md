@@ -1468,8 +1468,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a size limit the older versions holding their last copies can be pruned meanwhile, so while the disk stays out longer
   than those versions last, its unchanged files are in no version, with no line. Once the disk is listed again in a
   monitored pool, the watcher sees it in the pool's list at its next look (a minute at most) and the job's next batch
-  compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). Reasoned
-  from the code; the comparison when the disk is listed again is run in the tests on a stand-in pool.
+  compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). On a vault
+  on a pool, while such a disk is out, `history` of a file whose copies the vault keeps on it says it was never backed
+  up, or shows only the versions made since, with exit 0 and no warning. Where the vault database or the newest
+  version's change list is on that disk, every attempt fails until it is listed again, so no version is made meanwhile:
+  the first can log a traceback, a `FileNotFoundError` on the database's `.reverberator_manifest.sqlite-journal`, before
+  its FAILED line, and with the database on that disk the FAILED line says the vault's layout cannot be told and, if that
+  stays, to remove the database, which listing the disk again makes needless. Where only files are on it, the first
+  attempt can fail the same way, then the backups go on, and each file whose copy in the version before is on that disk
+  is copied into the new version again, with an ERROR line each (`Error comparing <path>: [Errno 2] No such file or
+  directory: <its copy in the vault>, treating as modify`). Once the disk is listed again no version and no file is
+  lost, `history` shows every version, and the job goes on with no restart (`RECOVERED after <n> failed attempts` where
+  they failed); but the version before the backups made while it was out keeps the size and inode count they gave it
+  (in its change list's name: 0.00 B and 10 inodes where 86.13 KiB and 24 were right), so a size limit counts it low
+  until it is pruned. Run in the test VM, 2026-12-08, on a pfrd pool of two disks, with the vault database and the
+  change list each on the disk taken out or on the other. The monitored pool's case is reasoned from the code; the
+  comparison when the disk is listed again is run in the tests on a stand-in pool and in the test VM on a real one.
 - **Why:** the record is per boot, keyed by the mount ids a boot renews, so nothing the daemon keeps says the pool listed
   a disk before its first look; a record kept across boots would hold disks taken out on purpose while the machine was
   off (reasoned).
