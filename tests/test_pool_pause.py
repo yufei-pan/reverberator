@@ -2065,3 +2065,16 @@ def test_a_mode_with_ignorepponrename_true_reads_four(job, fake_pool, grace):
 	# FAILS: 0.55.8 reads no option. link-exdev=rel-symlink under epmfs with ignorepponrename true: the four, and the job goes on
 	assert _reads_of_a_batch(job, fake_pool, {'link-exdev': 'rel-symlink', 'category.create': 'epmfs', 'ignorepponrename': 'true'}) == {
 		'link-exdev', 'rename-exdev', 'category.create', 'ignorepponrename'}
+
+
+@pytest.mark.unit
+def test_a_mode_under_lup_keeps_no_path_and_does_not_hold_the_job(job, fake_pool):
+	# FAILS: the base's MERGERFS_POLICIES_WITHOUT_PATHS lacks lup, so it reads ignorepponrename (false) and holds the job ("link-exdev=rel-symlink
+	# on pool <pool>, whose create policy lup may keep paths, ..."). Round 0.55.9's VM run: mergerfs 2.42.0 takes category.create=lup, and
+	# under it a link across the disks with link-exdev=rel-symlink lands on the source's disk with no abort. The job vault's wait reads both
+	# exdev options and the policy, gives no reason, and never reads ignorepponrename
+	fake_pool.add(job.vault, ['a', 'b'])
+	fake_pool.set_option(job.vault, 'link-exdev', 'rel-symlink')
+	fake_pool.set_option(job.vault, 'category.create', 'lup')
+	assert rv.vault_pool_symlinks(job.job_vault, rv.current_mount_table()) is None
+	assert [name for _, name in fake_pool.option_reads] == ['link-exdev', 'rename-exdev', 'category.create']

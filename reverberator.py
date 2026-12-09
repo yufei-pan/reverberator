@@ -4902,8 +4902,10 @@ def read_pool_branches(mount_point:str) -> list:
 MERGERFS_EXDEV_OPTIONS = ('link-exdev', 'rename-exdev')
 # mergerfs's documented create policies that keep no path, under which neither option acts: its docs apply them only "if using path
 # preservation", the msp policies counting. Any other value (an ep or msp policy, a name this list does not know, a list where the
-# category's functions were set apart) may keep paths
-MERGERFS_POLICIES_WITHOUT_PATHS = frozenset({'all', 'erofs', 'ff', 'lfs', 'lus', 'mfs', 'newest', 'pfrd', 'rand'})
+# category's functions were set apart) may keep paths. lup (least used percentage) keeps none: mergerfs 2.42.0 took category.create=lup at
+# mount and at runtime, and under it a link across the disks with link-exdev=rel-symlink did not abort but landed on the source's disk,
+# its folder made there (run in the test VM, round 0.55.9)
+MERGERFS_POLICIES_WITHOUT_PATHS = frozenset({'all', 'erofs', 'ff', 'lfs', 'lup', 'lus', 'mfs', 'newest', 'pfrd', 'rand'})
 
 def read_pool_option(mount_point:str, name:str) -> 'str | None':
 	'''
