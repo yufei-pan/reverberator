@@ -135,8 +135,9 @@ disk made mergerfs 2.42.0 abort when a conversion reused a staging name; after a
 pool through the pool, renamed to a once-only name before its removal on each disk (c8c6bf2, reviewed: approved). The round is BUILT AND
 GATED: the release gates on c746a1d pass (the whole suite as root, every pool-cut shape 0 wrong, the crash and power-loss runs), and a
 last pass of wording and a control test followed (to 68ffb80). Its record: `docs/progress/r0559.md` (the calls for chief, the approved
-entries it changed, the seventeen deferred entries, what it leaves). Next: chief's OK on the calls and the changed approved entries, then
-the roll-out on the user's pick (Q62 below), the push with chief's OK after the scrub. Q48, Q55, Q56, Q58 to Q61 are closed. It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+entries it changed, the seventeen deferred entries, what it leaves). The calls and the clauses it added to approved entries stand,
+chief's decisions, 2026-12-09 (written in `docs/limitations.md` and the record), all but C-ah, which is the user's (Q63 below). Next:
+the user's answers to Q62 (the roll-out) and Q63; nothing merges before them; then the push with chief's OK after the scrub. Q48, Q55, Q56, Q58 to Q61 are closed. It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -336,14 +337,36 @@ stops without a word goes against the goal.
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
-- Round 0.55.9's questions (Q41 to Q61) are all answered or decided (Closed). Its roll-out is Q62.
+- Round 0.55.9's questions (Q41 to Q61) are all answered or decided (Closed). Its roll-out is Q62; its call C-ah is Q63.
 - **Q62. Roll out 0.55.9** (P1; branch `r0559`, built and gated, 2026-12-09; its record `docs/progress/r0559.md`). Each release is merged and
   rolled out on the user's pick for it (the standing decision, "I restart it with the runbook (Recommended)", 2026-10-23).
-  - (a) Recommended: roll out once chief has OK'd the round's calls and the approved entries it changed (the record lists them): merge
-    `r0559` into main, back up the rule file, restart the live backup service, health check; then the push after a healthy restart, with
-    chief's OK after the scrub. No vault of the user's is on a pool or on NTFS, where most of the round's new behaviour lives.
+  - (a) Recommended: roll out once Q63 is answered (chief's decisions of 2026-12-09 cover the round's other calls and the clauses it
+    added to approved entries): merge `r0559` into main, back up the rule file, restart the live backup service, health check; then the
+    push after a healthy restart, with chief's OK after the scrub. No vault of the user's is on a pool or on NTFS, where most of the
+    round's new behaviour lives.
   - (b) Wait, and say what for.
+  - The main session's own calls in the round, named for the user as Q46 named its: C-x (the watcher's look again at a folder it
+    could not read checks for a link on the way to it, so a folder swapped for a link does not get a folder outside the tree watched
+    and compared); C-aa (a restore's fresh look at its target asks for the link count, which an NFS client takes to its server); C-ab2
+    (when that look fails for another reason than "not there", the target counts as there, and the restore never renames over a target
+    whose look failed); C-ac (Python 3.9 or later, which the code already needed); and the API and behaviour changes the record lists
+    under "Other API and behaviour changes" (among them: a `touch -a` makes no version; a move between a pool's disks is one WARNING
+    and a copy; history and restore warn and exit 1 for a disk out of a pool's list). Chief tells C-r and C-af as chief's.
   - What waits on it: the roll-out, the push, and P3's cold figure (taken from the live backups after a deploy).
+- **Q63. A held name past a pool's fallen name limit: back up its delete?** (P1; round 0.55.9's call C-ah, from its final review.) On
+  a vault's mergerfs pool whose name limit fell (a disk of shorter names joined it), a name a version already holds past the new limit
+  is kept as it is and named at each backup (Q56 (a)). When the tree deletes that name, or moves it to a name the rules accept, 0.55.9
+  backs up the delete (or the move), so the newest version reads as the tree. Without that, the delete is left out like a new long
+  name: the newest version keeps the name the tree no longer has, and a write of it anew on the shorter disk (each backup's hand-over
+  writes one for a top-level name) keeps failing the attempt, so the entry's way out, deleting or renaming the name in the tree,
+  would not let the job go on (reasoned from the code; the delete's calls through a real pool were run in the test VM).
+  - (a) Recommended (chief's recommendation too): as built: the delete and such a move are backed up; the entry says the name is kept
+    as it is while the tree holds it.
+  - (b) Keep the name through a delete, to the letter of Q56 (a): the delete left out with its line; the way out becomes taking the
+    shorter disk out of the pool's list (reasoned). A code and docs change before the merge.
+  - The user's words it narrows: Q56 (a), "Known limitation (Recommended)" (2026-12-07), whose option said the held name "is kept as
+    it is"; (a) keeps that for every write but the delete and a move's source. No vault of the user's is on a pool.
+  - What waits on it: the merge and the roll-out (Q62).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
