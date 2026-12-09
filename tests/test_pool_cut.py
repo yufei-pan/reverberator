@@ -20,6 +20,7 @@ import json
 import os
 import pickle
 import random
+import re
 import shutil
 import signal
 import sqlite3
@@ -58,19 +59,30 @@ SCRATCH_BYTES = 2 << 30
 CONTROL_TEMPLATES = 12
 # the shapes this session built a template of
 BUILT = set()
+# the one path an rm behind the pool may name, below the job vault's place on a disk: a name in staging used once (rv.once_only_name())
+ONCE_ONLY = re.compile(re.escape(rv.STAGING_NAME) + '/[0-9a-f]{32}')
 
 
 # --- the steps of a batch ---
 
 class CutPoints(KillPoints):
 	'''
-	The steps of a run: each mutating call under the job vault (KillPoints), each flush of every disk (flush()), and the end of the work
-	(finished()), so a cut can come after the last of them. After step c of cuts {c: [disks]} those disks are synced, by themselves. After step
-	kill every disk stops and the child dies. What each step did goes in trace: [kind, its paths].
+	The steps of a run on pool: each mutating call under the job vault (KillPoints), each rm naming a path on one of the pool's disks (an
+	'rm' step, its paths in the trace as the pool shows them), each flush of every disk (flush()), and the end of the work (finished()), so
+	a cut can come after the last of them. After step c of cuts {c: [disks]} those disks are synced, by themselves. After step kill every
+	disk stops and the child dies. What each step did goes in trace: [kind, its paths]. With no kill it only counts, as a retry's.
+	An rm behind the pool names a name used once in the job vault's staging on its disk (ONCE_ONLY), and nothing else: any other path it
+	names is a line in the pool's strays file (Pool.broken()), written before the step, as mergerfs keeps a node for a folder removed behind
+	it, and a rename through the pool onto that name can abort mergerfs (2.42.0, docs/deps.md). The abort is thread order inside mergerfs,
+	which no test can force, so this pins its precondition as unreached, in every shape and run.
 	'''
-	def __init__(self, job_vault: str, disks: list, kill: int = None, cuts: dict = None):
+	def __init__(self, job_vault: str, pool: 'Pool', kill: int = None, cuts: dict = None):
 		super().__init__(job_vault)
-		self.disks = disks
+		self.disks = pool.branches
+		# the job vault's place on each disk, as given and as its real path: each disk's tree shows at the pool's mount point
+		tail = self.prefix[len(pool.vault):]
+		self.places = {spelled: spelled + tail for disk in pool.branches for spelled in (disk, os.path.realpath(disk))}
+		self.strays = pool.strays
 		self.kill = kill
 		self.cuts = cuts or {}
 		self.trace = []
@@ -78,7 +90,32 @@ class CutPoints(KillPoints):
 
 	def hook(self, event: str, args: tuple) -> None:
 		self.call.args = args
+		if event == 'subprocess.Popen' and os.path.basename(os.fsdecode(args[0])) == 'rm':
+			shown = self.behind_the_pool(args[1])
+			if shown:
+				# an rm on the disks names no path under the job vault, which KillPoints counts by
+				self.call.args = shown
+				self.step('rm')
+				return
 		super().hook(event, args)
+
+	def behind_the_pool(self, argv) -> tuple:
+		'''The paths argv names on the pool's disks, each as the pool shows it (or as it is, past the job vault's place); one that is no name used once in staging goes in the strays file.'''
+		shown = []
+		for arg in argv[1:]:
+			if not isinstance(arg, (str, bytes)):
+				continue
+			path = os.path.abspath(os.fsdecode(arg))
+			on = next((spelled for spelled in self.places if path.startswith(spelled + '/')), None)
+			if on is None:
+				continue
+			place = self.places[on]
+			rel = path[len(place):] if path.startswith(place) else None
+			shown.append(path if rel is None else self.prefix + rel)
+			if rel is None or not ONCE_ONLY.fullmatch(rel):
+				with open(self.strays, 'a') as f:
+					f.write(f'an rm behind the pool named {path}, no name used once in the job vault\'s staging\n')
+		return tuple(shown)
 
 	def step(self, kind: str) -> None:
 		with self.lock:
@@ -930,7 +967,11 @@ def private_mounts() -> None:
 
 
 class Pool:
-	'''A mergerfs at root/vault over one image per disk, mounted at root/d<i>: new ones, or copies of those in template. Every path is the same in each worker.'''
+	'''
+	A mergerfs at root/vault over one image per disk, mounted at root/d<i>: new ones, or copies of those in template. Every path is the same in
+	each worker. mergerfs's stderr goes to work/mergerfs.err, a new one at each start; broken() says what went wrong under the pool that no
+	oracle reads.
+	'''
 	def __init__(self, root: str, work: str, disks: int, template: str = None, options: str = MERGERFS_OPTIONS):
 		self.options = options
 		self.root = root
@@ -940,17 +981,45 @@ class Pool:
 		self.template = template
 		self.images = []
 		self.mergerfs = None
+		self.errors = os.path.join(work, 'mergerfs.err')
+		# a line for each rm behind the pool of another name than one used once in staging (CutPoints), from the run's children
+		self.strays = os.path.join(work, 'strays')
+		# a line for each mergerfs that exited before its umount
+		self.exits = []
 
 	def start(self) -> None:
-		self.mergerfs = subprocess.Popen(['mergerfs', '-f', ':'.join(self.branches), self.vault, '-o', self.options], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+		with open(self.errors, 'wb') as errors:
+			self.mergerfs = subprocess.Popen(['mergerfs', '-f', ':'.join(self.branches), self.vault, '-o', self.options], stdout=subprocess.DEVNULL, stderr=errors)
 		deadline = time.monotonic() + 30
 		while not os.path.ismount(self.vault):
 			assert self.mergerfs.poll() is None and time.monotonic() < deadline, 'mergerfs did not start'
 			time.sleep(0.002)
 
+	def exited(self) -> str:
+		'''The line of a mergerfs that exited: its status (-6, SIGABRT, for an assertion of its node table) and its stderr's end.'''
+		try:
+			with open(self.errors, errors='replace') as f:
+				said = ' '.join(f.read().split())[-1000:]
+		except OSError as e:
+			said = f'its stderr cannot be read: {e}'
+		return f'mergerfs exited with {self.mergerfs.returncode} before its umount, the pool gone for every program on it: {said or "it said nothing"}'
+
 	def stop(self) -> None:
+		gone = self.mergerfs.poll() is not None
 		subprocess.run(['umount', '-l', self.vault], check=True)
 		self.mergerfs.wait(30)
+		if gone:
+			self.exits.append(self.exited())
+
+	def broken(self) -> list:
+		'''What went wrong under the pool that the oracle does not read, as lines: each mergerfs that exited before its umount, the one now among them, and each stray rm (CutPoints). A run with any is wrong.'''
+		lines = self.exits + ([self.exited()] if self.mergerfs.poll() is not None else [])
+		try:
+			with open(self.strays) as f:
+				lines += f.read().splitlines()
+		except FileNotFoundError:
+			pass
+		return lines
 
 	def power_back(self) -> None:
 		'''After the shutdown of every disk: the pool lazily unmounted, each image mounted again, which recovers it, and the pool mounted.'''
@@ -966,6 +1035,9 @@ class Pool:
 
 	def __enter__(self) -> 'Pool':
 		self.stack = contextlib.ExitStack()
+		# a worker's runs share its work folder: the strays are this pool's
+		with contextlib.suppress(FileNotFoundError):
+			os.remove(self.strays)
 		try:
 			os.makedirs(self.vault, exist_ok=True)
 			for number, branch in enumerate(self.branches):
@@ -1084,8 +1156,8 @@ class MixedBatch(Shape):
 		points.finished()
 		return committed
 
-	def again(self, job, fault):
-		return retry(job, fault=fault, options=self.options)
+	def again(self, job, fault, points=None):
+		return retry(job, fault=fault, options=self.options, points=points)
 
 	def wrong(self, job) -> tuple:
 		'''(what is wrong, as lines; {version number: view} of the versions kept.) The lists, and the shape of the links (link_shape_wrong()), too.'''
@@ -1125,9 +1197,9 @@ class MixedBatchManifestLost(MixedBatch):
 		assert all(number > start for number, step in enumerate(trace, 1) if step[0] == 'link' and number not in changes), 'a link of the copy step lies before the flush of the last record'
 		return [run for run in super().planned(trace) if run[0] <= begun or run[0] >= start]
 
-	def again(self, job, fault):
+	def again(self, job, fault, points=None):
 		lose_the_manifest(job)
-		return super().again(job, fault)
+		return super().again(job, fault, points)
 
 
 class Conversion(Shape):
@@ -1171,7 +1243,7 @@ def run_uncut(shape: Shape, work: str, cut_fault=None) -> tuple:
 	'''(the steps of the batch with nothing cut, the bytes its images hold at the end).'''
 	job = shape.job_paths()
 	with Pool(shape.root, work, shape.disks, shape.template, shape.mergerfs_options) as pool:
-		points = CutPoints(job.job_vault, pool.branches)
+		points = CutPoints(job.job_vault, pool)
 		def batch():
 			done = shape.work(job, points)
 			with open(os.path.join(work, 'trace.json'), 'w') as f:
@@ -1183,6 +1255,7 @@ def run_uncut(shape: Shape, work: str, cut_fault=None) -> tuple:
 				cut_fault(module)
 		outcome = in_child(job, None, batch, fault, points=points)
 		assert outcome.error is None and outcome.committed is True, outcome.error
+		assert pool.broken() == [], pool.broken()[:4]
 		held = sum(os.stat(image.image).st_blocks * 512 for image in pool.images)
 		lines, _ = shape.wrong(job)
 		assert lines == [], lines[:8]
@@ -1218,7 +1291,7 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 		at = {}
 		for disk, position in zip(pool.branches, cuts):
 			at.setdefault(position, []).append(disk)
-		points = CutPoints(job.job_vault, pool.branches, kill, at)
+		points = CutPoints(job.job_vault, pool, kill, at)
 		def fault(module):
 			real_flushes(points)(module)
 			if cut_fault is not None:
@@ -1232,13 +1305,14 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 			flushing(module)
 			if retry_fault is not None:
 				retry_fault(module)
-		again = shape.again(job, fault_after)
+		again = shape.again(job, fault_after, CutPoints(job.job_vault, pool))
 		if again.error is not None or again.committed is not True:
 			lines.append(f'the retry: {again.error or again}')
 		else:
 			lines += judged(shape, job, work, f'{kill} {cuts}')
 			if rows:
 				lines += judged_rows(job)
+		lines += pool.broken()
 		if lines and shape.keep_failed():
 			pool.keep_images(os.path.join(shape.base, 'failed', f'{shape.name}-{kill}-{"-".join(map(str, cuts))}'))
 	return lines
@@ -1402,6 +1476,9 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 	shape = built_shape(name, request)
 	started = time.monotonic()
 	trace, held = steps_of(shape)
+	# what the batch removes behind the pool, each rm a step: a name used once in staging (CutPoints, which run_uncut() asks through the pool)
+	removed = [step for step in trace if step[0] == 'rm']
+	assert removed and all(len(step) > 1 and ONCE_ONLY.fullmatch(path) for step in removed for path in step[1:]), removed[:4]
 	runs = shape.planned(trace)
 	total = len(runs)
 	if not FULL:
@@ -1599,7 +1676,7 @@ def a_start_losing_a_disk(shape: Shape, work: str, kill: int, when: str) -> dict
 		away = os.path.join(work, 'away')
 		lost = os.path.join(work, 'lost')
 		os.makedirs(away, exist_ok=True)
-		points = CutPoints(job.job_vault, pool.branches, kill, {kill: pool.branches})
+		points = CutPoints(job.job_vault, pool, kill, {kill: pool.branches})
 		cut = in_child(job, None, lambda: shape.work(job, points), real_flushes(points), points=points)
 		found['cut'] = cut.killed
 		pool.power_back()
@@ -1622,7 +1699,7 @@ def a_start_losing_a_disk(shape: Shape, work: str, kill: int, when: str) -> dict
 			rv.get_vault_info(job.job_vault)
 			return True
 		try:
-			scan = in_child(job, None, start, fault)
+			scan = in_child(job, None, start, fault, points=CutPoints(job.job_vault, pool))
 		finally:
 			if os.path.ismount(away):
 				subprocess.run(['mount', '--move', away, gone], check=True)
@@ -1631,9 +1708,9 @@ def a_start_losing_a_disk(shape: Shape, work: str, kill: int, when: str) -> dict
 		# mergerfs holds what it saw while the disk was out for a moment: it starts again, as it does after a power cut
 		pool.stop()
 		pool.start()
-		again = shape.again(job, real_flushes())
+		again = shape.again(job, real_flushes(), CutPoints(job.job_vault, pool))
 		found['retry'] = (again.committed, again.error)
-		found['wrong'] = judged(shape, job, work, f'start {kill} {when}') + judged_rows(job)
+		found['wrong'] = judged(shape, job, work, f'start {kill} {when}') + judged_rows(job) + pool.broken()
 		if found['wrong'] and shape.keep_failed():
 			pool.keep_images(os.path.join(shape.base, 'failed', f'{shape.name}-start-{when}'))
 	return found
@@ -1705,14 +1782,14 @@ def one_forced_try(shape: Shape, rename: int, flushed: int) -> dict:
 			flush_scratch(branch)
 		version = os.path.join(job.job_vault, name)
 		found['before'] = sorted(os.listdir(version))
-		points = CutPoints(job.job_vault, pool.branches, rename, {max(flushed, 2): [d0], rename: [d1]})
+		points = CutPoints(job.job_vault, pool, rename, {max(flushed, 2): [d0], rename: [d1]})
 		cut = in_child(job, None, lambda: shape.work(job, points), real_flushes(points), points=points)
 		found['cut'] = cut.killed
 		pool.power_back()
-		again = shape.again(job, real_flushes())
+		again = shape.again(job, real_flushes(), CutPoints(job.job_vault, pool))
 		found['retry'] = (again.committed, again.error)
 		found['after'] = sorted(os.listdir(version)) if os.path.isdir(version) else None
-		found['wrong'] = [line[:110] for line in shape.wrong(job)[0]][:8]
+		found['wrong'] = [line[:110] for line in shape.wrong(job)[0] + pool.broken()][:8]
 	return found
 
 
@@ -1757,23 +1834,24 @@ def double_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, 
 		at = {}
 		for disk, position in zip(pool.branches, first):
 			at.setdefault(position, []).append(disk)
-		points = CutPoints(job.job_vault, pool.branches, kill, at)
+		points = CutPoints(job.job_vault, pool, kill, at)
 		cut = in_child(job, None, lambda: shape.work(job, points), real_flushes(points), points=points)
 		if not cut.killed:
-			return [f'the first run: {cut.error or "it was not cut"}']
+			return [f'the first run: {cut.error or "it was not cut"}'] + pool.broken()
 		pool.power_back()
 		at2 = {}
 		for disk, position in zip(pool.branches, cuts2):
 			at2.setdefault(position, []).append(disk)
-		points2 = CutPoints(job.job_vault, pool.branches, kill2, at2)
+		points2 = CutPoints(job.job_vault, pool, kill2, at2)
 		second_run = shape.again(job, real_flushes(points2), points2)
 		if second_run.killed:
 			pool.power_back()
-		third = shape.again(job, real_flushes())
+		third = shape.again(job, real_flushes(), CutPoints(job.job_vault, pool))
 		if third.error is not None or third.committed is not True:
 			lines.append(f'the third run: {third.error or third}')
 		else:
 			lines += judged(shape, job, work, f'{kill} {cuts}')
+		lines += pool.broken()
 		if lines and shape.keep_failed():
 			pool.keep_images(os.path.join(shape.base, 'failed', f'{shape.name}-double-{kill}-{"-".join(map(str, cuts))}'))
 	return lines

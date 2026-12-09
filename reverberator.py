@@ -1973,7 +1973,8 @@ def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 	(os.fsync's own error names no path). A problem with no state to flush (since's own, the pool not mounted, its list unreadable) flushes nothing and
 	raises PoolNotReady. committed (the list's placement, after the version's commit, where a pool not whole is the next wait's)
 	raises the problem only for a disk the flush could not reach: a listed one not mounted or failed, one out of the list not
-	mounted, or no state to flush; else the kept error, if any. Raises OSError when the mount table cannot be read. A disk out of
+	mounted or whose mount cannot be read (its error then in the VAULT WRITE ERROR line), or no state to flush; else the kept error,
+	if any. Raises OSError when the mount table cannot be read. A disk out of
 	the list that hangs holds the flush until it answers, as a listed one holds any write of a step.
 	'''
 	unit = VAULT_UNITS.get((threading.get_ident(), vault_unit_key(job_vault)))
@@ -2015,9 +2016,11 @@ def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 		try:
 			mounted = mount_id_at(table, branch) is not None
 		except OSError as e:
-			# no sync ran on this disk: its mount could not be read, and the line and the error say so
+			# no sync ran on this disk: its mount could not be read, and the line and the error say so. a disk not reached, so a placement
+			# raises the pool's problem too
 			failure = failure or (f'the mount of {branch} cannot be read ({e.strerror or e}), so its folder was not synced',
 				OSError(e.errno, f'the mount of {branch} cannot be read: {e.strerror or e}'))
+			unreached = True
 			continue
 		if mounted:
 			flush(branch)
@@ -3963,7 +3966,7 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	made, or an inner mount.
 	quiet (normalized folder paths), from a retry ( watchFolder()'s retry_unwatched() ) or from the walk of a pool's new disk
 	( follow_inner_mounts(), which gives the whole of unwatched ), is what unwatched held at and under monitor_path when the retry
-	took its group or the disk's event came: the walk
+	took it as a top at its take or the disk's event came: the walk
 	forgets those, looking through quiet in unwatched's place, and a folder in it, which logged its lines when it was left unwatched,
 	logs no 'Failed to add watch', 'Error scanning' ( iter_tree_entries()'s quiet ) or 'Not watching unreadable folder' line now. The
 	'Adding watch for' line of monitor_path comes, for every walk, only once this walk adds its own watch: a folder whose own watch keeps
@@ -4141,8 +4144,8 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	one line says so, monitor_path's tree is walked for watches as at the start, and then a full comparison of it is queued,
 	after the inner mounts' walks, and counted; it absorbs the scans they queued (spec 4, C-h). A walk that cannot start (the
 	root's stat fails with EIO or EACCES, which root_difference() lets pass, or its own watch fails) leaves the root unwatched, with
-	what was unwatched under it, so that retry_unwatched() walks it again at a take, unless the root is gone (its stat fails with
-	ENOENT, or its watch does and its parent no longer lists it: root_difference() meets that at the next table, and nothing is added);
+	what was unwatched under it, so that retry_unwatched() walks it again at a take, unless the root is gone (its stat or its watch
+	fails with ENOENT, and its parent no longer lists it: root_difference() meets that at the next table, and nothing is added);
 	the comparison is queued all the same. Nothing is
 	queued off a pool, nor when a pool at or above the path is mounted, unmounted or another (the folder at the path changes with
 	it, which the watcher's root_difference() meets first).
@@ -7899,10 +7902,13 @@ def do_backup(backup_entries:dict,
 			return vaultInfo, manifest, False
 		# a folder whose own metadata copy was tried and failed, recorded from what the version holds, is marked ( META_RETRY_MODE ), so
 		# the next comparison that meets it copies its metadata again, its extended attributes among them, which no record holds; one the
-		# replay took for its mark keeps the record, so a copy that fails every time is tried once more, and then left, where the record
-		# then matches the monitored folder's mode, owner and mtime (its extended attributes alone failed); a failure that leaves one of
-		# those different is retried at every comparison that compares it (a folder's mtime: a full comparison), as before (spec section
-		# 16, step 2). One whose copy the replay never tried (the version holds no real folder there) is not marked ( unmarked )
+		# replay took for its mark keeps the record, so by its mark a copy that fails every time is tried once more, and then left, where
+		# the record then matches the monitored folder's mode, owner and mtime (its extended attributes alone failed); a failure that leaves
+		# one of those different is retried at every comparison that compares it (a folder's mtime: a full comparison), as before (spec
+		# section 16, step 2). One whose copy the replay never tried (the version holds no real folder there) is not marked ( unmarked ).
+		# The mark is for folder rows alone: any unsynced copy, a file's too, holds the matched time below, so a full comparison reads its
+		# extended attributes again and copies it again while it changed after that time (docs/limitations.md, "An entry whose extended
+		# attributes the vault refuses is copied again at each full comparison")
 		if unsynced:
 			manifest.mark_meta_retry(rel for rel in (as_folder_entry(os.path.relpath(path,monitor_path)) for path in unsynced) if rel not in unmarked)
 		# check the size of the backup
@@ -8664,16 +8670,27 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 	place_change_list(os.path.join(job_vault, os.path.basename(private)), private)
 	return True
 
+def once_only_name(staging:str) -> str:
+	'''
+	A name in staging that is never drawn again (a whole uuid4, 32 hex characters), for what leaves the vault: on a pool it is renamed to
+	that name through the pool, then removed on each disk behind the pool (remove_staged()), so the name mergerfs may still keep a node
+	of is one nothing names again. Its length does not matter: only the rename of the top name goes through the pool, and rm on a disk
+	reaches any depth through folder handles. No look: a name never drawn twice cannot be taken.
+	'''
+	return os.path.join(staging, uuid.uuid4().hex)
+
 def remove_staged(path:str, pooled:bool = True) -> 'str | None':
 	'''
 	rm -rf of path, a name in a job vault's staging folder: None when it went, else why not. On a mergerfs pool it runs on each disk
 	directly, one rm per filesystem of the name under each branch's staging folder (vault_disks() of the staging folder, not of path,
 	whose realpath would follow a staged link), side by side (sync_each_disk()), and the cause is the rm_cause() of each that failed,
-	joined: rm's own line names the path on that disk. Nothing reads a staged name again, so the pool's view of it serves no one, and
-	through the pool rm would meet what the kernel keeps of it: mergerfs numbers a folder by its path (inodecalc hybrid-hash, its
-	default), so the rename into staging gives each folder moved a new number, while the kernel keeps the old one of a folder looked
-	at within the pool's cache time (cache.entry and cache.attr, 1 s each), and rm through the pool stops on its way back out of a deep one (rm: fts_read
-	failed: No such file or directory). On a disk rm also reaches what lies past the pool's path limit. A disk out of the pool's list
+	joined: rm's own line names the path on that disk. Through the pool rm would meet what the kernel keeps of a staged name: mergerfs
+	numbers a folder by its path (inodecalc hybrid-hash, its default), so the rename into staging gives each folder moved a new number,
+	while the kernel keeps the old one of a folder looked at within the pool's cache time (cache.entry and cache.attr, 1 s each), and
+	rm through the pool stops on its way back out of a deep one (rm: fts_read failed: No such file or directory). Behind the pool,
+	mergerfs keeps a node for a folder the kernel looked into, and a rename through the pool onto that name can abort mergerfs (2.42.0,
+	docs/deps.md), so on a pool path is a name nothing names again: each caller renames what it removes to a once_only_name() through
+	the pool first. On a disk rm also reaches what lies past the pool's path limit. A disk out of the pool's list
 	is not reached, which the caller's guard says, and the next scan with it listed removes its part. A pool's list that cannot be
 	read is the cause, with nothing removed. Off a pool, or with pooled False (a caller that knows the vault is on none), it is the one
 	rm of path. Never raises: an rm that cannot run (multiCMD's run_command raising, as remove_orphan() meets it) is the cause of its
@@ -8708,11 +8725,16 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None, pooled:bool = Tru
 	them (any readlink error but EINVAL, no link: ENOENT too), is logged, and leaves it for the next scan: what reads staging
 	otherwise (repair_pool_vault() and finish_conversion_renames(), by the names of a skeleton and of a conversion's trees) passes
 	over any other name, and the put-back reads only forward-form links.
-	Each other name goes by its own name, through remove_staged(): on a pool on each disk directly, so a version a release before 0.55.9
-	pruned, there under its own name 22 bytes longer than in the version, goes too, as rm reaches an entry past the limit on a disk
-	through its folder handles, where mergerfs, making each call with the whole path, could not. pooled: whether job_vault is on a pool, as
-	the caller's guard has it (PoolGuard.covers()), passed on to remove_staged(): off a pool no leftover reads the mount table. The default
-	is True, for a caller with no guard (the conversion: materialize_version() empties staging twice for each version it builds, before the build and after the swap).
+	Each other name goes through remove_staged(). On a pool it is first renamed, through the pool, to a once_only_name(), then removed on
+	each disk directly under that name: mergerfs keeps a node for a folder removed behind it, and the next rename through the pool onto
+	the same name can abort it (2.42.0: the conversion's old, m and n are named again at once), where a name that leaves through the pool
+	leaves no node behind. A rename that fails is logged (Cannot remove <path> for now: <error>), and nothing is removed; an rm that
+	fails names both paths, as the prune's line does. A version a release before 0.55.9 pruned, there under its own name 22 bytes longer
+	than in the version, goes too, as rm reaches an entry past the limit on a disk through its folder handles, where mergerfs, making each
+	call with the whole path, could not; the rename moves only its top name. Off a pool each goes by its own name, with no rename, in one
+	rm. pooled: whether job_vault is on a pool, as the caller has it (the scan's guard, PoolGuard.covers(); the conversion's one look,
+	materialize_version()): off a pool no leftover is renamed or reads the mount table. The default, True, is the answer that is right on
+	a pool and costs one rename off it, for a caller that does not know.
 	'''
 	staging = staging_path(job_vault)
 	try:
@@ -8735,9 +8757,19 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None, pooled:bool = Tru
 				if e.errno != errno.EINVAL:
 					backuperTeeLogToTl(job_vault, f'Cannot read {path} for now: {e}', error=True)
 					continue
-		cause = remove_staged(path, pooled)
+		removed = path
+		if pooled:
+			# the name leaves through the pool, so the removal behind it leaves mergerfs no node under a name the daemon names again
+			removed = once_only_name(staging)
+			try:
+				os.rename(path, removed)
+			except OSError as e:
+				backuperTeeLogToTl(job_vault, f'Cannot remove {path} for now: {e}', error=True)
+				continue
+		cause = remove_staged(removed, pooled)
 		if cause is not None:
-			backuperTeeLogToTl(job_vault, f'Cannot remove {path} for now: {cause}', error=True)
+			left = '' if removed == path else f', what is left of {path},'
+			backuperTeeLogToTl(job_vault, f'Cannot remove {removed}{left} for now: {cause}', error=True)
 
 def give_back_folder_times(previous:str, manifest:'VaultManifest') -> list:
 	'''
@@ -10797,7 +10829,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   refuses.
 	When none would (True), each entry has been logged as the copy or the replay would log it: UNREADABLE and NOT BACKED UP
 	once per batch through reported, and the replay's own line for a path gone, but for a delete kept under a folder the batch
-	deletes too (all past the limit, say), which the replay gives no line of its own, as that folder's covers it, and this check does. An UNREADABLE line of a failed look (an lstat, or
+	deletes too (all past the limit, say), which the replay gives no line of its own, as that folder's covers it, and this check does, one
+	for each such name (it judges each entry alone, with no set of the batch's deletes). An UNREADABLE line of a failed look (an lstat, or
 	a folder's listing), not of a file's failed open or read, also puts ('unread', path) in reported, for the backuper to look at
 	it again before each batch, but for a path the kernel refuses as too long (ENAMETOOLONG), which no look can read
 	(feed_unread(), spec 11). A file that turns unreadable or goes between
@@ -11175,8 +11208,10 @@ def unstoring_disk(mount_table:list, places:list) -> 'tuple | None':
 class VaultNames:
 	'''
 	The name rule of one batch (spec 5): a monitored entry with a name in its path longer than the vault's filesystem takes, or one it cannot
-	store [Q60], is left out, a folder with all under it, at each door the length rule has (vault_path_too_long()), before any look in the
-	version or any write.
+	store [Q60], is left out, a folder with all under it, at each door where an entry comes into a write (first_skip(), the drop-out check,
+	the size estimate, the replay and its renames, the settle), asked before the length rule's vault_path_too_long() there, before any
+	look in the version or any write. The sweep, the growth scan and a moved folder's rows ( leave_out_moved() ), which reach only what a
+	version already holds, are judged by the length rule alone.
 	do_backup() makes one a batch, once its unit and manifest are open, and passes it to every door as vault_names. limit is the vault's
 	own report, one os.pathconf(job_vault, 'PC_NAME_MAX') (on a mergerfs pool its branches' smallest, never asked per disk), None
 	for 0 or less (a FUSE filesystem leaving it unset). A read that fails fails the attempt (JobFailure), as the batch cannot tell what
@@ -15206,15 +15241,15 @@ def version_change_list(job_vault:str, entry:VaultEntry) -> 'str | None':
 
 def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> None:
 	'''
-	Remove the oldest version on design R (spec section 2.7): nothing links into it, so its folder is renamed into staging, under a new
-	staged_name(), and it stops being a version in that one call. That name is random and passed over when taken, so it never meets what
-	an earlier prune of the same version left there (one run again after a disk came back), nor a name the pool may still show after a
-	removal on its disks. On a pool every disk is then flushed, as the rename can land on one disk at a time, and the folder is removed on
-	each disk directly (remove_staged()); off a pool it is one rm, with no look at the mount table. The
-	folder goes, and its change list last: a disk out during the rename can bring part of the folder back under the version's name, and
-	a version folder with no list below the newest is an error for every scan, while one with its list is the oldest version, pruned again.
-	A failed rename, or a look at the staged name that fails, raises OSError with nothing changed. Past it, the version is gone whatever
-	else fails: an error line says what is left, which the scan removes (staging, and a list whose folder is gone).
+	Remove the oldest version on design R (spec section 2.7): nothing links into it, so its folder is renamed into staging, under a
+	once_only_name(), and it stops being a version in that one call. That name is never drawn again, so it never meets what an earlier
+	prune of the same version left there (one run again after a disk came back), and nothing names it again once it is removed behind
+	the pool, where mergerfs may keep a node of it (remove_staged()). On a pool every disk is then flushed, as the rename can land on one
+	disk at a time, and the folder is removed on each disk directly (remove_staged()); off a pool it is one rm, with no look at the mount
+	table. The folder goes, and its change list last: a disk out during the rename can bring part of the folder back under the version's
+	name, and a version folder with no list below the newest is an error for every scan, while one with its list is the oldest version,
+	pruned again. A failed rename raises OSError with nothing changed. Past it, the version is gone whatever else fails: an error line says
+	what is left, which the scan removes (staging, and a list whose folder is gone).
 
 	guard holds the pools as the step began, by default the vault's now: PoolNotReady, with the list kept, when a disk is missing or was
 	mounted again, before the rename or by the end of the removal. JobFailure, with the staged folder and the list kept, when a flush fails,
@@ -15225,7 +15260,7 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 	guard.require()
 	staging = staging_path(job_vault)
 	os.makedirs(staging, exist_ok=True)
-	staged = staged_name(staging)
+	staged = once_only_name(staging)
 	os.rename(entry.path, staged)
 	# the guard has asked already, at the step's start
 	pooled = guard.covers(job_vault)
@@ -16757,18 +16792,19 @@ def staging_path(job_vault:str) -> str:
 # the length of a name staged_name() gives. counted from the job vault's path, a path built under such a name is 29 bytes longer (the slash,
 # staging's 21, the slash and these 6), and the same path in a version at least 30 (the slash and a version name the daemon writes, V<n>-- and a
 # 25-character timestamp): whatever the writer builds in staging for a version (TreeWriter.staged()) is within Linux's 4,095 bytes there when it
-# is within them in the version, on each disk of a pool too, where mergerfs makes each call with the whole path. a full uuid (32) would not. a
-# pruned version needs no such length: its staged folder is removed on each disk directly (remove_staged()), where rm reaches any depth through
-# folder handles, as it does what a release before 0.55.9 staged under the version's own name, 22 bytes longer
+# is within them in the version, on each disk of a pool too, where mergerfs makes each call with the whole path. a full uuid (32) would not.
+# what leaves the vault needs no such length, and takes a full uuid (once_only_name()): a pruned version, and a leftover a scan removes on a
+# pool, are renamed to it by their top name alone and removed on each disk directly (remove_staged()), where rm reaches any depth through
+# folder handles, as it does what a release before 0.55.9 staged under the version's own name, 22 bytes longer; off a pool, by one rm
 STAGED_NAME_LENGTH = 6
 
 def staged_name(staging:str) -> str:
 	'''
-	A new name in staging, which the caller makes, for what is on its way into a version (TreeWriter.staged()) or out of the vault
-	(prune_version()): STAGED_NAME_LENGTH random hex characters, so no path in it is longer than the same path in a version.
-	Random, not a counter: a leftover that empty_staging() could not clear must not collide; and a name taken is passed over, as a link kept
-	there (a cut's, empty_staging()) would be replaced by the rename that comes to it (1 in 16.7 million a call, with one kept), and a name
-	the pool may still show after its removal on the disks (remove_staged(), for the pool's cache.entry time) is not used again. Staging is no
+	A new name in staging, which the caller makes, for what is on its way into a version (TreeWriter.staged()): STAGED_NAME_LENGTH random
+	hex characters, so no path in it is longer than the same path in a version. Random, not a counter: a leftover that empty_staging()
+	could not clear must not collide; and a name taken is passed over, as a link kept there (a cut's, empty_staging()) would be replaced by
+	the rename that comes to it (1 in 16.7 million a call, with one kept). Its draws meet only live names: what empty_staging() removes on
+	a pool's disks leaves through the pool first, under a once_only_name(), so the pool keeps no node of a name this gives. Staging is no
 	version, so a look that fails otherwise than as an absence raises its OSError (kind_at()), as the writes in staging around it do, and
 	not a VersionLookError, whose words ( in the version ) would be wrong.
 	'''
@@ -17658,9 +17694,11 @@ def materialize_version(job_vault:str, name:str, stop = None) -> bool:
 	an earlier attempt left in staging goes first. Run again it makes the same tree.
 	'''
 	version = os.path.join(job_vault, name)
+	# one look for the version: whether staging's leftovers leave through the pool (empty_staging()), and whether the swap takes two renames
+	pooled = pool_state(job_vault) is not None
 	# one name for every version: the staging folder and 'm' are shorter than any version's name, so a path that fits in a version fits here
 	built = os.path.join(staging_path(job_vault), CONVERTED_NAME)
-	empty_staging(job_vault)
+	empty_staging(job_vault, pooled=pooled)
 	os.mkdir(built)
 	folders = [('', os.lstat(version))]
 	pending = ['']
@@ -17683,7 +17721,7 @@ def materialize_version(job_vault:str, name:str, stop = None) -> bool:
 		copy_new_folder_meta(os.path.join(version, rel), os.path.join(built, rel), st, failed)
 		if failed:
 			raise JobFailure(f'cannot convert {name}: the metadata of {rel or "its folder"} cannot be kept')
-	if pool_state(job_vault) is not None or not exchanged(built, version):
+	if pooled or not exchanged(built, version):
 		stopped = f'the conversion of {name} stops here; the next attempt goes on with it'
 		ready = os.path.join(staging_path(job_vault), READY_NAME)
 		# the tree built is on every disk before the version moves, so old on a disk means m or n shows somewhere until the tree is in
@@ -17694,7 +17732,7 @@ def materialize_version(job_vault:str, name:str, stop = None) -> bool:
 		flush_or_fail(job_vault, os.path.basename(job_vault), stopped)
 		os.rename(ready, version)
 		flush_or_fail(job_vault, os.path.basename(job_vault), stopped)
-	empty_staging(job_vault)
+	empty_staging(job_vault, pooled=pooled)
 	return True
 
 # goes with the 0.54 reader
@@ -20047,7 +20085,7 @@ def vault_pool_warning(job_vault:str, state_dir:str = None) -> 'str | None':
 	return problem
 
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), or has failed (its statx fails, or its f2fs checkpoint reports an error); or the mount table, the pool's branch list, FSTAB_PATH or that record cannot be read, as a disk it names under a branch, or one out of the list, cannot then be told.'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), or has failed (its statx fails, or its f2fs checkpoint reports an error); or the mount table cannot be read, or, for a vault on a pool, its branch list, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list, cannot then be told.'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -22316,8 +22354,8 @@ def restore_command(args) -> int:
 	kept as it is by running it again with --accept. One run of a restore into a target at a time. Exits 0 once everything
 	was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked at (check_target()), or
 	the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list
-	or failed (its statx fails, or its f2fs checkpoint reports an error), or the mount table, the pool's branch list, FSTAB_PATH or
-	the daemon's record of the pool's disks unreadable; EXIT_USAGE when it cannot start.
+	or failed (its statx fails, or its f2fs checkpoint reports an error), or the mount table unreadable, or, for a vault on a pool, its
+	branch list, FSTAB_PATH or the daemon's record of the pool's disks; EXIT_USAGE when it cannot start.
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()

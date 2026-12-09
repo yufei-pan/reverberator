@@ -359,9 +359,9 @@ def test_a_stale_list_below_the_oldest_is_removed(r_job):
 
 # ---- a pruned version's staged name (spec 7)
 
-def is_staged_name(path, staging):
-	'''Whether path is a name staged_name() gives in staging: 6 hex characters.'''
-	return os.path.dirname(path) == staging and re.fullmatch('[0-9a-f]{6}', os.path.basename(path)) is not None
+def is_once_only_name(path, staging):
+	'''Whether path is a name once_only_name() gives in staging: a whole uuid, 32 hex characters.'''
+	return os.path.dirname(path) == staging and re.fullmatch('[0-9a-f]{32}', os.path.basename(path)) is not None
 
 
 def three_versions(job):
@@ -436,9 +436,12 @@ def root_records(monkeypatch):
 		root_meta_store(monkeypatch)
 
 
-def test_a_pruned_versions_staged_name_is_six_hex_characters(r_job, root_records, monkeypatch):
-	# FAILS: V0's rm -rf failing once (a stand-in for multiCMD.run_command's rm): the 'Cannot remove ...' line names a 6-hex staged path
-	# shorter than V0's (0.55.8: V0's own name in staging, 22 bytes longer); the next scan removes it, the oracle reads every version
+def test_a_pruned_versions_staged_name_is_a_name_used_once(r_job, root_records, monkeypatch):
+	# FAILS on 886f027: the staged name is staged_name()'s 6 hex, looked at first (kind_at()'s lstat), and on a pool a name drawn again after
+	# its removal on the disks behind the pool (0.55.8: V0's own name in staging). V0's rm -rf failing once (a stand-in for
+	# multiCMD.run_command's rm): the 'Cannot remove ...' line names a staged path whose name is a whole uuid (once_only_name()), with no
+	# look in staging before the rename; the next scan removes it, the oracle reads every version. Its length does not matter: rm reaches
+	# any depth through folder handles
 	expected = three_versions(r_job)
 	info = rv.get_vault_info(r_job.job_vault).vault_info_dict
 	v0 = info[0]
@@ -454,13 +457,20 @@ def test_a_pruned_versions_staged_name_is_six_hex_characters(r_job, root_records
 			removed.append(command[2])
 			return Failed()
 		return real_run(command, *args, **kwargs)
+	looked = []
+	real_lstat = rv.os.lstat
+	def lstat(path, *args, **kwargs):
+		if os.path.dirname(os.fsdecode(path)) == staging:
+			looked.append(os.fsdecode(path))
+		return real_lstat(path, *args, **kwargs)
 	with monkeypatch.context() as m:
 		m.setattr(rv.multiCMD, 'run_command', run)
+		m.setattr(rv.os, 'lstat', lstat)
 		lines = logged_lines(m)
 		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
-	assert len(removed) == 1
+	assert len(removed) == 1 and looked == []
 	staged = removed[0]
-	assert is_staged_name(staged, staging) and len(staged) < len(v0.path)
+	assert is_once_only_name(staged, staging)
 	assert lines == [f'Cannot remove {staged}, what is left of {v0.path}, for now: rm: cannot remove: I/O error']
 	assert os.path.isdir(staged) and not os.path.lexists(v0.path)
 	del expected[0]
@@ -470,11 +480,12 @@ def test_a_pruned_versions_staged_name_is_six_hex_characters(r_job, root_records
 
 
 @pytest.mark.parametrize('pooled', [False, True], ids=['off_a_pool', 'on_a_pool'])
-def test_an_older_releases_leftover_version_is_removed_by_its_own_name(r_job, root_records, monkeypatch, request, pooled):
-	# FAILS: the scan renames the leftover V0--<timestamp> to a 6-hex name before its rm (round 0.55.9 before the per-disk removal; the
-	# stand-in records the rename). Here its rm runs on its own name, with no rename: once off a pool, and on a pool once on each disk
-	# (remove_staged()), none through the pool; staging ends empty with no line. Its deepest entry is within 10 bytes of the 4,095-byte
-	# limit by its path in V0 and past it in staging, which rm reaches through folder handles. 0.55.8 removes it the same way off a pool
+def test_an_older_releases_leftover_version_is_removed_by_its_own_name_off_a_pool_and_by_a_name_used_once_on_one(r_job, root_records, monkeypatch, request, pooled):
+	# [on_a_pool] FAILS on 886f027: the leftover V0--<timestamp> is removed on each disk by its own name, with no rename, so mergerfs keeps a
+	# node under a name a rename through the pool can meet again (2.42.0). Here on a pool the scan renames it through the pool to a name
+	# used once (32 hex, once_only_name()) and runs its rm on each disk under that name (remove_staged()), none through the pool. [off_a_pool]
+	# pin, as on 0.55.8 and 886f027: the one rm of its own name, with no rename. Staging ends empty with no line. Its deepest entry is within
+	# 10 bytes of the 4,095-byte limit by its path in V0 and past it in staging, under either name, which rm reaches through folder handles
 	expected = three_versions(r_job)
 	v0 = folder_of(r_job, 0)
 	leftover = left_by_an_older_prune(r_job)
@@ -495,9 +506,12 @@ def test_an_older_releases_leftover_version_is_removed_by_its_own_name(r_job, ro
 		rms = rm_arguments(m)
 		lines = logged_lines(m)
 		info = rv.get_vault_info(r_job.job_vault)
-	assert renamed == []
 	in_staging = sorted(paths for paths in rms if any(os.path.basename(os.path.dirname(path)) == rv.STAGING_NAME for path in paths))
-	assert in_staging == ([[path] for path in on_each_disk(r_job, leftover)] if pooled else [[leftover]]), in_staging
+	if pooled:
+		assert len(renamed) == 1 and is_once_only_name(renamed[0], staging), renamed
+		assert in_staging == [[path] for path in on_each_disk(r_job, renamed[0])], in_staging
+	else:
+		assert renamed == [] and in_staging == [[leftover]], (renamed, in_staging)
 	assert [line for line in lines if staging in line] == []
 	del expected[0]
 	assert list(info.vault_info_dict) == [1, 2] and os.listdir(staging) == []
@@ -546,7 +560,7 @@ def test_a_prune_on_a_pool_removes_its_staged_folder_on_each_disk(r_job, root_re
 		rms = rm_arguments(m)
 		lines = logged_lines(m)
 		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
-	assert len(staged) == 1 and os.path.dirname(staged[0]) == rv.staging_path(r_job.job_vault)
+	assert len(staged) == 1 and is_once_only_name(staged[0], rv.staging_path(r_job.job_vault))
 	assert sorted(rms) == [[path] for path in on_each_disk(r_job, staged[0])], rms
 	assert forgets == [] and lines == []
 	assert list(info) == [1, 2] and not os.path.lexists(staged[0]) and not os.path.lexists(os.path.join(r_job.job_vault, stale))
@@ -584,10 +598,21 @@ def test_a_prune_whose_rm_fails_on_one_disk_names_it_and_removes_the_other_disks
 	assert os.path.isfile(os.path.join(part_a, 'D', 'x.txt')) and not os.path.lexists(part_b)
 	assert list(info) == [1, 2] and not os.path.lexists(os.path.join(r_job.job_vault, stale))
 	# the pool still shows disk a's part until the next scan (the fake pool's rm carrier takes the place from the pool's view only once no
-	# disk holds a part of it), which removes it
+	# disk holds a part of it), which renames it through the pool to a name used once and removes it on each disk under that name. A rename
+	# through a real pool moves the name on each disk holding it; the fake pool's view is a folder of its own, so the stand-in moves disk
+	# a's part with it
 	assert os.path.isdir(staged[0])
-	rv.get_vault_info(r_job.job_vault)
-	assert not os.path.lexists(part_a) and os.listdir(rv.staging_path(r_job.job_vault)) == []
+	real_rename = rv.os.rename
+	staging = rv.staging_path(r_job.job_vault)
+	def through_the_pool(src, dst, *args, **kwargs):
+		real_rename(src, dst, *args, **kwargs)
+		for part, moved in zip(on_each_disk(r_job, src), on_each_disk(r_job, dst)) if os.path.dirname(src) == staging else ():
+			if os.path.lexists(part):
+				real_rename(part, moved)
+	with monkeypatch.context() as m:
+		m.setattr(rv.os, 'rename', through_the_pool)
+		rv.get_vault_info(r_job.job_vault)
+	assert not os.path.lexists(part_a) and os.listdir(staging) == []
 
 
 def test_a_pools_list_unreadable_at_the_prunes_removal_is_its_line_and_no_oserror(r_job, root_records, fake_pool, monkeypatch):
@@ -681,6 +706,122 @@ def test_a_removal_whose_rm_cannot_run_is_the_prunes_line_on_that_disk_and_no_ex
 	assert lines == [f'Cannot remove {staged[0]}, what is left of {v0.path}, for now: rm of {part_a} could not run: OSError: [Errno {errno.EMFILE}] {os.strerror(errno.EMFILE)}']
 	assert os.path.isfile(os.path.join(part_a, 'D', 'x.txt')) and not os.path.lexists(part_b)
 	assert list(info) == [1, 2] and not os.path.lexists(os.path.join(r_job.job_vault, stale))
+
+
+# ---- what leaves staging on a pool leaves through the pool (the pool cut gate's regression, round 0.55.9's last pass)
+
+# a leftover of each kind a scan or a conversion finds in staging: a conversion's three trees, a skeleton, an older release's prune, a
+# writer's staged name; each a folder holding a file
+LEFTOVERS = [rv.REPLACED_NAME, rv.CONVERTED_NAME, rv.READY_NAME, rv.SKELETON_PREFIX + 'V3--2021-01-01_00-00-00_-0800',
+	'V0--2021-01-01_00-00-00_-0800', 'a1b2c3']
+
+
+def staging_on_a_fake_pool(job, fake_pool, names, loose=()):
+	'''The job vault's staging, on a fake pool of disks a and b at the job's vault, holding each of names as a folder with a file x in it, and each of loose as a file: its path.'''
+	fake_pool.add(job.vault, ['a', 'b'])
+	staging = rv.staging_path(job.job_vault)
+	for name in names:
+		os.makedirs(os.path.join(staging, name))
+		with open(os.path.join(staging, name, 'x'), 'w') as f:
+			f.write('x')
+	os.makedirs(staging, exist_ok=True)
+	for name in loose:
+		with open(os.path.join(staging, name), 'w') as f:
+			f.write('x')
+	return staging
+
+
+def renames_and_rms(monkeypatch, failing=()):
+	'''Each rename and each rm -rf the daemon makes, in order, in one list: ('rename', source, target), ('rm', [paths]); each goes through, but a rename of a name in failing, which raises EIO.'''
+	events = []
+	real_rename = rv.os.rename
+	def rename(src, dst, *args, **kwargs):
+		events.append(('rename', os.fsdecode(src), os.fsdecode(dst)))
+		if os.path.basename(os.fsdecode(src)) in failing:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), src, None, dst)
+		return real_rename(src, dst, *args, **kwargs)
+	real_run = rv.multiCMD.run_command
+	def run(command, *args, **kwargs):
+		if list(command[:2]) == ['rm', '-rf']:
+			events.append(('rm', list(command[2:])))
+		return real_run(command, *args, **kwargs)
+	monkeypatch.setattr(rv.os, 'rename', rename)
+	monkeypatch.setattr(rv.multiCMD, 'run_command', run)
+	return events
+
+
+def test_each_leftover_on_a_pool_leaves_through_the_pool_under_a_name_used_once_before_its_rm_on_each_disk(r_job, fake_pool, monkeypatch):
+	# FAILS on 886f027: each leftover's rm runs on each disk under its own name, with no rename, so mergerfs keeps a node for a folder the
+	# kernel looked into under a name the daemon names again at once (the conversion's old, m and n), and a rename through the pool onto it
+	# can abort mergerfs (2.42.0: the pool cut gate's conversion shapes, run 3 of the release gate). Here each leftover of each kind, and a
+	# file, is renamed through the pool to its own name used once in staging (32 hex), and only then removed, one rm per disk on that name
+	# alone (remove_staged()), none through the pool and none naming a leftover's own name; a link kept for the orphan (keep_for) is neither
+	# renamed nor removed; staging ends holding it alone, with no line
+	staging = staging_on_a_fake_pool(r_job, fake_pool, LEFTOVERS, loose=['loose'])
+	tree_name = 'V3--2021-01-01_00-00-00_-0800'
+	os.symlink(rv.forward_text('d', tree_name), os.path.join(staging, 'kept'))
+	with monkeypatch.context() as m:
+		events = renames_and_rms(m)
+		lines = logged_lines(m)
+		rv.empty_staging(r_job.job_vault, tree_name, True)
+	renames = [event for event in events if event[0] == 'rename']
+	assert sorted(os.path.basename(src) for _, src, _ in renames) == sorted(LEFTOVERS + ['loose']), renames
+	assert all(os.path.dirname(src) == staging and is_once_only_name(dst, staging) for _, src, dst in renames), renames
+	assert len({dst for _, _, dst in renames}) == len(renames)
+	rms = [(number, paths) for number, (kind, *rest) in enumerate(events) if kind == 'rm' for paths in rest]
+	assert sorted(paths for _, paths in rms) == sorted([path] for _, _, dst in renames for path in on_each_disk(r_job, dst)), rms
+	# each rm after the rename of the name it removes
+	for number, paths in rms:
+		renamed = [os.path.basename(dst) for kind, *rest in events[:number] if kind == 'rename' for dst in rest[1:]]
+		assert os.path.basename(paths[0]) in renamed, (paths, events)
+	assert lines == [] and os.listdir(staging) == ['kept'], (lines, os.listdir(staging))
+
+
+def test_a_leftover_whose_rename_through_the_pool_fails_is_its_line_and_no_rm(r_job, fake_pool, monkeypatch):
+	# FAILS on 886f027: the rename's stand-in is never reached (each leftover goes by its own name, with no rename). A rename through the pool
+	# that fails (EIO here) gives the existing line, Cannot remove <path> for now: <error>, and no rm of that leftover, on any disk or under
+	# any name: an rm on the disks under a name the pool may still show is the state the rename is for. The others go as ever
+	staging = staging_on_a_fake_pool(r_job, fake_pool, [rv.REPLACED_NAME, 'a1b2c3'])
+	old = os.path.join(staging, rv.REPLACED_NAME)
+	with monkeypatch.context() as m:
+		events = renames_and_rms(m, failing=[rv.REPLACED_NAME])
+		lines = logged_lines(m)
+		rv.empty_staging(r_job.job_vault, None, True)
+	tried = [event for event in events if event[0] == 'rename' and event[1] == old]
+	assert len(tried) == 1, events
+	error = OSError(errno.EIO, os.strerror(errno.EIO), old, None, tried[0][2])
+	assert lines == [f'Cannot remove {old} for now: {error}']
+	rms = [paths for kind, *rest in events if kind == 'rm' for paths in rest]
+	assert len(rms) == 2 and all(os.path.basename(paths[0]) not in (rv.REPLACED_NAME, os.path.basename(tried[0][2])) for paths in rms), rms
+	assert os.listdir(staging) == [rv.REPLACED_NAME] and os.path.isfile(os.path.join(old, 'x'))
+
+
+def test_a_conversion_off_a_pool_removes_staging_by_its_own_names_and_reads_no_mount_table_for_them(r_job, root_records, monkeypatch):
+	# FAILS on 886f027: materialize_version() empties staging with empty_staging()'s default, pooled True, so each name it removes off a pool
+	# (a stopped build's tree m, before the build; the old tree, after the swap) goes through vault_disks(), a mount table read each. Here the
+	# conversion looks at the pool once and passes its answer: off a pool each goes by the one rm of its own name, with no rename of it (a
+	# pin: 886f027 renames none either), and remove_staged() never asks vault_disks(); the version reads as it did
+	expected = three_versions(r_job)
+	name = os.path.basename(folder_of(r_job, 2))
+	staging = rv.staging_path(r_job.job_vault)
+	os.makedirs(os.path.join(staging, rv.CONVERTED_NAME, 'stopped'))
+	asked = []
+	real_vault_disks = rv.vault_disks
+	removing = rv.remove_staged.__code__
+	def vault_disks(*args, **kwargs):
+		if sys._getframe(1).f_code is removing:
+			asked.append(args)
+		return real_vault_disks(*args, **kwargs)
+	with monkeypatch.context() as m:
+		m.setattr(rv, 'vault_disks', vault_disks)
+		events = renames_and_rms(m)
+		lines = logged_lines(m)
+		assert rv.materialize_version(r_job.job_vault, name) is True
+	assert asked == [] and [event for event in events if event[0] == 'rename' and is_once_only_name(event[2], staging)] == [], (asked, events)
+	rms = [paths for kind, *rest in events if kind == 'rm' for paths in rest]
+	assert rms and all(len(paths) == 1 and os.path.dirname(paths[0]) == staging and not is_once_only_name(paths[0], staging) for paths in rms), rms
+	assert [line for line in lines if staging in line] == [] and os.listdir(staging) == []
+	assert check_vault(r_job.job_vault, expected, set()) == []
 
 
 def test_current_version_moves_forward(r_job):

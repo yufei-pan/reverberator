@@ -639,14 +639,14 @@ def test_a_branch_out_after_the_checks_look_at_the_pool_is_synced_all_the_same(r
 # "b out" test looks at the pool while b is listed first, so the record knows b
 
 def recording_folder_fsyncs(monkeypatch, failing=()):
-	'''rv.fsync_path recorded, each call going through to the real one: the folders it was asked to fsync, in order, EIO for those in failing.'''
+	'''rv.fsync_path recorded, each call going through to the real one: the folders it was asked to fsync, in order, EIO for those in failing, naming no path, as os.fsync's error does.'''
 	folders = []
 	real = rv.fsync_path
 	def fsync(path, folder=False):
 		if folder:
 			folders.append(path)
 			if path in failing:
-				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+				raise OSError(errno.EIO, os.strerror(errno.EIO))
 		return real(path, folder)
 	monkeypatch.setattr(rv, 'fsync_path', fsync)
 	return folders
@@ -805,7 +805,7 @@ def test_a_sync_error_beside_a_disk_out_logs_its_line_then_the_pools(r_job, fake
 		rv.fsync_vault_folder(r_job.job_vault)
 	assert failure.value.reason == record_text(r_job.vault, b)
 	assert folders == [on[a], on[c], on[b]]
-	error = OSError(errno.EIO, os.strerror(errno.EIO), on[a])
+	error = OSError(errno.EIO, os.strerror(errno.EIO))
 	lines = vault_write_errors(capsys.readouterr().out)
 	assert len(lines) == 1 and lines[0].endswith(f'reverberator job {r_job.job_name} VAULT WRITE ERROR: disk {disk_of(on[a])} failed a sync '
 		f'of the folder {on[a]} ({error})'), lines
@@ -858,6 +858,39 @@ def test_a_left_disks_mount_that_cannot_be_read_is_worded_as_that_not_as_a_faile
 	assert len(lines) == 1 and lines[0].endswith(f'reverberator job {r_job.job_name} VAULT WRITE ERROR: the mount of {b} cannot be read '
 		f'({os.strerror(errno.EIO)}), so its folder was not synced'), lines
 	assert 'failed a sync' not in lines[0]
+
+
+@pytest.mark.unit
+def test_a_placement_with_a_left_disks_mount_that_cannot_be_read_warns_the_pools_problem(r_job, fake_pool, monkeypatch, capsys):
+	# FAILS on 886f027: a left disk whose mount could not be read kept its error but counted as reached, so the placement (committed, which
+	# raises the pool's problem only for a disk the flush could not reach) raised that error alone: its WARNING said "[Errno 5] the mount of
+	# <b> cannot be read: ...", with no VAULT WRITE ERROR line, and b out of the pool's list was not said. No sync ran on b: here the line
+	# carries the mount's error and the placement's WARNING the pool's text, so both causes are seen. A pool of a, b and c, b out of the
+	# list; the read of b's mount fails only where the flush makes it; the list is placed all the same
+	a, b, c = pool_vault(r_job, fake_pool, names=('a', 'b', 'c'))
+	os.makedirs(r_job.job_vault)
+	assert rv.pool_problem(r_job.job_vault) is None
+	fake_pool.leave(r_job.vault, b)
+	on = {branch: os.path.join(branch, r_job.job_name) for branch in (a, b, c)}
+	folders = recording_folder_fsyncs(monkeypatch)
+	real, reached = rv.mount_id_at, []
+	def mount_id_at(table, path):
+		if path == b and sys._getframe(1).f_code is rv.fsync_vault_folder.__code__:
+			reached.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(table, path)
+	monkeypatch.setattr(rv, 'mount_id_at', mount_id_at)
+	content = os.path.join(r_job.job_vault, 'V0--x.nsv')
+	prepared = rv.prepare_change_list(content, [])
+	capsys.readouterr()
+	rv.place_change_list(content, prepared)
+	out = capsys.readouterr().out
+	assert reached == [b] and folders == [on[a], on[c]] and os.path.isfile(content)
+	lines = vault_write_errors(out)
+	assert len(lines) == 1 and lines[0].endswith(f'reverberator job {r_job.job_name} VAULT WRITE ERROR: the mount of {b} cannot be read '
+		f'({os.strerror(errno.EIO)}), so its folder was not synced'), lines
+	warnings = [line for line in out.splitlines() if 'Could not sync the folder of' in line]
+	assert len(warnings) == 1 and warnings[0].endswith(f'Could not sync the folder of {content} to disk: {record_text(r_job.vault, b)}'), warnings
 
 
 @pytest.mark.unit

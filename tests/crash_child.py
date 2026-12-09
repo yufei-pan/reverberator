@@ -215,6 +215,6 @@ def kill_run(job, kill_at=None, fault=None, options=None, before_kill=None, flus
 	return in_child(job, kill_at, work, fault, before_kill, flush_at)
 
 
-def retry(job, kill_at=None, fault=None, options=None) -> Outcome:
-	'''What the daemon's restart runs: the scan, then a full comparison and a backup of what differs.'''
-	return in_child(job, kill_at, lambda: run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns()), fault)
+def retry(job, kill_at=None, fault=None, options=None, points=None) -> Outcome:
+	'''What the daemon's restart runs: the scan, then a full comparison and a backup of what differs. points, when given, counts in place of a KillPoints, as in_child() has it.'''
+	return in_child(job, kill_at, lambda: run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns()), fault, points=points)

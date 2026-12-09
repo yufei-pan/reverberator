@@ -11,6 +11,7 @@ import contextlib
 import errno
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -1795,9 +1796,10 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, forget_
 	E3 (spec 7), the vault at root/vault on disks (a pool's branches, or the one filesystem there): V0 holds a file of NEAR_LIMIT_BYTES whose
 	path on its disk is within 10 bytes of the 4,095-byte limit (its folder 4,040, so its copy's temporary name, 55 bytes more, is within it),
 	deleted from the tree at the second backup, and pruned at the third under Keep N Versions (2); then a leftover an older release's prune
-	left in staging, V0--<timestamp> holding such a file, made on a disk, which the scan removes by its own name, with no rename. Each goes
-	with no line, staging empty through the vault and on each disk, its space back on its disk, and no forget written (forget_refused: each
-	refused, as on a mergerfs before 2.41.0, modelled: forgets_written()).
+	left in staging, V0--<timestamp> holding such a file, made on a disk, which the scan removes: on a pool renamed through the pool to a
+	name used once (rv.once_only_name(), 32 hex), then removed on its disk under that name; off a pool by its own name, with no rename.
+	Each goes with no line, staging empty through the vault and on each disk, its space back on its disk, and no forget written
+	(forget_refused: each refused, as on a mergerfs before 2.41.0, modelled: forgets_written()).
 	'''
 	job = create_job(root)
 	assert job.vault == os.path.join(root, 'vault') and len({len(os.fsencode(disk)) for disk in disks}) == 1
@@ -1853,14 +1855,20 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, forget_
 	renamed = []
 	real_rename = rv.os.rename
 	def rename(src, dst, *args, **kwargs):
-		renamed.append(os.fsdecode(src))
+		renamed.append((os.fsdecode(src), os.fsdecode(dst)))
 		return real_rename(src, dst, *args, **kwargs)
 	with monkeypatch.context() as m:
 		m.setattr(rv.os, 'rename', rename)
 		rv.get_vault_info(job.job_vault)
 	assert [line for line in lines if staging in line] == [] and os.listdir(staging) == []
-	# through the pool or inside a branch's staging folder: the leftover goes by its own name, on its disk
-	assert [src for src in renamed if any(src.startswith(place + '/') for place in [staging, *on_disks(staging)])] == []
+	# through the pool or inside a branch's staging folder: on a pool the leftover leaves through the pool, renamed once, to a name used once,
+	# and goes on its disk under that name (mergerfs keeps no node under a name the daemon names again); off a pool by its own name
+	moves = [(src, dst) for src, dst in renamed if any(src.startswith(place + '/') for place in [staging, *on_disks(staging)])]
+	if disks == [job.vault]:
+		assert moves == [], moves
+	else:
+		assert len(moves) == 1 and moves[0][0] == os.path.join(staging, os.path.basename(leftover)), moves
+		assert os.path.dirname(moves[0][1]) == staging and re.fullmatch('[0-9a-f]{32}', os.path.basename(moves[0][1])), moves
 	assert used_bytes(disk) <= before + NEAR_LIMIT_SLACK
 	assert staging_left_on_disks(staging, job.vault, disks) == {} and forgets == []
 
@@ -1873,13 +1881,15 @@ def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch, 
 	# whole path on its disk passes the limit: rm's unlink of the file cannot reach it there, and rm says nothing of it, so its folder stays
 	# (Cannot remove <vault>/job/.reverberator_staging/V0--..., what is left of ..., for now: rm: cannot remove '<the file's folder>':
 	# Directory not empty (and 1 more)), its space not back, with a line at each later scan; the leftover the same. On the fix the staged
-	# folder and the leftover are removed on each disk directly (remove_staged()), the leftover by its own name: no line, staging empty
-	# through the pool and on each disk, the space back, no forget written. On 5913a03 (round 0.55.9 before the per-disk removal; the test VM,
-	# 2026-12-08, 3 runs of 3 each) [no_forget_command] fails at the first look at the lines, the prune's: Cannot remove
+	# folder and the leftover are removed on each disk directly (remove_staged()), the leftover after a rename through the pool to a name used
+	# once (32 hex), so mergerfs keeps no node under a name a rename through the pool meets again: no line, staging empty through the pool and
+	# on each disk, the space back, no forget written. On 5913a03 (round 0.55.9 before the per-disk removal; the test VM, 2026-12-08, 3 runs of
+	# 3 each) [no_forget_command] fails at the first look at the lines, the prune's: Cannot remove
 	# <vault>/job/.reverberator_staging/<6 hex>, what is left of ..., for now: rm: fts_read failed: No such file or directory (its rm through the
 	# pool stops on its way back out of V0's folders unless the pool's cache is dropped first, which a mergerfs before 2.41.0 refuses, modelled
-	# here); [forget] passes that and fails at the no-rename assertion: the scan renamed the leftover V0--<timestamp> in staging to a short name
-	# before its rm
+	# here); [forget] passes that and failed at the assertion on the leftover's rename then (no rename, as written then): the scan renamed the
+	# leftover V0--<timestamp> in staging to a short name before its rm, which the assertion as it is now fails as a name not used once. On
+	# 886f027 both fail at that assertion (reasoned, not run): the leftover goes by its own name, with no rename
 	with real_pool() as root:
 		a_pruned_version_near_the_limit_is_removed(root, rv.read_pool_branches(os.path.join(root, 'vault')), monkeypatch, forget_refused)
 
@@ -1888,9 +1898,9 @@ def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch, 
 @needs_f2fs
 def test_a_pruned_version_near_the_path_limit_off_a_pool_is_removed(monkeypatch):
 	# E3's control, the vault on one f2fs loop off a pool: rm -rf reaches any depth through folder handles, so 0.55.8 removes the pruned version
-	# and the leftover, with no line, staging empty and the space back, and this passes there. FAILS on 5913a03 (reasoned, not run): its
-	# empty_staging() renames any folder named longer than 6 characters before its rm, off a pool as well, so the shared helper's no-rename
-	# assertion fails on the leftover
+	# and the leftover, with no line, staging empty and the space back, and this passes there, as on 886f027 (reasoned, not run): off a pool the
+	# leftover goes by its own name, with no rename. FAILS on 5913a03 (reasoned, not run): its empty_staging() renames any folder named longer
+	# than 6 characters before its rm, off a pool as well, so the shared helper's no-rename assertion (off a pool) fails on the leftover
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='pool-writer-', dir=SCRATCH)
 	try:
@@ -1947,8 +1957,10 @@ def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_ren
 	# while the kernel keeps the old one of each folder the look below reached for the pool's cache time; rm through the pool records that
 	# one on its way down, '..' answers the new one on its way back up, and rm stops. The fix removes a staged name on each disk directly
 	# (remove_staged()), where no cache of the pool's stands between rm and the folders: no line, staging empty through the pool and on each
-	# disk, no forget written. The caches are held 10 s here, so no flush between the rename and the rm can outlast them: E3 on a pool runs
-	# the defaults
+	# disk, no forget written. Since round 0.55.9's last pass the leftover and the conversion's old tree are first renamed through the pool to a
+	# name used once (empty_staging(), as the prune's own rename is), so the rename after the look is through the pool at each door; the rm
+	# then runs on each disk as before (expected to pass, not yet run so). The caches are held 10 s here, so no flush between the rename and
+	# the rm can outlast them: E3 on a pool runs the defaults
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job_vault = os.path.join(pool.vault, 'job')
 		staging = rv.staging_path(job_vault)
@@ -1981,8 +1993,11 @@ def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_ren
 def test_two_versions_converted_back_to_back_on_a_pool_leave_staging_empty(monkeypatch):
 	# FAILS on 5913a03 (the test VM, 2026-12-08, 3 runs of 3), at forgets == []: its materialize_version() wrote the pool's forget, which the
 	# per-disk removal does not need. The cached-name part is a pin, which 5913a03 passes: the second conversion renames its version onto old in
-	# staging within the pool's cache time of the first's removal of old on the disks (remove_staged()), so the kernel may still hold old as
-	# there: the rename still lands, and both trees and staging are as they should be, with no line and no forget written. Each folder of both
+	# staging at once after the first's removal of old. On 618b333 to 886f027 old was removed on the disks behind the pool under its own name,
+	# so mergerfs could still hold a node for it, and that rename through the pool could abort mergerfs (2.42.0, an assertion on its node
+	# table: the release gate's pool cut sweep, 0.3 to 1% of the conversion runs under its 16 workers; never in this test's single run). Since
+	# round 0.55.9's last pass old leaves through the pool first, renamed to a name used once (empty_staging()), so the rename onto old finds
+	# no node: the rename lands, and both trees and staging are as they should be, with no line and no forget written. Each folder of both
 	# versions has an extended attribute and is looked at first, as the mechanism test's conversion
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job_vault = os.path.join(pool.vault, 'job')
@@ -2007,9 +2022,10 @@ def test_two_versions_converted_back_to_back_on_a_pool_leave_staging_empty(monke
 def test_a_conversion_right_after_a_cut_ones_leftover_tree_makes_its_tree_at_that_name(monkeypatch):
 	# FAILS on 5913a03 (the test VM, 2026-12-08, 3 runs of 3), at forgets == []: its materialize_version() wrote the pool's forget. The
 	# cached-name part is a pin, which 5913a03 passes: a cut conversion left its tree, m, in staging, and it was looked at through the pool; the
-	# next conversion removes it on the disks (empty_staging(), remove_staged()) and makes m again through the pool at once, within the pool's
-	# cache time of that look, while the kernel may still hold m as there: the folder is made (reasoned, not checked here: a kernel from 5.15 on asks the pool again before
-	# an exclusive create), the conversion goes through, and staging ends empty, with no line and no forget written
+	# next conversion renames it through the pool to a name used once and removes it on the disks under that name (empty_staging(),
+	# remove_staged(); on 618b333 to 886f027 it was removed on the disks under m itself), then makes m again through the pool at once: through
+	# the pool m is gone at the rename, so the mkdir meets no name the kernel or mergerfs holds (reasoned, not checked here), the conversion
+	# goes through, and staging ends empty, with no line and no forget written
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job_vault = os.path.join(pool.vault, 'job')
 		staging = rv.staging_path(job_vault)

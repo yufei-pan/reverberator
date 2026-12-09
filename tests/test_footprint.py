@@ -47,15 +47,17 @@ WAVE_SECONDS = 60
 # its bound, measured on round 0.55.6 (Task 16, Docker, uid 65534, six runs each way, at loads of 5 to 85): after the burst and
 # IDLE_SECONDS, RssAnon + VmSwap 34,912 to 37,928 kB with the trim after each commit, 49,180 to 52,128 kB with it stubbed out.
 # [heap] is left out: 5,556 to 5,960 kB trimmed, 15,704 to 18,628 stubbed in five runs of six, but 6,440 in the sixth, whose freed memory
-# sat outside [heap] (its anon was the others'). Round 0.55.9's final wave measured again, since the bound of 42.5 MB (43,520 kB), halfway
+# sat outside [heap] (its anon was the others'). Round 0.55.9's final wave measured again, since the bound of 42.5 MiB (43,520 kB), halfway
 # between those, failed three whole-suite runs (44,208, 44,956 and 46,288 kB) and passed isolated ones: alone, one test process at a time at
 # loads of 7 to 30, 35,012 to 39,944 kB trimmed in ten runs (5 base, 5 branch, the same figures on both) and 49,664 to 56,044 stubbed; in
 # the whole suite at `-n auto`, as the daemon's start and the 20 batches meet the other tests' load, 38,636, 44,208 and 37,052 kB trimmed in
-# three runs of the wave (besides the two earlier failures above) and 50,236 to 55,364 stubbed in those three. So the trimmed figure spreads 11 MB over all
-# the runs, the widest under load, and the stubbed one stays 2.9 MB above the highest trimmed (46,288 to 49,180 kB). 47,616 kB (46.5 MiB)
-# sits halfway between them, 1.3 MB over the highest trimmed figure seen and 1.6 MB under the lowest stubbed: a judgement from those
-# figures (five whole-suite runs under load, three of them above the old bound), not a measure of the worst load, so a heavier one can fail
-# the trimmed case again. It still tells a lost trim, which costs 10 MB or more in a run (10.5 MB at the least, stubbed against trimmed)
+# three runs of the wave (besides the two earlier failures above) and 50,236 to 55,364 stubbed in those three. So the trimmed figure spreads 11,376 kB
+# (11.1 MiB) over all the runs, the widest under load, and the stubbed one stays 2,892 kB (2.8 MiB) above the highest trimmed (46,288 to 49,180 kB).
+# 47,616 kB (46.5 MiB) sits halfway between them, 1,328 kB (1.3 MiB) over the highest trimmed figure seen and 1,564 kB (1.5 MiB) under the lowest
+# stubbed: a judgement from those figures (five whole-suite runs under load, three of them above the old bound), not a measure of the worst load,
+# so a heavier one can fail the trimmed case again. A lost trim costs 9,720 kB (9.5 MiB) or more where trimmed and stubbed ran alike: the
+# isolated runs' lowest stubbed figure less their highest trimmed one, and 10,604 kB at the least in a whole-suite run's own pair (44,208 and
+# 54,812 kB); across the whole spread under load the margin is the 2,892 kB above
 BURST_ANON_LIMIT_KB = 47616
 
 
