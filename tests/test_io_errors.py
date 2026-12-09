@@ -4208,12 +4208,12 @@ def test_a_folder_chmodded_to_its_own_mode_whose_copy_mode_was_changed_is_given_
 
 
 @pytest.mark.parametrize('event', ['create', 'modify'])
-def test_a_folders_create_or_modify_whose_copy_mode_or_owner_was_changed_is_not_dropped(job, poll_fast, event):
+def test_a_folders_create_or_modify_whose_copy_mode_was_changed_is_not_dropped(job, poll_fast, event):
 	# FAILS ('create', 'modify') on cefbb25: the check's rule 5 of a folder's create or modify compared the monitored folder with its row alone
 	# (copy=False), so a folder whose copy in the newest version had its mode changed by hand dropped out and the copy kept it: nothing
 	# healed it but an attrib event of d. Here the copy is looked at as the attrib branch looks at it: its mode (chmodded to 0o700) is not its
 	# row's, so the entry counts as a change; with the copy as its row says (the first assert), it drops out, as before. Its owner is
-	# compared by the same lstat as its mode (vault_copy_matches()), which a test that is no root cannot change
+	# compared by the same lstat as its mode (vault_copy_matches()) and is not exercised here: a test that is no root cannot change the uid
 	versions, path = _held_folder(job, files=())
 	assert _attrib_alone(job, 'd/', versions[-1], event) is True
 	os.chmod(os.path.join(versions[-1], 'd'), 0o700)

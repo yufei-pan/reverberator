@@ -297,7 +297,8 @@ def test_without_unique_ids_no_file_is_written(job, fake_pool, monkeypatch, tmp_
 
 @pytest.mark.unit
 def test_a_commands_look_writes_no_file(job, fake_pool, monkeypatch, tmp_path):
-	# pin (14aa707 fails it by the missing name POOL_DISKS_FILE_NAME, an AttributeError, not a behaviour). It pins what a
+	# pin (14aa707 fails it at the first assert below, not by a behaviour of the look: its vault_pool_warning() answers False where this
+	# one answers None, and POOL_DISKS_FILE_NAME, which record_path() reads, is not there either). It pins what a
 	# command's look does in a process where POOL_BRANCHES is None (this test sets it itself, and no STATUS_BOARD, so it says nothing of
 	# what a command's start does: the process test below does). The look feeds no record and writes no file. Its second look stays
 	# silent after a disk was taken out of the pool's list as no daemon file is there: a command reads the daemon's pool-disks.json

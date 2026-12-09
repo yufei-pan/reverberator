@@ -664,9 +664,10 @@ def test_a_new_folder_gone_before_its_walk_opens_it_is_one_info_line(tmp_path, m
 
 def test_a_walk_again_of_a_folder_that_keeps_its_watch_logs_no_second_adding_watch_line(tmp_path, monkeypatch):
 	# pin (the retry walks a folder that is no monitored root as its own root): d, watched by a walk that could not list it (a stand-in, EIO),
-	# keeps its watch and stays unwatched; walked again as retry_unwatched() walks it ( quiet for d ), it still fails and finds the watch held:
-	# the first walk logged the one 'Adding watch for d' line, the second adds no watch and logs none, and no watch is added twice. 0194c36 logged
-	# a second line, nothing added
+	# keeps its watch and stays unwatched; walked again by the same call retry_unwatched() makes for a folder (follow_root=False, quiet for d:
+	# the call alone, as retry_unwatched() would not reach it here, its quiet look failing at the stand-in's open first), it still fails and
+	# finds the watch held: the first walk logged the one 'Adding watch for d' line, the second adds no watch and logs no such line (its
+	# 'Watching 0 sub folders' line comes), and no watch is added twice. 0194c36 logged a second 'Adding watch for' line, nothing added
 	from tests.test_io_errors import _listing_fails
 	d = str(tmp_path / 'm' / 'd')
 	os.makedirs(os.path.join(d, 'x'))
@@ -2255,7 +2256,7 @@ def test_a_lost_roots_comparison_reads_every_entrys_extended_attributes(job, tmp
 			# the commit carried the void onto its version
 			assert _matched(job) == (os.path.basename(version), 0)
 			_a_full_comparison(run, link, ended)
-			assert entries <= read, 'a commit that held something recorded its own matched time over the void: the comparison read fewer entries'
+			assert entries <= read, "a full comparison with the void in force (checked above) did not read every entry's extended attributes"
 		else:
 			# the commit recorded its own time over the void, and a full comparison after it reads none
 			assert _matched(job)[1] > before[1]
@@ -2269,8 +2270,9 @@ def test_a_folder_the_lost_roots_comparison_could_not_read_has_every_entrys_exte
 	# listed (its open answers EIO, as a failing disk or a FUSE folder does) when the comparison after the lost root runs: that comparison
 	# keeps f's tracked entries and holds the matched time, the void its batch stored. Once f reads, a batch's retry of it (spec 11) compares
 	# it with no matched-time cutoff, and the version holds f/y's attribute; that batch is no full comparison, and carries the void on.
-	# 26e1b43 compares a scanned folder's extended attributes only of entries changed since the matched time, which is past f/y's ctime: no
-	# version gets the attribute
+	# 26e1b43 carries the time before onto f's commit and stores no void, so it fails at the premise (the stored 0), before the scan: its scan
+	# compares a scanned folder's extended attributes only of entries changed since the matched time, which is past f/y's ctime, so no
+	# version would get the attribute
 	from tests.test_moves_then_changes import user_xattrs_or_skip
 	user_xattrs_or_skip(job.monitor)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
@@ -2366,7 +2368,8 @@ def test_a_restart_after_a_lost_roots_void_reads_every_entrys_extended_attribute
 	# FAILS: C-n across a restart (Task 10's fix round 2, C-q2). A lost root noted, a batch of events stores the void and carries it onto its
 	# version; the job stopped there, a fresh supervised job on the same vault (a restart) has its start comparison read every entry's extended
 	# attributes (VERIFY_CTIME_MARGIN_SECONDS stood in at 0), and its commit records its own time. 682ebb3 keeps the mark in memory and the
-	# batch carries the old matched time: the fresh job's start comparison reads the attributes only of entries changed since, none of these
+	# batch carries the old matched time, so it fails at the check of the stored 0 between the two jobs (no void is written there), before the
+	# restart's read: that read would take the attributes only of entries changed since, none of these
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'x': 'x', 'd/x.txt': 'x'})
 	entries = {os.path.join(job.monitor, rel) for rel in ('x', 'd', 'd/x.txt')}
@@ -2436,7 +2439,7 @@ def test_an_overflow_after_a_link_pointed_elsewhere_has_the_next_comparison_read
 		assert not armed[0] and run.watcher_said('Watching the tree again after the overflow')
 		# the first comparison to end can be the overflow's own full_scan, taken before the new watch's note, which cuts the attributes off:
 		# the one the note brings reads them, so what is waited for is the version that holds B's x's attribute, as the assert below needs
-		wait_until(lambda: _attribute(os.path.join(committed_versions(job)[-1], 'x')) == b'b', timeout=15, message="the version lacks B's x's attribute")
+		wait_until(lambda: _attribute(os.path.join(committed_versions(job)[-1], 'x')) == b'b', message="the version lacks B's x's attribute")
 		version = committed_versions(job)[-1]
 		assert not os.path.lexists(os.path.join(version, 'late.txt'))
 		assert _attribute(os.path.join(version, 'x')) == b'b', "the version lacks B's x's attribute: the comparison after the overflow cut it off"

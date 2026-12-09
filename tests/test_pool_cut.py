@@ -1985,9 +1985,10 @@ def test_a_disk_listed_again_in_a_monitored_pool_is_backed_up_with_no_restart(ru
 			record_property('x_txt_seconds_after_listed_again', round(took, 1))
 			print(f'x.txt reached a version {took:.1f} s after its disk was listed again')
 			assert text(newest('x.txt')) == 'x' and text(newest('only_b', 'y.txt')) == 'y'
-			# the README's figure for a disk listed again: the monitor's pass (FS_RECHECK_SECONDS, and up to its 3 s poll wait more) and the
-			# rule's 1 s snapshot delay; then the 30 s this test gives the first version (a start, a comparison and a commit of these few
-			# files) for the watcher's walk, the comparison and the commit, which also cover the 3 s
+			# the README's figure for a disk listed again ("within a minute and the job's minimum snapshot delay"): the monitor's pass
+			# (FS_RECHECK_SECONDS) and the rule's 1 s snapshot delay; then the 30 s this test gives the first version (a start, a comparison
+			# and a commit of these few files) for the watcher's walk, the comparison and the commit, which also cover the monitor's poll
+			# wait (up to 3 s more, which the README's "a minute" does not count)
 			assert took <= rv.FS_RECHECK_SECONDS + 1 + 30, f'x.txt took {took:.1f} s to reach a version after its disk was listed again'
 			# through the pool, after the comparison: only_b/'s watch, set by the watcher's walk, raises the create and the move-in
 			put_text(job.monitor, 'only_b/new.txt', 'new')

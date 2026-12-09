@@ -716,9 +716,10 @@ def test_a_disk_out_of_the_list_still_mounted_at_the_lists_placement_is_flushed(
 	# line. Armed by its caller, place_change_list (0.55.8 passes it no committed keyword, so an arming by committed=True would never fire
 	# there). A disk out of the list but still mounted is flushed through its branch: no WARNING, the version committed. One also
 	# unmounted there cannot be flushed: one WARNING naming it, and the version is committed all the same, as it was before that flush.
-	# listed_and_unmounted (Q52's plainest case, a pin on 83c04b0; by reading, 0.55.8 fails it: it flushed the folder on each listed
-	# branch, passed over b's, which holds none under its bare mount point, and logged nothing): b still in the pool's list and unmounted
-	# just as the flush runs: one WARNING naming b as not mounted, a's folder flushed alone
+	# listed_and_unmounted (Q52's plainest case, a pin on 83c04b0; by reading, 0.55.8 fails it: it flushed the folder on each branch the pool
+	# lists, b's too (the fake keeps b's folder, where a real unmounted disk's bare mount point holds none, which it would pass over),
+	# and logged nothing): b still in the pool's list and unmounted just as the flush runs: one WARNING naming b as not mounted, a's folder
+	# flushed alone
 	branches = pool_vault(r_job, fake_pool)
 	base(r_job)
 	before = committed_versions(r_job)
@@ -808,6 +809,26 @@ def test_a_sync_error_beside_a_disk_out_logs_its_line_then_the_pools(r_job, fake
 	lines = vault_write_errors(capsys.readouterr().out)
 	assert len(lines) == 1 and lines[0].endswith(f'reverberator job {r_job.job_name} VAULT WRITE ERROR: disk {disk_of(on[a])} failed a sync '
 		f'of the folder {on[a]} ({error})'), lines
+
+
+@pytest.mark.unit
+def test_a_sync_error_with_no_problem_of_the_pool_is_raised_naming_its_disk(r_job, fake_pool, monkeypatch, capsys):
+	# FAILS on 9b52814: with the pool whole the kept error is raised as os.fsync gave it, an OSError that names no path ("[Errno 5] Input/output
+	# error"), so the attempt's FAILED line says which folder was synced but not which disk failed it (the VAULT WRITE ERROR line, which does,
+	# is logged only beside a problem of the pool). A pool of a, b and c, all listed and mounted, a's folder failing EIO: b's and c's are tried
+	# all the same, and the OSError raised has the disk and the folder in its message and the errno of the failure; no such line is logged
+	a, b, c = pool_vault(r_job, fake_pool, names=('a', 'b', 'c'))
+	os.makedirs(r_job.job_vault)
+	assert rv.pool_problem(r_job.job_vault) is None
+	on = {branch: os.path.join(branch, r_job.job_name) for branch in (a, b, c)}
+	folders = recording_folder_fsyncs(monkeypatch, failing=[on[a]])
+	capsys.readouterr()
+	with pytest.raises(OSError) as failure:
+		rv.fsync_vault_folder(r_job.job_vault)
+	assert folders == [on[a], on[b], on[c]]
+	assert failure.value.errno == errno.EIO
+	assert str(failure.value) == f'[Errno {errno.EIO}] disk {disk_of(on[a])} failed a sync of the folder {on[a]}: {os.strerror(errno.EIO)}'
+	assert vault_write_errors(capsys.readouterr().out) == []
 
 
 @pytest.mark.unit

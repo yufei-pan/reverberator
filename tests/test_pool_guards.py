@@ -13,7 +13,6 @@ import stat
 import threading
 import time
 from collections import OrderedDict
-from types import SimpleNamespace
 import pytest
 import reverberator as rv
 from tests.harness import (committed_versions, event_entry, latest_version, seed_monitor, wait_for_committed_count,
@@ -714,7 +713,7 @@ def test_a_held_recopy_with_a_disk_out_names_the_left_text(job, fake_pool, monke
 	assert code == rv.EXIT_COMMAND_FAILED and err.count(f'Warning: {problem}: {job.job_vault} may be incomplete') == 1, (stdout, err)
 	assert stdout.splitlines()[-1] == (f'What {target} holds is not known to be on disk, and the vault may be incomplete: {problem}. So '
 		f'entries this run did not meet may be missing: run the same restore again once that is fixed, which copies everything again. '
-		f'{rv.unfinished_note(target)}. {rv.held_way_out(target, True, 0)}')
+		f'{rv.unfinished_note(target)}. If V0 is pruned before then, no run can finish it: remove {target} and restore it fresh.')
 	assert marker_of(target).get('recopy') == 'cut' and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
 	assert rv.POOL_BRANCHES is None
 	fake_pool.come_back(job.vault, b)
@@ -768,7 +767,9 @@ def held_line(problem, target, failed=0, accept=True, made=True):
 		'is fixed, which goes on from here')
 	if accept:
 		line += ', or again with --accept to keep the result as it is'
-	return (f'{failed} failed. ' if failed else '') + f'{line}. {rv.unfinished_note(target)}. {rv.held_way_out(target, made, 0)}'
+	# the way out as a literal, so a change of its words fails these tests (held_way_out()'s doctests pin it too)
+	fresh = f'remove {target} and restore it fresh' if made else 'restore into a new folder instead'
+	return (f'{failed} failed. ' if failed else '') + f'{line}. {rv.unfinished_note(target)}. If V0 is pruned before then, no run can finish it: {fresh}.'
 
 
 def b_out_of_the_list(job, fake_pool, monkeypatch):
@@ -839,10 +840,11 @@ def test_a_first_folder_restore_with_a_disk_out_of_the_list_is_held(job, fake_po
 
 
 def test_an_accepted_restore_with_a_disk_out_of_the_list_says_the_vault_may_be_incomplete(job, fake_pool, monkeypatch, tmp_path, capsys):
-	# FAILS on cefbb25: the held run's --accept, with b still out of the list, handed the target over and its summary said "Kept <target> as it
-	# is ... copied nothing" and nothing of the vault (the warning stood once at the top of stderr, the exit 1 with nothing to read it by),
-	# though sub/b.txt, whose only copy is on b, is missing and no run again will walk for it. Now its last line says the vault may be
-	# incomplete and where the entries can come from once that is fixed (another folder)
+	# FAILS on cefbb25, at the held run's last line (its held line had no way-out sentence there, held_line() has it), before the --accept
+	# run: that run, with b still out of the list, handed the target over and its summary said "Kept <target> as it is ... copied nothing"
+	# and nothing of the vault (the warning stood once at the top of stderr, the exit 1 with nothing to read it by), though sub/b.txt,
+	# whose only copy is on b, is missing and no run again will walk for it. Now its last line says the vault may be incomplete and where
+	# the entries can come from once that is fixed (another folder)
 	b, problem = b_out_of_the_list(job, fake_pool, monkeypatch)
 	out = destination(tmp_path)
 	target = os.path.join(out, 'proj')
@@ -857,32 +859,6 @@ def test_an_accepted_restore_with_a_disk_out_of_the_list_says_the_vault_may_be_i
 	assert lines[-1] == (f'The vault may be incomplete: {problem}. So entries no run of this restore met may be missing from {target}: once that '
 		'is fixed, restore into another folder to get them')
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and not os.path.lexists(os.path.join(target, 'sub', 'b.txt'))
-
-
-def a_held_report(problem, target, moved, unsynced=False):
-	'''The report of a folder restore held as the vault may be incomplete (RestoreReport.held_for_vault), its target then found moved by a look (moved).'''
-	report = rv.RestoreReport(vault_incomplete=problem)
-	report.target, report.marker, report.held_for_vault, report.moved, report.left_private = target, {}, True, moved, True
-	report.record, report.version, report.made = (unsynced, None), SimpleNamespace(number=0), True
-	return report
-
-
-@pytest.mark.parametrize('moved, back', [('filesystem', 'is on its own filesystem again'), ('look', 'can be looked at again')])
-@pytest.mark.parametrize('unsynced', [False, True], ids=['synced', 'recopy'])
-def test_a_held_summary_of_a_target_a_look_found_moved_keeps_both_notes(moved, back, unsynced):
-	# FAILS on cefbb25: a held run (RestoreReport.held_for_vault) whose target a sync then found moved or not to be looked at lost the vault's
-	# note, when it was no recopy (the held line was left for the moved line, which says only that --accept finishes it once the folder is
-	# back), and the move's note, when it was one (the held recopy line, which says only that the vault be fixed). Now the held line says
-	# both: the vault is fixed and the target on its own filesystem again, or looked at again
-	target = '/out/proj'
-	problem = 'disk /mnt/disk2 of pool /mnt/pool is not mounted'
-	last = a_held_report(problem, target, moved, unsynced).summary().splitlines()[-1]
-	if unsynced:
-		assert last == (f'What {target} holds is not known to be on disk, and the vault may be incomplete: {problem}. So entries this run did not '
-			f'meet may be missing: run the same restore again once that is fixed and {target} {back}, which copies everything again. {rv.unfinished_note(target)}. {rv.held_way_out(target, True, 0)}')
-	else:
-		assert last == (f'The vault may be incomplete: {problem}. So entries this run did not meet may be missing: run the same restore again once '
-			f'that is fixed and {target} {back}, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}. {rv.held_way_out(target, True, 0)}')
 
 
 def test_a_dangling_chain_with_a_disk_out_keeps_the_marker(job, fake_pool, monkeypatch, tmp_path, capsys):

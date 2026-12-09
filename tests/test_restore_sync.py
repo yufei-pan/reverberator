@@ -1684,7 +1684,8 @@ def test_a_run_again_after_a_kill_over_such_a_failure_that_stops_in_its_hand_ove
 
 
 # a name no UTF-16 filesystem (NTFS) can store: the target refuses it with EINVAL (ntfs3) or EILSEQ (ntfs-3g), at the rename of its copy into
-# place, or at the mkdir of its folder, whatever is tried again
+# place, or at the mkdir of its folder, whatever is tried again (run in the test VM for a create in the vault on both drivers, 2026-12-08 and
+# 2026-12-09; the rename and the mkdir of a restore onto an NTFS target are reasoned from those creates, not run: the refusals here are stand-ins)
 UNSTORED_NAME = os.fsdecode(b'caf\xe9')
 
 

@@ -456,6 +456,9 @@ def test_a_fresh_job_vault_past_474_bytes_names_the_sqlite_limit(job, tmp_path):
 		run_backup(far)
 	assert failed.value.reason == too_long(far.job_vault, 505, 'unable to open database file')
 	assert not failed.value.permanent and 'remove' not in failed.value.reason
+	# no database was made, so history and restore read none and print no layout note (README's "prints none": state 'read' says nothing)
+	assert not os.path.lexists(os.path.join(far.job_vault, rv.MANIFEST_FILE_NAME))
+	assert rv.read_command_layout(far.job_vault, 0) == (None, 'read')
 	near = named(100)
 	os.rename(far.vault, near.vault)
 	assert len(os.fsencode(near.job_vault)) == 474

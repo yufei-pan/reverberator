@@ -3727,7 +3727,7 @@ def test_on_a_pool_a_held_long_name_that_is_not_utf8_is_deleted_past_a_fallen_li
 	# encoding rule's exemption was, 9f2a452; the test of this name before it pinned the limit's rule, as Q56's answer for a name held past a
 	# fallen pool limit then stood). A name of 60 bytes that is not UTF-8, backed up at the fixture's limit of 100 while both disks were xfs,
 	# then the pool's reported limit 50 and the second disk ntfs3: its delete makes a version without the name, no line, and the mount table
-	# is not read; a name of 60 bytes the version never held (created and refused in one batch, then deleted) is left out with no line
+	# is not read (the next test pins a name the version never held)
 	disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'xfs')
 	held = os.fsdecode(b'\xe9' * 60)
 	seed_monitor(job, {'a.txt': 'a', held: 'l'})

@@ -312,7 +312,8 @@ def test_an_existing_target_whose_fresh_look_fails_is_refused_as_before(job, tmp
 
 def test_there_now_reads_a_look_that_fails_as_there(tmp_path, monkeypatch):
 	# FAILS on cefbb25: a statx that fails with EIO (or none at all) fell back to os.path.lexists(), which reads any failed look as absent,
-	# so a target whose look failed was taken for nothing there, and the restore went on to copy over it. Now an lstat decides, and any
+	# so a target whose look failed was taken for nothing there, and the restore went on to copy over it where there is no hard link to meet
+	# it at (test_a_restore_without_hard_links), or met it at the link ("appeared while restoring"). Now an lstat decides, and any
 	# failure of it but "no such name" (ENOENT, ENOTDIR) is there: the start refuses the target or moves it aside, as for one that is there
 	present, absent = str(tmp_path / 'present'), str(tmp_path / 'absent')
 	with open(present, 'w') as f:
