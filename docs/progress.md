@@ -137,8 +137,12 @@ GATED: the release gates on c746a1d pass (the whole suite as root, every pool-cu
 last pass of wording and a control test followed (to 68ffb80). Its record: `docs/progress/r0559.md` (the calls for chief, the approved
 entries it changed, the seventeen deferred entries, what it leaves). The calls and the clauses it added to approved entries stand,
 chief's decisions, 2026-12-09 (written in `docs/limitations.md` and the record), all but C-ah, which the user kept as built (Q63 (a),
-2026-12-09: Closed). Rolled out on the user's answer to Q62 (a), 2026-12-09 (Closed): main fast-forwarded to `r0559`, the rule file
-backed up, the live service restarted by the runbook, its health checked; then the push with chief's OK after the scrub. Q48, Q55, Q56, Q58 to Q61 are closed. It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+2026-12-09: Closed). RELEASED on the user's answer to Q62 (a), 2026-12-09 (Closed): the rule file backed up, main fast-forwarded to
+`r0559` (0a4281d), the live service restarted at 12:09:45 PST (healthy: all four jobs' first pass by 12:10:44, no ERROR, WARNING or
+traceback), main pushed at 0a4281d on chief's OK after the scrub. Next: the round after 0.55.9, which takes P2 first and the
+seventeen entries 0.55.9 deferred (their "Revisit when" names it): its design started 2026-12-09 (each entry and P2 checked against
+0.55.9's code by a fresh agent, probes run in the container; the VM probes they wrote are running; then the spec, its fresh check, the
+plan). Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -146,8 +150,10 @@ backed up, the live service restarted by the runbook, its health checked; then t
 one more release"). State: not started. Still in 0.55.5: `decrement_stepper`, `VersionMoves`, `vault_chain_hop`,
 `parse_chain_text`, `is_prune_temp`, the conversion, 72 lines marked "# goes with the 0.54 reader", the manifest's
 `copy_version` column and `monitor_paths` key; six test files build 0.54 vaults (`STILL_054`). About 1,900 lines of code
-plus tests. Next: its own round. A lost manifest then needs its layout found another way (`vault_layout()`,
-`layout_known()`, `recorded_layout()`, `scan_gets_r_rules()`, `conversion_unfinished()`, the guards in `do_backup()`).
+plus tests. Next: the first task of the round after 0.55.9 (its design, 2026-12-09, P1's row; the main session's call: two of the
+entries 0.55.9 deferred name this removal, and it takes the conversion's shapes out of every later pool gate). Checked against
+0.55.9's code: 2,341 marked lines, about 250 tests; a 0.54 vault, or one whose conversion has not ended, is then refused with a line
+naming 0.55.9 as the release that converts it, by one check before any write (the layout detection becomes that refusal).
 Behind it: the user's pick "Keep it one release" (2026-11-04). Every live vault was converted on 2026-11-06.
 
 **P3. The no-copy move into a new folder: a design round.** Source: `specs/2026-11-12-r0555-design.md`, its opening and
@@ -629,6 +635,8 @@ Kept so they are not lost; none is planned until the user picks it.
 - Q3 and Q4 became rows P17 and P18 (2026-11-14): work for round 0.55.6, not questions for the user.
 
 Releases, newest first (the spec and plan of each are in `docs/superpowers/`):
+- 0.55.9, 2026-12-09 (68ffb80; main 0a4281d at the roll-out, pushed): the thirteen entries 0.55.7 deferred, P19's two fixes and P21,
+  Q60's names the vault cannot encode, and the pool's once-only names; its record `docs/progress/r0559.md`.
 - 0.55.8, 2026-12-06 (128b2de; main 16310f3 at the roll-out, pushed): P3, the no-copy move into a new folder, with P20 and P22;
   rolled out with 0.55.7's changes in one restart (0.55.7 never ran alone, Q46 (a)).
 - 0.55.7, built 2026-12-05 (dba36a9): the fourteen entries 0.55.6 deferred; released inside 0.55.8.
