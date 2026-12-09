@@ -25,26 +25,36 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - `link-exdev` and `rename-exdev` apply only "if using path preservation" (its docs): under a create policy that keeps paths, the
   `msp` ones counting, and not with `ignorepponrename` true (a mount option), under which rename and link always take the
   non-path-preserving way. At passthrough, a link or rename across the disks answers EXDEV. A symlink mode is meant to make a
-  symlink there, but 2.42.0 aborts inside the call instead (an assertion in its fallback, SIGABRT): the call gets ECONNABORTED and
-  every program on the pool ENOTCONN until it is mounted again, which loses a runtime setting; under `rename-exdev` the source is
-  left in `.mergerfs_rename_exdev/` on its disk. So the job vault's wait holds the job while a mode is set where mergerfs applies
-  it, with the `setfattr` that sets it back; one set during a backup still aborts the pool.
+  symlink there, but 2.42.0 aborted inside the call instead in the runs (an assertion in `ugid::set()`, SIGABRT, in a foreground
+  run): the call got ECONNABORTED and every program on the pool ENOTCONN until it was mounted again, which loses a runtime
+  setting; under `rename-exdev` the source was left in `.mergerfs_rename_exdev/` on its disk. The abort was seen for a link across
+  the disks, in the flat and in the split layout, and for a rename of a file and of a folder in the split layout (a folder
+  both disks hold, the destination's folder only the other disk's); the same rename in the flat layout (a top-level file into
+  a top-level folder only the other disk holds) answered EXDEV with no abort, and why the two differ was not found. So the
+  job vault's wait holds the job while a mode is set where mergerfs applies it, with the `setfattr` that sets it back; one
+  set during a backup still aborts the pool.
 - `category.create` reads one policy name while the category's functions share it, and a list when they were set apart (a
   pool mounted with `category.create=pfrd,func.create=epmfs` read `epmfs,pfrd`, and a link across its disks with
   `link-exdev` at a symlink mode aborted it, run on 2.42.0), which is none of the policies the job vault's wait knows to
   keep no path, so it waits; each exdev option takes a new value at runtime through `setfattr`; a remount goes back to
   the mount options.
 - Under a create policy that keeps paths, with `ignorepponrename` false, a link or rename into a folder that the source's disk
-  lacks answers EXDEV (its docs), which the writer copies over; a move between the disks then stores its bytes twice until the
-  version before is pruned. With `ignorepponrename` true they take the way that keeps no path and succeed (run on 2.42.0 under
-  epmfs, with `link-exdev`, and with `rename-exdev`, at a symlink mode: a link across the disks, and a rename of a file and
-  of a folder into a folder only the other disk held, made real entries on the source's disk, the folder made there too).
+  lacks answers EXDEV (run on 2.42.0 under epmfs, and its docs). The writer copies over a refused link of a kept file and a
+  move's own rename, a move between the disks then storing its bytes twice until the version before is pruned; a record's
+  staged rename into the version before it does not copy over, and it fails the attempt (docs/limitations.md, "A record across
+  a pool's disks under a create policy that keeps paths fails every attempt"). With `ignorepponrename` true they take the way
+  that keeps no path and succeed: a rename of a file and of a folder into a folder only the other disk held, with
+  `rename-exdev` at a symlink mode, made real entries on the source's disk, the folder made there too (run on 2.42.0 under
+  epmfs); a link across the disks with `link-exdev` at one did the same in an earlier probe, not run again, which a test
+  pins as no abort and a right vault.
 - A directory's fsync (fsyncdir) answers ENOSYS, so a folder's flush is made on each branch the pool lists that holds it, and
   on each disk out of the list that is still mounted (`fsync_vault_folder()`).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
 - The pool's name limit is that of the disk holding a name (a look, link, rename or unlink of a name on that disk, as run under
-  pfrd and epmfs); the pool reports its disks' smallest that is not 0.
+  pfrd and epmfs); the pool reports its disks' smallest (run: 255 over two f2fs disks, and 60 beside a disk of 60-byte names).
+  A limit of 0 or less is read as none (`VaultNames`, in the code); whether mergerfs leaves a disk that reports 0 out of that
+  smallest was not run.
 - The kernel caches a name and its attributes for the pool's `cache.entry` and `cache.attr` times (1 s by default), so a name gone
   from a disk can still show; a look that must be fresh asks with a statx that the kernel takes to the filesystem.
 - A folder's number is computed from its path (`inodecalc`, `hybrid-hash` by default), so a rename through the pool gives each
@@ -63,8 +73,9 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   regex (the reversed range of `[z-a]`), which `SkipList` turns into an invalid pattern.
 - **xxhash** (`>=3.5.0`, run on 3.8.1): the usual binding of xxHash, a fast hash that is not cryptographic (a C extension,
   so it needs a wheel for the platform or a compiler). `hash_file()` and `tail_digest()` keep each copy's xxh64 of its
-  last 64 KiB in the vault database as 16 hex digits (`hash_file()`'s whole-file mode serves its doctest only), and
-  `SkipList` fingerprints its patterns with it: another hash would make every stored one differ.
+  last 64 KiB in the vault database as 16 hex digits (`hash_file()`'s whole-file mode, `full_hash`, is called by its
+  doctests and two tests, and by no daemon call), and `SkipList` fingerprints its patterns with it: another hash would
+  make every stored one differ.
 - **pytest** and **pytest-xdist** (the `test` extra, `>=7` and `>=3`; run on 9.1.1 and 3.8.0): the tests only, never
   shipped; the suite runs in parallel (`-n auto`), with the doctests of reverberator.py (`--doctest-modules`).
 
@@ -140,7 +151,9 @@ until `main()` makes the daemon's, writes no file.
 - `info()` and `error()` write to the log file only; the `tee` methods also print, unless `--quiet`. A line the journal,
   and an alert reading it, must see goes through a `tee` method.
 - It prints a line with its line break in one write (6.44's `printWithColor()`), so lines from two threads do not meet
-  mid-line; `LockedLogger` holds one lock around every call all the same.
+  mid-line, and its log file's handler appends each record whole under the handler's own lock; `LockedLogger` holds one
+  lock around every call all the same (with that lock a no-op, 16 threads logging 400 markers each came out whole in 5
+  runs of 6.44, 2026-12-08).
 - Day folders older than `deleteLogAfterYears` are deleted at the start and after each midnight, by a thread of its own
   that is not a daemon thread (the interpreter's exit waits for it); compressing old ones is off (0).
 - A log folder it cannot make falls back to a private folder under the system's temp folder, then to stderr.
