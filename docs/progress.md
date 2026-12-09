@@ -119,9 +119,16 @@ top folder's record, history's attrib after a move, the backuper's and the watch
 to 20 built, reviewed and fixed (to 303f36a: the monitored mount point (P21), the lost root's attribute reads, a disk listed again in a
 monitored pool, the SQLite limit named, a short staged name, a stopped file restore's partial file, a fresh look at a restore's target,
 the folder flush asking the pool's check, history and restore reading the pool's record, a held folder restore, the exdev options' wait
-(its mergerfs answers probed in the test VM first), one WARNING for a move between a pool's disks); next: Task 21 (the VM session), Task
-22 (version and gates), the final review; Q48, Q55 and Q56 are answered by the user (2026-12-07, each (a): Closed), so the release waits on no question (the plan builds their
-recommended options, marked); Q58 and Q59 are decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+(its mergerfs answers probed in the test VM first), one WARNING for a move between a pool's disks); Task 22 (version 0.55.9 and the docs the
+user's answers wait on, 70ad32a..9e4fdef) and Task 21 (the session in the test VM, 2026-12-08: the whole suite as root on the branch, the
+round's VM tests on 0.55.8, the measurements and probes; its findings fixed: the tests' premises 5a7e308..2cbfe8e, the docs from the runs
+58f3d0b..0fe5baf) done. What the VM session found and is in hand: a pool prune's removal failing after a look at the version (fixed
+c587acc by a cache drop; a design check replaced that by a removal on each of the pool's disks, building); Q60, a name the vault cannot
+encode (the user's answer 2026-12-08: Closed; built 88fadb7..5913a03, its pool side at a design check after two fix rounds, the agent
+rules' step back); a vault pool whose database is on a disk out of its list at the daemon's first look gets a second database (run in the
+test VM; as on 0.55.8; for the final review). Next: those two, the docs fix round, then the final review and its one wave; Q48, Q55 and
+Q56 are answered by the user (2026-12-07, each (a): Closed), so the release waits on no question (the plan builds their recommended
+options, marked); Q58 and Q59 are decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -354,11 +361,11 @@ Kept so they are not lost; none is planned until the user picks it.
 ## Closed
 
 - Q60, a name the vault's filesystem cannot encode (round 0.55.9's VM session, 2026-12-08: on an NTFS vault a name of bytes that
-  are not UTF-8 is refused, ntfs3 with EINVAL, ntfs-3g with EILSEQ, and failed the job's attempt at every backup until renamed): (a),
-  such a name is left out with its NOT BACKED UP line (the vault's filesystem cannot store the name), at the vault's probe and at its
-  copy's rename, and the job goes on; built in round 0.55.9's last fix wave. The user's answer, Tue 2026-12-08 (through chief, a dialog
-  pick), "Leave it out, warn (Recommended)", offered with their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", and
-  with chief's check that no vault of theirs is on NTFS.
+  are not UTF-8 is refused, ntfs3 with EINVAL, ntfs-3g with EILSEQ, and failed the job's attempt at every backup until renamed): (a).
+  The user's answer, Tue 2026-12-08 (through chief, a dialog pick), "Leave it out, warn (Recommended)", the option's text as they saw it:
+  "such a name is left out with its NOT BACKED UP line (the vault's filesystem cannot store the name) and the job goes on. Built in
+  0.55.9's last fix wave if it still fits, otherwise in the next round."; offered with their pick of 2026-11-09, "Accept: leave it out,
+  warn (Recommended)", and with chief's check that no vault of theirs is on NTFS. Built in round 0.55.9 (P1's row).
 - Q43, Q48, Q55 and Q56, the user's answers, Mon 2026-12-07 about 15:20 to 15:25 PST (their picks in chief's dialogs, each the
   recommended option, each question carrying the revised text of b63e342 in short, with chief's check that no vault of theirs is on
   such a filesystem or on a pool):
