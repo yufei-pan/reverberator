@@ -24,7 +24,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   `read_pool_option()` gives None, which the job vault's wait reads as passthrough.
 - `link-exdev` and `rename-exdev` apply only "if using path preservation" (its docs): under a create policy that keeps paths, the
   `msp` ones counting, and not with `ignorepponrename` true (a mount option), under which rename and link always take the
-  non-path-preserving way. At passthrough, a link or rename across the disks answers EXDEV. A symlink mode is meant to make a
+  non-path-preserving way. At passthrough, with `ignorepponrename` false, a link or rename across the disks answers EXDEV. A symlink mode is meant to make a
   symlink there, but 2.42.0 aborted inside the call instead in the runs (an assertion in `ugid::set()`, SIGABRT, in a foreground
   run; every run set `rel-symlink`, and the other modes were not tried): the call got ECONNABORTED and every program on the pool
   ENOTCONN until it was mounted again, which loses a runtime setting; under `rename-exdev` the source was left in
