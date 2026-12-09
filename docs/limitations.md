@@ -792,7 +792,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     is longer than the vault's filesystem takes; left out of this version`. A version that held a link of that name
     before keeps it; the new version shows none. A restore that meets such a link (from a vault on another filesystem to
     a target on XFS) restores everything else, names the link (`FAILED <rel>: not restored: the target's filesystem
-    cannot hold a link that long (its text or its path)`), finishes, and exits 1.
+    cannot hold a link that long (its text or its path)`), finishes, and exits 1. A symlink whose text holds bytes that
+    are not UTF-8, on a vault whose filesystem cannot store them (NTFS keeps a link's text in UTF-16, as it keeps a
+    name; reasoned from the drivers, not run), is left out the same way, with `reverberator job <name> NOT BACKED UP:
+    <path>: a symlink whose text the vault's filesystem cannot store (its bytes are not UTF-8); left out of this
+    version`: the vault's answer is read from the check's probe link in staging and from cp's own line (EINVAL or EILSEQ),
+    for such a text alone (the same errors for any other text are another failure's, and fail the attempt). A restore
+    is not changed by it.
   - Any entry whose path in the vault would pass Linux's 4,095 bytes (4,096 with its terminating NUL), whatever the
     filesystem: a file, a link or an entry of another kind, or a folder with everything under it, with `reverberator job
     <name> NOT BACKED UP: <path>: its path in the vault would be longer than Linux takes (4,095 bytes); left out of this
@@ -873,8 +879,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     an entry waits for the next batch that touches its folder, or for the roll-forward of a batch cut after its hand-over,
     whose sweep takes the whole version (read from the code, not run).
   - Any entry with a name in its path, its own or a folder's above it, that the vault's filesystem does not take (too
-    long, or, off a mergerfs pool, bytes it cannot store), or that on a mergerfs pool is past the limit the pool reports,
-    a folder with all under it. A monitored tree on a filesystem that lists longer names holds such entries: ntfs3 and
+    long, or holding bytes that are not UTF-8, which it cannot store), or that on a mergerfs pool is past the limit the
+    pool reports, a folder with all under it. A monitored tree on a filesystem that lists longer names holds such entries: ntfs3 and
     ntfs-3g (NTFS), exFAT and vfat count names in UTF-16 units and took CJK names of 258 and 765 bytes in the test VM
     (2026-12-08), hfsplus counts them so too (read in the kernel's source, not run: the VM has no mkfs.hfsplus), and a
     FUSE mount can list longer ones; jfs, which reports 255 too, refused both on its default mount in that run. A file
@@ -884,30 +890,43 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     in bytes, not characters (85 three-byte CJK characters are 255 bytes), against the limit the vault's filesystem
     reports (its `PC_NAME_MAX`, read once a backup: 255 bytes on ext4, XFS and f2fs, measured in the test VM on
     2026-12-08, and on tmpfs, probed in the design, and taken for btrfs, not run; on a mergerfs pool its disks' smallest
-    that is not 0), and one past it is left out, on a mergerfs pool always and off one where the vault refuses it when
-    asked (below), with `reverberator job <name> NOT BACKED UP: <path>: a name in its path is longer than the limit of <n>
+    that is not 0), and one past it is left out, on a mergerfs pool always (but for a name whose bytes are not UTF-8,
+    which each disk is asked about, below) and off one where the vault refuses it as too long when asked (below: one
+    it answers EINVAL or EILSEQ for gets the cannot-store line instead), with `reverberator job <name> NOT BACKED UP: <path>: a name in its path is longer than the limit of <n>
     the vault's filesystem reports; the vault keeps what it holds of it, and this version adds nothing of it; with a
     shorter name, or on a vault whose filesystem takes it, it is backed up at its next change or the next full
     comparison`. Off a mergerfs pool the vault is asked rather than its report trusted, as the report can be wrong either
     way (in that run ntfs3 and ntfs-3g reported 255 bytes and took the longer CJK names, and exFAT and vfat reported 1,530
     bytes and refused a name of 300 ASCII bytes; a FUSE filesystem can report more than it takes, or nothing): a name past
     the limit it reports, where that is 255 bytes or less, or past 255 bytes, where it reports more or none, and, at any
-    length, a name whose bytes are not UTF-8, which NTFS cannot store (it keeps names in UTF-16), is created once a backup
-    in a folder of its own in the job vault's `.reverberator_staging` and removed at once (a cut's leftover is emptied by
-    the job's next scan); a name of valid UTF-8 within that threshold is not asked. One the vault refuses there as too
+    length, a name whose bytes are not UTF-8, which NTFS keeps in UTF-16 and refused at 8 and at 300 bytes in the test VM
+    (2026-12-08), is created once a backup in a folder of its own in the job vault's `.reverberator_staging` and removed
+    at once (a cut's leftover is emptied by the job's next scan); a name of valid UTF-8 within that threshold is not
+    asked. One the vault refuses there as too
     long is left out, with the line above where it passes the reported limit, else with `reverberator job <name> NOT
     BACKED UP: <path>: the vault's filesystem refused a name in its path (File name too long); ...` and the same tail; one
-    it cannot store (EINVAL or EILSEQ: in that run ntfs3 answered EINVAL and ntfs-3g EILSEQ for a name whose bytes are not
-    UTF-8) is left out with `reverberator job <name> NOT BACKED UP: <path>: the vault's filesystem cannot store a name in
+    it cannot store (EINVAL or EILSEQ: in that run ntfs3 answered EINVAL and ntfs-3g EILSEQ for a name of 300 bytes that is
+    not UTF-8, and for one of 8) is left out with `reverberator job <name> NOT BACKED UP: <path>: the vault's filesystem cannot store a name in
     its path (<the error>); the vault keeps what it holds of it, and this version adds nothing of it; with a name the
     vault's filesystem can store, or on a vault whose filesystem takes it, it is backed up at its next change or the next
     full comparison`; one it takes is backed up, as before 0.55.9 (a filesystem that keeps a name's bytes as they are,
-    such as ext4, XFS or f2fs, takes one that is not UTF-8); and any other error of that try fails the attempt (`cannot
-    ask the filesystem of <job vault> whether it takes a name of <n> bytes: <error>`). On a mergerfs pool the reported
-    limit decides alone, as the try's create would land on the disk the pool's create policy picks, not where a name is
-    held: so on a pool of disks that count names in UTF-16 units (NTFS), names past the 255 bytes they report are left out
-    too, though the disks could hold them; and a pool with a disk that takes shorter names than the pool reports meets "A
-    vault that reports a longer name limit than it takes stops the job at a longer name". On a pool, a name a version
+    such as ext4, XFS or f2fs, is taken to hold one that is not UTF-8: reasoned, not run for a name of 255 bytes or
+    less); and any other error of that try fails the attempt (`cannot ask the filesystem of <job vault> whether it takes a
+    name of <n> bytes: <error>`). On a mergerfs pool the reported limit decides alone for a name of valid UTF-8, as the
+    try's create would land on the disk the pool's create policy picks, not where a name is held: so on a pool of disks
+    that count names in UTF-16 units (NTFS), names past the 255 bytes they report are left out too, though the disks
+    could hold them; and a pool with a disk that takes shorter names than the pool reports meets "A vault that reports a
+    longer name limit than it takes stops the job at a longer name". A name whose bytes are not UTF-8 is asked of each
+    disk of the pool instead, whatever its length, as the encoding is the filesystem's and not the disk a write lands on:
+    the same try, a folder made in the disk's own place of the job vault's `.reverberator_staging` (made there, with the
+    folders above it, when the disk lacks it), the name created in it, both removed, one disk after the other in the pool's
+    order, until one answers EINVAL or EILSEQ, which leaves the name out with the cannot-store line above (the disk's own
+    refusal named); a name past the pool's limit that no disk refuses is left out by the limit, as before. A pool that
+    mixes an NTFS disk with one that keeps a name's bytes as they are leaves out a name the second could hold, with its
+    line; a disk that cannot be asked (an error of its folder or create other than those two, or the pool's own wait for
+    a disk missing) fails the attempt (`cannot ask the filesystem of <the disk's place of the job vault> whether it
+    takes a name of <n> bytes: <error>`). Run in the container with a fake pool (each disk a folder, one stand-in
+    refusing); not yet in the test VM, where its test takes a pool of an ext4 disk and an NTFS disk. On a pool, a name a version
     already holds past the limit the pool reports (one backed up before 0.55.9 onto such NTFS disks, or one held before a
     disk with a shorter name limit joined the pool, which lowers the pool's report to that disk's) is kept as it is: a
     change to it, or its delete, is not backed up, with the line above at each backup that meets it, and the newest
@@ -915,7 +934,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     path in the next version would pass 4,095 bytes, which the growth scan removes from it, as it does any entry grown
     past the limit; its move is copied where its new name fits, the old place kept; and the delete of a folder above it
     takes it with that folder, with no line of its own, as the delete does in the tree. Where the vault answers File name
-    too long for such a copy, full comparisons also log `Cannot read <path> from the vault, treating as create` (a row
+    too long for such a copy (or EINVAL or EILSEQ to the look at a name that is not UTF-8: the same line follows any
+    OSError of a look at the vault's copy), full comparisons also log `Cannot read <path> from the vault, treating as create` (a row
     with no record yet) or `Error comparing <path>: ..., treating as modify` (its extended attributes compared), or, for a
     row an older release left unchecked, `Vault copy at <path> does not match its record, copying again`, at error level,
     before its NOT BACKED UP line. Its own changes fail nothing, but a write that makes such a name anew where mergerfs
@@ -944,11 +964,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   second name form (a shortened name and a map back), which every reader of a version would then need. What a vault takes
   is its own answer, so off a pool it is asked by doing, as a link's text is: a lookup would not do, as vfat answers
   ENOENT to an lstat of an absent name past its limit and File name too long only to its create (run in the test VM,
-  2026-12-07); a name whose bytes are not UTF-8 is one NTFS cannot store at all, as it keeps names in UTF-16, while ext4
-  and the like store it as it is, so it is asked the same way, whatever its length; the try costs two folder opens, a
-  mkdir, a create, an unlink and an rmdir in staging per distinct such name a backup meets, and nothing for any other name
-  (a name of valid UTF-8 within the threshold costs one look at its characters, none for an ASCII one). On a pool the try
-  is not exact, so the reported limit stands there. Nothing records the limit the versions were written under, so a pool's
+  2026-12-07); a name whose bytes are not UTF-8 is one NTFS refused at 8 and at 300 bytes in that run, as it keeps names in
+  UTF-16, while ext4 and the like are taken to store it as it is, so it is asked the same way, whatever its length (the
+  length a name is asked at is the rule's; the run measured the two sizes); the try costs two folder opens, a mkdir, a
+  create, an unlink (for a name taken) and an rmdir in staging per distinct such name a backup meets (and for each disk of
+  a pool), and no try for any other name (one of valid UTF-8 within the threshold costs one look at its characters, none
+  for an ASCII one). On a pool the try is not exact for a name of valid UTF-8, so the reported limit stands there for it. Nothing records the limit the versions were written under, so a pool's
   limit that falls is not seen as a fall; a name held past it is kept and named at every backup that meets it rather than
   stopping the job, which would hold back every backup for a copy kept and named, and only a write of that name anew on
   the shorter disk fails, loudly.
@@ -973,17 +994,19 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the limit of a pool whose limit fell kept as it is and named at each backup that meets it, a write of it anew on the
   shorter disk failing the attempt: the user's answer, 2026-12-07 (through chief), "Known limitation (Recommended)" (Q56
   (a)). Off a pool, a name past 255 bytes on a vault reporting more, or nothing, asked the same way, and left out with the
-  probe's line when refused: the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a)). Off a
-  pool, a name whose bytes are not UTF-8 asked the same way at any length, and one the vault's filesystem cannot store
-  left out with its line (the vault's filesystem cannot store the name), the job going on: the user's answer, 2026-12-08
-  (through chief, a dialog pick), "Leave it out, warn (Recommended)" (Q60 (a)).
+  probe's line when refused: the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a)). A name
+  the vault's filesystem cannot store left out with its NOT BACKED UP line, the job going on: the user's answer,
+  2026-12-08 (through chief, a dialog pick), "Leave it out, warn (Recommended)" (Q60 (a)), whose text read "such a name is
+  left out with its NOT BACKED UP line (the vault's filesystem cannot store the name) and the job goes on". A symlink
+  whose text is not UTF-8, on a vault that cannot store one, left out the same way: the main session's ruling, 2026-12-08,
+  under the user's pick of 2026-11-09 for a symlink the vault cannot hold (for chief's OK).
 
 ### A vault that reports a longer name limit than it takes stops the job at a longer name
 
 - **Kind:** known limitation.
 - **What the operator sees:** on a vault on a mergerfs pool, the name rule of "A symlink or a path the vault can't hold is
   left out" takes the name limit the pool reports (its disks' smallest that is not 0) at its word and asks the vault
-  nothing more. A disk of the pool that takes shorter names than that report (a FUSE filesystem that reports more than it
+  nothing more, for a name of valid UTF-8 (a name whose bytes are not UTF-8 is asked of each disk). A disk of the pool that takes shorter names than that report (a FUSE filesystem that reports more than it
   takes, or nothing) lets a monitored name past what it takes, and within what the pool reports, through the rule, and a
   backup that writes that name where mergerfs puts it on that disk fails at the look or the write that meets it, as
   before 0.55.9 (`Job failed: cannot look at <path> in the version: File name too long; a name in it is longer than the
@@ -992,8 +1015,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   policy puts the name on that disk again, and the job's backups can stop until the name is renamed or removed in the
   monitored tree. exFAT and vfat report 1,530 bytes (255 × 6) and take 255 UTF-16 units, but hold no symlinks, so a vault
   on them fails at its first forward link whatever the names (read in the code, not run). Off a pool the vault is asked
-  by doing, so a name it refuses is left out with its line and the job goes on. Reasoned from the code, not run on such
-  a pool.
+  by doing, so a name it refuses is left out with its line and the job goes on, but for a name of valid UTF-8 within the
+  threshold, which is not asked (the entry below). Reasoned from the code, not run on such a pool.
 - **Why:** what a disk takes is its own answer, which off a pool the vault gives when asked by doing (a lookup would not
   do: vfat answers ENOENT to an lstat of an absent name past its limit, and File name too long only to its create, run in
   the test VM, 2026-12-07); on a pool the try's create lands on the disk the create policy picks, not always the one a
@@ -1001,6 +1024,26 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** such a disk is used in a vault's mergerfs pool.
 - **Approved:** the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a): off a pool the vault
   is asked by the same try as for Q48; on a pool, this entry).
+
+### A name of valid UTF-8 that an NTFS mount refuses is not left out
+
+- **Kind:** deferred.
+- **What the operator sees:** a monitored name of valid UTF-8 within the threshold the name rule asks the vault about
+  (past the limit the vault reports where that is 255 bytes or less, else past 255 bytes), holding a character NTFS
+  reserves, on an ntfs3 vault mounted with `windows_names` (from memory of its docs, not run: `" * : < > ? \ |`, and a
+  name ending in a space or a dot), is not asked, so it is not left out: its write answers EINVAL and fails the attempt
+  at every backup that meets it (`Job failed: copying <path> into the vault failed: cp: cannot create regular file ...:
+  Invalid argument`, or a traceback ending `OSError: [Errno 22] Invalid argument` out of a first version's walk), until
+  it is renamed or removed in the monitored tree, as before 0.55.9. vfat and exFAT answer EINVAL for a colon too (run in
+  the test VM, 2026-12-08) but hold no symlinks, so they cannot be vaults. The entry "A symlink or a path the vault can't
+  hold is left out" says a name the vault refuses is left out: not this one yet.
+- **Why:** the name rule asks the vault about a name past a length or whose bytes are not UTF-8, as one probe a name
+  costs a mkdir, a create and two removals, and a name of valid UTF-8 within the threshold is nearly every name ("as
+  light and as fast as possible", the user, 2026-11-03): asking each would put those on every new name a backup meets,
+  for a mount option that is off by default.
+- **Revisit when:** the round after 0.55.9, with its fix: the probe asks about a name holding such a character when the
+  vault's mount sets `windows_names` (read once a backup from the mount table, then one look at each name's characters),
+  so the name is left out with the cannot-store line.
 
 ### A pool disk with a longer path stops a job whose vault holds an entry only the shorter disks can hold
 
