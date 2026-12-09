@@ -1013,7 +1013,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     delete). The main session's calls of 2026-12-09, beyond the user's Q60 answer: C-ag, the delete of a name whose bytes
     are not UTF-8 (chief's decision, 2026-12-09), and C-ah, that of a name past the pool's fallen limit, which reverses what
     Q56 (a) said of the delete (kept, so the newest version holds the name the tree no longer has, and the way out below
-    could not work), pending the user's answer (Q63); run in
+    could not work), the user's answer, 2026-12-09, "As built (Recommended)" (Q63 (a)); run in
     the container with a fake pool, and in the test VM a look, a link, a rename and an unlink of a 200-byte name held past a
     limit that fell to 60 reached the disk that holds it and worked, under pfrd and epmfs (below). One whose path in the next
     version would pass 4,095 bytes is removed from it by the growth scan, as any entry grown past the limit is, moved or not
@@ -1087,8 +1087,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   user's answer, 2026-12-07 (through chief), "Ask the vault first (Recommended)" (Q48 (a)). A name a version holds past
   the limit of a pool whose limit fell kept as it is and named at each backup that meets it, a write of it anew on the
   shorter disk failing the attempt: the user's answer, 2026-12-07 (through chief), "Known limitation (Recommended)" (Q56
-  (a)); its delete, and a move from it to a name the rules accept, are backed up, the main session's call C-ah, 2026-12-09, pending the user's answer (Q63; in the body
-  above). Off a pool, a name past 255 bytes on a vault reporting more, or nothing, asked the same way, and left out with the
+  (a)); its delete, and a move from it to a name the rules accept, are backed up, the main session's call C-ah, 2026-12-09: the user's answer, 2026-12-09 (through chief, a dialog
+  pick), "As built (Recommended)" (Q63 (a); in the body above). Off a pool, a name past 255 bytes on a vault reporting more, or nothing, asked the same way, and left out with the
   probe's line when refused: the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a)). A name
   the vault's filesystem cannot store left out with its NOT BACKED UP line, the job going on: the user's answer,
   2026-12-08 (through chief, a dialog pick), "Leave it out, warn (Recommended)" (Q60 (a)), whose text read "such a name is
@@ -1099,7 +1099,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   it failing the attempt), a known limit: the user's answer, 2026-12-09, "Known limitation (Recommended)" (Q61 (a)), whose
   text, as they saw the option, read "One clause in the limitations entry and README; the disk's type joins the list once such a
   disk is in a pool and measured. Pools of ext4, XFS, f2fs or btrfs keep backing such names up as 0.55.8 does." The pool
-  rule's other clauses, the main session's calls in the body above, and the rest of round 0.55.9's clauses, all but C-ah's:
+  rule's other clauses, the main session's calls in the body above, and the rest of round 0.55.9's clauses but C-ah's (above):
   chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A vault that reports a longer name limit than it takes stops the job at a longer name
@@ -1166,7 +1166,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a name past the limit of a pool whose limit fell (a disk of shorter names joined it): the write that makes it anew on the
   shorter disk answers ENAMETOOLONG. Its way out is to delete or rename the name in the monitored tree: the delete is backed up
   (the rule does not hold back what writes no name: the main session's calls of 2026-12-09, beyond the user's Q60 answer,
-  chief's decision, 2026-12-09; for a name past the limit, C-ah, pending the user's answer, Q63), so the next backup that gets past its hand-over records it, and the
+  chief's decision, 2026-12-09; for a name past the limit, C-ah, the user's answer, 2026-12-09, "As built (Recommended)", Q63 (a)), so the next backup that gets past its hand-over records it, and the
   newest version then no longer holds the name. For a name below the top level the write is not the hand-over's but the
   unfold the delete's own record makes in the version before, where the tree's folder is still a forward link there: it
   writes the name's link anew where the create policy puts it, after the tree has lost the name, and so does a change beside
@@ -2059,8 +2059,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the limit of a pool whose limit fell, or one whose bytes are not UTF-8 on a pool with an NTFS disk), moved in
   the monitored tree to another name the rules refuse: a file inside a held folder past a fallen limit renamed to another name
   past it, `mv d\xff/a d\xff/b` inside a held folder of such a name on an NTFS pool, a held long name renamed to another long
-  name. The source's delete is backed up (a held name's delete is: the main session's calls C-ag, chief's decision, 2026-12-09, and C-ah, pending the user's
-  answer, Q63) and the
+  name. The source's delete is backed up (a held name's delete is: the main session's calls C-ag, chief's decision, 2026-12-09, and C-ah, the user's answer,
+  2026-12-09, "As built (Recommended)", Q63 (a)) and the
   target is left out with its NOT BACKED UP line, so the tree has the new name and the newest version has neither it nor the old
   one: a restore of the newest version lacks the file, and the version before keeps it under the old name. Before C-ah the
   source was kept in the newest version under its old name, as Q56's "kept as it is". The sentences that say a move from a held name is a
