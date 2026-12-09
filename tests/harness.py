@@ -699,6 +699,33 @@ class FakePool:
 			return real_getxattr(path, attribute, *args, **kwargs)
 		return getxattr
 
+	def through_pool(self, path:str) -> 'str | None':
+		'''path, below a branch of a pool of this table, at the same place below the pool's mount point; None for a path on no branch.'''
+		for pool, branches in self.pools.items():
+			for branch in branches:
+				for spelled in {branch.rstrip('/'), os.path.realpath(branch)}:
+					if path.startswith(spelled + '/'):
+						return os.path.join(pool, path[len(spelled) + 1:])
+		return None
+
+	def removal_carrier(self, real_run):
+		'''
+		A stand-in for multiCMD.run_command: an rm -rf of a path below a branch of a pool of this table (remove_staged()'s, on each disk) runs, then
+		the same rm of the path at the same place below the pool's mount point, as a fake pool's branches hold nothing of what the pool shows; the
+		branch's own rm is what it returns. The carried rms run one at a time, as the disks' rms run side by side and two over one tree would trip
+		on each other. Every other call goes to real_run, the function current when it was made.
+		'''
+		lock = threading.Lock()
+		def run(command, *args, **kwargs):
+			task = real_run(command, *args, **kwargs)
+			if list(command[:2]) == ['rm', '-rf']:
+				carried = [place for place in map(self.through_pool, command[2:]) if place is not None]
+				if carried:
+					with lock:
+						real_run(['rm', '-rf'] + carried, *args, **kwargs)
+			return task
+		return run
+
 	def statx_mount(self, path:str) -> tuple:
 		'''(unique mount id, whether path is a mount root) as rv.statx_mount gives them, and its errors.'''
 		real = os.path.realpath(path)

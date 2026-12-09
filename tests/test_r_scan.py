@@ -402,16 +402,23 @@ def left_by_an_older_prune(job):
 	return leftover
 
 
-def rm_arguments(monkeypatch, look=None):
-	'''Each rm -rf's argument, and with look what look(argument) answered as it began; the rm runs.'''
+def rm_arguments(monkeypatch):
+	'''The paths of each rm -rf, a list each, as the daemon runs it; the rm runs.'''
 	seen = []
 	real_run = rv.multiCMD.run_command
 	def run(command, *args, **kwargs):
-		if command[:2] == ['rm', '-rf']:
-			seen.append(command[2] if look is None else (command[2], look(command[2])))
+		if list(command[:2]) == ['rm', '-rf']:
+			seen.append(list(command[2:]))
 		return real_run(command, *args, **kwargs)
 	monkeypatch.setattr(rv.multiCMD, 'run_command', run)
 	return seen
+
+
+def on_each_disk(job, path):
+	'''path, below the job's vault, at its place on each disk of the (fake) pool there, as the daemon names it (vault_disks()), sorted.'''
+	vault = os.path.realpath(job.vault)
+	rel = os.path.relpath(os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)), vault)
+	return sorted(os.path.join(branch, rel) for branch in rv.read_pool_branches(vault))
 
 
 def logged_lines(monkeypatch):
@@ -461,70 +468,161 @@ def test_a_pruned_versions_staged_name_is_six_hex_characters(r_job, root_records
 	assert check_vault(r_job.job_vault, expected, set()) == []
 
 
-def test_an_older_releases_leftover_version_is_renamed_short_before_its_removal(r_job, root_records, monkeypatch):
-	# FAILS: a leftover V0--<timestamp> holding a deep tree, its deepest entry within 10 bytes of the 4,095-byte limit by its path in V0
-	# and past it in staging: the scan's rm runs on a 6-hex name (the stand-in records its argument), where that entry is within the
-	# limit by its whole path, as a pool's disk is asked, and staging ends empty. 0.55.8's rm takes the leftover's own name; off a pool its
-	# rm -rf removes the deep tree too, so the end state alone would pass there
+@pytest.mark.parametrize('pooled', [False, True], ids=['off_a_pool', 'on_a_pool'])
+def test_an_older_releases_leftover_version_is_removed_by_its_own_name(r_job, root_records, monkeypatch, request, pooled):
+	# FAILS: the scan renames the leftover V0--<timestamp> to a 6-hex name before its rm (round 0.55.9 before the per-disk removal; the
+	# stand-in records the rename). Here its rm runs on its own name, with no rename: once off a pool, and on a pool once on each disk
+	# (remove_staged()), none through the pool; staging ends empty with no line. Its deepest entry is within 10 bytes of the 4,095-byte
+	# limit by its path in V0 and past it in staging, which rm reaches through folder handles. 0.55.8 removes it the same way off a pool
 	expected = three_versions(r_job)
 	v0 = folder_of(r_job, 0)
 	leftover = left_by_an_older_prune(r_job)
 	os.mkdir(os.path.join(leftover, 'deep'))
 	deepest = 'deep/' + tree_to_length(os.path.join(leftover, 'deep'), 4095 - 5 + len(leftover) - len(v0))
 	assert len(os.path.join(v0, deepest)) == 4090 and len(os.path.join(leftover, deepest)) > 4095
+	if pooled:
+		request.getfixturevalue('fake_pool').add(r_job.vault, ['a', 'b'])
 	staging = rv.staging_path(r_job.job_vault)
+	renamed = []
+	real_rename = rv.os.rename
+	def rename(src, dst, *args, **kwargs):
+		if src == leftover:
+			renamed.append(dst)
+		return real_rename(src, dst, *args, **kwargs)
 	with monkeypatch.context() as m:
-		rms = rm_arguments(m, lambda path: os.path.lexists(os.path.join(path, deepest)))
+		m.setattr(rv.os, 'rename', rename)
+		rms = rm_arguments(m)
 		lines = logged_lines(m)
 		info = rv.get_vault_info(r_job.job_vault)
-	in_staging = [(path, reached) for path, reached in rms if os.path.dirname(path) == staging]
-	assert len(in_staging) == 1 and is_staged_name(in_staging[0][0], staging), in_staging
-	# no line of staging's (the stale list's own line comes, as on 0.55.8)
-	assert in_staging[0][1] is True and [line for line in lines if staging in line] == []
+	assert renamed == []
+	in_staging = sorted(paths for paths in rms if any(os.path.basename(os.path.dirname(path)) == rv.STAGING_NAME for path in paths))
+	assert in_staging == ([[path] for path in on_each_disk(r_job, leftover)] if pooled else [[leftover]]), in_staging
+	assert [line for line in lines if staging in line] == []
 	del expected[0]
 	assert list(info.vault_info_dict) == [1, 2] and os.listdir(staging) == []
 	assert check_vault(r_job.job_vault, expected, set()) == []
 
 
-@pytest.mark.parametrize('failing', ['lstat', 'staged_name', 'rename'])
-def test_a_leftover_whose_rename_fails_is_removed_by_its_own_name(r_job, root_records, monkeypatch, failing):
-	# FAILS: the stand-in is never reached on the base. The leftover's lstat, the look at a short name (staged_name()'s), or the rename
-	# failing (EIO): no line, the rm runs on the leftover's own name, and the scan goes on: the stale list goes, staging ends empty
-	expected = three_versions(r_job)
-	stale = list_of(r_job, 0)
-	leftover = left_by_an_older_prune(r_job)
-	staging = rv.staging_path(r_job.job_vault)
-	reached = []
-	def refused(call, path):
-		if not isinstance(path, str):
-			return False
-		hit = {'lstat': call == 'lstat' and path == leftover,
-			'staged_name': call == 'lstat' and is_staged_name(path, staging),
-			'rename': call == 'rename' and path == leftover}[failing]
-		if hit:
-			reached.append(path)
-		return hit
-	real_lstat, real_rename = rv.os.lstat, rv.os.rename
-	def lstat(path, *args, **kwargs):
-		if refused('lstat', path):
-			raise OSError(errno.EIO, 'disk says no', path)
-		return real_lstat(path, *args, **kwargs)
+def pruned_on_a_fake_pool(job, fake_pool, monkeypatch, spread=False):
+	'''
+	Three versions on a fake pool of disks a and b at the job's vault, its flush a stand-in that flushes nothing: (the version info, V0's
+	entry, the staged path the prune renames V0 to, recorded then: a list). With spread, V0's folder is also made on each disk under that
+	staged name, D/x.txt in it, as mergerfs leaves a folder's parts on the disks holding them.
+	'''
+	expected = three_versions(job)
+	fake_pool.add(job.vault, ['a', 'b'])
+	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: [])
+	info = rv.get_vault_info(job.job_vault).vault_info_dict
+	v0 = info[0]
+	staged = []
+	real_rename = rv.os.rename
 	def rename(src, dst, *args, **kwargs):
-		if refused('rename', src):
-			raise OSError(errno.EIO, 'disk says no', src)
-		return real_rename(src, dst, *args, **kwargs)
+		real_rename(src, dst, *args, **kwargs)
+		if src == v0.path:
+			staged.append(dst)
+			for part in on_each_disk(job, dst) if spread else ():
+				os.makedirs(os.path.join(part, 'D'))
+				with open(os.path.join(part, 'D', 'x.txt'), 'w') as f:
+					f.write('x')
+	monkeypatch.setattr(rv.os, 'rename', rename)
+	return expected, info, v0, staged
+
+
+def test_a_prune_on_a_pool_removes_its_staged_folder_on_each_disk(r_job, root_records, fake_pool, monkeypatch):
+	# FAILS: the prune drops the pool's cache (the forget command written through os.setxattr) and runs one rm through the pool, on the
+	# staged path there (round 0.55.9 before the per-disk removal). Here it runs one rm -rf per disk, of the staged name under that disk's
+	# staging (remove_staged()), none on the pool's path, and writes no forget; the version is counted removed and its list goes
+	expected, info, v0, staged = pruned_on_a_fake_pool(r_job, fake_pool, monkeypatch)
+	stale = list_of(r_job, 0)
+	forgets = []
+	real_setxattr = rv.os.setxattr
+	def setxattr(path, attribute, *args, **kwargs):
+		if os.fsdecode(attribute) == rv.MERGERFS_FORGET_XATTR:
+			forgets.append(path)
+		return real_setxattr(path, attribute, *args, **kwargs)
 	with monkeypatch.context() as m:
-		m.setattr(rv.os, 'lstat', lstat)
-		m.setattr(rv.os, 'rename', rename)
+		m.setattr(rv.os, 'setxattr', setxattr)
 		rms = rm_arguments(m)
 		lines = logged_lines(m)
-		info = rv.get_vault_info(r_job.job_vault)
-	assert reached
-	assert [path for path in rms if os.path.dirname(path) == staging] == [leftover]
-	assert [line for line in lines if staging in line] == []
+		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
+	assert len(staged) == 1 and os.path.dirname(staged[0]) == rv.staging_path(r_job.job_vault)
+	assert sorted(rms) == [[path] for path in on_each_disk(r_job, staged[0])], rms
+	assert forgets == [] and lines == []
+	assert list(info) == [1, 2] and not os.path.lexists(staged[0]) and not os.path.lexists(os.path.join(r_job.job_vault, stale))
 	del expected[0]
-	assert list(info.vault_info_dict) == [1, 2] and not os.path.lexists(os.path.join(r_job.job_vault, stale))
-	assert os.listdir(staging) == []
+	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+def test_a_prune_whose_rm_fails_on_one_disk_names_it_and_removes_the_other_disks_part(r_job, root_records, fake_pool, monkeypatch):
+	# FAILS: the stand-in, failing the rm on disk a, is never reached: round 0.55.9 before the per-disk removal runs its one rm through the
+	# pool. Here the prune's one line gives disk a's rm line, disk b's part of the staged folder is gone, and the version is still counted
+	# removed, its list gone (past the rename it is no version, whatever else fails; the next scan with the pool's view of disk a removes
+	# the rest)
+	_, info, v0, staged = pruned_on_a_fake_pool(r_job, fake_pool, monkeypatch, spread=True)
+	stale = list_of(r_job, 0)
+	disk_a = rv.read_pool_branches(os.path.realpath(r_job.vault))[0]
+	reached = []
+	class Failed:
+		returncode = 1
+		stdout = []
+	real_run = rv.multiCMD.run_command
+	def run(command, *args, **kwargs):
+		if list(command[:2]) == ['rm', '-rf'] and command[2].startswith(disk_a + '/'):
+			reached.append(command[2])
+			failed = Failed()
+			failed.stderr = [f"rm: cannot remove '{command[2]}/D/x.txt': Read-only file system"]
+			return failed
+		return real_run(command, *args, **kwargs)
+	with monkeypatch.context() as m:
+		m.setattr(rv.multiCMD, 'run_command', run)
+		lines = logged_lines(m)
+		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
+	part_a, part_b = on_each_disk(r_job, staged[0])
+	assert reached == [part_a]
+	assert lines == [f"Cannot remove {staged[0]}, what is left of {v0.path}, for now: rm: cannot remove '{part_a}/D/x.txt': Read-only file system"]
+	assert os.path.isfile(os.path.join(part_a, 'D', 'x.txt')) and not os.path.lexists(part_b)
+	assert list(info) == [1, 2] and not os.path.lexists(os.path.join(r_job.job_vault, stale))
+
+
+def test_a_pools_list_unreadable_at_the_prunes_removal_is_its_line_and_no_oserror(r_job, root_records, fake_pool, monkeypatch):
+	# FAILS: round 0.55.9 before the per-disk removal reads no list for its rm, which goes through the pool: the staged folder goes, and no
+	# line comes. Here the list, unreadable from the flush on (the flush's stand-in), is the removal's cause: the prune's line gives it,
+	# nothing is removed, and the step fails on the pool's problem at the guard's second look (PoolNotReady), no OSError, with V0's list
+	# kept; once the list reads again, the next scan removes the staged folder and the list
+	expected, info, v0, staged = pruned_on_a_fake_pool(r_job, fake_pool, monkeypatch)
+	stale = list_of(r_job, 0)
+	vault = os.path.realpath(r_job.vault)
+	with monkeypatch.context() as m:
+		m.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: fake_pool.unreadable(vault) or [])
+		lines = logged_lines(m)
+		with pytest.raises(rv.PoolNotReady):
+			rv.prune_tree_version(info, r_job.job_name)
+	cause = OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP), os.path.join(vault, rv.MERGERFS_CONTROL_FILE))
+	assert lines == [f'Cannot remove {staged[0]}, what is left of {v0.path}, for now: {cause}']
+	assert os.path.isdir(staged[0]) and os.path.lexists(os.path.join(r_job.job_vault, stale))
+	del fake_pool.unreadable_pools[vault]
+	fake_pool.write()
+	info = rv.get_vault_info(r_job.job_vault)
+	del expected[0]
+	assert list(info.vault_info_dict) == [1, 2] and os.listdir(rv.staging_path(r_job.job_vault)) == []
+	assert not os.path.lexists(os.path.join(r_job.job_vault, stale))
+	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+def test_a_prune_off_a_pool_removes_its_staged_folder_by_one_rm_and_reads_no_mount_table(r_job, root_records, monkeypatch):
+	# pin: off a pool the prune's removal is the one rm -rf of the staged path, as on 0.55.8, and it reads no mount table (remove_staged()
+	# asked with pooled False: the guard holds no pool)
+	expected = three_versions(r_job)
+	info = rv.get_vault_info(r_job.job_vault).vault_info_dict
+	v0 = info[0]
+	guard = rv.PoolGuard([r_job.job_vault])
+	with monkeypatch.context() as m:
+		m.setattr(rv, 'read_mount_table', lambda *args, **kwargs: pytest.fail('a mount table read off a pool'))
+		rms = rm_arguments(m)
+		assert rv.prune_tree_version(info, r_job.job_name, guard) == (v0.size, v0.inode)
+	assert len(rms) == 1 and len(rms[0]) == 1 and os.path.dirname(rms[0][0]) == rv.staging_path(r_job.job_vault), rms
+	assert not os.path.lexists(rms[0][0]) and list(info) == [1, 2]
+	del expected[0]
 	assert check_vault(r_job.job_vault, expected, set()) == []
 
 

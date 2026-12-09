@@ -8618,6 +8618,32 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 	place_change_list(os.path.join(job_vault, os.path.basename(private)), private)
 	return True
 
+def remove_staged(path:str, pooled:bool = True) -> 'str | None':
+	'''
+	rm -rf of path, a name in a job vault's staging folder: None when it went, else why not. On a mergerfs pool it runs on each disk
+	directly, one rm per filesystem of the name under each branch's staging folder (vault_disks() of the staging folder, not of path,
+	whose realpath would follow a staged link), side by side (sync_each_disk()), and the cause is the rm_cause() of each that failed,
+	joined: rm's own line names the path on that disk. Nothing reads a staged name again, so the pool's view of it serves no one, and
+	through the pool rm would meet what the kernel keeps of it: mergerfs numbers a folder by its path (inodecalc hybrid-hash, its
+	default), so the rename into staging gives each folder moved a new number, while the kernel keeps the old one of a folder looked
+	at within the pool's cache time (cache.attr, 1 s), and rm through the pool stops on its way back out of a deep one (rm: fts_read
+	failed: No such file or directory). On a disk rm also reaches what lies past the pool's path limit. A disk out of the pool's list
+	is not reached, which the caller's guard says, and the next scan with it listed removes its part. A pool's list that cannot be
+	read is the cause, with nothing removed. Off a pool, or with pooled False (a caller that knows the vault is on none), it is the one
+	rm of path. Never raises.
+	'''
+	staging, name = os.path.split(path)
+	disks = [(None, staging)]
+	if pooled:
+		try:
+			_, disks = vault_disks(staging)
+		except OSError as e:
+			return str(e)
+	def remove(disk, folders) -> 'str | None':
+		task = multiCMD.run_command(['rm', '-rf'] + [os.path.join(folder, name) for folder in folders], quiet=True, return_object=True)
+		return None if task.returncode == 0 else rm_cause(task)
+	return '; '.join(cause for cause in sync_each_disk(disks, remove).values() if cause is not None) or None
+
 def empty_staging(job_vault:str, keep_for:'str | None' = None) -> None:
 	'''
 	Remove what staging holds: what a prune cut short left of a version that stopped being one at its rename, a record cut
@@ -8631,11 +8657,9 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None) -> None:
 	them (any readlink error but EINVAL, no link: ENOENT too), is logged, and leaves it for the next scan: what reads staging
 	otherwise (repair_pool_vault() and finish_conversion_renames(), by the names of a skeleton and of a conversion's trees) passes
 	over any other name, and the put-back reads only forward-form links.
-	A folder whose name is longer than a staged_name() (STAGED_NAME_LENGTH) is renamed to one before its rm: a version a release before
-	0.55.9 pruned is there under its own name, 22 bytes longer than in the version, past the limit for an entry near it, which rm cannot
-	reach on a pool; a skeleton or a cut name probe goes the same way. One lstat and one rename each, and on a pool the pool's cache dropped
-	after the rename (forget_pool_cache()), as in prune_version(); a link or a file goes by its own name.
-	An OSError of the lstat, of staged_name() or of the rename says nothing of its own: the rm runs on the name as it is, as before.
+	Each other name goes by its own name, through remove_staged(): on a pool on each disk directly, so a version a release before 0.55.9
+	pruned, there under its own name 22 bytes longer than in the version, goes too, as rm reaches an entry past the limit on a disk
+	through its folder handles, where mergerfs, making each call with the whole path, could not.
 	'''
 	staging = staging_path(job_vault)
 	try:
@@ -8658,20 +8682,9 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None) -> None:
 				if e.errno != errno.EINVAL:
 					backuperTeeLogToTl(job_vault, f'Cannot read {path} for now: {e}', error=True)
 					continue
-		if len(name) > STAGED_NAME_LENGTH:
-			# a version an older release's prune left under its own name, 22 bytes longer than in the version: on a pool, where mergerfs makes
-			# each call with the whole path, rm cannot reach an entry within 22 bytes of the limit there, and its line would come at every scan.
-			# under a staged_name() all it holds is within the limit again. a failure says nothing: the rm takes the name as it is, as on 0.55.8
-			with contextlib.suppress(OSError):
-				if kind_at(path) == 'd':
-					short = staged_name(staging)
-					os.rename(path, short)
-					path = short
-					# on a pool the rename gave each of its folders a new number, which a look in the pool's cache time keeps from rm
-					forget_pool_cache(short)
-		task = multiCMD.run_command(['rm', '-rf', path], quiet=True, return_object=True)
-		if task.returncode != 0:
-			backuperTeeLogToTl(job_vault, f'Cannot remove {path} for now: {rm_cause(task)}', error=True)
+		cause = remove_staged(path)
+		if cause is not None:
+			backuperTeeLogToTl(job_vault, f'Cannot remove {path} for now: {cause}', error=True)
 
 def give_back_folder_times(previous:str, manifest:'VaultManifest') -> list:
 	'''
@@ -8775,15 +8788,10 @@ def forget_pool_cache(path:str) -> None:
 	would read as it was, and one of another kind as EIO. A mergerfs with no such command (the error is ignored) does more than read late: in Review 3's runs
 	an attempt may fail on a stale answer and go on at the next, and an attempt may commit with a folder's time wrong (give_back_folder_times() sees the old
 	attribute match the time recorded, and mends nothing). No data is wrong.
-	A rename through the pool needs it too, before an rm of what it moved (prune_version(), empty_staging(), materialize_version()): mergerfs numbers
-	a folder by its path (inodecalc hybrid-hash, its default), so each folder moved gets a new number, while the kernel keeps the old one of a folder
-	looked at within the pool's cache time (cache.attr, 1 s by default); rm's climb back by '..' meets the change and stops (fts_read failed: No
-	such file or directory), leaving the folder. Never raises: a mount table that cannot be read does nothing either, as a step past its commit
-	point calls it.
 	'''
-	with contextlib.suppress(OSError):
-		pool = mergerfs_mount(read_mount_table(), path)
-		if pool is not None:
+	pool = mergerfs_mount(read_mount_table(), path)
+	if pool is not None:
+		with contextlib.suppress(OSError):
 			os.setxattr(os.path.join(pool, MERGERFS_CONTROL_FILE), MERGERFS_FORGET_XATTR, b'1')
 
 def entries_on_disks(disks:list, folder:str) -> dict:
@@ -15037,10 +15045,11 @@ def version_change_list(job_vault:str, entry:VaultEntry) -> 'str | None':
 
 def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> None:
 	'''
-	Remove the oldest version on design R (spec section 2.7): nothing links into it, so its folder is renamed into staging, under a
-	staged_name() no longer than the version's own path, so rm reaches every entry it held, on each disk of a pool too, and it stops
-	being a version in that one call. On a pool every disk is then flushed, as the rename can land on one disk at a time, and the pool's
-	cache dropped (forget_pool_cache()), or rm could not climb back out of a folder looked at just before the rename. The
+	Remove the oldest version on design R (spec section 2.7): nothing links into it, so its folder is renamed into staging, under a new
+	staged_name(), and it stops being a version in that one call. That name is random and passed over when taken, so it never meets what
+	an earlier prune of the same version left there (one run again after a disk came back), nor a name the pool may still show after a
+	removal on its disks. On a pool every disk is then flushed, as the rename can land on one disk at a time, and the folder is removed on
+	each disk directly (remove_staged()); off a pool it is one rm, with no look at the mount table. The
 	folder goes, and its change list last: a disk out during the rename can bring part of the folder back under the version's name, and
 	a version folder with no list below the newest is an error for every scan, while one with its list is the oldest version, pruned again.
 	A failed rename, or a look at the staged name that fails, raises OSError with nothing changed. Past it, the version is gone whatever
@@ -15058,13 +15067,12 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 	staged = staged_name(staging)
 	os.rename(entry.path, staged)
 	# the guard has asked already, at the step's start
-	if guard.covers(job_vault):
+	pooled = guard.covers(job_vault)
+	if pooled:
 		flush_or_fail(job_vault, os.path.basename(job_vault), f'{entry.path} is not removed yet; the next scan does it')
-		# the rename gave each of its folders a new number, which a look in the pool's cache time keeps from rm (forget_pool_cache())
-		forget_pool_cache(staged)
-	task = multiCMD.run_command(['rm', '-rf', staged], quiet=True, return_object=True)
-	if task.returncode != 0:
-		backuperTeeLogToTl(job_vault, f'Cannot remove {staged}, what is left of {entry.path}, for now: {rm_cause(task)}', error=True)
+	cause = remove_staged(staged, pooled)
+	if cause is not None:
+		backuperTeeLogToTl(job_vault, f'Cannot remove {staged}, what is left of {entry.path}, for now: {cause}', error=True)
 	guard.require()
 	try:
 		change_list = version_change_list(job_vault, entry)
@@ -16583,17 +16591,19 @@ def staging_path(job_vault:str) -> str:
 
 # the length of a name staged_name() gives. counted from the job vault's path, a path built under such a name is 29 bytes longer (the slash,
 # staging's 21, the slash and these 6), and the same path in a version at least 30 (the slash and a version name the daemon writes, V<n>-- and a
-# 25-character timestamp): whatever a version holds within Linux's 4,095 bytes stays within them in staging, on each disk of a pool too, where
-# mergerfs makes each call with the whole path. a full uuid (32) would not, nor the version's own name, 22 bytes longer in staging than in the
-# version (as releases before 0.55.9 staged a pruned version: empty_staging() renames such a leftover short)
+# 25-character timestamp): whatever the writer builds in staging for a version (TreeWriter.staged()) is within Linux's 4,095 bytes there when it
+# is within them in the version, on each disk of a pool too, where mergerfs makes each call with the whole path. a full uuid (32) would not. a
+# pruned version needs no such length: its staged folder is removed on each disk directly (remove_staged()), where rm reaches any depth through
+# folder handles, as it does what a release before 0.55.9 staged under the version's own name, 22 bytes longer
 STAGED_NAME_LENGTH = 6
 
 def staged_name(staging:str) -> str:
 	'''
 	A new name in staging, which the caller makes, for what is on its way into a version (TreeWriter.staged()) or out of the vault
-	(prune_version(), empty_staging()): STAGED_NAME_LENGTH random hex characters, so no path in it is longer than the same path in a version.
+	(prune_version()): STAGED_NAME_LENGTH random hex characters, so no path in it is longer than the same path in a version.
 	Random, not a counter: a leftover that empty_staging() could not clear must not collide; and a name taken is passed over, as a link kept
-	there (a cut's, empty_staging()) would be replaced by the rename that comes to it (1 in 16.7 million a call, with one kept). Staging is no
+	there (a cut's, empty_staging()) would be replaced by the rename that comes to it (1 in 16.7 million a call, with one kept), and a name
+	the pool may still show after its removal on the disks (remove_staged(), for the pool's cache.entry time) is not used again. Staging is no
 	version, so a look that fails otherwise than as an absence raises its OSError (kind_at()), as the writes in staging around it do, and
 	not a VersionLookError, whose words ( in the version ) would be wrong.
 	'''
@@ -17518,8 +17528,6 @@ def materialize_version(job_vault:str, name:str, stop = None) -> bool:
 		flush_or_fail(job_vault, os.path.basename(job_vault), stopped)
 		os.rename(ready, version)
 		flush_or_fail(job_vault, os.path.basename(job_vault), stopped)
-		# old's folders, read by the walk above, have new numbers on a pool since its rename, which the kernel's cache keeps from the rm
-		forget_pool_cache(job_vault)
 	empty_staging(job_vault)
 	return True
 
