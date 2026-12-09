@@ -490,7 +490,10 @@ Kept so they are not lost; none is planned until the user picks it.
   FUSE_INVALID_UIDGID' failed`): (a), post it. The user's pick 2026-11-26 (through chief), "Post it (Recommended)": the
   user posts the draft from their own account when they like; just before, the agent checks mergerfs's tracker for the
   assertion text and whether a release after 2.42.0 fixed it. The draft stays ready outside the repo (the git-ignored
-  `.superpowers/p19/mergerfs-report-draft.md` of the worktree; kept elsewhere if the worktree goes).
+  `.superpowers/p19/mergerfs-report-draft.md` of the worktree; kept elsewhere if the worktree goes). Dropped at the user's
+  word, Tue 2026-12-08 13:57 (through chief, "Drop it (Recommended)"): mergerfs's master branch holds the fix since 2026-10-28
+  (its commit "fix: preserve source ownership in EXDEV symlink fallbacks", read by chief from the commits, not run), not yet
+  in a release (2.42.0 is the latest); the job vault's wait (round 0.55.9's Task 19) stays until a release after 2.42.0.
 - Q18, a folder whose metadata copy fails every time, beyond its extended attributes (P16 step 2, Task 18: when the
   failed copy leaves the folder's mode, owner or mtime different, every later comparison that meets it copies it again
   and makes a version that changes nothing, with its ERROR line, as 0.55.5 does): (a), accept it as built, a known
