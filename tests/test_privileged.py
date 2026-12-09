@@ -11,7 +11,7 @@ import pytest
 import reverberator as rv
 from tests.harness import JobPaths, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor
 from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS
-from tests.test_long_paths import name_lines, read, version_names, watched, write
+from tests.test_long_paths import cannot_store_line, name_lines, read, shown_failure, version_names, watched, write
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
 pytestmark = [
@@ -338,9 +338,9 @@ E1_PROBE_FILESYSTEMS = {**E1_FILESYSTEMS, 'ntfs-3g': (['mkfs.ntfs', '-F', '-f', 
 
 
 def test_the_vaults_answer_to_a_long_name_on_each_filesystem(tmp_path):
-	# FAILS: 0.55.8 has no VaultNames (AttributeError); on the branch a measurement: it asserts that each answer is refused, created, or a
-	# JobFailure naming its errno, and logs each; a filesystem whose tools the VM has but which is not made or mounted is logged, the others
-	# still asked, and fails the test at the end, as does ext4, f2fs, xfs or vfat with no answers
+	# FAILS: 0.55.8 has no VaultNames (AttributeError); on the branch a measurement: it asserts that each answer is refused (with its errno),
+	# created, or a JobFailure naming its errno, and logs each; a filesystem whose tools the VM has but which is not made or mounted is
+	# logged, the others still asked, and fails the test at the end, as does ext4, f2fs, xfs or vfat with no answers
 	answered, not_mounted = [], []
 	for filesystem, (mkfs, fstype, size_mib, options) in E1_PROBE_FILESYSTEMS.items():
 		missing = [tool for tool in [mkfs[0]] + (['mount.ntfs-3g'] if fstype == 'ntfs-3g' else []) if not shutil.which(tool)]
@@ -361,7 +361,9 @@ def test_the_vaults_answer_to_a_long_name_on_each_filesystem(tmp_path):
 			asked = dict(E1_PROBE_NAMES, **(E1_PROBE_COLON_NAMES if filesystem in E1_PROBE_COLON_REFUSED else {}))
 			for label, name in asked.items():
 				try:
-					answer = 'refused' if names.probe(name) else 'created'
+					# None, taken; else the errno of its refusal (too long, or, from round 0.55.9's Q60, a name it cannot store)
+					refusal = names.probe(name)
+					answer = 'created' if refusal is None else f'refused: {errno.errorcode[refusal]}'
 				except rv.JobFailure as failure:
 					cause = failure.__cause__
 					assert isinstance(cause, OSError) and cause.errno in errno.errorcode and str(failure).endswith(os.strerror(cause.errno)), failure
@@ -370,6 +372,80 @@ def test_the_vaults_answer_to_a_long_name_on_each_filesystem(tmp_path):
 			answered.append(filesystem)
 	assert not_mounted == [], f'not made or mounted: {not_mounted}'
 	assert [filesystem for filesystem in ('ext4', 'f2fs', 'xfs', 'vfat') if filesystem not in answered] == []
+
+
+# ---- round 0.55.9, Q60 (the user's answer, 2026-12-08, "Leave it out, warn (Recommended)"): names whose bytes are not UTF-8, backed up onto a
+# vault on NTFS, through ntfs3 and through ntfs-3g. The VM gate's, run first on the branch before Q60's build. Each step's outcome is printed
+# as a Q60 line, which the gate's log keeps, before it is asserted
+
+# a name of 8 bytes and one of 300 whose bytes are not UTF-8 (Latin-1's é), and a folder of such a name
+Q60_SHORT, Q60_LONG, Q60_FOLDER = os.fsdecode(b'caf\xe9.txt'), os.fsdecode(b'\xe9' * 300), os.fsdecode(b'd\xff')
+# what each NTFS driver answered a create of a 300-byte one in staging (the test VM's run of 2026-12-08)
+Q60_REFUSALS = {'ntfs3': errno.EINVAL, 'ntfs-3g': errno.EILSEQ}
+
+
+def q60(*parts):
+	print('Q60', *(rv.shown(part) for part in parts), file=sys.__stdout__, flush=True)
+
+
+@pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
+def test_q60_names_that_are_not_utf8_on_an_ntfs_vault(tmp_path, capsys, driver):
+	# FAILS: the branch before Q60's build asks nothing of the short name, so the first version fails at every attempt with a traceback ending
+	# OSError: [Errno 22] Invalid argument (ntfs3; 84, Invalid or incomplete multibyte or wide character, on ntfs-3g), the look at its copy's
+	# place in the version, or its rename into place (reasoned from the code and the drivers' answer to a create, not run). A 64 MiB NTFS image
+	# made by mkfs.ntfs, mounted through driver as the vault, the monitored folder on the VM's own disk, which takes any bytes: (a) a first
+	# version with a.txt, b/c.txt and the short name: V0 holds a.txt and b/c.txt, the short one left out with its line; (b) a batch creating
+	# the long name and a folder of such a name holding x, and changing a.txt and b/c.txt: the version holds both changes, the two left out,
+	# one line each; (c) a file created in that folder beside a change of a.txt: the version holds the change, the new file's line. Each line
+	# names the refusal the driver gives (EINVAL on ntfs3, EILSEQ on ntfs-3g). A step a vault on NTFS fails for another reason fails here, with
+	# its Q60 line naming the step and the error (as the daemon prints it)
+	mkfs, fstype, size_mib, options = E1_PROBE_FILESYSTEMS[driver]
+	lacking = [tool for tool in [mkfs[0]] + (['mount.ntfs-3g'] if fstype == 'ntfs-3g' else []) if not shutil.which(tool)]
+	if lacking:
+		q60(driver, f'not run: the VM has no {", ".join(lacking)}')
+		pytest.skip(f'needs {", ".join(lacking)}')
+	cause = cannot_store_line(Q60_REFUSALS[driver])
+	def step(label, call, *args):
+		try:
+			result = shown_failure(call, *args)
+		except AssertionError as failure:
+			q60(driver, label, 'failed:', str(failure))
+			raise
+		q60(driver, label, 'ran')
+		return result
+	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib, options) as vault_disk:
+		job = e1_job(str(tmp_path), vault_disk, 'q60')
+		q60(driver, 'vault PC_NAME_MAX', os.pathconf(vault_disk, 'PC_NAME_MAX'), 'monitored on', subprocess.run(['stat', '-f', '-c', '%T', job.monitor],
+			capture_output=True, text=True).stdout.strip())
+		at = lambda rel: os.path.join(job.monitor, rel)
+		# (a)
+		seed_monitor(job, {'a.txt': 'a', 'b/c.txt': 'c', Q60_SHORT: 's'})
+		capsys.readouterr()
+		step('(a) first version', run_backup, job)
+		lines = name_lines(capsys)
+		q60(driver, '(a)', version_names(job, 0), lines)
+		assert version_names(job, 0) == ['a.txt', 'b', 'b/c.txt'] and lines == {rv.shown(at(Q60_SHORT)): cause}
+		# (b)
+		write(at(Q60_LONG), 'l')
+		os.makedirs(at(Q60_FOLDER))
+		write(at(f'{Q60_FOLDER}/x'), 'x')
+		write(at('a.txt'), 'a2')
+		write(at('b/c.txt'), 'c2')
+		versions = step('(b) a batch', watched, job, ('create', at(Q60_LONG)), ('create', at(Q60_FOLDER) + '/'), ('create', at(f'{Q60_FOLDER}/x')),
+			('modify', at('a.txt')), ('modify', at('b/c.txt')))
+		lines = name_lines(capsys)
+		q60(driver, '(b)', len(versions), version_names(job, 1) if len(versions) == 2 else None, lines)
+		assert len(versions) == 2 and version_names(job, 1) == ['a.txt', 'b', 'b/c.txt']
+		assert read(os.path.join(versions[-1], 'a.txt')) == 'a2' and read(os.path.join(versions[-1], 'b', 'c.txt')) == 'c2'
+		assert lines == {rv.shown(at(Q60_LONG)): cause, rv.shown(at(Q60_FOLDER)): cause}
+		# (c)
+		write(at(f'{Q60_FOLDER}/new'), 'n')
+		write(at('a.txt'), 'a3')
+		versions = step('(c) a create in the folder', watched, job, ('create', at(f'{Q60_FOLDER}/new')), ('modify', at('a.txt')))
+		lines = name_lines(capsys)
+		q60(driver, '(c)', len(versions), lines)
+		assert len(versions) == 3 and read(os.path.join(versions[-1], 'a.txt')) == 'a3' and lines == {rv.shown(at(f'{Q60_FOLDER}/new')): cause}
+		q60(driver, 'passed')
 
 
 # ---- round 0.55.9, spec section 14 (Task 9): a monitored folder that is itself the mount point of a disk mounted outside fstab, with an N/A

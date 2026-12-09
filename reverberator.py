@@ -10230,7 +10230,7 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	comparison could not read, so it does not hold the matched time.
 	With name, the answer of VaultNames.refused() for an entry the name rule leaves out (spec 5), the line is that rule's, keyed
 	('name too long', path), whatever kept says: its text is true whether or not a version holds the entry, and its callers pass
-	kept False.
+	kept False. It ends NAME_REFUSED_END, or NAME_UNSTORED_END after a name the vault cannot store [Q60], where a shorter name would not do.
 
 	Examples:
 		>>> reported = set()
@@ -10244,12 +10244,14 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 		[ERROR] ... NOT BACKED UP: /m/f: a name in its path is longer than the limit of 100 the vault's filesystem reports; the vault keeps what it holds of it, ...
 		>>> sorted(reported, key=str), unreadable_reported(reported)
 		([('name too long', '/m/f'), ('too long', '/m/f'), ('too long', '/m/g')], False)
+		>>> report_path_too_long('job', '/m/h', reported, False, name="the vault's filesystem cannot store a name in its path (Invalid argument)")  # doctest: +ELLIPSIS
+		[ERROR] ... NOT BACKED UP: /m/h: the vault's filesystem cannot store a name in its path (Invalid argument); the vault keeps what it holds of it, and this version adds nothing of it; with a name the vault's filesystem can store, or on a vault whose filesystem takes it, ...
 	'''
 	if name is not None:
 		key = ('name too long', path)
 		if key not in reported:
 			reported.add(key)
-			job_log(job_name, f'NOT BACKED UP: {path}: {name}; {NAME_REFUSED_END}')
+			job_log(job_name, f'NOT BACKED UP: {path}: {name}; {NAME_UNSTORED_END if name.startswith(NAME_UNSTORED) else NAME_REFUSED_END}')
 		return
 	key = ('too long', path)
 	if key in reported:
@@ -10988,6 +10990,18 @@ def link_refused_by_vault(text:str, job_vault:str) -> bool:
 # not a version holds the entry
 NAME_REFUSED_END = ("the vault keeps what it holds of it, and this version adds nothing of it; with a shorter name, or on a vault whose "
 	"filesystem takes it, it is backed up at its next change or the next full comparison")
+# [Q60] the cause of the line of a name the vault's filesystem cannot store ( VaultNames.probe() answering one of NAME_UNSTORED_ERRORS ),
+# the error's words after it, and that line's end, as a shorter name would not do there
+NAME_UNSTORED = "the vault's filesystem cannot store a name in its path"
+NAME_UNSTORED_END = ("the vault keeps what it holds of it, and this version adds nothing of it; with a name the vault's filesystem can store, or "
+	"on a vault whose filesystem takes it, it is backed up at its next change or the next full comparison")
+# [Q60] what a create answers for a name the vault's filesystem cannot store, which VaultNames.probe() takes as its answer for the name: NTFS
+# answers so for a name whose bytes are not UTF-8, ntfs3 EINVAL and ntfs-3g EILSEQ, whatever its length, as do vfat (EINVAL) and exFAT (EILSEQ),
+# which also answer EINVAL for a character they refuse, a colon (the test VM, 2026-12-08)
+NAME_UNSTORED_ERRORS = (errno.EINVAL, errno.EILSEQ)
+# [Q60] a character os.fsdecode() gives for a byte of a name that is not UTF-8 (a lone surrogate, as storable_name() reads it): a name holding
+# one is asked of the vault off a pool ( VaultNames.refused() ), whatever its length
+UNDECODED_BYTE = re.compile('[\udc80-\udcff]')
 # [Q48] [Q55] a name of up to this many bytes is never past 255 UTF-16 units, the most ntfs3, hfsplus, jfs, exFAT and vfat hold (spec 5), so
 # off a pool no shorter name is asked of the vault ( VaultNames ), whatever limit it reports
 NAME_BYTES_WITHIN_UNITS = 255
@@ -11008,7 +11022,8 @@ class VaultNames:
 	vault itself (probe()) rather than refused by the limit. On a pool the limit refuses alone, with no probe, as there the probe's create
 	lands where the pool's create policy puts it, not where a held name is; none reported, no rule, as on 0.55.8. Off a pool the vault is
 	asked: past the limit where it reports 255 bytes or less [Q48], past NAME_BYTES_WITHIN_UNITS where it reports more or nothing [Q55], as
-	the limit a filesystem reports can be wrong either way. answers: the vault's answer for each name asked this batch (probe()).
+	the limit a filesystem reports can be wrong either way; and about a name whose bytes are not UTF-8, at any length, which NTFS cannot store
+	[Q60]. answers: the vault's answer for each name asked this batch (probe()).
 	'''
 	def __init__(self, job_vault:str, pooled:bool):
 		self.job_vault = job_vault
@@ -11033,9 +11048,11 @@ class VaultNames:
 		'''
 		None when the vault takes every name in rel, else the cause clause of the NOT BACKED UP line of the rule that refused it
 		( report_path_too_long()'s name ): the line's own words, computed here, where the rule is, so each door that logs says the same. Only
-		a name past threshold is looked at (vault_name_too_long(), one comparison for nearly every rel): on a pool it is refused by the limit;
-		off a pool each is asked of the vault on its own (probe()), in rel's order, and the first it refuses answers, by the limit where it
-		passes it, else by the vault's own refusal [Q48] [Q55].
+		a name past threshold is looked at (vault_name_too_long(), one comparison for nearly every rel), and off a pool one whose bytes are not
+		UTF-8 [Q60] (UNDECODED_BYTE; an ASCII rel, nearly every one, holds none, which str.isascii() reads from a flag): on a pool a long one is
+		refused by the limit; off a pool each is asked of the vault on its own (probe()), in rel's order, and the first it refuses answers: by
+		the limit where it was refused as too long and passes it, else by the vault's own refusal, too long [Q48] [Q55], or a name it cannot
+		store, with the error's words [Q60].
 
 		Examples:
 			>>> names = VaultNames(tempfile.gettempdir(), True)
@@ -11045,35 +11062,51 @@ class VaultNames:
 			>>> # off a pool, the vault's answer for each name past the threshold (given here, as a probe would have it): taken, refused past
 			>>> # the limit, refused within it
 			>>> names = VaultNames(tempfile.gettempdir(), False)
-			>>> names.limit, names.threshold, names.answers = 300, 255, {b'e' * 256: False, b'f' * 301: True, b'g' * 256: True}
+			>>> names.limit, names.threshold, names.answers = 300, 255, {b'e' * 256: None, b'f' * 301: errno.ENAMETOOLONG, b'g' * 256: errno.ENAMETOOLONG}
 			>>> names.refused('e' * 256 + '/x'), names.refused('f' * 301), names.refused('e' * 256 + '/' + 'g' * 256)
 			(None, "a name in its path is longer than the limit of 300 the vault's filesystem reports", "the vault's filesystem refused a name in its path (File name too long)")
+			>>> # and about a short name whose bytes are not UTF-8: one it cannot store, past the limit too, and one it takes; a valid UTF-8 name is not asked
+			>>> names.answers.update({b'caf\\xe9': errno.EINVAL, b'\\xe9' * 301: errno.EILSEQ, b'x\\xff': None})
+			>>> names.refused('d/' + os.fsdecode(b'caf\\xe9')), names.refused(os.fsdecode(b'\\xe9' * 301)), names.refused(os.fsdecode(b'x\\xff') + '/caf\\xe9')
+			("the vault's filesystem cannot store a name in its path (Invalid argument)", "the vault's filesystem cannot store a name in its path (Invalid or incomplete multibyte or wide character)", None)
+			>>> len(names.answers)
+			6
 		'''
-		if not vault_name_too_long(rel, self.threshold):
+		# [Q60] off a pool, whether rel holds a name whose bytes are not UTF-8
+		undecoded = self.asks and not rel.isascii() and UNDECODED_BYTE.search(rel) is not None
+		if not undecoded and not vault_name_too_long(rel, self.threshold):
 			return None
-		for name in os.fsencode(rel.rstrip('/')).split(b'/'):
-			if len(name) <= self.threshold:
+		for part in rel.rstrip('/').split('/'):
+			name = os.fsencode(part)
+			if len(name) <= self.threshold and not (undecoded and UNDECODED_BYTE.search(part)):
 				continue
-			# [Q48] [Q55] off a pool, the vault's own answer
-			if self.asks and not self.probe(name):
-				continue
+			answer = errno.ENAMETOOLONG
+			# [Q48] [Q55] [Q60] off a pool, the vault's own answer
+			if self.asks:
+				answer = self.probe(name)
+				if answer is None:
+					continue
+			if answer != errno.ENAMETOOLONG:
+				# [Q60] a name it cannot store
+				return f'{NAME_UNSTORED} ({os.strerror(answer)})'
 			if self.limit is not None and len(name) > self.limit:
 				return f"a name in its path is longer than the limit of {self.limit} the vault's filesystem reports"
 			# [Q48] [Q55] refused within the limit it reports, or with none reported
 			return f"the vault's filesystem refused a name in its path ({os.strerror(errno.ENAMETOOLONG)})"
 		return None
 
-	def probe(self, name:bytes) -> bool:
+	def probe(self, name:bytes) -> 'int | None':
 		'''
-		[Q48] [Q55] Whether the vault's filesystem refuses name, one name of a monitored path, as too long (ENAMETOOLONG), asked of it by doing,
-		as link_refused_by_vault() asks of a link (a lookup would not do: vfat answers ENOENT to an lstat of an absent name past its limit,
+		[Q48] [Q55] [Q60] Whether the vault's filesystem takes name, one name of a monitored path, asked of it by doing, as
+		link_refused_by_vault() asks of a link (a lookup would not do: vfat answers ENOENT to an lstat of an absent name past its limit,
 		and ENAMETOOLONG only to its create): a file of that name created, O_CREAT|O_EXCL, in a folder of its own made in the job vault's
-		staging folder (made when it is not there), then removed with its folder. The folder is made, and the name created and removed,
+		staging folder (made when it is not there), then removed with its folder. None when it is created; else the errno of the create's
+		refusal, ENAMETOOLONG (too long) or one of NAME_UNSTORED_ERRORS (EINVAL or EILSEQ: a name the vault cannot store, as NTFS answers for
+		bytes that are not UTF-8, or one holding a character it refuses). The folder is made, and the name created and removed,
 		through open handles of staging and of the folder (dir_fd), so the kernel is given the name alone: a job vault whose path with the
 		name's would pass Linux's 4,095 bytes never has that whole path's ENAMETOOLONG read as the vault's refusal. Each name is asked once a
 		batch: answers keeps the answer. Any other error of the create, or of the folders' mkdir or open, fails the attempt (JobFailure, not
-		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC, and EINVAL or EILSEQ (a name the vault
-		cannot encode, or holding a character it refuses) until E1 shows what the drivers answer. A removal that fails passes: a probe a cut
+		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC. A removal that fails passes: a probe a cut
 		or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a mkdir, a create, an
 		unlink and an rmdir in staging, per distinct such name a batch meets.
 		'''
@@ -11092,11 +11125,11 @@ class VaultNames:
 					try:
 						os.close(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder_fd))
 					except OSError as e:
-						if e.errno != errno.ENAMETOOLONG:
+						if e.errno != errno.ENAMETOOLONG and e.errno not in NAME_UNSTORED_ERRORS:
 							raise
-						refused = True
+						refused = e.errno
 					else:
-						refused = False
+						refused = None
 						with contextlib.suppress(OSError):
 							os.unlink(name, dir_fd=folder_fd)
 					finally:
@@ -14056,8 +14089,9 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 				except FileNotFoundError:
 					parent_real = False
 				except OSError as e:
-					if e.errno != errno.ENAMETOOLONG:
-						# a path past Linux's limit is one the length rule leaves out whole ( vault_path_too_long() ): nothing is there to look at
+					if e.errno != errno.ENAMETOOLONG and e.errno not in NAME_UNSTORED_ERRORS:
+						# a path past Linux's limit is one the length rule leaves out whole ( vault_path_too_long() ), and a name the vault's
+						# filesystem cannot store one the name rule leaves out whole ( VaultNames, [Q60] ): nothing is there to look at
 						backuperTeeLogToTl(path=version_path,error=True,message=f'Cannot look at {os.path.join(version_path, *parts[:depth])}: {e}')
 					parent_real = False
 					unlisted.append(scope)
@@ -14070,8 +14104,8 @@ def sweep_version_folder(manifest:VaultManifest, version_path:str, scopes:Touche
 				except FileNotFoundError:
 					is_dir = None
 				except OSError as e:
-					if e.errno != errno.ENAMETOOLONG:
-						# as above: a touched folder the rule leaves out
+					if e.errno != errno.ENAMETOOLONG and e.errno not in NAME_UNSTORED_ERRORS:
+						# as above: a touched folder a rule leaves out
 						backuperTeeLogToTl(path=version_path,error=True,message=f'Cannot look at {os.path.join(version_path, name)}: {e}')
 					is_dir = None
 					unlisted.append(scope)
@@ -16035,7 +16069,7 @@ class WrittenFolders:
 		disk that drops stops it with PoolNotReady). Each folder given the monitored one's times is kept in settled, as
 		( mtime_ns, its folder row ), for its row to record ( VaultManifest.set_folder_mtimes() ). Returns the rels whose
 		whole copy failed. writer is the version's TreeWriter, by default one on version_path. A look at the version that fails
-		otherwise than as an absence, a path past the limit or a folder on the way it cannot search is a VersionLookError, and a record in the version before that fails once it
+		otherwise than as an absence, a path past the limit, a name the vault cannot store or a folder on the way it cannot search is a VersionLookError, and a record in the version before that fails once it
 		has begun to change it (TreeWriter.unfold()'s exchange) a JobFailure: both fail the attempt, never logged as a folder's times
 		that failed, as the batch would commit what the look did not see, or an older version missing what the record moved. Any
 		other OSError of that record, before its exchange (its listing of the tree's folder failing partway through, or a look at an
@@ -16057,14 +16091,15 @@ class WrittenFolders:
 			for rel in reversed(unknown):
 				if known:
 					# nothing there (gone since), a path past the limit (one the length rule left out, or one a version already holds past it,
-					# spec 1), or a folder on the way the daemon cannot search (EACCES: the version's copy of a monitored folder whose mode shuts
-					# out a daemon not run as root, which could not write the times there either) is no real folder to give times, as before;
-					# a look that fails otherwise (EIO) is a VersionLookError (spec 7), which fails the attempt, never "not real"
+					# spec 1), a name the vault's filesystem cannot store (one the name rule left out, [Q60]: a touched folder of such a name, as
+					# an event in it names it), or a folder on the way the daemon cannot search (EACCES: the version's copy of a monitored folder
+					# whose mode shuts out a daemon not run as root, which could not write the times there either) is no real folder to give
+					# times, as before; a look that fails otherwise (EIO) is a VersionLookError (spec 7), which fails the attempt, never "not real"
 					path = os.path.join(version_path, rel)
 					try:
 						known = stat.S_ISDIR(os.lstat(path).st_mode)
 					except OSError as e:
-						if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG, errno.EACCES):
+						if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENAMETOOLONG, errno.EACCES) + NAME_UNSTORED_ERRORS:
 							raise VersionLookError(path, e) from e
 						known = False
 				real[rel] = known
