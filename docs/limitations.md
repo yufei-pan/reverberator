@@ -350,20 +350,20 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** while an inner mount stays paused, a folder stays unwatched (unreadable, or a failed watch),
   or a path a backup could not look at or list stays so, every batch keeps the vault's matched time where it was, so full
   comparisons read the xattrs of everything changed since then (slow, as before round 10) until the mount is back, the
-  folder is watched again (from 0.55.9, the watcher walks it again at the first backup after it reads), or the path is read
+  folder is watched again (from 0.55.9, the watcher walks it again at the first backup after it reads and its watch works), or the path is read
   again (a look before a backup finds it readable, a backup's comparison of a folder holding it reads it, or a full
   comparison does); on a mergerfs pool, for an inner mount that an empty copy of its folder on another disk keeps paused (a
   NOT BACKED UP line names the copy when the pool shows entries in it), until that copy is removed or given files of its
   own. Files written in an unwatched folder wait for the first backup after it reads and can be watched, and the scan that
-  follows, or the next full comparison. While the inotify watch limit holds, the first folder whose watch fails at that
-  limit (in name order) is listed whole at each backup and the others are not looked at, the watcher reading no events
-  meanwhile, so on a very large folder (hundreds of thousands of entries, or over NFS) the kernel's event queue can
+  follows, or the next full comparison. The watcher tries unwatched folders in turn: while the inotify watch limit holds, the
+  first one that reads but whose watch fails at that limit is listed whole at each backup and the ones after it are not
+  looked at, the watcher reading no events meanwhile, so on a very large folder (hundreds of thousands of entries, or over NFS) the kernel's event queue can
   overflow, which brings a full comparison. Nothing is lost while the path can be read again; a path unreadable for good (a
   file under a folder a daemon not running as root cannot search, a folder on a FUSE or NFS mount that refuses root) holds
-  the matched time for good, and what a backup could not read under it stays out of the versions (the vault keeps what it
+  the matched time for good, and what a backup could not read under it is not added to the versions (the vault keeps what it
   holds of it), each named by an UNREADABLE line (the file's, or that of the folder that could not be listed).
 - **Why:** the matched time claims the whole tree; a time per subtree would add parts for a cost-only case. An unwatched
-  folder is looked at again at each backup, not on a timer of the watcher's own, which would cost 1,440 looks a day (at
+  folder is looked at again at each backup (up to the first one whose watch fails, as above), not on a timer of the watcher's own, which would cost 1,440 looks a day (at
   60 s) for each folder unreadable for good on a tree that changes nothing; the look at each backup costs nothing on an
   idle tree while no Full Comparison Interval is set (with one, each interval's full comparison looks too).
 - **Revisit when:** a mount stays away for long; files missing from versions are traced to a folder left unwatched.
@@ -497,8 +497,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   tree compared (that attempt failing first where the new target is on another filesystem); until
   then a change made in the new target raises no event, and one made in the old target is read at the link, so from the
   new target. That comparison reads every entry's extended attributes, and so do each full comparison and each scan of
-  a folder after it (a folder it could not read, or an inner disk that was out, is read whole once it reads), restarts
-  included, until a full comparison with nothing held back has committed. While a path stays unreadable, or an inner
+  a folder after it (among them the scan of a folder it could not read, or of an inner disk that was out, once it reads),
+  restarts included, until a full comparison with nothing held back (no path left unreadable, no inner disk paused, no copy
+  left without all of its metadata) has committed. While a path stays unreadable, or an inner
   disk out, every full comparison (each start's too) and every scan of a folder reads all of them, one more read of each
   entry and of its copy in the vault. But a disk or a link's target swapped while reverberator is stopped, or in the
   wait between a failed attempt and its retry, is compared as at any start, by what changed since the vault last
@@ -518,8 +519,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   tests.
 - **Why:** such mounts are not known to reverberator without reading systemd units or autofs maps, and an N/A signature
   asks for no check of the filesystem at the path. What has the comparisons read every entry's extended attributes is
-  the matched time the vault already stores, set to 0 (the vault never matched the folder now at the path), no new
-  key; the job's next batch stores it, once the vault's disks are known to be there, so until then it is kept in
+  the matched time the vault already stores, set to 0 (the folder now at the path may not be the one the time was
+  recorded for), no new key; the job's next batch stores it once its waits and the pool guard have passed (the vault's
+  disks and the monitored folder's are there; with no version yet there is nothing to void), so until then it is kept in
   memory. A swap made while no watcher runs is seen by nothing, as a watch records what is there when it starts:
   telling it would need the last watch's record kept, in memory between attempts and on disk across a restart.
 - **Revisit when:** a host keeps a vault, or a monitored folder at its mount point, on such a disk or pool.
@@ -1385,7 +1387,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   follows a disk unmounted just as a backup's last flush runs (after its change list is placed), lazily while still in
   use, then a power cut before its last user lets it go and within that disk's writeback or checkpoint interval: the
   list's placement on that disk can be lost, so the version is missing until the job's next start places it. That flush
-  names the disk it could not flush in a WARNING (`Could not sync the folder of <list> to disk: <the pool's problem>`). A
+  names a disk it could not flush in a WARNING (`Could not sync the folder of <list> to disk: <the pool's problem>`; a disk
+  the pool lists, or has out of its list, not one that fstab mounts under a branch's folder, which the flush does not count
+  as not reached: narrowed 2026-12-09, pending chief's OK, the main session's wording from Task 16's review). A
   plain unmount writes the disk's data out itself (the kernel syncs a filesystem as its last mount goes: from memory, not
   run), and a disk taken out of the pool's list but still mounted is flushed. Reasoned from the code, not run.
 - **Why:** the two folder fsyncs after the commit that would close it cost two f2fs checkpoints and 37 KiB of the 455 KiB
@@ -1453,16 +1457,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** four flushes of the job vault's folder are not done again by the next attempt when they
   fail, as the write they were to make durable stands and the next attempt finds it done: the one after the job vault's
   file of inner mount points is written (the next commit finds the file holding the set and leaves it), the one after
-  the scan undoes a commit cut off before its list was placed when no newer version is left (current_version removed
+  the scan undoes a commit cut off before its list was placed when no committed version is left (current_version removed
   and the vault database's version forgotten, so the next scan finds no cut-off commit to undo), the one after the
   0.54 prune's secret is made (a warning, and the secret is used), and the one after a version's change list is placed
   (a warning: the version is committed, and the next attempt, finding it so, does not flush it again). Such a flush fails on an I/O error, or on a vault on
-  a mergerfs pool when the pool's own check, which the flush asks first, finds a disk out of its list, not mounted or
-  failed. The first fails its attempt and the second its scan, each with the error or the pool's text, and the third
-  and the fourth warn, so each is said; but a power cut soon after, within a disk's writeback or checkpoint interval, can
-  bring back a removed current_version link or the old set of inner mount points (which counts only with the vault
-  database lost too), or lose the secret's name, so a later prune names its temporary files under a new secret and a
-  temporary file a cut-off prune left stays a stray, as the secret's own warning says, or hide the new version until the
+  a mergerfs pool when the pool's own check, which the flush asks first, finds any problem (a disk out of its list, mounted
+  or not, a listed disk not mounted or failed, the pool mounted again during the step), but for the fourth, which raises
+  that problem only for a disk it could not flush. The first fails its attempt and the second its scan, each with the
+  error or the pool's text, and the third and the fourth warn, so each is said; but a power cut soon after, within a disk's
+  writeback or checkpoint interval, can bring back a removed current_version link or the old set of inner mount points
+  (which counts only with the vault database lost too), or lose the secret's name, so a later prune names its temporary
+  files under a new secret and a temporary file a cut-off prune left stays a stray, or hide the new version until the
   next start ("A power cut right after a backup hides its version until the next start"). Reasoned from the code, not run.
 - **Why:** none is a line to fix: each needs the flush redone where the next attempt finds the write standing, by state
   kept or a flush at every pass. The same as 0.55.8, which did not redo them either; round 0.55.9 made the flush ask the
@@ -1887,7 +1892,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### The watcher's retry ends its take at any failed watch, not only at the watch limit
 
 - **Kind:** deferred.
-- **What the operator sees:** at each backup the watcher looks again at each folder it left unwatched, in name order
+- **What the operator sees:** at each backup the watcher looks again at each folder it left unwatched, in turn
   (`retry_unwatched()`), and ends the take at the first folder that reads but whose own watch fails. The README says the
   tries end at the inotify watch limit (ENOSPC); the code ends them at any failed watch. A readable folder whose
   `add_watch` is refused for good (an LSM's EACCES, say) is then listed whole at every take, and every unwatched folder that
