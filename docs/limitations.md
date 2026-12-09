@@ -1108,8 +1108,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the log at each attempt of the batch, before its commit (`Reused <n> files, <size>, from <version> by hard links in
   place of copies: ...`). An unchanged move linked so costs about 0.1 MB on the real daemon (102,400 to 106,496 bytes for a 100
   MB folder of 1,000 files, 4 KiB for a 100 MB file, where 0.55.7's copy took 102.5 MB and 100 MB), and with a size limit
-  the estimate charges nothing for its files, so it prunes nothing for them. Still copied, with no line: an entry renamed in the move (`mv big new/other`); two entries of
-  one name deleted in one batch; an entry moved or copied out of a folder the same batch deletes
+  the estimate charges nothing for its files, so it prunes nothing for them. On a vault kept on the monitored tree's own
+  filesystem where that filesystem clones (XFS with reflink, btrfs), such a file is read in full, both copies, before its
+  link, where a copy would be a clone of a few milliseconds that writes no data (a 1 GiB file in 3 ms, measured in round
+  0.55.8; cloning there in place of the read is not built): a 1 GiB file took 1.93 s right after a boot (about 1.1 GB/s
+  over the two files read) and 0.24 s, then 0.06 s, from the page cache (run in the test VM, 2026-12-08, on XFS with
+  reflink, the vault's copy sharing the tree file's extents); the link itself writes no data. Still copied, with no line:
+  an entry renamed in the move (`mv big new/other`); two entries of one name deleted in one batch; an entry moved or copied
+  out of a folder the same batch deletes
   (`mkdir n; mv a/big n/; rm -r a`); a file changed in the move's batch (its contents, mode, owner, group, mtime or an
   extended attribute); a file made in the batch and then moved, unless it is the same as the file the rule above finds
   (`cp -p big tmp; rm big; mv tmp n/big` links it); a tree deleted and unpacked again at its own place (each file copied
@@ -1131,7 +1137,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   vault.
 - **Approved:** 2026-11-07, "Drop the feature (Recommended)": 0.55.1 ships with every move into a new folder copied, as on
   0.55, and the no-copy move gets its own design later. Narrowed to what the link cannot cover: 2026-11-26, "Build it
-  (Recommended)".
+  (Recommended)". The full read before a link on a cloning filesystem: chief's decision, 2026-12-07 (Q44 (a)).
 
 ### A batch whose only changes are left out can still commit a version
 
