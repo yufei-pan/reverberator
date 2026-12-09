@@ -125,10 +125,10 @@ round's VM tests on 0.55.8, the measurements and probes; its findings fixed: the
 58f3d0b..0fe5baf) done. What the VM session found, since: a pool prune's removal failing after a look at the version: a staged folder on
 a pool is removed on each of the pool's disks (618b333, after a design check; run in the test VM, reviewed: approved, minor points left);
 Q60, a name the vault cannot encode (the user's answer 2026-12-08: Closed): built 88fadb7..5913a03, its pool side rebuilt by the pool's
-disks' filesystem types, with no write on any disk (3158b6d, 7f0fcca, after a design check, the agent rules' step back; its review next,
-and Q61 below for the user); a vault pool whose database is on a disk out of its list at the daemon's first look gets a second database
+disks' filesystem types, with no write on any disk (3158b6d, 7f0fcca, after a design check, the agent rules' step back; reviewed:
+approved, minor points left; Q61 below for the user); a vault pool whose database is on a disk out of its list at the daemon's first look gets a second database
 (run in the test VM; as on 0.55.8; for the final review); the docs from the runs, reviewed and fixed twice (67133e4..315cc87). Next: the
-Q60 pool build's review, the VM run of the Q60 tests, one fix round of the open minor points, then the final review and its one wave; Q48, Q55 and
+VM run of the Q60 tests, one fix round of the open minor points, then the final review and its one wave; Q48, Q55 and
 Q56 are answered by the user (2026-12-07, each (a): Closed), so the release waits on no question (the plan builds their recommended
 options, marked); Q58 and Q59 are decided (Closed). It is built from the merged 0.55.8 on a branch of its own. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
