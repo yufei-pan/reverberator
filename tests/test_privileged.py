@@ -657,17 +657,21 @@ class MonitoredMount:
 	def close(self):
 		# each step tried whatever the one before it did, so a failed one leaves no more behind than its own part. lazily: a pool's
 		# mergerfs, detached with a file still open, lets its disks go only once it has ended
+		def attempt(what, call):
+			# a step that fails says so in a q41 line and leaves the rest to be tried: a missing command (FileNotFoundError) fails as a nonzero exit does
+			try:
+				call()
+			except (OSError, subprocess.CalledProcessError) as e:
+				q41(self.kind, 'close: the', what, 'failed:', repr(e))
 		if self.fingerprint() is not None:
-			with contextlib.suppress(subprocess.CalledProcessError):
-				self.unmount(lazy=True)
+			attempt('lazy unmount', lambda: self.unmount(lazy=True))
 		for disk in self.disks:
-			subprocess.run(['umount', '-l', disk], check=False)
+			attempt(f'lazy unmount of {disk}', lambda disk=disk: subprocess.run(['umount', '-l', disk], check=False))
 		if self.device is not None:
 			# a device still held by a lazy unmount is detached once the last user lets it go
-			subprocess.run(['losetup', '-d', self.device], check=False)
+			attempt('detach of the loop device', lambda: subprocess.run(['losetup', '-d', self.device], check=False))
 		for image in self.images:
-			with contextlib.suppress(FileNotFoundError):
-				os.remove(image)
+			attempt(f'removal of {image}', lambda image=image: os.path.lexists(image) and os.remove(image))
 
 
 def mount_point_job(base, monitor):

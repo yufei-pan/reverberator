@@ -2411,6 +2411,9 @@ def test_an_overflow_after_a_link_pointed_elsewhere_has_the_next_comparison_read
 		monkeypatch.setattr(rv.inotify_simple.INotify, 'read', read_then_overflow)
 		wait_until(lambda: ended and ended[-1], message='no full comparison after the overflow committed')
 		assert not armed[0] and run.watcher_said('Watching the tree again after the overflow')
+		# the first comparison to end can be the overflow's own full_scan, taken before the new watch's note, which cuts the attributes off:
+		# the one the note brings reads them, so what is waited for is the version that holds B's x's attribute, as the assert below needs
+		wait_until(lambda: _attribute(os.path.join(committed_versions(job)[-1], 'x')) == b'b', timeout=15, message="the version lacks B's x's attribute")
 		version = committed_versions(job)[-1]
 		assert not os.path.lexists(os.path.join(version, 'late.txt'))
 		assert _attribute(os.path.join(version, 'x')) == b'b', "the version lacks B's x's attribute: the comparison after the overflow cut it off"

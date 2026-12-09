@@ -440,7 +440,7 @@ def too_long(job_vault, n, error):
 	assert len(os.fsencode(database)) == n
 	return (f"the job vault's path is too long for SQLite: the vault database {database} is {n} bytes, past the 504 SQLite opens ({error}); it "
 		f"opens once the job vault's real path is at least {n - 504} bytes shorter (a link to the vault does not shorten it, as SQLite follows "
-		"links: move the vault, or rename a folder above it, and point the job's Vault Path at its new place)")
+		"links: move the vault, or rename a folder above it, then point the job's Vault Path at its new place and restart reverberator)")
 
 
 @pytest.mark.unit

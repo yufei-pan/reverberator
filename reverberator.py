@@ -12236,7 +12236,7 @@ def sqlite_path_too_long(database:str, error) -> 'str | None':
 		return None
 	return (f"the job vault's path is too long for SQLite: the vault database {real} is {length} bytes, past the {SQLITE_PATH_LIMIT} SQLite opens "
 		f"({error}); it opens once the job vault's real path is at least {length - SQLITE_PATH_LIMIT} bytes shorter (a link to the vault does not "
-		"shorten it, as SQLite follows links: move the vault, or rename a folder above it, and point the job's Vault Path at its new place)")
+		"shorten it, as SQLite follows links: move the vault, or rename a folder above it, then point the job's Vault Path at its new place and restart reverberator)")
 
 def parse_matched(value:str) -> tuple:
 	'''
@@ -21539,10 +21539,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	before. The marker also says "made" when a restore made the target, for that. Any other folder restore run while the vault
 	may be incomplete is held too, once its sync succeeded and its marker was rewritten saying so, failures or not
 	(report.held_for_vault): nothing is handed over, as the walk may not have met entries whose only copy is on a disk out of the
-	vault's view, and a run again at a target handed over is refused (it exists); a run again once that is fixed goes on,
+	vault's view, and a run again at a target handed over is refused (it exists, but for --in-place below the job's root, which moves it aside); a run again once that is fixed goes on,
 	keeping what is there (already_restored()) and copying what this run did not meet, and --accept keeps it as it is. The
 	whole job restored in place is held so too: its monitored path stays 0700, holding the marker, until the run again.
-	However the restore ends, no partial file is left in target, nor beside a file target, short of a kill and of a copy that outlives
+	However the restore ends, no partial file is left in target, nor beside a file target, short of a kill, a crash or a power cut, and of a copy that outlives
 	stop_copies()'s wait (a cp stuck in uninterruptible I/O: it is named in an error line, left to finish on its own, and then
 	leaves its partial file, which nothing removes): a RESTORE_STOP_SIGNALS signal stops it, as a KeyboardInterrupt, once its copies can be stopped.
 	The caller holds the restore lock: no batch changes the vault, so nothing is read twice.
@@ -21793,7 +21793,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			return
 		if report.vault_incomplete:
 			# not a recopy (held above): the walk may not have met what a disk out of the vault's view holds, and a run again at a
-			# target handed over is refused (it exists). the marker, saying its copies are synced, stays with the private target, so a
+			# target handed over is refused (it exists, but for --in-place below the job's root, which moves it aside). the marker, saying its copies are synced, stays with the private target, so a
 			# run again once that is fixed keeps what is there and copies what this run did not meet
 			report.held_for_vault = True
 			report.left_private = True
@@ -21819,7 +21819,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		raise
 	finally:
 		try:
-			# however the restore ends, no copy is left writing into target, nor a partial file in it, nor beside a file target, short of a copy
+			# however the restore ends, no copy is left writing into target, nor a partial file in it, nor beside a file target, short of a kill, a crash, a power cut or a copy
 			# that outlives stop_copies()'s wait (named in its error line, and its partial file left): folders is not empty once a folder target is claimed, before any copy, and a file target's partial file, in
 			# its folder, is removed by its path
 			stop_copies(mcae, pending, target, discard_path=target if folders else None)
