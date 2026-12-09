@@ -28,20 +28,22 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   every program on the pool ENOTCONN until it is mounted again, which loses a runtime setting; under `rename-exdev` the source is
   left in `.mergerfs_rename_exdev/` on its disk. So the job vault's wait holds the job while a mode is set where mergerfs applies
   it, with the `setfattr` that sets it back; one set during a backup still aborts the pool.
-- `category.create` reads one policy name while the category's functions share it, and a list when they were set apart, which
-  the job vault's wait reads as a policy that may keep paths; each exdev option takes a new value at runtime through
-  `setfattr`; a remount goes back to the mount options.
+- `category.create` reads one policy name while the category's functions share it, and a list when they were set apart (a
+  pool mounted with `category.create=pfrd,func.create=epmfs` read `epmfs,pfrd`, and a link across its disks with
+  `link-exdev` at a symlink mode aborted it, run on 2.42.0), which is none of the policies the job vault's wait knows to
+  keep no path, so it waits; each exdev option takes a new value at runtime through `setfattr`; a remount goes back to
+  the mount options.
 - Under a create policy that keeps paths, with `ignorepponrename` false, a link or rename into a folder that the source's disk
   lacks answers EXDEV (its docs), which the writer copies over; a move between the disks then stores its bytes twice until the
   version before is pruned. With `ignorepponrename` true they take the way that keeps no path and succeed (run on 2.42.0 under
-  epmfs, with `link-exdev` at a symlink mode: a link across the disks and a rename into a folder only the other disk held made
-  real files there).
+  epmfs, with `link-exdev`, and with `rename-exdev`, at a symlink mode: a link across the disks, and a rename of a file and
+  of a folder into a folder only the other disk held, made real entries on the source's disk, the folder made there too).
 - A directory's fsync (fsyncdir) answers ENOSYS, so a folder's flush is made on each branch the pool lists that holds it, and
   on each disk out of the list that is still mounted (`fsync_vault_folder()`).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
 - The pool's name limit is that of the disk holding a name (a look, link, rename or unlink of a name on that disk, as run under
-  pfrd and epmfs); the pool reports its disks' smallest.
+  pfrd and epmfs); the pool reports its disks' smallest that is not 0.
 - The kernel caches a name and its attributes for the pool's `cache.entry` and `cache.attr` times (1 s by default), so a name gone
   from a disk can still show; a look that must be fresh asks with a statx that the kernel takes to the filesystem.
 - Without the forget command (a mergerfs before it), a power cut can leave a wrong folder time (docs/limitations.md, "A mergerfs
@@ -54,15 +56,15 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   File with `GitIgnoreSpec.from_lines()`, git's own reading of a gitignore file; a pattern it accepts can still fail as a
   regex (the reversed range of `[z-a]`), which `SkipList` turns into an invalid pattern.
 - **xxhash** (`>=3.5.0`, run on 3.8.1): the usual binding of xxHash, a fast hash that is not cryptographic (a C extension,
-  so it needs a wheel for the platform or a compiler). `hash_file()` and `tail_digest()` keep each copy's xxh64, of its
-  last 64 KiB or of the whole file, in the vault database as 16 hex digits, and `SkipList` fingerprints its patterns with
-  it: another hash would make every stored one differ.
+  so it needs a wheel for the platform or a compiler). `hash_file()` and `tail_digest()` keep each copy's xxh64 of its
+  last 64 KiB in the vault database as 16 hex digits (`hash_file()`'s whole-file mode serves its doctest only), and
+  `SkipList` fingerprints its patterns with it: another hash would make every stored one differ.
 - **pytest** and **pytest-xdist** (the `test` extra, `>=7` and `>=3`; run on 9.1.1 and 3.8.0): the tests only, never
   shipped; the suite runs in parallel (`-n auto`), with the doctests of reverberator.py (`--doctest-modules`).
 
 ## inotify-simple
 
-A ctypes wrapper of the kernel's inotify calls, under 100 lines (`inotify_simple.py`). `>=1.3.5`; run on 2.0.1.
+A ctypes wrapper of the kernel's inotify calls, about 200 lines (`inotify_simple.py`). `>=1.3.5`; run on 2.0.1.
 
 **What we use.** `INotify()`, one instance for each job's watcher, closed with it; `add_watch()` (with
 `flags.ONLYDIR | flags.DONT_FOLLOW` for a folder watched without following a link) and `rm_watch()`; `read(timeout=)`,
@@ -94,10 +96,10 @@ Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=
 - `pretty_format_table()`, for debug lines only.
 
 **Quirks and pitfalls.**
-- A running command has a thread of its own, which polls the process with a sleep that doubles from 100 ns to about
-  1.6 ms, so a command costs some 600 wakeups a second for as long as it runs; and two more threads that read its stdout
-  and stderr a byte at a time into lists of lines (UTF-8, backslashreplace), kept in memory with its task until the
-  executor's `cleanup()`.
+- A running command is polled with a sleep that doubles from 100 ns to about 1.6 ms, so it costs some 600 wakeups a
+  second for as long as it runs: in a thread of its own under `AsyncExecutor` (or among several run at once), and in the
+  caller's thread for a single `run_command()`. Two more threads read its stdout and stderr a byte at a time into lists
+  of lines (UTF-8, backslashreplace), kept in memory with its task until the executor's `cleanup()`.
 - `timeout` is an inactivity timeout (no new line of output for that many seconds), not a bound on the run, and 0, the
   default, turns it off: `cp` and `rm` print nothing while they work, so they run with none, and `df`, `lsblk` and
   `sysctl` get one. A command timed out or stopped gets SIGINT, then SIGTERM 10 ms later, then SIGKILL a second after
@@ -131,20 +133,22 @@ until `main()` makes the daemon's, writes no file.
   the kernel had not written yet).
 - `info()` and `error()` write to the log file only; the `tee` methods also print, unless `--quiet`. A line the journal,
   and an alert reading it, must see goes through a `tee` method.
-- It prints a line's text and its line break as two writes, so lines from two threads can meet mid-line: `LockedLogger`
-  holds one lock around every call.
+- It prints a line with its line break in one write (6.44's `printWithColor()`), so lines from two threads do not meet
+  mid-line; `LockedLogger` holds one lock around every call all the same.
 - Day folders older than `deleteLogAfterYears` are deleted at the start and after each midnight, by a thread of its own
   that is not a daemon thread (the interpreter's exit waits for it); compressing old ones is off (0).
 - A log folder it cannot make falls back to a private folder under the system's temp folder, then to stderr.
 
 ## tsvz
 
-Reads and appends tabular text files, separated by tabs, commas or NULs (`TSVZ.py`). `>=3.39`; run on 3.39.
+Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (`TSVZ.py`). `>=3.39`; run on 3.39.
 
 **What we use.**
 - `readTabularFile()` for the rule file, with `correctColumnNum`, so a rule file of an older release with fewer columns
   reads (`rule_file_header()` hands it that file's own header), and `openFileAsCompressed()` to read the rule file's first
-  line and its whole text again: a rule file named `.gz`, `.xz`, `.bz2` or `.zst` is read through that compressor.
+  line and its whole text again: a rule file named `.gz`, `.xz` or `.bz2` is read through that compressor, and one named
+  `.zst` only on Python 3.14 and later (`compression.zstd`): before it tsvz logs that it cannot open the file with zstd
+  and reads its compressed bytes as they are.
 - `appendLinesTabularFile()` for each version's change list (`.modified_contents.nsv`, `prepare_change_list()`) and the
   journal (`--journal`), and `appendTabularFile()` for one journal row.
 
