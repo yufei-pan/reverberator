@@ -2082,7 +2082,7 @@ def test_commands_with_a_disk_out_of_a_real_pools_list(run_reverberator, tmp_pat
 		assert sorted(name for name in os.listdir(target) if name != rv.RESTORE_MARKER_NAME) == [f'f{i:02}.txt' for i in range(10)]
 		assert out.splitlines()[-1] == (f'The vault may be incomplete: {problem}. So entries this run did not meet may be missing: run the same '
 			f'restore again once that is fixed, which goes on from here, or again with --accept to keep the result as it is. '
-			f'{rv.unfinished_note(target)}')
+			f'{rv.unfinished_note(target)}. {rv.held_way_out(target, True, number)}')
 		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
 		assert sorted(rv.read_pool_branches(job.vault)) == sorted([a, b])
 		wait_until(lambda: os.path.lexists(os.path.join(newest, on_b[5])), timeout=10, message='the pool does not show what b holds again')

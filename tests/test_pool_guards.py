@@ -13,6 +13,7 @@ import stat
 import threading
 import time
 from collections import OrderedDict
+from types import SimpleNamespace
 import pytest
 import reverberator as rv
 from tests.harness import (committed_versions, event_entry, latest_version, seed_monitor, wait_for_committed_count,
@@ -713,7 +714,7 @@ def test_a_held_recopy_with_a_disk_out_names_the_left_text(job, fake_pool, monke
 	assert code == rv.EXIT_COMMAND_FAILED and err.count(f'Warning: {problem}: {job.job_vault} may be incomplete') == 1, (stdout, err)
 	assert stdout.splitlines()[-1] == (f'What {target} holds is not known to be on disk, and the vault may be incomplete: {problem}. So '
 		f'entries this run did not meet may be missing: run the same restore again once that is fixed, which copies everything again. '
-		f'{rv.unfinished_note(target)}')
+		f'{rv.unfinished_note(target)}. {rv.held_way_out(target, True, 0)}')
 	assert marker_of(target).get('recopy') == 'cut' and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
 	assert rv.POOL_BRANCHES is None
 	fake_pool.come_back(job.vault, b)
@@ -761,13 +762,13 @@ def test_history_reads_the_daemons_record_in_its_own_state_dir(job, fake_pool, m
 # ---- spec 4 (round 0.55.9, Task 18): a folder restore run while the vault may be incomplete keeps its marker, its copies synced, and its
 # target private, and finishes when run again once that is fixed
 
-def held_line(problem, target, failed=0, accept=True):
-	'''The last line of a folder restore held as the vault may be incomplete (RestoreReport.summary()).'''
+def held_line(problem, target, failed=0, accept=True, made=True):
+	'''The last line of a folder restore held as the vault may be incomplete (RestoreReport.summary()), of V0, its target made by the restore or not.'''
 	line = (f'The vault may be incomplete: {problem}. So entries this run did not meet may be missing: run the same restore again once that '
 		'is fixed, which goes on from here')
 	if accept:
 		line += ', or again with --accept to keep the result as it is'
-	return (f'{failed} failed. ' if failed else '') + f'{line}. {rv.unfinished_note(target)}'
+	return (f'{failed} failed. ' if failed else '') + f'{line}. {rv.unfinished_note(target)}. {rv.held_way_out(target, made, 0)}'
 
 
 def b_out_of_the_list(job, fake_pool, monkeypatch):
@@ -862,7 +863,7 @@ def a_held_report(problem, target, moved, unsynced=False):
 	'''The report of a folder restore held as the vault may be incomplete (RestoreReport.held_for_vault), its target then found moved by a look (moved).'''
 	report = rv.RestoreReport(vault_incomplete=problem)
 	report.target, report.marker, report.held_for_vault, report.moved, report.left_private = target, {}, True, moved, True
-	report.record = (unsynced, None)
+	report.record, report.version, report.made = (unsynced, None), SimpleNamespace(number=0), True
 	return report
 
 
@@ -878,10 +879,10 @@ def test_a_held_summary_of_a_target_a_look_found_moved_keeps_both_notes(moved, b
 	last = a_held_report(problem, target, moved, unsynced).summary().splitlines()[-1]
 	if unsynced:
 		assert last == (f'What {target} holds is not known to be on disk, and the vault may be incomplete: {problem}. So entries this run did not '
-			f'meet may be missing: run the same restore again once that is fixed and {target} {back}, which copies everything again. {rv.unfinished_note(target)}')
+			f'meet may be missing: run the same restore again once that is fixed and {target} {back}, which copies everything again. {rv.unfinished_note(target)}. {rv.held_way_out(target, True, 0)}')
 	else:
 		assert last == (f'The vault may be incomplete: {problem}. So entries this run did not meet may be missing: run the same restore again once '
-			f'that is fixed and {target} {back}, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}')
+			f'that is fixed and {target} {back}, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}. {rv.held_way_out(target, True, 0)}')
 
 
 def test_a_dangling_chain_with_a_disk_out_keeps_the_marker(job, fake_pool, monkeypatch, tmp_path, capsys):
@@ -977,7 +978,7 @@ def test_a_whole_job_restored_in_place_with_a_disk_out_of_the_list_is_held(job, 
 	warning = f'Warning: {problem}: {job.job_vault} may be incomplete'
 	assert passed == ['proj/sub/b.txt']
 	assert code == rv.EXIT_COMMAND_FAILED and err.count(warning) == 1 and 'Restoring the whole job into ' in err, (stdout, err)
-	assert 'FAILED' not in stdout and stdout.splitlines()[-1] == held_line(problem, root)
+	assert 'FAILED' not in stdout and stdout.splitlines()[-1] == held_line(problem, root, made=False)
 	assert os.path.isfile(os.path.join(root, rv.RESTORE_MARKER_NAME)) and marker_synced(root)
 	assert stat.S_IMODE(os.lstat(root).st_mode) == 0o700
 	assert not os.path.lexists(os.path.join(root, 'proj', 'sub', 'b.txt'))

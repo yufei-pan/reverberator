@@ -456,8 +456,8 @@ def test_a_refused_link_under_a_folder_the_version_has_no_row_of_commits_the_fol
 
 
 # ---- round 0.55.9, Q60's fix round (the main session's ruling, 2026-12-08): a symlink whose text holds a byte that is not UTF-8, on a vault whose
-# filesystem cannot store one (NTFS keeps a link's text in UTF-16, as it keeps a name: EINVAL on ntfs3 and EILSEQ on ntfs-3g, reasoned from the
-# drivers, not run), is left out with its own NOT BACKED UP line, as a link the vault cannot hold by its length is (the user's 2026-11-09 pick,
+# filesystem cannot store one (NTFS keeps a link's text in UTF-16, as it keeps a name: EINVAL on ntfs3 and EILSEQ on ntfs-3g, run in the test VM
+# on 2026-12-09), is left out with its own NOT BACKED UP line, as a link the vault cannot hold by its length is (the user's 2026-11-09 pick,
 # "Accept: leave it out, warn (Recommended)"), and the job goes on. cp's and the check's probe's refusals are made here, as the tests above make
 # the refusals of a link too long
 

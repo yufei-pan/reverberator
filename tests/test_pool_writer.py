@@ -2008,7 +2008,7 @@ def test_a_conversion_right_after_a_cut_ones_leftover_tree_makes_its_tree_at_tha
 	# FAILS on 5913a03 (the test VM, 2026-12-08, 3 runs of 3), at forgets == []: its materialize_version() wrote the pool's forget. The
 	# cached-name part is a pin, which 5913a03 passes: a cut conversion left its tree, m, in staging, and it was looked at through the pool; the
 	# next conversion removes it on the disks (empty_staging(), remove_staged()) and makes m again through the pool at once, within the pool's
-	# cache time of that look, while the kernel may still hold m as there: the folder is made (a kernel from 5.15 on asks the pool again before
+	# cache time of that look, while the kernel may still hold m as there: the folder is made (reasoned, not checked here: a kernel from 5.15 on asks the pool again before
 	# an exclusive create), the conversion goes through, and staging ends empty, with no line and no forget written
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job_vault = os.path.join(pool.vault, 'job')
@@ -2063,9 +2063,9 @@ def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkey
 	# part of it (recheck_moved_folder()) has that part removed through the pool in the same batch (delete_path(), TreeWriter.remove_queued()),
 	# right after TreeWriter.rename() moved it there through the pool. The record of the move read each folder of it first (copy_file_meta()'s
 	# stat, after the hand-over), so the kernel might hold their numbers from before the move's rename for the pool's cache time, and the part
-	# holds a 12-deep chain: an rm through the pool would stop on its way back out (rm: fts_read failed), failing the attempt. It does not: a
-	# read after the rename refreshes the numbers, as the hand-over pin's does. The move is checked to be a rename here (the "Moved" line, and
-	# no "Not renaming" warning, which a failed rename's copy fallback logs at warning level, which errors == [] cannot see), so a pass means
+	# holds a 12-deep chain: an rm through the pool would stop on its way back out (rm: fts_read failed), failing the attempt. It does not (the run shows only that the
+	# removal passes; reasoned why: a read after the rename refreshes the numbers, as the hand-over pin's does). The move is checked to be a rename here (the "Moved" line, and
+	# no "Not renaming" warning, which a failed rename's copy fallback logs, at warning level for a rename that fails or answers EXDEV, which errors == [] cannot see, and at error level for a folder the version has none of), so a pass means
 	# the removal ran after a rename, not after a copy
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job = create_job(pool.root)

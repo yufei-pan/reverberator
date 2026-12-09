@@ -8690,7 +8690,7 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None, pooled:bool = Tru
 	pruned, there under its own name 22 bytes longer than in the version, goes too, as rm reaches an entry past the limit on a disk
 	through its folder handles, where mergerfs, making each call with the whole path, could not. pooled: whether job_vault is on a pool, as
 	the caller's guard has it (PoolGuard.covers()), passed on to remove_staged(): off a pool no leftover reads the mount table. The default
-	is True, for a caller with no guard (the conversion, once for each version).
+	is True, for a caller with no guard (the conversion: materialize_version() empties staging twice for each version it builds, before the build and after the swap).
 	'''
 	staging = staging_path(job_vault)
 	try:
@@ -10700,7 +10700,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   newest_path, and for a delete, a move's source's among them, in the one it writes, one number after, where its removal
 	   reaches the entry now; and a pool's surplus: length_rule_bytes()), with no syscall for an entry (on a pool one realpath of
 	   the vault for each of the two counts; a move asks the manifest
-	   once, tracks(), and a source past the limit whose target is gone one lstat; off a pool a name the name rule asks the vault
+	   once, tracks(), and, on a pool, once more for a source the name rule would refuse (refused()'s held; a delete of such a name asks
+	   once), and a source past the limit whose target is gone one lstat; off a pool a name the name rule asks the vault
 	   about costs its probe, once a batch, VaultNames.probe(), and on a pool the batch's first name whose bytes are not UTF-8 one read
 	   of the mount table, VaultNames.unstoring()), on the entries the replay takes: what a folder create above an entry copies
 	   is pruned as the replay prunes it (prune_entries_covered_by_dir_creates()), so a folder left out is one line, not one
@@ -10726,7 +10727,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   folder that changes nothing (spec 9, p2e), which drops out with no line: its row is there and the entry is what the row
 	   says, as a full comparison compares them (its times, and a file's tail, included), its extended attributes are those of
 	   its place in newest_path, and that place still holds what the row says, one lstat of it (vault_copy_matches(): a file's
-	   size, mtime, mode and owner, a folder's mode and owner), so a copy a fault left otherwise is copied or synced again. An
+	   size, mtime, mode and owner, a folder's mode and owner), so a copy a fault left otherwise (in those, never in its bytes, which no look at the copy reads) is copied or synced again. An
 	   OSError of that compare is a change, never the file's UNREADABLE line. A link's attrib is not compared, and goes on to
 	   pass 3, where a link newest_path holds is a change: its row holds no size and no mtime, and its compare reads no time, so a
 	   touch -h would else drop out and its times reach no version. A folder's create or modify (a move out and
@@ -11095,8 +11096,9 @@ NAME_UNSTORED_ERRORS = (errno.EINVAL, errno.EILSEQ)
 # UTF-16: on a mergerfs pool with a disk of one of these at the job vault's place, such a name is left out ( VaultNames.unstoring() ), with no
 # write on any disk to ask. ntfs3 answered EINVAL and ntfs-3g EILSEQ to the create of one (the test VM, 2026-12-08: for a name of 8 bytes, the
 # Q60 test's step (a), and of 300, E1's probe); an ntfs-3g mount shows as fuseblk, with no subtype (run in the test VM on 2026-12-09: the pool's
-# Q60 test asserts it, and passed), and fuseblk is the type of any FUSE mount from a block device (reasoned, not run), so a fuseblk disk
-# counts, whatever it holds. Not listed: vfat and exFAT, which hold no symlinks, so no vault's disk is
+# Q60 test asserts it, and passed), and fuseblk is the type a FUSE mount from a block device shows when it sets no subtype (reasoned, not
+# run; one that sets a subtype may show as fuseblk.<subtype>, which is not in the list: from memory of the kernel's show_type(), not
+# checked), so a fuseblk disk counts, whatever it holds. Not listed: vfat and exFAT, which hold no symlinks, so no vault's disk is
 # one; hfsplus, not run; ntfs, the kernel's older name for a read-only driver (from memory, not checked)
 NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
 # [Q60] a character os.fsdecode() gives for a byte of a name that is not UTF-8 (a lone surrogate, as storable_name() reads it): a name holding
@@ -11199,7 +11201,7 @@ class VaultNames:
 		a name whose bytes are not UTF-8 is refused as one the vault cannot store where a disk of the pool is of a type that cannot store it
 		(unstoring(), naming the disk and its type) [Q60], and any other is refused by the limit past it, as before. held: for a name the batch
 		removes (a delete, a move's source), the manifest's tracks(): on a pool such a name that the version holds is held back by neither the
-		encoding rule nor the limit, as a delete writes no name and the entry the version holds stays on the disk that holds it (a look, link,
+		encoding rule nor the limit, as a delete writes no new name (the entry's record renames the entry in the previous version on the disk that holds it) and the entry the version holds stays on that disk (a look, link,
 		rename and unlink of such a name through a pool, run for names past a fallen limit and for names that are not UTF-8): the caller's
 		path rule alone judges it, so a held name past a pool's fallen limit can be deleted or renamed out of the version, and the way out
 		of its entry works [C-ag, C-ah]. One the version does not hold stays refused: nothing of it is there to remove, and its source has
@@ -11252,7 +11254,7 @@ class VaultNames:
 			return None
 		if held is not None and self.pooled and held(rel.rstrip('/')):
 			# [C-ag, C-ah] on a pool a name the batch removes that the version holds is asked of no name rule, the encoding's or the limit's,
-			# but only the length rule of the caller (the path's 4,095 bytes): a delete writes no name, and a held name stays on the disk
+			# but only the length rule of the caller (the path's 4,095 bytes): a delete writes no new name, and a held name stays on the disk
 			# that holds it, where the pool's look, link, rename and unlink of it were run (the limit's fall and non-UTF-8 names), so the
 			# version drops what the tree no longer holds
 			return None
@@ -16550,8 +16552,11 @@ def root_meta_changed(monitor_path:str, version_path:str, job_vault:str, now:Roo
 	record_root_meta() keys it): the newest record is then older than the root for that reason alone, so a batch with nothing else to
 	back up does not go for the locks. A fresh such batch whose write fails while that trouble is not set fails its attempt, and its
 	roll-forward writes the record again (do_backup()), so such batches make a version that changes nothing only of a write that fails
-	twice in a row: at most one each daemon run (the trouble is kept in memory only), and one more each time a write that worked fails
-	twice in a row again; with an empty monitored folder, whose tree the next scan removes, none. A batch
+	twice in a row, or of a root put back to the kept record before the retry: at most one each daemon run (the trouble is kept in memory
+	only), but for a batch cut after its hand-over, whose roll-forward's own failing write commits it at the first failure (the rule asks a
+	fresh batch), and a fresh one whose entries all vanish before their copy, with the root changed, while the trouble is 'failed' (one each time,
+	as on 0.55.8), and one more each time a write that worked fails twice in a row again; with an empty monitored folder, whose tree the
+	next scan removes, none. A batch
 	that has a reading is past that: one that reached the locks with entries, which the look may all drop, makes its version when its
 	reading differs, and the version whose write works again names the root. Costs one getxattr of the record and its decoding, and with
 	no reading given one lstat and the root's attribute names and values.
@@ -17935,8 +17940,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	left out as one past the limit is, a folder with all under it, a delete keeping what the version holds there, with its own line; a move
 	either of whose names it refuses is the delete of its source and the copy to its target, each under both rules. On a pool, a delete
 	and a move's source that the manifest tracks (the version holds them) are not held back by the name rule (a name whose bytes are
-	not UTF-8 or past a limit that fell, VaultNames.refused() held): a delete writes no name, and the entry stays on the disk that holds
-	it, so the version drops what the tree no longer holds. One it does not hold stays refused: nothing of it is there to remove, and a
+	not UTF-8 or past a limit that fell, VaultNames.refused() held): a delete writes no new name (the record renames the entry on the disk that holds
+	it), so the version drops what the tree no longer holds. One it does not hold stays refused: nothing of it is there to remove, and a
 	move's source has nothing to rename (a look at a name on no disk of a pool answers ENOENT: run through mergerfs 2.42.0 with names
 	that are not UTF-8, the calls through the pool, not this delete).
 	When the version's path grows (growth_due(): the next number gains a digit, the vault is moved or spelled longer, a disk with a longer
@@ -19860,7 +19865,8 @@ def file_history(job_vault:str, versions:list, monitor_path:str, rel:str, readin
 	gives them). A version is listed when it holds another entry than the version below (same_landing(); a change list's move
 	says it came from another path), when it lacks the entry the version below held (delete, or moved_away when
 	its change list moved the path, or a folder above it, elsewhere), or when its change list has a row for the path
-	(such as an attribute change, which the walks do not show); the row gives the event when it has one.
+	(such as an attribute change, which the walks do not show); the row gives the event when it has one, but an attrib row of an
+	entry a move brought there reads as that move (held_event()).
 	The oldest kept version is listed as 'oldest' when it holds the entry. A change list is read once, streamed, and only when the version or the one below holds the entry.
 	'''
 	return list(path_history(job_vault, versions, monitor_path, rel, folder=False, reading=reading))
@@ -20176,6 +20182,22 @@ def recopy_way_out(target:str, made:bool) -> str:
 	fresh = f'remove {target} and restore it fresh' if made else 'restore into a new folder instead'
 	return f'If that keeps failing, fix the cause and run it again, or {fresh}.'
 
+def held_way_out(target:str, made:bool, version_number:int) -> str:
+	'''
+	The way out of a held restore (RestoreReport.held_for_vault) whose version is pruned before the run again: the marker names
+	that version, and a run picking another is refused at the target, so no run can finish it. Told as recopy_way_out() tells
+	it: a target the restore made is removed and restored fresh, one it did not make (an existing folder, a job's root) never,
+	a new folder instead.
+
+	Examples:
+		>>> held_way_out('/out/proj', True, 3)
+		'If V3 is pruned before then, no run can finish it: remove /out/proj and restore it fresh.'
+		>>> held_way_out('/out/proj', False, 3)
+		'If V3 is pruned before then, no run can finish it: restore into a new folder instead.'
+	'''
+	fresh = f'remove {target} and restore it fresh' if made else 'restore into a new folder instead'
+	return f'If V{version_number} is pruned before then, no run can finish it: {fresh}.'
+
 class RestoreReport:
 	'''
 	What a restore did: the entries it restored and their bytes, the entries it kept as an earlier run had restored them,
@@ -20384,7 +20406,7 @@ class RestoreReport:
 		if self.recopy and self.marker is not None:
 			# the problem the vault's warning named, after a colon, as it has parentheses of its own
 			if self.held_for_vault:
-				lines.append(f'What {self.target} holds is not known to be on disk, and the vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: run the same restore again once that is fixed{and_back}, which copies everything again. {unfinished_note(self.target)}')
+				lines.append(f'What {self.target} holds is not known to be on disk, and the vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: run the same restore again once that is fixed{and_back}, which copies everything again. {unfinished_note(self.target)}. {held_way_out(self.target, self.made, self.version.number)}')
 			else:
 				# a failed sync, or a recopy not done, keeps its own line; the vault's problem is another cause that stands too
 				missing = f' The vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: run it again once that is fixed.' if self.vault_incomplete else ''
@@ -20396,7 +20418,7 @@ class RestoreReport:
 			# marker is on the filesystem it began on) says so too, as the moved line below would (and_back)
 			failed = f'{self.failed - self.final} failed. ' if self.failed > self.final else ''
 			accept = '' if self.walk_stopped else ', or again with --accept to keep the result as it is'
-			lines.append(f'{failed}The vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: run the same restore again once that is fixed{and_back}, which goes on from here{accept}. {unfinished_note(self.target)}')
+			lines.append(f'{failed}The vault may be incomplete: {self.vault_incomplete}. So entries this run did not meet may be missing: run the same restore again once that is fixed{and_back}, which goes on from here{accept}. {unfinished_note(self.target)}. {held_way_out(self.target, self.made, self.version.number)}')
 		elif self.failed > self.final and self.marker is not None and self.walk_stopped:
 			# its pool's list could not be read, or a disk's place was found unmounted, replaced or not to be looked at, at a look: a run
 			# again goes on from there, where --accept would keep a part as the whole
@@ -20509,7 +20531,8 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 				report.fail(rel, "not restored: the target's filesystem cannot hold a link that long (its text or its path)", rerun=False)
 			else:
 				# a regular file's path the target's filesystem refuses as too long, or a link's text it cannot store ([Q60] LINK_UNSTORED), is
-				# refused again by a run again: the failure is cp's own words, and counted final
+				# refused again by a run again: the failure is cp's own words, and counted final (a rename into place that failed has the OSError's
+				# words instead, and RestoreReport.fail() counts it final by the errno: ENAMETOOLONG, or EINVAL and EILSEQ for a name not UTF-8)
 				refused_again = copy.task.returncode != 0 and (copy_path_too_long(copy.temp_path, lines)
 					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) == LINK_UNSTORED)
 				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not refused_again, error=raised)

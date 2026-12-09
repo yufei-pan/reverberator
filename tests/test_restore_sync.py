@@ -1781,7 +1781,7 @@ def test_a_recopy_of_a_vault_missing_a_disk_keeps_its_recopy_and_the_target_priv
 	assert code == rv.EXIT_COMMAND_FAILED and handed == []
 	assert marker_of(target).get('recopy') == 'cut' and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
 	assert not whole(target)
-	assert stdout.splitlines()[-1] == f'What {target} holds is not known to be on disk, and the vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which copies everything again. {rv.unfinished_note(target)}'
+	assert stdout.splitlines()[-1] == f'What {target} holds is not known to be on disk, and the vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which copies everything again. {rv.unfinished_note(target)}. {rv.held_way_out(target, True, 0)}'
 	assert 'If that keeps failing' not in stdout
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0', '--accept')
 	assert code == rv.EXIT_USAGE and 'no sync of what it holds is known to have succeeded' in err
@@ -1805,7 +1805,7 @@ def test_a_first_restore_of_a_vault_missing_a_disk_is_held_for_it(job, tmp_path,
 	assert code == rv.EXIT_COMMAND_FAILED and 'FAILED' not in stdout
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
 	assert 'unsynced' not in marker_of(target) and 'recopy' not in marker_of(target) and whole(target)
-	assert stdout.splitlines()[-1] == f'The vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}'
+	assert stdout.splitlines()[-1] == f'The vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}. {rv.held_way_out(target, True, 0)}'
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert (code, err) == (0, ''), stdout
 	assert whole(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
@@ -1891,7 +1891,7 @@ def test_a_dangling_chain_on_a_vault_missing_a_disk_is_not_final(job, tmp_path, 
 	# a run again may find it once the disk is back: the target is held for it
 	assert code == rv.EXIT_COMMAND_FAILED
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
-	assert stdout.splitlines()[-1] == f'1 failed. The vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}'
+	assert stdout.splitlines()[-1] == f'1 failed. The vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}. {rv.held_way_out(target, True, 0)}'
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert (code, err) == (0, ''), stdout
 	assert whole(target) and os.path.isfile(os.path.join(target, 'sub', 'b.txt')) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))

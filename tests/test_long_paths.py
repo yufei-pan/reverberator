@@ -3661,10 +3661,12 @@ def retyped(fake_pool, vault, disk, fstype):
 def test_on_a_pool_a_delete_or_a_move_of_a_name_the_version_holds_is_not_held_back_by_the_encoding_rule(job, fake_pool, name_limited_vault, rule_reads,
 		capsys):
 	# FAILS on 7f0fcca: the rule leaves a delete out as it does a create, with its line, so the version keeps the name (the batch of the delete
-	# alone makes no version, and the held name's forward link would then fail every hand-over on a real pool), and a move from it is replayed as
-	# a delete and a copy, both left out. Two names whose bytes are not UTF-8 backed up while both disks were xfs (V0, the second as m); then
+	# alone makes no version; on a real pool the held name's forward link may then fail the hand-over, reasoned, not run, and only where the
+	# create policy puts it on the NTFS disk), and a move from it has its source's delete left out with its line, its ASCII target not refused.
+	# Two names whose bytes are not UTF-8 backed up while both disks were xfs (V0, the second as `moved`); then
 	# the second disk is ntfs3: a name the tree no longer holds is a delete the version takes, as for any name: (1) the first deleted, V1 lacks it,
-	# history shows the delete, no line, and no read of the mount table (a delete writes no name and asks no disk); (2) the second renamed to an
+	# history shows the delete, no line, and no read of the mount table (the replayed delete asks the rule nothing and no disk's type; its record
+	# renames the entry on the disk that holds it); (2) the second renamed to an
 	# ASCII name (a move whose source the version holds): V2 holds the new name and not the old, no line, no read; (3) the rule stands for what
 	# writes a name: a new file of the first name is left out with its line, one read, no version; and a move from a name the version never held
 	# (that new file) to an ASCII name is judged as before, its source left out and its target copied, one read
@@ -3700,7 +3702,7 @@ def test_on_a_pool_a_delete_or_a_move_of_a_name_the_version_holds_is_not_held_ba
 
 
 def test_on_a_pool_a_folder_the_version_holds_that_is_not_utf8_is_deleted_with_all_under_it(job, fake_pool, name_limited_vault, rule_reads, capsys):
-	# FAILS on 7f0fcca: the delete of a folder whose name is not UTF-8 is left out, with the folder and all under it kept in the next version.
+	# FAILS on 7f0fcca: the delete of a folder whose name is not UTF-8 is left out, so the batch makes no version and the version before keeps the folder with all under it.
 	# A folder of such a name holding a file and a subfolder with a file, backed up while both disks were xfs, the second ntfs3 then: the folder
 	# deleted in the tree is gone, with all under it, from the next version, no line, no read of the mount table
 	disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'xfs')
