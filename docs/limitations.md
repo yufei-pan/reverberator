@@ -483,17 +483,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the same as in 0.47; once the disk mounts, such a job waits on the wrong signature, with repeated FAILED alerts, until
   the cell is set back to auto. A monitored folder that is itself the mount point of a disk or a mergerfs pool mounted
   outside fstab, with a Monitoring File System Signature of N/A, blank, or auto left unfilled (its disk not there when
-  the rule was read), is checked for being mounted only while an attempt runs, not before a start or an attempt: by the
-  watcher's look at each mount table (at every mount change, and once a minute), and by each batch's check of the mount
+  the rule was read), is checked for being mounted only while an attempt runs (a mergerfs pool's branches are looked at by the monitor outside
+  attempts too), not before a start or an attempt: by the watcher's look at each mount table (at every mount change, and once a minute), and by each batch's check of the mount
   against the one the attempt started on, which is what fails it. Unmounted while reverberator runs (lazily too), it
   fails the job's attempt (`the monitored filesystem changed under <folder>`) at the job's next batch, about its minimum
   snapshot delay (its rule's Minium snapshot interval, 60 s by default) later; still unmounted when the next attempt
   starts (60 s after a first failure), or at a start, the attempt takes the bare folder under the mount point for the
   monitored folder, and its comparison records every entry that folder lacks as deleted, in a new version (older
   versions keep it all). Once the disk is mounted again, it is watched again at the monitor's next look (within seconds
-  of the mount), its tree compared at the job's next batch (that attempt failing first where the mount changed), which
+  of the mount, once the attempt's first walk is done), its tree compared at the job's next batch (that attempt failing first where the mount changed), which
   copies back what that version lacks, with its usual lines. A monitored folder given through a link that is pointed
-  elsewhere is watched at its new target from the monitor's next look (a minute at most) and its tree compared; until
+  elsewhere is watched at its new target from the monitor's next look (a minute at most, once the attempt's first walk is done) and its
+  tree compared (that attempt failing first where the new target is on another filesystem); until
   then a change made in the new target raises no event, and one made in the old target is read at the link, so from the
   new target. That comparison reads every entry's extended attributes, and so do each full comparison and each scan of
   a folder after it (a folder it could not read, or an inner disk that was out, is read whole once it reads), restarts
