@@ -1759,13 +1759,12 @@ def file_at_length(top, length, size):
 	return '/'.join(names + ['f' * left])
 
 
-def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, pause=0):
+def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch):
 	'''
 	E3 (spec 7), the vault at root/vault on disks (a pool's branches, or the one filesystem there): V0 holds a file of NEAR_LIMIT_BYTES whose
 	path on its disk is within 10 bytes of the 4,095-byte limit (its folder 4,040, so its copy's temporary name, 55 bytes more, is within it),
-	deleted from the tree at the second backup, and pruned at the third under Keep N Versions (2), pause seconds after the second; then a
-	leftover an older release's prune left in staging, V0--<timestamp> holding such a file, made on a disk. Each goes with no line, staging
-	empty, its space back on its disk.
+	deleted from the tree at the second backup, and pruned at the third under Keep N Versions (2); then a leftover an older release's prune
+	left in staging, V0--<timestamp> holding such a file, made on a disk. Each goes with no line, staging empty, its space back on its disk.
 	'''
 	job = create_job(root)
 	assert job.vault == os.path.join(root, 'vault') and len({len(os.fsencode(disk)) for disk in disks}) == 1
@@ -1792,15 +1791,9 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, pause=0
 	holder = disks[on_disks(os.path.join(v0, rel)).index(held[0])]
 	before = {disk: used_bytes(disk) for disk in disks}
 	put_text(job.monitor, 's.txt', 's2')
-	# the batch that prunes V0 comes as a job's does: a Minimum Snapshot Delay after the one before it (60 s by default), and with nothing
-	# read of V0 right before it. On a pool both matter: mergerfs numbers a folder by its path (inodecalc hybrid-hash), so the prune's rename
-	# gives each of V0's folders a new inode while the kernel keeps the old one from a look made within the pool's cache time (cache.attr,
-	# 1 s), and rm's climb back by '..' then meets the change and stops ("rm: fts_read failed: No such file or directory", V0 left in
-	# staging). The batch before looks at V0's folders (in the VM this batch's rm fails so even with the version view oracle left out of
-	# every batch), and the oracle reads every version before and after each batch: so this batch comes pause seconds after the one before,
-	# and the oracle is left out of it. Off a pool neither changes anything
-	time.sleep(pause)
-	monkeypatch.setattr(rv, 'do_backup', view_truth._wrapped or rv.do_backup)
+	# at once, as batches can come back to back: the batch before wrote into V0's folders and the version view oracle read every version
+	# before this one, so on a pool the prune's rm comes within the pool's cache time of a look at V0's folders, whose numbers its rename
+	# changes (prune_version()'s forget_pool_cache())
 	backup_events(job, [(False, 'modify', 's.txt', None)], keep_n_versions=2)
 	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [1, 2]
 	rv.get_vault_info(job.job_vault)
@@ -1828,16 +1821,14 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, pause=0
 @needs_mergerfs
 def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch):
 	# FAILS: on 0.55.8 the prune renames V0 into staging under its own name, 22 bytes longer, so its file's whole path on its disk passes the
-	# limit, where mergerfs answers File name too long: rm cannot remove the file, and its folder stays (Cannot remove
-	# <vault>/.reverberator_staging/V0--..., what is left of ..., for now: rm: cannot remove '<the file's folder>': Directory not empty),
-	# its space not back, with a line at each later scan; the leftover the same. On the fix the prune stages it under 6 hex characters, and
-	# the scan renames the leftover short: no line, staging empty, the space back on each disk
+	# limit: rm's unlink of the file cannot reach it there, and rm says nothing of it, so its folder stays (Cannot remove
+	# <vault>/.reverberator_staging/V0--..., what is left of ..., for now: rm: cannot remove '<the file's folder>': Directory not empty
+	# (and 1 more)), its space not back, with a line at each later scan; the leftover the same. On the fix the prune stages it under 6 hex characters and
+	# drops the pool's cache before its rm, and the scan renames the leftover short: no line, staging empty, the space back on each disk.
+	# With the short name and no drop (round 0.55.9 before it), the prune's rm stops on its way back out of V0's folders: Cannot remove
+	# <vault>/.reverberator_staging/<6 hex>, what is left of ..., for now: rm: fts_read failed: No such file or directory
 	with real_pool() as root:
-		vault = os.path.join(root, 'vault')
-		# the pool's attribute and entry cache time, from its control file, and half a second more: the pause before the batch that prunes
-		# V0 (the VM probe passed 3 runs of 3 with 1.5 s, at 1 s each; with none, 3 of 3 failed)
-		cached = max(float(os.getxattr(os.path.join(vault, '.mergerfs'), f'user.mergerfs.cache.{name}')) for name in ('attr', 'entry'))
-		a_pruned_version_near_the_limit_is_removed(root, rv.read_pool_branches(vault), monkeypatch, pause=cached + 0.5)
+		a_pruned_version_near_the_limit_is_removed(root, rv.read_pool_branches(os.path.join(root, 'vault')), monkeypatch)
 
 
 @pytest.mark.privileged
@@ -1852,3 +1843,57 @@ def test_a_pruned_version_near_the_path_limit_off_a_pool_is_removed(monkeypatch)
 			a_pruned_version_near_the_limit_is_removed(root, [os.path.join(root, 'vault')], monkeypatch)
 	finally:
 		shutil.rmtree(root)
+
+
+# deeper than the four folders whose handles rm keeps on its way down: past them it climbs back out of a folder by '..', and checks that
+# '..' is the folder it came from by its number
+CHAIN_DEPTH = 12
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('door', ['prune', 'leftover', 'conversion'])
+def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_rename(monkeypatch, door):
+	# FAILS: on 0.55.8 the prune and the conversion, at the rm of what they renamed into staging (Cannot remove
+	# <vault>/job/.reverberator_staging/<the version's name>, what is left of ..., for now: rm: fts_read failed: No such file or directory;
+	# the conversion's Cannot remove <vault>/job/.reverberator_staging/old for now: the same), the folder left; the leftover passes there,
+	# as 0.55.8 removes it by its own name with no rename, and fails the same way in round 0.55.9 before the fix, which renames it short
+	# (3 runs of 3 in the VM for the prune and the leftover there).
+	# mergerfs numbers a folder by its path (inodecalc hybrid-hash, its default), so the rename gives each folder in the chain a new number,
+	# while the kernel keeps the old one of each folder the look below reached for the pool's cache time; rm records that one on its way
+	# down, '..' answers the new one on its way back up, and rm stops. The fix drops the pool's cache after the rename (forget_pool_cache()).
+	# The caches are held 10 s here, not 1 s, so no flush between the rename and the rm can outlast them: E3 on a pool runs the defaults
+	with exdev_pool(MERGERFS_OPTIONS + ',cache.attr=10,cache.entry=10') as pool:
+		job_vault = os.path.join(pool.vault, 'job')
+		staging = rv.staging_path(job_vault)
+		os.makedirs(staging)
+		name = 'V0--2026-12-08_00-00-00_+0000'
+		# the version, or an older release's leftover in staging under the version's own name
+		top = os.path.join(staging if door == 'leftover' else job_vault, name)
+		chain = [f'd{i}' for i in range(CHAIN_DEPTH)]
+		os.makedirs(os.path.join(top, *chain))
+		with open(os.path.join(top, *chain, 'f'), 'w') as f:
+			f.write('x')
+		if door == 'conversion':
+			# the conversion's walk reads each folder after its look, after which the kernel asks the pool again; a folder with an extended
+			# attribute then has its metadata copied by copy_file_meta(), whose stat is a look after the walk: with plain folders the rm
+			# passed before the fix too (3 runs of 3 in the VM, and on 0.55.8)
+			for depth in range(1, CHAIN_DEPTH + 1):
+				os.setxattr(os.path.join(top, *chain[:depth]), 'user.reverb_test', b'1')
+		lines = []
+		real_log = rv.backuperTeeLogToTl
+		monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (lines.append(message), real_log(path, message, **kwargs))[1])
+		# each folder down the chain looked at through the pool, as a batch writing into the version, or a restore reading it, does
+		for depth in range(1, CHAIN_DEPTH + 1):
+			os.lstat(os.path.join(top, *chain[:depth]))
+		if door == 'prune':
+			rv.prune_version(job_vault, rv.VaultEntry(0, top, None, 0, 0))
+			assert not os.path.lexists(top)
+		elif door == 'leftover':
+			rv.empty_staging(job_vault)
+		else:
+			assert rv.materialize_version(job_vault, name) is True
+			with open(os.path.join(top, *chain, 'f')) as f:
+				assert f.read() == 'x'
+		# no line naming staging, as E3 checks, nor one of the step's own that does not
+		assert [line for line in lines if staging in line or 'Cannot remove' in line] == [] and os.listdir(staging) == []

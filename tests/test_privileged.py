@@ -236,8 +236,9 @@ def test_e1_a_long_name_on_a_vfat_monitored_disk(tmp_path, capsys, vault_filesys
 
 @needs_mergerfs
 def test_e1_a_long_name_beside_a_sibling_on_the_real_pool(tmp_path, capsys):
-	# FAILS: 0.55.8 fails at every attempt with a traceback ending OSError: [Errno 36] File name too long, raised by the rename of the long
-	# file's copy, from its .reverberator-partial temporary name onto its own (replace_entry()). E1's step (b) on a real mergerfs pool of two
+	# FAILS: on 0.55.8 the backup of the long file's create raises OSError: [Errno 36] File name too long out of do_backup(), from the
+	# rename of the long file's copy from its .reverberator-partial temporary name onto its own (replace_entry()'s os.replace), and the test
+	# fails with that traceback at its first watched batch. E1's step (b) on a real mergerfs pool of two
 	# f2fs disks, the monitored disk a vfat loop holding a name of 300 bytes: the long file alone makes no version, with its line; with a
 	# sibling change, the sibling is backed up. The pool's PC_NAME_MAX and each disk's are logged: mergerfs reports its disks' smallest
 	with real_pool() as root, loop_filesystem(str(tmp_path), 'monitored', *E1_FILESYSTEMS['vfat']) as monitored:
