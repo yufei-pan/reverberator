@@ -3028,10 +3028,13 @@ def test_a_vault_reporting_no_name_limit_backs_up_a_long_name(job, name_limited_
 	assert name_lines(capsys, name_limited_vault) == {}
 
 
-def test_a_held_name_past_a_fallen_pool_limit_keeps_its_last_copy(job, fake_pool, name_limited_vault, capsys):
-	# FAILS: 0.55.8 copies its change and deletes it. A 60-byte name backed up at the fixture's 100, then only the reported limit lowered to 50
-	# (the refusal stays at 100), as a pool's limit falls when a disk of shorter names joins it: its change, then its delete, each beside a
-	# sibling's change, logs its line, and the newest version holds its last copy, bytes as they were. Q56's answer may change it
+def test_a_held_name_past_a_fallen_pool_limit_keeps_its_last_copy_until_it_is_deleted(job, fake_pool, name_limited_vault, capsys):
+	# FAILS: 0.55.8 copies its change and deletes it; and, for the delete, cefbb25 left it out as well, with its line, so the newest version
+	# kept the name the tree no longer had and a restore brought it back (the main session's call C-ah turned it round, 2026-12-09: Q56's
+	# way out, "until it is renamed or removed in the monitored tree", cannot work else). A 60-byte name backed up at the fixture's 100, then
+	# only the reported limit lowered to 50 (the refusal stays at 100), as a pool's limit falls when a disk of shorter names joins it: its
+	# change, beside a sibling's change, logs its line, and the newest version holds its last copy, bytes as they were; its delete,
+	# beside a sibling's change, is backed up with no line: the newest version no longer holds the name, no row of it
 	fake_pool.add(job.vault, ['a', 'b'])
 	seed_monitor(job, {'a.txt': 'a'})
 	held = os.path.join(job.monitor, 'h' * 60)
@@ -3048,9 +3051,34 @@ def test_a_held_name_past_a_fallen_pool_limit_keeps_its_last_copy(job, fake_pool
 	assert name_lines(capsys, name_limited_vault) == lines_of(held, cause=LIMIT_50_LINE)
 	os.remove(held)
 	write(sibling, 'a3')
+	capsys.readouterr()
 	versions = watched(job, ('delete', held), ('modify', sibling))
-	assert len(versions) == 3 and read(os.path.join(versions[-1], 'a.txt')) == 'a3' and read(os.path.join(versions[-1], 'h' * 60)) == 'first'
-	assert tracked(job, 'h' * 60) and name_lines(capsys, name_limited_vault) == lines_of(held, cause=LIMIT_50_LINE)
+	assert len(versions) == 3 and read(os.path.join(versions[-1], 'a.txt')) == 'a3' and version_names(job, 2) == ['a.txt']
+	assert not tracked(job, 'h' * 60) and name_lines(capsys, name_limited_vault) == {}
+	assert history_of(job, held)[0] == (2, 'delete')
+
+
+def test_the_check_gives_a_delete_the_version_holds_nothing_of_no_line_and_a_held_one_its_change(job, name_limited_vault, capsys):
+	# FAILS on cefbb25: entries_all_drop_out() logged the name rule's "kept" line for the delete of a name no row of the version tracks, a line the
+	# replay's left_out() never gives ("the vault keeps what it holds of it", of a name it holds nothing of); and, for a name the version
+	# holds, it asked a pool's limit: the delete of a 60-byte name under a limit lowered to 50 was left out (True), though the pool's disks
+	# hold the name. The check alone on a pool's name rule (the limit given by hand): a delete of a 101-byte name the version never held, past
+	# the limit of 100, drops out with no line (True); that of the tracked 60-byte name under 50 changes the version (False), no line
+	seed_monitor(job, {'a.txt': 'a', 'h' * 60: 'h'})
+	versions = run_backup(job)
+	names = rv.VaultNames(job.job_vault, True)
+	manifest = rv.VaultManifest(job.job_vault)
+	def check(rel, limit):
+		names.limit = names.threshold = limit
+		return rv.entries_all_drop_out(OrderedDict([event_entry(job, rel, 'delete')]), job.monitor, versions[-1], job.job_vault, None, job.job_name, set(), manifest, True, vault_names=names)
+	try:
+		capsys.readouterr()
+		assert check('x' * 101, 100) is True
+		assert name_lines(capsys, name_limited_vault) == {}
+		assert check('h' * 60, 50) is False
+		assert name_lines(capsys, name_limited_vault) == {}
+	finally:
+		manifest.close()
 
 
 def test_the_sweep_lists_a_held_long_named_folder_on_the_disk_that_holds_it(job, fake_pool, name_limited_vault, capsys):
@@ -3691,13 +3719,13 @@ def test_on_a_pool_a_folder_the_version_holds_that_is_not_utf8_is_deleted_with_a
 	assert probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == []
 
 
-def test_on_a_pool_a_held_long_name_that_is_not_utf8_keeps_the_limits_rule_for_its_delete(job, fake_pool, name_limited_vault, rule_reads, capsys):
-	# FAILS on 7f0fcca by the cause of its line, which names the disk and its type, not the limit (the delete is left out there too, as before):
-	# the encoding rule's exemption of a held name is the encoding's alone, as Q56's answer for a name held past a fallen pool limit stands
-	# (test_a_held_name_past_a_fallen_pool_limit_keeps_its_last_copy()). A name of 60 bytes that is not UTF-8,
-	# backed up at the fixture's limit of 100 while both disks were xfs, then the pool's reported limit 50 and the second disk ntfs3: its delete
-	# is left out by the limit, as before (the batch of the delete alone makes no version, the version before keeps it), with the limit's line,
-	# not the disk's, and the mount table is not read
+def test_on_a_pool_a_held_long_name_that_is_not_utf8_is_deleted_past_a_fallen_limit(job, fake_pool, name_limited_vault, rule_reads, capsys):
+	# FAILS on cefbb25: the delete is left out by the limit, with the limit's line, so the version keeps a name the tree no longer has (the
+	# main session's call C-ah, 2026-12-09: the delete of a name the version holds is judged by the path rule alone on a pool, as the
+	# encoding rule's exemption was, 9f2a452; the test of this name before it pinned the limit's rule, as Q56's answer for a name held past a
+	# fallen pool limit then stood). A name of 60 bytes that is not UTF-8, backed up at the fixture's limit of 100 while both disks were xfs,
+	# then the pool's reported limit 50 and the second disk ntfs3: its delete makes a version without the name, no line, and the mount table
+	# is not read; a name of 60 bytes the version never held (created and refused in one batch, then deleted) is left out with no line
 	disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'xfs')
 	held = os.fsdecode(b'\xe9' * 60)
 	seed_monitor(job, {'a.txt': 'a', held: 'l'})
@@ -3709,9 +3737,53 @@ def test_on_a_pool_a_held_long_name_that_is_not_utf8_keeps_the_limits_rule_for_i
 	rule_reads.clear()
 	capsys.readouterr()
 	os.remove(path)
-	versions = committed_versions(job)
-	assert shown_failure(watched, job, ('delete', path)) == versions
-	assert name_lines(capsys, name_limited_vault) == lines_of(path, cause=LIMIT_50_LINE) and rule_reads == []
+	versions = shown_failure(watched, job, ('delete', path))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and history_of(job, path)[0] == (1, 'delete')
+	assert name_lines(capsys, name_limited_vault) == {} and rule_reads == []
+	assert probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == []
+
+
+@pytest.mark.parametrize('kind', ['file', 'folder'])
+def test_on_a_pool_a_held_long_name_moved_to_a_short_one_leaves_the_version_past_a_fallen_limit(job, fake_pool, name_limited_vault, capsys, kind):
+	# FAILS on cefbb25: the move's source, a name of 60 bytes, is kept in the version by the limit (a move whose source is refused is the delete
+	# of its source, left out, and the copy of its target), so the next version holds both names, with the limit's line. The same name backed
+	# up at the fixture's 100, then the pool's reported limit lowered to 50 (the refusal stays at 100): its move to a short name (a folder
+	# with a file under it, for 'folder') is renamed in the version, the old name gone, no line
+	fake_pool.add(job.vault, ['a', 'b'])
+	name = 'm' * 60
+	seed_monitor(job, {'a.txt': 'a', **({name: 'first'} if kind == 'file' else {f'{name}/x': 'first'})})
+	run_backup(job)
+	name_limited_vault.reported = 50
+	old, new = os.path.join(job.monitor, name), os.path.join(job.monitor, 'short')
+	os.rename(old, new)
+	capsys.readouterr()
+	versions = watched(job, ('move', new + ('/' if kind == 'folder' else ''), old + ('/' if kind == 'folder' else '')))
+	inside = ['short', 'short/x'] if kind == 'folder' else ['short']
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] + inside
+	assert read(os.path.join(versions[-1], 'short', 'x') if kind == 'folder' else os.path.join(versions[-1], 'short')) == 'first'
+	assert name_lines(capsys, name_limited_vault) == {} and not tracked(job, name + ('/' if kind == 'folder' else ''))
+
+
+def test_on_a_pool_a_long_name_the_version_never_held_is_still_left_out_when_it_is_deleted(job, fake_pool, name_limited_vault, capsys):
+	# pin: the exemption is for a name the version holds. A name of 101 bytes, past the fixture's limit of 100, created and left out with its
+	# line (a batch with a sibling's change), then deleted: the version has nothing of it to remove, so its delete is dropped with no line,
+	# and the batch that holds a sibling's change makes its version as for any other
+	fake_pool.add(job.vault, ['a', 'b'])
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	long = os.path.join(job.monitor, 'f' * 101)
+	write(long, 'f')
+	sibling = os.path.join(job.monitor, 'a.txt')
+	write(sibling, 'a2')
+	capsys.readouterr()
+	versions = watched(job, ('create', long), ('modify', sibling))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and name_lines(capsys, name_limited_vault) == lines_of(long)
+	os.remove(long)
+	write(sibling, 'a3')
+	capsys.readouterr()
+	versions = watched(job, ('delete', long), ('modify', sibling))
+	assert len(versions) == 3 and version_names(job, 2) == ['a.txt'] and read(os.path.join(versions[-1], 'a.txt')) == 'a3'
+	assert name_lines(capsys, name_limited_vault) == {}
 
 
 def test_on_a_pool_of_xfs_disks_a_name_that_is_not_utf8_is_backed_up_within_the_limit_and_left_out_past_it(job, fake_pool, name_limited_vault,
@@ -3834,7 +3906,8 @@ def test_on_a_pool_that_lists_no_disks_a_name_that_is_not_utf8_fails_the_attempt
 	# no disks: refused() of a name whose bytes are not UTF-8 raises PoolNotReady, not permanent, with the pool's own problem where it has one,
 	# else saying it lists none; a name of valid UTF-8 within the limit is not looked at
 	state = rv.PoolState('/srv/pool', (), problem, '9')
-	guard = SimpleNamespace(state_of=lambda path: state)
+	# poll: the base's probe asks the guard to poll before it looks at the pool's state; the rule at HEAD never does
+	guard = SimpleNamespace(state_of=lambda path: state, poll=lambda: None)
 	names = rv.VaultNames(str(tmp_path), True, guard)
 	assert names.refused('café/文字') is None
 	with pytest.raises(rv.PoolNotReady) as failure:

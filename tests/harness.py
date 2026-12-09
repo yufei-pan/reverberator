@@ -592,9 +592,12 @@ class FakePool:
 			os.makedirs(branch, exist_ok=True)
 		real = [os.path.realpath(b) for b in listed]
 		types = [fstype] * len(real) if isinstance(fstype, str) else list(fstype)
+		# one type for each branch: a length check, as zip(strict=True) needs Python 3.10 and pyproject says 3.9
+		if len(types) != len(real):
+			raise ValueError(f'{len(types)} filesystem types for {len(real)} branches')
 		self.pools[pool] = listed
 		self.lines.append(self.line(pool, 'fuse.mergerfs', 'pool'))
-		self.lines.extend(self.line(b, kind, self.f2fs_source(b) if kind == 'f2fs' else '/dev/fake') for b, kind in zip(real, types, strict=True))
+		self.lines.extend(self.line(b, kind, self.f2fs_source(b) if kind == 'f2fs' else '/dev/fake') for b, kind in zip(real, types))
 		self.write()
 		return real
 

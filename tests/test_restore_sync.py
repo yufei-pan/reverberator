@@ -1683,6 +1683,77 @@ def test_a_run_again_after_a_kill_over_such_a_failure_that_stops_in_its_hand_ove
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and whole(target)
 
 
+# a name no UTF-16 filesystem (NTFS) can store: the target refuses it with EINVAL (ntfs3) or EILSEQ (ntfs-3g), at the rename of its copy into
+# place, or at the mkdir of its folder, whatever is tried again
+UNSTORED_NAME = os.fsdecode(b'caf\xe9')
+
+
+def refusing_the_name(monkeypatch, code):
+	'''A target that refuses UNSTORED_NAME at the rename of a copy into place and at a folder's mkdir, with code; the paths it was refused, in the list returned.'''
+	refused = []
+	replace_entry, place_new_entry, make_restore_folder = rv.replace_entry, rv.place_new_entry, rv.make_restore_folder
+
+	def check(path):
+		if os.fsencode(UNSTORED_NAME) in os.fsencode(path).split(b'/'):
+			refused.append(path)
+			raise OSError(code, os.strerror(code), path)
+
+	def replacing(temp_path, dest_path):
+		check(dest_path)
+		return replace_entry(temp_path, dest_path)
+
+	def placing(temp_path, dest_path):
+		check(dest_path)
+		return place_new_entry(temp_path, dest_path)
+
+	def making(dest):
+		check(dest)
+		return make_restore_folder(dest)
+	monkeypatch.setattr(rv, 'replace_entry', replacing)
+	monkeypatch.setattr(rv, 'place_new_entry', placing)
+	monkeypatch.setattr(rv, 'make_restore_folder', making)
+	return refused
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('code', [errno.EINVAL, errno.EILSEQ], ids=['EINVAL', 'EILSEQ'])
+@pytest.mark.parametrize('what', ['a_file', 'a_folder'])
+def test_a_name_the_target_cannot_store_is_a_failure_no_run_again_fixes(job, tmp_path, capsys, monkeypatch, code, what):
+	# FAILS on cefbb25: RestoreReport.fail() counted only ENAMETOOLONG final, so the rename of a file's copy into place or the mkdir of a
+	# folder, refused with EINVAL or EILSEQ for a name whose bytes are not UTF-8 (NTFS keeps names in UTF-16), was a failure a run again
+	# may fix: the folder restore kept its marker and its private target (0700) and its last line said to run the same restore again,
+	# which fails the same, and only --accept ended it. Here the restore finishes without the entry as for a path refused as too long: the
+	# rest restored, the folders handed over, the marker gone, and no run again offered
+	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b', **({f'proj/{UNSTORED_NAME}': 'n'} if what == 'a_file' else {f'proj/{UNSTORED_NAME}/x': 'x'})})
+	run_backup(job)
+	write_rule(job)
+	refused = refusing_the_name(monkeypatch, code)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	result, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert refused and result == rv.EXIT_COMMAND_FAILED, stdout + err
+	failed = [line for line in stdout.splitlines() if line.startswith('FAILED')]
+	assert len(failed) == 1 and rv.shown(UNSTORED_NAME) in failed[0], failed
+	assert 'run the same restore again' not in stdout + err and '--accept' not in stdout + err
+	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(target).st_mode) != 0o700
+	assert os.path.isfile(os.path.join(target, 'a.txt')) and os.path.isfile(os.path.join(target, 'sub', 'b.txt'))
+	assert not os.path.lexists(os.path.join(target, UNSTORED_NAME))
+
+
+@pytest.mark.unit
+def test_a_failure_of_a_name_that_is_utf8_with_einval_is_one_a_run_again_may_fix():
+	# FAILS on cefbb25 at its last two counts (EILSEQ at a name that is not UTF-8 was not final there). The errno alone is no sign of a name
+	# the target cannot store (name_unstored()): EINVAL at a name of valid UTF-8, or EIO at one that is not, stay failures a run again may
+	# fix, as before; EILSEQ at a name that is not UTF-8 and ENAMETOOLONG at any name are final
+	report = rv.RestoreReport()
+	report.fail('proj/plain.txt', 'x', error=OSError(errno.EINVAL, os.strerror(errno.EINVAL)))
+	report.fail(f'proj/{UNSTORED_NAME}', 'x', error=OSError(errno.EIO, os.strerror(errno.EIO)))
+	assert (report.failed, report.final) == (2, 0)
+	report.fail(f'proj/{UNSTORED_NAME}', 'x', error=OSError(errno.EILSEQ, os.strerror(errno.EILSEQ)))
+	report.fail('proj/plain.txt', 'x', error=OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG)))
+	assert (report.failed, report.final) == (4, 2)
+
+
 # the problem a stand-in vault_pool_warning() warned of, which the restore's lines name
 VAULT_PROBLEM = 'disk /mnt/disk2 of pool /mnt/pool is not mounted'
 

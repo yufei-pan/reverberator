@@ -11,6 +11,7 @@ import errno
 import os
 import shutil
 import stat
+import time
 import uuid
 from collections import OrderedDict
 
@@ -306,6 +307,54 @@ def test_a_full_comparison_meeting_only_a_refused_link_makes_no_version(job, mon
 	capsys.readouterr()
 	assert run_backup(job) == versions
 	assert probes == ['t' * 100] and not tracked(job, 'd/l')
+	out = capsys.readouterr()
+	assert warned(out.out + out.err, link) == 1
+
+
+def matched(job):
+	'''The vault's matched time: (the version it is recorded for, ns), or None.'''
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		return manifest.matched
+	finally:
+		manifest.close()
+
+
+def test_a_refused_link_does_not_hold_the_matched_time_of_a_comparison_that_drops_out(job, monkeypatch, capsys):
+	# FAILS on cefbb25: the check's line of a link the vault refuses was keyed by the link's plain path in reported, which
+	# unreadable_reported() counts for a file the comparison could not read, so a full comparison meeting only the link recorded no matched
+	# time: the older one stayed, and every later full comparison read the extended attributes of everything changed since it (links are
+	# skipped by that read: the held time bought nothing for the link). The link's line has a key of its own (report_link_refused()), as a
+	# name left out has. Here the comparison, which drops out and makes no version, records the time it was given
+	seed_monitor(job, {'a': 'a', 'd/b': 'b'})
+	versions = run_backup(job)
+	run_backup(job)
+	link = os.path.join(job.monitor, 'd/l')
+	made(link, 't' * 100)
+	refuse(monkeypatch)
+	refuse_the_probe(monkeypatch, job)
+	mark = time.time_ns()
+	capsys.readouterr()
+	assert run_backup(job, matched_since=time.time_ns()) == versions
+	found = matched(job)
+	assert found is not None and found[1] >= mark
+	out = capsys.readouterr()
+	assert warned(out.out + out.err, link) == 1
+
+
+def test_a_refused_link_does_not_hold_the_matched_time_of_a_version_whose_copy_refused_it(job, monkeypatch, capsys):
+	# FAILS on cefbb25: as above for finish_copies(), whose line of a link cp refused added the link's plain path to reported: the first
+	# version's walk copied the tree with the link left out, and the batch recorded no matched time. Here it records the one it was given
+	seed_monitor(job, {'a': 'a', 'd/b': 'b'})
+	link = os.path.join(job.monitor, 'd/l')
+	os.symlink('t' * 100, link)
+	refuse(monkeypatch)
+	mark = time.time_ns()
+	capsys.readouterr()
+	versions = run_backup(job, matched_since=time.time_ns())
+	assert len(versions) == 1 and not os.path.lexists(os.path.join(versions[0], 'd/l'))
+	found = matched(job)
+	assert found is not None and found[1] >= mark
 	out = capsys.readouterr()
 	assert warned(out.out + out.err, link) == 1
 

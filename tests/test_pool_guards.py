@@ -837,6 +837,53 @@ def test_a_first_folder_restore_with_a_disk_out_of_the_list_is_held(job, fake_po
 	assert rv.POOL_BRANCHES is None
 
 
+def test_an_accepted_restore_with_a_disk_out_of_the_list_says_the_vault_may_be_incomplete(job, fake_pool, monkeypatch, tmp_path, capsys):
+	# FAILS on cefbb25: the held run's --accept, with b still out of the list, handed the target over and its summary said "Kept <target> as it
+	# is ... copied nothing" and nothing of the vault (the warning stood once at the top of stderr, the exit 1 with nothing to read it by),
+	# though sub/b.txt, whose only copy is on b, is missing and no run again will walk for it. Now its last line says the vault may be
+	# incomplete and where the entries can come from once that is fixed (another folder)
+	b, problem = b_out_of_the_list(job, fake_pool, monkeypatch)
+	out = destination(tmp_path)
+	target = os.path.join(out, 'proj')
+	with monkeypatch.context() as out_of_the_list:
+		walking_without(out_of_the_list, 'proj/sub/b.txt')
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+		assert stdout.splitlines()[-1] == held_line(problem, target)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
+	assert code == rv.EXIT_COMMAND_FAILED and err == f'Warning: {problem}: {job.job_vault} may be incomplete\n', (stdout, err)
+	lines = stdout.splitlines()
+	assert lines[0].startswith(f'Kept {target} as it is, restored from V0') and 'FAILED' not in stdout
+	assert lines[-1] == (f'The vault may be incomplete: {problem}. So entries no run of this restore met may be missing from {target}: once that '
+		'is fixed, restore into another folder to get them')
+	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and not os.path.lexists(os.path.join(target, 'sub', 'b.txt'))
+
+
+def a_held_report(problem, target, moved, unsynced=False):
+	'''The report of a folder restore held as the vault may be incomplete (RestoreReport.held_for_vault), its target then found moved by a look (moved).'''
+	report = rv.RestoreReport(vault_incomplete=problem)
+	report.target, report.marker, report.held_for_vault, report.moved, report.left_private = target, {}, True, moved, True
+	report.record = (unsynced, None)
+	return report
+
+
+@pytest.mark.parametrize('moved, back', [('filesystem', 'is on its own filesystem again'), ('look', 'can be looked at again')])
+@pytest.mark.parametrize('unsynced', [False, True], ids=['synced', 'recopy'])
+def test_a_held_summary_of_a_target_a_look_found_moved_keeps_both_notes(moved, back, unsynced):
+	# FAILS on cefbb25: a held run (RestoreReport.held_for_vault) whose target a sync then found moved or not to be looked at lost the vault's
+	# note, when it was no recopy (the held line was left for the moved line, which says only that --accept finishes it once the folder is
+	# back), and the move's note, when it was one (the held recopy line, which says only that the vault be fixed). Now the held line says
+	# both: the vault is fixed and the target on its own filesystem again, or looked at again
+	target = '/out/proj'
+	problem = 'disk /mnt/disk2 of pool /mnt/pool is not mounted'
+	last = a_held_report(problem, target, moved, unsynced).summary().splitlines()[-1]
+	if unsynced:
+		assert last == (f'What {target} holds is not known to be on disk, and the vault may be incomplete: {problem}. So entries this run did not '
+			f'meet may be missing: run the same restore again once that is fixed and {target} {back}, which copies everything again. {rv.unfinished_note(target)}')
+	else:
+		assert last == (f'The vault may be incomplete: {problem}. So entries this run did not meet may be missing: run the same restore again once '
+			f'that is fixed and {target} {back}, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}')
+
+
 def test_a_dangling_chain_with_a_disk_out_keeps_the_marker(job, fake_pool, monkeypatch, tmp_path, capsys):
 	# FAILS: 0.55.8, which reads no file, takes the dangling entry for final and removes the marker; c23c9c6 keeps it (Task 17's
 	# vault_incomplete retries the chain) but its last line is the failed count's ("1 failed: run the same restore again to retry them,

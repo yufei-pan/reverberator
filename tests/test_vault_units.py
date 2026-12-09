@@ -794,6 +794,35 @@ def test_a_sync_error_beside_a_disk_out_logs_its_line_then_the_pools(r_job, fake
 
 
 @pytest.mark.unit
+def test_a_left_disks_mount_that_cannot_be_read_is_worded_as_that_not_as_a_failed_sync(r_job, fake_pool, monkeypatch, capsys):
+	# FAILS on cefbb25: the statx of b's mount (b out of the list) that raises EIO was kept as the flush's error, so the VAULT WRITE ERROR
+	# line said "disk <b> failed a sync of the folder <b's folder> ([Errno 5] ...)", though no sync ran on b. Here the line says the mount
+	# of b cannot be read, with the errno's words, and no sync is named. A pool of a, b and c, b out of the list; the read of b's mount fails
+	# only where the flush makes it (the pool's look reads the table too); a's and c's folders are flushed, then PoolNotReady with the pool's text
+	a, b, c = pool_vault(r_job, fake_pool, names=('a', 'b', 'c'))
+	os.makedirs(r_job.job_vault)
+	assert rv.pool_problem(r_job.job_vault) is None
+	fake_pool.leave(r_job.vault, b)
+	on = {branch: os.path.join(branch, r_job.job_name) for branch in (a, b, c)}
+	folders = recording_folder_fsyncs(monkeypatch)
+	real = rv.mount_id_at
+	def mount_id_at(table, path):
+		if path == b and sys._getframe(1).f_code is rv.fsync_vault_folder.__code__:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(table, path)
+	monkeypatch.setattr(rv, 'mount_id_at', mount_id_at)
+	capsys.readouterr()
+	with pytest.raises(rv.PoolNotReady) as failure:
+		rv.fsync_vault_folder(r_job.job_vault)
+	assert failure.value.reason == record_text(r_job.vault, b)
+	assert folders == [on[a], on[c]]
+	lines = vault_write_errors(capsys.readouterr().out)
+	assert len(lines) == 1 and lines[0].endswith(f'reverberator job {r_job.job_name} VAULT WRITE ERROR: the mount of {b} cannot be read '
+		f'({os.strerror(errno.EIO)}), so its folder was not synced'), lines
+	assert 'failed a sync' not in lines[0]
+
+
+@pytest.mark.unit
 def test_the_054_prunes_marker_flush_with_a_disk_out_keeps_the_oldest(tmp_path, v054, fake_pool, monkeypatch, capsys):
 	# FAILS: 0.55.8's marker flush read the list with b out, flushed a's folder alone, and the prune went on: the oldest version removed.
 	# The 0.54 layout's prune (decrement_stepper(), reached through prune_oldest() without on_tree, as the conversion reaches it) is the

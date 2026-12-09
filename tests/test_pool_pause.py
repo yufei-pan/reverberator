@@ -1653,7 +1653,8 @@ def _text(path):
 def test_a_disk_a_monitored_pool_lists_again_makes_a_full_comparison(job, tmp_path, fake_pool, poll_fast, monkeypatch):
 	# FAILS: the job's two threads on the fake pool holding the monitored folder, disk b out of the pool's list at the start (as at the
 	# daemon's first look after a reboot), then listed again, then a monitor pass: the watcher logs one line naming b, walks the tree again
-	# (its second 'Adding watch for') and queues one full comparison, the next batch runs it ('Full scan requested'), with no failed attempt,
+	# (no second 'Adding watch for': the walk finds the root's watch held and adds none, which cefbb25 logged all the same, the start's line
+	# the only one now) and queues one full comparison, the next batch runs it ('Full scan requested'), with no failed attempt,
 	# and a change no event told of (x.txt's bytes rewritten through a link to it outside the tree, standing in for the files the pool shows
 	# again with no event) is in its version; a later pass queues nothing more. On 0.55.8 the pass queues nothing: no full comparison runs,
 	# and the change is in no version
@@ -1679,7 +1680,7 @@ def test_a_disk_a_monitored_pool_lists_again_makes_a_full_comparison(job, tmp_pa
 		assert run.queued('full_scan') == [monitor] and run.full_comparisons() == 1
 		assert run.attempts == [1]
 		assert run.watcher_said('Pool ') == [_POOL_LISTS.format(pool, 'disk', fake_pool.branch_path('b'))]
-		assert run.watcher_said('Adding watch for ') == [f'Adding watch for {monitor}'] * 2
+		assert run.watcher_said('Adding watch for ') == [f'Adding watch for {monitor}']
 
 
 @pytest.mark.unit

@@ -309,6 +309,102 @@ def test_an_existing_target_whose_fresh_look_fails_is_refused_as_before(job, tmp
 	assert tree(out) == {'a.txt': 'mine'}
 
 
+def test_there_now_reads_a_look_that_fails_as_there(tmp_path, monkeypatch):
+	# FAILS on cefbb25: a statx that fails with EIO (or none at all) fell back to os.path.lexists(), which reads any failed look as absent,
+	# so a target whose look failed was taken for nothing there, and the restore went on to copy over it. Now an lstat decides, and any
+	# failure of it but "no such name" (ENOENT, ENOTDIR) is there: the start refuses the target or moves it aside, as for one that is there
+	present, absent = str(tmp_path / 'present'), str(tmp_path / 'absent')
+	with open(present, 'w') as f:
+		f.write('mine')
+	real_statx, real_lstat = rv.LIBC_STATX, os.lstat
+
+	def failing_statx(dirfd, path, flags, mask, buffer):
+		ctypes.set_errno(errno.EIO)
+		return -1
+
+	def failing_lstat(path, *args, **kwargs):
+		if os.fspath(path) in (present, absent):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_lstat(path, *args, **kwargs)
+	for statx in (failing_statx, None):
+		monkeypatch.setattr(rv, 'LIBC_STATX', statx)
+		# the lstat finds the name, or finds none
+		assert rv.there_now(present) is True and rv.there_now(absent) is False
+		# the lstat fails too: when unsure, it is there
+		with monkeypatch.context() as failing:
+			failing.setattr(os, 'lstat', failing_lstat)
+			assert rv.there_now(present) is True and rv.there_now(absent) is True
+	monkeypatch.setattr(rv, 'LIBC_STATX', real_statx)
+	assert rv.there_now(present) is True and rv.there_now(absent) is False
+
+
+def test_a_restore_without_hard_links_never_renames_over_what_it_could_not_look_at(tmp_path, monkeypatch):
+	# FAILS on cefbb25: place_new_entry() on a filesystem with no hard links (vfat, exFAT: link answers EPERM) asked os.path.lexists(), which
+	# reads a failed lstat as free, and renamed the copy over the file there: data lost, the restore reporting success. Now a look that fails
+	# (EIO) raises its OSError and the file stays as it was, with the copy left for the caller to discard; one that finds a name still
+	# raises FileExistsError, and a free name is renamed into
+	temp, dest = str(tmp_path / 'copy'), str(tmp_path / 'target')
+	for path, text in ((temp, 'restored'), (dest, 'mine')):
+		with open(path, 'w') as f:
+			f.write(text)
+	real_link, real_lstat = os.link, os.lstat
+
+	def link(source, destination, *args, **kwargs):
+		raise OSError(errno.EPERM, os.strerror(errno.EPERM), destination)
+
+	def lstat(path, *args, **kwargs):
+		if os.fspath(path) == dest and failing:
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_lstat(path, *args, **kwargs)
+	failing = [True]
+	monkeypatch.setattr(os, 'link', link)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	with pytest.raises(OSError) as refused:
+		rv.place_new_entry(temp, dest)
+	assert refused.value.errno == errno.EIO and not isinstance(refused.value, FileExistsError)
+	with open(dest) as f:
+		assert f.read() == 'mine'
+	assert os.path.exists(temp)
+	failing.clear()
+	with pytest.raises(FileExistsError):
+		rv.place_new_entry(temp, dest)
+	os.remove(dest)
+	rv.place_new_entry(temp, dest)
+	with open(dest) as f:
+		assert f.read() == 'restored'
+	assert not os.path.exists(temp)
+
+
+def a_restore_of_proj(job, tmp_path):
+	'''A job backed up with proj/a.txt and proj/sub/b.txt and its rule written; the destination folder and the target of a restore of proj into it.'''
+	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b'})
+	run_backup(job)
+	write_rule(job)
+	out = destination(tmp_path)
+	return out, os.path.join(out, 'proj')
+
+
+@pytest.mark.parametrize('look', [1, 2], ids=['first_look', 'second_look'])
+def test_a_target_that_cannot_be_looked_at_is_named_at_either_look(job, tmp_path, monkeypatch, capsys, look):
+	# FAILS on cefbb25: the first look's OSError (restore_command()'s check_target() before the version is picked) was told as "The vault <job
+	# vault> cannot be read", naming the vault, and the second's (once the version is picked, under the restore lock) escaped every handler:
+	# a traceback out of run_command(). Both now end the restore with exit 1 and a line naming the target, nothing written
+	out, target = a_restore_of_proj(job, tmp_path)
+	read_restore_marker, asked = rv.read_restore_marker, []
+
+	def reading(path):
+		if path == target:
+			asked.append(path)
+			if len(asked) == look:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return read_restore_marker(path)
+	monkeypatch.setattr(rv, 'read_restore_marker', reading)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED and stdout == '', err
+	assert err.strip() == f"{target} cannot be looked at: [Errno 5] Input/output error: '{target}'"
+	assert len(asked) == look and not os.path.lexists(target)
+
+
 def test_a_marker_its_open_no_longer_finds_is_no_marker(tmp_path, monkeypatch):
 	# FAILS: 0.55.8 raises '<marker> cannot be read as a restore marker: [Errno 2] ...': its lstat found the marker, as the kernel's
 	# FUSE name cache can still show a marker that is gone on a mergerfs pool (spec §13), and its open, which goes to the filesystem,

@@ -4150,13 +4150,13 @@ def _own_mode(path):
 	os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode))
 
 
-def _attrib_alone(job, rel, newest):
-	'''Whether entries_all_drop_out() alone drops the attrib entry of rel (a folder when it ends with /), newest the newest version, with
-	do_backup()'s PoolGuard (a link asks whether the vault is a pool's).'''
+def _attrib_alone(job, rel, newest, event='attrib'):
+	'''Whether entries_all_drop_out() alone drops the entry of rel (a folder when it ends with /) of event, an attrib unless given, newest the
+	newest version, with do_backup()'s PoolGuard (a link asks whether the vault is a pool's).'''
 	from tests.harness import event_entry
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
-		return rv.entries_all_drop_out(OrderedDict([event_entry(job, rel, 'attrib')]), job.monitor, newest, job.job_vault,
+		return rv.entries_all_drop_out(OrderedDict([event_entry(job, rel, event)]), job.monitor, newest, job.job_vault,
 			rv.PoolGuard([job.job_vault, job.monitor]), job.job_name, set(), manifest, True, vault_names=None)
 	finally:
 		manifest.close()
@@ -4190,6 +4190,46 @@ def test_a_folder_chmodded_to_its_own_mode_makes_no_version(job, poll_fast, held
 	_own_mode(path)
 	_events(job, [(True, 'attrib', 'd', None)], only_sync_attributes=only_sync_attributes, skip_list=skip_list)
 	assert committed_versions(job) == before
+
+
+@pytest.mark.parametrize('only_sync_attributes', [True, False])
+def test_a_folder_chmodded_to_its_own_mode_whose_copy_mode_was_changed_is_given_it_again(job, poll_fast, only_sync_attributes):
+	# pin: the folder side of the copy test (copy=True) the attrib branch has had since p2e. d's copy in the newest version chmodded by hand to
+	# 0o700: the check's lstat of the copy finds a mode its row does not hold, so the chmod of d to its own mode is a change, and the version
+	# gives its folder d's mode again
+	versions, path = _held_folder(job, files=())
+	assert _attrib_alone(job, 'd/', versions[-1]) is True
+	os.chmod(os.path.join(versions[-1], 'd'), 0o700)
+	_own_mode(path)
+	assert _attrib_alone(job, 'd/', versions[-1]) is False
+	_events(job, [(True, 'attrib', 'd', None)], keep_n_versions=2, only_sync_attributes=only_sync_attributes)
+	after = committed_versions(job)
+	assert len(after) == 2 and after[-1] != versions[-1] and stat.S_IMODE(os.lstat(os.path.join(after[-1], 'd')).st_mode) == 0o755
+
+
+@pytest.mark.parametrize('event', ['create', 'modify'])
+def test_a_folders_create_or_modify_whose_copy_mode_or_owner_was_changed_is_not_dropped(job, poll_fast, event):
+	# FAILS ('create', 'modify') on cefbb25: the check's rule 5 of a folder's create or modify compared the monitored folder with its row alone
+	# (copy=False), so a folder whose copy in the newest version had its mode changed by hand dropped out and the copy kept it: nothing
+	# healed it but an attrib event of d. Here the copy is looked at as the attrib branch looks at it: its mode (chmodded to 0o700) is not its
+	# row's, so the entry counts as a change; with the copy as its row says (the first assert), it drops out, as before. Its owner is
+	# compared by the same lstat as its mode (vault_copy_matches()), which a test that is no root cannot change
+	versions, path = _held_folder(job, files=())
+	assert _attrib_alone(job, 'd/', versions[-1], event) is True
+	os.chmod(os.path.join(versions[-1], 'd'), 0o700)
+	assert _attrib_alone(job, 'd/', versions[-1], event) is False
+
+
+@pytest.mark.parametrize('only_sync_attributes', [True, False])
+def test_a_folder_moved_out_and_back_whose_copy_mode_was_changed_makes_a_version_with_the_mode_again(job, poll_fast, only_sync_attributes):
+	# FAILS on cefbb25: d, held empty, moved out and back (the events delete d, create d: a create of d/) with its copy in the newest version
+	# chmodded by hand to 0o700, dropped out of the check, so no version was made and the copy kept the wrong mode. Here a version, whose d has
+	# the monitored folder's mode
+	versions, _ = _held_folder(job, files=())
+	os.chmod(os.path.join(versions[-1], 'd'), 0o700)
+	_events(job, _D_BACK, keep_n_versions=2, only_sync_attributes=only_sync_attributes)
+	after = committed_versions(job)
+	assert len(after) == 2 and after[-1] != versions[-1] and stat.S_IMODE(os.lstat(os.path.join(after[-1], 'd')).st_mode) == 0o755
 
 
 @pytest.mark.parametrize('only_sync_attributes', [True, False])
