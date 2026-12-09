@@ -546,7 +546,9 @@ def pruned_on_a_fake_pool(job, fake_pool, monkeypatch, spread=False):
 def test_a_prune_on_a_pool_removes_its_staged_folder_on_each_disk(r_job, root_records, fake_pool, monkeypatch):
 	# FAILS: the prune drops the pool's cache (the forget command written through os.setxattr) and runs one rm through the pool, on the
 	# staged path there (round 0.55.9 before the per-disk removal). Here it runs one rm -rf per disk, of the staged name under that disk's
-	# staging (remove_staged()), none on the pool's path, and writes no forget; the version is counted removed and its list goes
+	# staging (remove_staged()), none on the pool's path, and writes no forget; the version is counted removed and its list goes. On 886f027
+	# (run in the container, 2026-12-09) it fails at the assert on the staged name, is_once_only_name(): the prune's rename took a 6-hex name,
+	# and the rm and forget asserts after it were not reached
 	expected, info, v0, staged = pruned_on_a_fake_pool(r_job, fake_pool, monkeypatch)
 	stale = list_of(r_job, 0)
 	forgets = []

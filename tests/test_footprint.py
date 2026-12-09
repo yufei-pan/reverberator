@@ -52,10 +52,10 @@ WAVE_SECONDS = 60
 # loads of 7 to 30, 35,012 to 39,944 kB trimmed in ten runs (5 base, 5 branch, the same figures on both) and 49,664 to 56,044 stubbed; in
 # the whole suite at `-n auto`, as the daemon's start and the 20 batches meet the other tests' load, 38,636, 44,208 and 37,052 kB trimmed in
 # three runs of the wave (besides the two earlier failures above) and 50,236 to 55,364 stubbed in those three. So the trimmed figure spreads 11,376 kB
-# (11.1 MiB) over all the runs, the widest under load, and the stubbed one stays 2,892 kB (2.8 MiB) above the highest trimmed (46,288 to 49,180 kB).
-# 47,616 kB (46.5 MiB) sits halfway between them, 1,328 kB (1.3 MiB) over the highest trimmed figure seen and 1,564 kB (1.5 MiB) under the lowest
-# stubbed: a judgement from those figures (five whole-suite runs under load, three of them above the old bound), not a measure of the worst load,
-# so a heavier one can fail the trimmed case again. A lost trim costs 9,720 kB (9.5 MiB) or more where trimmed and stubbed ran alike: the
+# (11.1 MiB) over all the runs, the widest under load, and the stubbed one stays 2,892 kB (2.8 MiB) above the highest trimmed (46,288 kB; the lowest
+# stubbed is 49,180). 47,616 kB (46.5 MiB) sits between those two, 1,328 kB (1.3 MiB) over the highest trimmed figure seen and 1,564 kB (1.5 MiB)
+# under the lowest stubbed, a little nearer the trimmed one: a judgement from those figures (five whole-suite runs under load, three of them above
+# the old bound), not a measure of the worst load, so a heavier one can fail the trimmed case again. A lost trim costs 9,720 kB (9.5 MiB) or more where trimmed and stubbed ran alike: the
 # isolated runs' lowest stubbed figure less their highest trimmed one, and 10,604 kB at the least in a whole-suite run's own pair (44,208 and
 # 54,812 kB); across the whole spread under load the margin is the 2,892 kB above
 BURST_ANON_LIMIT_KB = 47616

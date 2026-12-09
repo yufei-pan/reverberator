@@ -1883,8 +1883,8 @@ def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch, 
 	# Directory not empty (and 1 more)), its space not back, with a line at each later scan; the leftover the same. On the fix the staged
 	# folder and the leftover are removed on each disk directly (remove_staged()), the leftover after a rename through the pool to a name used
 	# once (32 hex), so mergerfs keeps no node under a name a rename through the pool meets again: no line, staging empty through the pool and
-	# on each disk, the space back, no forget written. On 5913a03 (round 0.55.9 before the per-disk removal; the test VM, 2026-12-08, 3 runs of
-	# 3 each) [no_forget_command] fails at the first look at the lines, the prune's: Cannot remove
+	# on each disk, the space back, no forget written (expected of the last pass's code, not yet run).
+	# On 5913a03 (round 0.55.9 before the per-disk removal; the test VM, 2026-12-08, 3 runs of 3 each) [no_forget_command] fails at the first look at the lines, the prune's: Cannot remove
 	# <vault>/job/.reverberator_staging/<6 hex>, what is left of ..., for now: rm: fts_read failed: No such file or directory (its rm through the
 	# pool stops on its way back out of V0's folders unless the pool's cache is dropped first, which a mergerfs before 2.41.0 refuses, modelled
 	# here); [forget] passes that and failed at the assertion on the leftover's rename then (no rename, as written then): the scan renamed the
@@ -1959,8 +1959,9 @@ def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_ren
 	# (remove_staged()), where no cache of the pool's stands between rm and the folders: no line, staging empty through the pool and on each
 	# disk, no forget written. Since round 0.55.9's last pass the leftover and the conversion's old tree are first renamed through the pool to a
 	# name used once (empty_staging(), as the prune's own rename is), so the rename after the look is through the pool at each door; the rm
-	# then runs on each disk as before (expected to pass, not yet run so). The caches are held 10 s here, so no flush between the rename and
-	# the rm can outlast them: E3 on a pool runs the defaults
+	# then runs on each disk as before (expected to pass, not yet run so). That rename is not asserted here (E3's leftover half and
+	# tests/test_r_scan.py assert it). The caches are held 10 s here, so no flush between the rename and the rm can outlast them: E3 on a pool
+	# runs the defaults
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job_vault = os.path.join(pool.vault, 'job')
 		staging = rv.staging_path(job_vault)
@@ -1995,9 +1996,10 @@ def test_two_versions_converted_back_to_back_on_a_pool_leave_staging_empty(monke
 	# per-disk removal does not need. The cached-name part is a pin, which 5913a03 passes: the second conversion renames its version onto old in
 	# staging at once after the first's removal of old. On 618b333 to 886f027 old was removed on the disks behind the pool under its own name,
 	# so mergerfs could still hold a node for it, and that rename through the pool could abort mergerfs (2.42.0, an assertion on its node
-	# table: the release gate's pool cut sweep, 0.3 to 1% of the conversion runs under its 16 workers; never in this test's single run). Since
+	# table: the release gate's pool cut sweep, 0.4 to 1.6% a shape, about 1% overall, under its 16 workers; never in this test's single run). Since
 	# round 0.55.9's last pass old leaves through the pool first, renamed to a name used once (empty_staging()), so the rename onto old finds
-	# no node: the rename lands, and both trees and staging are as they should be, with no line and no forget written. Each folder of both
+	# no node (reasoned, not checked here): expected, not yet run, the rename lands, and both trees and staging are as they should be, with no
+	# line and no forget written. Each folder of both
 	# versions has an extended attribute and is looked at first, as the mechanism test's conversion
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job_vault = os.path.join(pool.vault, 'job')
@@ -2024,8 +2026,8 @@ def test_a_conversion_right_after_a_cut_ones_leftover_tree_makes_its_tree_at_tha
 	# cached-name part is a pin, which 5913a03 passes: a cut conversion left its tree, m, in staging, and it was looked at through the pool; the
 	# next conversion renames it through the pool to a name used once and removes it on the disks under that name (empty_staging(),
 	# remove_staged(); on 618b333 to 886f027 it was removed on the disks under m itself), then makes m again through the pool at once: through
-	# the pool m is gone at the rename, so the mkdir meets no name the kernel or mergerfs holds (reasoned, not checked here), the conversion
-	# goes through, and staging ends empty, with no line and no forget written
+	# the pool m is gone at the rename, so the mkdir meets no name the kernel or mergerfs holds (reasoned, not checked here); expected, not
+	# yet run: the conversion goes through, and staging ends empty, with no line and no forget written
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job_vault = os.path.join(pool.vault, 'job')
 		staging = rv.staging_path(job_vault)

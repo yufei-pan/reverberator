@@ -68,13 +68,15 @@ ONCE_ONLY = re.compile(re.escape(rv.STAGING_NAME) + '/[0-9a-f]{32}')
 class CutPoints(KillPoints):
 	'''
 	The steps of a run on pool: each mutating call under the job vault (KillPoints), each rm naming a path on one of the pool's disks (an
-	'rm' step, its paths in the trace as the pool shows them), each flush of every disk (flush()), and the end of the work (finished()), so
+	'rm' step, its paths in the trace as the pool shows them), each flush of every disk (real_flushes()), and the end of the work (finished()), so
 	a cut can come after the last of them. After step c of cuts {c: [disks]} those disks are synced, by themselves. After step kill every
 	disk stops and the child dies. What each step did goes in trace: [kind, its paths]. With no kill it only counts, as a retry's.
 	An rm behind the pool names a name used once in the job vault's staging on its disk (ONCE_ONLY), and nothing else: any other path it
 	names is a line in the pool's strays file (Pool.broken()), written before the step, as mergerfs keeps a node for a folder removed behind
 	it, and a rename through the pool onto that name can abort mergerfs (2.42.0, docs/deps.md). The abort is thread order inside mergerfs,
-	which no test can force, so this pins its precondition as unreached, in every shape and run.
+	which no test can force, so this pins its precondition as unreached for what leaves staging by rm, in every shape and run. The scan's
+	repairs also move names behind the pool, and nothing here sees them (docs/limitations.md, "The scan's repairs still move or remove folder
+	names behind a mergerfs pool").
 	'''
 	def __init__(self, job_vault: str, pool: 'Pool', kill: int = None, cuts: dict = None):
 		super().__init__(job_vault)
@@ -986,10 +988,13 @@ class Pool:
 		self.strays = os.path.join(work, 'strays')
 		# a line for each mergerfs that exited before its umount
 		self.exits = []
+		# whether the mergerfs of the last start() is stopped: its exit is then either in exits or the umount's own
+		self.stopped = True
 
 	def start(self) -> None:
 		with open(self.errors, 'wb') as errors:
 			self.mergerfs = subprocess.Popen(['mergerfs', '-f', ':'.join(self.branches), self.vault, '-o', self.options], stdout=subprocess.DEVNULL, stderr=errors)
+		self.stopped = False
 		deadline = time.monotonic() + 30
 		while not os.path.ismount(self.vault):
 			assert self.mergerfs.poll() is None and time.monotonic() < deadline, 'mergerfs did not start'
@@ -1005,15 +1010,16 @@ class Pool:
 		return f'mergerfs exited with {self.mergerfs.returncode} before its umount, the pool gone for every program on it: {said or "it said nothing"}'
 
 	def stop(self) -> None:
-		gone = self.mergerfs.poll() is not None
+		gone = not self.stopped and self.mergerfs.poll() is not None
 		subprocess.run(['umount', '-l', self.vault], check=True)
 		self.mergerfs.wait(30)
+		self.stopped = True
 		if gone:
 			self.exits.append(self.exited())
 
 	def broken(self) -> list:
-		'''What went wrong under the pool that the oracle does not read, as lines: each mergerfs that exited before its umount, the one now among them, and each stray rm (CutPoints). A run with any is wrong.'''
-		lines = self.exits + ([self.exited()] if self.mergerfs.poll() is not None else [])
+		'''What went wrong under the pool that the oracle does not read, as lines: each mergerfs that exited before its umount, the one now among them, once, and each stray rm (CutPoints). A run with any is wrong.'''
+		lines = self.exits + ([self.exited()] if not self.stopped and self.mergerfs.poll() is not None else [])
 		try:
 			with open(self.strays) as f:
 				lines += f.read().splitlines()
@@ -1909,6 +1915,29 @@ def test_a_vault_the_oracle_cannot_read_is_a_wrong_run_and_no_failure_of_the_rig
 	shape.wrong = unreadable
 	wrong = run_all(shape, plan(trace, shape.disks)[:2], held, '-unreadable', runner=runner)
 	assert len(wrong) == 2 and all('FileNotFoundError' in row['wrong'][0] and 'y.txt' in row['wrong'][0] for row in wrong), wrong
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_mergerfs_that_aborts_is_a_wrong_run_once_and_still_after_the_pool_is_mounted_again(request):
+	# The control of Pool's exit line, the one check that reports the abort of 2.42.0 the sweep exists for (docs/deps.md): a live pool whose
+	# mergerfs is sent SIGABRT, as its assertion does, gives one line at once (status -6), and the same one line after power_back(), which
+	# stops the dead pool, starts another and truncates the stderr file. Not run yet: the VM gate runs it. On 886f027 Pool had no broken(),
+	# so it would fail as a rig row at its first call (reasoned, not run)
+	shape = built_shape('mixed-2', request)
+	def aborted(shape, work, kill, cuts, cut_fault, retry_fault):
+		with Pool(shape.root, work, shape.disks, shape.template, shape.mergerfs_options) as pool:
+			assert pool.broken() == [], pool.broken()
+			os.kill(pool.mergerfs.pid, signal.SIGABRT)
+			pool.mergerfs.wait(30)
+			at_once = pool.broken()
+			pool.power_back()
+			return [f'at once: {line}' for line in at_once] + [f'after: {line}' for line in pool.broken()]
+	wrong = run_all(shape, [(0, 0, 0)], 1 << 20, '-abort', runner=aborted)
+	assert len(wrong) == 1, wrong
+	lines = wrong[0]['wrong']
+	assert len(lines) == 2 and all(': mergerfs exited with -6 before its umount' in line for line in lines), lines
+	assert lines[0].startswith('at once: ') and lines[1].startswith('after: '), lines
 
 
 @pytest.mark.privileged
