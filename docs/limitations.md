@@ -170,9 +170,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the move replays, because another change of the same batch (a move, a delete, or a folder made after it) replays in
   another order, logs one warning, `Not renaming … to …: its source or the folder it goes into is not in the version;
   copying it instead` (from 0.55.9, `…; it has left that place since, so only its source goes from the version` where
-  the entry has moved on from that target in the same batch), with no traceback (firewatcher does not alert on it), and
-  the entry is copied once more, where it ends: its files are written to the vault again in full, a copy instead of a
-  rename. Some of these shapes also log a warning `Not tracking <path>: source no longer exists` for a copy the batch
+  the entry has since moved on from that target or been deleted), with no traceback (firewatcher does not alert on it),
+  and the entry, unless it was deleted, is copied once more, where it ends: its files are written to the vault again in
+  full, a copy instead of a rename. Some of these shapes also log a warning `Not tracking <path>: source no longer exists` for a copy the batch
   left behind. Examples: `mv d e; mkdir e/sub; mv x e/sub/x` (x copied), `mv a/f g; mv a A; mv g h` (h copied), `mkdir
   x; mv old x/f; mv x y` (y/f copied), `mv D/sub t; rm -r D; mv t D` (D's files copied), `mv d D; mv D/k z; rm -r D` (z
   copied), and, with a new file f, `echo new > f; mv f d/g; mv d D; mv D/g h; mkdir d; mv q d/g` (q copied). The result
@@ -538,7 +538,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** an entry moved in one batch into a folder that took its old place by a rename (`mv site
   site.old; mv site.new site; mv site.old site/old`) logs one warning, `Not renaming … to …: its new place is inside its
   old one in the version; copying it instead` (from 0.55.9, `…; it has left that place since, so only its source goes
-  from the version` where the entry has moved on from that target in the same batch), and is copied where it ends: the
+  from the version` where the entry has since moved on from that target or been deleted), and is copied where it ends,
+  unless it was deleted: the
   next version holds full copies of its files in full, so a big folder costs its full size in the vault once. The folder
   that took its old place (site.new) is copied whole too, as the copy replaces all of the version's `site`: both folders
   cost their size once. When the replacing one was made in that batch, the batch reaches the backup as that folder's
