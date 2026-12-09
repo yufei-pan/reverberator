@@ -409,14 +409,13 @@ def test_q60_names_that_are_not_utf8_on_an_ntfs_vault(tmp_path, capsys, driver):
 	# ending OSError: [Errno 22] Invalid argument (ntfs3) and OSError: [Errno 84] Invalid or incomplete multibyte or wide character (ntfs-3g):
 	# the short name is asked of nothing and its copy meets the driver's refusal. On c587acc (the same run) step (a) passed on both, V0
 	# holding a.txt, b and b/c.txt with the short name's cause line (Invalid argument on ntfs3, Invalid or incomplete multibyte or wide
-	# character on ntfs-3g); steps (b) and (c) have not run yet: (b) first set up a name of 300 bytes on the monitored disk (Errno 36), which
-	# its 255 bytes now avoid, so the 255-byte names' answers of the drivers are the next run's to show. A 64 MiB NTFS image made by
+	# character on ntfs-3g); on 2b08ad0 (the test VM, 2026-12-09) all four steps passed on both drivers. A 64 MiB NTFS image made by
 	# mkfs.ntfs, mounted through driver as the vault, the monitored folder on the VM's own disk, which takes any bytes: (a) a first version
 	# with a.txt, b/c.txt and the short name: V0 holds a.txt and b/c.txt, the short one left out with its line; (b) a batch creating the long
 	# name and a folder of such a name holding x, and changing a.txt and b/c.txt: the version holds both changes, the two left out, one line
 	# each; (c) a file created in that folder beside a change of a.txt: the version holds the change, the new file's line; (d) a symlink whose
 	# text is not UTF-8 (the short name as text) created beside a change of a.txt: the version holds the change, the link is left out with its
-	# own line (the driver's answer to such a text is reasoned from its source, not run). Each cannot-store line names the refusal the driver
+	# own line (the driver's answer to such a text ran in the test VM on 2026-12-09: cp's refusal gave the line). Each cannot-store line names the refusal the driver
 	# gives (EINVAL on ntfs3, EILSEQ on ntfs-3g); every [ERROR] line of a step is a NOT BACKED UP line, and no probe folder is left in staging. A step a vault on NTFS fails for another reason fails here, with its Q60 line naming the step and the error (as the
 	# daemon prints it)
 	mkfs, fstype, size_mib, options = E1_PROBE_FILESYSTEMS[driver]
@@ -443,7 +442,7 @@ def test_q60_names_that_are_not_utf8_on_an_ntfs_vault(tmp_path, capsys, driver):
 		seed_monitor(job, {'a.txt': 'a', 'b/c.txt': 'c', Q60_SHORT: 's'})
 		capsys.readouterr()
 		step('(a) first version', run_backup, job)
-		lines = name_lines(capsys, strict=True)
+		lines = name_lines(capsys, strict=True, first=True)
 		q60(driver, '(a)', version_names(job, 0), lines)
 		assert version_names(job, 0) == ['a.txt', 'b', 'b/c.txt'] and lines == {rv.shown(at(Q60_SHORT)): cause} and probe_folders_left(unprobed) == []
 		# (b)
@@ -479,7 +478,7 @@ def test_q60_names_that_are_not_utf8_on_an_ntfs_vault(tmp_path, capsys, driver):
 
 
 # the type the mount table names for each driver's disk, which the name rule reads on a pool (rv.NAMES_AS_UTF16): ntfs-3g's as fuseblk, with no
-# subtype, is from memory, and test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk asserts it before it goes on
+# subtype (run in the test VM on 2026-12-09: test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk asserts it before it goes on, and passed)
 Q60_TYPES = {'ntfs3': b'ntfs3', 'ntfs-3g': b'fuseblk', 'ext4': b'ext4'}
 
 
@@ -493,17 +492,20 @@ def probe_entries(*disks):
 	reason='needs mergerfs, mkfs.ext4, fusermount3 and /dev/fuse')
 @pytest.mark.parametrize('second', ['ntfs3', 'ntfs-3g', 'ext4'])
 def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsys, second):
-	# FAILS: on c587acc, which asks nothing of a name that is not UTF-8 on a pool, its copy lands on the NTFS disk, first under ff, and fails
-	# every attempt there (EINVAL on ntfs3, EILSEQ on ntfs-3g, as step (a) of the NTFS vault test met them on 0.55.8); from 5913a03 to 861e975,
-	# which asked each disk by a probe written on it, the line's cause names the driver's error, not the disk and its type (both reasoned, not
-	# run; the 'ext4' case, the control, passes on both). A mergerfs pool of a disk of the parameter's filesystem, first, and an ext4 disk,
-	# under category.create=ff, so every new name lands on the first disk; the job's vault on the pool, the monitored folder on the VM's own
-	# disk. The premise: the mount table names the first disk's type as the name rule reads it (ntfs3, fuseblk for ntfs-3g, ext4), printed and
-	# asserted. (a) a first version with a.txt and the short name: on a pool with an NTFS disk V0 holds a.txt alone and the name is left out
+	# FAILS: on 2cbfe8e (the Q60 build's base) every case, the ext4 control too, fails before step (a), at the test's own cause line, with
+	# AttributeError: module 'reverberator' has no attribute 'NAMES_AS_UTF16' (run in the test VM on 2026-12-09, this test's file against that
+	# base's reverberator.py): the base has no such constant, so no case reaches step (a). On the commits between, reasoned, not run: on c587acc,
+	# which asks nothing of a name that is not UTF-8 on a pool, the copy lands on the NTFS disk, first under ff, and fails every attempt there
+	# (EINVAL on ntfs3, EILSEQ on ntfs-3g, as step (a) of the NTFS vault test met them on 0.55.8); from 5913a03 to 861e975, which asked each disk
+	# by a probe written on it, the line's cause names the driver's error, not the disk and its type (the 'ext4' control passes on both).
+	# A mergerfs pool of a disk of the parameter's filesystem, first, and an ext4 disk, under category.create=ff, so every new
+	# name lands on the first disk; the job's vault on the pool, the monitored folder on the VM's own disk. The premise: the mount table
+	# names the first disk's type as the name rule reads it (ntfs3, fuseblk for ntfs-3g, ext4), printed and asserted (run on 2026-12-09: ntfs-3g's
+	# mount shows fuseblk). (a) a first version with a.txt and the short name: on a pool with an NTFS disk V0 holds a.txt alone and the name is left out
 	# with the cannot-store line naming that disk and its type; on the control V0 holds both, with no line; (b) a batch changing a.txt and the
 	# name: the same again, the version holding a.txt's change, and the name's on the control; (c) a symlink whose text is not UTF-8 (the
 	# short name as text) created beside a change of a.txt: the version holds the change, and the link is left out with its own line from cp's
-	# refusal on the NTFS disk (the driver's answer to such a text is reasoned from its source, not run), or kept on the control. Every
+	# refusal on the NTFS disk (the driver's answer to such a text ran in the test VM on 2026-12-09), or kept on the control. Every
 	# [ERROR] line of a step is a NOT BACKED UP line (but a fresh vault's first-version line), and no entry of a probe's name is on either disk
 	# after each step. Each step prints a Q60 line
 	lacking = q60_lacking(second)
@@ -536,7 +538,7 @@ def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsy
 			seed_monitor(job, {'a.txt': 'a', Q60_SHORT: 's'})
 			capsys.readouterr()
 			step('(a) first version', run_backup, job)
-			lines = name_lines(capsys, strict=True)
+			lines = name_lines(capsys, strict=True, first=True)
 			q60(label, '(a)', version_names(job, 0), lines)
 			if cause is None:
 				assert version_names(job, 0) == sorted(['a.txt', Q60_SHORT]) and lines == {}

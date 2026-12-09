@@ -877,10 +877,11 @@ class LockedLogger:
 	waiting it writes without it), so one call's record in the log file and its line on the output are made together, with
 	no other thread's log call between them.
 
-	tee-logger 6.44 (pyproject's least) makes each line whole by itself, as its source reads (no run tests it without the
-	lock): printWithColor() prints the line with its break in one write, and the log file's handler appends each record
-	whole under its own lock. So the lock no longer serves the whole line; it still gives the pairing above and the
-	re-entrant hold the SIGTERM handler's log call takes.
+	tee-logger 6.44 (pyproject's least) makes each line whole by itself, as its source reads (no kept run tests it
+	without the lock): printWithColor() prints the line with its break in one write, and the log file's handler appends each record
+	whole under its own lock. So the lock no longer serves the whole line; it still gives the pairing above (and is
+	re-entrant, so the SIGTERM handler's log call does not wait on it: no service the lock gives, only how it avoids blocking its own
+	handler).
 	A missing method raises AttributeError, so getattr(tl, name, fallback) still falls back.
 	This wrapper is one more stack frame, so a caller depth of 0 or more is passed on one deeper.
 	'''
@@ -4902,13 +4903,16 @@ def read_pool_branches(mount_point:str) -> list:
 
 # the options of a mergerfs pool that say what a link (link-exdev) and a rename (rename-exdev) across its disks do: passthrough answers
 # EXDEV, which the job vault's writer copies over; a symlink mode makes a symlink there, where mergerfs 2.42.0 aborts inside the call
-# instead (spec 1), so the job vault's wait holds the job while one is set (vault_pool_symlinks())
+# instead at a hard link, and at a rename of the split layout the job vault's moves make with ignorepponrename false (spec 1; run with
+# rel-symlink, the one mode tried: the same rename on a flat layout answered EXDEV, with no abort), so the job vault's wait holds the job
+# while one is set (vault_pool_symlinks())
 MERGERFS_EXDEV_OPTIONS = ('link-exdev', 'rename-exdev')
 # mergerfs's documented create policies that keep no path, under which neither option acts: its docs apply them only "if using path
 # preservation", the msp policies counting. Any other value (an ep or msp policy, a name this list does not know, a list where the
 # category's functions were set apart) may keep paths. lup (least used percentage) keeps none: mergerfs 2.42.0 took category.create=lup at
-# mount and at runtime, and under it a link across the disks with link-exdev=rel-symlink did not abort but landed on the source's disk,
-# its folder made there (run in the test VM, round 0.55.9)
+# mount and at runtime, and under it a link across the disks with link-exdev=rel-symlink, and a rename of a file and of a folder with
+# rename-exdev=rel-symlink (set at runtime, lup as a mount option; the options' mount-option form not run), did not abort but landed on
+# the source's disk, no symlink made and nothing left in .mergerfs_rename_exdev/ (run in the test VM, 2026-12-09)
 MERGERFS_POLICIES_WITHOUT_PATHS = frozenset({'all', 'erofs', 'ff', 'lfs', 'lup', 'lus', 'mfs', 'newest', 'pfrd', 'rand'})
 
 def read_pool_option(mount_point:str, name:str) -> 'str | None':
@@ -8630,11 +8634,12 @@ def remove_staged(path:str, pooled:bool = True) -> 'str | None':
 	joined: rm's own line names the path on that disk. Nothing reads a staged name again, so the pool's view of it serves no one, and
 	through the pool rm would meet what the kernel keeps of it: mergerfs numbers a folder by its path (inodecalc hybrid-hash, its
 	default), so the rename into staging gives each folder moved a new number, while the kernel keeps the old one of a folder looked
-	at within the pool's cache time (cache.attr, 1 s), and rm through the pool stops on its way back out of a deep one (rm: fts_read
+	at within the pool's cache time (cache.entry and cache.attr, 1 s each), and rm through the pool stops on its way back out of a deep one (rm: fts_read
 	failed: No such file or directory). On a disk rm also reaches what lies past the pool's path limit. A disk out of the pool's list
 	is not reached, which the caller's guard says, and the next scan with it listed removes its part. A pool's list that cannot be
 	read is the cause, with nothing removed. Off a pool, or with pooled False (a caller that knows the vault is on none), it is the one
-	rm of path. Never raises.
+	rm of path. Never raises: an rm that cannot run (multiCMD's run_command raising, as remove_orphan() meets it) is the cause of its
+	disk, naming what it was to remove, with the error's text.
 	'''
 	staging, name = os.path.split(path)
 	disks = [(None, staging)]
@@ -8644,11 +8649,15 @@ def remove_staged(path:str, pooled:bool = True) -> 'str | None':
 		except OSError as e:
 			return str(e)
 	def remove(disk, folders) -> 'str | None':
-		task = multiCMD.run_command(['rm', '-rf'] + [os.path.join(folder, name) for folder in folders], quiet=True, return_object=True)
+		paths = [os.path.join(folder, name) for folder in folders]
+		try:
+			task = multiCMD.run_command(['rm', '-rf'] + paths, quiet=True, return_object=True)
+		except Exception as e:
+			return f'rm of {", ".join(paths)} could not run: {type(e).__name__}: {e}'
 		return None if task.returncode == 0 else rm_cause(task)
 	return '; '.join(cause for cause in sync_each_disk(disks, remove).values() if cause is not None) or None
 
-def empty_staging(job_vault:str, keep_for:'str | None' = None) -> None:
+def empty_staging(job_vault:str, keep_for:'str | None' = None, pooled:bool = True) -> None:
 	'''
 	Remove what staging holds: what a prune cut short left of a version that stopped being one at its rename, a record cut
 	before it reached the previous version, whose tree entry stands, and links swapped out. Nothing else leads there. A
@@ -8663,7 +8672,9 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None) -> None:
 	over any other name, and the put-back reads only forward-form links.
 	Each other name goes by its own name, through remove_staged(): on a pool on each disk directly, so a version a release before 0.55.9
 	pruned, there under its own name 22 bytes longer than in the version, goes too, as rm reaches an entry past the limit on a disk
-	through its folder handles, where mergerfs, making each call with the whole path, could not.
+	through its folder handles, where mergerfs, making each call with the whole path, could not. pooled: whether job_vault is on a pool, as
+	the caller's guard has it (PoolGuard.covers()), passed on to remove_staged(): off a pool no leftover reads the mount table. The default
+	is True, for a caller with no guard (the conversion, once for each version).
 	'''
 	staging = staging_path(job_vault)
 	try:
@@ -8686,7 +8697,7 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None) -> None:
 				if e.errno != errno.EINVAL:
 					backuperTeeLogToTl(job_vault, f'Cannot read {path} for now: {e}', error=True)
 					continue
-		cause = remove_staged(path)
+		cause = remove_staged(path, pooled)
 		if cause is not None:
 			backuperTeeLogToTl(job_vault, f'Cannot remove {path} for now: {cause}', error=True)
 
@@ -9481,7 +9492,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	remove_unfinished_change_lists(job_vault, listing)
 	# a link such a cut left stays while its orphan does, the tree or what read as a skeleton, whatever was judged of it: a disk gone since
 	# the whole read can make the tree read as a skeleton, or its link not due, and a later check of this scan then fails it
-	empty_staging(job_vault, os.path.basename(listing.orphans[0]) if listing.orphans else None)
+	empty_staging(job_vault, os.path.basename(listing.orphans[0]) if listing.orphans else None, guard.covers(job_vault))
 	if manifest.layout() == 'r':
 		remove_054_files(job_vault)
 	if skeleton is not None:
@@ -10666,7 +10677,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   renames nothing then, and copies the target, so it is the create of its target, taken as one below. The name rule
 	   (vault_names.refused(), spec 5; None: none) is asked before each test of the length rule and leaves out what that leaves out,
 	   with its own line: a delete, a create, a modify or an attrib it refuses drops out, and a move's tracked source it refuses is
-	   kept as one past the limit is, its target then taken as that branch takes it, by either rule;
+	   kept as one past the limit is, its target then taken as that branch takes it, by either rule. On a pool a delete and a move's
+	   source that the manifest tracks, names the version holds, are not held back by its encoding rule ( refused(), asked with the
+	   manifest's tracks() ): a delete of a held name whose bytes are not UTF-8 changes the version there, as for any name;
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
 	   folder's attrib changes it (a folder's create or modify: below), as does a regular file that opens and reads, and an entry
 	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for the attrib of a regular file or of a
@@ -10732,7 +10745,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	version_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=2)
 	kept_bytes = length_rule_bytes(newest_path, pool_guard, job_vault, after=1)
 	# the name rule's answer for a rel: None, or the cause of its line, asked before the length rule at each of its tests
-	refused = (lambda rel: None) if vault_names is None else vault_names.refused
+	refused = (lambda rel, held=None: None) if vault_names is None else vault_names.refused
 	# whether copy_path() would copy a folder whole for the entry at path: its parent is no real folder in newest_path, so the replay
 	# has no row of it ( untracked_folder_above() ). the parents found real are kept, as an entry's siblings share the lstat
 	real_parents = set()
@@ -10828,7 +10841,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 			source = values.source_path.rstrip('/')
 			source_rel = os.path.relpath(source, monitor_path)
 			if manifest.tracks(source_rel):
-				answer = refused(source_rel)
+				answer = refused(source_rel, manifest.tracks)
 				if answer is not None or vault_path_too_long(kept_bytes, source_rel, False):
 					# the replay keeps the source ( its removal by path would fail, or a name in it is one the vault does not take ) and copies
 					# the target, unless that is left out or gone. a source it can remove changes the version, renamed or not
@@ -10854,7 +10867,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 				return False
 			# nothing of the source is in the version to rename: the replay copies the target
 			values = BackupEntryValues(values.iso_time, 'create', None)
-		answer = refused(rel)
+		answer = refused(rel, manifest.tracks if values.event == 'delete' else None)
 		if values.event == 'delete':
 			if answer is not None:
 				lines.append(('name kept', path, answer))
@@ -11037,8 +11050,9 @@ NAME_UNSTORED_ERRORS = (errno.EINVAL, errno.EILSEQ)
 # [Q60] the filesystem types, as the mount table names them, of a disk that cannot store a name whose bytes are not UTF-8, as it keeps names in
 # UTF-16: on a mergerfs pool with a disk of one of these at the job vault's place, such a name is left out ( VaultNames.unstoring() ), with no
 # write on any disk to ask. ntfs3 answered EINVAL and ntfs-3g EILSEQ to the create of one (the test VM, 2026-12-08: for a name of 8 bytes, the
-# Q60 test's step (a), and of 300, E1's probe); an ntfs-3g mount shows as fuseblk, with no subtype (from memory: the pool's Q60 test in the
-# test VM asserts it), so a fuseblk disk counts, whatever it holds. Not listed: vfat and exFAT, which hold no symlinks, so no vault's disk is
+# Q60 test's step (a), and of 300, E1's probe); an ntfs-3g mount shows as fuseblk, with no subtype (run in the test VM on 2026-12-09: the pool's
+# Q60 test asserts it, and passed), and fuseblk is the type of any FUSE mount from a block device (reasoned, not run), so a fuseblk disk
+# counts, whatever it holds. Not listed: vfat and exFAT, which hold no symlinks, so no vault's disk is
 # one; hfsplus, not run; ntfs, the kernel's older name for a read-only driver (from memory, not checked)
 NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
 # [Q60] a character os.fsdecode() gives for a byte of a name that is not UTF-8 (a lone surrogate, as storable_name() reads it): a name holding
@@ -11104,7 +11118,8 @@ class VaultNames:
 	Off a pool the vault is asked: past the limit where it reports 255 bytes or less [Q48], past NAME_BYTES_WITHIN_UNITS where it reports more or
 	nothing [Q55], as the limit a filesystem reports can be wrong either way; and about a name whose bytes are not UTF-8, at any length, which
 	NTFS cannot store [Q60]. On a pool such a name is judged by the filesystem types of the pool's disks (unstoring()), as the encoding is each
-	disk's filesystem's: left out where one cannot store it, else judged by the limit as any name. Nothing is written on a pool's disks to
+	disk's filesystem's: left out where one cannot store it, else judged by the limit as any name; but a name the version holds that the
+	batch removes (a delete, a move's source) is judged by the limit alone (refused() held). Nothing is written on a pool's disks to
 	ask: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay. answers: the vault's answer for each name
 	asked this batch (probe()); disk, unstoring()'s answer once disks_read.
 	'''
@@ -11129,7 +11144,7 @@ class VaultNames:
 		self.answers = {}
 		self.disks_read, self.disk = False, None
 
-	def refused(self, rel:str) -> 'str | None':
+	def refused(self, rel:str, held = None) -> 'str | None':
 		'''
 		None when the vault takes every name in rel, else the cause clause of the NOT BACKED UP line of the rule that refused it
 		( report_path_too_long()'s name ): the line's own words, computed here, where the rule is, so each door that logs says the same. Only
@@ -11138,7 +11153,12 @@ class VaultNames:
 		refused answering. Off a pool each is asked of the vault on its own (probe()): refused by the limit where it was refused as too long
 		and passes it, else by the vault's own refusal, too long [Q48] [Q55], or a name it cannot store, with the error's words [Q60]. On a pool
 		a name whose bytes are not UTF-8 is refused as one the vault cannot store where a disk of the pool is of a type that cannot store it
-		(unstoring(), naming the disk and its type) [Q60], and any other is refused by the limit past it, as before.
+		(unstoring(), naming the disk and its type) [Q60], and any other is refused by the limit past it, as before. held: for a name the batch
+		removes (a delete, a move's source), the manifest's tracks(): on a pool such a name that the version holds is not held back by the
+		encoding rule, as a delete writes no name and the entry the version holds stays on the disk that holds it, so it is judged by the
+		limit alone, as any name (Q56's held long names keep their rule); one the version does not hold stays refused, as a look at its name
+		in the version could answer EINVAL through the pool. Asked only for such a name, once a rel. Off a pool the vault is asked as for
+		any name, whatever held is.
 
 		Examples:
 			>>> names = VaultNames(tempfile.gettempdir(), True)
@@ -11171,10 +11191,19 @@ class VaultNames:
 			(True, {})
 			>>> names.refused('d/' + os.fsdecode(b'caf\\xe9'))
 			"the vault's filesystem cannot store a name in its path (its bytes are not UTF-8, which ntfs3 on the pool's disk /mnt/disk2 does not store)"
+			>>> # a name the batch removes that the version holds (held) is not held back by that: the limit alone, as for any name; one it does not
+			>>> # hold is refused as before
+			>>> yes, no = (lambda rel: True), (lambda rel: False)
+			>>> names.refused('d/' + os.fsdecode(b'caf\\xe9'), yes), names.refused(os.fsdecode(b'\\xe9' * 101), yes)
+			(None, "a name in its path is longer than the limit of 100 the vault's filesystem reports")
+			>>> names.refused('d/' + os.fsdecode(b'caf\\xe9'), no) == names.refused('d/' + os.fsdecode(b'caf\\xe9'))
+			True
 		'''
 		# [Q60] whether rel holds a name whose bytes are not UTF-8, where such a name is looked at: off a pool asked of the vault, on a pool
-		# judged by its disks' filesystem types
+		# judged by its disks' filesystem types, but not one the version holds that the batch removes (held, asked once, for the first part)
 		undecoded = (self.asks or self.pooled) and not rel.isascii() and UNDECODED_BYTE.search(rel) is not None
+		if undecoded and held is not None and not self.asks and held(rel.rstrip('/')):
+			undecoded = False
 		if not undecoded and not vault_name_too_long(rel, self.threshold):
 			return None
 		for part in rel.rstrip('/').split('/'):
@@ -11213,8 +11242,8 @@ class VaultNames:
 		the attempt (PoolNotReady, with the pool's own problem where it has one). The mount table is read here, once: a read that fails fails
 		the attempt (JobFailure, not permanent), as the batch cannot tell what the disks are, and the next attempt reads it again. Nothing is
 		written and no disk is asked, so a disk that cannot take a write (read-only, full, failing) changes nothing here; a pool that changes
-		during the batch is the step's own check's (PoolGuard.require() before the commit). Cost: one read of the mount table and one look
-		at it a disk, in a batch that meets such a name; none in any other batch.
+		during the batch is the step's own check's (PoolGuard.require() before the commit). Cost: one read of the mount table, and a look
+		for each disk's place in what was read (no look at a disk), in a batch that meets such a name; none in any other batch.
 		'''
 		if not self.disks_read:
 			state = self.guard.state_of(self.job_vault)
@@ -11529,7 +11558,8 @@ def link_refused_by_copy(source_path:str, temp_path:str, lines:list) -> 'str | N
 	Why a failed copy of source_path into temp_path is a symlink the filesystem written into refuses: LINK_TOO_LONG when link_too_long() says
 	so, and [Q60] LINK_UNSTORED when cp's lines say it refused with EINVAL or EILSEQ (copy_refused()) and the link's text holds a byte that is
 	not UTF-8 (read from source_path, which shows it a link): NTFS cannot store such a text. None for any other failure. A restore asks
-	link_too_long() alone, as its own line says what it says.
+	link_too_long() for its own line, which says what it says, and this for LINK_UNSTORED alone, to count a failure no run again fixes
+	(finish_restore_copies(), which keeps cp's own words for it).
 
 	Examples:
 		>>> temp = '/v/.0f.reverberator-partial'
@@ -17740,7 +17770,7 @@ def convert_at_start(job_vault:str, info:VaultInfo, job_name:str, monitor_path:s
 # what TreeWriter.pre_record() does with a rel: makes the previous version's folder there real, or records the entry there
 FOLDER_OP, ENTRY_OP = 'folder', 'entry'
 
-def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, version_bytes:int = None, kept_bytes:int = None, *, vault_names:'VaultNames') -> list:
+def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, version_bytes:int = None, kept_bytes:int = None, *, vault_names:'VaultNames', held = None) -> list:
 	'''
 	What a replay of entries, or the verification's fixes, records first (spec section 2.2's table), for TreeWriter.pre_record(), as a list of
 	(FOLDER_OP or ENTRY_OP, rel). A create, a modify or a delete records its entry, a folder copied over a folder with all it holds, as each file
@@ -17751,7 +17781,9 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 	move that cannot be renamed is the delete of its source and the copy to its target, each under the rule. A delete, a move's source among
 	them, is measured at kept_bytes (version_bytes when not given), the length of the version written, where the replay's delete and rename
 	reach the entry now ( do_reverb_backup()'s kept_bytes ). What vault_names, the batch's name rule (spec 5; None: none), refuses is
-	never written either, whatever version_bytes is: it records nothing, and a move is renamed only where neither name is refused.
+	never written either, whatever version_bytes is: it records nothing, and a move is renamed only where neither name is refused. With held
+	(the manifest's tracks(); None: none), a delete and a move's source that it says the version holds are not held back by the pool's
+	encoding rule ( VaultNames.refused() held ): the delete is recorded and replayed as for any name.
 
 	Examples:
 		>>> entries = OrderedDict([('/m/d/', BackupEntryValues('t', 'attrib', None)), ('/m/f', BackupEntryValues('t', 'attrib', None)),
@@ -17777,7 +17809,7 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 		kept_bytes = version_bytes
 	def left_out(rel, copied, kept=False):
 		# the name rule whatever version_bytes is, then the length rule under its own guard
-		if vault_names is not None and vault_names.refused(rel) is not None:
+		if vault_names is not None and vault_names.refused(rel, held if kept else None) is not None:
 			return True
 		return version_bytes is not None and vault_path_too_long(kept_bytes if kept else version_bytes, rel, copied)
 	ops = []
@@ -17850,7 +17882,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	vault_names is the batch's name rule (spec 5; None: none), asked before the length rule at each of its doors (left_out(), which every
 	write, delete and copy walk asks, and renamed_in_place()): an entry with a name in its path longer than the vault's filesystem takes is
 	left out as one past the limit is, a folder with all under it, a delete keeping what the version holds there, with its own line; a move
-	either of whose names it refuses is the delete of its source and the copy to its target, each under both rules.
+	either of whose names it refuses is the delete of its source and the copy to its target, each under both rules. On a pool, a delete
+	and a move's source that the manifest tracks (the version holds them) are not held back by the encoding rule (a name whose bytes are
+	not UTF-8, VaultNames.refused() held): a delete writes no name, and the entry stays on the disk that holds it, so the version drops
+	what the tree no longer holds. One it does not hold stays refused, as a look at its name in the version could answer EINVAL.
 	When the version's path grows (growth_due(): the next number gains a digit, the vault is moved or spelled longer, a disk with a longer
 	path joins the vault's pool, or no count or an older release's is recorded), the growth scan runs first, in the manifest's transaction
 	(growth_selection()): growth is its selection with nothing deleted, from the check before the batch wrote anything (growth_check(),
@@ -17930,7 +17965,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# a folder, made where it stands, or a file whose attributes may be synced onto the version's own entry ); any other by its copy's
 		# temporary path too. a delete says the version keeps what it holds only when it holds something there: a move's source the version
 		# never held has nothing to keep, and has no line by either rule. line False leaves it with none
-		answer = None if vault_names is None else vault_names.refused(rel)
+		answer = None if vault_names is None else vault_names.refused(rel,manifest.tracks if kept else None)
 		if answer is None and not vault_path_too_long(kept_bytes if kept else version_bytes,rel,not (in_place or kept)):
 			return False
 		if line and not (kept and not manifest.tracks(rel)):
@@ -17941,7 +17976,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		# measures, its source in this version, where the rename reaches it now ( kept_bytes ), its target in the next. one of them past
 		# the limit, or a name in either that the name rule refuses, is replayed as the delete of its source and the copy to its target,
 		# each under both rules
-		if vault_names is not None and (vault_names.refused(source_rel) is not None or vault_names.refused(target_rel) is not None):
+		if vault_names is not None and (vault_names.refused(source_rel,manifest.tracks) is not None or vault_names.refused(target_rel) is not None):
 			return False
 		return not (vault_path_too_long(kept_bytes,source_rel,False) or vault_path_too_long(version_bytes,target_rel,False))
 	# the folders a file now stands in place of, each logged once
@@ -18528,7 +18563,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			backuperTeeLogToTl(path=monitor_path,message=f'Fixing {len(fixes)} differences between {backup_folder} and the touched places of the monitored tree')
 			# its deletes are the batch's too, for delete_path()'s lines: a row past the limit under a folder it deletes has none
 			gone.update(os.path.relpath(path,monitor_path) for path, values in fixes.items() if values.event == 'delete')
-			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names))
+			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names,held=manifest.tracks))
 			prepared = prepare_backup_entries_for_replay(fixes)
 			queued.update(pruned_entries(fixes,prepared))
 			applied = replay(prepared)
@@ -18670,7 +18705,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		backuperTeeLogToTl(path=monitor_path,message='Tracking {} files and {} folders'.format(*manifest.counts()))
 		mcae = multiCMD.AsyncExecutor(semaphore=BACKUP_SEMAPHORE,quiet=True)
 		leave = growth_scan()
-		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names))
+		pre_record(lambda: [(ENTRY_OP,rel.rstrip('/')) for rel in leave] + replay_ops(backup_entries,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names,held=manifest.tracks))
 		leave_out_grown(leave,mcae)
 		queued.update(pruned_entries(given,backup_entries))
 		results = replay(backup_entries)
@@ -20360,7 +20395,7 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 	empty pending. A copy that succeeded takes its destination's place and counts as restored, as does one for which cp
 	only reported metadata it could not keep (a warning says so); one that failed leaves no partial file and is a
 	failure saying what cp said, or for a symlink the target's filesystem refuses as too long (link_too_long()) a
-	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or the rename into place failing with ENAMETOOLONG) is one too, with what it said. The report's target itself, a restored file or symlink in a folder anyone may write
+	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or the rename into place failing with ENAMETOOLONG) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. The report's target itself, a restored file or symlink in a folder anyone may write
 	in, never replaces what appeared there meanwhile (place_new_entry()); what is inside a folder target, which only
 	this restore can write in, takes its destination's place.
 	'''
@@ -20404,8 +20439,11 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 				# no run again can put it there: the restore goes on to its end without it
 				report.fail(rel, "not restored: the target's filesystem cannot hold a link that long (its text or its path)", rerun=False)
 			else:
-				# a regular file's path the target's filesystem refuses as too long is refused again by a run again
-				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not (copy.task.returncode != 0 and copy_path_too_long(copy.temp_path, lines)), error=raised)
+				# a regular file's path the target's filesystem refuses as too long, or a link's text it cannot store ([Q60] LINK_UNSTORED), is
+				# refused again by a run again: the failure is cp's own words, and counted final
+				refused_again = copy.task.returncode != 0 and (copy_path_too_long(copy.temp_path, lines)
+					or link_refused_by_copy(copy.source_path, copy.temp_path, lines) == LINK_UNSTORED)
+				report.fail(rel, error or f'cp exited with {copy.task.returncode}', rerun=not refused_again, error=raised)
 				discard_copies([copy])
 			done += 1
 	finally:

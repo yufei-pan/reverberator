@@ -594,7 +594,7 @@ class FakePool:
 		types = [fstype] * len(real) if isinstance(fstype, str) else list(fstype)
 		self.pools[pool] = listed
 		self.lines.append(self.line(pool, 'fuse.mergerfs', 'pool'))
-		self.lines.extend(self.line(b, kind, self.f2fs_source(b) if kind == 'f2fs' else '/dev/fake') for b, kind in zip(real, types))
+		self.lines.extend(self.line(b, kind, self.f2fs_source(b) if kind == 'f2fs' else '/dev/fake') for b, kind in zip(real, types, strict=True))
 		self.write()
 		return real
 
@@ -628,7 +628,11 @@ class FakePool:
 		self.pools[os.path.realpath(pool_mount)].append(self.named(branch))
 
 	def drop(self, branch:str):
-		'''The branch's (or a pool's) line goes; its folder stays, as a disk's mount point does.'''
+		'''
+		The branch's (or a pool's) line goes; its folder stays, as a disk's mount point does, and so do the files in it, which a real unmounted
+		disk's mount point would not show: a branch still listed by its pool and dropped keeps what it held, so an rm on it removes data in the
+		fake, where a real pool's rm on that path finds nothing. A test that wants the branch to hold nothing empties it first.
+		'''
 		real = self.branch_path(branch)
 		self.lines = [line for line in self.lines if line[0] != real]
 		self.write()
@@ -701,28 +705,36 @@ class FakePool:
 		return getxattr
 
 	def through_pool(self, path:str) -> 'str | None':
-		'''path, below a branch of a pool of this table, at the same place below the pool's mount point; None for a path on no branch.'''
+		'''
+		path, below a branch of a pool of this table, at the same place below the pool's mount point, when no branch of that pool holds anything
+		at that place (the pool shows a place while any branch holds a part of it); None for a path on no branch, or one a branch still holds.
+		'''
 		for pool, branches in self.pools.items():
 			for branch in branches:
 				for spelled in {branch.rstrip('/'), os.path.realpath(branch)}:
 					if path.startswith(spelled + '/'):
-						return os.path.join(pool, path[len(spelled) + 1:])
+						rel = path[len(spelled) + 1:]
+						if any(os.path.lexists(os.path.join(other, rel)) for other in branches):
+							return None
+						return os.path.join(pool, rel)
 		return None
 
 	def removal_carrier(self, real_run):
 		'''
 		A stand-in for multiCMD.run_command: an rm -rf of a path below a branch of a pool of this table (remove_staged()'s, on each disk) runs, then
-		the same rm of the path at the same place below the pool's mount point, as a fake pool's branches hold nothing of what the pool shows; the
-		branch's own rm is what it returns. The carried rms run one at a time, as the disks' rms run side by side and two over one tree would trip
-		on each other. Every other call goes to real_run, the function current when it was made.
+		the same rm of the path at the same place below the pool's mount point once no branch of the pool holds anything there (through_pool()),
+		as a fake pool's branches hold nothing of what the pool shows, which a real pool shows until its last part is gone: an rm that fails on
+		one disk leaves the pool's view of the place as it was, and the disk's rms that succeed carry it only when the last part goes; the branch's
+		own rm is what it returns. The carried rms run one at a time, as the disks' rms run side by side and the check and the rm over one tree
+		would trip on each other. Every other call goes to real_run, the function current when it was made.
 		'''
 		lock = threading.Lock()
 		def run(command, *args, **kwargs):
 			task = real_run(command, *args, **kwargs)
 			if list(command[:2]) == ['rm', '-rf']:
-				carried = [place for place in map(self.through_pool, command[2:]) if place is not None]
-				if carried:
-					with lock:
+				with lock:
+					carried = [place for place in map(self.through_pool, command[2:]) if place is not None]
+					if carried:
 						real_run(['rm', '-rf'] + carried, *args, **kwargs)
 			return task
 		return run

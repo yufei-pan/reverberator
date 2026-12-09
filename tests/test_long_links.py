@@ -511,3 +511,39 @@ def test_a_link_refused_with_einval_or_eilseq_for_a_text_that_is_utf8_still_fail
 	os.symlink('t' * 100, os.path.join(job.monitor, 'l'))
 	with pytest.raises(rv.JobFailure, match='into the vault failed: cp: cannot create symbolic link'):
 		backup(job, ('l', 'create'))
+
+
+@pytest.mark.parametrize('code', STORE_ERRORS, ids=['EINVAL', 'EILSEQ'])
+def test_a_restore_of_a_link_whose_text_the_target_cannot_store_finishes_without_it_and_asks_for_no_run_again(job, tmp_path, capsys, monkeypatch, code):
+	# FAILS on 7f0fcca: finish_restore_copies() counts the failure as one a run again may fix (rerun True), though the target refuses the same
+	# text again: the restore holds its target (marker left, "1 failed: run the same restore again"). Here, as for a link too long (check_folder_restore()),
+	# the restore finishes with everything else restored, the folders handed over and the marker gone, exits 1, and names the link with cp's own
+	# words (the target refusing, as NTFS does for a link text that is not UTF-8: EINVAL on ntfs3, EILSEQ on ntfs-3g)
+	backed_up_project(job, TEXT)
+	refuse_text(monkeypatch, code)
+	out = tmp_path / 'out'
+	out.mkdir()
+	exit_code, stdout, err = restore(job, capsys, f'{job.monitor}/proj', str(out), '--version', '0')
+	assert exit_code == rv.EXIT_COMMAND_FAILED
+	failed = failed_lines(stdout)
+	assert len(failed) == 1 and failed[0].startswith('FAILED proj/sub/l: cp: cannot create symbolic link') and failed[0].endswith(os.strerror(code))
+	assert 'run the same restore again' not in stdout + err
+	target = os.path.join(str(out), 'proj')
+	assert read(os.path.join(target, 'a')) == 'a' and read(os.path.join(target, 'sub/b')) == 'b'
+	assert not os.path.lexists(os.path.join(target, 'sub/l')) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+	assert [name for name in os.listdir(os.path.join(target, 'sub')) if name.endswith(rv.PARTIAL_COPY_SUFFIX)] == []
+
+
+def test_a_restore_of_a_link_the_target_refuses_with_einval_for_a_text_that_is_utf8_is_one_a_run_again_may_fix(job, tmp_path, capsys, monkeypatch):
+	# pin (passes on 7f0fcca): EINVAL for a link text that is UTF-8 is another failure's, as for a backup (the pin above): counted as one a run again
+	# may fix, the target held with its marker and "run the same restore again" said
+	backed_up_project(job, 't' * 100)
+	copy_command = rv.copy_command
+	monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', f'echo "cp: cannot create symbolic link \'$1\': {os.strerror(errno.EINVAL)}" >&2; exit 1', 'sh', dest]
+		if os.path.islink(source) else copy_command(source, dest))
+	out = tmp_path / 'out'
+	out.mkdir()
+	exit_code, stdout, err = restore(job, capsys, f'{job.monitor}/proj', str(out), '--version', '0')
+	assert exit_code == rv.EXIT_COMMAND_FAILED and len(failed_lines(stdout)) == 1
+	assert '1 failed: run the same restore again' in stdout
+	assert os.path.lexists(os.path.join(str(out), 'proj', rv.RESTORE_MARKER_NAME))

@@ -1768,8 +1768,9 @@ def file_at_length(top, length, size):
 def forgets_written(monkeypatch, refused=False):
 	'''
 	Each write of the forget command (forget_pool_cache()'s os.setxattr of MERGERFS_FORGET_XATTR on a pool's control file), a list of the files
-	written, filled as they come; with refused each answers ENODATA, as a mergerfs before 2.41.0 does (its control file takes config keys alone,
-	and the forget is an ioctl there). Every other os.setxattr goes to the function current here.
+	written, filled as they come; with refused each answers ENODATA, as a mergerfs before 2.41.0 is said to (from mergerfs's documentation,
+	not run: the test VM's mergerfs is 2.42.0, so the refusal is modelled here: its control file takes config keys alone, and the forget is an
+	ioctl there). Every other os.setxattr goes to the function current here.
 	'''
 	written = []
 	real_setxattr = rv.os.setxattr
@@ -1796,7 +1797,7 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, forget_
 	deleted from the tree at the second backup, and pruned at the third under Keep N Versions (2); then a leftover an older release's prune
 	left in staging, V0--<timestamp> holding such a file, made on a disk, which the scan removes by its own name, with no rename. Each goes
 	with no line, staging empty through the vault and on each disk, its space back on its disk, and no forget written (forget_refused: each
-	refused, as on a mergerfs before 2.41.0).
+	refused, as on a mergerfs before 2.41.0, modelled: forgets_written()).
 	'''
 	job = create_job(root)
 	assert job.vault == os.path.join(root, 'vault') and len({len(os.fsencode(disk)) for disk in disks}) == 1
@@ -1829,9 +1830,13 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, forget_
 	# changes: through the pool its rm would stop on its way back out of them, on each disk it does not (remove_staged())
 	backup_events(job, [(False, 'modify', 's.txt', None)], keep_n_versions=2)
 	assert [version_number(os.path.basename(path)) for path in committed_versions(job)] == [1, 2]
-	rv.get_vault_info(job.job_vault)
 	staging = rv.staging_path(job.job_vault)
-	# no line naming staging (as the scan's container tests check), nor one of the prune's own that does not (its list's, its rename's)
+	# the prune's own removal, before any scan: a scan's empty_staging() clears what a prune left in staging with no line, so a prune that skipped a
+	# disk would pass after one. no line naming staging, nor one of the prune's own that does not (its list's, its rename's), staging empty
+	# through the pool and on each disk
+	assert [line for line in lines if staging in line or 'Cannot remove' in line] == [] and os.listdir(staging) == []
+	assert staging_left_on_disks(staging, job.vault, disks) == {}
+	rv.get_vault_info(job.job_vault)
 	assert [line for line in lines if staging in line or 'Cannot remove' in line] == [] and os.listdir(staging) == []
 	after = {disk: used_bytes(disk) for disk in disks}
 	assert after[holder] <= before[holder] - NEAR_LIMIT_BYTES + NEAR_LIMIT_SLACK, (before, after)
@@ -1854,7 +1859,8 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, forget_
 		m.setattr(rv.os, 'rename', rename)
 		rv.get_vault_info(job.job_vault)
 	assert [line for line in lines if staging in line] == [] and os.listdir(staging) == []
-	assert [src for src in renamed if src.startswith(staging + '/')] == []
+	# through the pool or inside a branch's staging folder: the leftover goes by its own name, on its disk
+	assert [src for src in renamed if any(src.startswith(place + '/') for place in [staging, *on_disks(staging)])] == []
 	assert used_bytes(disk) <= before + NEAR_LIMIT_SLACK
 	assert staging_left_on_disks(staging, job.vault, disks) == {} and forgets == []
 
@@ -1868,10 +1874,12 @@ def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch, 
 	# (Cannot remove <vault>/job/.reverberator_staging/V0--..., what is left of ..., for now: rm: cannot remove '<the file's folder>':
 	# Directory not empty (and 1 more)), its space not back, with a line at each later scan; the leftover the same. On the fix the staged
 	# folder and the leftover are removed on each disk directly (remove_staged()), the leftover by its own name: no line, staging empty
-	# through the pool and on each disk, the space back, no forget written. Through the pool under a short name (round 0.55.9 before the
-	# per-disk removal), the prune's rm stops on its way back out of V0's folders unless the pool's cache is dropped first, which a mergerfs
-	# before 2.41.0 refuses ([no_forget_command]; [forget] fails on its write of the forget): Cannot remove
-	# <vault>/job/.reverberator_staging/<6 hex>, what is left of ..., for now: rm: fts_read failed: No such file or directory
+	# through the pool and on each disk, the space back, no forget written. On 5913a03 (round 0.55.9 before the per-disk removal; the test VM,
+	# 2026-12-08, 3 runs of 3 each) [no_forget_command] fails at the first look at the lines, the prune's: Cannot remove
+	# <vault>/job/.reverberator_staging/<6 hex>, what is left of ..., for now: rm: fts_read failed: No such file or directory (its rm through the
+	# pool stops on its way back out of V0's folders unless the pool's cache is dropped first, which a mergerfs before 2.41.0 refuses, modelled
+	# here); [forget] passes that and fails at the no-rename assertion: the scan renamed the leftover V0--<timestamp> in staging to a short name
+	# before its rm
 	with real_pool() as root:
 		a_pruned_version_near_the_limit_is_removed(root, rv.read_pool_branches(os.path.join(root, 'vault')), monkeypatch, forget_refused)
 
@@ -1879,8 +1887,10 @@ def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch, 
 @pytest.mark.privileged
 @needs_f2fs
 def test_a_pruned_version_near_the_path_limit_off_a_pool_is_removed(monkeypatch):
-	# pin: E3's control, the vault on one f2fs loop off a pool: rm -rf reaches any depth through folder handles, so both releases remove
-	# the pruned version and the leftover, with no line, staging empty and the space back
+	# E3's control, the vault on one f2fs loop off a pool: rm -rf reaches any depth through folder handles, so 0.55.8 removes the pruned version
+	# and the leftover, with no line, staging empty and the space back, and this passes there. FAILS on 5913a03 (reasoned, not run): its
+	# empty_staging() renames any folder named longer than 6 characters before its rm, off a pool as well, so the shared helper's no-rename
+	# assertion fails on the leftover
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='pool-writer-', dir=SCRATCH)
 	try:
@@ -1969,10 +1979,11 @@ def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_ren
 @pytest.mark.privileged
 @needs_mergerfs
 def test_two_versions_converted_back_to_back_on_a_pool_leave_staging_empty(monkeypatch):
-	# pin: the second conversion renames its version onto old in staging within the pool's cache time of the first's removal of old on
-	# the disks (remove_staged()), so the kernel may still hold old as there: the rename still lands, and both trees and staging are as
-	# they should be, with no line and no forget written. Each folder of both versions has an extended attribute and is looked at first, as
-	# the mechanism test's conversion
+	# FAILS on 5913a03 (the test VM, 2026-12-08, 3 runs of 3), at forgets == []: its materialize_version() wrote the pool's forget, which the
+	# per-disk removal does not need. The cached-name part is a pin, which 5913a03 passes: the second conversion renames its version onto old in
+	# staging within the pool's cache time of the first's removal of old on the disks (remove_staged()), so the kernel may still hold old as
+	# there: the rename still lands, and both trees and staging are as they should be, with no line and no forget written. Each folder of both
+	# versions has an extended attribute and is looked at first, as the mechanism test's conversion
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job_vault = os.path.join(pool.vault, 'job')
 		staging = rv.staging_path(job_vault)
@@ -1994,10 +2005,11 @@ def test_two_versions_converted_back_to_back_on_a_pool_leave_staging_empty(monke
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_conversion_right_after_a_cut_ones_leftover_tree_makes_its_tree_at_that_name(monkeypatch):
-	# pin: a cut conversion left its tree, m, in staging, and it was looked at through the pool; the next conversion removes it on the disks
-	# (empty_staging(), remove_staged()) and makes m again through the pool at once, within the pool's cache time of that look, while the
-	# kernel may still hold m as there: the folder is made (a kernel from 5.15 on asks the pool again before an exclusive create), the
-	# conversion goes through, and staging ends empty, with no line and no forget written
+	# FAILS on 5913a03 (the test VM, 2026-12-08, 3 runs of 3), at forgets == []: its materialize_version() wrote the pool's forget. The
+	# cached-name part is a pin, which 5913a03 passes: a cut conversion left its tree, m, in staging, and it was looked at through the pool; the
+	# next conversion removes it on the disks (empty_staging(), remove_staged()) and makes m again through the pool at once, within the pool's
+	# cache time of that look, while the kernel may still hold m as there: the folder is made (a kernel from 5.15 on asks the pool again before
+	# an exclusive create), the conversion goes through, and staging ends empty, with no line and no forget written
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job_vault = os.path.join(pool.vault, 'job')
 		staging = rv.staging_path(job_vault)
@@ -2046,11 +2058,15 @@ def test_a_batch_deleting_a_deep_folder_of_the_newest_version_just_looked_at_com
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkeypatch):
-	# M1 (the prune fix's re-review), run to see whether it is real: a folder moved to where a location-dependent Skip List pattern skips
+	# M1 (the prune fix's re-review), run to see whether it is real: NOT REPRODUCED, 3 runs of 3 on both trees (the test VM, 2026-12-08, on
+	# 5913a03 and on 618b333): a pin, which both pass. A folder moved to where a location-dependent Skip List pattern skips
 	# part of it (recheck_moved_folder()) has that part removed through the pool in the same batch (delete_path(), TreeWriter.remove_queued()),
 	# right after TreeWriter.rename() moved it there through the pool. The record of the move read each folder of it first (copy_file_meta()'s
-	# stat, after the hand-over), so the kernel holds their numbers from before the move's rename for the pool's cache time, and the part
-	# holds a 12-deep chain: an rm through the pool would stop on its way back out (rm: fts_read failed), failing the attempt
+	# stat, after the hand-over), so the kernel might hold their numbers from before the move's rename for the pool's cache time, and the part
+	# holds a 12-deep chain: an rm through the pool would stop on its way back out (rm: fts_read failed), failing the attempt. It does not: a
+	# read after the rename refreshes the numbers, as the hand-over pin's does. The move is checked to be a rename here (the "Moved" line, and
+	# no "Not renaming" warning, which a failed rename's copy fallback logs at warning level, which errors == [] cannot see), so a pass means
+	# the removal ran after a rename, not after a copy
 	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
 		job = create_job(pool.root)
 		chain = [f'd{i}' for i in range(CHAIN_DEPTH)]
@@ -2065,10 +2081,12 @@ def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkey
 			os.lstat(os.path.join(newest, 'archive', 'foo', 'build', *chain[:depth]))
 		source, target = os.path.join(job.monitor, 'archive', 'foo'), os.path.join(job.monitor, 'projects', 'foo')
 		os.rename(source, target)
-		errors = []
+		errors, lines = [], []
 		real_log = rv.backuperTeeLogToTl
-		monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: ((errors.append(message) if kwargs.get('error') else None), real_log(path, message, **kwargs))[1])
+		monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (lines.append(message), (errors.append(message) if kwargs.get('error') else None), real_log(path, message, **kwargs))[2])
 		run_backup(job, OrderedDict({target + '/': rv.BackupEntryValues('t', 'move', source + '/')}), only_sync_attributes=False, skip_list=skip_list)
+		# the move was renamed in the version: a failed rename's copy fallback logs a warning ("Not renaming ...") that errors == [] does not see
+		assert [line for line in lines if line.startswith('Not renaming')] == [] and any(line.startswith('Moved ') for line in lines), lines
 		before, after = committed_versions(job)
 		assert not os.path.lexists(os.path.join(after, 'projects', 'foo', 'build'))
 		assert os.path.isfile(os.path.join(after, 'projects', 'foo', 'src.c'))

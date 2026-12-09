@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import sqlite3
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -582,6 +583,11 @@ def test_a_prune_whose_rm_fails_on_one_disk_names_it_and_removes_the_other_disks
 	assert lines == [f"Cannot remove {staged[0]}, what is left of {v0.path}, for now: rm: cannot remove '{part_a}/D/x.txt': Read-only file system"]
 	assert os.path.isfile(os.path.join(part_a, 'D', 'x.txt')) and not os.path.lexists(part_b)
 	assert list(info) == [1, 2] and not os.path.lexists(os.path.join(r_job.job_vault, stale))
+	# the pool still shows disk a's part until the next scan (the fake pool's rm carrier takes the place from the pool's view only once no
+	# disk holds a part of it), which removes it
+	assert os.path.isdir(staged[0])
+	rv.get_vault_info(r_job.job_vault)
+	assert not os.path.lexists(part_a) and os.listdir(rv.staging_path(r_job.job_vault)) == []
 
 
 def test_a_pools_list_unreadable_at_the_prunes_removal_is_its_line_and_no_oserror(r_job, root_records, fake_pool, monkeypatch):
@@ -624,6 +630,57 @@ def test_a_prune_off_a_pool_removes_its_staged_folder_by_one_rm_and_reads_no_mou
 	assert not os.path.lexists(rms[0][0]) and list(info) == [1, 2]
 	del expected[0]
 	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+def test_a_scan_off_a_pool_removes_a_leftover_by_one_rm_and_reads_no_mount_table_for_it(r_job, root_records, monkeypatch):
+	# FAILS on 7f0fcca: empty_staging() asks remove_staged() with its default, pooled True, so each leftover it removes off a pool goes through
+	# vault_disks(), which reads the mount table (and an unreadable one would keep the leftover with a line). Here the scan passes its guard's
+	# answer (pooled False): a leftover of an older release's prune is removed by the one rm of its own name, and remove_staged() never asks
+	# vault_disks()
+	expected = three_versions(r_job)
+	leftover = left_by_an_older_prune(r_job)
+	asked = []
+	real_vault_disks = rv.vault_disks
+	removing = rv.remove_staged.__code__
+	def vault_disks(*args, **kwargs):
+		if sys._getframe(1).f_code is removing:
+			asked.append(args)
+		return real_vault_disks(*args, **kwargs)
+	with monkeypatch.context() as m:
+		m.setattr(rv, 'vault_disks', vault_disks)
+		rms = rm_arguments(m)
+		lines = logged_lines(m)
+		info = rv.get_vault_info(r_job.job_vault)
+	assert asked == [] and [paths for paths in rms if any(os.path.dirname(path) == rv.staging_path(r_job.job_vault) for path in paths)] == [[leftover]]
+	assert [line for line in lines if rv.STAGING_NAME in line] == []
+	del expected[0]
+	assert list(info.vault_info_dict) == [1, 2] and os.listdir(rv.staging_path(r_job.job_vault)) == []
+	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+def test_a_removal_whose_rm_cannot_run_is_the_prunes_line_on_that_disk_and_no_exception(r_job, root_records, fake_pool, monkeypatch):
+	# FAILS on 7f0fcca (the stand-in's OSError reaches prune_tree_version()'s own handler: it counts (0, 0), as a failed rename, with the line
+	# Cannot remove the oldest version, though V0's folder was renamed into staging already; any other exception fails the attempt): run_command
+	# raising (an rm that cannot be started: no file descriptors or memory left) is not caught by remove_staged(), which says it never raises:
+	# it leaves through the thread of sync_each_disk(), and prune_version() with it after its rename, so the line naming what is left is never
+	# logged. Here disk a's rm raising is that disk's cause, naming what it was to remove, in the prune's one line; disk b's part of the staged
+	# folder is removed; the version is still counted removed, its list gone
+	_, info, v0, staged = pruned_on_a_fake_pool(r_job, fake_pool, monkeypatch, spread=True)
+	stale = list_of(r_job, 0)
+	disk_a = rv.read_pool_branches(os.path.realpath(r_job.vault))[0]
+	real_run = rv.multiCMD.run_command
+	def run(command, *args, **kwargs):
+		if list(command[:2]) == ['rm', '-rf'] and command[2].startswith(disk_a + '/'):
+			raise OSError(errno.EMFILE, os.strerror(errno.EMFILE))
+		return real_run(command, *args, **kwargs)
+	with monkeypatch.context() as m:
+		m.setattr(rv.multiCMD, 'run_command', run)
+		lines = logged_lines(m)
+		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
+	part_a, part_b = on_each_disk(r_job, staged[0])
+	assert lines == [f'Cannot remove {staged[0]}, what is left of {v0.path}, for now: rm of {part_a} could not run: OSError: [Errno {errno.EMFILE}] {os.strerror(errno.EMFILE)}']
+	assert os.path.isfile(os.path.join(part_a, 'D', 'x.txt')) and not os.path.lexists(part_b)
+	assert list(info) == [1, 2] and not os.path.lexists(os.path.join(r_job.job_vault, stale))
 
 
 def test_current_version_moves_forward(r_job):
