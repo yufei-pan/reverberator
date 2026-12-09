@@ -1453,6 +1453,41 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a disk out of a pool's list at boot goes unnoticed.
 - **Approved:** chief's decision, 2026-12-07 (Q51 (a)).
 
+### A symlink mode set on a vault's pool during a backup breaks the pool
+
+- **Kind:** known limitation.
+- **What the operator sees:** from 0.55.9 the job waits before it writes while its vault's mergerfs pool has `link-exdev`
+  or `rename-exdev` at anything but `passthrough` under a create policy that keeps paths, or may (one reverberator does
+  not know), with `ignorepponrename` not true, and while those options, or with one set the policy, cannot be read
+  (README line 64). One set during a backup, after the job vault's wait that comes before the backup's writes (while the
+  backup then waits for its monitored folder or for a restore's lock, or writes), or such a policy set while a mode is,
+  still breaks the pool on mergerfs 2.42.0: the backup's first link (`link-exdev`) or rename (`rename-exdev`) across the
+  pool's disks after it aborts mergerfs inside the call, the attempt fails (`Job failed: ...: Transport endpoint is not
+  connected`, under `rename-exdev` after an ERROR line `Failed to move <source> to <target>` with a traceback), and the
+  pool answers every program with `Transport endpoint is not connected` until it is mounted again. The way out is to
+  mount it again: while reverberator runs, a plain `umount` answers `target is busy`, as the daemon holds the vault's
+  database open, so take the pool off with `fusermount3 -uz <pool>` and mount it, or stop reverberator first. A mode set
+  at runtime is gone after the mount, and the next attempt rolls the cut backup forward by itself, every version right
+  (a mode in the pool's mount options makes the job wait again, naming it); meanwhile `history` through the new mount
+  answers as before. What stays: nothing under `link-exdev`; under `rename-exdev`, the file or folder the rename moved, in
+  `.mergerfs_rename_exdev/` at the top of its disk (below it, the entry's path below the pool's root), an extra name of a
+  file the version before holds (for a folder, of the files it holds: reasoned), which no version needs: remove it by
+  hand. Run in the test VM, 2026-12-08, on mergerfs 2.42.0, an epmfs pool over two disks, each option set right after a
+  backup's wait: the cut backup rolled forward with every version and a restore of the newest right, under `rename-exdev`
+  both before and after the leftover's removal, and the next backup committed; the plain `umount`, the lazy one and
+  `history` through the new mount were run on a pool that had not aborted, with the daemon idle and during a backup. A
+  restore into a folder on such a pool runs its own renames and links in its target, which no wait covers: one that
+  crosses the pool's disks while a mode is set meets the same abort (reasoned; each stays within one folder, so rarely).
+  On a mergerfs that fixed the abort, that backup's links across the disks would be symlinks, an older version showing
+  the tree's later bytes with no line, and a rename a symlink into the hidden folder (reasoned).
+- **Why:** on 2.42.0 the mode aborts the pool inside mergerfs's call, never making a symlink, and no check of ours runs
+  there (the options read again at every pool check of a backup's steps is not built). A symlink needs a future mergerfs
+  that fixes the abort. It takes an operator changing a live pool's option during a backup.
+- **Revisit when:** a vault is put on a path-preserving pool, or a mergerfs release fixes the abort; then each link a
+  record makes is compared with its source's inode, as `link_kept()` does, in `link_or_copy()`, the one place every
+  record link goes through, and in the 0.54 layout's own links.
+- **Approved:** chief's decision, 2026-12-07 (Q50 (a)).
+
 ### A folder deleted and made again beside a run of failed opens is taken as there
 
 - **Kind:** known limitation.
