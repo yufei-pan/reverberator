@@ -38,6 +38,11 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   `link-exdev` at a symlink mode aborted it, run on 2.42.0), which is none of the policies the job vault's wait knows to
   keep no path, so it waits; each exdev option takes a new value at runtime through `setfattr`; a remount goes back to
   the mount options.
+- Under `category.create=lup` (least used percentage, one of the policies that keep no path), 2.42.0 took it at mount and at
+  runtime, and a link across the disks with `link-exdev=rel-symlink`, and a rename of a file and of a folder with
+  `rename-exdev=rel-symlink` set at runtime, did not abort mergerfs: each landed on the source's disk, with no symlink made and
+  nothing in `.mergerfs_rename_exdev/` (run in the test VM, 2026-12-09, with lup as a mount option; the exdev options' mount-option
+  form was not run).
 - Under a create policy that keeps paths, with `ignorepponrename` false, a link or rename into a folder that the source's disk
   lacks answers EXDEV (run on 2.42.0 under epmfs, and its docs). The writer copies over a refused link of a kept file and a
   move's own rename, a move between the disks then storing its bytes twice until the version before is pruned; a record's
@@ -58,10 +63,13 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - The kernel caches a name and its attributes for the pool's `cache.entry` and `cache.attr` times (1 s by default), so a name gone
   from a disk can still show; a look that must be fresh asks with a statx that the kernel takes to the filesystem.
 - A folder's number is computed from its path (`inodecalc`, `hybrid-hash` by default), so a rename through the pool gives each
-  folder moved a new one while the kernel keeps the old one of a folder looked at within `cache.attr`: an `rm -rf` through the
-  pool of a deep folder renamed after such a look stops on its way back out (`rm: fts_read failed: No such file or directory`;
-  on 2.42.0 a 12-deep chain failed so and a 3-deep one did not). So a staged name (a pruned version, a conversion's old tree, a
-  leftover) is removed on each disk directly (`remove_staged()`), where rm also reaches entries past the pool's path limit.
+  folder moved a new one while the kernel keeps the old one of a folder looked at within the pool's cache time (`cache.entry`
+  and `cache.attr`, 1 s each by default; the runs held both at 10 s, so which of the two keeps the number was not told apart): an
+  `rm -rf` through the pool of a deep folder renamed after such a look stops on its way back out (`rm: fts_read failed: No such
+  file or directory`; on 2.42.0 a 12-deep chain failed so). So a staged name (a pruned version, a conversion's old tree, a
+  leftover) is removed on each disk directly (`remove_staged()`), where rm also reaches entries past the pool's path limit (run
+  on a real pool by the leftover half of the near-the-limit test, 3 runs of 3 in the test VM, 2026-12-08, at 618b333; and off a
+  pool, by its control).
 - Without the forget command (a mergerfs before it), a power cut can leave a wrong folder time (docs/limitations.md, "A mergerfs
   with no forget command"); during an `rm -rf` through it, an lstat in that folder can answer EBADF ("mergerfs answers EBADF to a
   lstat during an rm").
