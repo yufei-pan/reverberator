@@ -410,7 +410,7 @@ def test_a_refused_link_under_a_folder_the_version_has_no_row_of_commits_the_fol
 # filesystem cannot store one (NTFS keeps a link's text in UTF-16, as it keeps a name: EINVAL on ntfs3 and EILSEQ on ntfs-3g, reasoned from the
 # drivers, not run), is left out with its own NOT BACKED UP line, as a link the vault cannot hold by its length is (the user's 2026-11-09 pick,
 # "Accept: leave it out, warn (Recommended)"), and the job goes on. cp's and the check's probe's refusals are made here, as the tests above make
-# the length's
+# the refusals of a link too long
 
 # a link text of 4 bytes, the last not UTF-8 (Latin-1's e acute)
 TEXT = os.fsdecode(b'caf\xe9')
@@ -420,7 +420,8 @@ STORE_ERRORS = [errno.EINVAL, errno.EILSEQ]
 def refuse_text(monkeypatch, code):
 	'''
 	cp refuses to make a symlink whose text is not UTF-8, as a filesystem that cannot store it says (code's message), and so does the check's
-	probe link in staging ( link_refused_by_vault() ): the probe texts made.
+	probe link in staging ( link_refused_by_vault() ), before anything is made; returns the list of the texts the probe was refused, which
+	grows as it is.
 	'''
 	copy_command = rv.copy_command
 
@@ -489,7 +490,6 @@ def test_a_full_comparison_meeting_only_a_link_whose_text_is_not_utf8_makes_no_v
 	assert probes == [TEXT] and not tracked(job, 'd/l')
 	out = capsys.readouterr()
 	assert warned(out.out + out.err, link) == 1 and unstored_line(out.out + out.err, link)
-	assert not [name for name in os.listdir(rv.staging_path(job.job_vault)) if name.startswith('.link-probe-')]
 
 
 @pytest.mark.parametrize('code', STORE_ERRORS, ids=['EINVAL', 'EILSEQ'])
@@ -509,5 +509,5 @@ def test_a_link_refused_with_einval_or_eilseq_for_a_text_that_is_utf8_still_fail
 	monkeypatch.setattr(os, 'symlink', symlink)
 	assert not rv.link_refused_by_vault('t' * 100, job.job_vault)
 	os.symlink('t' * 100, os.path.join(job.monitor, 'l'))
-	with pytest.raises(rv.JobFailure):
+	with pytest.raises(rv.JobFailure, match='into the vault failed: cp: cannot create symbolic link'):
 		backup(job, ('l', 'create'))

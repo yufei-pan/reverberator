@@ -3324,7 +3324,13 @@ def test_the_sweeps_look_at_a_touched_folder_is_silent_only_for_a_name_the_vault
 		manifest.close()
 	out = capsys.readouterr()
 	assert removed == [] and missing == []
-	assert ('Cannot look at ' + failing in rv.shown(out.out + out.err)) == (name == 'd')
+	# keyed by the path as printed: a line prints a byte that is not UTF-8 as \x.. (rv.shown()), not as the raw name
+	text = out.out + out.err
+	lines = [line for line in text.splitlines() if 'Cannot look at ' + rv.shown(failing) in line]
+	if name == 'd':
+		assert lines and all('[ERROR]' in line for line in lines), rv.shown(text)
+	else:
+		assert lines == [], rv.shown(text)
 
 
 @pytest.mark.parametrize('shape', ['path', 'wide_path', 'name', 'name_at_the_limit'])
