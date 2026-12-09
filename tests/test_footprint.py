@@ -8,7 +8,7 @@ second (round 0.55.6's spec section 11, D15) measures after a burst of batches, 
 fails when the trim is lost through the start's commit (V0), in the measured process: the 14 MB or so that commit leaves is what tells.
 It bounds the growth of each later batch only coarsely (more than about 280 kB a batch from the highest trimmed run, about 430 kB from
 the lowest: 5.5 to 8.4 MB over its 20), and cannot tell a trim lost only after the later commits: the burst's batches (100 files) free about 2 MB each, and what one freed the next reuses, so a
-daemon that keeps its trim after V0 and loses it after every later commit ends inside the trimmed runs' 3 MB spread. A unit pin
+daemon that keeps its trim after V0 and loses it after every later commit ends inside the trimmed runs' spread (11 MB over the runs of round 0.55.9's final wave). A unit pin
 counts the calls instead: test_every_commit_of_a_job_gives_back_what_it_freed.
 '''
 import json
@@ -46,10 +46,16 @@ WAVE_FILES = 100
 WAVE_SECONDS = 60
 # its bound, measured on round 0.55.6 (Task 16, Docker, uid 65534, six runs each way, at loads of 5 to 85): after the burst and
 # IDLE_SECONDS, RssAnon + VmSwap 34,912 to 37,928 kB with the trim after each commit, 49,180 to 52,128 kB with it stubbed out.
-# 42.5 MB sits halfway, 5.5 MB from each. [heap] is left out: 5,556 to 5,960 kB trimmed, 15,704 to 18,628 stubbed in five runs of six,
-# but 6,440 in the sixth, whose freed memory sat outside [heap] (its anon was the others'). The figures are disjoint, by 480 kB, but a
-# bound in that gap has about 240 kB of margin each side, under the 404 kB the trimmed runs alone spread
-BURST_ANON_LIMIT_KB = 43520
+# [heap] is left out: 5,556 to 5,960 kB trimmed, 15,704 to 18,628 stubbed in five runs of six, but 6,440 in the sixth, whose freed memory
+# sat outside [heap] (its anon was the others'). Round 0.55.9's final wave measured again, since the bound of 42.5 MB (43,520 kB), halfway
+# between those, failed two whole-suite runs (44,956 and 46,288 kB) and passed isolated ones: alone, one test process at a time at loads
+# of 7 to 30, 35,012 to 39,944 kB trimmed in ten runs (5 base, 5 branch, the same figures on both) and 49,664 to 56,044 stubbed; in the
+# whole suite at `-n auto`, as the daemon's start and the 20 batches meet the other tests' load, 38,636 and 44,208 kB trimmed in two
+# runs (and the two failures above) and 54,812 and 55,364 stubbed. So the trimmed figure spreads 11 MB over all the runs, more under
+# load, and the stubbed one stays 2.9 MB above the highest trimmed (46,288 to 49,180 kB). 47,616 kB (46.5 MiB) sits halfway between
+# them, 1.3 MB over the highest trimmed figure seen and 1.6 MB under the lowest stubbed: a bound that holds the load, where it
+# can still tell a lost trim, which costs 11 MB or more
+BURST_ANON_LIMIT_KB = 47616
 
 
 def make_tree(root):
@@ -207,7 +213,7 @@ def test_an_idle_daemon_after_a_burst_gives_back_what_its_commits_freed(tmp_path
 	# What it tells: a trim lost through the start's commit (V0), in the measured process. The daemon whose release_idle_memory() loses
 	# its trim_heap() fails 'after_each_commit' (RssAnon + VmSwap 52,244 kB) and passes the start gate. What it cannot tell: a trim lost
 	# only after the later commits (a probe that kept the first call's, ended at 37,052 kB, inside the trimmed range), or sqlite's
-	# shrink alone (about 2 MB, inside the runs' 3 MB spread); test_every_commit_of_a_job_gives_back_what_it_freed counts the calls
+	# shrink alone (about 2 MB, inside the runs' spread); test_every_commit_of_a_job_gives_back_what_it_freed counts the calls
 	job = create_job(str(tmp_path))
 	files = make_tree(job.monitor)
 	rule = write_rule(job, min_snapshot='1')
