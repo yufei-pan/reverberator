@@ -144,10 +144,12 @@ seventeen entries 0.55.9 deferred (their "Revisit when" names it). Its spec is w
 its tests in `specs/2026-12-09-r0560-tests.md`; 2026-12-09): each entry and P2 checked against 0.55.9's code by a fresh agent with
 container probes, two VM probe sessions (one found a read-only disk of a vault's pool can commit versions that read wrong on 0.55.9,
 another that a rename through a pool can leave a version short with no error; both fixed in the round), a fresh spec check with seven
-second opinions, three re-reads with second opinions and five revisions (7a7a0df to 7cd8e1b); the part on names a version holds that
+second opinions, four re-reads with second opinions and six revisions (7a7a0df to 8110cac); the part on names a version holds that
 the vault can no longer write anew drew findings every round and was stepped back twice (a design check; then the stop kept, its line
-made in one place). Its questions Q64 to Q70 and Q72 to Q74 are below (none holds the build). Next: a short re-read of the fifth
-revision, then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+made in one place; the fourth re-read found only details of that one rule, fixed). The part on an entry whose extended attributes the
+vault refuses (§17, with Q69 and Q74) drew findings three rounds running, so it goes to a fresh design check (the agent rules' step
+back) before the plan; the sixth revision left it as it was. Its questions Q64 to Q70 and Q72 to Q75 are below (none holds the
+build). Next: the design check of §17, its fix round, a short re-read, then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -350,7 +352,7 @@ Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` sect
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
 - Round 0.55.9's questions (Q41 to Q63) are all answered or decided (Closed).
-- The round after 0.55.9 (P1, P2): its spec's ten questions, written out at length in its "Questions for the user" (each with what the
+- The round after 0.55.9 (P1, P2): its spec's eleven questions, written out at length in its "Questions for the user" (each with what the
   operator sees, why ask, revisit when, the options, what waits on it, and the user's words it narrows). None holds the build: the plan
   builds each recommended option; each holds the release of what it marks. No vault of the user's is on a pool or NTFS.
   - **Q64. A vault pool whose create policy keeps paths.** Today every attempt fails with EXDEV once the vault spans disks, and a renamed
@@ -376,7 +378,7 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   - **Q69. A file whose extended attributes the vault refuses** (with ENOSPC or EIO; the common refusal drops them silently today, a
     new point): (a) Recommended: tried once more, then left, as the user picked for folders (2026-11-17, "Build the retry"). (b) No
     retry for files, the hold goes. (c) Keep 0.55.9's hold (a version at every full comparison). (a) and (b) remove the approved folder
-    clause "the failed copy also holds the matched time".
+    clause "the failed copy also holds the matched time". §17's design check (next) may change it, and with it Q74.
   - **Q70. Release multiCMD (the user's own library) with a pidfd wait to PyPI** (about 593 wakeups a second per running command to
     10): (a) Recommended: release 1.52 and raise reverberator's floor. (b) Not now (the entry stays deferred). (c) Never (a known
     limitation). Which session builds the patch is chief's to say.
@@ -387,7 +389,12 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     Recommended: a known limitation until mergerfs fixes it. (b) Keep it a deferral. (c) A design round.
   - **Q74. A folder whose place in the version holds a file or link: its extended-attribute change.** (a) Recommended: release the
     matched-time hold there (no version that changes nothing at each full comparison). (b) Keep the hold as 0.55.9 does. Narrows the
-    approved fstab entry's clause "no copy left without all of its metadata" (chief's decision, 2026-12-09).
+    approved fstab entry's clause "no copy left without all of its metadata" (chief's decision, 2026-12-09). §17's design check may
+    change or drop it.
+  - **Q75. A disk set read-only by mode alone, on a mergerfs that gives no `user.mergerfs.branches`** (the vault's look cannot read
+    the mode, so a backup can split a folder as on 0.55.9; a disk read-only by its mount still makes the job wait): (a) Recommended:
+    a known limitation for such a mergerfs, a README line naming the release from which modes are read. (b) Wait on any such pool
+    (it could never clear). Narrows "Support pools with a limitation" (2026-11-04).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
