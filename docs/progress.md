@@ -147,9 +147,14 @@ another that a rename through a pool can leave a version short with no error; bo
 second opinions, four re-reads with second opinions and six revisions (7a7a0df to 8110cac); the part on names a version holds that
 the vault can no longer write anew drew findings every round and was stepped back twice (a design check; then the stop kept, its line
 made in one place; the fourth re-read found only details of that one rule, fixed). The part on an entry whose extended attributes the
-vault refuses (§17, with Q69 and Q74) drew findings three rounds running, so it goes to a fresh design check (the agent rules' step
-back) before the plan; the sixth revision left it as it was. Its questions Q64 to Q70 and Q72 to Q75 are below (none holds the
-build). Next: the design check of §17, its fix round, a short re-read, then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+vault refuses (§17, with Q69 and Q74) drew findings three rounds running, so a fresh design check (the agent rules' step back,
+2026-12-09, with a second opinion) took it: the fix is needed, the state §17 added is not. The matched-time hold on a copy that kept
+not all of its metadata goes whole (it is what repeats the versions, and for good after a lost root); the folder's one retry stays as
+built, files get no mark (Q69's recommendation changes to no retry for files); a folder whose place in the version is not a real
+folder loses its rows and is made again (Q74 withdrawn, no hold left to release); the mode and times are set after a refused
+attribute; cp -a reports no attribute failure (its manual), so a new question, Q76. Its questions Q64 to Q70, Q72, Q73, Q75 and
+Q76 are below (none holds the build). Next: fix round 7 on that answer (the git-ignored design folder's designcheck2-triage.md),
+a container probe of the heal, a short re-read of §17, then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -352,7 +357,7 @@ Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` sect
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
 - Round 0.55.9's questions (Q41 to Q63) are all answered or decided (Closed).
-- The round after 0.55.9 (P1, P2): its spec's eleven questions, written out at length in its "Questions for the user" (each with what the
+- The round after 0.55.9 (P1, P2): its spec's eleven questions (Q74 withdrawn, Q76 added by §17's design check), written out at length in its "Questions for the user" (each with what the
   operator sees, why ask, revisit when, the options, what waits on it, and the user's words it narrows). None holds the build: the plan
   builds each recommended option; each holds the release of what it marks. No vault of the user's is on a pool or NTFS.
   - **Q64. A vault pool whose create policy keeps paths.** Today every attempt fails with EXDEV once the vault spans disks, and a renamed
@@ -375,10 +380,13 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   - **Q68. A daemon not run as root, and folders whose mode shuts their owner out** (the job can stop at every attempt): (a)
     Recommended: a known limitation and the README line "run reverberator as root" (one attempt as root is the way out, run). (b) A
     design round. Narrows "Fixes round (Recommended)" (2026-11-14).
-  - **Q69. A file whose extended attributes the vault refuses** (with ENOSPC or EIO; the common refusal drops them silently today, a
-    new point): (a) Recommended: tried once more, then left, as the user picked for folders (2026-11-17, "Build the retry"). (b) No
-    retry for files, the hold goes. (c) Keep 0.55.9's hold (a version at every full comparison). (a) and (b) remove the approved folder
-    clause "the failed copy also holds the matched time". §17's design check (next) may change it, and with it Q74.
+  - **Q69. A file whose metadata copy fails with a line: not tried again?** (cp's WARNING for an owner, a mode or ACL, or times it
+    could not keep; an attribute sync's ERROR. Today such a file holds the matched time: copied again at each full comparison until a
+    later batch records a time, for good after a lost root.) As §17's design check gives it (the spec follows in fix round 7): (a)
+    Recommended: no retry for files, the hold goes; the file keeps its line and waits until it changes; a folder keeps its one retry.
+    (b) The mark for files too (one retry, a stored-format change). (c) Keep 0.55.9's hold. (a) drops the deferred entry's planned
+    "the once-more rule covers files" (an agent's plan under "Fixes round (Recommended)", 2026-11-14); the user's 2026-11-17 retry is
+    a folder's.
   - **Q70. Release multiCMD (the user's own library) with a pidfd wait to PyPI** (about 593 wakeups a second per running command to
     10): (a) Recommended: release 1.52 and raise reverberator's floor. (b) Not now (the entry stays deferred). (c) Never (a known
     limitation). Which session builds the patch is chief's to say.
@@ -387,10 +395,16 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     folder only. (c) Keep the disk list across a remount. Narrows "Support pools with a limitation" and the Q51 entry.
   - **Q73. mergerfs 2.42.0's abort at a repair** (asked only if the VM still shows it after the round's per-disk rename): (a)
     Recommended: a known limitation until mergerfs fixes it. (b) Keep it a deferral. (c) A design round.
-  - **Q74. A folder whose place in the version holds a file or link: its extended-attribute change.** (a) Recommended: release the
-    matched-time hold there (no version that changes nothing at each full comparison). (b) Keep the hold as 0.55.9 does. Narrows the
-    approved fstab entry's clause "no copy left without all of its metadata" (chief's decision, 2026-12-09). §17's design check may
-    change or drop it.
+  - **Q74. A folder whose place in the version holds a file or link: its extended-attribute change.** Withdrawn by the main session
+    on §17's design check (2026-12-09; the user had not answered it): no hold is left to release, and such a folder now loses its rows
+    and is made again at the next comparison, which ends its repeated versions (a replay behaviour change, for chief). It moves to
+    Closed when fix round 7 takes it out of the spec.
+  - **Q76. An extended attribute the vault does not take is left out without a line** (a file copied whole: cp -a ignores any
+    attribute failure and prints nothing, by its manual; a folder or an attribute-synced file: the five refusals CPython's copystat
+    swallows; a restore gives the entry back without it; every release so far does this): (a) Recommended: a known limitation, one
+    README line (telling needs both sides' attributes read after every copy). (b) Deferred: a probe of `user.*` on the vault's staging
+    folder, one line per job and run. Narrows "Accept: leave it out, warn (Recommended)" (2026-11-09), said of an entry. From §17's
+    design check; the spec gains it in fix round 7.
   - **Q75. A disk set read-only by mode alone, on a mergerfs that gives no `user.mergerfs.branches`** (the vault's look cannot read
     the mode, so a backup can split a folder as on 0.55.9; a disk read-only by its mount still makes the job wait): (a) Recommended:
     a known limitation for such a mergerfs, a README line naming the release from which modes are read. (b) Wait on any such pool
