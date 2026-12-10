@@ -150,11 +150,12 @@ made in one place; the fourth re-read found only details of that one rule, fixed
 vault refuses (§17, with Q69 and Q74) drew findings three rounds running, so a fresh design check (the agent rules' step back,
 2026-12-09, with a second opinion) took it: the fix is needed, the state §17 added is not. The matched-time hold on a copy that kept
 not all of its metadata goes whole (it is what repeats the versions, and for good after a lost root); the folder's one retry stays as
-built, files get no mark (Q69's recommendation changes to no retry for files); a folder whose place in the version is not a real
-folder loses its rows and is made again (Q74 withdrawn, no hold left to release); the mode and times are set after a refused
-attribute; cp -a reports no attribute failure (its manual), so a new question, Q76. Its questions Q64 to Q70, Q72, Q73, Q75 and
-Q76 are below (none holds the build). Next: fix round 7 on that answer (the git-ignored design folder's designcheck2-triage.md),
-a container probe of the heal, a short re-read of §17, then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+built, and files get the same mark and one retry (Q69 (a), the user's answer, made on the text before the check, which had
+recommended no file retry as cheaper); a folder whose place in the version is not a real folder loses its rows and is made again
+(Q74 (a), chief's decision, carried one step further); the mode and times are set after a refused attribute; cp -a reports no
+attribute failure (its manual), so a new question, Q76. Q64 to Q70 and Q72 to Q74 are answered or decided (2026-12-09: Closed);
+Q75 and Q76 are below (neither holds the build). Next: fix round 7 on the check's answer and those answers (the git-ignored design
+folder's designcheck2-triage.md), a container probe of the heal, a short re-read of §17, then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -357,58 +358,22 @@ Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` sect
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
 - Round 0.55.9's questions (Q41 to Q63) are all answered or decided (Closed).
-- The round after 0.55.9 (P1, P2): its spec's eleven questions (Q74 withdrawn, Q76 added by §17's design check), written out at length in its "Questions for the user" (each with what the
-  operator sees, why ask, revisit when, the options, what waits on it, and the user's words it narrows). None holds the build: the plan
-  builds each recommended option; each holds the release of what it marks. No vault of the user's is on a pool or NTFS.
-  - **Q64. A vault pool whose create policy keeps paths.** Today every attempt fails with EXDEV once the vault spans disks, and a renamed
-    folder can split. (a) Recommended: the job waits until `ignorepponrename` is true or the policy keeps no path (it also waits where
-    0.55.9 runs: such a pool whose vault never spanned disks, a mergerfs too old to answer). (b) Make the missing folders behind the
-    pool on EXDEV. (c) Wait only once the vault spans disks. (d) A known limitation as today. (e) The daemon sets the option itself.
-    Narrows "Support pools with a limitation" (2026-11-04) and chief's Q50 (a) and Q27.
-  - **Q65. A name NTFS reserves where the vault's probe does not reach** (on a pool; another vault type; a name held from before the
-    option): (a) Recommended: one known limitation. (b) Read ntfs3's option on a pool. (c) Leave such names out on any pool with an
-    NTFS disk. Narrows Q60 (a) (2026-12-08), "...and the job goes on".
-  - **Q66. A name a version holds that the vault, or a disk of its pool, can no longer write anew.** Today the attempts that write it
-    anew fail (under ff with that disk first, every one). (d) Recommended: one plain line naming the entry and the stop until a manual
-    way out (the pool's disk order changed for one backup that records the name's delete or rename; off a pool, a remount without
-    `windows_names` for one backup). (c) On a pool files go on by a hard link in the version before (costly; detailed in the spec),
-    folders stop. (a) Folders leave the newest version too (the prune can then drop their last copy). (b) Files leave too. (d) narrows
-    Q60 (a) for names not UTF-8 or reserved; Q56 (a) (2026-12-07) and Q63 (a) (2026-12-09) accepted the stop for long names.
-  - **Q67. A held name moved to another refused name** (in the newest version under neither name today): (a) Recommended under Q66 (c)
-    or (a): held files renamed in place. (b) Recommended under Q66 (d): a known limitation. Reverses Q63 (a)'s "One case stays
-    deferred to the next round" (the option's text).
-  - **Q68. A daemon not run as root, and folders whose mode shuts their owner out** (the job can stop at every attempt): (a)
-    Recommended: a known limitation and the README line "run reverberator as root" (one attempt as root is the way out, run). (b) A
-    design round. Narrows "Fixes round (Recommended)" (2026-11-14).
-  - **Q69. A file whose metadata copy fails with a line: not tried again?** (cp's WARNING for an owner, a mode or ACL, or times it
-    could not keep; an attribute sync's ERROR. Today such a file holds the matched time: copied again at each full comparison until a
-    later batch records a time, for good after a lost root.) As §17's design check gives it (the spec follows in fix round 7): (a)
-    Recommended: no retry for files, the hold goes; the file keeps its line and waits until it changes; a folder keeps its one retry.
-    (b) The mark for files too (one retry, a stored-format change). (c) Keep 0.55.9's hold. (a) drops the deferred entry's planned
-    "the once-more rule covers files" (an agent's plan under "Fixes round (Recommended)", 2026-11-14); the user's 2026-11-17 retry is
-    a folder's.
-  - **Q70. Release multiCMD (the user's own library) with a pidfd wait to PyPI** (about 593 wakeups a second per running command to
-    10): (a) Recommended: release 1.52 and raise reverberator's floor. (b) Not now (the entry stays deferred). (c) Never (a known
-    limitation). Which session builds the patch is chief's to say.
-  - **Q72. A disk out of the list of a mergerfs pool mounted inside the monitored folder.** (a) Recommended: the job waits whole (a
-    remount with the disk still out ends the wait and records its files as deleted, the Q51 first-look case). (b) Pause that pool's
-    folder only. (c) Keep the disk list across a remount. Narrows "Support pools with a limitation" and the Q51 entry.
-  - **Q73. mergerfs 2.42.0's abort at a repair** (asked only if the VM still shows it after the round's per-disk rename): (a)
-    Recommended: a known limitation until mergerfs fixes it. (b) Keep it a deferral. (c) A design round.
-  - **Q74. A folder whose place in the version holds a file or link: its extended-attribute change.** Withdrawn by the main session
-    on §17's design check (2026-12-09; the user had not answered it): no hold is left to release, and such a folder now loses its rows
-    and is made again at the next comparison, which ends its repeated versions (a replay behaviour change, for chief). It moves to
-    Closed when fix round 7 takes it out of the spec.
+- The round after 0.55.9 (P1, P2): its spec's questions, written out at length in its "Questions for the user". Q64 to Q70 and Q72
+  to Q74 are answered or decided (2026-12-09: Closed); two are open, neither holding the build (the plan builds each recommended
+  option; each holds the release of what it marks). No vault of the user's is on a pool or NTFS.
   - **Q76. An extended attribute the vault does not take is left out without a line** (a file copied whole: cp -a ignores any
     attribute failure and prints nothing, by its manual; a folder or an attribute-synced file: the five refusals CPython's copystat
     swallows; a restore gives the entry back without it; every release so far does this): (a) Recommended: a known limitation, one
     README line (telling needs both sides' attributes read after every copy). (b) Deferred: a probe of `user.*` on the vault's staging
     folder, one line per job and run. Narrows "Accept: leave it out, warn (Recommended)" (2026-11-09), said of an entry. From §17's
-    design check; the spec gains it in fix round 7.
+    design check (2026-12-09, after the text chief put to the user); the spec gains it in fix round 7. Chief, 2026-12-09 21:55 PST:
+    the user was told the point (such an attribute is dropped silently, today and after, with no option offered to log it) and asked
+    for nothing more; the known limitation's OK is still to be given.
   - **Q75. A disk set read-only by mode alone, on a mergerfs that gives no `user.mergerfs.branches`** (the vault's look cannot read
     the mode, so a backup can split a folder as on 0.55.9; a disk read-only by its mount still makes the job wait): (a) Recommended:
     a known limitation for such a mergerfs, a README line naming the release from which modes are read. (b) Wait on any such pool
-    (it could never clear). Narrows "Support pools with a limitation" (2026-11-04).
+    (it could never clear). Narrows "Support pools with a limitation" (2026-11-04). Added at 53a611e (2026-12-09 19:10 PST), after
+    the text chief put to the user.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -440,6 +405,48 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- The round after 0.55.9's questions (its spec, `specs/2026-12-09-r0560-design.md`, where each is written out at length):
+  - The user's answers, Wed 2026-12-09 about 21:50 PST (in chief's tab, on chief's plain-text explanation with the recommended option
+    first each time; their words: "take 1 for all reverberator questions here"), each option's text as they saw it:
+    - Q64 (a): "The job waits (recommended). Before writing anything it says "waiting" and names the exact setting to change. The
+      cost: it also waits on such a pool that happens to work today (the vault never spanned disks) and on a mergerfs too old to
+      report its settings."
+    - Q66 (d): "A plain line and the stop (recommended). The traceback becomes one line naming the entry and the way out. The job
+      stays stopped until you do a manual step: put a disk that accepts the name first in the pool for one backup that records the
+      name's delete or rename, then put it back. This is the smallest change and nothing is lost silently. It goes against your Q60
+      pick ("the job goes on") for these held names."
+    - Q67 (b): "Known limitation (recommended if [Q66] is the stop). Renaming in place would not help, because the renamed name would
+      stop the next backup anyway. The deferred fix then does not come."
+    - Q69 (a) as the text then stood (the spec before §17's design check): "The same for files (recommended). One retry, then the file
+      is left with whatever attributes the vault did take, and the mark advances. One caveat you already accepted for folders: if the
+      failed copy also left the mode or owner wrong, the file is still copied again at each comparison." So files get the folder's
+      mark and one retry, on the design check's design (the hold gone). The main session's note: the design check (bcdba38, 19:32
+      PST, before the answer, but after the text chief read) had changed the recommendation to no retry for files, as cheaper (a
+      stored-format change, -1 in file rows; cp -a reports no attribute failure, so a copied file's mark fires only for cp's owner,
+      mode or times lines and for an attribute sync's ERROR), not as wrong: the user's pick is built. Reversed by "no retry for files".
+    - Q70 (a), with a condition. Their words: "combined? 2ms to 100ms for short commands is not acceptable. but 60s to 60.1s is fine."
+      (about 21:30), then, after chief's answer from the spec's §21 (a command's end wakes the pidfd wait at once; only a stop request
+      and a timeout can be up to 0.1 s late): "yes as long it is a pure improvement, or within the ball park to the previous timing
+      then I am good for multiCMD." So the multiCMD patch carries a measured test that a short command's return is no slower than on
+      multiCMD 1.51, and takes the untimed wait if multiCMD's source allows it. Another session builds it (chief's order of work), with
+      its own review and chief's push OK; this round raises its floor and pin once the release exists (§21), and until then that part
+      stays deferred.
+    - Q72 (a): "The whole job waits (recommended). It says "waiting" and names the pool and disk; nothing in that job's tree is backed
+      up meanwhile. The wait ends when the disk is listed again, or when you remount the inner pool without it, which then records its
+      files as deleted. Fewest parts."
+  - Chief's decisions, Wed 2026-12-09 20:40 PST (not the user's words; the user is told and may reverse them), each the recommended
+    option; a known limitation's Approved field says "chief's decision, 2026-12-09":
+    - Q65 (a): one known-limitation entry for all three places. Reversed by "read ntfs3's windows_names option on a pool".
+    - Q68 (a): a known limitation widened to the probes, and the README line "run reverberator as root". Reversed by "a design round
+      for a daemon not run as root".
+    - Q73 (a), only if the VM sweep still shows the abort after the per-disk rename: a known limitation until mergerfs fixes it; the
+      upstream report stays a draft for the user's word. Reversed by "keep the mergerfs abort a deferral".
+    - Q74 (a): the hold is released for a folder whose place in the version holds a file or link. Reversed by "keep the hold for a
+      folder whose place holds a file". §17's design check carries it out and goes one step further, for chief: no hold is left at all,
+      and such a folder loses its rows and is made again at the next comparison.
+  - Chief's correction of the same day (the spec's Q74 once said the user had said the undo words of chief's 2026-12-09 decision on
+    round 0.55.9's clauses; they had not, and that decision stands): already made in the spec at 8110cac; every other use of those
+    words is as the undo words.
 - Q62, roll out 0.55.9 (P1; branch `r0559`, built and gated): (a), roll out: merge `r0559` into main, back up the rule file, restart
   the live backup service by the runbook, health check; then the push after a healthy restart, with chief's OK after the scrub. The
   user's answer, Wed 2026-12-09 12:08 PST (through chief, a dialog pick), "Roll out (Recommended)", the option's text as they saw it:
