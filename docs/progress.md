@@ -140,9 +140,14 @@ chief's decisions, 2026-12-09 (written in `docs/limitations.md` and the record),
 2026-12-09: Closed). RELEASED on the user's answer to Q62 (a), 2026-12-09 (Closed): the rule file backed up, main fast-forwarded to
 `r0559` (0a4281d), the live service restarted at 12:09:45 PST (healthy: all four jobs' first pass by 12:10:44, no ERROR, WARNING or
 traceback), main pushed at 0a4281d on chief's OK after the scrub. Next: the round after 0.55.9, which takes P2 first and the
-seventeen entries 0.55.9 deferred (their "Revisit when" names it): its design started 2026-12-09 (each entry and P2 checked against
-0.55.9's code by a fresh agent, probes run in the container; the VM probes they wrote are running; then the spec, its fresh check, the
-plan). Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+seventeen entries 0.55.9 deferred (their "Revisit when" names it). Its spec is written (`specs/2026-12-09-r0560-design.md`, with
+its tests in `specs/2026-12-09-r0560-tests.md`; 2026-12-09): each entry and P2 checked against 0.55.9's code by a fresh agent with
+container probes, two VM probe sessions (one found a read-only disk of a vault's pool can commit versions that read wrong on 0.55.9,
+another that a rename through a pool can leave a version short with no error; both fixed in the round), a fresh spec check with seven
+second opinions, three re-reads with second opinions and five revisions (7a7a0df to 7cd8e1b); the part on names a version holds that
+the vault can no longer write anew drew findings every round and was stepped back twice (a design check; then the stop kept, its line
+made in one place). Its questions Q64 to Q70 and Q72 to Q74 are below (none holds the build). Next: a short re-read of the fifth
+revision, then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -345,6 +350,44 @@ Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` sect
 out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
 
 - Round 0.55.9's questions (Q41 to Q63) are all answered or decided (Closed).
+- The round after 0.55.9 (P1, P2): its spec's ten questions, written out at length in its "Questions for the user" (each with what the
+  operator sees, why ask, revisit when, the options, what waits on it, and the user's words it narrows). None holds the build: the plan
+  builds each recommended option; each holds the release of what it marks. No vault of the user's is on a pool or NTFS.
+  - **Q64. A vault pool whose create policy keeps paths.** Today every attempt fails with EXDEV once the vault spans disks, and a renamed
+    folder can split. (a) Recommended: the job waits until `ignorepponrename` is true or the policy keeps no path (it also waits where
+    0.55.9 runs: such a pool whose vault never spanned disks, a mergerfs too old to answer). (b) Make the missing folders behind the
+    pool on EXDEV. (c) Wait only once the vault spans disks. (d) A known limitation as today. (e) The daemon sets the option itself.
+    Narrows "Support pools with a limitation" (2026-11-04) and chief's Q50 (a) and Q27.
+  - **Q65. A name NTFS reserves where the vault's probe does not reach** (on a pool; another vault type; a name held from before the
+    option): (a) Recommended: one known limitation. (b) Read ntfs3's option on a pool. (c) Leave such names out on any pool with an
+    NTFS disk. Narrows Q60 (a) (2026-12-08), "...and the job goes on".
+  - **Q66. A name a version holds that the vault, or a disk of its pool, can no longer write anew.** Today the attempts that write it
+    anew fail (under ff with that disk first, every one). (d) Recommended: one plain line naming the entry and the stop until a manual
+    way out (the pool's disk order changed for one backup that records the name's delete or rename; off a pool, a remount without
+    `windows_names` for one backup). (c) On a pool files go on by a hard link in the version before (costly; detailed in the spec),
+    folders stop. (a) Folders leave the newest version too (the prune can then drop their last copy). (b) Files leave too. (d) narrows
+    Q60 (a) for names not UTF-8 or reserved; Q56 (a) (2026-12-07) and Q63 (a) (2026-12-09) accepted the stop for long names.
+  - **Q67. A held name moved to another refused name** (in the newest version under neither name today): (a) Recommended under Q66 (c)
+    or (a): held files renamed in place. (b) Recommended under Q66 (d): a known limitation. Reverses Q63 (a)'s "One case stays
+    deferred to the next round" (the option's text).
+  - **Q68. A daemon not run as root, and folders whose mode shuts their owner out** (the job can stop at every attempt): (a)
+    Recommended: a known limitation and the README line "run reverberator as root" (one attempt as root is the way out, run). (b) A
+    design round. Narrows "Fixes round (Recommended)" (2026-11-14).
+  - **Q69. A file whose extended attributes the vault refuses** (with ENOSPC or EIO; the common refusal drops them silently today, a
+    new point): (a) Recommended: tried once more, then left, as the user picked for folders (2026-11-17, "Build the retry"). (b) No
+    retry for files, the hold goes. (c) Keep 0.55.9's hold (a version at every full comparison). (a) and (b) remove the approved folder
+    clause "the failed copy also holds the matched time".
+  - **Q70. Release multiCMD (the user's own library) with a pidfd wait to PyPI** (about 593 wakeups a second per running command to
+    10): (a) Recommended: release 1.52 and raise reverberator's floor. (b) Not now (the entry stays deferred). (c) Never (a known
+    limitation). Which session builds the patch is chief's to say.
+  - **Q72. A disk out of the list of a mergerfs pool mounted inside the monitored folder.** (a) Recommended: the job waits whole (a
+    remount with the disk still out ends the wait and records its files as deleted, the Q51 first-look case). (b) Pause that pool's
+    folder only. (c) Keep the disk list across a remount. Narrows "Support pools with a limitation" and the Q51 entry.
+  - **Q73. mergerfs 2.42.0's abort at a repair** (asked only if the VM still shows it after the round's per-disk rename): (a)
+    Recommended: a known limitation until mergerfs fixes it. (b) Keep it a deferral. (c) A design round.
+  - **Q74. A folder whose place in the version holds a file or link: its extended-attribute change.** (a) Recommended: release the
+    matched-time hold there (no version that changes nothing at each full comparison). (b) Keep the hold as 0.55.9 does. Narrows the
+    approved fstab entry's clause "no copy left without all of its metadata" (chief's decision, 2026-12-09).
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
