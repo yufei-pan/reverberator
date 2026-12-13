@@ -1699,8 +1699,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     the disk is listed again, so no version is made meanwhile, and `history` says every file was never backed up, a file
     whose copies are on the listed disk too, with exit 0 and no warning. The runs did not log where the list sat; the
     lines say it was not there. The first attempt can fail otherwise than the later ones: with the database on the
-    listed disk it logged a traceback, a `FileNotFoundError` on the database's `.reverberator_manifest.sqlite-journal`,
-    before its FAILED line. The VM test took the disk out of the
+    listed disk it logged the open's FAILED line naming the journal. The VM test took the disk out of the
     list before it started the daemon (the interval was not logged), so the names of the pool that the kernel still cached
     (mergerfs's `cache.entry` and `cache.attr`, a second by default) are a likely cause (reasoned): a start with the disk
     already out may take the later attempts' path at once, `V0 ... has no change list, and the
@@ -2020,20 +2019,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the watcher keeps one pool's list for its monitored folder (`pool_seen`); a list for each pool inside the tree is
   the inner mounts' own state, a larger change than the final fix wave takes.
 - **Revisit when:** the round after 0.55.9, or a job monitors a folder with a pool mounted inside it.
-
-### The first attempt after a disk with the change list went out can end in a traceback
-
-- **Kind:** deferred.
-- **What the operator sees:** on a vault on a mergerfs pool whose newest version's change list is on a disk already out of the
-  pool's list when the daemon first looks (the entry "A disk already out of a pool's list when the daemon first looks is not
-  seen"), with the vault database on a listed disk, the first attempt can log a traceback, a `FileNotFoundError` on the
-  database's `.reverberator_manifest.sqlite-journal`, before its FAILED line (run in the test VM, 2026-12-08). The later
-  attempts fail with the FAILED line alone and no traceback; nothing is lost and the job goes on once the disk is listed again.
-- **Why:** the database's open reads the journal's name through the pool, which the kernel's name cache (mergerfs's
-  `cache.entry` and `cache.attr`: the cause is reasoned, the traceback was run) can still show for a second or so; the open does not catch the miss. A catch is one line,
-  but the fix belongs with the vault database's open as a whole, which the removal of the 0.54 reader, prune and conversion code
-  (P2 of docs/progress.md, done in round 0.56; the conversion's second database is in the entry "A disk already out of a pool's list when the daemon first looks is not seen") changed: its schema upgrade went, and the journal's touch stayed.
-- **Revisit when:** the round after 0.55.9, after that removal.
 
 ### The first-version line is logged at error level for every new job
 

@@ -12295,21 +12295,27 @@ class VaultManifest:
 		# commit's flush (do_backup()) clears it. a batch commits only copies that are on the disk
 		self.copies_unsynced = False
 		try:
-			self._open()
-		except sqlite3.OperationalError as e:
-			# a lock held past the timeout, a failing disk or no file handle left says nothing of the file, and it stays as it is: after a
-			# cut batch it holds the only copy of version n's folder times. the attempt fails and the next one opens it again. a path too
-			# long for SQLite has its own way out, which removes nothing
-			raise JobFailure(sqlite_path_too_long(self.path, e) or f'{e}: cannot open the vault database {self.path} (if it stays, remove that file: only a listing of the vault is lost, unless a backup was cut off, whose folder times it holds)') from e
-		except sqlite3.DatabaseError as e:
-			# a file that is no database says nothing the vault does not: start over, and delta generation reads the vault again
-			backuperTeeLogToTl(path=self.path,error=True,message=f'Discarding unreadable manifest: {e}')
-			for suffix in ('', '-journal'):
-				try:
-					os.remove(self.path + suffix)
-				except FileNotFoundError:
-					pass
-			self._open()
+			try:
+				self._open()
+			except sqlite3.DatabaseError as e:
+				if isinstance(e, sqlite3.OperationalError):
+					# no word of the file: the handler below
+					raise
+				# a file that is no database says nothing the vault does not: start over, and delta generation reads the vault again
+				backuperTeeLogToTl(path=self.path,error=True,message=f'Discarding unreadable manifest: {e}')
+				for suffix in ('', '-journal'):
+					try:
+						os.remove(self.path + suffix)
+					except FileNotFoundError:
+						pass
+				self._open()
+		except (OSError, sqlite3.Error) as e:
+			# an error of either open (a lock held past the timeout, a failing disk, no file handle left, the journal's name a pool still shows
+			# from a disk out of its list), or of the start over's removes, says nothing of the file, and it stays as it is: after a cut batch it
+			# holds the only copy of version n's folder times. the attempt fails with its line and the next one opens it again. a path too
+			# long for SQLite has its own way out, which removes nothing. JobFailure (PoolNotReady, a flush's pool problem) passes as it is
+			reason = sqlite_path_too_long(self.path, e) if isinstance(e, sqlite3.Error) else None
+			raise JobFailure(reason or f'{e}: cannot open the vault database {self.path}; the next attempt opens it again') from e
 
 	def _open(self):
 		# transactions are explicit: a backup's changes commit together with the version they describe
@@ -12320,7 +12326,7 @@ class VaultManifest:
 			# the journal reaches no disk of a mergerfs pool. a rollback or a kill leaves none, or one not flushed, so it is made
 			# empty when missing (sqlite keeps and uses it), and flushed at every open, once per attempt.
 			# the flush asks the pool's own check (the open unit's, or the daemon's record with none open): a disk out raises
-			# PoolNotReady, no sqlite error, so it passes __init__()'s handlers and fails the attempt with the pool's text
+			# PoolNotReady, neither an OSError nor a sqlite error, so it passes __init__()'s handler and fails the attempt with the pool's text
 			with open(self.path + '-journal', 'ab'):
 				pass
 			fsync_vault_folder(os.path.dirname(self.path))

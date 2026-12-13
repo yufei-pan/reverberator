@@ -1929,3 +1929,76 @@ def test_a_disk_hiding_the_database_at_the_first_start_is_refused_until_it_is_li
 		assert refusal not in output and 'staging made again' not in output, output
 		assert len(databases()) == 1
 		assert check_vault(job.job_vault, expected, set()) == []
+
+
+# --- the first attempt after a disk with the newest change list went out of the list (round 0.56, spec 2) ---
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_the_first_attempt_after_the_list_disk_went_out_logs_the_opens_line(run_reverberator):
+	# FAILS: 68ffb80 logs a traceback, a FileNotFoundError on the database's .reverberator_manifest.sqlite-journal, before its FAILED line
+	# (the entry's run in the test VM, 2026-12-08). Spec 2: the daemon as a process on a real mergerfs pool (real_pool()'s, pfrd), two disks,
+	# V0 and V1 written with b out of the pool's list so every entry of the job vault is on a; then V1's change list and the journal moved to
+	# b, the database left on a; the pool mounted again over both disks, the journal's name looked up through it, and b taken out of its list
+	# before the daemon's first look (the fixture's fresh state folder, as after a reboot: no record holds b). The entry reasons that the
+	# open met the journal's name the kernel still kept for the pool (cache.entry and cache.attr, 1 s by default): mounted with 60 s here,
+	# so the daemon's first open meets it at every run, not by the start's timing (a run on 68ffb80 that logs no traceback says that reason is
+	# wrong). The first attempt fails with the open's line naming the journal, no traceback, nothing written; with b listed again the job
+	# goes on and every version reads right (the oracle)
+	with real_pool() as root:
+		job = create_job(root)
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		a, b = rv.read_pool_branches(job.vault)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		seed_monitor(job, {'a.txt': 'a', 'd/b.txt': 'b'})
+		expected = {0: snapshot_tree(job.monitor)}
+		run_backup(job)
+		put_text(job.monitor, 'a.txt', 'a1')
+		expected[1] = snapshot_tree(job.monitor)
+		run_backup(job)
+		on_a, on_b = os.path.join(a, job.job_name), os.path.join(b, job.job_name)
+		assert not os.path.lexists(on_b)
+		os.mkdir(on_b)
+		shutil.copystat(on_a, on_b)
+		st = os.lstat(on_a)
+		os.chown(on_b, st.st_uid, st.st_gid)
+		versions = [os.path.basename(path) for path in committed_versions(job)]
+		v1_list = next(name for name in os.listdir(on_a) if name.startswith(versions[1] + '--'))
+		database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+		journal = database + '-journal'
+		for name in (v1_list, os.path.basename(journal)):
+			shutil.copy2(os.path.join(on_a, name), os.path.join(on_b, name))
+			os.remove(os.path.join(on_a, name))
+		# mounted again over both disks, so nothing the pool cached of the moves shows; the journal's name looked up while b is listed, then b
+		# out before the daemon looks
+		subprocess.run(['fusermount3', '-u', job.vault], check=True)
+		subprocess.run(['mergerfs', f'{a}:{b}', job.vault, '-o', MERGERFS_OPTIONS + ',cache.entry=60,cache.attr=60'], check=True)
+		os.lstat(journal)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		assert rv.read_pool_branches(job.vault) == [a]
+		assert os.path.lexists(database) and v1_list not in os.listdir(job.job_vault)
+		put_text(job.monitor, 'new.txt', 'new')
+		expected[2] = snapshot_tree(job.monitor)
+		write_rule(job)
+		failed = f'reverberator job {job.job_name} FAILED: '
+		proc = run_reverberator(job.rule_path)
+		try:
+			wait_until(lambda: failed in ''.join(proc._out_buf + proc._err_buf), timeout=60, message='no FAILED line with the journal on the disk out')
+		finally:
+			stopped(proc)
+		output = ''.join(proc._out_buf + proc._err_buf)
+		line = next(line for line in output.splitlines() if failed in line)
+		assert f"No such file or directory: '{journal}': cannot open the vault database {database}; the next attempt opens it again" in line, output
+		assert 'Traceback' not in output and 'remove' not in line, output
+		assert sorted(name for name in os.listdir(on_a) if rv.is_version_folder_name(name)) == sorted(versions)
+		# b listed again: the job goes on over the vault as it was
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
+		assert sorted(rv.read_pool_branches(job.vault)) == sorted([a, b])
+		proc = run_reverberator(job.rule_path)
+		try:
+			wait_until(lambda: len(committed_versions(job)) == 3, timeout=60, message='no version once b is listed again')
+		finally:
+			stopped(proc)
+		output = ''.join(proc._out_buf + proc._err_buf)
+		assert 'Traceback' not in output, output
+		assert check_vault(job.job_vault, expected, set()) == []

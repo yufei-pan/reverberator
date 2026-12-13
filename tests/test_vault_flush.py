@@ -387,7 +387,8 @@ def test_a_flush_that_fails_at_open_fails_it_and_the_next_open_flushes_again(tmp
 	def failing(path):
 		raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 	monkeypatch.setattr(rv, 'fsync_vault_folder', failing)
-	with pytest.raises(OSError):
+	# the attempt's own failure, with its line (round 0.56, spec 2)
+	with pytest.raises(rv.JobFailure, match=f'^\\[Errno {errno.EIO}\\] .*: cannot open the vault database '):
 		rv.VaultManifest(job_vault)
 	flushed = []
 	monkeypatch.setattr(rv, 'fsync_vault_folder', flushed.append)

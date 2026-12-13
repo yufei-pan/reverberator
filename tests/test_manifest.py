@@ -305,7 +305,7 @@ def test_a_malformed_manifest_is_started_over(job):
 @pytest.mark.unit
 def test_a_lock_held_past_the_timeout_keeps_the_manifest(job, monkeypatch):
 	# the manifest of a cut batch holds the only copy of version n's folder times: a lock, a failing disk or a full table of
-	# file handles says nothing of the file, and it stays as it is
+	# file handles says nothing of the file, and it stays as it is. Since round 0.56 (spec 2) its line gives no advice to remove it
 	seed_monitor(job, {'a.txt': 'hello', 'sub/b.txt': 'world'})
 	run_backup(job)
 	before = contents(job)
@@ -314,8 +314,9 @@ def test_a_lock_held_past_the_timeout_keeps_the_manifest(job, monkeypatch):
 	holder.execute('BEGIN EXCLUSIVE')
 	connect = sqlite3.connect
 	monkeypatch.setattr(rv.sqlite3, 'connect', lambda *args, **kwargs: connect(*args, **{**kwargs, 'timeout': 0}))
-	with pytest.raises(rv.JobFailure, match='database is locked.*remove that file'):
+	with pytest.raises(rv.JobFailure, match='database is locked') as failure:
 		rv.VaultManifest(job.job_vault)
+	assert 'remove' not in failure.value.reason and failure.value.reason.endswith('; the next attempt opens it again')
 	holder.rollback()
 	holder.close()
 	assert contents(job) == before and os.stat(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)).st_ino == inode
@@ -392,6 +393,90 @@ def test_an_attempt_that_cannot_open_the_manifest_fails_and_the_next_one_commits
 	reopened = rv.VaultManifest(job.job_vault)
 	assert reopened.files == ['a.txt', 'b.txt'] and reopened.describes(latest_version(job).path)
 	reopened.close()
+
+
+def first_attempt(job, monkeypatch):
+	'''
+	The job's backuper run under the daemon's supervisor, run_job(), until its first attempt ends: the second attempt stops the job, so
+	run_job() returns at once after the first one's FAILED line. The first attempt's failure as the backuper left it, None when it failed
+	nothing.
+	'''
+	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 0.01)
+	to_process, lock, flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
+	failures = []
+	def start_attempt(control, attempt):
+		if attempt > 1:
+			raise rv.JobFailure('stopped by the test', permanent=True)
+		def backuper():
+			rv.backuper(job.job_name, to_process, lock, job.monitor, job.vault, 'N/A', flag, keep_n_versions=0, job=control)
+			failures.append(control.failure)
+		thread = threading.Thread(target=backuper, name=f'{job.job_name} backuper', daemon=True)
+		thread.start()
+		return [thread]
+	result = []
+	supervisor = threading.Thread(target=lambda: result.append(rv.run_job(rv.JobControl(job.job_name), start_attempt)), daemon=True)
+	supervisor.start()
+	supervisor.join(30)
+	if supervisor.is_alive():
+		# an attempt that failed nothing backs up and waits for events: stopped here, so the test fails on its asserts, not by hanging
+		rv.GREEN_LIGHT.clear()
+		supervisor.join(10)
+		rv.GREEN_LIGHT.set()
+	assert not supervisor.is_alive()
+	return failures[0] if failures else None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('case', ['journal', 'reopen', 'reopen sqlite'])
+def test_an_oserror_at_the_database_open_fails_the_attempt_with_its_line(job, monkeypatch, capsys, case):
+	# FAILS: 89a136d catches only sqlite3 errors of the first open, so an OSError of the journal's touch, of the re-open's folder flush, or a
+	# sqlite3 error of the re-open after "Discarding unreadable manifest", reaches the backuper's generic handler: a Traceback, then FAILED:
+	# FileNotFoundError, OSError or OperationalError (spec 2). Case journal: the journal's name a link into a missing folder, as a pool's
+	# cached name of a journal on a disk out of its list answers (probed on 68ffb80). Case reopen: a file that is no database, discarded, and
+	# a stand-in failing the folder flush of the open made again. Case reopen sqlite: the same file, and the open made again meeting a lock
+	seed_monitor(job, {'a.txt': 'hello'})
+	run_backup(job)
+	path = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	reached = []
+	if case == 'journal':
+		os.remove(path + '-journal')
+		os.symlink(os.path.join(job.root, 'missing', 'journal'), path + '-journal')
+	else:
+		with open(path, 'wb') as f:
+			f.write(b'not a database' * 100)
+	if case == 'reopen':
+		flush = rv.fsync_vault_folder
+		def failing_flush(folder, *args, **kwargs):
+			# the open made again: the file that is no database removed, and an empty one or none in its place
+			if not reached and folder == job.job_vault and not (os.path.exists(path) and os.path.getsize(path)):
+				reached.append(folder)
+				raise OSError(errno.EIO, os.strerror(errno.EIO), folder)
+			return flush(folder, *args, **kwargs)
+		monkeypatch.setattr(rv, 'fsync_vault_folder', failing_flush)
+	elif case == 'reopen sqlite':
+		connect = sqlite3.connect
+		def locked(*args, **kwargs):
+			# the open made again, after the file that is no database was removed: the layout check's read opens it by its URI
+			if not reached and args and args[0] == path and not os.path.lexists(path):
+				reached.append(args[0])
+				raise sqlite3.OperationalError('database is locked')
+			return connect(*args, **kwargs)
+		monkeypatch.setattr(rv.sqlite3, 'connect', locked)
+	failure = first_attempt(job, monkeypatch)
+	out = capsys.readouterr()
+	text = out.out + out.err
+	assert failure is not None and not failure.permanent, text
+	assert 'Traceback' not in text, text
+	assert failure.reason.endswith(f'cannot open the vault database {path}; the next attempt opens it again'), failure.reason
+	if case == 'journal':
+		assert f"No such file or directory: '{path}-journal'" in failure.reason
+	else:
+		assert reached and ('Discarding unreadable manifest' in text)
+		assert failure.reason.startswith(f'[Errno {errno.EIO}]' if case == 'reopen' else 'database is locked: ')
+	# the JobFailure's own line, then the job's FAILED line with its reason
+	assert f'Job failed: {failure.reason}' in text
+	failed = [line for line in text.splitlines() if f'reverberator job {job.job_name} FAILED: ' in line]
+	assert len(failed) == 1 and failure.reason in failed[0] and 'remove' not in failed[0], failed
 
 
 # --- a job vault whose real path is too long for SQLite (round 0.55.9, spec section 6) ---
