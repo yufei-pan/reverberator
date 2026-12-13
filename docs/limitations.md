@@ -733,9 +733,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   damaged it, until the file changes again; its UNREADABLE line ends "keeping the copy a cut backup made of it, which
   may be damaged". Run on a stand-in pool. Off a pool the start removes such a copy whatever the database, and the file
   is left out of the version with its line. From the release after 0.55.9 on, a vault on a pool whose database is lost is
-  first refused with nothing written (`no vault database on a pool: ...`), as a disk out of the pool's list can hide the
-  database: once every disk is listed, an empty file made at the database's path, as the line says, lets the start go on
-  over the lost database as above (run on a stand-in pool).
+  first refused with nothing written, as a disk out of the pool's list can hide the database: where a version's change
+  list shows, with `no vault database on a pool: ...`, and once every disk is listed, an empty file made at the database's
+  path, as the line says, lets the start go on over the lost database as above (run on a stand-in pool); where no
+  version's list shows (what a first backup's cut leaves before its list was placed), with `no change list: ...`, whose way
+  out is to move the version folders out of the job vault, keeping them, and the start then backs up a new V0 (run on a
+  stand-in pool).
 - **Why:** a fix would need staged links that carry their path, a new format for a layout no vault here uses. Over a lost
   database on a pool the start cannot tell what the cut backup made from an entry of a version whose record is on
   another disk (the split above), so it removes neither, and a copy it keeps is copied again only when its source reads.
@@ -1716,13 +1719,27 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     every attempt is refused with `no change list: <job vault> holds version folders but no change list, and its vault
     database is not there or gives no layout, so which versions were committed cannot be told`, nothing is written, and the
     line's way out, if it is still refused once every disk is listed, is to move the version folders out of the job vault,
-    keeping them; where a version's list shows, every attempt is refused with `no vault database on a pool: <job vault> is on
-    a mergerfs pool and holds versions but no vault database, which a disk out of the pool's list can hide with the newest
-    version's change list`, nothing is written, no second database either, and the line's way out, if it is still refused
-    once every disk is listed, is an empty file made at the database's path (a disk out can hide the newest version's list
+    keeping them, and to restart reverberator if it has been running since it last listed them (it refuses a vault that shows
+    no committed version once it has listed versions in it, `... not starting it again`; run in the container: the same daemon
+    refused, restarted backs up); where a version's list shows, every attempt is refused with `no vault database on a pool: <job
+    vault> is on a mergerfs pool and holds versions but no vault database, which a disk out of the pool's list can hide with the
+    newest version's change list`, nothing is written, no second database either, and the line's way out, if it is still refused
+    once every disk is listed, is an empty file made at the database's path, or in place of a file that is no database, which
+    counts as none there (a disk out can hide the newest version's list
     together with the database, and reading the vault without the database, which records what was committed, would take
     that version's folder for a cut batch's tree and roll it forward over what it committed, run: a file deleted since lost,
-    one changed again since read wrong, and two lists for that version once the disk is listed again). The test took the disk out of the
+    one changed again since read wrong, and two lists for that version once the disk is listed again). Where the database shows
+    on a listed disk and records a version, but no version folder shows (the disk out holds every version folder and list), the
+    scan refuses the vault too, with `no version folder on a pool: the vault database of <job vault> records <version> as
+    committed, but no version folder shows, which a disk out of the pool's list can hide`, nothing written and the version not forgotten:
+    once every disk is listed the job goes on over the vault as it was, and with every disk there and the versions really
+    removed by hand the way out is an empty file in place of the database, which starts the job at V0 (run in the container on
+    the tests' fake pool). A vault whose every version folder is on the disk out together with its database is the one state
+    this entry cannot refuse: nothing the daemon keeps across boots says the disk was ever listed, so the first look reads the job
+    vault as a new one, the first backup makes a V0 and a second database beside the hidden ones, and once the disk is listed
+    again there are two databases and two V0 folders, and every attempt fails with the scan's own refusal of two version folders
+    of one number until a person moves one (run in the container on the tests' fake pool, a second apart so the names differ).
+    The test took the disk out of the
     list before it started the daemon (the interval was not logged), so the names of the pool that the kernel still cached
     (mergerfs's `cache.entry` and `cache.attr`, a second by default) are a likely cause (reasoned): a start with the disk
     already out may take the later attempts' path at once, `V0 ... has no change list, and the
@@ -1756,7 +1773,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     it to read from the vault`); where the disk with the new database goes out again, a restart in the same boot waits for
     that disk, as the daemon's record of the boot holds both disks once the disk was listed again, so it never reads the old
     database, and after a reboot it is this entry's own case again (the disk is in no record then), what follows depending
-    on what that disk holds (with the newest version's list on it, every attempt fails, as in the first case). Where backups went on while the disk was out (the second case on 0.55.9 with
+    on what that disk holds, and not the first case's failing attempts (reasoned from the code, not run): the old database
+    records `r` and names the version it froze at, so the daemon reads it at once and goes on over it where that version's list
+    shows; the versions made while the disk was out are on the disk that is out again, so they do not show, and the next backup
+    makes a version of a number that disk holds, which two folders of one number fail every attempt on, until a person moves one,
+    once it is listed; and where one such version's folder shows but its list does not, the scan takes the folder for a cut backup's
+    tree and rolls it forward over what that version committed. Where backups went on while the disk was out (the second case on 0.55.9 with
     the file of inner mount points on a listed disk, and the third), the change list of the version made before the disk
     went out was renamed from what the pool showed meanwhile, so its name keeps a size and an inode count that are too
     low, through the later versions and the listing of the disk (0.00 B and 10 inodes where 86.13 KiB and 24 were right,
