@@ -704,6 +704,61 @@ def test_without_windows_names_every_name_is_backed_up(tmp_path, capsys, monkeyp
 		n1(label, 'passed')
 
 
+# ---- round 0.56, spec section 4 (Q66 (d), the user's answer of 2026-12-09, and Q65 (iii), chief's decision): off a pool, a name of a class NTFS
+# reserves, held from before windows_names, stops each attempt that writes it anew with the plain line, until the way out (the vault mounted
+# without the option for one backup that records its delete). The VM gate's (Task 24 step 8), not run in the container
+
+@pytest.mark.parametrize('kind', ['file', 'folder'])
+@pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
+def test_a_held_reserved_name_off_a_pool_and_its_way_out(tmp_path, capsys, driver, kind):
+	# FAILS (reasoned, not run): on 0.55.9 (68ffb80) ok's change fails at the hand-over's forward link of a:b with a raw OSError: [Errno 22]
+	# Invalid argument and a traceback, as the container's stand-in made it fail on 471f9ca, Task 10's base
+	# (test_a_held_reserved_name_off_a_pool_gives_the_line). Not run here: the VM gate's. A 64 MiB NTFS image made by mkfs.ntfs, mounted through
+	# driver without windows_names as the vault (ntfs-3g on a loop device, so its mount is typed fuseblk), the monitored folder on the VM's own
+	# disk: V0 holds a:b (a file, or a folder holding x) beside ok. Mounted again with windows_names: ok's change fails with the plain line naming
+	# a:b (Invalid argument on both drivers, N1), no traceback, no version, at the next attempt too (the stop; the delete of a:b is not recorded
+	# while the option is on, as the name rule leaves it out off a pool). The way out: mounted without the option for one backup that records
+	# a:b's delete, which commits, the newest version without a:b; then with it again, ok's change commits. check_vault() and wrong_lists() give
+	# no line
+	from tests import version_view_ground_truth as view_truth
+	from tests.test_long_paths import an_attempt, remove, stopped_with
+	from tests.vault_oracle import check_vault, snapshot_tree
+	mkfs, fstype, size_mib, _ = E1_PROBE_FILESYSTEMS[driver]
+	lacking = q60_lacking(driver)
+	if lacking:
+		n1(driver, f'not run: the VM has no {", ".join(lacking)}')
+		pytest.skip(f'needs {", ".join(lacking)}')
+	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib) as vault_disk:
+		image = os.path.join(str(tmp_path), 'vault.img')
+		def mounted(options):
+			# the same image mounted again on its loop device, with options or none
+			subprocess.run(['umount', vault_disk], check=True)
+			subprocess.run(['mount', '-t', fstype, '-o', f'loop,{options}' if options else 'loop', image, vault_disk], check=True)
+		job = e1_job(str(tmp_path), vault_disk, 'held')
+		seed_monitor(job, {'ok': 'ok', **({'a:b': 'r'} if kind == 'file' else {'a:b/x': 'x'})})
+		shown_failure(run_backup, job)
+		assert 'a:b' in version_names(job, 0)
+		expected = {0: snapshot_tree(job.monitor)}
+		mounted('windows_names')
+		n1(driver, 'held a:b', 'vault type', os.fsdecode(rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]))
+		write(os.path.join(job.monitor, 'ok'), 'ok2')
+		for _ in range(2):
+			stopped_with(job, capsys, 'a:b')
+		mounted('')
+		remove(os.path.join(job.monitor, 'a:b'))
+		reason, out, _ = an_attempt(job, capsys)
+		assert reason is None and 'a:b' not in version_names(job, 1), reason
+		expected[1] = snapshot_tree(job.monitor)
+		mounted('windows_names')
+		write(os.path.join(job.monitor, 'ok'), 'ok3')
+		reason, out, _ = an_attempt(job, capsys)
+		assert reason is None, reason
+		expected[2] = snapshot_tree(job.monitor)
+		rv.get_vault_info(job.job_vault)
+		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		n1(driver, 'held a:b', 'passed')
+
+
 # ---- round 0.55.9, spec section 14 (Task 9): a monitored folder that is itself the mount point of a disk mounted outside fstab, with an N/A
 # signature: an ext4 loop mounted there by hand, or a real mergerfs pool over two ext4 loops mounted there. The VM gate's (Task 21), each run on
 # 0.55.8 first. The job's two threads run as the daemon starts them, through run_job() (tests/test_inotify.py's _a_supervised_job()), the retry

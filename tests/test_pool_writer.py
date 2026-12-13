@@ -1592,6 +1592,154 @@ def test_a_rename_onto_a_name_one_disk_refuses_is_a_failed_attempt(tmp_path, mon
 			subprocess.run(['fusermount3', '-u', '-z', job.vault], check=True)
 
 
+# ---- spec §4 (round 0.56, Q66 (d), the user's answer of 2026-12-09): a name a version holds that a disk of the vault's pool refuses (bytes that
+# are not UTF-8, on an NTFS disk) stops each attempt that writes it anew with one plain line naming the entry and its way out, and the way out
+# frees the job (VM N2, VM P2). The VM gate's (Task 24 step 8), not run in the container: mergerfs 2.42.0, an ext4 disk and an NTFS one
+# (ntfs3, or ntfs-3g on a loop device, so its mount is typed fuseblk). Each attempt runs through backuper() (tests/test_long_paths.py's
+# an_attempt()), whose first batch compares the whole tree
+
+# each driver's words for the refusal of such a name (the test VM, 2026-12-08 and 2026-12-09: ntfs3 EINVAL, ntfs-3g EILSEQ)
+HELD_STRERROR = {'ntfs3': os.strerror(errno.EINVAL), 'ntfs-3g': os.strerror(errno.EILSEQ)}
+
+
+@contextlib.contextmanager
+def ext4_and_ntfs_pool(tmp_path, driver, policy='ff'):
+	"""
+	A job whose vault is a mergerfs pool listing an ext4 disk alone, under the create policy policy, with an NTFS disk of driver made and
+	mounted beside it, not listed (ntfs_listed() lists it): SimpleNamespace(job, ext4, ntfs, control), the disks' real mount points, which are
+	of the same length (so a disk joining puts no path past the limit). The monitored folder is on the VM's own disk, which takes any bytes.
+	Skips where the VM lacks a tool.
+	"""
+	from tests.test_privileged import E1_FILESYSTEMS, E1_PROBE_FILESYSTEMS, loop_filesystem, q60_lacking
+	lacking = q60_lacking('ext4', driver)
+	if lacking:
+		pytest.skip(f'needs {", ".join(lacking)}')
+	root = str(tmp_path)
+	with loop_filesystem(root, 'e', *E1_FILESYSTEMS['ext4']) as ext4, loop_filesystem(root, 'n', *E1_PROBE_FILESYSTEMS[driver]) as ntfs:
+		job = create_job(root)
+		subprocess.run(['mergerfs', ext4, job.vault, '-o', MERGERFS_OPTIONS.replace('category.create=pfrd', f'category.create={policy}')], check=True)
+		try:
+			yield SimpleNamespace(job=job, ext4=os.path.realpath(ext4), ntfs=os.path.realpath(ntfs), control=os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE))
+		finally:
+			subprocess.run(['fusermount3', '-u', '-z', job.vault], check=True)
+
+
+def ntfs_listed(pool, first):
+	"""The pool's NTFS disk listed first (first) or last, through the control file: taken out where listed, then put back at that end; the list read back."""
+	def listed():
+		return [os.path.realpath(disk) for disk in rv.read_pool_branches(os.path.realpath(pool.job.vault))]
+	if pool.ntfs in listed():
+		os.setxattr(pool.control, 'user.mergerfs.branches', os.fsencode('-' + pool.ntfs))
+	os.setxattr(pool.control, 'user.mergerfs.branches', os.fsencode(('+<' if first else '+>') + pool.ntfs))
+	assert listed() == ([pool.ntfs, pool.ext4] if first else [pool.ext4, pool.ntfs]), listed()
+
+
+def held_layout(job, kind, where):
+	"""V0 of job holding a held name of kind (a file caf\\xe9, or a folder d\\xff holding x) at the top or below p, beside a.txt and p/s: the held name's rel, and {0: V0's view}."""
+	from tests.test_long_paths import HELD_FILE, HELD_FOLDER
+	rel = (HELD_FILE if kind == 'file' else HELD_FOLDER) if where == 'top' else f'p/{HELD_FILE if kind == "file" else HELD_FOLDER}'
+	seed_monitor(job, {'a.txt': 'a', 'p/s': 's', **({rel: 'h'} if kind == 'file' else {f'{rel}/x': 'x'})})
+	run_backup(job)
+	return rel, {0: snapshot_tree(job.monitor)}
+
+
+def no_wrong_line(job, expected):
+	"""The vault scanned (staging's leftovers of failed attempts gone), and every version read as expected, every change list right."""
+	rv.get_vault_info(job.job_vault)
+	assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('where', ['top', 'below'])
+@pytest.mark.parametrize('kind', ['file', 'folder'])
+@pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
+def test_n2s_held_names_stop_with_the_plain_line(tmp_path, capsys, driver, kind, where):
+	# FAILS: on 0.55.9 (68ffb80), N2's raw errors (the test VM, 2026-12-09, run with the pool's calls and the daemon): at the top the hand-over's
+	# forward link of the held name, a traceback ending OSError: [Errno 22] Invalid argument (ntfs3) or [Errno 84] Invalid or incomplete multibyte
+	# or wide character (ntfs-3g); below p, recording p/s in <V0> failed: [Errno 22] ..., naming the sibling. Not run here: the VM gate's.
+	# A pool of an ext4 disk alone under ff: V0 holds the held name (a file caf\xe9, or a folder d\xff holding x) at the top or below p, beside
+	# a.txt and p/s. Then the NTFS disk joins the list first (VM N2's shape): a.txt's change (top) or p/s's (below) fails the attempt with the
+	# plain line naming the held entry (caf\xe9 or p/caf\xe9, d\xff or p/d\xff), in the driver's words, with no traceback and no version; the
+	# next attempt the same (the stop). Every version reads as it did (check_vault()), every change list right
+	from tests.test_long_paths import stopped_with
+	with ext4_and_ntfs_pool(tmp_path, driver) as pool:
+		rel, expected = held_layout(pool.job, kind, where)
+		ntfs_listed(pool, first=True)
+		put_text(pool.job.monitor, 'a.txt' if where == 'top' else 'p/s', 'changed')
+		for _ in range(2):
+			stopped_with(pool.job, capsys, rel, HELD_STRERROR[driver])
+		no_wrong_line(pool.job, expected)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('way', ['delete', 'rename'])
+@pytest.mark.parametrize('where', ['top', 'below'])
+@pytest.mark.parametrize('kind', ['file', 'folder'])
+@pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
+def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
+	# pin: the way out docs/limitations.md's held-name entry names, which commits on 0.55.9 too (VM N2 ran the delete at the top, below and both;
+	# VM P2 the rename of a held folder to a name the vault takes, with ext4 first; the order back is reasoned, run here first). Not run here:
+	# the VM gate's. As above, the stop met once with the NTFS disk first; then the ext4 disk first for one backup that records the held name's
+	# delete, or its rename to plain (a name the vault takes): it commits, the newest version without the held name (with plain for the rename);
+	# then the NTFS disk first again: a.txt's change commits, then p/s's. check_vault() and wrong_lists() give no line
+	from tests.test_long_paths import an_attempt, remove, stopped_with, version_names
+	with ext4_and_ntfs_pool(tmp_path, driver) as pool:
+		job = pool.job
+		rel, expected = held_layout(job, kind, where)
+		ntfs_listed(pool, first=True)
+		put_text(job.monitor, 'a.txt' if where == 'top' else 'p/s', 'changed')
+		stopped_with(job, capsys, rel, HELD_STRERROR[driver])
+		ntfs_listed(pool, first=False)
+		held = os.path.join(job.monitor, rel)
+		if way == 'delete':
+			remove(held)
+		else:
+			os.rename(held, os.path.join(os.path.dirname(held), 'plain'))
+		reason, out, _ = an_attempt(job, capsys)
+		assert reason is None, reason
+		expected[1] = snapshot_tree(job.monitor)
+		assert rel not in version_names(job, 1) and (way == 'delete' or os.path.join(os.path.dirname(rel), 'plain') in version_names(job, 1))
+		ntfs_listed(pool, first=True)
+		for changed in ('a.txt', 'p/s'):
+			put_text(job.monitor, changed, f'{changed} again')
+			reason, out, _ = an_attempt(job, capsys)
+			assert reason is None, reason
+			expected[max(expected) + 1] = snapshot_tree(job.monitor)
+		no_wrong_line(job, expected)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('kind', ['file', 'folder'])
+@pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
+def test_the_held_names_way_out_from_pfrd(tmp_path, capsys, driver, kind):
+	# pin: the way out under pfrd (mergerfs's default), where the order of the list decides nothing, reasoned, run here first; it commits on
+	# 0.55.9 too. Not run here: the VM gate's. A pool of the ext4 disk alone under pfrd: V0 holds the held name at the top beside a.txt; the
+	# NTFS disk joins the list first. The way out: category.create=ff with the ext4 disk first for the one backup that records the held name's
+	# delete, which commits, the newest version without it; then both back (pfrd, the NTFS disk first): a.txt's change commits. No attempt
+	# runs under pfrd before the way out, as whether one stops goes by chance there. check_vault() and wrong_lists() give no line
+	from tests.test_long_paths import an_attempt, remove, version_names
+	with ext4_and_ntfs_pool(tmp_path, driver, policy='pfrd') as pool:
+		job = pool.job
+		rel, expected = held_layout(job, kind, 'top')
+		ntfs_listed(pool, first=True)
+		set_pool_option(job.vault, 'category.create', 'ff')
+		ntfs_listed(pool, first=False)
+		remove(os.path.join(job.monitor, rel))
+		reason, out, _ = an_attempt(job, capsys)
+		assert reason is None and rel not in version_names(job, 1), reason
+		expected[1] = snapshot_tree(job.monitor)
+		set_pool_option(job.vault, 'category.create', 'pfrd')
+		ntfs_listed(pool, first=True)
+		put_text(job.monitor, 'a.txt', 'a again')
+		reason, out, _ = an_attempt(job, capsys)
+		assert reason is None, reason
+		expected[2] = snapshot_tree(job.monitor)
+		no_wrong_line(job, expected)
+
+
 # ---- spec 2 (round 0.55.9): a move between a pool's disks, on mergerfs 2.42.0 (the VM gate)
 
 @pytest.mark.privileged

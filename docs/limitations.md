@@ -1135,54 +1135,61 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### A name a version holds whose bytes are not UTF-8 can stop the job on a pool with an NTFS disk
 
-- **Kind:** deferred.
+- **Kind:** known limitation.
 - **What the operator sees:** on a vault on a mergerfs pool that has, or gains, a disk of a type that cannot store a name
   whose bytes are not UTF-8 (ntfs3, or ntfs-3g), a monitored name of such bytes that a version already holds (backed up
   before 0.55.9, or while the pool had no such disk, onto a disk that keeps a name's bytes as they are) stays in the
   vault as it is: the rule of "A symlink or a path the vault can't hold is left out" leaves its changes out, with its
   line at each backup that meets it. But the vault writes that name anew where the create policy puts it: the forward link
-  each backup's hand-over makes in the version it hands over, for every top-level entry, the links an unfold makes when a
-  change beside the name makes its folder real in the previous version, and the links the start's put-back makes again
-  after a cut. On the NTFS disk that write answers EINVAL (ntfs3) or EILSEQ (ntfs-3g) and fails the attempt, as before
-  0.55.9, at every backup the create policy puts it there again (pfrd, mergerfs's default, picks a disk at random,
-  weighted by free space), so the job's backups can stop while the monitored tree still holds the name. The same holds for
-  a name past the limit of a pool whose limit fell (a disk of shorter names joined it): the write that makes it anew on the
-  shorter disk answers ENAMETOOLONG. Its way out is to delete or rename the name in the monitored tree: the delete is backed up
-  (the rule does not hold back what writes no name: the main session's calls of 2026-12-09, beyond the user's Q60 answer,
-  chief's decision, 2026-12-09; for a name past the limit, C-ah, the user's answer, 2026-12-09, "As built (Recommended)", Q63 (a)), so the next backup that gets past its hand-over records it, and the
-  newest version then no longer holds the name. For a name below the top level the write is not the hand-over's but the
-  unfold the delete's own record makes in the version before, where the tree's folder is still a forward link there: it
-  writes the name's link anew where the create policy puts it, after the tree has lost the name, and so does a change beside
-  the name (a sibling's), or the folder's times at a full comparison (run in the container with a fake pool whose NTFS
-  disk refuses the link, in the re-review of the minor fix round of 0.55.9, on cefbb25, with `os.symlink` answering EINVAL there:
-  the delete fails its attempt at `recording <path> in
-  <version> failed: [Errno 22]`, where before the delete was backed up it was left out and the next full comparison failed
-  at the same unfold). Under pfrd that is an attempt whose forward link lands on another disk, which comes by chance;
-  where the create policy always picks the NTFS disk (ff, with it first), every attempt fails whatever the tree holds, the
-  delete included, until the disk is out of the pool's list or the name is out of the newest version by hand: so Q60's
-  answer, that such a name is left out with its line "and the job goes on", is not delivered for a name a version holds
-  where the policy always picks the NTFS disk, as on 0.55.8. Leaving the link unwritten instead (`hand_over()` skipping a
-  held name) would drop an entry from the version before without a word, which is worse than a failed attempt: so no
-  smaller fix is made now, and where the fix of the round after 0.55.9 finds no route for folders this becomes a question
-  for the user. The doors are `hand_over()`'s forward links (no fallback), `TreeWriter.unfold()`'s links and its folder
-  branch (a held folder of such a name is made anew in staging, where the policy puts it), a record's own folder making
-  (`hard_link_tree()`'s mkdir) and the put-backs; a held file whose name is too long gets a hard link from unfold() when the
-  link answers ENAMETOOLONG (it should land on the disk that holds the file: reasoned), so for a file of that kind
-  `hand_over()` is the only stop, and EINVAL and EILSEQ have a fallback nowhere. What stays deferred is the forward-link
-  write while the newest version holds the name, whether or not the tree still does, and the unfold's. Reasoned from the code (`hand_over()`,
-  `TreeWriter.unfold()`, `put_back_forward_links()`, `put_back_staged_links()`) and the drivers' answers to a create of such
-  a name, not run for the write itself; in the test VM, 2026-12-09, on mergerfs 2.42.0 with `category.create=ff`, a symlink to
-  a new name that is not UTF-8 answered EINVAL (ntfs3) or EILSEQ (ntfs-3g) when the NTFS disk came first, and landed on the
-  ext4 disk when that came first (the calls through the pool, not the daemon's); the delete's own step is run in the
-  container on a fake pool only.
+  each backup's hand-over makes in the version it hands over, for every top-level entry; an unfold's links (and a folder
+  of its own when a link's text is too long), which a change beside the name, or below it, makes when it makes the name's
+  folder real in the version before; a record's own folder made in staging (`hard_link_tree()`'s mkdir); a folder renamed
+  onto the name (`exchange_in()`); and the scan's put-backs after a cut. On the NTFS disk that write answers EINVAL (ntfs3)
+  or EILSEQ (ntfs-3g), and a forward link whose text holds the name is refused alike, as NTFS keeps a link's text in UTF-16.
+  The attempt fails with one line, in place of the traceback or the wrapper's raw text 0.55.9 gave:
+  `Job failed: cannot write <entry> anew: <error>; the vault's filesystem (a disk of its pool, on a pool) cannot store that
+  name or a link's text holding it; for a name a version holds from before, docs/limitations.md, "On a mergerfs pool, a
+  name a version holds that the rules now refuse is kept as it is, except its delete and its move to a name the rules
+  accept", gives the way out` (the title of the part of the left-out entry this entry moves into within round 0.56), where
+  `<entry>` is the name's path below its version (the staged path below the job vault for a folder made in staging). No
+  version is made, and the version before stays whole: the hand-over's links come before its first rename, and a
+  folder's rename refused is undone. Every attempt whose writes meet the name fails so: under ff with the NTFS disk first,
+  every attempt that makes a version, for a name at the top level, and every one whose change meets its folder, for a name
+  below; under pfrd (mergerfs's default) those whose write lands on the NTFS disk, at random, weighted by free space. So
+  Q60's answer, that such a name is left out with its line "and the job goes on", is not delivered for a name a version
+  holds: the job stops until the way out. The same holds for a name past the limit of a pool whose limit fell (a disk of
+  shorter names joined it): the write that makes it anew on the shorter disk answers ENAMETOOLONG, and the line names it,
+  but for a long-named file or link below the top level, which `unfold()` keeps real by a hard link, landing on the disk
+  that holds it, so its batch commits. And off a pool, on a vault on NTFS mounted with windows_names, a name of a class it
+  reserves (a reserved or control character, a last space or dot, a device name) that a version holds from before the
+  option fails alike, at the hand-over's link and at a hard link of it. The way out: put a disk that stores the name
+  first in the pool's list (`user.mergerfs.branches`) for one backup that records the name's delete, or its rename to a
+  name the vault takes, in the monitored tree, then put the order back; under pfrd the order does not decide where a write
+  lands, so for that one backup also set `category.create=ff` with that disk first, then set both back. A sibling's change
+  alone with that disk first does not help. For a name past a fallen limit, its delete or its rename to a name the vault
+  takes is backed up wherever the writes land off the shorter disk. Off a pool, mount the vault without windows_names for
+  one backup that records the name's delete or rename (a remount alone records nothing), then with it again. The way out
+  is the spec's (round 0.56, section 4: VM N2 ran it for a name at the top, below it and both, and VM P2 the rename of a
+  held folder to a name the vault takes, with ext4 first; the order back, the pfrd variant and the off-pool remount are
+  reasoned), and runs in the test VM before it ships; in the container the line runs for each door above with a fake
+  pool whose NTFS disk refuses what makes the name (`tests/test_long_paths.py`).
 - **Why:** the name rule of round 0.55.9 is asked where a monitored entry comes into a backup, before anything is written
-  for it; these writes come from what a version already holds, at doors of their own, which the round does not change.
-  On 0.55.8, which has no name rule, the same writes failed alike, and a delete of the name in the monitored tree was
-  backed up once an attempt's writes landed on another disk; it still is, as a delete writes none (the round's rule left out
-  such a delete first, and its fix rounds took that back, for a name whose bytes are not UTF-8 and for one past a pool's limit).
-- **Revisit when:** the round after 0.55.9, with its fix: a name rule at those doors (the hand-over's forward links, an
-  unfold's links and folders, a record's own folder making, the put-backs), so such a name is never written anew on a disk
-  that cannot store it, whether the tree still holds it or the delete's own record (the unfold) would write it.
+  for it; these writes come from what a version already holds. Three routes that keep the job going were weighed in round
+  0.56 and not picked: a held file kept by a hard link in the version before, a folder keeping the stop (Q66 (c)); the same,
+  and a held folder leaving the newest version (Q66 (a)); and files leaving it too (Q66 (b)). Each changes what the
+  versions hold, and the folders' routes were found wrong or costly in three re-reads; leaving the link unwritten would drop
+  an entry from the version before without a word, which is worse than a failed attempt. The stop with one plain line is
+  the smallest change, and nothing is lost silently. On 0.55.8, which has no name rule, the same writes failed alike.
+- **Revisit when:** a vault is on such a pool, or an operator meets the line and the way out does not serve, or mergerfs
+  can be told to put a name only where it can be stored.
+- **Approved:** the user's answer of 2026-12-09, "take 1 for all reverberator questions here", whose first option for Q66
+  was (d): "A plain line and the stop (recommended). The traceback becomes one line naming the entry and the way out. The
+  job stays stopped until you do a manual step: put a disk that accepts the name first in the pool for one backup that
+  records the name's delete or rename, then put it back. This is the smallest change and nothing is lost silently. It goes
+  against your Q60 pick ("the job goes on") for these held names." The off-pool case of a reserved name held from before
+  windows_names: chief's decision, 2026-12-09 (Q65 (a)). The delete of a held name backed up on a pool: the main session's
+  calls of 2026-12-09, beyond the user's Q60 answer, chief's decision, 2026-12-09; for a name past the limit, C-ah, the
+  user's answer, 2026-12-09, "As built (Recommended)", Q63 (a).
 
 ### A pool disk with a longer path stops a job whose vault holds an entry only the shorter disks can hold
 

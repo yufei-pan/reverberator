@@ -17,6 +17,7 @@ import os
 import shutil
 import stat
 import sys
+import threading
 import time
 from collections import OrderedDict, deque
 from types import SimpleNamespace
@@ -25,7 +26,7 @@ import pytest
 
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
-from tests.harness import a_mode_other_than, committed_versions, event_entry, header_counter, on_folder_open, run_backup, seed_monitor
+from tests.harness import a_mode_other_than, committed_versions, event_entry, header_counter, on_folder_open, run_backup, seed_monitor, wait_until
 from tests.vault_oracle import read_view
 
 pytestmark = pytest.mark.unit
@@ -2618,9 +2619,21 @@ def name_limited_vault(job, monkeypatch):
 	refuses a name of those alone. Only a call that makes the name refuses it, as NTFS does: a create (os.open() with O_CREAT, builtins.open()
 	writing), a mkdir, a symlink's own name, and the target of a rename, a replace or a link; the name made is the path's last, asked after
 	not_utf8 and the length, as a longer name is refused for its length first. False, no name is refused for its class.
+	writes_only, False at the start and settable (round 0.56, spec section 4: a name a version holds, which ntfs3 serves behind the mount, as
+	it stays readable and removable there, spec section 3, and a pool serves from the disk that holds it): with it, a refused name (one
+	not_utf8, refuse_over or windows refuses, as above) is refused only by a call that makes a name: a create (os.open() with O_CREAT,
+	builtins.open() making a file), a mkdir, and a symlink, by its own path or, with not_utf8, by a text holding a name that is not UTF-8 (NTFS
+	keeps a link's text in UTF-16, VM probes 2; a text holding a reserved name is taken, N1, and a text is no name a length limit counts), which
+	raises with the text as filename and the link's path as filename2, as os.symlink() reports them. Every look and removal passes, and so do a
+	cp or an rm command, a link, and a rename or a replace, but for rename_onto: None, or a list of errnos, one for each rename or replace onto a
+	refused name in order, which raises it as os.rename() reports it, then none (so [EINVAL] refuses exchange_in()'s second rename and lets its
+	undo, a rename onto the same name, through; [EINVAL, EINVAL] refuses both). link_reserved, False at the start: a link onto a name windows
+	refuses answers EINVAL, as N1 measured. no_exchange, False at the start: rv.rename_exchange() answers EINVAL for a path at or under the job
+	vault, as ntfs3 does (exchanged() reads it as no such call, and the writer takes two renames).
 	'''
 	top = os.path.abspath(job.job_vault)
-	vault = SimpleNamespace(reported=100, refuse_over=100, not_utf8=None, windows=False, disks=[], on_disks=[], refused=[], creates=[], job_vault=top)
+	vault = SimpleNamespace(reported=100, refuse_over=100, not_utf8=None, windows=False, disks=[], on_disks=[], refused=[], creates=[], job_vault=top,
+		writes_only=False, rename_onto=None, link_reserved=False, no_exchange=False)
 	real_readlink = os.readlink
 
 	def held(path, dir_fd=None):
@@ -2637,28 +2650,53 @@ def name_limited_vault(job, monkeypatch):
 		path = os.path.abspath(path)
 		return path if any(path == root or path.startswith(root + '/') for root in (top, *vault.disks)) else None
 
-	def refuse(call, path, dir_fd=None, makes=False):
-		# the call refused as ext4 refuses a name past its limit, for a path at or under the job vault with a name too long; first, with
-		# not_utf8, as NTFS refuses a name it cannot store; then, for a call that makes the path's last name (makes), with windows, as NTFS
-		# with windows_names refuses a name of a class it reserves. At or under a disk of a fake pool, recorded and never refused
-		at = held(path, dir_fd)
-		if at is None:
-			return at
+	def refusal(at, makes):
+		# the errno a call at at (absolute) is refused with, or None: as ext4 refuses a name past its limit, for a path at or under the job
+		# vault with a name too long; first, with not_utf8, as NTFS refuses a name it cannot store; then, for a call that makes the path's last
+		# name (makes), with windows, as NTFS with windows_names refuses a name of a class it reserves
+		names = os.fsencode(at).split(b'/')
+		if vault.not_utf8 is not None and not all(is_utf8(name) for name in names):
+			return vault.not_utf8
+		if any(len(name) > vault.refuse_over for name in names):
+			return errno.ENAMETOOLONG
+		if makes and windows_refuses(vault.windows, os.path.basename(at)):
+			return errno.EINVAL
+		return None
+
+	def on_disk(call, at) -> bool:
+		# at or under a disk of a fake pool: recorded, and never refused
 		if any(at == disk or at.startswith(disk + '/') for disk in vault.disks):
 			vault.on_disks.append((call, at))
+			return True
+		return False
+
+	def refuse(call, path, dir_fd=None, makes=False):
+		# the call refused as refusal() says, at or under the job vault; with writes_only, only a call that makes a name. At or under a disk of
+		# a fake pool, recorded and never refused
+		at = held(path, dir_fd)
+		if at is None or on_disk(call, at) or (vault.writes_only and not makes):
 			return at
-		names = os.fsencode(at).split(b'/')
-		code = None
-		if vault.not_utf8 is not None and not all(is_utf8(name) for name in names):
-			code = vault.not_utf8
-		elif any(len(name) > vault.refuse_over for name in names):
-			code = errno.ENAMETOOLONG
-		elif makes and windows_refuses(vault.windows, os.path.basename(at)):
-			code = errno.EINVAL
+		code = refusal(at, makes)
 		if code is not None:
 			vault.refused.append((call, at))
 			raise OSError(code, os.strerror(code), path)
 		return at
+
+	def onto(call, src, dst, dir_fd=None):
+		# writes_only's rename, replace or link: a rename or a replace onto a refused name takes rename_onto's next errno, a link onto a name
+		# windows refuses EINVAL with link_reserved; else it passes, as a held name is served from the disk that holds it
+		at = held(dst, dir_fd)
+		if at is None or on_disk(call, at):
+			return
+		code = None
+		if call == 'link':
+			if vault.link_reserved and windows_refuses(vault.windows, os.path.basename(at)):
+				code = errno.EINVAL
+		elif vault.rename_onto and refusal(at, True) is not None:
+			code = vault.rename_onto.pop(0)
+		if code is not None:
+			vault.refused.append((call, at))
+			raise OSError(code, os.strerror(code), src, None, dst)
 
 	def one_path(name):
 		real = getattr(os, name)
@@ -2670,8 +2708,11 @@ def name_limited_vault(job, monkeypatch):
 	def two_paths(name):
 		real = getattr(os, name)
 		def stand_in(src, dst, *args, **kwargs):
-			refuse(name, src, kwargs.get('src_dir_fd'))
-			refuse(name, dst, kwargs.get('dst_dir_fd'), makes=True)
+			if vault.writes_only:
+				onto(name, src, dst, kwargs.get('dst_dir_fd'))
+			else:
+				refuse(name, src, kwargs.get('src_dir_fd'))
+				refuse(name, dst, kwargs.get('dst_dir_fd'), makes=True)
 			return real(src, dst, *args, **kwargs)
 		monkeypatch.setattr(os, name, stand_in)
 
@@ -2681,8 +2722,18 @@ def name_limited_vault(job, monkeypatch):
 		two_paths(name)
 	real_symlink = os.symlink
 	def symlink(src, dst, *args, **kwargs):
-		# the link's own path: its text is no path the vault looks up
-		refuse('symlink', dst, kwargs.get('dir_fd'), makes=True)
+		# the link's own path: its text is no path the vault looks up; with writes_only, its text too where not_utf8 refuses it
+		if vault.writes_only:
+			at = held(dst, kwargs.get('dir_fd'))
+			if at is not None and not on_disk('symlink', at):
+				code = refusal(at, True)
+				if code is None and vault.not_utf8 is not None and not is_utf8(os.fsencode(src)):
+					code = vault.not_utf8
+				if code is not None:
+					vault.refused.append(('symlink', at))
+					raise OSError(code, os.strerror(code), src, None, dst)
+		else:
+			refuse('symlink', dst, kwargs.get('dir_fd'), makes=True)
 		return real_symlink(src, dst, *args, **kwargs)
 	monkeypatch.setattr(os, 'symlink', symlink)
 	real_open = os.open
@@ -2713,8 +2764,8 @@ def name_limited_vault(job, monkeypatch):
 	monkeypatch.setattr(os, 'pathconf', pathconf)
 	real_run_commands = rv.multiCMD.AsyncExecutor.run_commands
 	def refused_command(command):
-		# a cp or an rm of a path the vault refuses fails as it would, with its own words on stderr
-		if isinstance(command, str):
+		# a cp or an rm of a path the vault refuses fails as it would, with its own words on stderr; with writes_only every command runs
+		if isinstance(command, str) or vault.writes_only:
 			return command
 		for arg in command:
 			if not (isinstance(arg, str) and arg.startswith('/')):
@@ -2728,6 +2779,12 @@ def name_limited_vault(job, monkeypatch):
 	def run_commands(self, commands, *args, **kwargs):
 		return real_run_commands(self, [refused_command(command) for command in commands], *args, **kwargs)
 	monkeypatch.setattr(rv.multiCMD.AsyncExecutor, 'run_commands', run_commands)
+	real_exchange = rv.rename_exchange
+	def rename_exchange(a, b):
+		if vault.no_exchange and (held(a) is not None or held(b) is not None):
+			raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), a, None, b)
+		return real_exchange(a, b)
+	monkeypatch.setattr(rv, 'rename_exchange', rename_exchange)
 	return vault
 
 
@@ -4180,3 +4237,523 @@ def test_mac_icon_files_are_left_out_after_one_probe(job, fake_pool, name_limite
 	assert name_lines(SimpleNamespace(readouterr=lambda: out), name_limited_vault) == lines_of(*icons, cause=cannot_store_line(errno.EINVAL))
 	assert all(rv.shown(icon).endswith('Icon\\x0d') for icon in icons)
 	assert probes(name_limited_vault) == ['a\x01']
+
+
+# ---- round 0.56, spec section 4 [Q66 (d), the user's answer of 2026-12-09, "A plain line and the stop"]: a name a version holds that the vault's
+# filesystem now refuses (one whose bytes are not UTF-8 on a pool with an NTFS disk, a reserved one off a pool on an NTFS-typed vault, one past a
+# pool's fallen limit) still stops each attempt that writes it anew, as on 0.55.9, but the attempt fails with one plain line naming the entry
+# and its way out (held_name_line(), at backuper()'s two handlers), in place of a traceback or a wrapper's raw text. name_limited_vault()'s
+# writes_only stands in for such a disk: it refuses only a write that makes the name, as the held entry stays readable and removable. It
+# refuses by path, whichever disk is first, so the pool's order changed (the way out) is the VM's (tests/test_pool_writer.py)
+
+# the title of the limitation part the plain line names (spec section 7's part (5)), as a literal: the tests check the constant's text too
+HELD_TITLE = ('On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to a name '
+	'the rules accept')
+# a held file's name and a held folder's, whose bytes are not UTF-8, as os.fsdecode() gives them
+HELD_FILE, HELD_FOLDER = os.fsdecode(b'caf\xe9'), os.fsdecode(b'd\xff')
+
+
+def plain_line(entry, strerror='Invalid argument') -> str:
+	'''The FAILED reason of an attempt a held name stopped (spec section 4): entry the path the line names, strerror the refusal's words.'''
+	return (f"cannot write {rv.shown(entry)} anew: {strerror}; the vault's filesystem (a disk of its pool, on a pool) cannot store that name or a "
+		f"link's text holding it; for a name a version holds from before, docs/limitations.md, \"{HELD_TITLE}\", gives the way out")
+
+
+def an_attempt(job, capsys, change=None):
+	'''
+	One attempt of the job as run_job() starts it, through backuper() and its handlers: the start's scan, then its first batch, the whole tree's
+	comparison; with change, once that batch committed, change() is called, which changes the monitored tree and gives the events of what it
+	did, as (event, rel), a folder's rel ending with /, which come as the watcher's would: the attempt's second batch, a batch of events.
+	(its FAILED reason as the daemon prints it, rv.shown(), None when it committed; what was logged meanwhile; its JobControl). One that commits
+	is stopped once it has, as its job would wait for events. The reason is shown, as a raw byte in a failed assertion's diff would end a
+	worker of pytest-xdist (shown_failure()): the_line() asks whether the reason itself was.
+	'''
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	queue, queued, ready = rv.ChangeEventQueue(job.monitor), threading.Event(), threading.Event()
+	ready.set()
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, threading.Lock(), job.monitor, job.vault, 'N/A', queued, ready),
+		kwargs=dict(job=control), daemon=True)
+	capsys.readouterr()
+	thread.start()
+	ended = lambda: control.committed.is_set() or not thread.is_alive()
+	wait_until(ended, timeout=60, message='the attempt neither committed nor ended')
+	if change is not None and control.committed.is_set():
+		control.committed.clear()
+		now = time.monotonic()
+		for i, (event, rel) in enumerate(change()):
+			queue.append(rv.ChangeEvent(now + i * 0.001, rel.endswith('/'), event, os.path.join(job.monitor, rel.rstrip('/')), None))
+		queued.set()
+		wait_until(ended, timeout=60, message='the batch of events neither committed nor ended')
+	committed = control.committed.is_set()
+	control.fail('the test is over')
+	thread.join(timeout=10)
+	assert not thread.is_alive()
+	out = capsys.readouterr()
+	return (None if committed else rv.shown(control.failure.reason)), out.out + out.err, control
+
+
+def the_line(attempt, entry, strerror='Invalid argument') -> None:
+	'''an_attempt()'s attempt failed with the plain line naming entry, given to the job as printed (shown), logged as Job failed, with no traceback.'''
+	reason, out, control = attempt
+	assert reason == plain_line(entry, strerror)
+	printed = control.failure.reason == reason
+	assert printed, 'the line holds a raw byte, not shown'
+	assert 'Traceback' not in out and f'Job failed: {reason}' in out, out[-4000:]
+
+
+def stopped_with(job, capsys, entry, strerror='Invalid argument', change=None) -> str:
+	'''An attempt (an_attempt(), with change) that fails with the plain line naming entry (the_line()), and makes no version; its log.'''
+	versions = committed_versions(job)
+	attempt = an_attempt(job, capsys, change)
+	the_line(attempt, entry, strerror)
+	assert committed_versions(job) == versions
+	return attempt[1]
+
+
+def held_on_a_pool(job, fake_pool, vault, tree, links=None) -> list:
+	'''
+	V0 of tree (and links, {rel: text}) on a fake pool of two xfs disks, the first then retyped ntfs3 and the pool's create policy ff (every create
+	on the NTFS disk, VM N2's shape), vault's writes_only set and not_utf8 EINVAL (ntfs3's answer): what V0 holds whose bytes are not UTF-8 is
+	held, as on a pool that gained an NTFS disk. V0's names.
+	'''
+	disks = pool_of_types(job, fake_pool, vault, 'xfs', 'xfs')
+	seed_monitor(job, tree)
+	for rel, text in (links or {}).items():
+		os.symlink(text, os.path.join(job.monitor, rel))
+	shown_failure(run_backup, job)
+	retyped(fake_pool, vault, disks[0], 'ntfs3')
+	fake_pool.set_option(job.vault, 'category.create', 'ff')
+	vault.not_utf8, vault.writes_only = errno.EINVAL, True
+	return version_names(job, 0)
+
+
+def refused_at(vault, call) -> list:
+	'''The paths below the job vault of the calls of call name_limited_vault() refused, as rels: the stand-in reached.'''
+	return [os.path.relpath(path, vault.job_vault) for made, path in vault.refused if made == call]
+
+
+def remove(path):
+	'''The entry at path gone from the monitored tree, a folder with all under it.'''
+	if os.path.isdir(path) and not os.path.islink(path):
+		shutil.rmtree(path)
+	else:
+		os.remove(path)
+
+
+@pytest.mark.parametrize('kind', ['file', 'link', 'folder'])
+def test_a_held_top_level_name_stops_at_the_hand_over_with_the_plain_line(job, fake_pool, name_limited_vault, capsys, kind):
+	# FAILS: a raw OSError and a traceback (0.55.9's Job failed line is the traceback of hand_over()'s forward link, OSError: [Errno 22] Invalid
+	# argument: '../V1--.../caf\xe9' -> '<job vault>/.reverberator_staging/skel-V0--.../caf\xe9').
+	# V0 holds caf\xe9 at the top (a file, a link, or a folder holding x) beside a.txt, on a pool whose first disk is then ntfs3 under ff: a.txt's
+	# change fails the attempt at the hand-over's forward link of the held name, with the plain line naming caf\xe9 itself (below its folder,
+	# shown), not the skeleton's staged path; no version, the version before whole (its links come before the first rename). The held name's own
+	# delete: the same (the stop, until the way out). The stand-in's refusal off for one attempt, as a disk that takes the name first would
+	# have it: the delete commits; on again, a later change commits, the newest version no longer holding the name
+	tree = {'a.txt': 'a', **({HELD_FILE: 'h'} if kind == 'file' else {f'{HELD_FILE}/x': 'x'} if kind == 'folder' else {})}
+	names = held_on_a_pool(job, fake_pool, name_limited_vault, tree, {HELD_FILE: 'a.txt'} if kind == 'link' else None)
+	assert HELD_FILE in names
+	write(os.path.join(job.monitor, 'a.txt'), 'a2')
+	stopped_with(job, capsys, HELD_FILE)
+	assert version_names(job, 0) == names
+	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'symlink')] == [HELD_FILE]
+	remove(os.path.join(job.monitor, HELD_FILE))
+	stopped_with(job, capsys, HELD_FILE)
+	assert version_names(job, 0) == names
+	name_limited_vault.not_utf8 = None
+	reason, out, _ = an_attempt(job, capsys)
+	assert reason is None and HELD_FILE not in version_names(job, 1) and version_names(job, 0) == names, out[-4000:]
+	name_limited_vault.not_utf8 = errno.EINVAL
+	write(os.path.join(job.monitor, 'a.txt'), 'a3')
+	reason, out, _ = an_attempt(job, capsys)
+	assert reason is None and len(committed_versions(job)) == 3, out[-4000:]
+
+
+@pytest.mark.parametrize('case', ['file', 'folder', 'link'])
+def test_unfolds_link_names_the_held_entry(job, fake_pool, name_limited_vault, monkeypatch, capsys, case):
+	# FAILS: 0.55.9 names p/s ('file', 'folder': recording p/s in <V0> failed: [Errno 22] ...), or p/caf\xe9/x ('link'), the entry recorded.
+	# 'file', 'folder': V0 holds p/caf\xe9 (a file) or p/d\xff/x (a folder) beside p/s, on a pool whose first disk is then ntfs3 under ff; p/s's
+	# change unfolds p in the version before, whose forward link of the held name is refused: the line names p/caf\xe9 or p/d\xff (read from
+	# the link's text, which holds the rel), not the staged path. 'link': V0 holds p/d\xff/x and p/d\xff/y; the delete of p/d\xff/x (a held
+	# name's delete, which the rule does not hold back) unfolds p, then p/d\xff, where the ASCII-named link of y is refused for its text alone,
+	# which holds d\xff: the line names p/d\xff. The stand-in refuses from unfold(p/d\xff) on (the links of p's unfold landing on a disk that
+	# takes the name, as pfrd can place them, VM N2), else unfold(p) would meet the held name first
+	held = HELD_FILE if case == 'file' else HELD_FOLDER
+	tree = {'p/s': 's', **({f'p/{held}': 'h'} if case == 'file' else {f'p/{held}/x': 'x', f'p/{held}/y': 'y'})}
+	held_on_a_pool(job, fake_pool, name_limited_vault, tree)
+	if case == 'link':
+		name_limited_vault.not_utf8 = None
+		unfolded, real_unfold = [], rv.TreeWriter.unfold
+		def unfold(self, rel):
+			unfolded.append(rel)
+			if rel.rstrip('/') == f'p/{held}':
+				name_limited_vault.not_utf8 = errno.EINVAL
+			return real_unfold(self, rel)
+		monkeypatch.setattr(rv.TreeWriter, 'unfold', unfold)
+		os.remove(os.path.join(job.monitor, 'p', held, 'x'))
+	else:
+		write(os.path.join(job.monitor, 'p', 's'), 's2')
+	stopped_with(job, capsys, f'p/{held}')
+	refused = refused_at(name_limited_vault, 'symlink')
+	assert len(refused) == 1 and refused[0].startswith(rv.STAGING_NAME + '/')
+	assert os.path.basename(refused[0]) in (('x', 'y') if case == 'link' else (held,))
+	if case == 'link':
+		assert [rel.rstrip('/') for rel in unfolded] == ['p', f'p/{held}']
+
+
+@pytest.mark.parametrize('part', ['mkdir', 'keep_entry'])
+def test_hard_link_trees_mkdir_and_keep_entrys_link_name_the_held_part(job, fake_pool, name_limited_vault, capsys, part):
+	# FAILS: 0.55.9 names e ('mkdir': recording e in <V0> failed: [Errno 22] ...), or p ('keep_entry').
+	# 'mkdir': on a pool whose first disk is then ntfs3 under ff, V0 holding e/d\xff/x: the delete of e records it by hard_link_tree(), whose
+	# mkdir of d\xff in staging is refused: the line's path is that staged one, ending in d\xff. 'keep_entry': off a pool, on a vault typed
+	# ntfs3 refusing reserved names (windows, on after V0) with no RENAME_EXCHANGE (no_exchange, as ntfs3 answers, so the writer takes two
+	# renames and record() keeps every entry, else it would exchange p in whole and the batch would commit) and refusing a hard link of a
+	# reserved name (link_reserved, N1), V0 holding p/a:b: the delete of p records it by keep_entry()'s link of a:b, refused: the line names
+	# p/a:b, read from the link's source, not its staged target
+	if part == 'mkdir':
+		held_on_a_pool(job, fake_pool, name_limited_vault, {f'e/{HELD_FOLDER}/x': 'x', 'a.txt': 'a'})
+		def delete():
+			shutil.rmtree(os.path.join(job.monitor, 'e'))
+			return [('delete', 'e/')]
+		attempt = an_attempt(job, capsys, delete)
+		made = refused_at(name_limited_vault, 'mkdir')
+		assert len(made) == 1 and made[0].startswith(rv.STAGING_NAME + '/') and os.path.basename(made[0]) == HELD_FOLDER, (attempt[0], made)
+		the_line(attempt, made[0])
+		assert len(committed_versions(job)) == 1
+		return
+	ntfs_typed(job, fake_pool, name_limited_vault, False)
+	seed_monitor(job, {'p/a:b': 'r', 'a.txt': 'a'})
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['a.txt', 'p', 'p/a:b']
+	name_limited_vault.windows = name_limited_vault.writes_only = name_limited_vault.link_reserved = name_limited_vault.no_exchange = True
+	shutil.rmtree(os.path.join(job.monitor, 'p'))
+	stopped_with(job, capsys, 'p/a:b')
+	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'link')] == ['a:b']
+
+
+def test_exchange_ins_rename_onto_a_held_name_gives_the_line(job, fake_pool, name_limited_vault, monkeypatch, capsys):
+	# FAILS: 0.55.9 names the record (recording d\xff in <V0> failed: [Errno 22] ...).
+	# On a pool whose first disk is then ntfs3 under ff, V0 holds the folder d\xff, empty (so its delete records the folder itself first, and not
+	# an entry below it, whose record would unfold d\xff and meet the name in a link's text, as test_unfolds_link_names_the_held_entry's 'link'
+	# does), beside a.txt, and the delete of d\xff records it by exchange_in()'s two renames: the forward link to staging, taken, then the folder
+	# built in staging onto d\xff, refused (rename_onto [EINVAL]); the link is renamed back onto d\xff (Task 5's undo, which the spent list lets
+	# through): the plain line names d\xff, and the version before is whole. The stand-in refuses from the hand-over's return on (its links
+	# landing on a disk that takes the name, as pfrd can place them, VM N2), else the hand-over would meet the held name first. The next attempt
+	# rolls the tree forward with the rename back refused too (rename_onto [EINVAL, EINVAL]): the same line, the version before without d\xff
+	# (the cut's state, the link in staging); the attempt after that puts the link back, refused: the same line again, from the scan's put-back
+	os.mkdir(os.path.join(job.monitor, HELD_FOLDER))
+	names = held_on_a_pool(job, fake_pool, name_limited_vault, {'a.txt': 'a'})
+	assert names == sorted(['a.txt', HELD_FOLDER])
+	name_limited_vault.not_utf8 = None
+	handed, real_hand_over = [], rv.hand_over
+	def hand_over(*args, **kwargs):
+		writer = real_hand_over(*args, **kwargs)
+		handed.append(writer)
+		name_limited_vault.not_utf8, name_limited_vault.rename_onto = errno.EINVAL, [errno.EINVAL]
+		return writer
+	monkeypatch.setattr(rv, 'hand_over', hand_over)
+	os.rmdir(os.path.join(job.monitor, HELD_FOLDER))
+	stopped_with(job, capsys, HELD_FOLDER)
+	assert len(handed) == 1 and name_limited_vault.rename_onto == [] and version_names(job, 0) == names
+	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'rename')] == [HELD_FOLDER]
+	name_limited_vault.rename_onto = [errno.EINVAL, errno.EINVAL]
+	stopped_with(job, capsys, HELD_FOLDER)
+	assert len(handed) == 1 and name_limited_vault.rename_onto == []
+	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'rename')] == [HELD_FOLDER] * 3
+	# the cut's state: the version before lacks d\xff until a put-back writes its link, which the ground truth saw after the batch
+	wrong = [line for line in view_truth.WRONG if repr(HELD_FOLDER) in line]
+	assert wrong and len(wrong) == len(view_truth.WRONG), [rv.shown(line) for line in view_truth.WRONG]
+	view_truth.WRONG.clear()
+	stopped_with(job, capsys, HELD_FOLDER)
+	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'symlink')] == [HELD_FOLDER]
+
+
+def a_cut_after_the_hand_over(job, monkeypatch, *events):
+	'''
+	A batch of events (event, rel) cut right after its hand-over, as a crash leaves it: the tree, the new version's folder, stays with no change
+	list (the next scan rolls it forward), the version before a folder of forward links. (the version before's folder, the tree's.)
+	'''
+	versions = committed_versions(job)
+	def cut(*args, **kwargs):
+		raise RuntimeError('cut')
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(rv, 'do_reverb_backup', cut)
+		with pytest.raises(RuntimeError):
+			watched(job, *((event, os.path.join(job.monitor, rel)) for event, rel in events))
+	tree = [os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault) if rv.vault_version_number(name) == len(versions)]
+	assert committed_versions(job) == versions and len(tree) == 1
+	return versions[-1], tree[0]
+
+
+@pytest.mark.parametrize('put_back', ['link', 'folder'])
+def test_the_scans_put_backs_give_the_line(job, fake_pool, name_limited_vault, monkeypatch, capsys, put_back):
+	# FAILS: 0.55.9's line is the scan's raw one (cannot make the tree <V1> ready for its roll-forward: [Errno 22] Invalid argument: ...).
+	# The state exchange_in()'s cut leaves, made by hand (on 0.55.9 the hand-over fails before its renames, so no cut state arises there by
+	# itself): on a pool, V0 holding d\xff/x beside a.txt, a batch of a.txt's change cut after its hand-over (the stand-in's refusal off for it).
+	# 'link': V0's forward link of d\xff removed, as the cut leaves it in staging, while the tree holds d\xff: the next attempt's scan puts the
+	# link back (put_back_forward_links()), refused: the plain line names d\xff. 'folder': V0's d\xff made a real folder of forward links, as a
+	# record cut half way leaves it, and the tree's d\xff gone: put_back_recorded() makes the tree's d\xff again, refused: the line names d\xff
+	names = held_on_a_pool(job, fake_pool, name_limited_vault, {f'{HELD_FOLDER}/x': 'x', 'a.txt': 'a'})
+	name_limited_vault.not_utf8 = None
+	write(os.path.join(job.monitor, 'a.txt'), 'a2')
+	previous, tree = a_cut_after_the_hand_over(job, monkeypatch, ('modify', 'a.txt'))
+	kept = os.path.join(previous, HELD_FOLDER)
+	assert os.readlink(kept) == rv.forward_text(HELD_FOLDER, os.path.basename(tree))
+	os.unlink(kept)
+	if put_back == 'folder':
+		os.mkdir(kept)
+		os.symlink(rv.forward_text(f'{HELD_FOLDER}/x', os.path.basename(tree)), os.path.join(kept, 'x'))
+		shutil.rmtree(os.path.join(tree, HELD_FOLDER))
+	name_limited_vault.not_utf8 = errno.EINVAL
+	stopped_with(job, capsys, HELD_FOLDER)
+	call = 'symlink' if put_back == 'link' else 'mkdir'
+	assert [os.path.relpath(rel, os.path.basename(previous if put_back == 'link' else tree)) for rel in refused_at(name_limited_vault, call)] == [HELD_FOLDER]
+	assert names
+
+
+def test_a_held_name_past_a_fallen_limit(job, fake_pool, name_limited_vault, capsys):
+	# FAILS: a raw OSError: [Errno 36] File name too long and a traceback, at the hand-over's forward link of the top-level name.
+	# On a pool of two xfs disks reporting and taking names of 200 bytes, V0 holds a file of 120 bytes at the top, one below p and a folder of
+	# 120 bytes below q; then the pool's limit falls to 100 (a shorter disk joined it: reported and refused past 100, writes_only; the spec's
+	# draft says 50 and 60 bytes, but a disk taking 50 would refuse the vault's own change list's name, of about 70 bytes, which no storage
+	# filesystem does, spec section 6's VM lead). A change of a.txt: the top-level name's forward link is refused (ENAMETOOLONG), the plain line
+	# names it. Its delete with the stand-in's refusal off (the writes landing off the shorter disk, its way out) commits. With the refusal on
+	# again: a change of p/s commits (# pin: unfold()'s forward link of the 120-byte file, refused by the name's length, falls back to a hard
+	# link, which lands on the source's disk, the stand-in taking it; on 0.55.9 too); a change of q/s fails at unfold()'s fallback for the
+	# 120-byte folder, its mkdir in staging refused: the line names that staged path
+	disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'xfs')
+	name_limited_vault.reported = name_limited_vault.refuse_over = 200
+	top, file_below, folder_below = 't' * 120, 'f' * 120, 'g' * 120
+	seed_monitor(job, {top: 't', 'p/s': 's', f'p/{file_below}': 'f', 'q/s': 's', f'q/{folder_below}/x': 'x', 'a.txt': 'a'})
+	shown_failure(run_backup, job)
+	assert top in version_names(job, 0) and disks
+	name_limited_vault.reported = name_limited_vault.refuse_over = 100
+	name_limited_vault.writes_only = True
+	write(os.path.join(job.monitor, 'a.txt'), 'a2')
+	stopped_with(job, capsys, top, 'File name too long')
+	os.remove(os.path.join(job.monitor, top))
+	name_limited_vault.refuse_over = 200
+	reason, out, _ = an_attempt(job, capsys)
+	assert reason is None and top not in version_names(job, 1), out[-4000:]
+	name_limited_vault.refuse_over = 100
+	write(os.path.join(job.monitor, 'p', 's'), 's2')
+	reason, out, _ = an_attempt(job, capsys)
+	assert reason is None and len(committed_versions(job)) == 3 and f'p/{file_below}' in version_names(job, 1), out[-4000:]
+	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'symlink')] == [top, file_below]
+	write(os.path.join(job.monitor, 'q', 's'), 's2')
+	attempt = an_attempt(job, capsys)
+	made = refused_at(name_limited_vault, 'mkdir')
+	assert len(made) == 1 and made[0].startswith(rv.STAGING_NAME + '/') and os.path.basename(made[0]) == folder_below
+	the_line(attempt, made[0], 'File name too long')
+	assert len(committed_versions(job)) == 3
+
+
+@pytest.mark.parametrize('kind', ['file', 'folder', 'link'])
+def test_a_held_reserved_name_off_a_pool_gives_the_line(job, fake_pool, name_limited_vault, capsys, kind):
+	# FAILS: a raw OSError: [Errno 22] Invalid argument and a traceback, at the hand-over's forward link of a:b, before the renames.
+	# Off a pool, on a vault typed ntfs3, V0 holds a:b at the top (a file, a folder holding x, or a link the version holds, a symlink whose name
+	# the disk refuses) beside a.txt, backed up before windows_names (the stand-in's windows off); then on (windows, writes_only): a.txt's change
+	# fails at the hand-over's forward link of a:b, with the plain line naming a:b (Q65 (iii))
+	ntfs_typed(job, fake_pool, name_limited_vault, False)
+	seed_monitor(job, {'a.txt': 'a', **({'a:b': 'r'} if kind == 'file' else {'a:b/x': 'x'} if kind == 'folder' else {})})
+	if kind == 'link':
+		os.symlink('a.txt', os.path.join(job.monitor, 'a:b'))
+	shown_failure(run_backup, job)
+	assert 'a:b' in version_names(job, 0)
+	name_limited_vault.windows = name_limited_vault.writes_only = True
+	write(os.path.join(job.monitor, 'a.txt'), 'a2')
+	stopped_with(job, capsys, 'a:b')
+	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'symlink')] == ['a:b']
+
+
+def failed_with(job, monkeypatch, capsys, error):
+	'''an_attempt() of a job whose batch raises error (do_backup() stood in), its vault's scan stood in to find nothing: what an_attempt() gives.'''
+	raised = []
+	def do_backup(*args, **kwargs):
+		raised.append(error)
+		raise error
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(rv, 'do_backup', do_backup)
+		stand_in.setattr(rv, 'get_vault_info', lambda job_vault: rv.VaultInfo({}, 0, 0))
+		result = an_attempt(job, capsys)
+	assert raised == [error]
+	return result
+
+
+def a_version_name(number) -> str:
+	'''A version folder's name of number, made now.'''
+	return f'V{number}--{datetime.datetime.now().astimezone().strftime(rv.VAULT_TIMESTAMP_FORMAT)}'
+
+
+def raised_by(call, *args):
+	'''The exception call(*args) raises.'''
+	try:
+		call(*args)
+	except BaseException as e:
+		return e
+	raise AssertionError(f'{call} raised nothing')
+
+
+@pytest.mark.parametrize('chained', [True, False], ids=['from_e', 'context_only'])
+@pytest.mark.parametrize('wrapper', ['record', 'pre_record', 'unfold', 'roll_forward', 'sweep'])
+def test_every_wrapper_reaches_the_entry_through_its_context(job, monkeypatch, capsys, wrapper, chained):
+	# FAILS: 0.55.9 keeps each wrapper's raw line (recording ..., cannot make the tree ..., removing ... failed: [Errno 22] ...).
+	# Each wrapper that re-words an OSError into a JobFailure (record(), pre_record(), unfold()'s exchange, the scan's roll-forward,
+	# sweep_version_folder()'s removal) meets an EINVAL at <V0>/p/caf\xe9 from a stand-in of the call it wraps; its JobFailure, raised through
+	# backuper()'s handler, gives the plain line naming p/caf\xe9, with 'from e' kept and with the cause dropped (context_only: as a wrapper with
+	# no 'from e' raises it, so the walk reads __context__)
+	seed_monitor(job, {'p/x': 'x', 'a.txt': 'a'})
+	v0 = run_backup(job)[-1]
+	write(os.path.join(job.monitor, 'a.txt'), 'a2')
+	v1 = backup(job, ('a.txt', 'modify'))[-1]
+	at = os.path.join(v0, 'p', HELD_FILE)
+	def refused(*args, **kwargs):
+		raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), at)
+	writer = rv.TreeWriter(v1, previous=v0, job_vault=job.job_vault, pooled=False)
+	with monkeypatch.context() as stand_in:
+		if wrapper in ('record', 'pre_record'):
+			stand_in.setattr(rv.TreeWriter, 'ensure_real', refused)
+			writer.two_renames = wrapper == 'pre_record'
+			failure = raised_by(writer.record, f'p/{HELD_FILE}', False) if wrapper == 'record' else raised_by(writer.pre_record, [(rv.FOLDER_OP, 'p')])
+		elif wrapper == 'unfold':
+			stand_in.setattr(rv.TreeWriter, 'exchange_in', refused)
+			failure = raised_by(writer.unfold, 'p')
+		elif wrapper == 'roll_forward':
+			tree = os.path.join(job.job_vault, a_version_name(2))
+			os.mkdir(tree)
+			write(os.path.join(tree, 'a.txt'), 'a3')
+			stand_in.setattr(rv, 'prepare_roll_forward', refused)
+			failure = raised_by(rv.get_vault_info, job.job_vault)
+		else:
+			os.makedirs(os.path.join(v1, 'p', HELD_FILE))
+			stand_in.setattr(rv.TreeWriter, 'remove_now', refused)
+			manifest = rv.VaultManifest(job.job_vault)
+			try:
+				failure = raised_by(rv.sweep_version_folder, manifest, v1, rv.TouchedScopes([''], []), writer)
+			finally:
+				manifest.close()
+	assert isinstance(failure, rv.JobFailure) and isinstance(failure.__context__, OSError), rv.shown(repr(failure))
+	if not chained:
+		failure.__cause__ = None
+		failure.__suppress_context__ = False
+	the_line(failed_with(job, monkeypatch, capsys, failure), f'p/{HELD_FILE}')
+
+
+@pytest.mark.parametrize('case', ['no filename', 'a probe folder', 'pathconf raising', 'a pool not ready', 'the monitored mount changed', 'a:b on ext4'])
+def test_held_name_line_is_total(job, monkeypatch, capsys, case):
+	# pin, but 'a:b on ext4' (FAILS: 0.55.9 keeps the raw line, OSError: [Errno 22] Invalid argument: '<V1>/d/a:b'): passes on 0.55.9, and fails
+	# on a build whose rule can raise, as backuper()'s handler would then raise in place of failing the job. Each error raised by a batch
+	# (do_backup() stood in), through backuper()'s handlers: an OSError with no filename; a JobFailure of VaultNames.probe() from its mkdir's
+	# EINVAL on a bytes, relative filename (.name-probe-...); an ENAMETOOLONG of a 300-byte name while os.pathconf() of the job vault raises; a
+	# PoolNotReady from an ENOENT on a held name's path; a MonitoredMountChanged from an EIO: each keeps its raw line, the exception's type and
+	# the handler's flow (the mount changed still notes the lost root, the pool's problem off a pool none). An EINVAL whose path holds a:b on a
+	# vault the handler does not know the type of (an ext4 one, where only a program error gives EINVAL) gets the line, its strerror kept
+	os.makedirs(job.job_vault, exist_ok=True)
+	version = os.path.join(job.job_vault, a_version_name(1))
+	asked = []
+	if case == 'no filename':
+		error = OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+	elif case == 'a probe folder':
+		real_mkdir = os.mkdir
+		def mkdir(path, *args, **kwargs):
+			if kwargs.get('dir_fd') is not None:
+				asked.append(path)
+				raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), path)
+			return real_mkdir(path, *args, **kwargs)
+		with monkeypatch.context() as stand_in:
+			stand_in.setattr(os, 'mkdir', mkdir)
+			error = raised_by(rv.VaultNames(job.job_vault, False).probe, os.fsencode(HELD_FILE))
+		assert isinstance(error, rv.JobFailure) and isinstance(asked[0], bytes) and asked[0].startswith(b'.name-probe-')
+	elif case == 'pathconf raising':
+		error = OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), os.path.join(version, 'n' * 300))
+		real_pathconf = os.pathconf
+		def pathconf(path, name):
+			if os.path.abspath(path) == os.path.abspath(job.job_vault):
+				asked.append(path)
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+			return real_pathconf(path, name)
+		monkeypatch.setattr(os, 'pathconf', pathconf)
+	elif case == 'a pool not ready':
+		try:
+			try:
+				raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), os.path.join(version, HELD_FILE))
+			except OSError as e:
+				raise rv.PoolNotReady('disk /mnt/disk1 of the pool /mnt/pool is not mounted') from e
+		except rv.PoolNotReady as e:
+			error = e
+	elif case == 'the monitored mount changed':
+		try:
+			try:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), os.path.join(version, HELD_FILE))
+			except OSError as e:
+				raise rv.MonitoredMountChanged(f'the monitored filesystem changed under {job.monitor}') from e
+		except rv.MonitoredMountChanged as e:
+			error = e
+	else:
+		error = OSError(errno.EINVAL, os.strerror(errno.EINVAL), os.path.join(version, 'd', 'a:b'))
+	attempt = failed_with(job, monkeypatch, capsys, error)
+	if case == 'a:b on ext4':
+		the_line(attempt, 'd/a:b')
+		return
+	reason, out, control = attempt
+	raw = error.reason if isinstance(error, rv.JobFailure) else f'{type(error).__name__}: {error}'
+	assert reason == rv.shown(raw) and ('Traceback' in out) != isinstance(error, rv.JobFailure)
+	assert control.lost_roots() == (1 if case == 'the monitored mount changed' else 0)
+	if case == 'pathconf raising' and hasattr(rv, 'held_name_line'):
+		assert asked
+
+
+@pytest.mark.parametrize('case', ['EINVAL, nothing refused', 'EILSEQ, nothing refused', 'a name the rules accept that the disk refuses',
+	'a path too long as a whole', 'ENOSPC on a held name', 'EIO on a held name', 'a copy cp refuses', 'off a pool, a name the vault takes'])
+def test_other_failures_keep_their_raw_line(job, fake_pool, name_limited_vault, monkeypatch, capsys, case):
+	# pin: passes on 0.55.9, which has no rule, and fails on a build whose rule gives its line for an error that says nothing of a refused name.
+	# Through backuper()'s handlers, each keeps its raw line (an OSError's traceback, a JobFailure's reason): an EINVAL or an EILSEQ whose path
+	# holds no part a rule refuses; a name the rules accept that the disk refuses (a held top-level name of 60 bytes on a pool reporting 100
+	# whose disk takes 50, the stand-in's writes_only: the hand-over's link answers ENAMETOOLONG for a name within the limit the vault
+	# reports, so it is no name the line can name); an ENAMETOOLONG of a path too long as a whole, every part short; an ENOSPC or an EIO
+	# whose path holds a held name; a copy cp refuses (link_or_copy()'s copy where the link answers EXDEV: its JobFailure's context is an EXDEV).
+	# And off a pool, a name the vault takes (whose bytes are not UTF-8, and a:b) is backed up beside a change, nothing failing
+	version = os.path.join(job.job_vault, a_version_name(1))
+	if case == 'a name the rules accept that the disk refuses':
+		pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'xfs')
+		seed_monitor(job, {'t' * 60: 't', 'a.txt': 'a'})
+		shown_failure(run_backup, job)
+		name_limited_vault.refuse_over, name_limited_vault.writes_only = 50, True
+		write(os.path.join(job.monitor, 'a.txt'), 'a2')
+		reason, out, _ = an_attempt(job, capsys)
+		assert reason.startswith('OSError: [Errno 36] File name too long: ') and 'Traceback' in out, reason
+		assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'symlink')] == ['t' * 60]
+		return
+	if case == 'off a pool, a name the vault takes':
+		seed_monitor(job, {HELD_FILE: 'h', 'a:b': 'r', 'a.txt': 'a'})
+		shown_failure(run_backup, job)
+		write(os.path.join(job.monitor, 'a.txt'), 'a2')
+		reason, out, _ = an_attempt(job, capsys)
+		assert reason is None and 'Job failed' not in out and version_names(job, 1) == sorted(['a.txt', 'a:b', HELD_FILE]), out[-4000:]
+		return
+	if case == 'a copy cp refuses':
+		source, target = os.path.join(version, HELD_FILE), os.path.join(rv.staging_path(job.job_vault), 'abcdef')
+		linked, copied = [], []
+		def link(src, dst, *args, **kwargs):
+			linked.append(src)
+			raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), src, None, dst)
+		def run_command(command, *args, **kwargs):
+			copied.append(command)
+			return 1
+		with monkeypatch.context() as stand_in:
+			stand_in.setattr(os, 'link', link)
+			stand_in.setattr(rv.multiCMD, 'run_command', run_command)
+			error = raised_by(rv.link_or_copy, source, target)
+		assert linked and copied and isinstance(error, rv.JobFailure), rv.shown(repr(error))
+	else:
+		code, path = {
+			'EINVAL, nothing refused': (errno.EINVAL, os.path.join(version, 'd', 'plain')),
+			'EILSEQ, nothing refused': (errno.EILSEQ, os.path.join(version, 'd', 'plain')),
+			'a path too long as a whole': (errno.ENAMETOOLONG, os.path.join(version, *['d' * 40] * 110)),
+			'ENOSPC on a held name': (errno.ENOSPC, os.path.join(version, HELD_FILE)),
+			'EIO on a held name': (errno.EIO, os.path.join(version, HELD_FILE)),
+		}[case]
+		error = OSError(code, os.strerror(code), path)
+	reason, out, _ = failed_with(job, monkeypatch, capsys, error)
+	raw = error.reason if isinstance(error, rv.JobFailure) else f'{type(error).__name__}: {error}'
+	assert reason == rv.shown(raw) and ('Traceback' in out) != isinstance(error, rv.JobFailure)

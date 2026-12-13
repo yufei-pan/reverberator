@@ -6995,7 +6995,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				journalPath = os.path.join(vault_path,job_name,'journal.tsv')
 				log_events_to_journal(backupEntries,journalPath)
 	except JobFailure as e:
-		backuperTeeLogToTl(job_name, f'Job failed: {e.reason}', error=True)
+		# [Q66] a write of a name the vault's filesystem refuses, which a wrapper re-worded: one plain line naming the entry and its way out
+		reason = held_name_line(e, os.path.join(vault_path, job_name)) or e.reason
+		backuperTeeLogToTl(job_name, f'Job failed: {reason}', error=True)
 		if job is None:
 			GREEN_LIGHT.clear()
 		else:
@@ -7005,14 +7007,19 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				# the void ( spec 14, C-n ). A pool's problem counts where the monitored folder's own pool has one against the batch's start (a
 				# remount or a lazy unmount of a pool at it that a guard or a flush met first), one look on this failure alone
 				job.note_lost_root()
-			job.fail(e.reason, e.permanent)
+			job.fail(reason, e.permanent)
 	except Exception as e:
-		import traceback
-		backuperTeeLogToTl(job_name, traceback.format_exc(), error=True)
+		# [Q66] a write of a name the vault's filesystem refuses (a held name's forward link, spec 4): one plain line, no traceback
+		line = held_name_line(e, os.path.join(vault_path, job_name))
+		if line is not None:
+			backuperTeeLogToTl(job_name, f'Job failed: {line}', error=True)
+		else:
+			import traceback
+			backuperTeeLogToTl(job_name, traceback.format_exc(), error=True)
 		if job is None:
 			GREEN_LIGHT.clear()
 		else:
-			job.fail(f'{type(e).__name__}: {e}')
+			job.fail(line or f'{type(e).__name__}: {e}')
 	finally:
 		if manifest is not None:
 			manifest.close()
@@ -9874,7 +9881,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		try:
 			info = info._replace(recorded=prepare_roll_forward(info, manifest, guard))
 		except (OSError, sqlite3.Error, VersionLookError) as e:
-			raise VaultScanError(f'cannot make the tree {tree} ready for its roll-forward: {e}')
+			raise VaultScanError(f'cannot make the tree {tree} ready for its roll-forward: {e}') from e
 	return info
 
 def read_vault_whole(job_vault_path:str, guard:PoolGuard) -> 'VaultListing | None':
@@ -11464,6 +11471,124 @@ def name_unstored(error:OSError, rel:str) -> bool:
 		(True, False)
 	'''
 	return error.errno in NAME_UNSTORED_ERRORS and UNDECODED_BYTE.search(rel) is not None
+
+# [Q66] the title of the part of docs/limitations.md that gives the way out of a name a version holds that the vault's filesystem now refuses
+# (spec 4, and 7's part (5)): held_name_line()'s line names it
+HELD_NAME_LIMITATION = ('On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move '
+	'to a name the rules accept')
+# [Q66] what a write answers for a name the vault's filesystem refuses (held_name_line()): NAME_UNSTORED_ERRORS for one that is not UTF-8 (NTFS)
+# or of a class of WINDOWS_RESERVED (EINVAL on both NTFS drivers with windows_names, N1), and ENAMETOOLONG for one past the limit
+HELD_NAME_ERRORS = frozenset({*NAME_UNSTORED_ERRORS, errno.ENAMETOOLONG})
+
+def held_name_line(error:BaseException, job_vault:str) -> 'str | None':
+	'''
+	[Q66] The line an attempt fails with, in place of its traceback or its wrapper's text, when what failed is a write of a name the vault's
+	filesystem refuses (spec 4: a name a version holds, which the hand-over, an unfold, a record or a put-back writes anew, a disk refusing it),
+	else None. The chain of error (itself, then __cause__ and __context__, each exception once) is walked for an OSError of HELD_NAME_ERRORS whose
+	filename2 (the name written) or filename holds, below job_vault, a part a name rule refuses, judged by the part alone, as a handler has no
+	batch's rules and reads no mount table: for EINVAL or EILSEQ a byte that is not UTF-8 (UNDECODED_BYTE) or a name of a class of
+	WINDOWS_RESERVED (whatever the vault's type: where only a program's error gives EINVAL, the line keeps its strerror); for ENAMETOOLONG a name
+	longer than the limit the vault reports now (one os.pathconf()), not a path too long as a whole. A filename beginning ../ is a forward link's
+	text (forward_text()), relative, read after its ../s and its version folder's name. The line names the path down to the first such part from
+	the top: below its version, in a version folder or a link's text; below staging's skeleton of a version (the hand-over's, which holds the
+	version's top-level names); else the staged path below job_vault. Of the two filenames, one read in a version is taken over a staged one, so
+	a link or a symlink made in staging names the entry of its source or its text: the name the way out deletes or renames. Total: any error
+	inside it is None, and the caller keeps the raw line; it changes no exception and no flow. Costs nothing until an attempt has failed.
+
+	Examples:
+		>>> name, folder, v1 = os.fsdecode(b'caf\\xe9'), os.fsdecode(b'd\\xff'), 'V1--2021-01-01_00-00-00_-0800'
+		>>> staging = '/v/job/.reverberator_staging'
+		>>> # the hand-over's forward link on a pool: its text, and its place in V0's skeleton, each naming the top-level name
+		>>> print(held_name_line(OSError(errno.EINVAL, 'Invalid argument', f'../{v1}/{name}', None, f'{staging}/skel-V0--2021-01-01_00-00-00_-0800/{name}'), '/v/job'))
+		cannot write caf\\xe9 anew: Invalid argument; the vault's filesystem (a disk of its pool, on a pool) cannot store that name or a link's text holding it; for a name a version holds from before, docs/limitations.md, "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to a name the rules accept", gives the way out
+		>>> def entry(error, job_vault='/v/job'):
+		...     line = held_name_line(error, job_vault)
+		...     return line and line.partition(' anew: ')[0].removeprefix('cannot write ')
+		>>> # an unfold's link of p's held name in staging, named by its text; an ASCII-named link whose text holds a held folder; a mkdir in
+		>>> # staging, by its staged path; a link of a reserved name from the tree to staging (keep_entry()), by its source
+		>>> print(entry(OSError(errno.EILSEQ, 'x', f'../../{v1}/p/{name}', None, f'{staging}/a1b2c3/{name}')), entry(OSError(errno.EINVAL, 'x',
+		...     f'../../../{v1}/p/{folder}/x', None, f'{staging}/a1b2c3/x')), entry(OSError(errno.EINVAL, 'x', f'{staging}/a1b2c3/{folder}')),
+		...     entry(OSError(errno.EINVAL, 'x', f'/v/job/{v1}/p/a:b', None, f'{staging}/a1b2c3/a:b')))
+		p/caf\\xe9 p/d\\xff .reverberator_staging/a1b2c3/d\\xff p/a:b
+		>>> # through a wrapper's context, with no 'from e'
+		>>> try:
+		...     try:
+		...         raise OSError(errno.EINVAL, 'Invalid argument', f'/v/job/{v1}/{name}')
+		...     except OSError:
+		...         raise JobFailure('recording failed')
+		... except JobFailure as e:
+		...     print(entry(e))
+		caf\\xe9
+		>>> # None: an errno that says nothing of a name, no refused part, a path outside the job vault, a relative one (a probe's, by dir_fd), no path
+		>>> [entry(OSError(code, 'x', path)) for code, path in ((errno.ENOSPC, f'/v/job/{v1}/{name}'), (errno.EINVAL, f'/v/job/{v1}/plain'),
+		...     (errno.EINVAL, f'/m/{name}'), (errno.EINVAL, b'.name-probe-0123abcd'), (errno.EINVAL, None))]
+		[None, None, None, None, None]
+		>>> # ENAMETOOLONG: a name past the limit the vault reports, not a path too long as a whole
+		>>> vault = tempfile.gettempdir()
+		>>> len(entry(OSError(errno.ENAMETOOLONG, 'x', os.path.join(vault, v1, 'd', 'n' * 300)), vault)), entry(OSError(errno.ENAMETOOLONG, 'x',
+		...     os.path.join(vault, v1, *['d' * 40] * 110)), vault)
+		(302, None)
+	'''
+	try:
+		top = os.path.abspath(job_vault) + '/'
+		# the limit the vault reports, read at the first ENAMETOOLONG: None for none (0 or less)
+		limit = []
+		def refused(part:str, code:int) -> bool:
+			if part in ('', '.', '..'):
+				return False
+			if code != errno.ENAMETOOLONG:
+				return UNDECODED_BYTE.search(part) is not None or WINDOWS_RESERVED_ANY.search(part) is not None
+			if not limit:
+				reported = os.pathconf(job_vault, 'PC_NAME_MAX')
+				limit.append(reported if reported > 0 else None)
+			return limit[0] is not None and len(os.fsencode(part)) > limit[0]
+		def reading(path, code:int) -> 'tuple | None':
+			# (the entry path names, whether it is a staged path), or None where it names none
+			if isinstance(path, bytes):
+				path = os.fsdecode(path)
+			if not isinstance(path, str):
+				return None
+			staged = False
+			if path.startswith('../'):
+				while path.startswith('../'):
+					path = path[3:]
+				version, _, rel = path.partition('/')
+				if not is_version_folder_name(version):
+					return None
+				parts = rel.split('/')
+			elif path.startswith('/') and os.path.normpath(path).startswith(top):
+				parts = os.path.normpath(path)[len(top):].split('/')
+				if is_version_folder_name(parts[0]):
+					parts = parts[1:]
+				elif parts[0] == STAGING_NAME and len(parts) > 2 and parts[1].startswith(SKELETON_PREFIX) and is_version_folder_name(parts[1][len(SKELETON_PREFIX):]):
+					parts = parts[2:]
+				else:
+					staged = True
+			else:
+				return None
+			for depth, part in enumerate(parts, 1):
+				if refused(part, code):
+					return '/'.join(parts[:depth]), staged
+			return None
+		seen, pending = [], [error]
+		while pending:
+			found = pending.pop(0)
+			if found is None or any(found is other for other in seen):
+				continue
+			seen.append(found)
+			pending += [found.__cause__, found.__context__]
+			if not isinstance(found, OSError) or found.errno not in HELD_NAME_ERRORS:
+				continue
+			readings = [read for read in (reading(found.filename2, found.errno), reading(found.filename, found.errno)) if read is not None]
+			if readings:
+				entry = next((entry for entry, staged in readings if not staged), readings[0][0])
+				return shown(f"cannot write {entry} anew: {found.strerror or os.strerror(found.errno)}; the vault's filesystem (a disk of its pool, "
+					f"on a pool) cannot store that name or a link's text holding it; for a name a version holds from before, docs/limitations.md, "
+					f'"{HELD_NAME_LIMITATION}", gives the way out')
+		return None
+	except Exception:
+		# total: the raw line stays
+		return None
 
 def unstoring_disk(mount_table:list, places:list) -> 'tuple | None':
 	'''
@@ -15479,7 +15604,7 @@ class TreeWriter:
 				else:
 					self.hl_record(rel)
 		except OSError as e:
-			raise JobFailure(f'recording in {self.previous} before the batch writes {self.tree} failed: {e}')
+			raise JobFailure(f'recording in {self.previous} before the batch writes {self.tree} failed: {e}') from e
 		self.flush_if_needed()
 
 	def held_in_tree(self, rel:str) -> 'str | None':
@@ -15747,7 +15872,7 @@ class TreeWriter:
 						pass
 		except OSError as e:
 			# a full disk, say: nothing goes on as if the old state were kept, and the next attempt rolls forward
-			raise JobFailure(f'recording {rel} in {self.previous} failed: {e}')
+			raise JobFailure(f'recording {rel} in {self.previous} failed: {e}') from e
 
 	def hl_record(self, rel:str) -> None:
 		'''A move's source: version n's entry at rel in the previous version by hard links, as the tree keeps it to rename it.'''
