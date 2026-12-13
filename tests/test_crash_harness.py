@@ -1064,7 +1064,7 @@ def test_a_forward_link_whose_tree_entry_is_gone_goes_in_a_roll_forward(tmp_path
 	assert view_truth.wrong_lists(job.job_vault) == []
 
 
-def test_a_refused_commit_is_finished_once_the_manifest_is_removed(plain_r_vault):
+def test_a_refused_commit_is_finished_once_the_manifest_is_emptied(plain_r_vault):
 	vault = plain_r_vault
 	job, job_vault = vault.job, vault.job.job_vault
 	# the commit point passed, then a cut: the first swap of current_version
@@ -1087,9 +1087,10 @@ def test_a_refused_commit_is_finished_once_the_manifest_is_removed(plain_r_vault
 		if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX):
 			shutil.rmtree(os.path.join(job_vault, name))
 	refused = retried(vault)
-	assert refused.error is not None and 'removing' in refused.error
-	# what the refusal says to do
-	os.remove(os.path.join(job_vault, rv.MANIFEST_FILE_NAME))
+	assert refused.error is not None and f'an empty file in place of {rv.MANIFEST_FILE_NAME}' in refused.error
+	# what the refusal says to do (round 0.56: an empty file in its place, not its removal, which a vault on a pool refuses), its journal left
+	with open(os.path.join(job_vault, rv.MANIFEST_FILE_NAME), 'r+b') as f:
+		f.truncate(0)
 	again = retried(vault)
 	assert again.error is None and again.committed is True, again
 	assert wrong_after_retry(vault) == []

@@ -58,13 +58,10 @@ def restored_names(dest):
 
 
 def pooled_job(tmp_path, fake_pool):
-	# pin: passes on 4acb790. The vault is built first, off the pool, and the pool mounted over it after: on a pool the check
-	# refuses a vault with no layout and no staging, which the 0.54 daemon leaves of one version (round 0.56, spec 1.1 step 5), and what the
-	# versions' scan makes off one is the staging folder the commands then read the vault by. Task 2 ports these tests to a vault made by do_backup
 	job = create_job(str(tmp_path))
 	write_rule(job)
-	two_versions(job)
 	a, b = fake_pool.add(job.vault, ['a', 'b'])
+	two_versions(job)
 	return job, a
 
 

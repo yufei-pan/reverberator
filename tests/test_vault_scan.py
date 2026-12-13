@@ -15,7 +15,7 @@ import pytest
 import reverberator as rv
 from tests.harness import create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
 from tests.test_log_text import alerting_lines
-from tests.test_r_scan import no_change_list
+from tests.test_r_scan import Listed, no_change_list
 
 pytestmark = pytest.mark.unit
 
@@ -770,7 +770,9 @@ def hide(monkeypatch, job, hidden):
 	def scandir(path='.'):
 		if listed_folder(path) != os.path.realpath(job.job_vault):
 			return real_scandir(path)
-		return iter([entry for entry in real_scandir(path) if not hidden(entry.name)])
+		# an iterator and a context manager, as os.scandir() gives: the layout check lists the job vault in a with (round 0.56)
+		with real_scandir(path) as entries:
+			return Listed([entry for entry in entries if not hidden(entry.name)])
 	monkeypatch.setattr(rv.os, 'scandir', scandir)
 
 
@@ -1229,12 +1231,14 @@ def test_a_first_backups_link_that_cannot_be_looked_at_keeps_the_manifests_versi
 @pytest.mark.parametrize('first', [False, True])
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 def test_a_current_version_that_is_no_link_fails_the_scan_and_is_left_as_it_is(tmp_path, monkeypatch, kind, first):
-	# pin: passes on 984b831 and on 3321280 (a first backup's cut has the staging folder made before V0's folder, which a vault of a version
-	# folder with no list and no layout needs to be read at all). something there that is no link, which the swap would have replaced (a
-	# file) or failed on (a folder)
+	# pin: passes on 984b831 and on 3321280 (a first backup's cut has its database, made by the backup's open, and the staging folder, both
+	# made before V0's folder, which a vault of a version folder with no list and no layout needs to be read at all: from round 0.56 both).
+	# something there that is no link, which the swap would have replaced (a file) or failed on (a folder)
 	if first:
 		job = create_job(str(tmp_path))
 		seed_monitor(job, {'D/secret': 'secret', 'keep': 'k'})
+		os.makedirs(job.job_vault)
+		rv.VaultManifest(job.job_vault).close()
 		os.makedirs(rv.staging_path(job.job_vault))
 	else:
 		job = three_versions(tmp_path)

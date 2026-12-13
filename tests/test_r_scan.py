@@ -293,7 +293,10 @@ def test_a_cut_while_giving_times_back_leaves_the_skeleton_for_the_next_scan(r_j
 
 
 def test_a_lone_v0_orphan_is_removed(r_job):
+	# a first backup's cut as it leaves the vault: the database its open made (recording no version), then staging and V0's folder, made in
+	# that order (round 0.56: with no database there the check refuses a lone V0 with no change list, as nothing vouches for the cut)
 	os.makedirs(r_job.job_vault)
+	rv.VaultManifest(r_job.job_vault).close()
 	os.mkdir(os.path.join(r_job.job_vault, rv.STAGING_NAME))
 	v0 = os.path.join(r_job.job_vault, f'V0--{STAMP}')
 	os.mkdir(v0)
@@ -1053,11 +1056,12 @@ def test_a_batch_on_a_vault_with_no_layout_leaves_it_to_the_migration(r_job):
 
 
 # ---- round 0.56 (spec section 1.1): a vault 0.55.9 would convert is refused before any write, and a vault that lost its database
-# and its staging folder is read as design R by its links when a change list shows and it is off a pool (the daemon refuses it with
-# no list showing, and on a pool: the fourth and fifth texts, below)
+# and its staging folder is read as design R by its links when a change list shows and it is off a pool (the daemon refuses a vault of
+# version folders with no list showing whose database or staging folder is not there, and one on a pool with no database: the fourth
+# and fifth texts, below)
 
 # the way out the first and third refusals end with, verbatim from the spec's texts (the second text has its own below, and the fourth and
-# fifth are no 0.54 vault's, so no run of 0.55.9)
+# fifth theirs, no run of 0.55.9: they say what the vault's own records leave untold, which a 0.54 vault whose lists are hidden can meet too)
 WAY_OUT = ('Nothing in the vault is changed. Run reverberator 0.55.9 (with every disk of the pool listed, on a mergerfs pool) until the job '
 	'backs up, then this release')
 # the second text's own: with no database, 0.55.9 cannot finish the conversion, so the database comes first
@@ -1085,23 +1089,23 @@ def not_on_r(job_vault, rel, version):
 
 
 def no_change_list(job_vault):
-	'''The refusal of a vault of version folders with no change list showing, no layout recorded and no staging folder (the fourth text).'''
-	return (f'no change list: {job_vault} holds version folders but no change list, its vault database gives no layout and it has no '
-		'.reverberator_staging folder, so which versions were committed cannot be told. Nothing in the vault is changed. If it is still refused '
-		'once every disk of the vault is there, move its version folders out of the job vault, keeping them, and the job goes on')
+	'''The refusal of a vault of version folders with no change list showing, no layout recorded, and no database or no staging folder (the fourth text).'''
+	return (f'no change list: {job_vault} holds version folders but no change list, and its vault database is not there or gives no layout, '
+		'so which versions were committed cannot be told. Nothing in the vault is changed. If it is still refused once every disk of the vault '
+		'is there, move its version folders out of the job vault, keeping them, and the job goes on')
 
 
 def read_by_links(job_vault):
-	'''The WARNING of a vault off a pool read as design R by its links, its staging folder made again (on a pool such a vault is refused).'''
+	'''The WARNING of a vault with no staging folder read as design R by its links, its staging folder made again (on a pool, only with its database there).'''
 	return (f'{job_vault} holds versions, but its vault database records no layout and it has no staging folder there: read as design R by its '
 		'links, staging made again')
 
 
-def no_staging_on_a_pool(job_vault):
-	'''The refusal, on a mergerfs pool, of a vault with a change list showing, no layout recorded, no staging folder and no chain link (the fifth text).'''
-	return (f"no staging on a pool: {job_vault} is on a mergerfs pool, its vault database gives no layout and it has no .reverberator_staging "
-		"folder, which a disk out of the pool's list can hide with the newest version's change list. Nothing in the vault is changed. List "
-		f'every disk of the pool; if it is still refused with every disk listed, make the folder {rv.staging_path(job_vault)} and the job goes on')
+def no_database_on_a_pool(job_vault):
+	'''The refusal, on a mergerfs pool, of a vault of versions with a change list showing, no vault database and no chain link (the fifth text).'''
+	return (f"no vault database on a pool: {job_vault} is on a mergerfs pool and holds versions but no vault database, which a disk out of the "
+		"pool's list can hide with the newest version's change list. Nothing in the vault is changed. List every disk of the pool; if it is "
+		f'still refused with every disk listed, make an empty file {os.path.join(job_vault, MANIFEST)} and the job goes on')
 
 
 def chain_text(rel, number):
@@ -1314,7 +1318,7 @@ def failing_at(monkeypatch, name, path, err=errno.EIO, calls=None):
 
 
 T10_CASES = ('one version', 'a newer version first', 'own, two away, then chain', 'R first beside chain', 'chain first beside R',
-	'oldest first meets chain', 'three folders down', 'scandir EIO', 'lstat EIO', 'readlink EIO', 'pool, read as R', 'pool, refused',
+	'oldest first meets chain', 'three folders down', 'scandir EIO', 'lstat EIO', 'readlink EIO', 'pool, a forward link', 'pool, refused',
 	'pool, a look fails as the disk leaves', 'command writes nothing', 'no version folder')
 
 
@@ -1325,7 +1329,8 @@ def test_the_walk_reads_links_in_sorted_order_and_the_first_link_decides(tmp_pat
 	# two away are passed over; each folder's entries are read in sorted order, whatever order the listing gives, and the first link of either
 	# form decides, the oldest-first walk meeting a kept chain-form link first refusing (the spec's Not an issue ruling, pinned); the walk goes
 	# into every folder, depth-first; a listing, lstat or readlink that fails raises VaultScanError, never a read as R; on a pool a disk
-	# leaving during the walk is PoolNotReady from check_vault_layout() on either answer, or when the walk's look fails as it leaves (the
+	# leaving during the walk is PoolNotReady from check_vault_layout() on either answer (a forward link, which with no disk leaving is the
+	# fifth text, the vault having no database: T12 below; or a chain link, the third), or when the walk's look fails as it leaves (the
 	# pool's line, not 'cannot read ... to tell the layout': a look that fails there is the disk's), with nothing made; a command's call writes nothing,
 	# and the daemon's check makes staging again only on make_staging. Each version has a change list showing (put_list()): with none the
 	# daemon's check refuses before the walk, whatever the links (the test below)
@@ -1455,32 +1460,43 @@ def test_a_link_that_is_no_link_any_more_is_passed_over_by_a_command_and_fails_t
 	assert failed.value.reason == f'cannot read {path} to tell the layout of {vault}: {os.strerror(errno.EINVAL)}'
 
 
-NO_LIST_CASES = ('lone V0', 'lone V0, a database recording nothing', 'forward links', 'chain links')
+NO_LIST_CASES = ('lone V0', 'lone V0, a database recording nothing', 'forward links', 'chain links', 'lone V0, staging showing',
+	'forward links, staging showing', 'lone V0, on a pool', 'lone V0, staging showing, on a pool')
 
 
 @pytest.mark.parametrize('case', NO_LIST_CASES)
-def test_version_folders_with_no_change_list_showing_are_refused_and_nothing_is_written(job, capsys, case):
+def test_version_folders_with_no_change_list_showing_are_refused_and_nothing_is_written(job, capsys, case, request):
 	# FAILS: on 3321280 'lone V0' and 'lone V0, a database recording nothing' (what a disk that hides the lists, the database and staging
 	# leaves of a committed V0: the VM run's vault held V0 alone) read as design R by their links (none), staging is made again, and the R
 	# scan removes V0 as a first backup's cut: no refusal ('DID NOT RAISE VaultScanError'); 'forward links' fails at the scan's own error
-	# for two folders with no list, and 'chain links' is refused with the third text, not the fourth. The daemon's check refuses a vault of
-	# version folders none of whose change lists shows, with no layout recorded and no staging, with the fourth text whatever the versions
-	# link (a first backup's cut always has staging, made before V0's folder), at both doors, on every attempt, and writes nothing: no
-	# staging, no database. A command skips the check (it writes nothing): it reads a vault of forward links or none as R, and refuses a chain
-	# link with the third text
+	# for two folders with no list, and 'chain links' is refused with the third text, not the fourth. On 7aa645e the three 'staging showing'
+	# cases (what a disk out of a pool's list that hides the lists and the database leaves where staging is on a listed disk, or a vault whose
+	# lists and database are gone) are read as design R by their staging folder: the R scan removes the lone V0 as a first backup's cut ('DID
+	# NOT RAISE VaultScanError'), and fails the forward links at its own error for two folders with no list ('lone V0, on a pool' is refused
+	# there as here, with the fourth text's earlier wording). The daemon's check refuses a vault
+	# of version folders none of whose change lists shows, with no layout recorded, and no database or no staging (a first backup makes both
+	# before V0's folder, so nothing vouches for a cut), with the fourth text whatever the versions link, at both doors, on every attempt, and
+	# writes nothing: no staging, no database. A command skips the check (it writes nothing): it reads a vault of forward links or none as R
+	# (with staging there, by staging alone), and refuses a chain link with the third text
 	vault = job.job_vault
+	staged = 'staging showing' in case
+	if case.endswith('on a pool'):
+		request.getfixturevalue('fake_pool').add(job.vault, ['a', 'b'])
 	seed_monitor(job, {'a/x.txt': 'x', 'b.txt': 'b'})
 	if case == 'lone V0, a database recording nothing':
 		os.makedirs(vault)
 		rv.VaultManifest(vault).close()
 	if case.startswith('lone V0'):
 		write_version(vault, 0, {'a/x.txt': 'x', 'b.txt': 'b'})
-	elif case == 'forward links':
+	elif case.startswith('forward links'):
 		write_version(vault, 0, {'a/x.txt': FORWARD, 'b.txt': 'b'})
 		write_version(vault, 1, {'a/x.txt': 'x'})
 	else:
 		write_version(vault, 0, {'a/x.txt': 'x', 'b.txt': 'b'})
 		write_version(vault, 1, {'a/x.txt': Link(chain_text('a/x.txt', 1))})
+	if staged:
+		os.mkdir(rv.staging_path(vault))
+	assert rv.PoolGuard([vault]).covers(vault) == case.endswith('on a pool')
 	text = no_change_list(vault)
 	before = untouched(vault)
 	for attempt in range(2):
@@ -1494,43 +1510,48 @@ def test_version_folders_with_no_change_list_showing_are_refused_and_nothing_is_
 			run_backup(job)
 		assert backed_up.value.reason == text and not backed_up.value.permanent
 		assert untouched(vault) == before
-		assert not os.path.lexists(rv.staging_path(vault))
+		assert os.path.lexists(rv.staging_path(vault)) == staged
 	assert os.path.lexists(os.path.join(vault, MANIFEST)) == (case == 'lone V0, a database recording nothing')
-	# a command reads such a vault as before: by its links
+	# a command reads such a vault as before: by its staging folder, or by its links
 	if case == 'chain links':
-		with pytest.raises(rv.CommandError):
+		with pytest.raises(rv.CommandError) as refused:
 			rv.vault_reading(vault)
+		assert refused.value.message == f'The vault {vault} is not read by this release: {not_on_r(vault, "a/x.txt", version_name(1))}'
 	else:
-		assert rv.layout_refusal(vault, None, False, command=True) == (None, True)
+		assert rv.layout_refusal(vault, None, False, command=True) == (None, not staged)
 		assert rv.vault_reading(vault).backward is False
 	assert untouched(vault) == before
 
 
-POOL_CASES = ('cut tree, database and staging lost', 'newest list hidden', 'newest list and the link hidden', 'chain links')
+POOL_CASES = ('cut tree, database and staging lost', 'cut tree, database lost', 'newest list hidden', 'newest list and the link hidden',
+	'newest list hidden, staging showing', 'database alone hidden', 'chain links')
 
 
 @pytest.mark.parametrize('case', POOL_CASES)
-def test_a_vault_on_a_pool_with_no_layout_and_no_staging_is_refused_and_its_way_out_works(job, fake_pool, root_records, capsys, case):
-	# FAILS: on 4acb790 the three cases that have no chain link read the vault as design R by its links: no refusal ('DID NOT RAISE
-	# VaultScanError'), staging made again with its WARNING, a new database made, and for 'newest list hidden' the R scan takes V1's folder,
-	# which has no list showing, for a cut batch's tree at the number after the newest and rolls it forward over what V1 committed (V1 read
-	# wrong, and two lists for V1 once the disk is listed again); 'chain links' passes on both, a pin (the third text comes before this
-	# one). T12, spec 1.1 step 5: on a mergerfs pool (the fake pool's mount table) the daemon refuses a vault whose database gives no layout,
-	# that has no staging folder, a change list showing and no chain link, with the fifth text, at get_vault_info() and do_backup(), twice,
-	# nothing written (no staging, no database or journal: untouched()), because a disk out of the pool's list can hide the database, the
-	# staging folder and the newest version's list; a command reads it by its links as before. The way out, run in the container before
-	# the text was committed: the staging folder made by hand (where the database and staging are really lost: T4's cut tree, rolled
-	# forward) or every disk listed again (what the disk out hid shows: the job backs up on the vault as it was); a chain link on a pool
-	# gets the third text, as off one
+def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job, fake_pool, root_records, capsys, case):
+	# FAILS: on 7aa645e 'cut tree, database and staging lost', 'newest list hidden' and 'newest list and the link hidden' are refused with the
+	# fifth text keyed on the staging folder ('no staging on a pool: ...', its way out the folder made by hand), not this one; the three with
+	# staging showing are read as design R by it, no refusal ('DID NOT RAISE VaultScanError'), a new database made: 'cut tree, database lost'
+	# (a real loss), 'newest list hidden, staging showing' (round 2's state: the R scan takes V1's folder, whose list the disk out hides, for a
+	# cut batch's tree and rolls it forward over what V1 committed) and 'database alone hidden' (a second database). 'chain links' passes on
+	# both, a pin (the third text comes first). T12, spec 1.1 step 6: on a mergerfs pool (the fake pool's mount table) the daemon refuses a
+	# vault of versions with a change list showing, no vault database and no chain link, staging showing or not, with the fifth text, at
+	# get_vault_info() and do_backup(), twice, nothing written (no staging made, no database or journal: untouched()), because a disk out of
+	# the pool's list can hide the database with the newest version's list, and the database is what records the commit point; a command
+	# reads it by its staging folder or its links as before. The way out, run in the container before the text was committed: every disk
+	# listed again (what the disk out hid shows: the job backs up on the vault as it was, one database), and where nothing was hidden, the
+	# database really lost (T4's cut tree), an empty file at the database's path (the tree rolled forward, every version reading right,
+	# staging made again with its WARNING where it was lost too); a chain link on a pool gets the third text, as off one
 	vault = job.job_vault
 	staging = rv.staging_path(vault)
+	database = os.path.join(vault, MANIFEST)
 	fake_pool.add(job.vault, ['a', 'b'])
 	hidden = os.path.join(job.root, 'on the disk out')
 	if case == 'chain links':
 		rel, version = hand_made_054(job)
 		wanted = not_on_r(vault, rel, version)
 	else:
-		wanted = no_staging_on_a_pool(vault)
+		wanted = no_database_on_a_pool(vault)
 		seed_monitor(job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
 		expected = {0: snapshot_tree(job.monitor)}
 		run_backup(job)
@@ -1542,15 +1563,23 @@ def test_a_vault_on_a_pool_with_no_layout_and_no_staging_is_refused_and_its_way_
 			writer, manifest = handed_over(job)
 			manifest.close()
 			lose_manifest(job)
-			shutil.rmtree(staging)
+			if case == 'cut tree, database and staging lost':
+				shutil.rmtree(staging)
 		else:
-			# what a disk out of the pool's list hides: the newest version's list (and current_version), the database and its journal,
-			# and staging; an older list shows
+			# what a disk out of the pool's list hides: the database and its journal always; but for 'database alone hidden', the newest
+			# version's list; staging but where it shows; current_version only in 'newest list and the link hidden'. An older list shows
 			os.mkdir(hidden)
 			newest = os.path.basename(folder_of(job, 1))
+			out_with_it = [MANIFEST]
+			if case != 'database alone hidden':
+				out_with_it.append(newest + '--')
+			if case in ('newest list hidden', 'newest list and the link hidden'):
+				out_with_it.append(rv.STAGING_NAME)
 			for name in sorted(os.listdir(vault)):
-				if name.startswith((newest + '--', MANIFEST, rv.STAGING_NAME)) or (name == 'current_version' and case.endswith('link hidden')):
+				if name.startswith(tuple(out_with_it)) or (name == 'current_version' and case == 'newest list and the link hidden'):
 					shutil.move(os.path.join(vault, name), os.path.join(hidden, name))
+		rv.VAULTS_WITH_VERSIONS.clear()
+	staged = os.path.lexists(staging)
 	assert rv.PoolGuard([vault]).covers(vault)
 	before = untouched(vault)
 	for attempt in range(2):
@@ -1564,19 +1593,21 @@ def test_a_vault_on_a_pool_with_no_layout_and_no_staging_is_refused_and_its_way_
 			run_backup(job)
 		assert backed_up.value.reason == wanted and not backed_up.value.permanent
 		assert untouched(vault) == before
-		assert not os.path.lexists(staging)
+		assert os.path.lexists(staging) == staged
 		assert not [name for name in os.listdir(vault) if name.startswith(MANIFEST)]
-	# a command writes nothing and reads such a vault by its links, but for a chain link
+	# a command writes nothing and reads such a vault by its staging folder or its links, but for a chain link
 	if case == 'chain links':
-		with pytest.raises(rv.CommandError):
+		with pytest.raises(rv.CommandError) as refused:
 			rv.vault_reading(vault)
+		assert refused.value.message == f'The vault {vault} is not read by this release: {wanted}'
 		return
-	assert rv.layout_refusal(vault, None, False, command=True) == (None, True)
+	assert rv.layout_refusal(vault, None, False, command=True) == (None, not staged)
 	assert rv.vault_reading(vault).backward is False
 	assert untouched(vault) == before
 	if case.startswith('cut tree'):
-		# the way out: the folder made by hand, which step 3 reads (T4's case, run that way)
-		os.mkdir(staging)
+		# the way out where every disk is listed and it is still refused (nothing here is hidden): an empty file at the database's path, which
+		# reads as a database recording nothing, so the vault reads by its staging folder, or by its links with staging made again
+		open(database, 'x').close()
 		capsys.readouterr()
 		info = rv.get_vault_info(vault)
 		assert info.tree == writer.tree and list(info.vault_info_dict) == [0, 1, 2]
@@ -1585,16 +1616,67 @@ def test_a_vault_on_a_pool_with_no_layout_and_no_staging_is_refused_and_its_way_
 		manifest.close()
 		assert committed is True
 		out = capsys.readouterr()
-		assert 'staging made again' not in out.out + out.err
+		assert (out.out + out.err).count(read_by_links(vault)) == (0 if staged else 1)
 		assert check_vault(vault, {**expected, 3: expected[2]}, set()) == []
 	else:
-		# the way out's first step: every disk listed, so what the disk out hid shows again
+		# the way out's first step: every disk listed, so what the disk out hid shows again, the one database among it
 		for name in os.listdir(hidden):
 			shutil.move(os.path.join(hidden, name), os.path.join(vault, name))
 		put_text(job.monitor, 'c.txt', 'changed in 2')
 		expected[2] = snapshot_tree(job.monitor)
 		run_backup(job, OrderedDict([event_entry(job, 'c.txt', 'modify')]))
 		assert check_vault(vault, expected, set()) == []
+		assert sorted(name for name in os.listdir(vault) if name.startswith(MANIFEST)) == [MANIFEST, MANIFEST + '-journal']
+
+
+NO_OPERATOR_CASES = ('first backup cut, on a pool', 'first backup cut, off a pool', 'batch cut, on a pool', 'batch cut, database lost, staging kept')
+
+
+@pytest.mark.parametrize('case', NO_OPERATOR_CASES)
+def test_a_cut_its_database_vouches_for_is_finished_with_no_operator(job, root_records, monkeypatch, request, case):
+	# pin: passes on 7aa645e and here. The design check of Task 1 (spec 1.1 steps 3a and 7): what a cut leaves with the vault database there
+	# reads as before, on a pool too, with no operator: a first backup cut before its commit (the database its open made, recording no
+	# layout and no version, then staging and V0's folder with no change list) is read and V0 removed, the next attempt backing up one V0;
+	# a batch cut on a pool, its database there, has its tree rolled forward; and off a pool a batch's cut tree over a lost database, staging
+	# kept, is read by staging and rolled forward (T4 is the same with staging lost too)
+	vault = job.job_vault
+	if case.endswith('on a pool'):
+		request.getfixturevalue('fake_pool').add(job.vault, ['a', 'b'])
+	assert rv.PoolGuard([vault]).covers(vault) == case.endswith('on a pool')
+	seed_monitor(job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+	expected = {0: snapshot_tree(job.monitor)}
+	if case.startswith('first backup'):
+		def cut(*args, **kwargs):
+			raise Cut()
+		with monkeypatch.context() as patched:
+			patched.setattr(rv, 'prepare_change_list', cut)
+			with pytest.raises(Cut):
+				run_backup(job)
+		folders = [name for name in os.listdir(vault) if rv.is_version_folder_name(name)]
+		assert len(folders) == 1 and list_of(job, 0) is None and os.path.isdir(rv.staging_path(vault))
+		assert rv.recorded_layout(vault)[0] is None and os.path.isfile(os.path.join(vault, MANIFEST))
+		rv.VAULTS_WITH_VERSIONS.clear()
+		run_backup(job)
+		assert len([name for name in os.listdir(vault) if rv.is_version_folder_name(name)]) == 1 and list_of(job, 0) is not None
+		assert check_vault(vault, expected, set()) == []
+		return
+	run_backup(job)
+	for number, rel in ((1, 'a/x.txt'), (2, 'b/y.txt')):
+		put_text(job.monitor, rel, f'changed in {number}')
+		expected[number] = snapshot_tree(job.monitor)
+		run_backup(job, OrderedDict([event_entry(job, rel, 'modify')]))
+	writer, manifest = handed_over(job)
+	manifest.close()
+	if case == 'batch cut, database lost, staging kept':
+		lose_manifest(job)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	info = rv.get_vault_info(vault)
+	assert info.tree == writer.tree and list(info.vault_info_dict) == [0, 1, 2]
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info,
+		matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
+	manifest.close()
+	assert committed is True
+	assert check_vault(vault, {**expected, 3: expected[2]}, set()) == []
 
 
 @pytest.mark.parametrize('case', ['a disk leaves', 'every disk there'])

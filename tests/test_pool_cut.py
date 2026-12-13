@@ -42,7 +42,7 @@ from tests.harness import committed_versions, create_job, run_backup, seed_monit
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
 from tests.test_pool_writer import EPMFS_OPTIONS, MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
-from tests.test_r_scan import no_staging_on_a_pool
+from tests.test_r_scan import no_database_on_a_pool
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, version_number
 
@@ -1179,7 +1179,9 @@ class MixedBatchManifestLost(MixedBatch):
 	'''
 	# pin: the runs a lost manifest leaves exact on a pool, those outside the batch's records; in the VM only (root, mergerfs). The mixed batch,
 	its links among it, cut with each disk put back at its own point, over a lost manifest (spec section 1, item 6): the start after the cut
-	finds no vault database, as tests/test_crash_harness.py's lose_the_manifest() leaves it. Its runs are those killed before the batch's first
+	finds an empty file where the vault database was, as tests/test_crash_harness.py's lose_the_manifest() and then the refusal's way out
+	leave it (from round 0.56 a vault on a pool with versions and no database is refused, as a disk out of the pool's list can hide it; the
+	empty file reads as a database recording nothing, as the one the start's open made over a lost database before). Its runs are those killed before the batch's first
 	record (records_begun()), every disk put back in the prune or the hand-over, whose states the limitation below does not name; and those
 	whose every disk is put back past the flush after its last record (records_flushed()): the copy step, where the links are made, their
 	placement, and the commit. A run killed among the records, one disk put back before a record and another after it, is the approved
@@ -1205,6 +1207,7 @@ class MixedBatchManifestLost(MixedBatch):
 
 	def again(self, job, fault, points=None):
 		lose_the_manifest(job)
+		open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
 		return super().again(job, fault, points)
 
 
@@ -2021,19 +2024,21 @@ def test_commands_with_a_disk_out_of_a_real_pools_list(run_reverberator, tmp_pat
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('staging_on', ['b', 'a'], ids=['staging on the disk out', 'staging on the listed disk'])
-def test_a_disk_hiding_the_database_at_the_first_start_backs_up_over_a_new_one(run_reverberator, tmp_path, staging_on):
+def test_a_disk_hiding_the_database_at_the_first_start_is_refused_until_it_is_listed(run_reverberator, tmp_path, staging_on):
 	# FAILS: 68ffb80 converts (its 'Converting job vault: V<n>' lines, each version rebuilt and swapped in): with no database in sight it reads
-	# the vault as one to convert, by its staging folder or, with that hidden too, by the 0.54 rules. Runs at the VM gate on the branch after
-	# P2's removal, which takes the backuper's conversion at the start away (this task's branch still converts there). Spec 1.4: the daemon as a
-	# process on a real mergerfs pool (real_pool()'s, pfrd), two disks, V0 and V1 written with b out of the pool's list so every entry of the
-	# job vault is on a; then the database and its journal moved to b, and staging to b (staging on the disk out) or left on a; the pool mounted
-	# again and b taken out of its list before the daemon's first look (the fixture's fresh state folder, as after a reboot: no record holds b,
-	# the approved first-look case). Staging on a (the listed disk): backs up over a new database on a, no conversion line, no version folder
-	# rebuilt (V0's and V1's inodes on a as before), the commit's rename of V1's change list still made (the entry's second case), and two
-	# databases once b is listed again, the old one on b as it was; every version reads right after the listing (the oracle). Staging on b
-	# too (round 0.56's fix round 2, spec 1.1 step 5: V1's list shows on a, the database and staging are hidden): the daemon refuses the
-	# vault with the fifth text and writes nothing (no version, no staging, no database on a); the staging folder made by hand, as
-	# the text says, it goes on as the other case does, the WARNING never printed (a vault on a pool is not read as R by its links)
+	# the vault as one to convert, by its staging folder or, with that hidden too, by the 0.54 rules; 7aa645e refuses the staging-on-b case
+	# with the fifth text keyed on the staging folder and backs up over a second database on a in the staging-on-a case. Runs at the VM gate on
+	# the branch after P2's removal, which takes the backuper's conversion at the start away. Spec 1.4: the daemon as a process on a real
+	# mergerfs pool (real_pool()'s, pfrd), two disks, V0 and V1 written with b out of the pool's list so every entry of the job vault is on a;
+	# then the database and its journal moved to b, and staging to b (staging on the disk out) or left on a; the pool mounted again and b
+	# taken out of its list before the daemon's first look (the fixture's fresh state folder, as after a reboot: no record holds b, the
+	# approved first-look case). In both cases the daemon refuses the vault with the fifth text (round 0.56's design check, spec 1.1 step 6: a
+	# vault of versions on a pool with no vault database) and writes nothing: no version, no staging made, no database on a, so no second
+	# database. The way out's first step, b listed again: the daemon reads the vault on its database's 'r' and backs up over it, no conversion
+	# line, no version folder rebuilt (V0's and V1's inodes on a as before), the commit's rename of V1's change list made, one database. Then
+	# the database really lost (removed through the pool with its journal, the daemon stopped): refused again, nothing written; the way out's
+	# second step with every disk listed, an empty file at the database's path: the job goes on, the WARNING never printed (staging shows), and
+	# every version reads right (the oracle)
 	with real_pool() as root:
 		job = create_job(root)
 		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
@@ -2059,8 +2064,6 @@ def test_a_disk_hiding_the_database_at_the_first_start_backs_up_over_a_new_one(r
 			else:
 				shutil.copy2(os.path.join(on_a, name), os.path.join(on_b, name))
 				os.remove(os.path.join(on_a, name))
-		with open(os.path.join(on_b, rv.MANIFEST_FILE_NAME), 'rb') as f:
-			old_database = f.read()
 		# mounted again over both disks, so nothing the pool cached of the moves shows, and b out before the daemon looks
 		subprocess.run(['fusermount3', '-u', job.vault], check=True)
 		subprocess.run(['mergerfs', f'{a}:{b}', job.vault, '-o', MERGERFS_OPTIONS], check=True)
@@ -2074,22 +2077,29 @@ def test_a_disk_hiding_the_database_at_the_first_start_backs_up_over_a_new_one(r
 		put_text(job.monitor, 'new.txt', 'new')
 		expected[2] = snapshot_tree(job.monitor)
 		write_rule(job)
-		if staging_on == 'b':
-			refusal = no_staging_on_a_pool(job.job_vault)
+		refusal = no_database_on_a_pool(job.job_vault)
+		databases = lambda: [disk for disk in (on_a, on_b) if os.path.lexists(os.path.join(disk, rv.MANIFEST_FILE_NAME))]
+		def refused(count):
+			# the daemon started and stopped once it has logged the refusal: nothing written, no version, no database made
 			proc = run_reverberator(job.rule_path)
 			try:
-				wait_until(lambda: refusal in ''.join(proc._out_buf + proc._err_buf), timeout=60, message='no refusal of a vault with no staging on a pool')
+				wait_until(lambda: refusal in ''.join(proc._out_buf + proc._err_buf), timeout=60, message='no refusal of a vault with no database on a pool')
 			finally:
 				stopped(proc)
-			# nothing written: no version, no staging, no database on a (the old one is on b)
-			assert len(committed_versions(job)) == 2
-			assert not os.path.lexists(rv.staging_path(job.job_vault)) and not os.path.lexists(os.path.join(on_a, rv.STAGING_NAME))
-			assert not os.path.lexists(os.path.join(on_a, rv.MANIFEST_FILE_NAME))
-			# the way out: the staging folder made by hand (on a, the listed disk), and the job goes on
-			os.mkdir(rv.staging_path(job.job_vault))
+			assert len(committed_versions(job)) == count
+			assert not os.path.lexists(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME))
+		refused(2)
+		assert os.path.lexists(rv.staging_path(job.job_vault)) == (staging_on == 'a')
+		if staging_on == 'b':
+			assert not os.path.lexists(os.path.join(on_a, rv.STAGING_NAME))
+		assert databases() == [on_b]
+		# the way out's first step: b listed again, so the database it holds shows, and the job goes on over it
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
+		assert sorted(rv.read_pool_branches(job.vault)) == sorted([a, b])
+		wait_until(lambda: os.path.lexists(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)), timeout=10, message='the pool does not show the database b holds')
 		proc = run_reverberator(job.rule_path)
 		try:
-			wait_until(lambda: len(committed_versions(job)) == 3, timeout=60, message='no version over the new database')
+			wait_until(lambda: len(committed_versions(job)) == 3, timeout=60, message='no version once b is listed again')
 		finally:
 			stopped(proc)
 		output = ''.join(proc._out_buf + proc._err_buf)
@@ -2098,11 +2108,23 @@ def test_a_disk_hiding_the_database_at_the_first_start_backs_up_over_a_new_one(r
 		assert [name for name in os.listdir(rv.staging_path(job.job_vault)) if name in ('old', 'm', 'n')] == []
 		assert v1_list not in os.listdir(on_a) and [name for name in os.listdir(on_a) if name.startswith(versions[1] + '--')]
 		assert 'staging made again' not in output, output
-		assert os.path.isfile(os.path.join(on_a, rv.MANIFEST_FILE_NAME))
-		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
-		assert sorted(rv.read_pool_branches(job.vault)) == sorted([a, b])
-		# two databases: the new one on a, which the pool shows (a is listed first), and the old one on b as it was
-		with open(os.path.join(on_b, rv.MANIFEST_FILE_NAME), 'rb') as f:
-			assert f.read() == old_database
-		assert os.path.isfile(os.path.join(on_a, rv.MANIFEST_FILE_NAME))
+		assert databases() == [on_b]
+		assert check_vault(job.job_vault, expected, set()) == []
+		# the database really lost, every disk listed: refused again, nothing written
+		for name in (rv.MANIFEST_FILE_NAME, rv.MANIFEST_FILE_NAME + '-journal'):
+			os.remove(os.path.join(job.job_vault, name))
+		put_text(job.monitor, 'later.txt', 'later')
+		expected[3] = snapshot_tree(job.monitor)
+		refused(3)
+		assert databases() == []
+		# the way out's second step: an empty file at the database's path, and the job goes on
+		open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
+		proc = run_reverberator(job.rule_path)
+		try:
+			wait_until(lambda: len(committed_versions(job)) == 4, timeout=60, message='no version over the empty database')
+		finally:
+			stopped(proc)
+		output = ''.join(proc._out_buf + proc._err_buf)
+		assert refusal not in output and 'staging made again' not in output, output
+		assert len(databases()) == 1
 		assert check_vault(job.job_vault, expected, set()) == []

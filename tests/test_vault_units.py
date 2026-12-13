@@ -1428,6 +1428,16 @@ def lose_the_manifest(job):
 			os.remove(os.path.join(job.job_vault, name))
 
 
+def lose_the_manifest_on_a_pool(job):
+	'''
+	The vault database lost on a pool, as the vault is once its refusal's way out is taken: removed with its journal, then an empty file in
+	its place (round 0.56: a vault on a pool with versions and no database is refused, as a disk out of the pool's list can hide it, and the
+	empty file reads as a database recording nothing, as the one the open makes over a lost database).
+	'''
+	lose_the_manifest(job)
+	open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
+
+
 def recording_rebuilds(monkeypatch):
 	'''The tree_path of each rebuild of the manifest from now on: a roll-forward over a lost manifest rebuilds it from the cut batch's tree.'''
 	rebuilt = []
@@ -3129,7 +3139,7 @@ def test_on_a_pool_a_cut_copy_over_a_lost_manifest_is_kept(r_job, fake_pool, mon
 	overwrite_middle(os.path.join(tree_of(r_job), 'new.bin'))
 	damaged = read_bytes(os.path.join(tree_of(r_job), 'new.bin'))
 	assert damaged != read_bytes(path)
-	lose_the_manifest(r_job)
+	lose_the_manifest_on_a_pool(r_job)
 	os.chmod(path, 0)
 	try:
 		capsys.readouterr()
@@ -3183,7 +3193,7 @@ def test_on_a_pool_the_staged_links_wait_for_every_disk(r_job, fake_pool, monkey
 	staged = [rv.forward_text(rel, os.path.basename(tree))]
 	assert staged_link_texts(r_job) == staged
 	assert (sorted(os.listdir(tree)) == ['d']) == skeleton
-	lose_the_manifest(r_job)
+	lose_the_manifest_on_a_pool(r_job)
 	held = {'nothing': None, 'the tree entry': os.path.join(tree, rel), 'a folder above in the version before': os.path.join(previous, 'p'),
 		'all of the tree, which reads as a skeleton': os.path.join(tree, rel)}[hidden]
 	# the disk goes after the orphan was judged, or, for the skeleton, before it is: the whole read's return is the last step before
