@@ -343,28 +343,6 @@ def test_rows_are_read_under_the_monitored_path_their_version_was_written_under(
 	assert hop(job, v1, 'proj/b/x', moves) == f'{v0}/proj/y'
 
 
-def test_backups_record_the_monitored_path_each_version_was_written_under(job, tmp_path):
-	seed_monitor(job, {'a': 'a'})
-	run_backup(job)
-	open(os.path.join(job.monitor, 'a'), 'w').write('a1')
-	run_backup(job)
-	moved = job._replace(monitor=str(tmp_path / 'elsewhere'))
-	seed_monitor(moved, {'a': 'a2'})
-	run_backup(moved)
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		assert manifest.monitor_paths == [(0, job.monitor), (2, moved.monitor)]
-	finally:
-		manifest.close()
-	assert rv.recorded_monitor_paths(job.job_vault) == [(0, job.monitor), (2, moved.monitor)]
-	# an unreadable manifest is started over, and with no record each version is read under the current path
-	with open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'wb') as f:
-		f.write(b'not a database' * 100)
-	assert not rv.recorded_monitor_paths(job.job_vault)
-	rv.VaultManifest(job.job_vault).close()
-	assert rv.recorded_monitor_paths(job.job_vault) == []
-
-
 def test_unexplained_links_are_told_from_ones_that_cannot_be_looked_at(job, monkeypatch):
 	v0, v1 = two_versions(job, {'a/b/x': 'x'}, {'deep/': None}, [('other', 'modify', None)])
 	link(v1, 'deep/x', f'../../{V0}/a/b/x')

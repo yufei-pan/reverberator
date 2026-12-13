@@ -6,17 +6,20 @@ reads under a running batch.
 '''
 import errno
 import fcntl
-import io
 import os
+import shutil
 import sqlite3
+import subprocess
+import sys
 import threading
-import time
+from collections import OrderedDict
 
 import pytest
 
 import reverberator as rv
 from tests.crash_batches import build_base
-from tests.harness import create_job
+from tests.harness import create_job, event_entry, run_backup, seed_monitor, write_rule
+from tests.test_r_scan import failing_at, hand_made_054, not_on_r, untouched
 from tests.vault_oracle import forward_text, landing, version_number
 from tests.vaults import FORWARD, Link, forward_chain, record_layout, version_name, write_version
 
@@ -200,20 +203,6 @@ def chain_vault(vault):
 	write_version(vault, 3, {'a/': None, 'a/x': Link(f'../../{version_name(2)}/a/x'), 'b/': None, 'b/deep': Link(f'../{version_name(2)}/a/new')})
 
 
-def test_an_unmigrated_vault_is_read_backward_by_text(vault):
-	chain_vault(vault)
-	walked = rv.walk_version(vault, 3, 'a/x', True)
-	assert (walked.kind, walked.path) == ('file', at(vault, 1, 'a/x'))
-	assert walked.followed == [(at(vault, 3, 'a/x'), f'../../{version_name(2)}/a/x'), (at(vault, 2, 'a/x'), f'../../{version_name(1)}/a/x')]
-	# by the text, whatever path it names and however many ../ it starts with
-	assert rv.walk_version(vault, 3, 'b/deep', True).path == at(vault, 1, 'a/old')
-	assert rv.resolve_version_entry(vault, at(vault, 3), 'a/x', '/monitored')[:2] == ('file', at(vault, 1, 'a/x'))
-	# on design R the same text is a user's link
-	record_layout(vault, 'r')
-	assert rv.walk_version(vault, 3, 'a/x', False)[:2] == ('symlink', at(vault, 3, 'a/x'))
-	assert rv.resolve_version_entry(vault, at(vault, 3), 'a/x', '/monitored')[:2] == ('symlink', at(vault, 3, 'a/x'))
-
-
 def test_a_chain_form_link_to_a_folder_or_through_a_link_is_a_users_link(vault):
 	# the daemon links files only, and its copies sit under real folders
 	write_version(vault, 1, {'folder/inside': 'in', 'real/x': 'x', 'via': Link('real')})
@@ -234,7 +223,6 @@ def test_a_chain_link_leading_nowhere_is_dangling(vault):
 	write_version(vault, 2, {'a/x': Link(f'../../{version_name(1)}/a/x')})
 	walked = rv.walk_version(vault, 2, 'a/x', True)
 	assert walked.kind == 'dangling' and 'a/x' in walked.detail
-	assert rv.resolve_version_entry(vault, at(vault, 2), 'a/x', '/monitored').kind == 'dangling'
 
 
 def test_any_other_chain_form_text_leading_nowhere_is_a_users_link(vault):
@@ -257,67 +245,26 @@ def test_links_each_way_never_walk_for_ever(vault):
 def test_a_lost_manifest_reads_forward_links(vault):
 	forward_chain(vault, 1, 3, {'a/x': 'held'})
 	# no manifest at all, and one that is no database: forward links are read on any layout
-	assert rv.read_vault_layout_for_command(vault) is None
+	assert rv.read_vault_layout_for_command(vault)[0] is None
 	assert rv.resolve_version_entry(vault, at(vault, 1), 'a/x', '/monitored')[:2] == ('file', at(vault, 3, 'a/x'))
 	with open(os.path.join(vault, rv.MANIFEST_FILE_NAME), 'w') as f:
 		f.write('not a database, and long enough to be read as one' * 40)
-	assert rv.read_vault_layout_for_command(vault) is None
+	assert rv.read_vault_layout_for_command(vault)[0] is None
 	assert rv.resolve_version_entry(vault, at(vault, 1), 'a/x', '/monitored')[:2] == ('file', at(vault, 3, 'a/x'))
 
 
 def test_the_layout_is_read_once_a_pass(vault):
 	forward_chain(vault, 1, 3, {'a/x': 'held'})
 	record_layout(vault, 'r')
-	assert rv.read_vault_layout_for_command(vault) == 'r'
+	assert rv.read_vault_layout_for_command(vault)[0] == 'r'
 	path = os.path.join(vault, rv.MANIFEST_FILE_NAME)
 	reading = rv.vault_reading(vault)
 	assert reading.backward is False
 	os.remove(path)
 	assert rv.read_walked(vault, 1, 'a/x', reading).kind == 'file'
 	assert reading.backward is False
-	assert rv.vault_reading(vault).backward is True
-
-
-def test_a_manifest_locked_for_a_moment_is_retried(vault):
-	record_layout(vault, 'r')
-	holder = sqlite3.connect(os.path.join(vault, rv.MANIFEST_FILE_NAME), check_same_thread=False)
-	holder.execute('BEGIN EXCLUSIVE')
-	stream = io.StringIO()
-	got = []
-	reader = threading.Thread(target=lambda: got.append(rv.read_vault_layout_for_command(vault, stream)))
-	reader.start()
-	while not stream.getvalue() and reader.is_alive():
-		time.sleep(0.01)
-	assert not got
-	holder.rollback()
-	holder.close()
-	reader.join(30)
-	assert got == ['r']
-	assert stream.getvalue().count('Waiting for reverberator') == 1
-
-
-def test_a_stop_ends_the_wait_for_a_locked_manifest(vault):
-	record_layout(vault, 'r')
-	holder = sqlite3.connect(os.path.join(vault, rv.MANIFEST_FILE_NAME))
-	holder.execute('BEGIN EXCLUSIVE')
-	rv.RESTORE_STOP.set()
-	try:
-		with pytest.raises(KeyboardInterrupt):
-			rv.read_vault_layout_for_command(vault, io.StringIO())
-	finally:
-		rv.RESTORE_STOP.clear()
-		holder.rollback()
-		holder.close()
-
-
-def test_a_manifest_that_cannot_be_asked_says_so(vault, monkeypatch):
-	record_layout(vault, 'r')
-	def refuse(*args, **kwargs):
-		raise sqlite3.OperationalError('disk I/O error')
-	monkeypatch.setattr(rv.sqlite3, 'connect', refuse)
-	stream = io.StringIO()
-	assert rv.read_vault_layout_for_command(vault, stream) is None
-	assert 'cannot be read' in stream.getvalue()
+	# a vault that lost its database (and has no staging folder) reads as design R by its forward links since round 0.56
+	assert rv.vault_reading(vault).backward is False
 
 
 def test_resolve_keeps_its_kinds_on_design_r(vault):
@@ -377,8 +324,11 @@ def test_read_walked_reads_the_landing(vault):
 
 
 def test_the_layout_a_pass_reads_is_the_vaults(vault):
+	# a vault of 0.54 (no database, no staging folder, chain links) is refused since round 0.56; recorded as R, its chain-form links are a user's
 	chain_vault(vault)
-	assert read_text(vault, 3, 'a/x', rv.vault_reading(vault)) == 'held'
+	with pytest.raises(rv.CommandError) as refused:
+		rv.vault_reading(vault)
+	assert 'not on design R' in refused.value.message
 	record_layout(vault, 'r')
 	assert read_text(vault, 3, 'a/x', rv.vault_reading(vault)) == 'symlink'
 
@@ -510,3 +460,159 @@ def test_a_real_batch_vault_walks_as_the_oracle_reads(tmp_path):
 			if walked.kind == 'folder':
 				pending.extend(f'{rel}/{entry}' for entry in os.listdir(walked.path))
 	assert checked > 100
+
+
+# ---- round 0.56 (spec sections 1.1 and 19): the commands read the layout once, refuse a vault this release does not read, and never
+# wait or print a note
+
+def command(job, capsys, *argv):
+	'''history or restore of job as typed: (exit status, stdout, stderr).'''
+	capsys.readouterr()
+	code = rv.run_command([*argv, '--rule', job.rule_path, '--state_dir', os.path.join(job.root, 'state')])
+	out = capsys.readouterr()
+	return code, out.out, out.err
+
+
+def test_history_and_restore_refuse_a_054_vault_and_read_a_lost_staging_r_vault(job, capsys, tmp_path, monkeypatch):
+	# FAILS: 68ffb80 reads T1's vault backward, by its chain link's text (history exits 0). T5: history and restore of T1's vault exit 1 with the
+	# refusal and write nothing; a vault on R that lost its database and staging is read by its links, with nothing written; a walk or a staging
+	# look that fails is the commands' 'cannot be read' line, exit 1, no traceback; a folder removed during the walk reads as missing
+	rel, version = hand_made_054(job)
+	write_rule(job)
+	before = untouched(job.job_vault)
+	refusal = f'The vault {job.job_vault} is not read by this release: {not_on_r(job.job_vault, rel, version)}'
+	code, out, err = command(job, capsys, 'history', os.path.join(job.monitor, rel))
+	assert (code, err.splitlines()) == (rv.EXIT_COMMAND_FAILED, [refusal])
+	dest = tmp_path / 'out'
+	dest.mkdir()
+	code, out, err = command(job, capsys, 'restore', os.path.join(job.monitor, rel), str(dest), '--version', '1')
+	assert (code, err.splitlines()) == (rv.EXIT_COMMAND_FAILED, [refusal])
+	assert os.listdir(dest) == [] and untouched(job.job_vault) == before
+	# on R, its database and staging lost: V0 holds a/ for real (its x.txt changed in V1) and forwards b.txt, so the walk lists V0/a first
+	r_job = create_job(str(tmp_path / 'r'))
+	seed_monitor(r_job, {'a/x.txt': 'x1', 'b.txt': 'b'})
+	run_backup(r_job)
+	seed_monitor(r_job, {'a/x.txt': 'x2'})
+	run_backup(r_job, OrderedDict([event_entry(r_job, 'a/x.txt', 'modify')]))
+	write_rule(r_job)
+	vault = r_job.job_vault
+	for name in (rv.MANIFEST_FILE_NAME, rv.MANIFEST_FILE_NAME + '-journal'):
+		os.remove(os.path.join(vault, name))
+	staging = rv.staging_path(vault)
+	shutil.rmtree(staging)
+	held = os.path.join(rv.list_versions(vault)[0].path, 'a')
+	assert os.path.isdir(held) and not os.path.islink(held)
+	before = untouched(vault)
+	path = os.path.join(r_job.monitor, 'a/x.txt')
+	code, out, err = command(r_job, capsys, 'history', path)
+	assert (code, err) == (0, '') and out
+	dest = tmp_path / 'r_out'
+	dest.mkdir()
+	code, out, err = command(r_job, capsys, 'restore', path, str(dest), '--version', '0')
+	assert (code, err) == (0, '')
+	with open(dest / 'x.txt') as f:
+		assert f.read() == 'x1'
+	assert untouched(vault) == before
+	# a staging look or a listing of the walk that fails: the commands' own line, no traceback
+	for name, failing in (('lstat', staging), ('scandir', held)):
+		calls = []
+		with monkeypatch.context() as patched:
+			failing_at(patched, name, failing, calls=calls)
+			code, out, err = command(r_job, capsys, 'history', path)
+		assert calls
+		assert (code, err.splitlines()) == (rv.EXIT_COMMAND_FAILED, [f'The vault {vault} cannot be read: cannot read {failing} to tell the layout of {vault}: {os.strerror(errno.EIO)}'])
+	# a folder removed during the walk is passed over as missing: the next entry's forward link answers
+	calls = []
+	with monkeypatch.context() as patched:
+		failing_at(patched, 'scandir', held, errno.ENOENT, calls=calls)
+		code, out, err = command(r_job, capsys, 'history', path)
+	assert calls and (code, err) == (0, '')
+	assert untouched(vault) == before
+
+
+# a writer killed in its transaction once its cache spilled: SQLite synced the journal, its header's magic written, and wrote pages into the
+# database, so the journal left is hot (a journal never synced has a zeroed header, which no reader rolls back)
+KILLED_WRITER = '''
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+conn.execute('PRAGMA journal_mode = TRUNCATE')
+conn.execute('PRAGMA cache_size = 2')
+conn.execute('BEGIN IMMEDIATE')
+conn.execute('CREATE TABLE ballast(data BLOB)')
+for _ in range(64):
+	conn.execute('INSERT INTO ballast VALUES (?)', (os.urandom(4096),))
+os._exit(9)
+'''
+# the first bytes of a rollback journal's header once it is synced
+JOURNAL_MAGIC = bytes.fromhex('d9d505f920a163d7')
+
+
+@pytest.mark.parametrize('case', ['unread', 'locked', 'none', 'malformed', 'hot journal'])
+def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, case, tmp_path, monkeypatch, capsys):
+	# FAILS: 68ffb80 prints its note for a database it cannot read (an error, a hot journal) and waits on a locked one, and with no database, or
+	# one that is no database, reads the vault by its links' text either way (backward), a 0.54 vault's chain links followed. T6, from 0.55.9's test_a_manifest_that_cannot_be_asked_says_so: a database that cannot be
+	# read now (an error, a lock held by another connection, none, a file that is no database, a hot journal a killed writer left) counts as no
+	# layout: the vault is judged by staging and links, with no note and no wait; a vault with T1's chain links and no staging is refused, the
+	# text saying its database gives no layout. The command's read opens the database read-only: the hot journal is still there after it. The
+	# lock's holder lets go from a threading.Timer(1.0, ...), as 0.55.9's tests/test_user_links.py lock_manifest() test did (ten of 0.55.9's 0.1 s
+	# tries, RESTORE_WAIT_SECONDS), so the run on 0.55.9 ends with its wait line and never hangs
+	forward_chain(vault, 1, 3, {'a/x': 'held'})
+	chained = str(tmp_path / 'chained')
+	os.mkdir(chained)
+	chain_vault(chained)
+	timers = []
+	for job_vault in (vault, chained):
+		database = os.path.join(job_vault, rv.MANIFEST_FILE_NAME)
+		if case == 'malformed':
+			with open(database, 'w') as f:
+				f.write('not a database, and long enough to be read as one' * 40)
+		elif case != 'none':
+			# R's records its layout; the 0.54 vault's records none, so a read that gets through after all judges it alike
+			if job_vault == vault:
+				record_layout(job_vault, 'r')
+			else:
+				rv.VaultManifest(job_vault).close()
+		if case == 'locked':
+			holder = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
+			holder.execute('BEGIN EXCLUSIVE')
+			timers.append(threading.Timer(1.0, holder.close))
+			timers[-1].start()
+	journal = os.path.join(vault, rv.MANIFEST_FILE_NAME + '-journal')
+	if case == 'hot journal':
+		subprocess.run([sys.executable, '-c', KILLED_WRITER, os.path.join(vault, rv.MANIFEST_FILE_NAME)])
+		with open(journal, 'rb') as f:
+			hot = f.read()
+		assert hot.startswith(JOURNAL_MAGIC), 'the killed writer left no hot journal'
+	calls = []
+	if case == 'unread':
+		def refuse(*args, **kwargs):
+			calls.append(args)
+			raise sqlite3.OperationalError('disk I/O error')
+		monkeypatch.setattr(rv.sqlite3, 'connect', refuse)
+	staging = rv.staging_path(vault)
+	try:
+		os.mkdir(staging)
+		capsys.readouterr()
+		reading = rv.vault_reading(vault)
+		err = capsys.readouterr().err
+		assert 'Note:' not in err and 'Waiting' not in err, err
+		assert reading.backward is False
+		os.rmdir(staging)
+		assert rv.vault_reading(vault).backward is False
+		with pytest.raises(rv.CommandError) as refused:
+			rv.vault_reading(chained)
+		# the commands' one read, which never waits or prints: no layout and no conversion begun
+		layout = rv.read_vault_layout_for_command(vault)
+	finally:
+		for timer in timers:
+			timer.join()
+	assert refused.value.code == rv.EXIT_COMMAND_FAILED and 'gives no layout' in refused.value.message
+	assert layout == (None, False)
+	assert capsys.readouterr().err == ''
+	# nothing made: no staging, and the journal as the killed writer left it
+	assert not os.path.lexists(staging) and not os.path.lexists(rv.staging_path(chained))
+	if case == 'hot journal':
+		with open(journal, 'rb') as f:
+			assert f.read() == hot
+	if case == 'unread':
+		assert calls

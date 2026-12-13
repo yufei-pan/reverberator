@@ -5,10 +5,12 @@ lost manifest must never bring the 0.54 rules down on it.
 '''
 import errno
 import fcntl
+import json
 import os
 import re
 import shutil
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -20,6 +22,7 @@ import reverberator as rv
 from tests.crash_batches import backup_events, build_base, OPTIONS, put_text
 from tests.harness import create_job, event_entry, run_backup, seed_monitor, write_committed_version, write_incomplete_version
 from tests.vault_oracle import check_vault, compared, read_view, snapshot_tree, version_number
+from tests.vaults import FORWARD, Link, version_name, write_version
 
 pytestmark = pytest.mark.unit
 
@@ -904,27 +907,23 @@ def test_a_recorded_layout_with_staging_gone_keeps_its_tree(r_job):
 	assert rv.get_vault_info(r_job.job_vault).tree == tree
 
 
-def test_a_vault_with_no_staging_and_no_layout_gets_the_054_rules(job, monkeypatch):
+@pytest.mark.parametrize('database', ['none', 'unreadable'])
+def test_a_vault_with_no_staging_and_no_layout_is_read_as_r_by_its_links(job, capsys, database):
+	# round 0.56 (spec 1.1), from 0.55.9's two tests that gave such a vault the 0.54 rules, which removed the orphan: with no database, or one
+	# that is no database, and no staging, a vault whose versions hold no link reads alike on both designs, so as R: staging made again with
+	# its WARNING and the R scan, which keeps the orphan after the newest version, holding a real entry, as a cut batch's tree
 	write_committed_version(job, 0, {'f': 'x'})
 	orphan = write_incomplete_version(job, 1, {'f': 'y'})
-	def never(*args):
-		raise AssertionError('the R scan ran')
-	monkeypatch.setattr(rv, 'read_job_vault_r', never)
+	if database == 'unreadable':
+		with open(os.path.join(job.job_vault, MANIFEST), 'wb') as f:
+			f.write(b'this is no database' * 200)
+	capsys.readouterr()
 	info = rv.get_vault_info(job.job_vault)
-	assert list(info.vault_info_dict) == [0]
-	assert not os.path.lexists(orphan)
-	# nothing is created to find that out
-	assert not os.path.lexists(os.path.join(job.job_vault, MANIFEST))
-	assert not os.path.lexists(os.path.join(job.job_vault, rv.STAGING_NAME))
-
-
-def test_an_unreadable_manifest_with_no_staging_gets_the_054_rules(job):
-	write_committed_version(job, 0, {'f': 'x'})
-	orphan = write_incomplete_version(job, 1, {'f': 'y'})
-	with open(os.path.join(job.job_vault, MANIFEST), 'wb') as f:
-		f.write(b'this is no database' * 200)
-	rv.get_vault_info(job.job_vault)
-	assert not os.path.lexists(orphan)
+	assert list(info.vault_info_dict) == [0] and info.tree == orphan
+	assert os.path.isdir(orphan)
+	assert os.path.isdir(os.path.join(job.job_vault, rv.STAGING_NAME))
+	out = capsys.readouterr()
+	assert (out.out + out.err).count(read_by_links(job.job_vault)) == 1
 
 
 def test_a_manifest_that_cannot_be_asked_removes_nothing(job):
@@ -1009,75 +1008,6 @@ def test_a_vault_started_over_by_hand_goes_on_as_new(r_job):
 	assert os.path.isdir(folder_of(r_job, 0)) and recorded_version_of(r_job) == os.path.basename(folder_of(r_job, 0))
 
 
-def test_a_vault_started_over_with_a_conversion_begun_goes_on_as_new(r_job):
-	build_base(r_job, **KEPT)
-	manifest = opened_manifest(r_job)
-	manifest.begin()
-	manifest.conn.execute("DELETE FROM meta WHERE key = 'layout'")
-	manifest.begin_migration({})
-	manifest.commit()
-	assert manifest.conversion_unfinished()
-	manifest.close()
-	start_over(r_job)
-	assert dict(rv.get_vault_info(r_job.job_vault).vault_info_dict) == {}
-	run_backup(r_job)
-	assert os.path.isdir(folder_of(r_job, 0))
-	manifest = opened_manifest(r_job)
-	try:
-		assert not manifest.conversion_unfinished()
-	finally:
-		manifest.close()
-
-
-def test_a_conversion_begun_with_no_staging_and_no_version_runs_v0(r_job):
-	# the cut between begin_migration()'s commit and the making of staging, then the versions removed: V0 is the way on
-	build_base(r_job, **KEPT)
-	manifest = opened_manifest(r_job)
-	manifest.begin()
-	manifest.conn.execute("DELETE FROM meta WHERE key = 'layout'")
-	manifest.begin_migration({})
-	manifest.commit()
-	manifest.close()
-	start_over(r_job)
-	shutil.rmtree(rv.staging_path(r_job.job_vault))
-	assert dict(rv.get_vault_info(r_job.job_vault).vault_info_dict) == {}
-	run_backup(r_job)
-	assert os.path.isdir(folder_of(r_job, 0))
-	manifest = opened_manifest(r_job)
-	try:
-		assert manifest.layout() == 'r' and not manifest.conversion_unfinished()
-	finally:
-		manifest.close()
-
-
-@pytest.mark.parametrize('scanned_first', [True, False], ids=['scan_then_backup', 'backup_scans'])
-def test_a_conversion_begun_with_no_staging_and_only_an_orphan_version_folder_runs_v0(r_job, scanned_first):
-	# a folder of the version after the recorded one, with no list, where the conversion had begun: the 0.54 scan clears it, and the next attempt is V0 and ends the conversion
-	build_base(r_job, **KEPT)
-	manifest = opened_manifest(r_job)
-	manifest.begin()
-	manifest.conn.execute("DELETE FROM meta WHERE key = 'layout'")
-	manifest.begin_migration({})
-	manifest.commit()
-	manifest.close()
-	start_over(r_job)
-	shutil.rmtree(rv.staging_path(r_job.job_vault))
-	orphan = os.path.join(r_job.job_vault, 'V3--2026-11-06_04-58-06_-0800')
-	os.mkdir(orphan)
-	with open(os.path.join(orphan, 'half'), 'w') as f:
-		f.write('half a copy')
-	if scanned_first:
-		assert dict(rv.get_vault_info(r_job.job_vault).vault_info_dict) == {}
-		assert not os.path.lexists(orphan)
-	run_backup(r_job)
-	assert os.path.isdir(folder_of(r_job, 0))
-	manifest = opened_manifest(r_job)
-	try:
-		assert manifest.layout() == 'r' and not manifest.conversion_unfinished()
-	finally:
-		manifest.close()
-
-
 def test_a_vault_shown_empty_by_a_missing_disk_is_still_refused(r_job, fake_pool, monkeypatch):
 	build_base(r_job, **KEPT)
 	start_over(r_job)
@@ -1107,6 +1037,350 @@ def test_a_batch_on_a_vault_with_no_layout_leaves_it_to_the_migration(r_job):
 	assert manifest.layout() is None and rv.vault_layout(r_job.job_vault, manifest) == 'converting'
 	manifest.close()
 	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+# ---- round 0.56 (spec section 1.1): a vault 0.55.9 would convert is refused before any write, and a vault that lost its database
+# and its staging folder is read as design R by its links
+
+# the way out each refusal ends with, verbatim from the spec's texts
+WAY_OUT = ('Nothing in the vault is changed. Run reverberator 0.55.9 (with every disk of the pool listed, on a mergerfs pool) until the job '
+	'backs up, then this release')
+OLDER, NEWER, NEWEST = '2021-01-01_00-00-00_-0800', '2021-01-02_00-00-00_-0800', '2021-01-03_00-00-00_-0800'
+
+
+def not_ended(job_vault):
+	'''The refusal of a vault whose database records a conversion from 0.54 begun and not ended (the spec's first text).'''
+	return (f'conversion from 0.54 not ended: the vault database of {job_vault} records a conversion from 0.54 begun and not ended, which '
+		f'this release no longer does. {WAY_OUT}')
+
+
+def leftover_in_staging(job_vault, name):
+	'''The refusal of a vault whose staging holds name, which a cut conversion leaves, and whose database records no layout (the second text).'''
+	return (f'conversion from 0.54 not ended: the staging folder of {job_vault} holds {name}, which a conversion from 0.54 leaves, and the '
+		f'vault database records no layout; this release no longer finishes a conversion. {WAY_OUT}')
+
+
+def not_on_r(job_vault, rel, version):
+	'''The refusal of a vault whose versions link as 0.54 links them, rel in version leading to the version before (the third text).'''
+	return (f'not on design R: {job_vault} holds versions linked as 0.54 links them ({rel} in {version} leads to the version before), its '
+		f'vault database gives no layout and it has no .reverberator_staging folder: this release does not read or convert 0.54 vaults. {WAY_OUT}')
+
+
+def read_by_links(job_vault, pooled=False):
+	'''The WARNING of a vault read as design R by its links, its staging folder made again.'''
+	line = (f'{job_vault} holds versions, but its vault database records no layout and its staging folder is gone: read as design R by its '
+		'links, staging made again')
+	return line + ("; on a mergerfs pool a disk out of the pool's list can hide the database, and a new one is made meanwhile" if pooled else '')
+
+
+def chain_text(rel, number):
+	'''The text of 0.54's chain link at rel of the version numbered number, to the same rel in the version before (tests/vaults.py's names).'''
+	return '../' * (rel.count('/') + 1) + f'{version_name(number - 1)}/{rel}'
+
+
+def hand_made_054(job, schema=None):
+	'''
+	A vault of 0.54 of two versions, made by hand as 0.54.1 leaves one: V0 holds the copies; V1 its changed b.txt and, for its unchanged
+	a/x.txt, a chain link back to V0's; their change lists and current_version; no staging folder; no vault database, or with schema one
+	written by SQL as 0.54.1 has it (its meta table and the entries with copy_version, no layout and no conversion begun). Nothing of
+	tests/legacy054.py. (rel, version folder name) of V1's chain link.
+	'''
+	v0 = write_committed_version(job, 0, {'a/x.txt': 'x', 'b.txt': 'b0'}, timestamp=OLDER, current=False)
+	v1 = write_committed_version(job, 1, {'a/': None, 'b.txt': 'b1'}, timestamp=NEWER)
+	os.symlink(f'../../{os.path.basename(v0)}/a/x.txt', os.path.join(v1, 'a/x.txt'))
+	if schema is not None:
+		conn = sqlite3.connect(os.path.join(job.job_vault, MANIFEST))
+		try:
+			conn.execute('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
+			conn.execute(f'CREATE TABLE entries({rv.VaultManifest.SCHEMA_1_COLUMNS}, copy_version INTEGER) WITHOUT ROWID')
+			conn.execute("INSERT INTO meta VALUES ('schema', ?)", (schema,))
+			conn.commit()
+		finally:
+			conn.close()
+	return 'a/x.txt', os.path.basename(v1)
+
+
+def untouched(top):
+	'''
+	{rel: (mode, inode, links, size, mtime, ctime, a link's text or a file's bytes)} of top ('') and everything under it: what a door that
+	writes nothing leaves as it was (the access time aside, which a read moves).
+	'''
+	found = {}
+	pending = ['']
+	while pending:
+		rel = pending.pop()
+		path = os.path.join(top, rel) if rel else top
+		st = os.lstat(path)
+		content = None
+		if stat.S_ISLNK(st.st_mode):
+			content = os.readlink(path)
+		elif stat.S_ISREG(st.st_mode):
+			with open(path, 'rb') as f:
+				content = f.read()
+		found[rel] = (st.st_mode, st.st_ino, st.st_nlink, st.st_size, st.st_mtime_ns, st.st_ctime_ns, content)
+		if stat.S_ISDIR(st.st_mode):
+			pending.extend(os.path.join(rel, name) for name in os.listdir(path))
+	return found
+
+
+def conversion_begun_by_sql(job_vault, migrated):
+	'''A vault database recording a conversion from 0.54 begun (its migrated key, migrated as JSON) and no layout, written by SQL.'''
+	conn = sqlite3.connect(os.path.join(job_vault, MANIFEST))
+	try:
+		conn.execute('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
+		conn.execute("INSERT INTO meta VALUES ('schema', '3')")
+		conn.execute("INSERT INTO meta VALUES ('migrated', ?)", (json.dumps(migrated),))
+		conn.commit()
+	finally:
+		conn.close()
+
+
+@pytest.mark.parametrize('schema', [None, '2'], ids=['no database', 'schema 2'])
+def test_a_054_vault_is_refused_with_its_text_and_nothing_changes(job, capsys, schema):
+	# FAILS: on 68ffb80 get_vault_info() answers the listing (its backuper then converts: 'Converting') and do_backup() raises 'is on 0.54: no
+	# backup runs until it is converted', neither the third text. T1: both doors refuse with it before anything is made or opened (a
+	# VaultScanError, its FAILED line's reason, not permanent: the next attempt reads the vault again), every entry and the database's bytes
+	# as before, no staging made
+	rel, version = hand_made_054(job, schema)
+	seed_monitor(job, {'a/x.txt': 'x', 'b.txt': 'b2'})
+	before = untouched(job.job_vault)
+	text = not_on_r(job.job_vault, rel, version)
+	capsys.readouterr()
+	with pytest.raises(rv.VaultScanError) as scanned:
+		rv.get_vault_info(job.job_vault)
+	assert scanned.value.reason == text and not scanned.value.permanent
+	out = capsys.readouterr()
+	assert f'Cannot read the vault, nothing in it is removed: {text}' in out.out + out.err
+	with pytest.raises(rv.VaultScanError) as backed_up:
+		run_backup(job)
+	assert backed_up.value.reason == text and not backed_up.value.permanent
+	assert untouched(job.job_vault) == before
+	assert not os.path.lexists(rv.staging_path(job.job_vault))
+
+
+T2_REFUSED = ('migrated, staging there', 'migrated, no staging', 'migrated []', 'cut in materialize_version', 'old', 'm', 'n')
+
+
+@pytest.mark.parametrize('case', [*T2_REFUSED, 'staging, no migrated', 'staging, no version folder'])
+def test_a_conversion_not_ended_is_refused(job, capsys, case):
+	# FAILS: (each refused case) 68ffb80 goes on with the conversion: its scan reads a vault with staging as one 'converting', by the R rules,
+	# whose empty_staging() removes a cut conversion's old, m or n and remove_stale_change_lists() the cut version's list (here, the oldest of
+	# several cut), and a vault with no staging by the 0.54 rules; the two pins (staging, nothing else) pass on both. T2: the migrated key
+	# (written by SQL, as begin_migration() goes with P2), even holding [], refuses before staging or the versions are looked at, the cut in
+	# materialize_version() with its one version moved into staging as old (no version folder) among them; with no migrated and no layout,
+	# staging alone reads as R, but a leftover of a cut conversion in it (old, m or n) refuses with the second text naming it
+	vault = job.job_vault
+	staging = rv.staging_path(vault)
+	if case == 'staging, no version folder':
+		os.makedirs(vault)
+	else:
+		v0 = write_committed_version(job, 0, {'a/x.txt': 'x0', 'b.txt': 'b'}, timestamp=OLDER)
+	if case in ('old', 'm', 'n'):
+		write_committed_version(job, 1, {'a/x.txt': 'x1', 'b.txt': 'b'}, timestamp=NEWER)
+		write_committed_version(job, 2, {'a/x.txt': 'x2', 'b.txt': 'b'}, timestamp=NEWEST)
+	if case != 'migrated, no staging':
+		os.mkdir(staging)
+	if case.startswith('migrated'):
+		conversion_begun_by_sql(vault, [] if case == 'migrated []' else [os.path.basename(v0)])
+	elif case == 'cut in materialize_version':
+		# its one version moved out of the version folder's place into staging, the converted tree not yet built: no version folder
+		conversion_begun_by_sql(vault, [])
+		os.rename(v0, os.path.join(staging, 'old'))
+	elif case in ('old', 'n'):
+		# the oldest of three cut: its tree moved out of the version, the converted one not yet in (or ready, n)
+		os.rename(v0, os.path.join(staging, case))
+	elif case == 'm':
+		shutil.copytree(v0, os.path.join(staging, 'm'), symlinks=True)
+	if case not in T2_REFUSED:
+		info = rv.get_vault_info(vault)
+		assert list(info.vault_info_dict) == ([] if case == 'staging, no version folder' else [0])
+		return
+	before = untouched(vault)
+	text = not_ended(vault) if case.startswith('migrated') or case == 'cut in materialize_version' else leftover_in_staging(vault, case)
+	capsys.readouterr()
+	with pytest.raises(rv.VaultScanError) as scanned:
+		rv.get_vault_info(vault)
+	assert scanned.value.reason == text and not scanned.value.permanent
+	out = capsys.readouterr()
+	assert f'Cannot read the vault, nothing in it is removed: {text}' in out.out + out.err
+	with pytest.raises(rv.VaultScanError) as backed_up:
+		run_backup(job)
+	assert backed_up.value.reason == text
+	assert untouched(vault) == before
+
+
+def test_a_lost_database_and_staging_with_a_cut_tree_is_read_as_r_and_rolled_forward(job, capsys, root_records):
+	# FAILS: 68ffb80 reads a vault with no layout and no staging by the 0.54 rules, which remove the cut batch's tree, the newest version's only
+	# real copy, as an orphan (4 entries read wrong, d60p2-probe). T4: the cut made by hand, the hand-over run and then the database and staging
+	# removed (no kill): read as R by the versions' forward links, staging made again with one WARNING, the tree kept and rolled forward, every
+	# version reading right. Through get_vault_info() and do_backup(), as the backuper's start still converts until P2's removal. Three
+	# versions of its own, as build_base() chowns a file, which the container's uid cannot
+	seed_monitor(job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+	expected = {0: snapshot_tree(job.monitor)}
+	run_backup(job)
+	for number, rel in ((1, 'a/x.txt'), (2, 'b/y.txt')):
+		put_text(job.monitor, rel, f'changed in {number}')
+		expected[number] = snapshot_tree(job.monitor)
+		run_backup(job, OrderedDict([event_entry(job, rel, 'modify')]))
+	writer, manifest = handed_over(job)
+	manifest.close()
+	lose_manifest(job)
+	shutil.rmtree(rv.staging_path(job.job_vault))
+	capsys.readouterr()
+	info = rv.get_vault_info(job.job_vault)
+	assert info.tree == writer.tree and list(info.vault_info_dict) == [0, 1, 2]
+	assert os.path.isdir(rv.staging_path(job.job_vault))
+	out = capsys.readouterr()
+	assert (out.out + out.err).count(read_by_links(job.job_vault)) == 1
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info,
+		matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
+	manifest.close()
+	assert committed is True
+	assert check_vault(job.job_vault, {**expected, 3: expected[2]}, set()) == []
+
+
+class Listed:
+	'''What os.scandir() gives, holding entries in the order given: an iterator and a context manager.'''
+	def __init__(self, entries):
+		self.entries = iter(entries)
+
+	def __iter__(self):
+		return self.entries
+
+	def __next__(self):
+		return next(self.entries)
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *args):
+		return False
+
+	def close(self):
+		pass
+
+
+def listed_backward(monkeypatch, calls):
+	'''os.scandir giving each folder's entries in reverse order of their names, wrapping the scandir current here; each path in calls.'''
+	real = os.scandir
+	def scandir(path='.'):
+		calls.append(os.fspath(path))
+		with real(path) as entries:
+			return Listed(sorted(entries, key=lambda entry: entry.name, reverse=True))
+	monkeypatch.setattr(rv.os, 'scandir', scandir)
+
+
+def failing_at(monkeypatch, name, path, err=errno.EIO, calls=None):
+	'''os.<name> raising err for path, wrapping the function current here; each such call in calls.'''
+	real = getattr(os, name)
+	def failing(target, *args, **kwargs):
+		if os.fspath(target) == path:
+			if calls is not None:
+				calls.append(path)
+			raise OSError(err, os.strerror(err), path)
+		return real(target, *args, **kwargs)
+	monkeypatch.setattr(rv.os, name, failing)
+
+
+T10_CASES = ('one version', 'a newer version first', 'own, two away, then chain', 'R first beside chain', 'chain first beside R',
+	'oldest first meets chain', 'three folders down', 'scandir EIO', 'lstat EIO', 'readlink EIO', 'pool, read as R', 'pool, refused',
+	'command writes nothing', 'no version folder')
+
+
+@pytest.mark.parametrize('case', T10_CASES)
+def test_the_walk_reads_links_in_sorted_order_and_the_first_link_decides(tmp_path, case, monkeypatch, capsys, request):
+	# FAILS: no layout_refusal() on 68ffb80 (read as rv.<name>). T10, layout_refusal() asked directly of hand-written vaults (tests/vaults.py):
+	# a vault of one version and no link, or whose first link names the version after, reads as R; links naming their own folder or a version
+	# two away are passed over; each folder's entries are read in sorted order, whatever order the listing gives, and the first link of either
+	# form decides, the oldest-first walk meeting a kept chain-form link first refusing (the spec's Not an issue ruling, pinned); the walk goes
+	# into every folder, depth-first; a listing, lstat or readlink that fails raises VaultScanError, never a read as R; on a pool a disk
+	# leaving during the walk is PoolNotReady from check_vault_layout() on either answer, with nothing made; a command's call writes nothing,
+	# and the daemon's check makes staging again only on make_staging
+	vault = str(tmp_path / 'job')
+	os.mkdir(vault)
+	if case.startswith('pool'):
+		fake_pool = request.getfixturevalue('fake_pool')
+		pool = str(tmp_path / 'pool')
+		_, b = fake_pool.add(pool, ['a', 'b'])
+		vault = os.path.join(pool, 'job')
+		os.mkdir(vault)
+	if case == 'one version':
+		write_version(vault, 3, {'a/x': 'x', 'b': 'b'})
+		assert rv.layout_refusal(vault, None, False) == (None, True)
+	elif case in ('a newer version first', 'command writes nothing'):
+		write_version(vault, 1, {'a/': None, 'a/x': FORWARD, 'b': 'kept'})
+		write_version(vault, 2, {'a/x': 'x'})
+		before = untouched(vault)
+		assert rv.layout_refusal(vault, None, False, command=case == 'command writes nothing') == (None, True)
+		assert untouched(vault) == before
+		if case == 'a newer version first':
+			capsys.readouterr()
+			rv.check_vault_layout(vault)
+			assert os.path.isdir(rv.staging_path(vault))
+			out = capsys.readouterr()
+			assert (out.out + out.err).count(read_by_links(vault)) == 1 and 'staging made again' in out.out + out.err
+	elif case == 'own, two away, then chain':
+		write_version(vault, 2, {'a': Link(f'../{version_name(2)}/a'), 'b': Link(f'../{version_name(4)}/b'), 'c': Link(f'../{version_name(0)}/c'),
+			'd': Link(chain_text('d', 2)), 'e': FORWARD})
+		write_version(vault, 3, {'e': 'e'})
+		assert rv.layout_refusal(vault, None, False) == (not_on_r(vault, 'd', version_name(2)), False)
+	elif case in ('R first beside chain', 'chain first beside R'):
+		forward, chain = ('a', 'b') if case == 'R first beside chain' else ('b', 'a')
+		write_version(vault, 1, {forward: FORWARD, chain: Link(chain_text(chain, 1))})
+		write_version(vault, 2, {forward: 'x'})
+		wanted = (None, True) if forward == 'a' else (not_on_r(vault, chain, version_name(1)), False)
+		assert rv.layout_refusal(vault, None, False) == wanted
+		calls = []
+		listed_backward(monkeypatch, calls)
+		assert rv.layout_refusal(vault, None, False) == wanted
+		assert os.path.join(vault, version_name(1)) in calls
+	elif case == 'oldest first meets chain':
+		# a vault converted from 0.54 that lost its database and staging, its oldest kept version holding a chain-form link the conversion kept
+		write_version(vault, 1, {'a/': None, 'a/u': Link(chain_text('a/u', 1)), 'b': FORWARD})
+		write_version(vault, 2, {'b': 'b'})
+		assert rv.layout_refusal(vault, None, False) == (not_on_r(vault, 'a/u', version_name(1)), False)
+	elif case == 'three folders down':
+		# the top level holds folders only, in every version: no link shows there
+		write_version(vault, 1, {'a/b/c/x': Link(chain_text('a/b/c/x', 1)), 'z/': None})
+		write_version(vault, 2, {'a/b/c/x': 'x', 'z/': None})
+		assert rv.layout_refusal(vault, None, False) == (not_on_r(vault, 'a/b/c/x', version_name(1)), False)
+	elif case.endswith('EIO'):
+		write_version(vault, 1, {'d/': None, 'd/x': FORWARD})
+		write_version(vault, 2, {'d/x': 'x'})
+		path = {'scandir EIO': os.path.join(vault, version_name(1), 'd'), 'lstat EIO': rv.staging_path(vault),
+			'readlink EIO': os.path.join(vault, version_name(1), 'd/x')}[case]
+		calls = []
+		failing_at(monkeypatch, case.partition(' ')[0], path, calls=calls)
+		for command in (False, True):
+			with pytest.raises(rv.VaultScanError) as failed:
+				rv.layout_refusal(vault, None, False, command=command)
+			assert failed.value.reason == f'cannot read {path} to tell the layout of {vault}: {os.strerror(errno.EIO)}'
+		assert calls
+		assert not os.path.lexists(rv.staging_path(vault))
+	elif case.startswith('pool'):
+		if case == 'pool, read as R':
+			write_version(vault, 1, {'a': FORWARD})
+			write_version(vault, 2, {'a': 'x'})
+		else:
+			write_version(vault, 1, {'a': Link(chain_text('a', 1))})
+		real, left = os.readlink, []
+		def readlink(path, *args, **kwargs):
+			if not left:
+				fake_pool.leave(pool, b)
+				left.append(path)
+			return real(path, *args, **kwargs)
+		monkeypatch.setattr(rv.os, 'readlink', readlink)
+		guard = rv.PoolGuard([vault])
+		assert guard.covers(vault)
+		with pytest.raises(rv.PoolNotReady):
+			rv.check_vault_layout(vault, None, guard)
+		assert left
+		assert not os.path.lexists(rv.staging_path(vault))
+	elif case == 'no version folder':
+		os.mkdir(os.path.join(vault, 'other'))
+		assert rv.layout_refusal(vault, None, False) == (None, False)
+		rv.check_vault_layout(vault)
+		assert not os.path.lexists(rv.staging_path(vault))
 
 
 # ---- the pieces

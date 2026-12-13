@@ -347,7 +347,8 @@ def test_an_error_of_the_operation_keeps_the_manifest(job, monkeypatch, message)
 
 @pytest.mark.unit
 def test_a_vault_whose_manifest_cannot_be_opened_says_so_first_and_what_fixes_it(job, monkeypatch):
-	# every open fails: the scan stops at the layout, before any open of the manifest of the backup itself, so the reason is the scan's
+	# every open fails: the scan stops at the layout, before any open of the manifest of the backup itself, so the reason is the scan's.
+	# Since round 0.56 (spec 1.1) it gives no advice to remove the database: the next attempt reads it again
 	seed_monitor(job, {'a.txt': 'hello'})
 	run_backup(job)
 	connect = sqlite3.connect
@@ -366,7 +367,7 @@ def test_a_vault_whose_manifest_cannot_be_opened_says_so_first_and_what_fixes_it
 	reason = control.failure.reason
 	# the error first: a status card cuts the reason at 40 characters
 	assert reason[:40] == 'unable to open database file: cannot tel'
-	assert os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME) in reason and 'if it stays, remove' in reason
+	assert reason == f'unable to open database file: cannot tell the layout of {job.job_vault}; the next attempt reads it again'
 
 
 @pytest.mark.unit
@@ -456,9 +457,9 @@ def test_a_fresh_job_vault_past_474_bytes_names_the_sqlite_limit(job, tmp_path):
 		run_backup(far)
 	assert failed.value.reason == too_long(far.job_vault, 505, 'unable to open database file')
 	assert not failed.value.permanent and 'remove' not in failed.value.reason
-	# no database was made, so history and restore read none and print no layout note (README's "prints none": state 'read' says nothing)
+	# no database was made, so history and restore read none, and print nothing of it
 	assert not os.path.lexists(os.path.join(far.job_vault, rv.MANIFEST_FILE_NAME))
-	assert rv.read_command_layout(far.job_vault, 0) == (None, 'read')
+	assert rv.read_command_layout(far.job_vault) == (None, False)
 	near = named(100)
 	os.rename(far.vault, near.vault)
 	assert len(os.fsencode(near.job_vault)) == 474

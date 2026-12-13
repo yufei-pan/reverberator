@@ -37,9 +37,12 @@ def versions_of(job):
 	return rv.list_versions(job.job_vault)
 
 
-@pytest.fixture(params=['r', pytest.param('0.54', marks=pytest.mark.on_054)])
+@pytest.fixture(params=['r'])
 def either_layout(request):
-	'''A reader's rule on both layouts: on R a version leads forward, on a vault not yet migrated (spec 4.3) backward.'''
+	'''
+	A reader's rule on design R, where a version leads forward. A vault not yet migrated, which led backward (spec 4.3), is refused since
+	round 0.56 (layout_refusal()), and the readers walk forward alone: the branches below for it go with the 0.54 reader.
+	'''
 	return request.param
 
 
@@ -198,18 +201,6 @@ def test_resolve_referenced_link_for_a_monitored_path_kept_as_typed(job, typed):
 	assert got.kind == 'referenced'
 
 
-def test_resolve_chain_longer_than_the_kernel_limit(job):
-	# V1..V45 each link to the one below, as the daemon writes them: more than the 40 links the kernel follows
-	v0 = write_committed_version(job, 0, {'a/x': 'x'}, timestamp='2021-01-01_00-00-00_-0800')
-	previous = v0
-	for n in range(1, 46):
-		folder = write_committed_version(job, n, {'a/': None}, timestamp=f'2021-01-01_00-00-{n:02d}_-0800')
-		os.symlink(f'../../{os.path.basename(previous)}/a/x', os.path.join(folder, 'a/x'))
-		previous = folder
-	got = rv.resolve_version_entry(job.job_vault, previous, 'a/x', job.monitor)
-	assert got.kind == 'file' and got.path == os.path.join(v0, 'a/x')
-
-
 def test_resolve_through_a_user_folder_symlink_is_missing(job):
 	# lib is a user symlink to a folder outside the vault, chained through V1 and V2
 	outside = os.path.join(job.root, 'outside')
@@ -258,17 +249,6 @@ def test_resolve_unreadable_folder_on_the_way(job, monkeypatch, either_layout):
 	monkeypatch.setattr(os, 'lstat', lstat)
 	rv.REAL_VAULT_FOLDERS.clear()
 	assert rv.resolve_version_entry(job.job_vault, far_ends(paths)[0], 'a/x', job.monitor).kind == 'unreadable'
-
-
-@pytest.mark.on_054
-def test_resolve_link_broken_by_an_old_move(job):
-	# the text of a link from another folder depth, which older daemons left in place after a move
-	paths = three_versions(job)
-	link = os.path.join(paths[2], 'a/x')
-	os.remove(link)
-	os.symlink(f'../../../../{os.path.basename(paths[1])}/a/x', link)
-	got = rv.resolve_version_entry(job.job_vault, paths[2], 'a/x', job.monitor)
-	assert got.kind == 'file' and got.path == os.path.join(paths[0], 'a/x')
 
 
 def test_iter_change_list_round_trips_names(tmp_path):
@@ -358,24 +338,3 @@ def test_unescape_change_list_field_without_an_escape_reads_nothing(monkeypatch)
 	assert rv.unescape_change_list_field('plain name.txt ') == 'plain name.txt '
 
 
-@pytest.mark.on_054
-def test_an_unnumbered_version_follows_its_whole_chain(job, monkeypatch):
-	seed_monitor(job, {'a': 'x', 'k': 'k0'})
-	run_backup(job)
-	for number in (1, 2):
-		with open(f'{job.monitor}/k', 'w') as f:
-			f.write(f'k{number}')
-		run_backup(job, OrderedDict([event_entry(job, 'k', 'modify')]))
-	versions = rv.list_versions(job.job_vault)
-	start, end = far_ends([version.path for version in versions])
-	# a version folder whose name carries no number, as the first look at it sees it (a chain link needs the number, so
-	# only the bound on the hops is in question): two hops back to the real copy
-	real, first = rv.vault_version_number, []
-	def number(name):
-		if name == os.path.basename(start) and not first:
-			first.append(name)
-			return None
-		return real(name)
-	monkeypatch.setattr(rv, 'vault_version_number', number)
-	resolved = rv.resolve_version_entry(job.job_vault, start, 'a', job.monitor)
-	assert first and (resolved.kind, resolved.path) == ('file', os.path.join(end, 'a'))

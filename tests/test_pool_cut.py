@@ -41,10 +41,10 @@ from tests.crash_child import in_child, KillPoints, MUTATING_EVENTS, retry, run_
 from tests.harness import committed_versions, create_job, run_backup, seed_monitor, wait_until, write_rule
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
-from tests.test_migration import cli_differences, expected as views_by_number, folders_of, migrate, plain_links, SMALL
 from tests.test_pool_writer import EPMFS_OPTIONS, MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
+from tests.test_r_scan import read_by_links
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
-from tests.vault_oracle import check_vault, read_view, recorded_design_r, rows_match_vault, sha256_of, snapshot_tree, version_number
+from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, version_number
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')
 
@@ -1208,43 +1208,6 @@ class MixedBatchManifestLost(MixedBatch):
 		return super().again(job, fault, points)
 
 
-class Conversion(Shape):
-	'''A small vault of 0.54 made a plain one, version by version.'''
-	batch = 'conversion'
-
-	def build(self, job, fixture) -> dict:
-		fixture.build(job, SMALL, keep_n_versions=9)
-		return {'views': views_by_number(job), 'times': self.times(job)}
-
-	def times(self, job) -> dict:
-		return {name: os.lstat(os.path.join(job.job_vault, name)).st_mtime_ns for name in folders_of(job).values()}
-
-	def work(self, job, points: CutPoints) -> bool:
-		done = migrate(job)
-		points.finished()
-		return done
-
-	def again(self, job, fault, points=None):
-		return in_child(job, None, lambda: migrate(job), fault, points=points)
-
-	def wrong(self, job) -> tuple:
-		wanted = self.wanted['views']
-		lines = check_vault(job.job_vault, wanted, set()) + cli_differences(job.job_vault, wanted) + view_truth.wrong_lists(job.job_vault)
-		if not recorded_design_r(job.job_vault):
-			lines.append('no layout')
-		if any(plain_links(job).values()):
-			lines.append('a chain link is left')
-		if self.times(job) != self.wanted['times']:
-			lines.append('a version folder has another mtime')
-		return lines, wanted
-
-
-class ForcedConversion(Conversion):
-	"""The conversion on a pool that puts every new entry on its first disk, for the one state placement decides (see the test of it)."""
-	batch = 'forced-conversion'
-	mergerfs_options = MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=ff')
-
-
 def run_uncut(shape: Shape, work: str, cut_fault=None) -> tuple:
 	'''(the steps of the batch with nothing cut, the bytes its images hold at the end).'''
 	job = shape.job_paths()
@@ -1435,12 +1398,7 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 
 # the two batches on two and on three disks; the live jobs run with Only Sync Attributes, section 9's batch without
 SHAPES = {'mixed-2': (MixedBatch, 2), 'mixed-3': (MixedBatch, 3), 'mixed-2-only-sync-attributes': (MixedBatch, 2, {'only_sync_attributes': True}),
-	'mixed-3-only-sync-attributes': (MixedBatch, 3, {'only_sync_attributes': True}), 'conversion-2': (Conversion, 2), 'conversion-3': (Conversion, 3),
-	'mixed-manifest-lost-2': (MixedBatchManifestLost, 2)}
-
-
-# the shape of the test of one state, not swept
-FORCED = {'forced-conversion-2': (ForcedConversion, 2)}
+	'mixed-3-only-sync-attributes': (MixedBatch, 3, {'only_sync_attributes': True}), 'mixed-manifest-lost-2': (MixedBatchManifestLost, 2)}
 
 
 def refuse_under_xdist(environ=os.environ) -> None:
@@ -1464,10 +1422,10 @@ def test_the_gate_fails_under_xdist_and_runs_alone_otherwise(monkeypatch):
 
 def built_shape(name: str, request) -> Shape:
 	refuse_under_xdist()
-	kind, *arguments = {**SHAPES, **FORCED}[name]
+	kind, *arguments = SHAPES[name]
 	made = kind(*arguments)
 	os.makedirs(made.base, exist_ok=True)
-	made.build_template(request.getfixturevalue('v054') if issubclass(kind, Conversion) else None)
+	made.build_template(None)
 	return made
 
 
@@ -1609,8 +1567,7 @@ def skipping(name: str):
 # test after this one pins what is left to the scan without it.
 @pytest.mark.privileged
 @needs_mergerfs
-@pytest.mark.parametrize('name, repair', [('mixed-2', 'remove_shadowed_links'), ('mixed-2', 'put_back_forward_links'), ('mixed-2', 'remove_mixed_names'),
-	('conversion-2', 'finish_conversion_renames')])
+@pytest.mark.parametrize('name, repair', [('mixed-2', 'remove_shadowed_links'), ('mixed-2', 'put_back_forward_links'), ('mixed-2', 'remove_mixed_names')])
 def test_a_skipped_repair_is_caught(name, repair, request):
 	assert caught(name, request, apply_runs if repair == 'remove_mixed_names' else control_runs, f'-control-{repair}', retry_fault=skipping(repair))
 
@@ -1757,155 +1714,9 @@ def test_a_disk_lost_during_the_starts_repair_fails_the_start_and_leaves_every_v
 	assert not found['wrong'], found['wrong'][:3]
 
 
-# --- the one state placement decides ---
-
-FORCED_TRIES = 12
-
-
-def one_forced_try(shape: Shape, rename: int, flushed: int) -> dict:
-	"""
-	A conversion cut right after the version's rename to old, on a pool where every entry of the version's tree built sits on the first disk
-	(d0) and the version's links are on the second (d1): d0 comes back from the flush before the rename, d1 from the flush after it. Gives what was
-	found: the version's names before and after, what the oracle says, and whether the retry committed.
-	"""
-	job = shape.job_paths()
-	work = os.path.join(shape.base, 'work', 'forced')
-	shutil.rmtree(work, ignore_errors=True)
-	os.makedirs(work)
-	found = {}
-	with Pool(shape.root, work, shape.disks, shape.template, shape.mergerfs_options) as pool:
-		d0, d1 = pool.branches
-		rel = os.path.relpath(job.job_vault, pool.vault)
-		pool.stop()
-		name = next(entry for entry in sorted(os.listdir(os.path.join(d0, rel))) if entry.startswith('V2--') and os.path.isdir(os.path.join(d0, rel, entry)))
-		os.makedirs(os.path.join(d1, rel, name, 'd'))
-		for moved in ('a.txt', 'b.txt', 'lnk'):
-			shutil.move(os.path.join(d0, rel, name, moved), os.path.join(d1, rel, name, moved))
-		pool.start()
-		for branch in pool.branches:
-			# moving the entries changed the folders' times
-			os.utime(os.path.join(branch, rel, name), ns=(shape.wanted['times'][name],) * 2)
-			flush_scratch(branch)
-		version = os.path.join(job.job_vault, name)
-		found['before'] = sorted(os.listdir(version))
-		points = CutPoints(job.job_vault, pool, rename, {max(flushed, 2): [d0], rename: [d1]})
-		cut = in_child(job, None, lambda: shape.work(job, points), real_flushes(points), points=points)
-		found['cut'] = cut.killed
-		pool.power_back()
-		again = shape.again(job, real_flushes(), CutPoints(job.job_vault, pool))
-		found['retry'] = (again.committed, again.error)
-		found['after'] = sorted(os.listdir(version)) if os.path.isdir(version) else None
-		found['wrong'] = [line[:110] for line in shape.wrong(job)[0] + pool.broken()][:8]
-	return found
-
-
 @pytest.mark.privileged
 @needs_mergerfs
-def test_a_conversion_cut_after_the_version_moved_keeps_every_name(request):
-	# old on one disk and the version's other part in place on the other must never read as "the tree is in": that depends on where the pool put
-	# the tree built, which the random placement of the other shapes leaves to chance, so it is forced here (spec section 7). Tries are
-	# repeated, as a disk may come back further on than asked, from a checkpoint of its own
-	shape = built_shape('forced-conversion-2', request)
-	trace, _ = steps_of(shape)
-	rename = next(number for number, step in enumerate(trace, 1) if step[0] == 'rename' and len(step) == 3 and step[2].endswith('/' + rv.REPLACED_NAME))
-	flushed = max(position for position in flushes_of(trace) if position < rename)
-	# the flush right before the rename is what the test is about: without it d0 comes back from the one before the tree was built
-	bad = []
-	for number in range(FORCED_TRIES):
-		found = in_worker_result(lambda: one_forced_try(shape, rename, flushed))
-		print(f'forced try {number + 1}: {found}')
-		if found['cut'] is not True or found['retry'] != (True, None) or found['after'] != found['before'] or found['wrong']:
-			bad.append(found)
-	print(f'forced-conversion-2: {len(bad)} of {FORCED_TRIES} tries wrong')
-	assert not bad, f'{len(bad)} of {FORCED_TRIES} tries wrong: {bad[:2]}'
-
-
-# --- the retry cut too (a second cut, in the conversion's repair or its go-on) ---
-
-DOUBLE_RUNS = 400
-DOUBLE_SAMPLE = 8
-
-
-def double_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, retry_fault=None) -> list:
-	"""
-	One run of (K, c_1..c_d, K2, c2_1..c2_d): the first cut as one_run() makes it, then the retry (the scan, its repairs and the go-on of the conversion) cut at its
-	step K2 with each disk at its own c2_i, then a third run, the oracle, and one file of each version read through the commands. What is wrong, as lines.
-	A retry that finishes before K2 is not cut, and is the single-cut run.
-	"""
-	first, second = cuts[:shape.disks], cuts[shape.disks:]
-	kill2, cuts2 = second[0], second[1:]
-	job = shape.job_paths()
-	lines = []
-	with Pool(shape.root, work, shape.disks, shape.template, shape.mergerfs_options) as pool:
-		at = {}
-		for disk, position in zip(pool.branches, first):
-			at.setdefault(position, []).append(disk)
-		points = CutPoints(job.job_vault, pool, kill, at)
-		cut = in_child(job, None, lambda: shape.work(job, points), real_flushes(points), points=points)
-		if not cut.killed:
-			return [f'the first run: {cut.error or "it was not cut"}'] + pool.broken()
-		pool.power_back()
-		at2 = {}
-		for disk, position in zip(pool.branches, cuts2):
-			at2.setdefault(position, []).append(disk)
-		points2 = CutPoints(job.job_vault, pool, kill2, at2)
-		second_run = shape.again(job, real_flushes(points2), points2)
-		if second_run.killed:
-			pool.power_back()
-		third = shape.again(job, real_flushes(), CutPoints(job.job_vault, pool))
-		if third.error is not None or third.committed is not True:
-			lines.append(f'the third run: {third.error or third}')
-		else:
-			lines += judged(shape, job, work, f'{kill} {cuts}')
-		lines += pool.broken()
-		if lines and shape.keep_failed():
-			pool.keep_images(os.path.join(shape.base, 'failed', f'{shape.name}-double-{kill}-{"-".join(map(str, cuts))}'))
-	return lines
-
-
-def double_runs(trace: list, disks: int) -> list:
-	"""
-	Seeded: first cuts from the planned ones with a retry cut anywhere in its first steps or later, and the first cut at the middle rename of the conversion
-	(some disks have it, some do not) with the retry cut at each early step of the repair.
-	"""
-	rng = random.Random(f'double {disks}')
-	planned = planned_runs(trace, disks)
-	runs = []
-	for _ in range(DOUBLE_RUNS):
-		kill2 = rng.randint(1, 40) if rng.random() < 0.6 else rng.randint(41, 120)
-		runs.append((*rng.choice(planned), kill2, *(rng.randint(max(0, kill2 - 25), kill2) for _ in range(disks))))
-	flushes = flushes_of(trace)
-	for number, step in enumerate(trace, 1):
-		if step[0] == 'rename' and len(step) == 3 and step[1].endswith('/' + rv.CONVERTED_NAME) and step[2].endswith('/' + rv.READY_NAME):
-			f = max(position for position in flushes if position < number)
-			for kill2 in range(1, 41):
-				for gap in (0, 1, 2, 3):
-					c2 = max(0, kill2 - gap)
-					runs.append((number, number, f, kill2, kill2, c2) if disks == 2 else (number, number, f, f, kill2, kill2, c2, c2))
-					runs.append((number, f, number, kill2, c2, kill2) if disks == 2 else (number, f, number, number, kill2, c2, kill2, kill2))
-	return runs
-
-
-@pytest.mark.privileged
-@needs_mergerfs
-@pytest.mark.parametrize('name', ['conversion-2', 'conversion-3'])
-def test_a_second_cut_in_the_retry_leaves_every_version_exact(name, request):
-	# the single cut passes what a second one finds: a repair that is not run again to the same state (Review 3's F2 and F5)
-	shape = built_shape(name, request)
-	started = time.monotonic()
-	trace, held = steps_of(shape)
-	runs = double_runs(trace, shape.disks)
-	total = len(runs)
-	if not FULL:
-		runs = random.Random(SEED).sample(runs, DOUBLE_SAMPLE)
-	wrong = run_all(shape, runs, held, '-double', runner=double_run)
-	print(f'{shape.name} with the retry cut too: {len(runs)} of {total} runs in {time.monotonic() - started:.0f} s; {len(wrong)} wrong')
-	assert not wrong, f'{len(wrong)} of {len(runs)} runs wrong: {wrong[:3]}'
-
-
-@pytest.mark.privileged
-@needs_mergerfs
-@pytest.mark.parametrize('name, runner, plan', [('mixed-2', one_run, planned_runs), ('conversion-2', double_run, double_runs)], ids=['single', 'double'])
+@pytest.mark.parametrize('name, runner, plan', [('mixed-2', one_run, planned_runs)], ids=['single'])
 def test_a_vault_the_oracle_cannot_read_is_a_wrong_run_and_no_failure_of_the_rig(name, runner, plan, request):
 	# a link that shows a file and opens none, as a cut can leave, makes the oracle's read raise: that is what a run looks for (Review 3b's N7)
 	shape = built_shape(name, request)
@@ -2203,3 +2014,81 @@ def test_commands_with_a_disk_out_of_a_real_pools_list(run_reverberator, tmp_pat
 		for rel, text in files.items():
 			with open(os.path.join(str(dest), rel)) as f:
 				assert f.read() == text, rel
+
+
+# --- a disk hiding the vault database at the daemon's first look (round 0.56, spec 1.4, Q51 (ii)) ---
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('staging_on', ['b', 'a'], ids=['staging on the disk out', 'staging on the listed disk'])
+def test_a_disk_hiding_the_database_at_the_first_start_backs_up_over_a_new_one(run_reverberator, tmp_path, staging_on):
+	# FAILS: 68ffb80 converts (its 'Converting job vault: V<n>' lines, each version rebuilt and swapped in): with no database in sight it reads
+	# the vault as one to convert, by its staging folder or, with that hidden too, by the 0.54 rules. Runs at the VM gate on the branch after
+	# P2's removal, which takes the backuper's conversion at the start away (this task's branch still converts there). Spec 1.4: the daemon as a
+	# process on a real mergerfs pool (real_pool()'s, pfrd), two disks, V0 and V1 written with b out of the pool's list so every entry of the
+	# job vault is on a; then the database and its journal moved to b, and staging to b (staging on the disk out) or left on a; the pool mounted
+	# again and b taken out of its list before the daemon's first look (the fixture's fresh state folder, as after a reboot: no record holds b,
+	# the approved first-look case). Each backs up over a new database on a: no conversion line, no version folder rebuilt (V0's and V1's
+	# inodes on a as before), the commit's rename of V1's change list still made (the entry's third case), the WARNING where staging was made
+	# again (with its pool sentence) and none where it was there, and two databases once b is listed again, the old one on b as it was; every
+	# version reads right after the listing (the oracle)
+	with real_pool() as root:
+		job = create_job(root)
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		a, b = rv.read_pool_branches(job.vault)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		seed_monitor(job, {'a.txt': 'a', 'd/b.txt': 'b'})
+		expected = {0: snapshot_tree(job.monitor)}
+		run_backup(job)
+		put_text(job.monitor, 'a.txt', 'a1')
+		expected[1] = snapshot_tree(job.monitor)
+		run_backup(job)
+		on_a, on_b = os.path.join(a, job.job_name), os.path.join(b, job.job_name)
+		assert not os.path.lexists(on_b)
+		os.mkdir(on_b)
+		shutil.copystat(on_a, on_b)
+		st = os.lstat(on_a)
+		os.chown(on_b, st.st_uid, st.st_gid)
+		moved = [rv.MANIFEST_FILE_NAME, rv.MANIFEST_FILE_NAME + '-journal'] + ([rv.STAGING_NAME] if staging_on == 'b' else [])
+		for name in moved:
+			if os.path.isdir(os.path.join(on_a, name)):
+				shutil.copytree(os.path.join(on_a, name), os.path.join(on_b, name), symlinks=True)
+				shutil.rmtree(os.path.join(on_a, name))
+			else:
+				shutil.copy2(os.path.join(on_a, name), os.path.join(on_b, name))
+				os.remove(os.path.join(on_a, name))
+		with open(os.path.join(on_b, rv.MANIFEST_FILE_NAME), 'rb') as f:
+			old_database = f.read()
+		# mounted again over both disks, so nothing the pool cached of the moves shows, and b out before the daemon looks
+		subprocess.run(['fusermount3', '-u', job.vault], check=True)
+		subprocess.run(['mergerfs', f'{a}:{b}', job.vault, '-o', MERGERFS_OPTIONS], check=True)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		assert rv.read_pool_branches(job.vault) == [a]
+		assert not os.path.lexists(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME))
+		assert os.path.lexists(rv.staging_path(job.job_vault)) == (staging_on == 'a')
+		versions = [os.path.basename(path) for path in committed_versions(job)]
+		inodes = {name: os.lstat(os.path.join(on_a, name)).st_ino for name in versions}
+		v1_list = next(name for name in os.listdir(on_a) if name.startswith(versions[1] + '--'))
+		put_text(job.monitor, 'new.txt', 'new')
+		expected[2] = snapshot_tree(job.monitor)
+		write_rule(job)
+		proc = run_reverberator(job.rule_path)
+		try:
+			wait_until(lambda: len(committed_versions(job)) == 3, timeout=60, message='no version over the new database')
+		finally:
+			stopped(proc)
+		output = ''.join(proc._out_buf + proc._err_buf)
+		assert f'Converting {job.job_name} vault' not in output, output
+		assert {name: os.lstat(os.path.join(on_a, name)).st_ino for name in versions} == inodes
+		assert [name for name in os.listdir(rv.staging_path(job.job_vault)) if name in ('old', 'm', 'n')] == []
+		assert v1_list not in os.listdir(on_a) and [name for name in os.listdir(on_a) if name.startswith(versions[1] + '--')]
+		warning = read_by_links(job.job_vault, pooled=True)
+		assert output.count(warning) == (1 if staging_on == 'b' else 0), output
+		assert os.path.isfile(os.path.join(on_a, rv.MANIFEST_FILE_NAME))
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
+		assert sorted(rv.read_pool_branches(job.vault)) == sorted([a, b])
+		# two databases: the new one on a, which the pool shows (a is listed first), and the old one on b as it was
+		with open(os.path.join(on_b, rv.MANIFEST_FILE_NAME), 'rb') as f:
+			assert f.read() == old_database
+		assert os.path.isfile(os.path.join(on_a, rv.MANIFEST_FILE_NAME))
+		assert check_vault(job.job_vault, expected, set()) == []

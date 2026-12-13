@@ -7475,6 +7475,8 @@ def do_backup(backup_entries:dict,
 	unit = VaultUnit(job_vault, pool_guard)
 	try:
 		if opened_manifest:
+			# a vault this release does not read is refused before the open makes or upgrades a database in it
+			check_vault_layout(job_vault, None, pool_guard)
 			manifest = VaultManifest(job_vault)
 	except BaseException:
 		unit.close()
@@ -8109,8 +8111,8 @@ def log_version_folder_taken(job_name:str, path:str) -> None:
 
 def vault_layout(job_vault:str, manifest:'VaultManifest') -> str:
 	'''
-	Which rules job_vault gets, the one answer for the scan and the start (the commands read the manifest's layout alone,
-	read_command_layout()): 'r' when its manifest says so;
+	Which rules job_vault gets, for do_backup()'s guard and the start's conversion (the scan and the commands judge a vault by
+	layout_refusal()): 'r' when its manifest says so;
 	'converting' when it does not but staging is there, as a manifest can be lost and the 0.54 rules would remove a cut
 	batch's tree as an orphan, while staging is made before any such tree (hand_over()); '0.54' with neither and a version
 	folder there; 'r' with no version folder, as a new vault is on design R. Raises OSError when the job vault cannot be listed.
@@ -8142,47 +8144,203 @@ def layout_known(job_vault:str, recorded:'str | None') -> 'str | None':
 	except (FileNotFoundError, NotADirectoryError):
 		return None
 
-def recorded_layout(job_vault:str) -> 'str | None':
+def recorded_layout(job_vault:str) -> tuple:
 	'''
-	The layout job_vault's manifest records, read as recorded_latest_version() reads it: creating nothing and discarding
-	nothing, as the 0.54 rules read that manifest as they find it. None with no manifest, or one that is no database (it
-	answered: it records nothing). Raises sqlite3.Error or OSError when it cannot be asked, as when locked or on a failing disk.
+	(layout, migrated) as job_vault's vault database records them, from one query on both keys: layout the recorded 'r' or None, and
+	migrated whether a conversion from 0.54 began there (its key present, even holding [], as begin_migration() writes it first). Read
+	as recorded_latest_version() reads the database: creating nothing and discarding nothing. (None, False) with no database, or one that
+	is no database or is malformed (it answered: it records nothing), which VaultManifest's open then discards. Raises sqlite3.Error or
+	OSError when it cannot be asked, as when locked or on a failing disk.
 	'''
 	path = os.path.join(job_vault, MANIFEST_FILE_NAME)
 	try:
 		os.lstat(path)
 	except (FileNotFoundError, NotADirectoryError):
-		return None
+		return None, False
 	conn = sqlite3.connect(f'file:{urllib.parse.quote(os.fsencode(path))}?mode=rw', uri=True, timeout=1)
 	try:
-		row = conn.execute("SELECT value FROM meta WHERE key = 'layout'").fetchone()
+		recorded = dict(conn.execute("SELECT key, value FROM meta WHERE key IN ('layout', 'migrated')").fetchall())
 	except sqlite3.OperationalError as e:
 		if 'no such table' in str(e):
-			return None
+			return None, False
 		raise
 	except sqlite3.DatabaseError:
-		return None
+		return None, False
 	finally:
 		conn.close()
-	return None if row is None else row[0]
+	return recorded.get('layout'), 'migrated' in recorded
 
-def scan_gets_r_rules(job_vault:str, manifest:'VaultManifest' = None) -> bool:
+# what each refusal of a vault this release does not read ends with (layout_refusal()): that nothing is changed, and the way out, 0.55.9's
+# conversion, which this release no longer has
+LAYOUT_REFUSAL_WAY_OUT = ('Nothing in the vault is changed. Run reverberator 0.55.9 (with every disk of the pool listed, on a mergerfs pool) until '
+	'the job backs up, then this release')
+
+def layout_look_failed(job_vault:str, path:str, error:OSError) -> 'VaultScanError':
+	'''The VaultScanError of a look at path, telling the layout of job_vault, that failed with error: no answer is no layout.'''
+	return VaultScanError(f'cannot read {path} to tell the layout of {job_vault}: {error.strerror or error}')
+
+def first_version_link(job_vault:str, versions:list, *, command:bool = False) -> 'tuple | None':
 	'''
-	Whether the scan of job_vault is design R's, by vault_layout()'s own rows: a vault with neither has no cut tree, whatever a new
-	vault's layout is, and the 0.54 rules read it as they find it. Raises VaultScanError when it cannot be told, as no rule may then remove anything.
+	The first link of either design met walking the version folders of job_vault named versions (every one, a folder with no change list
+	among them), oldest first: ('forward', version, rel) for a text of design R's forward link (forward_name()), ('chain', version, rel)
+	for one of 0.54's chain form (parse_chain_text()), version the folder's name and rel the link's path in it. Each version is walked
+	whole, depth-first, the names of each folder sorted, whatever order a listing gives, by os.scandir() and os.readlink(), and no link
+	is followed: a version folder's name held by a link, or a file, is not read. A link of neither form (a user's, one naming its own
+	version or a version two away) is passed over. None when no link of either form is met: the versions then hold the same on both
+	designs. Any look that fails raises VaultScanError (layout_look_failed()), as an unreadable folder must never read a 0.54 vault as R;
+	with command, an entry gone as it is looked at (ENOENT, ENOTDIR: removed while a command reads) is passed over as missing, as
+	walk_folder() reads it.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as job_vault:
+		...     for number in (1, 2):
+		...         os.makedirs(os.path.join(job_vault, f'V{number}--2021-01-0{number}_00-00-00_-0800', 'a'))
+		...     os.symlink('../../V1--2021-01-01_00-00-00_-0800/a/x', os.path.join(job_vault, 'V2--2021-01-02_00-00-00_-0800', 'a', 'x'))
+		...     first_version_link(job_vault, sorted(os.listdir(job_vault)))
+		('chain', 'V2--2021-01-02_00-00-00_-0800', 'a/x')
 	'''
+	def look(path:str, call):
+		# one look of the walk: its answer, or None for an entry gone while a command reads
+		try:
+			return call()
+		except OSError as e:
+			if command and e.errno in (errno.ENOENT, errno.ENOTDIR):
+				return None
+			raise layout_look_failed(job_vault, path, e)
+	def listed(path:str) -> list:
+		# a folder's entries, sorted by name, the last first: the walk takes them from the end
+		with os.scandir(path) as entries:
+			return sorted(entries, key=lambda entry: entry.name, reverse=True)
+	for version in sorted(versions, key=vault_version_number):
+		number = vault_version_number(version)
+		top = os.path.join(job_vault, version)
+		st = look(top, lambda: os.lstat(top))
+		if st is None or not stat.S_ISDIR(st.st_mode):
+			continue
+		# the folders being read, the deepest last: [its rel in the version, its entries not read yet]
+		folders = [['', look(top, lambda: listed(top)) or []]]
+		while folders:
+			rel, entries = folders[-1]
+			if not entries:
+				folders.pop()
+				continue
+			entry = entries.pop()
+			entry_rel = f'{rel}/{entry.name}' if rel else entry.name
+			kind = look(entry.path, lambda: 'link' if entry.is_symlink() else 'folder' if entry.is_dir(follow_symlinks=False) else None)
+			if kind == 'folder':
+				folders.append([entry_rel, look(entry.path, lambda: listed(entry.path)) or []])
+			elif kind == 'link':
+				text = look(entry.path, lambda: os.readlink(entry.path))
+				if text is not None and forward_name(text, entry_rel, number) is not None:
+					return 'forward', version, entry_rel
+				if text is not None and parse_chain_text(job_vault, text, entry.path) is not None:
+					return 'chain', version, entry_rel
+	return None
+
+def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, command:bool = False) -> tuple:
+	'''
+	(refusal, make_staging) for job_vault, whose vault database gave layout and migrated (recorded_layout()): refusal the text of why this
+	release does not read the vault, None when it reads it on design R; make_staging whether its staging folder is to be made again. It
+	writes nothing; the daemon's check makes staging (check_vault_layout()), and a command ignores it (vault_reading()). In this order:
+	1. layout 'r' (nearly every call): read, with no lstat and no listing.
+	2. migrated: a conversion from 0.54 begun and not ended, refused.
+	3. staging there (one lstat): read, unless it holds one of CONVERSION_LEFTOVERS (one lstat each), which only 0.54's conversion makes:
+	   that conversion cut with its database lost is refused, as the R scan would remove them and the cut version's change list with them.
+	4. no version folder (by name, a link or a leftover with no list counted, as one listing of the job vault shows them): read, V0's
+	   start making staging.
+	5. otherwise the versions' links tell (first_version_link()): the first link of either form decides, a chain link refusing the vault
+	   as 0.54's and a forward link, or no link at all, reading it as R with make_staging.
+	The answer on a pool can be false while a disk leaves (a vault read whole, or a cut tree hidden): the daemon asks its guard after
+	it. A failed look raises VaultScanError (layout_look_failed()), with command too, but a listing of the job vault that finds it gone
+	(ENOENT, ENOTDIR), which a command reads as no version folder, and an entry gone during the walk (first_version_link()).
+	Each refusal says what is wrong, that nothing is changed and the way out, LAYOUT_REFUSAL_WAY_OUT.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as job_vault:
+		...     answers = [layout_refusal(job_vault, 'r', True), layout_refusal(job_vault, None, False)]
+		...     os.mkdir(os.path.join(job_vault, 'V0--2021-01-01_00-00-00_-0800'))
+		...     answers + [layout_refusal(job_vault, None, False)]
+		[(None, False), (None, False), (None, True)]
+	'''
+	if layout == 'r':
+		return None, False
+	if migrated:
+		return (f'conversion from 0.54 not ended: the vault database of {job_vault} records a conversion from 0.54 begun and not ended, which this '
+			f'release no longer does. {LAYOUT_REFUSAL_WAY_OUT}'), False
+	def there(path:str) -> bool:
+		try:
+			os.lstat(path)
+			return True
+		except (FileNotFoundError, NotADirectoryError):
+			return False
+		except OSError as e:
+			raise layout_look_failed(job_vault, path, e)
+	staging = staging_path(job_vault)
+	if there(staging):
+		left = next((name for name in CONVERSION_LEFTOVERS if there(os.path.join(staging, name))), None)
+		if left is None:
+			return None, False
+		return (f'conversion from 0.54 not ended: the staging folder of {job_vault} holds {left}, which a conversion from 0.54 leaves, and the '
+			f'vault database records no layout; this release no longer finishes a conversion. {LAYOUT_REFUSAL_WAY_OUT}'), False
 	try:
-		return layout_known(job_vault, manifest.layout() if manifest is not None else recorded_layout(job_vault)) is not None
+		with os.scandir(job_vault) as entries:
+			versions = [entry.name for entry in entries if is_version_folder_name(entry.name)]
+	except OSError as e:
+		if command and e.errno in (errno.ENOENT, errno.ENOTDIR):
+			return None, False
+		raise layout_look_failed(job_vault, job_vault, e)
+	if not versions:
+		return None, False
+	found = first_version_link(job_vault, versions, command=command)
+	if found is None or found[0] == 'forward':
+		return None, True
+	_, version, rel = found
+	return (f'not on design R: {job_vault} holds versions linked as 0.54 links them ({rel} in {version} leads to the version before), its vault '
+		f'database gives no layout and it has no {STAGING_NAME} folder: this release does not read or convert 0.54 vaults. {LAYOUT_REFUSAL_WAY_OUT}'), False
+
+def check_vault_layout(job_vault:str, manifest:'VaultManifest' = None, guard:'PoolGuard' = None) -> None:
+	'''
+	The daemon's check of job_vault's layout, before any write into it: at the scan (get_vault_info()) and at do_backup()'s own open of
+	the vault database, which a direct call reaches first. The layout and the migrated key come from manifest, when the caller has it
+	open, else from the database read as it is (recorded_layout()); layout_refusal() judges them. A vault this release does not read,
+	or whose database, staging folder or versions cannot be read now, fails the attempt with VaultScanError (not permanent: the next
+	attempt reads it again), its line logged, having changed nothing; a database past SQLite's path limit is named as such
+	(sqlite_path_too_long()), any other error reading it as one the next attempt reads again, with no advice to remove it. On a pool
+	(guard covering job_vault) a vault whose database records no 'r' has the guard asked after the answer, either answer, as a disk
+	that left or came back meanwhile makes it false: PoolNotReady, logged, having changed nothing. A vault read as R by its links has
+	its staging folder made again, as V0's start makes it (the second witness its layout reads by), flushed, and one WARNING, which on a
+	pool says a disk out of the pool's list can hide the database; an OSError of that raises, as at V0's start.
+	'''
+	reason = None
+	try:
+		if manifest is not None:
+			layout, migrated = manifest.layout(), manifest.migrated_value() is not None
+		else:
+			layout, migrated = recorded_layout(job_vault)
+		reason, make_staging = layout_refusal(job_vault, layout, migrated)
+	except VaultScanError as e:
+		reason = e.reason
 	except (OSError, sqlite3.Error) as e:
-		# the error first, as status cuts a reason at 40 characters; and what fixes it, as the open of the manifest would say it, for a
-		# manifest that cannot be opened keeps every attempt from getting that far. a vault moved to a path too long for SQLite has its
-		# own way out, which removes nothing: only SQLite's refusal is asked about, a failed lstat being no open of the database
-		database = os.path.join(job_vault, MANIFEST_FILE_NAME)
-		reason = sqlite_path_too_long(database, e) if isinstance(e, sqlite3.Error) else None
+		# the error first, as status cuts a reason at 40 characters. a vault moved to a path too long for SQLite has its own way out, which
+		# removes nothing: only SQLite's refusal is asked about, a failed lstat being no open of the database
+		reason = sqlite_path_too_long(os.path.join(job_vault, MANIFEST_FILE_NAME), e) if isinstance(e, sqlite3.Error) else None
 		if reason is None:
-			reason = f'{e}: cannot tell the layout of {job_vault} (if it stays, remove {database}: only a listing of the vault is lost, unless a backup was cut off, whose folder times it holds)'
+			reason = f'{e}: cannot tell the layout of {job_vault}; the next attempt reads it again'
+	else:
+		if layout != 'r' and guard is not None and guard.covers(job_vault):
+			try:
+				guard.require()
+			except PoolNotReady as e:
+				backuperTeeLogToTl(job_vault, f'Cannot scan the vault, nothing in it is removed: {e.reason}', error=True)
+				raise
+	if reason is not None:
 		backuperTeeLogToTl(job_vault, f'Cannot read the vault, nothing in it is removed: {reason}', error=True)
 		raise VaultScanError(reason)
+	if make_staging:
+		os.makedirs(staging_path(job_vault), exist_ok=True)
+		fsync_vault_folder(job_vault)
+		pooled = "; on a mergerfs pool a disk out of the pool's list can hide the database, and a new one is made meanwhile" if guard is not None and guard.covers(job_vault) else ''
+		backuperTeeLogToTl(job_vault, f'{job_vault} holds versions, but its vault database records no layout and its staging folder is gone: read as design R by its links, staging made again{pooled}', warning=True)
 
 # what a change list's name holds after its version folder's name and --: the size and inodes it records, as
 # change_list_path() writes them (format_bytes(), its spaces as _ or left out), and the change list extension
@@ -9670,8 +9828,9 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	backup prunes or writes on a partial view. A disk of the vault's mergerfs pool missing once the vault was read, or
 	mounted again since the read began, raises PoolNotReady the same way, having deleted nothing.
 
-	A vault whose manifest or staging says it is on design R (scan_gets_r_rules()) gets read_job_vault_r() instead, and its manifest, opened here unless the
-	caller has one open. Any scan that can reach
+	A vault that is there is checked first (check_vault_layout()), before anything in it is opened, repaired or made: one this release does
+	not read (0.54's, or one whose conversion from it has not ended) fails with VaultScanError, having changed nothing, and every other is
+	read by design R's rules (read_job_vault_r()), with its manifest, opened here unless the caller has one open. Any scan that can reach
 	such a vault changes it: its caller holds the job's locks (BackupLocks).
 	'''
 	# job vault subfolder should follow: V{version}--{ISO8601ish time}
@@ -9682,20 +9841,25 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	# every vault sync of the scan goes through the handles opened here, before it writes (VaultUnit): those of the batch
 	# when a batch scans
 	with VaultUnit(job_vault_path, guard):
-		if scan_gets_r_rules(job_vault_path, manifest):
-			try:
-				guard.require()
-			except PoolNotReady as e:
-				backuperTeeLogToTl(job_vault_path, f'Cannot scan the vault, nothing in it is removed: {e.reason}', error=True)
-				raise
-			own_manifest = manifest is None
+		# a job vault that is not there has no layout to tell: the listing's own answer, its line and its refusal of a vault this daemon
+		# found versions in, with no database opened
+		if not os.path.lexists(job_vault_path) and read_vault_whole(job_vault_path, guard) is None:
+			return VaultInfo({},0,0)
+		check_vault_layout(job_vault_path, manifest, guard)
+		try:
+			guard.require()
+		except PoolNotReady as e:
+			backuperTeeLogToTl(job_vault_path, f'Cannot scan the vault, nothing in it is removed: {e.reason}', error=True)
+			raise
+		own_manifest = manifest is None
+		if own_manifest:
+			manifest = VaultManifest(job_vault_path)
+		try:
+			return read_job_vault_r(job_vault_path, manifest, os.path.basename(job_vault_path))
+		finally:
 			if own_manifest:
-				manifest = VaultManifest(job_vault_path)
-			try:
-				return read_job_vault_r(job_vault_path, manifest, os.path.basename(job_vault_path))
-			finally:
-				if own_manifest:
-					manifest.close()
+				manifest.close()
+		# goes with the 0.54 reader: unreached, as the check above refuses every vault these rules would read
 		listing = read_vault_whole(job_vault_path, guard)
 		if listing is None:
 			return VaultInfo({},0,0)
@@ -12282,7 +12446,7 @@ def sqlite_path_too_long(database:str, error) -> 'str | None':
 	The reason an open of the vault database at database that failed with error gives when the database's real path (links followed,
 	as SQLite follows them), counted in bytes, is past SQLITE_PATH_LIMIT: the limit and the bytes to take off, quoting error. None
 	within the limit, where the failure has another cause. Asked after a failed open, so a SQLite with a larger limit never refuses a
-	path it opens: this count decides, and SQLite's words are only quoted. The scan (scan_gets_r_rules()) asks it for any SQLite error it
+	path it opens: this count decides, and SQLite's words are only quoted. The layout check (check_vault_layout()) asks it for any SQLite error it
 	meets reading the layout, a failed query of an open database too: on a SQLite built with a larger limit, a lock error at a path past
 	the limit is then named as the path's, with the error quoted (with this limit nothing past it opens, so the error is the open's).
 
@@ -12634,6 +12798,13 @@ class VaultManifest:
 	def set_previous_list(self, old:str, new:str):
 		'''Record the rename of the previous version's change list, in the transaction of the commit that calls for it.'''
 		self._set_meta_json('previous_list', {'from': old, 'to': new})
+
+	def migrated_value(self) -> 'list | None':
+		'''
+		The migrated key's value: None when no conversion from 0.54 began here, [] when one began with no version done (begin_migration()
+		writes it empty first), which migrated() cannot tell from no key. The layout check reads it (check_vault_layout()).
+		'''
+		return self._meta_json('migrated')
 
 	# goes with the 0.54 reader
 	def migrated(self) -> set:
@@ -13198,51 +13369,31 @@ def recorded_monitor_paths(job_vault:str):
 	'''
 	return read_recorded_monitor_paths(job_vault)[0]
 
-# goes with the 0.54 reader
-def read_command_layout(job_vault:str, timeout:float) -> tuple:
+def read_command_layout(job_vault:str) -> tuple:
 	'''
-	(layout, state) as a command reads the manifest of job_vault, read-only and waiting up to timeout seconds for a lock.
-	state is 'read', with layout the one recorded (None with no manifest, or one that is no database: it records nothing),
-	'locked' while a write holds the manifest, so a read later can succeed, or 'unread' when it gave no answer.
+	(layout, migrated) as a command reads job_vault's vault database, the pair recorded_layout() gives the daemon: read-only, so a command
+	writes nothing, not even the rollback of a journal a killed daemon left (MANIFEST_JOURNAL_MODE keeps the file), and with no wait.
+	(None, False) on any error, a lock, a database that is not there, one that is no database and a path past SQLite's limit included: the
+	command then judges the vault by its staging folder and its links (layout_refusal()), and says nothing of the database.
 	'''
 	path = os.path.join(job_vault, MANIFEST_FILE_NAME)
-	if not os.path.exists(path):
-		return None, 'read'
 	try:
 		# quoted as bytes, so a vault path that is not UTF-8 is opened as it is
-		conn = sqlite3.connect(f'file:{urllib.parse.quote(os.fsencode(path))}?mode=ro', uri=True, timeout=timeout)
+		conn = sqlite3.connect(f'file:{urllib.parse.quote(os.fsencode(path))}?mode=ro', uri=True, timeout=0)
 		try:
-			row = conn.execute("SELECT value FROM meta WHERE key = 'layout'").fetchone()
+			recorded = dict(conn.execute("SELECT key, value FROM meta WHERE key IN ('layout', 'migrated')").fetchall())
 		finally:
 			conn.close()
-		return (None if row is None else row[0]), 'read'
-	except sqlite3.DatabaseError as e:
-		if 'not a database' in str(e) or 'malformed' in str(e) or 'no such table' in str(e):
-			return None, 'read'
-		return None, 'locked' if isinstance(e, sqlite3.OperationalError) and ('locked' in str(e) or 'busy' in str(e)) else 'unread'
-	except OSError:
-		return None, 'unread'
+	except (sqlite3.Error, OSError):
+		return None, False
+	return recorded.get('layout'), 'migrated' in recorded
 
-# goes with the 0.54 reader
-def read_vault_layout_for_command(job_vault:str, stream = None) -> 'str | None':
+def read_vault_layout_for_command(job_vault:str) -> tuple:
 	'''
-	The layout the manifest of job_vault records, for the history and restore commands, None when it records none: a vault not
-	yet migrated, or a manifest that is lost. Nothing in the vault is changed. While a write of the daemon holds the manifest it
-	waits, saying so once on stream (sys.stderr as it is now when None); None, said once too,
-	when it cannot be read for any other reason. Each try waits RESTORE_WAIT_SECONDS at most, so a stop signal a restore turned
-	into RESTORE_STOP ends the wait soon after, as a KeyboardInterrupt.
+	The (layout, migrated) of job_vault for the history and restore commands, their one read of it (vault_reading()): read_command_layout()'s,
+	which never waits or prints. Nothing in the vault is changed.
 	'''
-	stream = sys.stderr if stream is None else stream
-	layout, state = read_command_layout(job_vault, 0)
-	if state == 'locked':
-		print(f'Waiting for reverberator to finish writing the vault database of {job_vault}', file=stream, flush=True)
-	while state == 'locked':
-		if RESTORE_STOP.is_set():
-			raise KeyboardInterrupt
-		layout, state = read_command_layout(job_vault, RESTORE_WAIT_SECONDS)
-	if state == 'unread':
-		print("Note: the vault's layout cannot be read; links of either kind are followed by their text", file=stream, flush=True)
-	return layout
+	return read_command_layout(job_vault)
 
 # goes with the 0.54 reader
 def written_under(monitor_paths:list, number:int, monitor_path:str) -> str:
@@ -16726,6 +16877,9 @@ ONLY_SOURCE_GOES = 'it has left that place since, so only its source goes from t
 
 # the job vault's scratch folder, on the vault's filesystem: folders being built, links swapped out, link temps. kept between backups
 STAGING_NAME = '.reverberator_staging'
+# the names a conversion from 0.54 cut short leaves in staging, unmarked (its tree being replaced, the converted tree, the converted tree
+# ready to go in): design R never makes them, so staging holding one with no layout recorded is a cut conversion (layout_refusal())
+CONVERSION_LEFTOVERS = ('old', 'm', 'n')
 # in staging, on two renames: a hand-over's skeleton, skel-<the version it will stand for>, and a conversion's tree and the tree it replaces
 SKELETON_PREFIX = 'skel-'
 # goes with the 0.54 reader
@@ -17771,7 +17925,7 @@ def remove_054_files(job_vault:str) -> None:
 			backuperTeeLogToTl(job_vault, f'Cannot remove {name} for now: {e}', error=True)
 
 # goes with the 0.54 reader: a lost manifest then needs its layout set another way, and vault_layout(), layout_known(),
-# recorded_layout(), scan_gets_r_rules(), conversion_unfinished() and do_backup()'s two guards change with it
+# conversion_unfinished() and do_backup()'s two guards change with it
 def migrate_job_vault(job_vault:str, manifest:'VaultManifest', job_name:str, stop = None) -> bool:
 	'''
 	Convert job_vault from 0.54 (spec section 7), the 0.54 rules or the R scan having run, under the job's locks. Each version
@@ -19205,8 +19359,20 @@ def newest_folder_number(job_vault:str) -> 'int | None':
 VaultReading = namedtuple('VaultReading', ['backward', 'job', 'state_dir'])
 
 def vault_reading(job_vault:str, job:str = None, state_dir:str = None) -> VaultReading:
-	'''The VaultReading of a pass over job_vault: its layout is read once.'''
-	return VaultReading(read_vault_layout_for_command(job_vault) != 'r', job, state_dir)
+	'''
+	The VaultReading of a pass over job_vault, the command's one read of its layout: the database as read_vault_layout_for_command() reads
+	it, judged by layout_refusal(), writing nothing (a staging folder it would make again is left to the daemon), with no wait and no note.
+	Raises CommandError, EXIT_COMMAND_FAILED, for a vault this release does not read (0.54's, or one whose conversion from it has not
+	ended), with the refusal's text, and for one whose staging folder or versions cannot be looked at now; a folder gone during the walk
+	reads as missing.
+	'''
+	try:
+		refusal, _ = layout_refusal(job_vault, *read_vault_layout_for_command(job_vault), command=True)
+	except VaultScanError as e:
+		raise CommandError(f'The vault {job_vault} cannot be read: {e.reason}', EXIT_COMMAND_FAILED)
+	if refusal is not None:
+		raise CommandError(f'The vault {job_vault} is not read by this release: {refusal}', EXIT_COMMAND_FAILED)
+	return VaultReading(False, job, state_dir)
 
 def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Walked:
 	'''
@@ -19299,17 +19465,16 @@ def resolved_entry(job_vault:str, walked:Walked, monitor_path:str) -> ResolvedEn
 			return ResolvedEntry('referenced', walked.path, walked.detail)
 	return ResolvedEntry(walked.kind, walked.path, walked.detail)
 
-def resolve_version_entry(job_vault:str, version_path:str, rel:str, monitor_path:str, backward:bool = None) -> ResolvedEntry:
+def resolve_version_entry(job_vault:str, version_path:str, rel:str, monitor_path:str, backward:bool = False) -> ResolvedEntry:
 	'''
-	Where the content of rel in the version at version_path really is, by walk_folder(), backward being the vault's layout when None.
+	Where the content of rel in the version at version_path really is, by walk_folder(): forward links followed, and with backward 0.54's
+	chain links too. No layout is read: a command reads a vault this release reads, on design R (vault_reading()).
 	The kind is 'file' or 'folder' (path is the real copy), 'symlink' (a user's symlink backed up as one; path is the
 	link), 'referenced' (a link to the monitored file itself; path is the link), 'missing' (the version has no such
 	entry, or a forward link leads nowhere), 'dangling' (a 0.54 chain leads to nothing) or 'unreadable' (a link or folder
 	could not be looked at); detail says what and where for the last two.
 	'''
 	vault = os.path.abspath(job_vault)
-	if backward is None:
-		backward = read_vault_layout_for_command(vault) != 'r'
 	return resolved_entry(vault, walk_folder(vault, os.path.basename(os.path.abspath(version_path)), rel, backward), monitor_path)
 
 ChangeRow = namedtuple('ChangeRow', ['path', 'iso_time', 'event', 'source_path'])
@@ -21716,7 +21881,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			for sig in RESTORE_STOP_SIGNALS:
 				if signal.getsignal(sig) != signal.SIG_IGN:
 					handlers[sig] = signal.signal(sig, lambda signum, frame: RESTORE_STOP.set())
-		backward = read_vault_layout_for_command(job_vault) != 'r'
+		# the command read the layout once, and reads a vault on design R alone (vault_reading()): forward links only
+		backward = False
 		# the rels of the folders not restored, whose contents are not either
 		refused = set()
 		errors = []
@@ -22005,7 +22171,8 @@ def accept_restore(job_vault:str, version:KeptVersion, monitor_path:str, rel:str
 			report.warn(entry_rel, 'kept without all of its metadata: an earlier run could not set it')
 		refused = set()
 		errors = []
-		walk = iter_version_entries(job_vault, version.number, rel, read_vault_layout_for_command(job_vault) != 'r', refused, errors)
+		# on design R alone, as the command read it (vault_reading())
+		walk = iter_version_entries(job_vault, version.number, rel, False, refused, errors)
 		_, top = next(walk)
 		resolved = resolved_entry(job_vault, top, monitor_path)
 		if resolved.kind != 'folder':

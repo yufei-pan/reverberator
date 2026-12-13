@@ -87,32 +87,6 @@ def test_the_scan_removes_nothing_when_a_disk_drops_during_it(job, fake_pool, mo
 	assert f'Cannot scan the vault, nothing in it is removed: {reason}' in out.out + out.err
 
 
-def test_a_disk_mounted_again_during_a_prune_walk_keeps_the_oldest_version(job, fake_pool, monkeypatch, capsys, v054):
-	v0, _ = two_versions_054(job, v054)
-	a, _ = fake_pool.add(job.vault, ['a', 'b'])
-	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	real = rv.vault_chain_hop
-	hops = []
-	def hop(*args, **kwargs):
-		if not hops:
-			fake_pool.drop(a)
-			fake_pool.mount(a)
-		hops.append(args[1])
-		return real(*args, **kwargs)
-	monkeypatch.setattr(rv, 'vault_chain_hop', hop)
-	with pytest.raises(rv.PoolNotReady):
-		rv.decrement_stepper(info, 'job', job.monitor)
-	assert hops
-	# its change list renamed for the copies the walk hard linked into V1, as an aborted removal leaves it
-	assert os.path.isdir(v0) and [name for name in os.listdir(job.job_vault)
-		if name.startswith(os.path.basename(v0) + '--') and name.endswith(rv.CONTENT_FILE_EXTENSION_NAME)]
-	assert open(os.path.join(v0, 'a.txt')).read() == 'a'
-	assert list(info) == [0, 1]
-	out = capsys.readouterr()
-	assert (f'reverberator job job FAILED: cannot remove {v0}, as disk {a} of pool {job.vault} was mounted again during '
-		'this step') in out.out + out.err
-
-
 def test_the_commit_is_refused_when_a_disk_drops_after_the_list_is_written(job, fake_pool, monkeypatch):
 	seed_monitor(job, {'a.txt': 'a'})
 	assert backup(job)
@@ -303,48 +277,6 @@ def prune_finishes(job, v0, v1):
 	assert not os.path.lexists(v0) and lists_of(job, v0) == []
 	assert open(os.path.join(v1, 'a.txt')).read() == 'a' and not os.path.islink(os.path.join(v1, 'a.txt'))
 	assert open(os.path.join(v1, 'D/x.txt')).read() == 'x'
-
-
-def test_a_prune_never_finishes_an_oldest_version_a_missing_disk_hides(job, fake_pool, tmp_path, v054):
-	# V0's folder lived on disk a alone: with it out, V0 reads as a removal cut short, though V1's links were never
-	# materialised
-	v0, v1 = two_versions_054(job, v054)
-	a, _ = fake_pool.add(job.vault, ['a', 'b'])
-	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	fake_pool.drop(a)
-	hidden = str(tmp_path / 'hidden_v0')
-	os.rename(v0, hidden)
-	with pytest.raises(rv.PoolNotReady) as failure:
-		rv.decrement_stepper(info, 'job', job.monitor)
-	assert failure.value.reason == f'disk {a} of pool {job.vault} is not mounted'
-	assert lists_of(job, v0) and list(info) == [0, 1]
-	os.rename(hidden, v0)
-	fake_pool.mount(a)
-	prune_finishes(job, v0, v1)
-
-
-def test_a_disk_dropping_during_the_removal_keeps_the_oldest_versions_lists(job, fake_pool, tmp_path, monkeypatch, v054):
-	# the part of V0 on disk a goes out of sight while rm -rf runs, and is back with the disk
-	v0, v1 = two_versions_054(job, v054)
-	a, _ = fake_pool.add(job.vault, ['a', 'b'])
-	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	real = rv.multiCMD.run_command
-	hidden = str(tmp_path / 'hidden_part')
-	def running(command, *args, **kwargs):
-		if command[:2] == ['rm', '-rf']:
-			fake_pool.drop(a)
-			os.makedirs(hidden)
-			os.rename(os.path.join(v0, 'D'), os.path.join(hidden, 'D'))
-		return real(command, *args, **kwargs)
-	monkeypatch.setattr(rv.multiCMD, 'run_command', running)
-	with pytest.raises(rv.PoolNotReady):
-		rv.decrement_stepper(info, 'job', job.monitor)
-	monkeypatch.setattr(rv.multiCMD, 'run_command', real)
-	assert lists_of(job, v0) and list(info) == [0, 1]
-	os.makedirs(v0)
-	os.rename(os.path.join(hidden, 'D'), os.path.join(v0, 'D'))
-	fake_pool.mount(a)
-	prune_finishes(job, v0, v1)
 
 
 def test_the_scan_names_the_disk_when_a_drop_hid_a_change_list(job, fake_pool, tmp_path, monkeypatch, capsys):

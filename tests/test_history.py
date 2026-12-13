@@ -437,19 +437,6 @@ def test_a_file_moved_into_a_folder_that_then_moves_is_followed_forward(job):
 	assert moves(hist(job, 'k'))[0] == (1, 'moved_away', f'{m}/h/k')
 
 
-def test_history_of_versions_without_change_rows(job):
-	# the version folders are the truth: a real copy is a change, a link chained to the same path is not
-	write_committed_version(job, 0, {'a': 'x'}, timestamp=T0, current=False)
-	write_committed_version(job, 1, {'a': 'xy'}, timestamp=T1, current=False)
-	v2 = write_committed_version(job, 2, {}, timestamp=T2)
-	os.symlink(f'../V1--{T1}/a', os.path.join(v2, 'a'))
-	# a link of chain form to a path the version below does not hold reads as the link it may be: new in this version
-	os.symlink(f'../V1--{T1}/gone', os.path.join(v2, 'b'))
-	assert [(r.version.number, r.event, r.size) for r in hist(job, 'a')] == [(1, 'changed', 2), (0, 'oldest', 1)]
-	assert [(r.version.number, r.event, r.size) for r in hist(job, 'b')] == [(2, 'create', None)]
-	assert rv.path_kind(job.job_vault, versions(job), 'b') == 'file'
-
-
 def test_history_root_and_trailing_slash(job, tmp_path, capsys):
 	seed_monitor(job, {'proj/a': 'a', 'keep': 'k'})
 	run_backup(job)

@@ -1705,11 +1705,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     whose copies are on the listed disk too, with exit 0 and no warning. The runs did not log where the list sat; the
     lines say it was not there. The first attempt can fail otherwise than the later ones: with the database on the
     listed disk it logged a traceback, a `FileNotFoundError` on the database's `.reverberator_manifest.sqlite-journal`,
-    before its FAILED line, and with the database on the disk out its FAILED line said the vault's layout cannot be told
-    and, if that stays, to remove the database, which listing the disk again makes needless. The test took the disk out
-    of the list before it started the daemon (the interval was not logged), so the names of the pool that the kernel still
-    cached (mergerfs's `cache.entry` and `cache.attr`, a second by default) are a likely cause (reasoned): a
-    start with the disk already out may take the later attempts' path at once, `V0 ... has no change list, and the
+    before its FAILED line, and with the database on the disk out the vault is read as design R, staging made again where
+    it was hidden (from the release after 0.55.9 on, reasoned from the code). The test took the disk out of the list
+    before it started the daemon (the interval was not logged), so the names of the pool that the kernel still cached
+    (mergerfs's `cache.entry` and `cache.attr`, a second by default) are a likely cause (reasoned): a start with the disk
+    already out may take the later attempts' path at once, `V0 ... has no change list, and the
     latest committed version cannot be told` or `the manifest ... records V0 ... as committed, but its change list is
     not there`.
   - The vault database on it and the newest version's change list on a listed disk: the daemon takes the vault for one
@@ -1744,13 +1744,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     first case, and the second with that file on the disk out), its name was right after the listing in the first case,
     where the list sat on the disk that was out and nothing renamed it, and after the first backup that followed the
     listing in the second, and the test's check of the vault found no wrong list. The code takes each version's size and
-    inodes from that name, so a size limit counts the version low until it is pruned (reasoned: no size limit was run),
-    and a vault of several versions converted with the disk out has each one's list named from the pool's view without
-    that disk (reasoned: the probe's vault held V0 alone). The second case ran on 0.55.8 too (16310f3's
-    reverberator.py), in both placements of the inner mount points' file, with the same daemon log lines and files (the test's
-    check of the vault differs in one line that was not looked into: `current_version` not found, in 0.55.8's run with that
-    file on the disk out only). This
-    paragraph on a vault on a pool, which the decided text left to the VM run (the second database a conversion leaves
+    inodes from that name, so a size limit counts the version low until it is pruned (reasoned: no size limit was run). The
+    second case ran on 0.55.8 too (16310f3's reverberator.py), in both placements of the inner mount points' file, with the
+    same daemon log lines and files (the test's check of the vault differs in one line that was not looked into:
+    `current_version` not found, in 0.55.8's run with that file on the disk out only). This paragraph on a vault on a pool,
+    which the decided text left to the VM run (the second database a conversion leaves
     and the size count that stays low included), is chief's decision, 2026-12-09.
 - **Why:** the record is per boot, keyed by the mount ids a boot renews, so nothing the daemon keeps says the pool listed
   a disk before its first look; a record kept across boots would hold disks taken out on purpose while the machine was
@@ -1835,10 +1833,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** the vault database is `.reverberator_manifest.sqlite` in the job vault, and SQLite (3.46.1,
   the one Python 3.13 ships) opens a database whose real path, links followed, is at most 504 bytes, so a job vault whose
   real path passes 474 bytes fails every backup of the job at the database's open, with a line naming the limit and the
-  bytes to take off; a vault moved past it fails at the scan the same way, and history and restore print a note that the
-  vault's layout cannot be read and go on. Measured with SQLite 3.46.1 (2026-12-01; the exact limit, 504 bytes opening and
-  505 failing, 2026-12-06; history and restore of a job vault moved to 480 bytes, run 2026-12-08): a link to the folder, a
-  relative path after a `chdir` and a `/proc/self/fd/<n>/` path each failed the same. As old as the database (0.55).
+  bytes to take off; a vault moved past it fails at the scan the same way. Measured with SQLite 3.46.1 (2026-12-01; the
+  exact limit, 504 bytes opening and 505 failing, 2026-12-06): a link to the folder, a relative path after a `chdir` and a
+  `/proc/self/fd/<n>/` path each failed the same. As old as the database (0.55).
 - **Why:** the limit is SQLite's, set when it is built (its unix file layer's path limit), and Python's `sqlite3` cannot
   pick another file layer. Moving the database out of the job vault to a short path would change a stored format (the
   database travels with the vault) for a rare case: vault paths are mostly tens of bytes.
@@ -1983,17 +1980,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the watcher keeps one pool's list for its monitored folder (`pool_seen`); a list for each pool inside the tree is
   the inner mounts' own state, a larger change than the final fix wave takes.
 - **Revisit when:** the round after 0.55.9, or a job monitors a folder with a pool mounted inside it.
-
-### A file restore prints its layout note twice
-
-- **Kind:** deferred.
-- **What the operator sees:** where the vault database cannot be read for a reason other than a write of the daemon waiting
-  (`vault_reading()`), a restore of one file prints `Note: the vault's layout cannot be read; links of either kind are
-  followed by their text` twice on stderr, as a file restore reads the layout twice (pre-existing; from the final review's
-  read of the code, not run). Cosmetic: the restore itself is right.
-- **Why:** each read of the layout prints the note where it fails; reading the layout once for the whole command, as a
-  restore's walk needs it, is a change to the command's structure that nothing else asks for yet.
-- **Revisit when:** the round after 0.55.9: the layout is read once a run.
 
 ### The first attempt after a disk with the change list went out can end in a traceback
 

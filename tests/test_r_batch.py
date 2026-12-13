@@ -16,6 +16,7 @@ from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, ap
 from tests.crash_child import failing_copy_command
 from tests.harness import create_job, event_entry, run_backup
 from tests.test_migration import long_rel, put_long
+from tests.test_r_scan import not_on_r
 from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, version_number
 
 pytestmark = pytest.mark.unit
@@ -229,22 +230,6 @@ def test_a_new_vault_is_r(tmp_path):
 	manifest.close()
 	assert os.path.islink(os.path.join(job.job_vault, folder_of(job, 1), 'a')) is False
 	assert view_truth.TOTALS is not None
-
-
-def test_vault_layout_answers(tmp_path):
-	job_vault = tmp_path / 'job'
-	job_vault.mkdir()
-	manifest = rv.VaultManifest(str(job_vault))
-	assert rv.vault_layout(str(job_vault), manifest) == 'r'
-	(job_vault / 'V0--2021-01-01_00-00-00_-0800').mkdir()
-	assert rv.vault_layout(str(job_vault), manifest) == '0.54'
-	(job_vault / rv.STAGING_NAME).mkdir()
-	assert rv.vault_layout(str(job_vault), manifest) == 'converting'
-	manifest.begin()
-	manifest.set_layout('r')
-	manifest.commit()
-	assert rv.vault_layout(str(job_vault), manifest) == 'r'
-	manifest.close()
 
 
 def test_v0_makes_staging_and_records_the_layout_in_its_commit(r_job):
@@ -762,16 +747,21 @@ def test_a_tree_of_the_users_own_vault_is_backed_up_as_it_is(r_job, capsys):
 
 
 def test_a_054_vault_gets_no_batch_and_the_plugin_reads_nothing_of_it(tmp_path, monkeypatch, v054):
-	# one that showed only after the attempt's scan: the next attempt's start converts it
+	# one that showed only after the attempt's scan: since round 0.56 do_backup()'s own open of the database refuses it first, with the
+	# refusal's text (spec 1.1). Two versions of 0.54.1, so V1 holds a chain link back to V0's a
 	job = create_job(str(tmp_path))
 	put_text(job.monitor, 'a', 'a')
 	v054.backup(job)
+	put_text(job.monitor, 'b', 'b')
+	v054.backup(job)
 	read = []
 	monkeypatch.setattr(view_truth, 'read_view', lambda *args: read.append(args))
-	put_text(job.monitor, 'a', 'b')
+	put_text(job.monitor, 'a', 'c')
 	before = sorted(os.listdir(job.job_vault))
-	with pytest.raises(rv.JobFailure, match='on 0.54'):
+	v1 = next(name for name in before if name.startswith('V1--') and os.path.isdir(os.path.join(job.job_vault, name)))
+	with pytest.raises(rv.VaultScanError) as refused:
 		run_backup(job)
+	assert refused.value.reason == not_on_r(job.job_vault, 'a', v1)
 	assert read == [] and sorted(os.listdir(job.job_vault)) == before
 
 

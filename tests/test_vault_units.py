@@ -320,34 +320,6 @@ def test_the_scans_repair_of_a_cut_between_two_renames_hears_it(r_job, errseq, m
 	assert len(vault_write_errors(capsys.readouterr().out)) == 1
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize('exchange', [False, True], ids=['materialize_with_no_exchange', 'per_version_flush'])
-def test_the_conversion_hears_it(tmp_path, v054, heard_at_the_first_sync, monkeypatch, capsys, exchange):
-	from tests.test_migration import SMALL
-	job = create_job(str(tmp_path))
-	v054.build(job, SMALL, keep_n_versions=9)
-	if not exchange:
-		no_exchange(monkeypatch)
-	info = rv.get_vault_info(job.job_vault)
-	capsys.readouterr()
-	heard_at_the_first_sync.arm()
-	with pytest.raises(rv.JobFailure) as failed:
-		rv.convert_at_start(job.job_vault, info, job.job_name, job.monitor, lambda: True)
-	assert heard_at_the_first_sync == [job.job_vault]
-	if exchange:
-		# the version's flush before the manifest says it is done
-		assert f'the conversion of {job.job_vault} stops' in failed.value.reason
-	else:
-		# the first of the four flushes around the two renames
-		assert 'the conversion of V2--' in failed.value.reason and 'stops here' in failed.value.reason
-	assert len(vault_write_errors(capsys.readouterr().out)) == 1
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		assert manifest.layout() != 'r' and manifest.migrated() == set()
-	finally:
-		manifest.close()
-
-
 def pool_vault(job, fake_pool, names=('a', 'b')):
 	'''The vault of job on a fake pool of branches a and b (or of names), each holding the job vault: the branches.'''
 	branches = fake_pool.add(job.vault, list(names))
@@ -392,27 +364,6 @@ def test_the_scans_removal_of_a_stale_list_on_a_pool_hears_it_and_keeps_the_list
 	assert 'whose folders are gone, stay for now' in failed.value.reason
 	assert len(vault_write_errors(capsys.readouterr().out)) == 1
 	assert all(os.path.lexists(os.path.join(r_job.job_vault, name)) for name in stale) and stale
-
-
-@pytest.mark.unit
-def test_a_054_prunes_flush_on_a_pool_hears_it(tmp_path, v054, fake_pool, heard_at_the_first_sync, capsys):
-	from tests.test_migration import SMALL
-	job = create_job(str(tmp_path))
-	v054.build(job, SMALL, keep_n_versions=9)
-	pool_vault(job, fake_pool)
-	versions = committed_versions(job)
-	# a pool's prune of V0 cut before its flush
-	rv.write_prune_marker(job.job_vault, os.path.basename(versions[0]))
-	info = rv.get_vault_info(job.job_vault)
-	capsys.readouterr()
-	heard_at_the_first_sync.arm()
-	with pytest.raises(rv.JobFailure) as failed:
-		rv.convert_at_start(job.job_vault, info, job.job_name, job.monitor, lambda: True)
-	assert heard_at_the_first_sync == [job.job_vault]
-	assert 'cut off before its flush has not finished' in failed.value.reason
-	out = capsys.readouterr().out
-	assert len(vault_write_errors(out)) == 1
-	assert os.path.isdir(versions[0])
 
 
 @pytest.mark.unit
@@ -565,30 +516,6 @@ def test_a_branch_listed_through_a_link_or_with_a_trailing_slash_does_not_fail_t
 	assert [event for event in errseq.events[marks[0]:] if event[0] == 'syncfs']
 	versions = committed_versions(r_job)
 	assert versions[:-1] == before and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
-
-
-@pytest.mark.unit
-def test_a_branch_out_at_the_conversions_flush_fails_the_attempt_with_the_pools_text(tmp_path, v054, fake_pool, errseq, monkeypatch):
-	# pin: the 0.54 conversion (migrate_job_vault()) has no handler that takes the flush's PoolNotReady for an OSError of its own, so the
-	# attempt fails with the pool's text and the vault is not marked converted; the next attempt, with the disk listed, converts it
-	from tests.test_migration import SMALL, layout_of
-	job = create_job(str(tmp_path))
-	v054.build(job, SMALL, keep_n_versions=9)
-	branches = pool_vault(job, fake_pool)
-	info = rv.get_vault_info(job.job_vault)
-	out = out_during(monkeypatch, fake_pool, job.vault, branches[1], 'flush_vault_disks')
-	with pytest.raises(rv.PoolNotReady) as failure:
-		rv.convert_at_start(job.job_vault, info, job.job_name, job.monitor, lambda: True)
-	assert out and failure.value.reason == record_text(job.vault, branches[1])
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		assert manifest.layout() != 'r' and manifest.migrated() == set()
-	finally:
-		manifest.close()
-	assert [open_folders(os.path.join(branch, job.job_name)) for branch in branches] == [[], []]
-	info = rv.get_vault_info(job.job_vault)
-	assert rv.convert_at_start(job.job_vault, info, job.job_name, job.monitor, lambda: True) is not None
-	assert layout_of(job) == 'r'
 
 
 @pytest.mark.unit
@@ -891,35 +818,6 @@ def test_a_placement_with_a_left_disks_mount_that_cannot_be_read_warns_the_pools
 		f'({os.strerror(errno.EIO)}), so its folder was not synced'), lines
 	warnings = [line for line in out.splitlines() if 'Could not sync the folder of' in line]
 	assert len(warnings) == 1 and warnings[0].endswith(f'Could not sync the folder of {content} to disk: {record_text(r_job.vault, b)}'), warnings
-
-
-@pytest.mark.unit
-def test_the_054_prunes_marker_flush_with_a_disk_out_keeps_the_oldest(tmp_path, v054, fake_pool, monkeypatch, capsys):
-	# FAILS: 0.55.8's marker flush read the list with b out, flushed a's folder alone, and the prune went on: the oldest version removed.
-	# The 0.54 layout's prune (decrement_stepper(), reached through prune_oldest() without on_tree) is the one that writes a marker; on a
-	# pool it makes it, and flushes the job vault's folder for its name, before the walk. The conversion reaches it only through
-	# finish_cut_prune(), for a marker already there, whose first write flushes nothing, so this test, which starts with none, is no path
-	# of the daemon's: it pins write_prune_marker()'s own raise. b out at that
-	# flush (armed by its caller, write_prune_marker, so make_secret()'s flush before it does not take it): the marker made is removed,
-	# the oldest kept with its FAILED line, then PoolNotReady with the pool's text, as a flush of the disks does (flush_disks())
-	from tests.test_migration import SMALL
-	job = create_job(str(tmp_path))
-	v054.build(job, SMALL, keep_n_versions=9)
-	_, b = pool_vault(job, fake_pool)
-	versions = committed_versions(job)
-	info = rv.get_vault_info(job.job_vault)
-	out = out_during(monkeypatch, fake_pool, job.vault, b, 'fsync_vault_folder', called_from('write_prune_marker'))
-	capsys.readouterr()
-	with vault_unit(job.job_vault):
-		salt = rv.vault_prune_salt(job.job_vault, job.job_name)
-		with pytest.raises(rv.PoolNotReady) as failure:
-			rv.prune_oldest(info.vault_info_dict, job.job_name, job.monitor, [], monitor_paths=rv.recorded_monitor_paths(job.job_vault), prune_salt=salt)
-	assert out and failure.value.reason == record_text(job.vault, b)
-	assert committed_versions(job) == versions and os.path.isdir(versions[0])
-	assert not os.path.lexists(os.path.join(job.job_vault, rv.PRUNE_MARKER_FILE_NAME))
-	assert next(iter(info.vault_info_dict)) == rv.vault_version_number(os.path.basename(versions[0]))
-	assert (f'reverberator job {job.job_name} FAILED: cannot remove {versions[0]}, as {record_text(job.vault, b)}; it is kept, and the vault '
-		'keeps growing') in capsys.readouterr().out
 
 
 @pytest.mark.unit

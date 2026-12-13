@@ -30,9 +30,8 @@ from tests.crash_child import in_child, kill_run, KillPoints, retry, run_do_back
 from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_fstab, write_rule
 from tests.scratch_images import LoopImage, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
-from tests.test_migration import cli_differences, expected, folders_of, migrate, plain_links, SMALL
 from tests.test_tree_writer import a_vault, V1, V2
-from tests.vault_oracle import check_vault, read_view, recorded_design_r, snapshot_tree, VERSION_LIST, version_number
+from tests.vault_oracle import check_vault, read_view, snapshot_tree, VERSION_LIST, version_number
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')
 
@@ -201,68 +200,6 @@ def test_a_roll_forward_finds_out_at_its_first_exchange(plain_vault, tmp_path):
 	with open(refused) as f:
 		assert f.read() == 'x\n'
 	assert wrong_after_retry(plain_vault) == []
-
-
-def conversion_steps(job, fault):
-	outcome = in_child(job, None, lambda: migrate(job), fault)
-	assert outcome.error is None and outcome.committed is True, outcome.error
-	return outcome
-
-
-@pytest.mark.unit
-def test_a_conversion_without_exchange_uses_two_renames(tmp_path, tmp_path_factory, v054):
-	job = create_job(str(tmp_path / 'job'))
-	v054.build(job, SMALL, keep_n_versions=9)
-	# out of tmp_path: a link of this copy can get the inode of one the chain plugin saw made, and it would judge the copy as a vault of its links
-	template = str(tmp_path_factory.mktemp('template') / 'vault')
-	subprocess.run(['cp', '-a', job.vault, template], check=True)
-	before = expected(job)
-	times = {name: os.lstat(os.path.join(job.job_vault, name)).st_mtime_ns for name in folders_of(job).values()}
-
-	def back():
-		shutil.rmtree(job.vault)
-		subprocess.run(['cp', '-a', template, job.vault], check=True)
-
-	def wrong(point):
-		lines = check_vault(job.job_vault, before, set()) + cli_differences(job.job_vault, before) + view_truth.wrong_lists(job.job_vault)
-		if not recorded_design_r(job.job_vault):
-			lines.append('no layout')
-		if any(plain_links(job).values()):
-			lines.append('a chain link is left')
-		if {name: os.lstat(os.path.join(job.job_vault, name)).st_mtime_ns for name in folders_of(job).values()} != times:
-			lines.append('a version folder has another mtime')
-		return [f'kill at {point}: {line}' for line in lines]
-
-	total = conversion_steps(job, no_exchange).steps
-	assert wrong('none') == []
-	between = 0
-	found = []
-	for point in range(1, total + 2):
-		back()
-		cut = in_child(job, point, lambda: migrate(job), no_exchange)
-		assert cut.error is None and (cut.killed or point > total), cut.error
-		# the kill between the two renames: a version with a list and no folder, its tree in staging
-		staged = os.listdir(os.path.join(job.job_vault, rv.STAGING_NAME)) if os.path.isdir(os.path.join(job.job_vault, rv.STAGING_NAME)) else []
-		if rv.REPLACED_NAME in staged and rv.CONVERTED_NAME in staged:
-			between += 1
-		conversion_steps(job, no_exchange)
-		found += wrong(point)
-	assert found == []
-	# one for each version with chain links
-	assert between == 2
-
-
-@pytest.mark.unit
-def test_a_one_version_vault_cut_between_the_two_renames_resumes(tmp_path, v054):
-	# every version folder gone between them: the vault reads as started over, had the repair not come first
-	job = create_job(str(tmp_path / 'job'))
-	v054.build(job, SMALL[:1], keep_n_versions=9)
-	name = next(iter(folders_of(job).values()))
-	before = expected(job)
-	os.makedirs(os.path.join(job.job_vault, rv.STAGING_NAME))
-	os.rename(os.path.join(job.job_vault, name), os.path.join(job.job_vault, rv.STAGING_NAME, rv.REPLACED_NAME))
-	assert migrate(job) is True
-	assert check_vault(job.job_vault, before, set()) == []
 
 
 # --- a batch on a pool ---
@@ -856,19 +793,6 @@ def test_every_kill_point_on_a_pool(only_sync_attributes):
 		restore(vault)
 		wrong = sweep(vault, default=int(os.environ.get('REVERB_POOL_KILL_POINTS', 110)))
 		assert not wrong, f'{len(wrong)} kill points wrong: {wrong[:4]}'
-
-
-@pytest.mark.privileged
-@needs_mergerfs
-def test_a_conversion_on_a_pool_reads_the_same(v054):
-	with real_pool() as root:
-		job = create_job(root)
-		v054.build(job, SMALL, keep_n_versions=9)
-		before = expected(job)
-		assert migrate(job) is True
-		assert check_vault(job.job_vault, before, set()) == []
-		assert view_truth.wrong_lists(job.job_vault) == []
-		assert not any(plain_links(job).values())
 
 
 @pytest.mark.privileged

@@ -6,8 +6,10 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import stat
 import sys
+import threading
 import time
 from collections import OrderedDict
 import pytest
@@ -1256,3 +1258,80 @@ def test_make_restore_folder_never_follows_or_replaces_what_is_in_the_way(tmp_pa
 	(tmp_path / 'file').write_text('x')
 	assert rv.make_restore_folder(str(tmp_path / 'file')) == 'something other than a folder is in its place'
 	assert (tmp_path / 'file').read_text() == 'x' and os.path.islink(tmp_path / 'link')
+
+
+# ---- round 0.56 (spec section 19): the commands read the vault's layout once, at vault_reading(), with no note and no wait
+
+def history(job, tmp_path, capsys, path):
+	capsys.readouterr()
+	code = rv.run_command(['history', path, '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', str(tmp_path / 'state')])
+	captured = capsys.readouterr()
+	return code, captured.out, captured.err
+
+
+def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_path, capsys):
+	# FAILS: 68ffb80 prints "Note: the vault's layout cannot be read; links of either kind are followed by their text" for a database it cannot
+	# read: 2 notes for a file restore, 2 for a folder restore, 3 in place with the target moved aside, 1 for history, 2 for --accept
+	# (d60small-note). Section 19: the database a folder, so no read of it can answer; each form and history read the vault by its staging
+	# folder, exit 0 and restore right, with no note
+	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b'})
+	run_backup(job)
+	write(job, 'proj/a.txt', 'a1')
+	backup(job, ('proj/a.txt', 'modify'))
+	write_rule(job)
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	os.remove(database)
+	os.remove(database + '-journal')
+	os.mkdir(database)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/a.txt', out, '--version', '0')
+	assert (code, err) == (0, '')
+	assert tree(out) == {'a.txt': 'a'}
+	out = destination(tmp_path, 'folder')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert (code, err) == (0, '')
+	assert tree(os.path.join(out, 'proj')) == {'a.txt': 'a', 'b.txt': 'b'}
+	# in place, the live a.txt moved aside
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/a.txt', '--in-place', '--version', '0')
+	assert (code, err) == (0, '')
+	held = tree(os.path.join(job.monitor, 'proj'))
+	assert held.pop('a.txt') == 'a' and held.pop('b.txt') == 'b' and list(held.values()) == ['a1']
+	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/proj/a.txt')
+	assert (code, err) == (0, '') and stdout
+	# --accept keeps a restore that failed part way: V1's b.txt gone for good, which V0's forward link leads to
+	os.remove(os.path.join(version_path(job, 1), 'proj/b.txt'))
+	out = destination(tmp_path, 'accepted')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED and 'Note:' not in err
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
+	assert (code, err) == (0, '')
+	assert tree(os.path.join(out, 'proj')) == {'a.txt': 'a'}
+
+
+def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, capsys):
+	# FAILS: 68ffb80 prints "Waiting for reverberator to finish writing the vault database" and waits for the lock. Section 19: the database
+	# under BEGIN EXCLUSIVE in another connection, the restore reads no layout from it and judges the vault by its staging folder, at once:
+	# it ends while the lock is still held. The holder lets go from a threading.Timer(1.0, ...), as 0.55.9's tests/test_user_links.py
+	# lock_manifest() test did, so the run on 0.55.9 ends with its wait line and never hangs
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	write(job, 'a.txt', 'a1')
+	backup(job, ('a.txt', 'modify'))
+	write_rule(job)
+	holder = sqlite3.connect(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None, check_same_thread=False)
+	holder.execute('BEGIN EXCLUSIVE')
+	released = threading.Event()
+	def release():
+		holder.close()
+		released.set()
+	releaser = threading.Timer(1.0, release)
+	releaser.start()
+	try:
+		out = destination(tmp_path)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+		while_held = not released.is_set()
+	finally:
+		releaser.join()
+	assert (code, err) == (0, '')
+	assert while_held
+	assert tree(out) == {'a.txt': 'a'}

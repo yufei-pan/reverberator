@@ -343,7 +343,7 @@ def check_vaults(top):
 		monitor = MONITORS.get(os.path.abspath(job_vault))
 		try:
 			# a vault on design R has no chain links to judge
-			if rv.recorded_layout(job_vault) == 'r':
+			if rv.recorded_layout(job_vault)[0] == 'r':
 				continue
 			versions = [version for version in rv.list_versions(job_vault) if not os.path.islink(version.path)]
 		except (OSError, rv.sqlite3.Error):

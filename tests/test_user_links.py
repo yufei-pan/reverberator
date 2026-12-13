@@ -8,11 +8,9 @@ import errno
 import os
 import shutil
 import sqlite3
-import signal
 import stat
 import sys
 import threading
-import time
 from collections import deque, OrderedDict
 import pytest
 import TSVZ
@@ -406,35 +404,6 @@ def test_pruning_forgets_the_moves_of_the_version_it_removes(tmp_path):
 
 # --- history and restore ---
 
-@pytest.mark.on_054
-@pytest.mark.parametrize('form', ['one_up', 'right_depth'])
-def test_a_user_link_of_chain_form_reads_by_its_text_until_the_vault_is_migrated(tmp_path, capsys, form):
-	# spec 4.3: the commands read a vault not yet migrated as its conversion will make it, by the text alone (approved for
-	# the conversion); on design R the same link is a user's (test_version_walk). History's rows still say what happened
-	job = fresh_job(tmp_path)
-	v0 = latest(job)
-	text = {'one_up': f'../{v0.name}/D/secret', 'right_depth': chain_text(v0.name, 'D/secret')}[form]
-	add_user_link(job, 'a/U', text)
-	bump(job, 1)
-	write_rule(job)
-	versions = rv.list_versions(job.job_vault)
-	kinds = [rv.resolve_version_entry(job.job_vault, version.path, 'a/U', job.monitor).kind for version in versions[1:]]
-	assert kinds == ['file', 'file']
-	code, out, err = command(tmp_path, capsys, 'history', os.path.join(job.monitor, 'a/U'))
-	assert (code, err) == (0, '')
-	assert 'moved' not in out and 'D/secret' not in out and 'created' in out
-	assert [(row.version.number, row.event) for row in rv.file_history(job.job_vault, versions, job.monitor, 'a/U')] == [(1, 'create')]
-	dest = tmp_path / 'out'
-	dest.mkdir()
-	code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'a/U'), str(dest), '--version', '2')
-	assert code == 0, err
-	assert not os.path.islink(dest / 'U') and open(dest / 'U').read() == 'secret'
-	dest2 = tmp_path / 'out2'
-	dest2.mkdir()
-	code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'a'), str(dest2), '--version', '2')
-	assert code == 0, err
-	assert not os.path.islink(dest2 / 'a/U') and open(dest2 / 'a/U').read() == 'secret'
-
 
 def test_restore_gives_a_user_link_naming_a_folder_as_the_link(tmp_path, capsys):
 	# repro test_r8_folder_target: restore made a private folder in the link's place and failed each file in it
@@ -495,36 +464,6 @@ def test_a_copied_vault_in_the_tree_restores_as_links(tmp_path, capsys):
 	code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'old'), str(dest), '--version', str(latest(job).number))
 	assert code == 0, err
 	assert os.readlink(dest / rel) == text
-
-
-def test_a_chain_link_into_a_missing_version_is_dangling_only_by_the_rule(job):
-	# a link whose named version is gone: dangling when the rule takes it for a chain link of its place, else a symlink
-	write_committed_version(job, 0, {'keep': 'k'}, timestamp=T0, current=False)
-	v2 = write_committed_version(job, 2, {'a/': None, 'b/': None, 'deep/er/': None}, timestamp=T1, rows=[('a/', 'create', None),
-		('deep/er/x', 'move', 'b/x')])
-	gone = 'V1--2021-01-01_12-00-00_-0800'
-	os.symlink(f'../../{gone}/a/own', os.path.join(v2, 'a/own'))
-	os.symlink(f'../../{gone}/D/secret', os.path.join(v2, 'a/U'))
-	os.symlink(f'../{gone}/a/short', os.path.join(v2, 'a/short'))
-	os.symlink(f'../../../{gone}/b/x', os.path.join(v2, 'deep/er/x'))
-	kinds = {rel: rv.resolve_version_entry(job.job_vault, v2, rel, job.monitor).kind for rel in ('a/own', 'a/U', 'a/short', 'deep/er/x')}
-	# by the text alone: a moved link's text names another path, so it is the symlink it may be, as the migration leaves it
-	assert kinds == {'a/own': 'dangling', 'a/U': 'symlink', 'a/short': 'symlink', 'deep/er/x': 'symlink'}
-	# with rows that cannot be used, only the text of the link's own place
-	rv.VERSION_MOVES.clear()
-	with open(rv.list_versions(job.job_vault)[-1].change_list, 'w') as f:
-		f.write('path\tiso_time\tevent\tsource_path\n')
-	assert [rv.resolve_version_entry(job.job_vault, v2, rel, job.monitor).kind for rel in ('a/own', 'deep/er/x')] == ['dangling', 'symlink']
-
-
-@pytest.mark.on_054
-def test_reading_follows_a_link_the_rows_cannot_tell_as_a_chain_link(job):
-	# no row of V1 lands on deep/x: it may be a chain link under rows of another monitored path
-	v0 = write_committed_version(job, 0, {'a/x': 'x'}, timestamp=T0, current=False)
-	v1 = write_committed_version(job, 1, {'deep/': None}, timestamp=T1, rows=[('other', 'modify', None)])
-	os.symlink(f'../../V0--{T0}/a/x', os.path.join(v1, 'deep/x'))
-	resolved = rv.resolve_version_entry(job.job_vault, v1, 'deep/x', job.monitor)
-	assert (resolved.kind, resolved.path) == ('file', os.path.join(v0, 'a/x'))
 
 
 # --- carried from Task 1's reviews ---
@@ -590,34 +529,6 @@ def test_a_version_below_the_first_recorded_path_is_read_under_it(job):
 	moves = rv.VersionMoves.of_committed(job.job_vault, v1, job.monitor)
 	assert moves.moves == [('proj/y', 'proj/b/x', False)]
 	assert rv.vault_chain_hop(job.job_vault, link, os.readlink(link), moves) == os.path.join(v0, 'proj/y')
-
-
-@pytest.mark.on_054
-def test_a_vault_started_over_drops_the_pairs_of_its_old_versions(tmp_path):
-	# probe review3/record_restart: every version gone by hand, the manifest kept
-	base = create_job(str(tmp_path))
-	a, b = (base._replace(monitor=os.path.join(base.monitor, name)) for name in ('a', 'b'))
-	seed_monitor(base, {'a/x': 'x', 'b/y': 'y'})
-	run_backup(a)
-	run_backup(b)
-	assert rv.recorded_monitor_paths(base.job_vault) == [(0, a.monitor), (1, b.monitor)]
-	for name in os.listdir(base.job_vault):
-		if name.startswith('V'):
-			path = os.path.join(base.job_vault, name)
-			shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
-	# started over while the daemon was stopped: one that saw the versions would refuse an emptied vault (Task 2b)
-	rv.VAULTS_WITH_VERSIONS.clear()
-	run_backup(b)
-	assert rv.recorded_monitor_paths(base.job_vault) == [(0, b.monitor)]
-	manifest = rv.VaultManifest(base.job_vault)
-	try:
-		manifest.begin()
-		manifest.note_monitor_path(3, a.monitor)
-		manifest.note_monitor_path(2, b.monitor)
-		manifest.commit()
-		assert manifest.monitor_paths == [(0, b.monitor)]
-	finally:
-		manifest.close()
 
 
 def test_an_r_batch_records_no_monitored_path(tmp_path):
@@ -878,84 +789,6 @@ def test_a_vault_path_with_glob_characters_removes_only_its_own_version(tmp_path
 	bump(job, 1, keep_n_versions=2)
 	assert not os.path.exists(v0.path)
 	assert sorted(os.listdir(decoy_vault)) == held and open(os.path.join(decoy, 'D/secret')).read() == 'secret'
-
-
-# --- the commands read the vault's layout, waiting while the daemon writes the manifest ---
-
-def lock_manifest(job):
-	'''An exclusive lock on the job's manifest, as a big backup's spilled write holds it; close() releases it.'''
-	locker = sqlite3.connect(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None, check_same_thread=False)
-	locker.execute('PRAGMA locking_mode = EXCLUSIVE')
-	locker.execute('BEGIN EXCLUSIVE')
-	locker.execute("UPDATE meta SET value = value WHERE key = 'schema'")
-	return locker
-
-
-@pytest.mark.parametrize('which', ['history', 'restore'])
-@pytest.mark.parametrize('layout', ['r', pytest.param('0.54', marks=pytest.mark.on_054)])
-def test_a_command_waits_for_the_manifest_and_then_judges_by_the_rows(tmp_path, capsys, which, layout):
-	# review4 probe_locked_commands: each version waited 1 s, then the link was judged by its text, silently
-	job = fresh_job(tmp_path)
-	text = chain_text(latest(job).name, 'D/secret')
-	add_user_link(job, 'a/U', text)
-	bump(job, 4)
-	write_rule(job)
-	locker = lock_manifest(job)
-	releaser = threading.Timer(1.0, locker.close)
-	start = time.monotonic()
-	releaser.start()
-	try:
-		if which == 'history':
-			code, out, err = command(tmp_path, capsys, 'history', os.path.join(job.monitor, 'a/U'))
-			assert 'moved' not in out and 'D/secret' not in out
-		else:
-			dest = tmp_path / 'out'
-			dest.mkdir()
-			code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'a/U'), str(dest), '--version', str(latest(job).number))
-			if layout == 'r':
-				assert os.readlink(dest / 'U') == text
-			else:
-				# the commands read a vault not yet migrated by the text, as its conversion will
-				assert open(dest / 'U').read() == 'secret'
-		elapsed = time.monotonic() - start
-	finally:
-		releaser.join()
-	assert code == 0, err
-	assert err.count('Waiting for reverberator to finish writing') == 1 and 'cannot be read' not in err
-	assert 1.0 <= elapsed < 3.0
-
-
-@pytest.mark.parametrize('sig', [signal.SIGINT, signal.SIGTERM], ids=['SIGINT', 'SIGTERM'])
-def test_a_folder_restore_waiting_for_the_manifest_stops_on_a_signal(tmp_path, capsys, monkeypatch, sig):
-	# review5 probe_sigint_wait: the restore's handlers only set RESTORE_STOP, which the wait never looked at
-	job, v0, v1 = moved_job(tmp_path)
-	write_rule(job)
-	handlers = {each: signal.getsignal(each) for each in rv.RESTORE_STOP_SIGNALS}
-	real = rv.read_command_layout
-	tries, signalled = [], []
-	def read(job_vault, timeout):
-		if signal.getsignal(sig) == handlers[sig]:
-			# the picking, before the copy's handlers: nothing is written yet, so a signal just ends the command
-			return None, 'read'
-		tries.append(timeout)
-		if len(tries) == 3:
-			signalled.append(time.monotonic())
-			os.kill(os.getpid(), sig)
-		assert len(tries) < 40, 'still waiting long after the signal'
-		return real(job_vault, min(timeout, 0.2))
-	monkeypatch.setattr(rv, 'read_command_layout', read)
-	dest = tmp_path / 'out'
-	dest.mkdir()
-	locker = lock_manifest(job)
-	try:
-		code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'deep'), str(dest), '--version', '1')
-	finally:
-		locker.close()
-	assert code == rv.EXIT_COMMAND_FAILED and 'Interrupted' in err, err
-	assert signalled and time.monotonic() - signalled[0] < 2
-	# each try waits a short while, so a stop is met soon
-	assert all(timeout <= rv.RESTORE_WAIT_SECONDS for timeout in tries)
-	assert {each: signal.getsignal(each) for each in handlers} == handlers
 
 
 @pytest.mark.on_054
@@ -1972,45 +1805,6 @@ def test_a_prune_makes_no_change_list_for_the_next_version(tmp_path, monkeypatch
 
 # --- Task 2b ---
 
-def rows_out_of_step(tmp_path, rows):
-	'''V0 holding a file a and c, its rows tracking rows (a/b under a, which V0 holds as a file), and an empty V1.'''
-	vault = os.path.join(str(tmp_path), 'job')
-	v0 = os.path.join(vault, f'V0--{T0}')
-	v1 = os.path.join(vault, f'V1--{T1}')
-	os.makedirs(v0)
-	os.makedirs(v1)
-	for name, text in (('a', 'a file where the rows say a folder'), ('c', 'c')):
-		with open(os.path.join(v0, name), 'w') as f:
-			f.write(text)
-	manifest = rv.VaultManifest(vault)
-	manifest.begin()
-	for rel in rows:
-		manifest.add(rel)
-	manifest.commit(v0)
-	return vault, v0, v1, manifest
-
-
-@pytest.mark.on_054
-def test_a_link_whose_target_lies_below_a_file_is_left_as_dangling(tmp_path, capsys):
-	# review9 p6: V1's a/b links to V0's a/b, below V0's file a: the walk's lstat gave ENOTDIR and every prune of V0 aborted
-	vault, v0, v1, manifest = rows_out_of_step(tmp_path, ('a/', 'a/b', 'c'))
-	manifest.close()
-	os.makedirs(os.path.join(v1, 'a'))
-	os.symlink(chain_text(os.path.basename(v0), 'a/b'), os.path.join(v1, 'a', 'b'))
-	os.symlink(chain_text(os.path.basename(v0), 'c'), os.path.join(v1, 'c'))
-	for version in (v0, v1):
-		content = rv.change_list_path(version, 4096, 3)
-		rv.place_change_list(content, rv.prepare_change_list(content, []))
-	info = rv.get_vault_info(vault).vault_info_dict
-	capsys.readouterr()
-	rv.decrement_stepper(info, 'job', os.path.join(str(tmp_path), 'm'))
-	assert alerting_lines(capsys.readouterr().out) == []
-	assert list(info) == [1] and not os.path.exists(v0)
-	# left as it is (final fix g): it reads as missing either way
-	assert os.readlink(os.path.join(v1, 'a', 'b')) == chain_text(os.path.basename(v0), 'a/b')
-	assert not os.path.islink(os.path.join(v1, 'c')) and open(os.path.join(v1, 'c')).read() == 'c'
-
-
 def books_after_prune(job, info):
 	'''decrement_stepper() of info as a backup's loop runs it: (what it freed, the caller's sums after it, and before).'''
 	before = (info.vault_size, info.vault_inodes)
@@ -2235,24 +2029,3 @@ def test_a_moved_setuid_file_keeps_its_bits(tmp_path):
 T2 = '2021-01-03_00-00-00_-0800'
 
 
-@pytest.mark.on_054
-def test_pruning_keeps_the_copy_of_a_link_the_rows_cannot_tell_in_every_kept_version(job):
-	# no row of V1 lands on deep/x (rows of another monitored path, say): the walk follows the hop its text names, as for
-	# a chain link (UnexplainedChainLink.target), so its copy is materialised before V0 goes, then into V2 when V1 goes
-	v0 = write_committed_version(job, 0, {'a/x': 'x', 'keep': 'k'}, timestamp=T0, current=False)
-	v1 = write_committed_version(job, 1, {'deep/': None, 'keep': 'k1'}, timestamp=T1, current=False, rows=[('keep', 'modify', None)])
-	v2 = write_committed_version(job, 2, {'deep/': None, 'keep': 'k2'}, timestamp=T2, rows=[('keep', 'modify', None)])
-	os.symlink(f'../../V0--{T0}/a/x', os.path.join(v1, 'deep/x'))
-	os.symlink(f'../../V1--{T1}/deep/x', os.path.join(v2, 'deep/x'))
-	with pytest.raises(rv.UnexplainedChainLink):
-		rv.vault_chain_hop(job.job_vault, os.path.join(v1, 'deep/x'), os.readlink(os.path.join(v1, 'deep/x')),
-			rv.VersionMoves.of_committed(job.job_vault, v1, job.monitor))
-	copy = os.lstat(os.path.join(v0, 'a/x'))
-	for kept in ([1, 2], [2]):
-		info = rv.get_vault_info(job.job_vault).vault_info_dict
-		rv.decrement_stepper(info, job.job_name, job.monitor)
-		assert list(info) == kept
-		for number in kept:
-			held = os.path.join({1: v1, 2: v2}[number], 'deep/x')
-			assert open(held).read() == 'x' and os.stat(held).st_ino == copy.st_ino
-	assert not os.path.islink(os.path.join(v2, 'deep/x'))
