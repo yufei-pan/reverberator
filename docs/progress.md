@@ -176,8 +176,13 @@ by its links); its last review's leftovers are parked for the final review (the 
 approved first-look limitation's root is Q79 below. Task 2 (the 0.54 code removed, P2) done (59231e2, reviewed: approved, minor
 items deferred to the final review). Task 3 (an error opening the vault database fails the attempt with one line, 86274b6) and Task 4
 (a read-only disk of a vault's pool that holds part of the job vault makes the job wait, 8039e4b..1b67a47, fixed once) done, each
-reviewed: approved, minor items deferred to the final review, Task 4's VM probe items to Task 24. Next: Task 5. Two entries wait for
-upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+reviewed: approved, minor items deferred to the final review, Task 4's VM probe items to Task 24. Tasks 5 to 8 done (2026-12-13), each
+reviewed: approved, its minor items deferred to the final review: a look after each folder rename on a pool (332d1cb); the wait on a pool
+whose create policy keeps paths, Q64 (a) (33a41db); a disk listed again in a pool mounted inside the monitored folder (6ce61e5); such a
+pool holding the job while a disk of it is out, Q72 (a) (4f13afe). Task 8's review found that the pool check judges each disk by the
+mount at its root, so a pool over folders holds the job (from 0.56 also one inside the monitored tree; no live job has one): a deferred
+entry for the round after 0.56, written with the final review. Task 9's VM probe (Step 0) found NTFS's refused names fall in the four
+classes the spec has. Next: Task 9. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
