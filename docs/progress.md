@@ -173,7 +173,8 @@ fresh design check (the agent rules' step back, 2026-12-13) gave the design buil
 file, the record the commit point writes, not on the staging folder (on a mergerfs pool a vault of versions with no database is
 refused with nothing written, its way out an empty database file once every disk is listed; off a pool a lost database is still read
 by its links); its last review's leftovers are parked for the final review (the ledger's t1-parked.md), and one more state at the
-approved first-look limitation's root is Q79 below. Next: Task 2 (the 0.54 code removed). Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+approved first-look limitation's root is Q79 below. Task 2 (the 0.54 code removed, P2) done (59231e2, reviewed: approved, minor
+items deferred to the final review). Next: Task 3. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -181,7 +182,8 @@ approved first-look limitation's root is Q79 below. Next: Task 2 (the 0.54 code 
 one more release"). State: not started. Still in 0.55.5: `decrement_stepper`, `VersionMoves`, `vault_chain_hop`,
 `parse_chain_text`, `is_prune_temp`, the conversion, 72 lines marked "# goes with the 0.54 reader", the manifest's
 `copy_version` column and `monitor_paths` key; six test files build 0.54 vaults (`STILL_054`). About 1,900 lines of code
-plus tests. Next: the first task of the round after 0.55.9 (its design, 2026-12-09, P1's row; the main session's call: two of the
+plus tests. Built on branch `r0560` as the round's Task 2 (59231e2, 2026-12-13: reverberator.py 22,756 to 20,130 lines, 146 tests
+of 0.54 removed, the layout written at each commit; reviewed, approved); it ships with round 0.56. Before: the first task of the round after 0.55.9 (its design, 2026-12-09, P1's row; the main session's call: two of the
 entries 0.55.9 deferred name this removal, and it takes the conversion's shapes out of every later pool gate). Checked against
 0.55.9's code: 2,341 marked lines, about 250 tests; a 0.54 vault, or one whose conversion has not ended, is then refused with a line
 naming 0.55.9 as the release that converts it, by one check before any write (the layout detection becomes that refusal).
