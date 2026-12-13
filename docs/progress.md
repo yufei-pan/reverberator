@@ -160,7 +160,8 @@ throwaway patch first (0.55.9 repeats a version at each full comparison for both
 heals each in one or two versions, then none; the file mark mends a one-time failed attribute sync that nothing else mends). Next: a
 short re-read of §17 and the answers (re-read 5: the design ready, text points only), fix round 8 on those points (86c82ef, text
 only: the margin's remainder, the heal's counts and keys, the mark for FIFOs, sockets and devices as for files, a restore that
-accepts cp's two new metadata lines with its warning, each test's margin), and a scoped re-read of its edits (running); then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+accepts cp's two new metadata lines with its warning, each test's margin), and a scoped re-read of its edits (re-read 6: ready after a short text pass; one new question, Q77, below); fix round 9 on
+those points (running); then the plan, whose check also re-reads fix 9's edits. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -364,7 +365,7 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 - Round 0.55.9's questions (Q41 to Q63) are all answered or decided (Closed).
 - The round after 0.55.9 (P1, P2): its spec's questions, written out at length in its "Questions for the user". Q64 to Q70 and Q72
-  to Q74 are answered or decided (2026-12-09: Closed); two are open, neither holding the build (the plan builds each recommended
+  to Q74 are answered or decided (2026-12-09: Closed); three are open (Q75 to Q77), none holding the build (the plan builds each recommended
   option; each holds the release of what it marks). No vault of the user's is on a pool or NTFS.
   - **Q76. An extended attribute the vault does not take is left out without a line** (a file copied whole: cp -a ignores any
     attribute failure and prints nothing, by its manual; a folder or an attribute-synced file: the five refusals CPython's copystat
