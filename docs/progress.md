@@ -174,7 +174,10 @@ file, the record the commit point writes, not on the staging folder (on a merger
 refused with nothing written, its way out an empty database file once every disk is listed; off a pool a lost database is still read
 by its links); its last review's leftovers are parked for the final review (the ledger's t1-parked.md), and one more state at the
 approved first-look limitation's root is Q79 below. Task 2 (the 0.54 code removed, P2) done (59231e2, reviewed: approved, minor
-items deferred to the final review). Next: Task 3. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+items deferred to the final review). Task 3 (an error opening the vault database fails the attempt with one line, 86274b6) and Task 4
+(a read-only disk of a vault's pool that holds part of the job vault makes the job wait, 8039e4b..1b67a47, fixed once) done, each
+reviewed: approved, minor items deferred to the final review, Task 4's VM probe items to Task 24. Next: Task 5. Two entries wait for
+upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
