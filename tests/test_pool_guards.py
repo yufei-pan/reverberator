@@ -855,3 +855,67 @@ def test_a_whole_job_restored_in_place_with_a_disk_out_of_the_list_is_held(job, 
 	assert not os.path.lexists(os.path.join(root, rv.RESTORE_MARKER_NAME))
 	assert whole(os.path.join(root, 'proj')) and os.path.isfile(os.path.join(root, 'proj', 'sub', 'b.txt'))
 	assert stat.S_IMODE(os.lstat(root).st_mode) == own != 0o700
+
+
+# ---- round 0.56, spec §13 (Task 8): a batch's guard holds the inner pools too, and each check reads the mount table once for all its pools
+
+def counted_mount_table_reads(monkeypatch, fail=None) -> list:
+	'''rv.read_mount_table() stood in, each call listed in the list returned; with fail, an errno each call raises instead.'''
+	calls = []
+	real = rv.read_mount_table
+	def read():
+		calls.append(1)
+		if fail is not None:
+			raise OSError(fail, os.strerror(fail), rv.MOUNTINFO_PATH)
+		return real()
+	monkeypatch.setattr(rv, 'read_mount_table', read)
+	return calls
+
+
+def a_batchs_guard_with_an_inner_pool(job, fake_pool):
+	'''The vault and a pool mounted at <m>/inner, each on a fake pool, and a guard as a batch's from round 0.56: (the guard, the inner pool).'''
+	fake_pool.add(job.vault, ['v1', 'v2'])
+	inner = os.path.realpath(os.path.join(job.monitor, 'inner'))
+	fake_pool.add(inner, ['a', 'b'])
+	guard = rv.PoolGuard([job.job_vault, job.monitor, inner], vault=job.job_vault)
+	assert [path for path, _ in guard.states] == [job.job_vault, inner]
+	return guard, inner
+
+
+def test_the_guard_reads_the_mount_table_once_a_check(job, fake_pool, monkeypatch):
+	# FAILS: a guard holding two pool states (the job vault's and an inner pool's, as a batch's guard holds them from round 0.56): each check
+	# reads the mount table once and judges both pools on that one table; 6ce61e5 reads it once for each state, from pool_state() (2 here;
+	# with one state both read it once, so the test holds two)
+	guard, _ = a_batchs_guard_with_an_inner_pool(job, fake_pool)
+	calls = counted_mount_table_reads(monkeypatch)
+	assert guard.problem() is None
+	assert len(calls) == 1
+	guard.require()
+	assert len(calls) == 2
+
+
+def test_a_guard_with_no_state_reads_no_table(job, fake_pool, monkeypatch):
+	# pin: a guard whose paths are on no pool holds no state, and its checks read no mount table (a job off any pool pays nothing for them);
+	# 6ce61e5 the same. The stand-in answers where it is asked
+	guard = rv.PoolGuard([job.job_vault, job.monitor], vault=job.job_vault)
+	assert guard.states == []
+	calls = counted_mount_table_reads(monkeypatch)
+	assert guard.problem() is None
+	guard.require()
+	guard.poll()
+	assert calls == []
+	rv.read_mount_table()
+	assert calls == [1]
+
+
+def test_a_failing_table_read_is_pool_not_ready(job, fake_pool, monkeypatch):
+	# pin: the check's one read of the mount table fails (EIO): require() raises PoolNotReady with the wait's text for it, no traceback, and
+	# so does poll(). 6ce61e5's pool_state() caught the OSError of its own read and gave the same problem
+	guard, _ = a_batchs_guard_with_an_inner_pool(job, fake_pool)
+	calls = counted_mount_table_reads(monkeypatch, fail=errno.EIO)
+	with pytest.raises(rv.PoolNotReady) as failure:
+		guard.require()
+	assert failure.value.reason == f'the mount table cannot be read: {os.strerror(errno.EIO)}'
+	with pytest.raises(rv.PoolNotReady):
+		guard.poll()
+	assert calls

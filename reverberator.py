@@ -1273,7 +1273,7 @@ COOKIE_VALUE = namedtuple('COOKIE_VALUE',['wd','path','isDir','wds'],defaults=((
 GREEN_LIGHT = threading.Event()
 GREEN_LIGHT.set()
 
-def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, clock = time.monotonic, create:bool = False, table:list = None, vault:bool = False) -> bool:
+def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, clock = time.monotonic, create:bool = False, table:list = None, vault:bool = False, inner:bool = False) -> bool:
 	'''
 	Wait until the disk holding path is there, flag is set and path is a directory. Returns False when the job (with
 	job None, GREEN_LIGHT) says stop. The disk is checked live on every poll, as the flag can lag behind it, and the
@@ -1296,6 +1296,10 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	may keep paths its ignorepponrename, with the mount table the poll looked at, and waits while the policy may keep paths and
 	ignorepponrename is not true (vault_pool_keeps_paths()). A missing or read-only disk's reason wins, as its fix comes first. A monitored
 	path's wait asks neither.
+	inner: path is the mount point of a mergerfs pool inside the monitored tree (backuper()'s batch_inner_pools(), spec §13): the wait ends once
+	the disk check passes and flag is set, whatever is at path. A pool unmounted whose folder was then removed, or a file put in its place, is
+	retired, and the batch backs up what is there now, as for an inner disk (paused_inner_mounts()); a wait for a folder there would hold
+	the job for good.
 	'''
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
 	started = clock()
@@ -1335,12 +1339,12 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 				except OSError as e:
 					raise JobFailure(f'vault path {path} does not exist and cannot be created: {e}')
 			if reason is None:
-				if (flag is None or flag.is_set()) and os.path.isdir(path):
+				if (flag is None or flag.is_set()) and (inner or os.path.isdir(path)):
 					if alerted:
 						tl.teeok(cut_line(shown(f'reverberator job {job.job_name} goes on: {path} is ready again after {int((clock() - started) // 60)} min')))
 					return True
 				# a file (anything not a folder) at path is not waited out by the flag: say what it is
-				reason = f'{path} is not a folder' if os.path.lexists(path) and not os.path.isdir(path) else what
+				reason = f'{path} is not a folder' if not inner and os.path.lexists(path) and not os.path.isdir(path) else what
 			if job is not None:
 				if token is None:
 					token = job.begin_wait(path, reason)
@@ -5663,7 +5667,7 @@ class PoolGuard:
 	disk of one is missing, was mounted again since, or is no longer listed, or, for vault, is read-only and holds part of it
 	(pool_problem()); poll() does so at most once
 	every POOL_CHECK_SECONDS, so it can run per entry. Paths on no pool are never checked; while the mount table cannot be
-	read, each path counts as on one.
+	read, each path counts as on one. A check reads the mount table once, and judges every pool on it (problem()).
 	A path is held and asked in its normal spelling (os.path.normpath), as a rule's vault path is not normalised: a guard built on
 	vault// and asked about vault/job must agree. mount_table, when given, is the table the step began with: none is read
 	for the pools' states then. fstab, when given, is the points the step's look read (Look.fstab): every check of the
@@ -5682,9 +5686,19 @@ class PoolGuard:
 		self.lock = threading.Lock()
 
 	def problem(self) -> 'str | None':
-		'''The first problem of the paths, in their order (pool_problem()): the check stops there.'''
+		'''
+		The first problem of the paths, in their order (pool_problem()): the check stops there. Each pool is judged on the one mount table
+		the check reads (spec §13: a batch's vault, monitored path and inner pools on the same table), and none is read while no path is on
+		a pool; a read that fails is the problem, as a wait says it (mount_table_unreadable()), so require() raises PoolNotReady.
+		'''
+		if not self.states:
+			return None
+		try:
+			mount_table = read_mount_table()
+		except OSError as e:
+			return mount_table_unreadable(e)
 		for path, since in self.states:
-			problem = pool_problem(path, since, fstab=self.fstab, vault=path == self.vault)
+			problem = pool_problem(path, since, mount_table=mount_table, fstab=self.fstab, vault=path == self.vault)
 			if problem:
 				return problem
 		return None
@@ -5814,10 +5828,23 @@ def watched_inner_mounts(mount_table:list, monitor_path:str, skip_list:'SkipList
 			points[followed] = mount_point
 	return mounts
 
+def pools_among(mounts:dict) -> list:
+	'''
+	The paths of mounts (as watched_inner_mounts() gives them: {the path an inner mount is followed at: its fingerprint}) whose mount is a
+	mergerfs pool, in mounts' order: the one rule for which followed inner mounts are pools, the watcher's (watched_inner_pools()) and each
+	batch's (batch_inner_pools()). The type is the table entry's, the topmost at the mount point (mount_fingerprint()): no mount is asked.
+
+	Examples:
+		>>> pools_among({'/m/usb': (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs'), '/m/inner': (b'3', b'0:42', b'/', b'inner', MERGERFS_FSTYPE),
+		...     '/m/gone': None})
+		['/m/inner']
+	'''
+	return [followed for followed, fingerprint in mounts.items() if fingerprint is not None and fingerprint[4:5] == (MERGERFS_FSTYPE,)]
+
 def watched_inner_pools(mount_table:list, mounts:dict, points:dict, last:dict) -> dict:
 	'''
 	The list of each inner mount a watcher follows that is a mergerfs pool, by the type its fingerprint holds (mounts, as
-	watched_inner_mounts() gives them; no other mount is asked): {the path it is followed at: watched_pool() of its real mount point
+	watched_inner_mounts() gives them; pools_among(): no other mount is asked): {the path it is followed at: watched_pool() of its real mount point
 	(points, as watched_inner_mounts() fills it)}. The real mount point, not the path it is followed at: under the disk of a pool holding
 	the monitored path, that path is the outer pool's, whose list it would give. last holds the lists the table before gave, by the same
 	paths: a list that cannot be read keeps its last, a pool first read with none has no disks (watched_pool()). One getxattr a pool.
@@ -5834,8 +5861,36 @@ def watched_inner_pools(mount_table:list, mounts:dict, points:dict, last:dict) -
 		>>> [(followed, state.pool, state.ids) for followed, state in lists.items()]
 		[('/srv/pool/m/inner', '/tmp/reverb_doctest/d1/m/inner', ())]
 	'''
-	return {followed: watched_pool(points[followed], mount_table, last.get(followed)) for followed, fingerprint in mounts.items()
-		if fingerprint is not None and fingerprint[4:5] == (MERGERFS_FSTYPE,)}
+	return {followed: watched_pool(points[followed], mount_table, last.get(followed)) for followed in pools_among(mounts)}
+
+def batch_inner_pools(mount_table:list, monitor_path:str, skip_list:'SkipList' = None) -> list:
+	'''
+	The real mount points, sorted, of the mergerfs pools among the inner mounts a watcher of monitor_path follows (watched_inner_mounts(), its
+	skip rule included: a mount that skip_list, the job's SkipList, leaves out, or one in a folder it leaves out, is not followed; which are
+	pools, pools_among()): each mount point strictly under the path, and, when the path is on a pool, each mount under that pool's disks that
+	it shows inside the path, at its mount point under the disk (pool_inner_mounts() of the path resolved, from the pool's branch list read
+	once, watched_pool()). A batch waits for each as for the monitored folder's own pool, and its guard holds each (backuper(), spec §13, Q72
+	(a)): a disk out of such a pool's list hides what it holds with no event, which a comparison would take for deleted. [], with no branch
+	list read and nothing asked of the filesystem, unless mount_table holds a fuse.mergerfs mount other than one at or above the path (the
+	monitored folder's own pool, or one a mount above the path sits on), none of which can be inside it: one type compare per mount, first.
+
+	Examples:
+		>>> ext4, xfs = (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4'), (b'3', b'8:17', b'/', b'/dev/sdb1', b'xfs')
+		>>> pool = (b'2', b'0:42', b'/', b'pool', MERGERFS_FSTYPE)
+		>>> batch_inner_pools([('/', ext4), ('/tmp/reverb_doctest', pool), ('/tmp/reverb_doctest/m/usb', xfs)], '/tmp/reverb_doctest/m')
+		[]
+		>>> batch_inner_pools([('/', ext4), ('/tmp/reverb_doctest/m/inner', pool), ('/tmp/reverb_doctest/m/usb', xfs)], '/tmp/reverb_doctest/m')
+		['/tmp/reverb_doctest/m/inner']
+	'''
+	pools = [mount_point for mount_point, fingerprint in mount_table if fingerprint[4:5] == (MERGERFS_FSTYPE,)]
+	if not pools:
+		return []
+	real = os.path.realpath(monitor_path)
+	if all(real == pool or real.startswith(pool.rstrip('/') + '/') for pool in pools):
+		return []
+	points = {}
+	followed = watched_inner_mounts(mount_table, monitor_path, skip_list, pool=watched_pool(real, mount_table, None), points=points)
+	return sorted(points[shown] for shown in pools_among(followed))
 
 def skips_folder_or_parent(skip, rel:str) -> bool:
 	'''
@@ -6799,8 +6854,19 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			wait_for_path(job, monitor_fs_flag, monitor_path, 'monitored filesystem not ready', table=table)
 			if not running():
 				break
+			# and so would a disk out of a mergerfs pool mounted inside the monitored path, or under a disk of its pool where that pool shows it
+			# inside the path, which hides what it holds with no event (spec §13, Q72 (a): the whole job waits): the batch waits for each such
+			# pool at its real mount point, as for the monitored folder's own, and its guard holds each. They are the ones the look the waits read
+			# last shows: a pool mounted after it is the first look's case, as its list was never seen
+			inner_pools = batch_inner_pools(table[0].mount_table, monitor_path, skip_list)
+			for point in inner_pools:
+				wait_for_path(job, monitor_fs_flag, point, 'monitored filesystem not ready', table=table, inner=True)
+				if not running():
+					break
+			if not running():
+				break
 			# the pools as the batch begins: a disk that drops from here on stops it ( do_backup() ), by the job's own folder, which is what the writer asks of them
-			pool_guard = PoolGuard([job_vault, monitor_path], mount_table=table[0].mount_table, fstab=table[0].fstab, vault=job_vault)
+			pool_guard = PoolGuard([job_vault, monitor_path, *inner_pools], mount_table=table[0].mount_table, fstab=table[0].fstab, vault=job_vault)
 			if job is not None and job.lost_roots():
 				# a lost root noted ( the watcher's, a batch's mount check, a problem of the monitored folder's pool ): the folder now at the path
 				# may not be the one the matched time was recorded for, so before this batch compares anything the matched key says it matches

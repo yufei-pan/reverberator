@@ -1659,7 +1659,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a size limit the older versions holding their last copies can be pruned meanwhile, so while the disk stays out longer
   than those versions last, its unchanged files are in no version, with no line. Once the disk is listed again in a
   monitored pool, the watcher sees it in the pool's list at its next look (a minute at most) and the job's next batch
-  compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). The
+  compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). From 0.56 a
+  mergerfs pool mounted inside the monitored folder (or under a disk of the monitored folder's pool, which shows it inside the
+  folder) makes the job wait for such a disk as the monitored folder's own pool does, from the job's first backup that sees the
+  pool mounted, and this limit holds for it the same way: a disk already out of its list at that first look is not waited for,
+  nor, with the kernel's unique mount ids (6.8 or later), is one still out when the pool is mounted again, which ends a wait for
+  it, so the job's next comparison of the pool's folder takes that disk's files for deleted. The
   monitored pool's case is reasoned from the code; the comparison when the disk is listed again is run in the tests on a
   stand-in pool and in the test VM on a real one. On a vault on a pool, what the backups do while such a disk is out
   depends on which of the vault's own files it holds (run in the test VM, 2026-12-08, on a pfrd pool of two disks, two

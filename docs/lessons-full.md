@@ -356,7 +356,7 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: 0.55.9's wait was built around the options that turned a link or rename fatal (a symlink mode aborts mergerfs) and took their default, passthrough, as the value known safe; but those options act only under path preservation, and path preservation itself, at that default, made the same calls answer EXDEV, which the writer copies over for a link or a move but not for a record, and made a folder rename answer done with a part left behind. The rule the options act under was the condition to wait on; the options only chose how its failure showed.
 - Lesson: where another program's settings decide whether our calls work, wait on the setting that decides the outcome (the rule the other options act under), not on the options that only choose how its failure shows, and test the value that program calls safe by default for failures of its own; read first the setting that rules out most cases, so the common case costs one read; the wait's reason names the setting and both ways to set it, at runtime and where it lasts, and where the program is too old to answer, the job waits and says so rather than guess.
 
-## 2026-12-13 reverberator 0.56: a disk listed again in a mergerfs pool mounted inside the monitored folder gets that pool's folder watched and compared
+## 2026-12-13 reverberator 0.56: a disk listed again in a mergerfs pool mounted inside the monitored folder gets that pool's folder watched and compared, and a disk out of it holds the job
 - Changed: the watcher (`watchFolder()`) keeps the list of each inner mount it follows that is a mergerfs pool, told by the type its
   fingerprint holds (no other mount is asked), under the path it follows it at, read at its real mount point (`watched_inner_mounts()`'s
   new `points`: `pool_inner_mounts()`'s value for a mount under a disk of the monitored folder's pool, or the mount point itself) by
@@ -373,14 +373,44 @@ entries go last, in the same commit as the change:
   are the watcher thread's, lost at a restart, whose first batch compares the whole tree. Cost: a type compare per followed inner mount
   at each table the watcher takes (one a minute, and at each mount change); with an inner pool, a getxattr per pool per table and a
   realpath of its mount point and of each disk, as the monitored folder's own pool costs.
+  With it (§13, Q72 (a)): each batch, after the monitored path's wait, takes the mergerfs pools among the inner mounts the watcher
+  follows (`batch_inner_pools()`: `watched_inner_mounts()` with the job's skip list, and `pools_among()`, the type rule
+  `watched_inner_pools()` now shares), at their real mount points, from the look the waits read last, and waits for each as for the
+  monitored folder's own pool (`wait_for_path(..., inner=True)`): a disk the daemon's record saw in its list and it lists no more, or a
+  disk of it not mounted or failed, holds the whole job, nothing of its tree backed up meanwhile, `FAILED: waiting N min for <mount
+  point>: disk <d> left pool <mount point>: waiting for it to be listed again (mount the pool again if it was taken out for good)`.
+  The wait ends when the disk is listed again; when the pool is mounted again without it (a new mount id, from kernel 6.8: the record
+  starts from the new list, and the batch records that disk's files deleted); when the pool is unmounted (its folder paused as
+  before); or when its folder is gone or replaced (`inner`: unlike the monitored path's, this wait needs no folder at its path, or a
+  pool retired with umount and rmdir would hold the job for good). Each such pool joins the batch's guard (`PoolGuard([job_vault,
+  monitor_path, *inner_pools], ...)`), so a disk that leaves during a batch fails the attempt with nothing committed, and the next
+  attempt's first batch compares the whole tree; a guard failure on an inner pool is no lost root. A pool mounted after the batch's
+  look is the first look's case (Q51's approved limit, its entry widened by a sentence). `PoolGuard.problem()` reads the mount table
+  once a check, only while it holds a state, and judges every pool on that table (0.55.9 read it once for each pool); a read that
+  fails is the problem. Cost: a type compare per mount of the batch's table; with a mergerfs mount other than one at or above the
+  monitored path, a realpath of the path, a pass over the table, an lstat per inner mount and, with the path on a pool, its branch
+  list (one getxattr), once a batch; with an inner pool, its `pool_state()` at the wait, at the guard's start and at each check (a
+  getxattr and a statx per disk); a check of two or more pools reads one mount table where it read one each.
 - Why we had to change: the deferred entry "A mergerfs pool mounted inside the monitored tree gets nothing on a re-listed disk" (round
   0.55.9), confirmed by round 0.56's design probe (a fake pool inside the monitored folder, a disk out of its list at the watcher's
   first state, then listed: nothing queued, watched or logged, where the monitored folder's own pool did all three). A disk listed
   again shows its files in the pool with no event, so they stayed out of every new version until the next full comparison, which can
   come after Keep N Versions or a size limit pruned the versions that held them.
+  And the lead "A disk taken out of the list of a pool mounted inside the tree" (round 0.56's design, reasoned, not run):
+  `paused_inner_mounts()` passes over a remembered inner mount that is mounted, so an inner pool with a disk out of its list stayed
+  followed as whole: that disk's files vanished with no event, the next comparison meeting them recorded them deleted, and they came
+  back as copies once it was listed again, while Keep N Versions or a size limit could prune their last copies meanwhile; the
+  batch's waits and guard held only the vault's and the monitored folder's own pool. The user's answer, 2026-12-09 (Q72 (a), through
+  chief): "The whole job waits (recommended). It says "waiting" and names the pool and disk; nothing in that job's tree is backed up
+  meanwhile. The wait ends when the disk is listed again, or when you remount the inner pool without it, which then records its
+  files as deleted. Fewest parts."
 - Original design was wrong because: round 0.55.9 noticed a gained disk by keeping the list of the one pool it read for its own
   needs, the monitored folder's (to find the mounts under its disks), and followed every inner mount by its fingerprint alone, which a
   pool's list does not change; so the watcher held nothing that could tell a gain in a pool inside the tree. Reading such a pool's list
   through the path the watcher follows it at would not have done either: under a disk of the monitored folder's pool that path is the
   outer pool's, and answers with its list.
-- Lesson: a watcher that follows several instances of a thing whose content can change with no event (a union whose member list changes while its mount stays the same) keeps the sign of such a change for every instance it follows, not only for the one it read for its own needs, beside the identity it already keeps for each (here the mount's fingerprint): written by the one method that writes that identity, at every look, for an instance newly seen or replaced too, and dropped with it; read at the instance's own place, never through a path another instance shows it at, which answers for that other one; kept through a read that fails, and empty after a first read that failed, so the next good read counts as a gain; and the catch-up for a gain (a walk for watches, then a comparison of what that instance shows, a folder that cannot be walked left to the retry with what was unwatched under it, the comparison queued all the same) is one routine every instance shares with the root's, so they cannot drift apart. It applies two lines of the shared LESSONS.md (its lines 39 and 41 at this writing): values that must agree are written together by one method (each pool's list beside its mount's fingerprint, at every table), and state that reading right needs and that the data cannot tell by itself is kept with it, not discarded when it cannot be read (a pool's mount does not tell its list; a failed read keeps the last).
+  And the batch's waits and guard were built for the pools the rule names (the vault's and the monitored path's), not for the pools
+  the job reads: a pool mounted inside the tree hides part of it the same way, and the job followed it (the watcher watched it, a
+  comparison walked it), but nothing took the guarded pools from what the job follows. The guard also read the mount table once for
+  each pool, so two pools of one check could be judged on two tables.
+- Lesson: a watcher that follows several instances of a thing whose content can change with no event (a union whose member list changes while its mount stays the same) keeps the sign of such a change for every instance it follows, not only for the one it read for its own needs, beside the identity it already keeps for each (here the mount's fingerprint): written by the one method that writes that identity, at every look, for an instance newly seen or replaced too, and dropped with it; read at the instance's own place, never through a path another instance shows it at, which answers for that other one; kept through a read that fails, and empty after a first read that failed, so the next good read counts as a gain; and the catch-up for a gain (a walk for watches, then a comparison of what that instance shows, a folder that cannot be walked left to the retry with what was unwatched under it, the comparison queued all the same) is one routine every instance shares with the root's, so they cannot drift apart. And a wait or a guard that keeps a job from acting on a view with a part hidden covers every instance the job follows, listed by the same rule that decides what it follows (one rule, shared, not written twice), not only the ones the job is configured on, and judges all of them on one reading of the state they share; a wait for such an inner part ends once the part is gone, not only once it is ready, as only the job's own root must be there. It applies, by analogy, the shared LESSONS.md's line on restart state (values that must agree are written together by one method: each pool's list by the method that writes its mount's fingerprint, the list at every table and the fingerprint when it changes), its line 41 at this writing (state that reading right needs and that the data cannot tell by itself is kept with it, not discarded when it cannot be read: a pool's mount does not tell its list; a failed read keeps the last), and, for §13, its line on two code paths that answer one question (line 140 at this writing: one list, imported by each): the batch takes the pools it waits for and guards by the watcher's rule.

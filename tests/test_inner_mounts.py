@@ -2023,3 +2023,466 @@ def test_an_inner_pools_walk_that_cannot_start_leaves_it_unwatched_and_is_scanne
 	# what retry_unwatched() takes at a take: the topmost folders of unwatched, each walked once its quiet look reads
 	tops = [folder for folder in watcher.unwatched if not any(folder.startswith(other + '/') for other in watcher.unwatched)]
 	assert tops == [inner] and rv.quiet_look(inner, listings={}) == 'folder'
+
+
+# ---- round 0.56, spec §13 (Task 8): a mergerfs pool mounted inside the monitored tree joins the batch's waits and guard (Q72 (a), the user's
+# answer: "The whole job waits"). A disk taken out of such a pool's list hides what it holds with no event, and a batch that compares the pool's
+# folder would record it deleted: each batch lists the inner pools it follows ( batch_inner_pools() ), waits for each at its real mount point as
+# for the monitored folder's own pool ( wait_for_path() ), and puts each in its guard. The fake pool's folder is a plain one, so b out of its
+# list takes b's file out of the folder too ( _AnInnerPoolsJob.out() )
+
+def _inner_pools(table, monitor, skip_list=None) -> list:
+	'''rv.batch_inner_pools() of table and monitor: [] on a build with none (before round 0.56), where no batch waits for an inner pool.'''
+	helper = getattr(rv, 'batch_inner_pools', None)
+	return [] if helper is None else helper(table, monitor, skip_list)
+
+
+def _left(pool, branch) -> str:
+	'''The pool's problem while branch, which its mount listed, is out of its list ( PoolBranches.left_text() ).'''
+	return f'disk {branch} left pool {pool}: waiting for it to be listed again (mount the pool again if it was taken out for good)'
+
+
+def _guards(monkeypatch) -> list:
+	'''Each rv.PoolGuard made from here on, in the list returned: the class stood in by a subclass that records its instances.'''
+	made = []
+	class Recorded(rv.PoolGuard):
+		def __init__(self, *args, **kwargs):
+			super().__init__(*args, **kwargs)
+			made.append(self)
+	monkeypatch.setattr(rv, 'PoolGuard', Recorded)
+	return made
+
+
+class _AnInnerPoolsJob:
+	'''
+	job's monitored folder holding top.txt, and the fake pool over disks a and b mounted at inner (a real path: the folder itself unless given,
+	or a place on a disk of the monitored folder's own pool, which shows it at the folder) and shown at folder (<m>/inner), holding on_a.txt and
+	on_b.txt, which stand in for what each disk holds. out() takes b out of the pool's list, then on_b.txt out of the folder, as the pool hides
+	it; back() puts it back, then lists b again: in that order a batch that looks between the two steps waits, as with b out. The backuper runs
+	in attempts ( start(), stop() ) of one JobControl, queue and flag ( change() writes a file and queues its modify), with the waits' grace at
+	0.1 s, so the FAILED: waiting marker shows ( marker() ). waiting() is whether the job shows its wait for the inner pool with b out. Used
+	where tests/conftest.py's fake_pool and poll_fast are.
+	'''
+	def __init__(self, job, fake_pool, monkeypatch, inner=None):
+		self.job, self.fake_pool = job, fake_pool
+		self.folder = os.path.join(job.monitor, 'inner')
+		seed_monitor(job, {'top.txt': 'top', 'inner/on_a.txt': 'a', 'inner/on_b.txt': 'b'})
+		self.inner = os.path.realpath(self.folder if inner is None else inner)
+		_, self.b = fake_pool.add(self.inner, ['a', 'b'])
+		self.held = os.path.join(job.root, 'held_on_b.txt')
+		monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+		self.control = rv.JobControl(job.job_name)
+		self.queue, self.lock, self.flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
+		self.thread = None
+
+	def start(self, startup=None):
+		self.control.start_attempt()
+		self.thread = threading.Thread(target=rv.backuper, args=(self.job.job_name, self.queue, self.lock, self.job.monitor, self.job.vault,
+			'N/A', self.flag), kwargs=dict(job=self.control, startup=startup), daemon=True)
+		self.thread.start()
+
+	def stop(self):
+		'''The attempt stopped, as the daemon stops a job: its backuper gone.'''
+		self.control.fail('test done')
+		self.thread.join(timeout=10)
+		assert not self.thread.is_alive(), 'the backuper did not stop'
+
+	def committed(self, count) -> list:
+		'''The committed versions once count are there and the batch that made the last of them returned (its JobControl's committed).'''
+		versions = wait_for_committed_count(self.job, count)
+		assert self.control.committed.wait(10), 'the batch did not return'
+		return versions
+
+	def out(self):
+		self.fake_pool.leave(self.inner, self.b)
+		os.rename(os.path.join(self.folder, 'on_b.txt'), self.held)
+
+	def back(self):
+		os.rename(self.held, os.path.join(self.folder, 'on_b.txt'))
+		self.fake_pool.come_back(self.inner, self.b)
+
+	def change(self, rel, text):
+		path = os.path.join(self.job.monitor, rel)
+		with open(path, 'w') as f:
+			f.write(text)
+		# committed() waits for the batch this starts, not the one before it
+		self.control.committed.clear()
+		with self.lock:
+			self.queue.append(rv.ChangeEvent(time.monotonic(), False, 'modify', path, None))
+		self.flag.set()
+
+	def reason(self) -> str:
+		return _left(self.inner, self.b)
+
+	def marker(self) -> str:
+		return f'reverberator job {self.job.job_name} FAILED: waiting 0 min for {self.inner}: {self.reason()}'
+
+	def waiting(self) -> bool:
+		with self.control._lock:
+			return any(path == self.inner and what == self.reason() for _, path, what, _ in self.control._waits)
+
+	def held_or_committed(self, count):
+		'''Until the job waits for the inner pool with b out, or holds more than count versions (a batch that went on): 10 s at most.'''
+		wait_until(lambda: self.waiting() or len(committed_versions(self.job)) > count, timeout=10,
+			message='the batch neither waited for the inner pool nor committed')
+
+
+@pytest.mark.unit
+def test_a_disk_out_of_an_inner_pool_holds_the_batch(job, fake_pool, capsys, poll_fast, monkeypatch):
+	# FAILS: the wait's reason names the inner pool and b, nothing compared (6ce61e5 compares and records on_b.txt deleted in V1). The first
+	# attempt backs up V0 with a and b listed, its batch's wait looking at the inner pool (the daemon's record then lists both); b taken out of
+	# the list, the next attempt's first batch, a whole-tree comparison, waits for it: the FAILED: waiting marker names the pool's mount point,
+	# the pool and b, and no comparison runs. Its end: b listed again, the wait's goes-on line, and the comparison records no delete: on_b.txt
+	# is in the newest version (the fake's move of on_b.txt out of the folder and back changes the folder's times, which the comparison may
+	# record as the folder's attrib row in a V1)
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
+	setup.start()
+	try:
+		v0 = setup.committed(1)[0]
+	finally:
+		setup.stop()
+	comparisons = []
+	real = rv.delta_generate_backup_entries
+	def counted(*args, **kwargs):
+		comparisons.append(kwargs.get('scope_rel'))
+		return real(*args, **kwargs)
+	monkeypatch.setattr(rv, 'delta_generate_backup_entries', counted)
+	setup.out()
+	said = []
+	def says(line):
+		out = capsys.readouterr()
+		said.append(out.out + out.err)
+		return line in ''.join(said)
+	setup.start()
+	try:
+		wait_until(lambda: says(setup.marker()) or len(committed_versions(job)) > 1, timeout=10, message='the batch neither waited nor committed')
+		assert committed_versions(job) == [v0], "a batch compared the tree with b out of the inner pool's list and committed"
+		assert says(setup.marker()) and comparisons == []
+		setup.back()
+		wait_until(lambda: says(f'reverberator job job goes on: {setup.inner} is ready again after 0 min'), timeout=10, message='no goes on line')
+		assert setup.control.committed.wait(10), 'the comparison after the wait did not finish'
+	finally:
+		setup.stop()
+	rows = [(row.event, row.path) for version in committed_versions(job)[1:] for row in rv.iter_change_list(change_list_of(version))]
+	assert comparisons and [row for row in rows if row[0] == 'delete'] == [], rows
+	assert _read(os.path.join(committed_versions(job)[-1], 'inner', 'on_b.txt')) == 'b'
+
+
+@pytest.mark.unit
+def test_a_disk_leaving_an_inner_pool_during_a_batch_fails_the_attempt(job, fake_pool, poll_fast, monkeypatch):
+	# FAILS: PoolNotReady with the pool's text, nothing committed (6ce61e5 commits V1 with on_b.txt deleted: no guard holds the inner pool). V0
+	# backed up with a and b listed; top.txt changed with no event, so only a whole-tree comparison finds it; the next attempt's first batch
+	# passes its waits with b listed, then a stand-in on its comparison ( compare_scopes() ) takes b out as the comparison begins: the
+	# comparison meets on_b.txt gone, and the guard's check after it ( delta_generate_backup_entries()'s require(), or a poll() inside it)
+	# fails the attempt with the inner pool's problem. b listed again, the attempt after it compares the whole tree: V1 holds top.txt's change
+	# and on_b.txt, with no delete row
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
+	setup.start()
+	try:
+		v0 = setup.committed(1)[0]
+	finally:
+		setup.stop()
+	with open(os.path.join(job.monitor, 'top.txt'), 'w') as f:
+		f.write('changed')
+	taken = []
+	real = rv.compare_scopes
+	def compare_scopes(*args, **kwargs):
+		if not taken:
+			taken.append(True)
+			setup.out()
+		return real(*args, **kwargs)
+	monkeypatch.setattr(rv, 'compare_scopes', compare_scopes)
+	setup.start()
+	try:
+		wait_until(lambda: setup.control.failure is not None or len(committed_versions(job)) > 1, timeout=10,
+			message='the attempt neither failed nor committed')
+		assert taken and committed_versions(job) == [v0], "the batch committed with b out of the inner pool's list"
+		assert setup.control.failure.reason == setup.reason()
+		setup.thread.join(timeout=10)
+		assert not setup.thread.is_alive()
+	finally:
+		setup.stop()
+	setup.back()
+	setup.start()
+	try:
+		v1 = setup.committed(2)[1]
+	finally:
+		setup.stop()
+	assert _read(os.path.join(v1, 'top.txt')) == 'changed' and _read(os.path.join(v1, 'inner', 'on_b.txt')) == 'b'
+	assert [row.path for row in rv.iter_change_list(change_list_of(v1)) if row.event == 'delete'] == []
+
+
+def _held_until_listed_again(setup):
+	'''
+	One attempt of setup's job: V0 with a and b listed; b out, then on_a.txt (on a) changed and its modify queued: the batch waits for the
+	inner pool, its reason naming b. b listed again: the wait ends, and the next version holds b's file and a's change.
+	'''
+	job = setup.job
+	setup.start()
+	try:
+		setup.committed(1)
+		setup.out()
+		setup.change('inner/on_a.txt', 'a2')
+		setup.held_or_committed(1)
+		assert len(committed_versions(job)) == 1, "the batch went on with b out of the inner pool's list"
+		assert setup.waiting()
+		setup.back()
+		v1 = setup.committed(2)[1]
+	finally:
+		setup.stop()
+	assert _read(os.path.join(v1, 'inner', 'on_a.txt')) == 'a2' and _read(os.path.join(v1, 'inner', 'on_b.txt')) == 'b'
+
+
+@pytest.mark.unit
+def test_an_inner_pools_disk_listed_again_ends_the_wait(job, fake_pool, poll_fast, monkeypatch):
+	# FAILS: asserts the hold while b is out (the job's wait for the inner pool, its reason naming b), which 6ce61e5 lacks: there the batch goes
+	# on with b out (one that compares the pool's folder then records b's files deleted, which §9's scan gives back once b is listed again).
+	# Then, b listed again: the wait ends, and the next version holds b's file and a's change ( _held_until_listed_again() )
+	_held_until_listed_again(_AnInnerPoolsJob(job, fake_pool, monkeypatch))
+
+
+@pytest.mark.unit
+def test_an_inner_pool_under_a_disk_of_the_monitored_pool_is_waited_for(job, fake_pool, poll_fast, monkeypatch):
+	# FAILS: the monitored folder on a pool over d1 and d2, the inner pool mounted at <d1>/inner, which the monitored pool shows at <m>/inner
+	# ( pool_inner_mounts() ): the batch waits for it at its real mount point, <d1>/inner, whose list is the inner pool's (the path the
+	# monitored pool shows it at answers with the monitored pool's list, which lacks nothing, and would hold nothing). As
+	# test_an_inner_pools_disk_listed_again_ends_the_wait: the wait's reason names <d1>/inner and b, and once b is listed again the next version
+	# holds b's file and a's change. On 6ce61e5 the batch goes on with b out
+	d1, _ = fake_pool.add(job.monitor, ['d1', 'd2'])
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch, inner=os.path.join(d1, 'inner'))
+	assert setup.inner == os.path.join(d1, 'inner') and setup.folder == os.path.join(job.monitor, 'inner')
+	_held_until_listed_again(setup)
+
+
+@pytest.mark.unit
+def test_a_whole_inner_pool_holds_nothing(job, fake_pool, capsys, poll_fast, monkeypatch):
+	# pin: the inner pool with a and b listed: V0 and a change's V1 commit, and no wait shows its marker (the grace is 0.1 s). 6ce61e5 waits for
+	# no inner pool: the same
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
+	setup.start()
+	try:
+		setup.committed(1)
+		setup.change('inner/on_a.txt', 'a2')
+		v1 = setup.committed(2)[1]
+	finally:
+		setup.stop()
+	assert _read(os.path.join(v1, 'inner', 'on_a.txt')) == 'a2'
+	out = capsys.readouterr()
+	assert 'FAILED: waiting' not in out.out + out.err
+
+
+@pytest.mark.unit
+def test_a_job_with_no_other_mergerfs_mount_reads_no_branch_list(job, fake_pool, monkeypatch):
+	# pin: the monitored folder on a pool over d1 and d2, a plain disk mounted under d1 (shown inside the folder) and one inside the folder, the
+	# vault on no pool: the table holds no fuse.mergerfs mount but the monitored pool, so the batch's helper gives none, reads no branch list
+	# (fake_pool.reads, the conftest stand-in's count) and asks no watched_pool(); nor does it for a table with no mergerfs mount at all. On
+	# 6ce61e5, which has no such helper, no batch reads an inner pool's list: the count is of the helper's call alone
+	d1, _ = fake_pool.add(job.monitor, ['d1', 'd2'])
+	fake_pool.add_mount(os.path.join(d1, 'disk'))
+	fake_pool.add_mount(os.path.join(job.monitor, 'usb'))
+	asked = []
+	real = rv.watched_pool
+	monkeypatch.setattr(rv, 'watched_pool', lambda *args: (asked.append(args[0]), real(*args))[1])
+	reads = fake_pool.reads
+	assert _inner_pools(rv.read_mount_table(), job.monitor) == [] and fake_pool.reads == reads and asked == []
+	plain = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')), (os.path.join(job.monitor, 'usb'), (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs'))]
+	assert _inner_pools(plain, job.monitor) == [] and fake_pool.reads == reads and asked == []
+	# the stand-in answers where it is asked
+	assert rv.watched_pool(job.monitor, rv.read_mount_table(), None).pool == os.path.realpath(job.monitor) and asked == [job.monitor]
+
+
+@pytest.mark.unit
+def test_an_inner_mount_of_another_type_is_not_asked(job, fake_pool, poll_fast, monkeypatch):
+	# pin: the vault on a pool, so the batch's table holds a fuse.mergerfs mount other than the monitored folder's (which is on none), and a
+	# plain (xfs) disk mounted at <m>/usb: its type is the table entry's, so neither the branch list nor mergerfs_mount() is asked of it, by
+	# the helper or by any look of the batch, and the batch backs up V0. 6ce61e5 asks it nothing either
+	fake_pool.add(job.vault, ['v1', 'v2'])
+	seed_monitor(job, {'top.txt': 'top', 'usb/f.txt': 'f'})
+	usb = fake_pool.add_mount(os.path.join(job.monitor, 'usb'))
+	asked = []
+	read, mount = rv.read_pool_branches, rv.mergerfs_mount
+	monkeypatch.setattr(rv, 'read_pool_branches', lambda point: (asked.append(os.path.realpath(point)), read(point))[1])
+	monkeypatch.setattr(rv, 'mergerfs_mount', lambda table, path: (asked.append(os.path.realpath(path)), mount(table, path))[1])
+	assert _inner_pools(rv.read_mount_table(), job.monitor) == []
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	thread = _run_backuper(job, rv.ChangeEventQueue(job.monitor), control, threading.Event())
+	try:
+		wait_for_committed_count(job, 1)
+		assert control.committed.wait(10)
+	finally:
+		control.fail('test done')
+		thread.join(timeout=10)
+	assert os.path.realpath(job.vault) in asked and usb not in asked
+
+
+@pytest.mark.unit
+def test_a_skipped_inner_pool_with_a_disk_out_holds_nothing(job, fake_pool, capsys, poll_fast, monkeypatch):
+	# pin: not in the guard. The job's skip list leaves out inner/ (a JobStartup loading it, as the daemon's: the SkipList itself goes to the
+	# watcher's rule, watched_inner_mounts()), and b is out of the inner pool's list, which the daemon's record listed (another job's look at the
+	# pool, pool_state() of it with a and b listed): the batch waits for nothing (no marker) and no guard holds the pool, so V0 commits, without
+	# inner/. 6ce61e5 waits for and guards no inner pool: the same
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
+	assert rv.pool_state(setup.inner).problem is None
+	setup.out()
+	assert rv.pool_problem(setup.inner) == setup.reason()
+	skips = os.path.join(job.root, 'skip.txt')
+	with open(skips, 'w') as f:
+		f.write('inner/\n')
+	startup = rv.JobStartup(job.job_name, job.monitor, skips)
+	startup.watching.set()
+	guards = _guards(monkeypatch)
+	setup.start(startup)
+	try:
+		v0 = setup.committed(1)[0]
+	finally:
+		setup.stop()
+	assert _read(os.path.join(v0, 'top.txt')) == 'top' and not os.path.lexists(os.path.join(v0, 'inner'))
+	assert guards and not any(guard.covers(setup.inner) for guard in guards)
+	out = capsys.readouterr()
+	assert 'FAILED: waiting' not in out.out + out.err
+
+
+@pytest.mark.unit
+def test_an_unmounted_inner_pool_ends_the_hold_and_is_paused(job, fake_pool, poll_fast, monkeypatch):
+	# FAILS by the hold: b out of the inner pool's list holds the next attempt's first batch; then the pool is unmounted (fake_pool.drop()), its
+	# folder left empty first, as an unmounted pool leaves its mount point: the hold ends, and the batch's whole-tree comparison pauses the
+	# folder (V0 remembered it as an inner mount), keeping what the vault holds of it, as 0.55.9 does: V1, made for top.txt's change (no event:
+	# the comparison finds it), holds inner/on_a.txt and on_b.txt. On 6ce61e5 the batch goes on with b out, recording on_b.txt deleted
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
+	setup.start()
+	try:
+		setup.committed(1)
+	finally:
+		setup.stop()
+	with open(os.path.join(job.monitor, 'top.txt'), 'w') as f:
+		f.write('changed')
+	setup.out()
+	setup.start()
+	try:
+		setup.held_or_committed(1)
+		assert len(committed_versions(job)) == 1, "the batch went on with b out of the inner pool's list"
+		assert setup.waiting()
+		os.rename(os.path.join(setup.folder, 'on_a.txt'), os.path.join(job.root, 'held_on_a.txt'))
+		fake_pool.drop(setup.inner)
+		v1 = setup.committed(2)[1]
+	finally:
+		setup.stop()
+	assert _read(os.path.join(v1, 'top.txt')) == 'changed'
+	assert _read(os.path.join(v1, 'inner', 'on_a.txt')) == 'a' and _read(os.path.join(v1, 'inner', 'on_b.txt')) == 'b'
+
+
+@pytest.mark.unit
+def test_a_remount_with_the_disk_still_out_ends_the_wait(job, fake_pool, poll_fast, monkeypatch):
+	# FAILS: Q72 (a)'s text ("or when you remount the inner pool without it, which then records its files as deleted"), with the kernel's
+	# unique mount ids (the fake's statx gives a new one at each mount, as the kernel does from 6.8; conftest's record keeps unique_ids): b out
+	# holds the next attempt's first batch; the pool mounted again (fake_pool.mount(): a new mount id) with b still out of its list: the
+	# daemon's record starts the pool's entry from the new list, so the wait ends, and the batch's whole-tree comparison records on_b.txt
+	# deleted in V1. Without unique ids the entry keeps its old list and the disk stays a problem until a restart ( PoolBranches ), which the
+	# Q51 entry's sentence says. On 6ce61e5 the batch goes on at once with b out
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
+	setup.start()
+	try:
+		setup.committed(1)
+	finally:
+		setup.stop()
+	setup.out()
+	setup.start()
+	try:
+		setup.held_or_committed(1)
+		assert len(committed_versions(job)) == 1, "the batch went on with b out of the inner pool's list"
+		assert setup.waiting()
+		before = rv.POOL_BRANCHES.pools[setup.inner][0]
+		fake_pool.mount(setup.inner)
+		v1 = setup.committed(2)[1]
+	finally:
+		setup.stop()
+	assert not os.path.lexists(os.path.join(v1, 'inner', 'on_b.txt')) and _read(os.path.join(v1, 'inner', 'on_a.txt')) == 'a'
+	assert ('delete', os.path.join(job.monitor, 'inner', 'on_b.txt')) in [(row.event, row.path) for row in rv.iter_change_list(change_list_of(v1))]
+	pool_id, disks = rv.POOL_BRANCHES.pools[setup.inner]
+	assert pool_id != before and disks == {fake_pool.branch_path('a')}
+
+
+@pytest.mark.unit
+def test_an_inner_pools_mount_point_removed_during_its_wait_ends_it(job, fake_pool, poll_fast, monkeypatch):
+	# pin: passes on 6ce61e5, where no batch waits for an inner pool. b out holds a batch (a change of top.txt); the pool then unmounted and its
+	# folder removed between two of the wait's polls, as a pool retired with umount and rmdir: the wait ends with nothing at the path, and the
+	# batch goes on (V1 with top.txt's change). A wait that also needs its path to be a folder, as the monitored path's does, would hold the job
+	# for good here (run in the build against that call: V0 alone after 10 s). Both steps land between two polls: the backuper's thread is
+	# held at its next read of the mount table, at a poll's start, while the test makes them (the fake's folder gone with its pool still in
+	# the table is a state no kernel shows, in which a look at the pool gets no mount id)
+	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
+	gate, at_gate = threading.Lock(), threading.Event()
+	real = rv.read_mount_table
+	def read_mount_table():
+		if threading.current_thread() is setup.thread and gate.locked():
+			at_gate.set()
+			with gate:
+				pass
+		return real()
+	monkeypatch.setattr(rv, 'read_mount_table', read_mount_table)
+	setup.start()
+	try:
+		setup.committed(1)
+		setup.out()
+		setup.change('top.txt', 'changed')
+		setup.held_or_committed(1)
+		if getattr(rv, 'batch_inner_pools', None) is None:
+			fake_pool.drop(setup.inner)
+			shutil.rmtree(setup.folder)
+		else:
+			assert len(committed_versions(job)) == 1 and setup.waiting()
+			with gate:
+				assert at_gate.wait(10), 'the wait did not poll again'
+				fake_pool.drop(setup.inner)
+				shutil.rmtree(setup.folder)
+		v1 = setup.committed(2)[1]
+	finally:
+		setup.stop()
+	assert _read(os.path.join(v1, 'top.txt')) == 'changed'
+
+
+@pytest.mark.unit
+def test_watched_pool_of_an_inner_pools_real_mount_point_is_its_own_list(tmp_path, fake_pool):
+	# pin: an inner pool mounted at <d1>/inner, under a disk of the monitored folder's pool, which shows it at <m>/inner: watched_pool() of its
+	# real mount point gives the inner pool's own list, and of the path the monitored pool shows it at, the monitored pool's. 6ce61e5 the same
+	monitor = os.path.realpath(tmp_path / 'm')
+	d1, d2 = fake_pool.add(monitor, ['d1', 'd2'])
+	os.mkdir(os.path.join(monitor, 'inner'))
+	inner = os.path.join(d1, 'inner')
+	a, b = fake_pool.add(inner, ['a', 'b'])
+	table = rv.read_mount_table()
+	assert rv.watched_pool(inner, table, None) == rv.PoolState(inner, ((a, None), (b, None)), None, None)
+	assert rv.watched_pool(os.path.join(monitor, 'inner'), table, None) == rv.PoolState(monitor, ((d1, None), (d2, None)), None, None)
+
+
+@pytest.mark.unit
+def test_two_mounts_at_one_point_the_topmost_decides(tmp_path, fake_pool):
+	# FAILS: a plain (xfs) disk mounted at <m>/inner and the pool mounted over it: the topmost entry, the pool's, is what the batch follows
+	# there, so it is listed, and its wait's look holds while b is out of its list. With a plain mount on top, nothing is listed (that half
+	# passes on 6ce61e5 too, which lists no inner pool)
+	monitor = os.path.realpath(tmp_path / 'm')
+	point = os.path.join(monitor, 'inner')
+	fake_pool.add_mount(point)
+	_, b = fake_pool.add(point, ['a', 'b'])
+	assert _inner_pools(rv.read_mount_table(), monitor) == [point]
+	assert rv.vault_disk_problem(point) is None
+	fake_pool.leave(point, b)
+	assert rv.vault_disk_problem(point) == _left(point, b)
+	fake_pool.add_mount(point)
+	assert _inner_pools(rv.read_mount_table(), monitor) == []
+
+
+@pytest.mark.unit
+def test_a_monitored_path_through_a_link_finds_the_inner_pool(job, fake_pool, poll_fast, monkeypatch):
+	# FAILS: the monitored path given through a link to a pool's mount point, the inner pool mounted under a disk of that pool: the batch finds
+	# it from the path resolved ( pool_inner_mounts() of os.path.realpath(monitor_path): the link itself maps to no place on the pool's disks),
+	# waits for it with b out ( _held_until_listed_again() ), and the batch's guard holds it. 6ce61e5 waits for and guards no inner pool
+	pool = os.path.join(job.root, 'pool')
+	d1, _ = fake_pool.add(pool, ['d1', 'd2'])
+	link = os.path.join(job.root, 'link')
+	os.symlink(pool, link)
+	guards = _guards(monkeypatch)
+	setup = _AnInnerPoolsJob(job._replace(monitor=link), fake_pool, monkeypatch, inner=os.path.join(d1, 'inner'))
+	_held_until_listed_again(setup)
+	assert guards and any(guard.covers(setup.inner) for guard in guards)

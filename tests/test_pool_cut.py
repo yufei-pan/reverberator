@@ -1796,6 +1796,82 @@ def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_rever
 		shutil.rmtree(root)
 
 
+# --- a disk out of the list of a mergerfs pool mounted inside the monitored folder (round 0.56, spec 13, Task 8, Q72 (a)) ---
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.skipif(not UNIQUE_IDS, reason='needs unique mount ids (a kernel of 6.8 on): without them the record stays in memory, and the restart lets the disk go')
+def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_reverberator, tmp_path, monkeypatch, capsys):
+	# FAILS: (the VM gate's: it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build) the daemon as a process, the monitored
+	# folder on no pool (create_job()'s, under REVERB_SCRATCH), a real mergerfs pool over two f2fs images mounted at <monitored>/inner
+	# (EPMFS_OPTIONS, as the test above), a.txt on a and x.txt on b, written on the disks themselves. The first version holds both, and the
+	# daemon's record (pool-disks.json) lists both disks of the inner pool: the first batch's wait looked at it. The daemon stopped, b taken
+	# out of the pool's list through mergerfs's control file ('-'), and the daemon started again (it keeps the record across a restart within
+	# a boot): its first batch, a whole-tree comparison, waits, the job's status naming the inner pool and b, and makes no version. b listed
+	# again ('+>'): the wait ends, the comparison finds nothing to back up, and history of inner/x.txt shows no delete. On 0.55.9, whose
+	# batches never look at an inner pool (its record never lists it, which this test waits for without asserting, so it goes on), the
+	# restarted daemon's comparison records x.txt deleted in a second version
+	import tempfile
+	os.makedirs(SCRATCH, exist_ok=True)
+	root = tempfile.mkdtemp(prefix='inner-pool-out-', dir=SCRATCH)
+	state = str(tmp_path / 'state')
+	try:
+		job = create_job(root)
+		inner = os.path.join(job.monitor, 'inner')
+		os.mkdir(inner)
+		put_text(job.monitor, 'top.txt', 'top')
+		with LoopImage(os.path.join(root, 'a'), IMAGE_MIB) as first, LoopImage(os.path.join(root, 'b'), IMAGE_MIB) as second:
+			# written on the disks themselves: through the pool, a create can land on another disk
+			put_text(first.mount_point, 'a.txt', 'a')
+			put_text(second.mount_point, 'x.txt', 'x')
+			subprocess.run(['mergerfs', f'{first.mount_point}:{second.mount_point}', inner, '-o', EPMFS_OPTIONS], check=True)
+			proc = None
+			try:
+				pool = os.path.realpath(inner)
+				control = os.path.join(inner, rv.MERGERFS_CONTROL_FILE)
+				a, b = (os.path.realpath(branch) for branch in rv.read_pool_branches(inner))
+				write_rule(job)
+				proc = run_reverberator(job.rule_path)
+				wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
+				v0 = committed_versions(job)[0]
+				assert os.path.isfile(os.path.join(v0, 'inner', 'x.txt')) and os.path.isfile(os.path.join(v0, 'inner', 'a.txt'))
+				# the record the restarted daemon reads, written by the daemon's own thread once a batch's wait looked at the inner pool
+				deadline = time.monotonic() + 30
+				while daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') != sorted([a, b]) and time.monotonic() < deadline:
+					time.sleep(0.5)
+				stopped(proc)
+				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+				assert rv.read_pool_branches(inner) == [a]
+				# a lookup the kernel cached (mergerfs's cache.entry) may still find it for a moment
+				wait_until(lambda: not os.path.lexists(os.path.join(inner, 'x.txt')), timeout=10, message='the pool still shows what b holds')
+				started = time.time()
+				proc = run_reverberator(job.rule_path)
+				reason = f'disk {b} left pool {pool}: waiting for it to be listed again (mount the pool again if it was taken out for good)'
+				status = lambda: daemon_file(state, 'job-job.json')
+				waiting = lambda: status().get('state') == 'waiting' and status().get('detail') == f'{pool}: {reason}'
+				wait_until(lambda: waiting() or len(committed_versions(job)) > 1, timeout=60, message='the restarted daemon neither waited nor backed up')
+				assert committed_versions(job) == [v0], 'the restarted daemon backed up with b out of the inner pool: x.txt recorded deleted'
+				time.sleep(5)
+				assert committed_versions(job) == [v0] and waiting(), status()
+				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
+				wait_until(lambda: not waiting() and (status().get('last_success') or 0) >= started, timeout=60,
+					message=f'the job did not go on once b was listed again: {status()}')
+				assert committed_versions(job) == [v0] and proc.poll() is None
+				stopped(proc)
+				# as a command's process has it: only the daemon sets the record
+				monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+				capsys.readouterr()
+				code = rv.run_command(['history', os.path.join(inner, 'x.txt'), '--rule', job.rule_path, '--state_dir', state])
+				out = capsys.readouterr().out
+				assert code == 0 and 'V0' in out and 'deleted' not in out, out
+			finally:
+				if proc is not None and proc.poll() is None:
+					stopped(proc)
+				subprocess.run(['fusermount3', '-u', '-z', inner], check=True)
+	finally:
+		shutil.rmtree(root)
+
+
 # --- history and restore with a disk out of a real pool's list (round 0.55.9, spec 4, Tasks 17 and 18) ---
 
 @pytest.mark.privileged
