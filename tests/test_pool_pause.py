@@ -8,9 +8,12 @@ import time
 from collections import OrderedDict
 import pytest
 import reverberator as rv
+from tests.crash_batches import backup_events
 from tests.harness import (write_scan_leftover, change_list_of, committed_versions, create_job, latest_version, run_backup, seed_monitor, wait_for_committed_count,
 	wait_until, write_fstab, write_incomplete_version, write_rule)
 from tests.test_pool_writer import needs_mergerfs, real_pool
+from tests.test_vault_units import KEPT, base, lists_of, modify_big, pool_vault, roll_forward, vault_wrong
+from tests.vault_oracle import snapshot_tree
 
 # spec 1: both exdev options at a symlink mode (a decorator runs at import, so it is defined here, not in the test), and the two options
 # by name (a test that fails on 0.55.8 must fail there for the missing wait, which has no rv.MERGERFS_EXDEV_OPTIONS)
@@ -2133,3 +2136,397 @@ def test_a_mode_under_lup_keeps_no_path_and_does_not_hold_the_job(job, fake_pool
 	fake_pool.set_option(job.vault, 'category.create', 'lup')
 	assert rv.vault_pool_symlinks(job.job_vault, rv.current_mount_table()) is None
 	assert [name for _, name in fake_pool.option_reads] == ['link-exdev', 'rename-exdev', 'category.create']
+
+
+# ---- spec §12, part 1 (round 0.56): a disk of the job vault's pool that is read-only, by its mount (statvfs's ST_RDONLY) or by its mode in
+# the pool's branch list (=RO in user.mergerfs.branches), and holds part of the job vault's folder makes the job wait before any write, as
+# mergerfs's renames and creates pass over it and answer done. fake_pool answers the branch list's modes (FakePool.set_mode(), RW for every
+# branch by default) and stands in for os.statvfs (FakePool.set_read_only())
+
+
+def _read_only_reason(pool, branch, path):
+	'''The vault's look's problem while branch (a real path) of the pool at pool is read-only and holds part of path (spec §12's text).'''
+	return (f'disk {branch} of pool {os.path.realpath(pool)} is read-only and holds part of {path}: waiting for it to be writable (mount -o '
+		f'remount,rw {branch}, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is mounted '
+		"read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again)")
+
+
+def _make_read_only(fake_pool, pool, branch, how, read_only=True):
+	'''branch of the pool at pool made read-only (read_only False: writable again) by its mount ('mount', ST_RDONLY) or by its mode ('mode', RO).'''
+	if how == 'mount':
+		fake_pool.set_read_only(branch, read_only)
+	else:
+		fake_pool.set_mode(pool, branch, 'RO' if read_only else 'RW')
+
+
+def _vault_on_a_pool_holding(job, fake_pool):
+	'''_vault_on_a_pool() with mergerfs's default options, and the job vault's folder on disk b too, so b holds part of it: (the scan leftover, b, the pool's real path).'''
+	orphan, _, pool = _vault_on_a_pool(job, fake_pool, {})
+	b = fake_pool.branch_path('b')
+	os.makedirs(os.path.join(b, job.job_name))
+	return orphan, b, pool
+
+
+def _waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, reason, writable, orphan):
+	'''
+	The backuper of job, started: it waits before its scan with reason (the marker and the status), nothing linked or renamed into the job
+	vault, no version, the scan leftover kept; once writable() ran, its scan and batch commit, with one goes-on line.
+	'''
+	into = _links_and_renames_into(monkeypatch, job.job_vault)
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	try:
+		wait_until(lambda: _marker(job.job_vault, reason) in output(), timeout=5, message='no waiting marker')
+		assert os.path.lexists(orphan), 'the vault was scanned while a disk holding part of it is read-only'
+		assert len(committed_versions(job)) == 1 and into == []
+		assert _state(tmp_path)['state'] == 'waiting' and _state(tmp_path)['detail'] == f'{job.job_vault}: {reason}'
+		writable()
+		wait_until(lambda: not os.path.lexists(orphan), timeout=5, message='the orphan stayed')
+		wait_for_committed_count(job, 2)
+		wait_until(lambda: _goes_on(job.job_vault) in output(), timeout=5, message='no goes on line')
+		assert output().count(_goes_on(job.job_vault)) == 1
+		# the commit links and renames into the job vault
+		assert into
+	finally:
+		_stop(control, thread)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('how', ['mount', 'mode'])
+def test_a_read_only_disk_holding_part_of_the_vault_makes_the_job_wait(job, fake_pool, grace, board, output, tmp_path, monkeypatch, how):
+	# FAILS: the base never asks whether a disk of the pool is read-only, so the job scans its vault and commits. Disk b of the vault's pool,
+	# holding part of the job vault's folder, read-only by its mount (statvfs's ST_RDONLY) or by its mode (=RO in user.mergerfs.branches): the
+	# job waits before its scan, the marker and status naming b and the way out; nothing linked or renamed into the job vault, no version, the
+	# scan leftover kept. b writable again: the scan and the commit, one goes-on line
+	orphan, b, pool = _vault_on_a_pool_holding(job, fake_pool)
+	_make_read_only(fake_pool, job.vault, b, how)
+	_waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, _read_only_reason(pool, b, job.job_vault),
+		lambda: _make_read_only(fake_pool, job.vault, b, how, False), orphan)
+	# the stand-ins were reached: b's statvfs, and the branch list's modes
+	assert b in fake_pool.statvfs_reads and fake_pool.mode_reads
+
+
+@pytest.mark.unit
+def test_a_read_only_disk_holding_none_of_the_vault_holds_nothing(job, fake_pool, grace, output):
+	# pin: the base never asks; now disk b, read-only by its mount and by its mode, holds nothing of the job vault (no folder of it there: its
+	# lstat answers ENOENT), so the job does not wait: its scan runs and its batch commits
+	orphan, _, _ = _vault_on_a_pool(job, fake_pool, {})
+	b = fake_pool.branch_path('b')
+	fake_pool.set_read_only(b)
+	fake_pool.set_mode(job.vault, b, 'RO')
+	# the stand-ins answer read-only, asked here
+	assert os.statvfs(b).f_flag & os.ST_RDONLY
+	assert f'{b}=RO' in os.getxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches').decode()
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	try:
+		wait_for_committed_count(job, 2)
+		assert not os.path.lexists(orphan)
+		assert 'FAILED: waiting' not in output()
+	finally:
+		_stop(control, thread)
+
+
+@pytest.mark.unit
+def test_a_read_only_disk_of_the_monitored_pool_holds_nothing(job, fake_pool, grace, output):
+	# pin: a monitored path's look never asks whether a disk is read-only (the base asks no look): the monitored folder on a pool whose disk n,
+	# holding the monitored tree's place (the pool's root), is read-only by its mount and by its mode; the vault on a pool of writable disks a
+	# and b. The job goes on, its scan runs and its batch commits, and no statvfs reaches m or n
+	seed_monitor(job, {'a.txt': 'a'})
+	_v0(job)
+	orphan = write_scan_leftover(job)
+	seed_monitor(job, {'b.txt': 'b'})
+	fake_pool.add(job.vault, ['a', 'b'])
+	m, n = fake_pool.add(job.monitor, ['m', 'n'])
+	fake_pool.set_read_only(n)
+	fake_pool.set_mode(job.monitor, n, 'RO')
+	# the stand-in answers read-only, asked here
+	assert os.statvfs(n).f_flag & os.ST_RDONLY
+	fake_pool.statvfs_reads.clear()
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	try:
+		wait_for_committed_count(job, 2)
+		assert not os.path.lexists(orphan)
+		assert 'FAILED: waiting' not in output()
+	finally:
+		_stop(control, thread)
+	assert not {m, n} & set(fake_pool.statvfs_reads)
+
+
+@pytest.mark.unit
+def test_a_disk_turning_read_only_after_the_tree_rename_fails_the_second_flush(job, fake_pool, errseq, monkeypatch):
+	# FAILS: the base never asks, so the hand-over's second flush passes and the batch commits. A hook right after the hand-over's tree rename
+	# (the newest version's folder renamed to the new version's) makes disk b, holding the job vault's folder, read-only: the second flush
+	# (VaultUnit.holding()'s look) fails the attempt with b's reason, nothing committed, skel-<V> kept in staging. b writable again: the next
+	# attempt's scan finishes the hand-over and its first batch commits, every version reading right. errseq puts the real
+	# sync_vault_filesystems back: isolated_runtime()'s stand-in never asks the flush's pool look
+	branches = pool_vault(job, fake_pool)
+	base(job)
+	before, lists = committed_versions(job), lists_of(job)
+	expected = {0: snapshot_tree(job.monitor)}
+	events = modify_big(job)
+	expected[1] = snapshot_tree(job.monitor)
+	hooked = []
+	real_rename = os.rename
+	def rename(source, target, *args, **kwargs):
+		real_rename(source, target, *args, **kwargs)
+		source, target = os.path.abspath(os.fsdecode(source)), os.path.abspath(os.fsdecode(target))
+		if not hooked and os.path.dirname(source) == os.path.dirname(target) == job.job_vault and all(
+				rv.is_version_folder_name(os.path.basename(path)) for path in (source, target)):
+			hooked.append(target)
+			fake_pool.set_read_only(branches[1])
+	monkeypatch.setattr(os, 'rename', rename)
+	with pytest.raises(rv.PoolNotReady) as failure:
+		backup_events(job, events, **KEPT)
+	assert hooked and failure.value.reason == _read_only_reason(job.vault, branches[1], job.job_vault)
+	# a cut between the two renames: the tree stands under the new version's name, with no list, and its skeleton waits in staging
+	assert lists_of(job) == lists and os.path.isdir(hooked[0])
+	assert [name for name in os.listdir(rv.staging_path(job.job_vault)) if name.startswith(rv.SKELETON_PREFIX)]
+	assert branches[1] in fake_pool.statvfs_reads
+	fake_pool.set_read_only(branches[1], False)
+	roll_forward(job)
+	assert committed_versions(job)[:-1] == before and len(committed_versions(job)) == len(before) + 1
+	assert not [name for name in os.listdir(rv.staging_path(job.job_vault)) if name.startswith(rv.SKELETON_PREFIX)]
+	assert vault_wrong(job, expected) == []
+
+
+@pytest.mark.unit
+def test_no_branch_modes_waits_for_nothing_by_mode(job, fake_pool, grace, output):
+	# [Q75] pin: 0.55.9's behaviour, kept where the modes cannot be read. The pool's control file answers ENODATA for user.mergerfs.branches (a
+	# mergerfs that does not give it), so a disk set read-only by its mode alone cannot be seen: disk b, holding part of the job vault and
+	# writable by its mount, does not hold the job, whose scan runs and whose batch commits. (The INFO line is the next test's)
+	orphan, b, _ = _vault_on_a_pool_holding(job, fake_pool)
+	fake_pool.set_mode(job.vault, None, None)
+	# the stand-in answers ENODATA, asked here
+	with pytest.raises(OSError) as unread:
+		os.getxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches')
+	assert unread.value.errno == errno.ENODATA
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	try:
+		wait_for_committed_count(job, 2)
+		assert not os.path.lexists(orphan)
+		assert 'FAILED: waiting' not in output()
+	finally:
+		_stop(control, thread)
+
+
+@pytest.mark.unit
+def test_no_branch_modes_says_so_once(job, fake_pool, grace, output, monkeypatch, capsys):
+	# [Q75] FAILS: the base reads no modes and logs no such line. The pool's control file answers ENODATA for user.mergerfs.branches: the
+	# daemon says so in one INFO line for the pool over two batches (every look of the job vault meets it), and history and restore, which read
+	# the modes too (vault_pool_warning()) through a command's read-only record, print none and exit 0
+	write_rule(job)
+	orphan, _, pool = _vault_on_a_pool_holding(job, fake_pool)
+	fake_pool.set_mode(job.vault, None, None)
+	logger = _InfoLines(rv.tl)
+	monkeypatch.setattr(rv, 'tl', logger)
+	said = f'Pool {pool} gives no user.mergerfs.branches, so a disk of it set read-only by mode is not seen'
+	to_process = rv.ChangeEventQueue(job.monitor)
+	lock = threading.Lock()
+	to_process_flag = threading.Event()
+	control = _control(job)
+	thread = _run_backuper(job, control, to_process, lock, to_process_flag)
+	try:
+		wait_for_committed_count(job, 2)
+		seed_monitor(job, {'c.txt': 'c'})
+		with lock:
+			to_process.append(rv.ChangeEvent(time.monotonic(), False, 'create', os.path.join(job.monitor, 'c.txt'), None))
+		to_process_flag.set()
+		wait_for_committed_count(job, 3)
+	finally:
+		_stop(control, thread)
+	assert [line for line in logger.lines if 'user.mergerfs.branches' in line] == [said]
+	read_by_the_daemon = fake_pool.mode_reads
+	assert read_by_the_daemon
+	# as a command's process has it
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	def command(*argv):
+		capsys.readouterr()
+		code = rv.run_command(list(argv))
+		captured = capsys.readouterr()
+		return code, captured.out, captured.err
+	code, out, err = command('history', os.path.join(job.monitor, 'c.txt'), '--rule', job.rule_path)
+	assert (code, err) == (0, '') and 'user.mergerfs.branches' not in out, out
+	restored = os.path.join(os.path.dirname(job.monitor), 'out')
+	os.makedirs(restored)
+	newest = str(rv.vault_version_number(os.path.basename(committed_versions(job)[-1])))
+	code, out, err = command('restore', '--version', newest, os.path.join(job.monitor, 'c.txt'), restored, '--rule', job.rule_path)
+	assert (code, err) == (0, '') and 'user.mergerfs.branches' not in out, out
+	with open(os.path.join(restored, 'c.txt'), 'rb') as f:
+		assert f.read() == b'c'
+	assert fake_pool.mode_reads > read_by_the_daemon
+	assert [line for line in logger.lines if 'user.mergerfs.branches' in line] == [said]
+
+
+@pytest.mark.unit
+def test_no_branch_modes_still_waits_for_a_read_only_mount(job, fake_pool, grace, board, output, tmp_path, monkeypatch):
+	# [Q75] FAILS: the base never asks statvfs. The pool's control file answers ENODATA for user.mergerfs.branches, and disk b, holding part of
+	# the job vault, is read-only by its mount (ST_RDONLY): the job waits as in the first test, from the statvfs alone, and goes on once b is
+	# writable
+	orphan, b, pool = _vault_on_a_pool_holding(job, fake_pool)
+	fake_pool.set_mode(job.vault, None, None)
+	fake_pool.set_read_only(b)
+	_waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, _read_only_reason(pool, b, job.job_vault),
+		lambda: fake_pool.set_read_only(b, False), orphan)
+	assert b in fake_pool.statvfs_reads and fake_pool.mode_reads
+
+
+@pytest.mark.unit
+def test_a_hibernated_ntfs_disk_waits_with_its_ways_out(job, fake_pool, grace, board, output, tmp_path, monkeypatch):
+	# FAILS: the base never asks whether a disk is read-only. Disk b an NTFS disk through ntfs-3g (fuseblk) that Windows left hibernated, which
+	# ntfs-3g mounts read-only, holding part of the job vault: the job waits, its reason naming the ways out for such a disk (ending the
+	# hibernation; the disk taken out of the pool's list, then the pool mounted again) beside the remount; writable, the job goes on
+	seed_monitor(job, {'a.txt': 'a'})
+	_v0(job)
+	orphan = write_scan_leftover(job)
+	seed_monitor(job, {'b.txt': 'b'})
+	_, b = fake_pool.add(job.vault, ['a', 'b'], fstype=['xfs', 'fuseblk'])
+	os.makedirs(os.path.join(b, job.job_name))
+	fake_pool.set_read_only(b)
+	reason = _read_only_reason(job.vault, b, job.job_vault)
+	assert 'end the hibernation' in reason and "take the disk out of the pool's list and mount the pool again" in reason
+	_waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, reason, lambda: fake_pool.set_read_only(b, False), orphan)
+	assert b in fake_pool.statvfs_reads
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('call', ['statvfs', 'lstat'])
+def test_a_statvfs_or_lstat_error_is_cannot_be_read(job, fake_pool, grace, board, output, tmp_path, monkeypatch, call):
+	# FAILS: the base asks neither. Disk b's statvfs answers EIO ('statvfs'), or b is read-only and the lstat of the job vault's place on it
+	# answers EIO ('lstat'): the job waits with the disk's cannot-be-read reason (the look's per-disk text: no error escapes the wait), and goes
+	# on once the call answers again and b is writable
+	orphan, b, pool = _vault_on_a_pool_holding(job, fake_pool)
+	place = os.path.join(b, job.job_name)
+	# the call that fails: b's statvfs, or the lstat of the job vault's place on b
+	target = b if call == 'statvfs' else place
+	failing, failed = [True], []
+	real = getattr(os, call)
+	def answer(path, *args, **kwargs):
+		if failing and not isinstance(path, int) and os.fsdecode(path) == target:
+			failed.append(target)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), target)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, call, answer)
+	if call == 'lstat':
+		fake_pool.set_read_only(b)
+	def answering():
+		failing.clear()
+		fake_pool.set_read_only(b, False)
+	_waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, f'disk {b} of pool {pool} cannot be read: {os.strerror(errno.EIO)}',
+		answering, orphan)
+	assert failed
+
+
+@pytest.mark.unit
+def test_a_read_only_disk_at_the_committed_placement_is_the_warning(job, fake_pool, monkeypatch, capsys):
+	# FAILS: the base's flush at the change list's placement asks no disk whether it is read-only: no line. Disk b, holding the job vault's
+	# folder, made read-only just as the placement's flush (fsync_vault_folder(committed=True)) runs: the version is committed, as it was before
+	# that flush, and one WARNING names b as for a disk the flush could not reach
+	branches = pool_vault(job, fake_pool)
+	base(job)
+	before = committed_versions(job)
+	events = modify_big(job)
+	real_flush, armed = rv.fsync_vault_folder, []
+	def flushing(job_vault, *args, committed=False, **kwargs):
+		if committed and not armed:
+			armed.append(job_vault)
+			fake_pool.set_read_only(branches[1])
+		return real_flush(job_vault, *args, committed=committed, **kwargs)
+	monkeypatch.setattr(rv, 'fsync_vault_folder', flushing)
+	capsys.readouterr()
+	backup_events(job, events, **KEPT)
+	text = capsys.readouterr().out
+	assert armed == [job.job_vault] and len(committed_versions(job)) == len(before) + 1
+	placed, = [name for name in lists_of(job) if name.startswith(os.path.basename(committed_versions(job)[-1]) + '--')]
+	warnings = [line for line in text.splitlines() if 'Could not sync the folder of' in line]
+	assert len(warnings) == 1 and warnings[0].endswith(f'Could not sync the folder of {os.path.join(job.job_vault, placed)} to disk: '
+		f'{_read_only_reason(job.vault, branches[1], job.job_vault)}'), warnings
+	assert branches[1] in fake_pool.statvfs_reads
+
+
+@pytest.mark.unit
+def test_a_guard_built_with_vault_asks_the_vaults_look_for_its_path_alone(fake_pool, tmp_path, monkeypatch):
+	# FAILS: the base's PoolGuard takes no vault. A guard of a batch, its job vault spelled vault//job and its monitored folder on a pool of its
+	# own, built with vault=vault/job: each look of the job vault, at its start and at each check, asks with vault=True, whatever the spelling,
+	# and each of the monitored folder's without. Disk n of the monitored pool read-only by its mount and its mode, holding the monitored tree:
+	# no problem. Disk b of the vault's pool, holding part of the job vault, read-only: the guard's problem names it
+	vault_root, monitor = str(tmp_path / 'vault'), str(tmp_path / 'monitor')
+	_, b = fake_pool.add(vault_root, ['a', 'b'])
+	_, n = fake_pool.add(monitor, ['m', 'n'])
+	job_vault = os.path.join(vault_root, 'job')
+	os.makedirs(job_vault)
+	os.makedirs(os.path.join(b, 'job'))
+	asked = []
+	real_state = rv.pool_state
+	def pool_state(path, *args, **kwargs):
+		asked.append((path, kwargs.get('vault', False)))
+		return real_state(path, *args, **kwargs)
+	monkeypatch.setattr(rv, 'pool_state', pool_state)
+	guard = rv.PoolGuard([vault_root + '//job', monitor], vault=vault_root + '/job')
+	assert asked == [(job_vault, True), (monitor, False)]
+	assert guard.problem() is None
+	fake_pool.set_read_only(n)
+	fake_pool.set_mode(monitor, n, 'RO')
+	assert guard.problem() is None
+	fake_pool.set_read_only(b)
+	assert guard.problem() == _read_only_reason(vault_root, b, job_vault)
+	assert asked[2:] == [(job_vault, True), (monitor, False)] * 2 + [(job_vault, True)]
+	assert b in fake_pool.statvfs_reads and n not in fake_pool.statvfs_reads
+
+
+@pytest.mark.unit
+def test_a_mode_path_through_a_link_matches_its_branch(fake_pool, tmp_path):
+	# FAILS: the base has no read_only_branches(), and its look reads no mode. mergerfs lists a branch as it was given, here through a link to
+	# its folder, in user.mergerfs.srcmounts and in user.mergerfs.branches alike: the modes' paths are resolved as the branch list's are, so a
+	# mode RO given through the link names disk b, and the vault's look names b as read-only
+	disk_b = fake_pool.named('b')
+	os.makedirs(disk_b)
+	os.makedirs(tmp_path / 'links')
+	link = str(tmp_path / 'links' / 'b')
+	os.symlink(disk_b, link)
+	pool = str(tmp_path / 'pool')
+	_, b = fake_pool.add(pool, ['a', link])
+	assert b == os.path.realpath(disk_b) != link
+	job_vault = os.path.join(pool, 'job')
+	os.makedirs(job_vault)
+	os.makedirs(os.path.join(b, 'job'))
+	fake_pool.set_mode(pool, link, 'RO')
+	assert os.getxattr(os.path.join(pool, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches').decode() == f'{fake_pool.named("a")}=RW:{link}=RO'
+	assert rv.read_only_branches(pool) == (b,)
+	assert rv.pool_problem(job_vault, vault=True) == _read_only_reason(pool, b, job_vault)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('how', ['mount', 'mode'])
+def test_history_and_restore_name_a_read_only_disk_and_exit_1(job, fake_pool, tmp_path, monkeypatch, capsys, how):
+	# FAILS: the base's commands warn of no read-only disk and exit 0. Disk b of the vault's pool, holding part of the job vault, read-only by
+	# its mount or by its mode: history and a file restore each warn once on stderr with b's reason, the vault maybe incomplete (a read in a
+	# hand-over split by it returns the version before short, and a restore holds no backup lock), and exit 1, as for a missing disk; the
+	# restore still restores
+	write_rule(job)
+	fake_pool.add(job.vault, ['a', 'b'])
+	b = fake_pool.branch_path('b')
+	os.makedirs(os.path.join(b, job.job_name))
+	seed_monitor(job, {'keep': 'k0'})
+	_v0(job)
+	_make_read_only(fake_pool, job.vault, b, how)
+	# as a command's process has it
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	warning = f'Warning: {_read_only_reason(job.vault, b, job.job_vault)}: {job.job_vault} may be incomplete'
+	def command(*argv):
+		capsys.readouterr()
+		code = rv.run_command(list(argv))
+		captured = capsys.readouterr()
+		return code, captured.out, captured.err
+	fake_pool.statvfs_reads.clear()
+	code, out, err = command('history', os.path.join(job.monitor, 'keep'), '--rule', job.rule_path)
+	assert 'V0' in out and err == warning + '\n' and code == 1, (code, out, err)
+	dest = tmp_path / 'out'
+	dest.mkdir()
+	code, out, err = command('restore', '--version', '0', os.path.join(job.monitor, 'keep'), str(dest), '--rule', job.rule_path)
+	assert err.count(warning) == 1 and code == 1, (code, out, err)
+	with open(dest / 'keep', 'rb') as f:
+		assert f.read() == b'k0'
+	assert b in fake_pool.statvfs_reads and fake_pool.mode_reads

@@ -500,8 +500,11 @@ class FakePool:
 	'''
 	mergerfs pools in a fake mount table file: a fuse.mergerfs line per pool and an xfs or f2fs line per branch, mount
 	ids counted up from 100. read() stands in for rv.read_pool_branches, statx_mount() for rv.statx_mount, whose
-	unique mount ids count up from 1000 on every mount, and option_reader() for os.getxattr's reads of a pool's options. An f2fs branch's source is a /dev/mapper-like link to a dm-<n>
+	unique mount ids count up from 1000 on every mount, and option_reader() for os.getxattr's reads of a pool's options and of its
+	branch list's modes (user.mergerfs.branches, set_mode()). An f2fs branch's source is a /dev/mapper-like link to a dm-<n>
 	device in tmp_path/dev, with its cp_status in f2fs_sysfs, found by its major:minor in sys_dev_block. Every change rewrites the file and wakes the monitor.
+	os.statvfs is stood in for from the start, through monkeypatch (statvfs_reader()): a branch set_read_only() made read-only
+	answers ST_RDONLY in f_flag.
 	'''
 	ROOT_LINE = '22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
 	# ckpt_flags as the live f2fs disks show them: CP_CRC_RECOVERY_FLAG (0x40) | CP_COMPACT_SUM_FLAG (0x4)
@@ -534,6 +537,15 @@ class FakePool:
 		self.options = {}
 		# (real mount point of a pool, option) for each option its control file answered (option_reader())
 		self.option_reads = []
+		# real mount point of a pool -> {real branch: mode} set_mode() gave, over RW for every branch its list holds; None for a pool whose
+		# control file answers ENODATA for user.mergerfs.branches, as a mergerfs that does not give it
+		self.modes = {}
+		# how many reads of user.mergerfs.branches option_reader() answered (they are not in option_reads)
+		self.mode_reads = 0
+		# the real paths of the branches set_read_only() made read-only, and the real path of each branch os.statvfs was asked of
+		self.read_only = set()
+		self.statvfs_reads = []
+		monkeypatch.setattr(os, 'statvfs', self.statvfs_reader(os.statvfs))
 		self.write()
 
 	def write(self):
@@ -689,11 +701,49 @@ class FakePool:
 		'''
 		self.options.setdefault(os.path.realpath(pool_mount), {})[name] = value
 
+	def set_mode(self, pool_mount:str, branch:str, mode:'str | None'):
+		'''
+		The mode of branch in the pool at pool_mount's list, as its control file answers user.mergerfs.branches from now on (RW, RO or NC;
+		every branch is RW until set). mode None: that read answers ENODATA, as a mergerfs that does not give it, for every branch (branch
+		is not read then), until a mode is set again.
+		'''
+		pool = os.path.realpath(pool_mount)
+		if mode is None:
+			self.modes[pool] = None
+		else:
+			self.modes[pool] = {**(self.modes.get(pool) or {}), self.branch_path(branch): mode}
+
+	def set_read_only(self, branch:str, read_only:bool = True):
+		'''The branch's filesystem read-only, as a mount -o ro or an error remount leaves it (os.statvfs's ST_RDONLY), or writable again.'''
+		if read_only:
+			self.read_only.add(self.branch_path(branch))
+		else:
+			self.read_only.discard(self.branch_path(branch))
+
+	def statvfs_reader(self, real_statvfs):
+		'''
+		A stand-in for os.statvfs: the answer of real_statvfs, the function current when it was made, with ST_RDONLY added to f_flag for a
+		branch set_read_only() made read-only. A call on a branch of a pool of this table (by its real path) is recorded in statvfs_reads.
+		'''
+		def statvfs(path):
+			found = real_statvfs(path)
+			if not isinstance(path, (str, bytes, os.PathLike)):
+				return found
+			real = os.path.realpath(os.fsdecode(path))
+			if any(real == os.path.realpath(branch) for branches in self.pools.values() for branch in branches):
+				self.statvfs_reads.append(real)
+			if real not in self.read_only:
+				return found
+			return os.statvfs_result(tuple(found[:8]) + (found.f_flag | os.ST_RDONLY,) + tuple(found[9:]), {'f_fsid': found.f_fsid})
+		return statvfs
+
 	def option_reader(self, real_getxattr):
 		'''
 		A stand-in for os.getxattr: a read of user.mergerfs.<option>, an option of OPTION_DEFAULTS or one set_option() gave, on the
 		control file of a pool of this table answers its value (UTF-8 bytes, as mergerfs gives it) or raises its errno, and is
-		recorded in option_reads; every other call goes to real_getxattr, the function current when it was made.
+		recorded in option_reads; one of user.mergerfs.branches answers each branch of the pool's list as listed, with its mode
+		(set_mode(); RW by default), colon-joined as mergerfs 2.42.0 gives it, or ENODATA, counted in mode_reads and not recorded in
+		option_reads; every other call goes to real_getxattr, the function current when it was made.
 		'''
 		def getxattr(path, attribute, *args, **kwargs):
 			if isinstance(path, (str, bytes, os.PathLike)) and isinstance(attribute, (str, bytes)):
@@ -702,6 +752,12 @@ class FakePool:
 					pool = os.path.realpath(os.path.dirname(spelled))
 					options = {**self.OPTION_DEFAULTS, **self.options.get(pool, {})}
 					option = name[len(self.OPTION_PREFIX):]
+					if pool in self.pools and option == 'branches':
+						self.mode_reads += 1
+						modes = self.modes.get(pool, {})
+						if modes is None:
+							raise OSError(errno.ENODATA, os.strerror(errno.ENODATA), spelled)
+						return ':'.join(f'{branch}={modes.get(os.path.realpath(branch), "RW")}' for branch in self.pools[pool]).encode()
 					if pool in self.pools and option in options:
 						self.option_reads.append((pool, option))
 						value = options[option]

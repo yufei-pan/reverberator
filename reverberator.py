@@ -1290,9 +1290,10 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	points read with it), or reads both and puts their Look there when it is empty, and every later poll reads both live
 	and puts them there, so once the wait returns it holds the look the wait saw last, with no wait after it. Only a look
 	whose two reads succeeded goes in it; a read that failed is the poll's reason.
-	vault: path is the job's own folder in the vault (the job vault's wait, backuper()'s wait_for_vault()): each poll also asks the options
-	of the mergerfs pool holding it, with the mount table the poll looked at, and waits while a symlink mode of an exdev option is set where
-	mergerfs applies it (vault_pool_symlinks()). A missing disk's reason wins, as its fix comes first.
+	vault: path is the job's own folder in the vault (the job vault's wait, backuper()'s wait_for_vault()): each poll also waits while a
+	read-only disk of its mergerfs pool holds part of it (vault_disk_problem()'s vault), and asks the options of that pool, with the mount
+	table the poll looked at, and waits while a symlink mode of an exdev option is set where mergerfs applies it (vault_pool_symlinks()). A
+	missing or read-only disk's reason wins, as its fix comes first. A monitored path's wait asks neither.
 	'''
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
 	started = clock()
@@ -1308,7 +1309,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 				except OSError as e:
 					reason = mount_table_unreadable(e)
 				else:
-					reason = vault_disk_problem(path, mount_table) or (vault_pool_symlinks(path, mount_table) if vault else None)
+					reason = vault_disk_problem(path, mount_table, vault=vault) or (vault_pool_symlinks(path, mount_table) if vault else None)
 			else:
 				reason = None
 				if polled or not table:
@@ -1324,7 +1325,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 							reason = fstab_unreadable(e)
 				if reason is None:
 					look = table[0]
-					reason = vault_disk_problem(path, look.mount_table, look.fstab) or (vault_pool_symlinks(path, look.mount_table) if vault else None)
+					reason = vault_disk_problem(path, look.mount_table, look.fstab, vault=vault) or (vault_pool_symlinks(path, look.mount_table) if vault else None)
 			polled = True
 			if reason is None and create and not os.path.lexists(path):
 				try:
@@ -1952,7 +1953,7 @@ def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 	'''
 	fsync the job vault's folder at job_vault on the disks themselves, for the names a step wrote in it: by path, as the files'
 	bytes are the unit's sync's, through its handles. On a mergerfs pool, whose fsyncdir is ENOSYS (the kernel then takes every
-	later folder fsync through the pool for done), the pool's own check comes first (pool_look()): with the unit of vault work
+	later folder fsync through the pool for done), the pool's own check comes first (pool_look(), a job vault's look): with the unit of vault work
 	open for job_vault on this thread (VAULT_UNITS, by vault_unit_key()), with the state its step's guard took and the guard's
 	fstab points, as VaultUnit.holding() asks it; with none (a manifest opened outside a unit), the daemon's record answering.
 	Off a pool it is fsync_path(job_vault, folder=True), and a unit begun off a pool reads no mount table for it.
@@ -1967,7 +1968,8 @@ def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 	raises PoolNotReady. committed (the list's placement, after the version's commit, where a pool not whole is the next wait's)
 	raises the problem only for a disk the flush could not reach: a listed one not mounted or failed, one out of the list not
 	mounted or whose mount cannot be read (the mount's error then in the VAULT WRITE ERROR line, unless an earlier error was kept:
-	the line carries the first one alone), or no state to flush; else the kept error, if any. Raises OSError when the mount table
+	the line carries the first one alone), a read-only one holding part of the job vault (PoolState.read_only; flushed all the same),
+	or no state to flush; else the kept error, if any. Raises OSError when the mount table
 	cannot be read. A disk out of the list that hangs holds the flush until it answers, as a listed one holds any write of a step.
 	'''
 	unit = VAULT_UNITS.get((threading.get_ident(), vault_unit_key(job_vault)))
@@ -1975,7 +1977,8 @@ def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 		fsync_path(job_vault, folder=True)
 		return
 	table = read_mount_table()
-	state, problem = pool_look(job_vault, unit.since, mount_table=table, fstab=unit.fstab) if unit is not None else pool_look(job_vault, mount_table=table)
+	state, problem = (pool_look(job_vault, unit.since, mount_table=table, fstab=unit.fstab, vault=True) if unit is not None
+		else pool_look(job_vault, mount_table=table, vault=True))
 	if state is None and problem is None:
 		fsync_path(job_vault, folder=True)
 		return
@@ -2019,6 +2022,10 @@ def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 			flush(branch)
 		else:
 			unreached = True
+	# a read-only disk holding part of the job vault: what it holds is not where the step put it (mergerfs passed it over), so a placement
+	# raises the pool's problem too, as for a disk it could not reach
+	if state.read_only:
+		unreached = True
 	if problem and (unreached or not committed):
 		if failure is not None:
 			job_log(os.path.basename(job_vault), f'VAULT WRITE ERROR: {failure[0]}')
@@ -2260,10 +2267,11 @@ class VaultUnit:
 		'''
 		[(path, fd)]: the handle of each filesystem holding the job vault now, once each, picked by the st_dev of the job
 		vault on each branch that holds it (off a pool, of the job vault itself). On a pool the pool's own check comes
-		first (pool_look(), with the state the step's guard held when the unit began and its fstab points), as a branch
-		list read here alone would pass over a disk out of it now: raises PoolNotReady with its text when it answers (a
+		first (pool_look(), with the state the step's guard held when the unit began and its fstab points, a job vault's look), as
+		a branch list read here alone would pass over a disk out of it now: raises PoolNotReady with its text when it answers (a
 		disk the pool's mount listed and lists no more, one not mounted, a disk that joined the pool or one mounted again,
-		or the pool mounted again, since the unit began, or a branch list that cannot be read). The handles are picked over
+		or the pool mounted again, since the unit began, a read-only disk holding part of the job vault, whose renames and
+		writes mergerfs passes over, or a branch list that cannot be read). The handles are picked over
 		the branches that check's look listed and judged whole, with no list read again, so a disk taken out of the list after
 		that look is synced all the same. Raises OSError when one cannot be told (a branch's job vault cannot be read; off a pool,
 		the job vault is gone), when a handle it needs could not be opened, or when one holding it is on a filesystem no handle
@@ -2278,7 +2286,7 @@ class VaultUnit:
 			if os.stat(self.job_vault).st_dev != self.dev:
 				raise self.not_opened(self.job_vault)
 			return [(self.job_vault, self.fd)]
-		state, problem = pool_look(self.job_vault, self.since, fstab=self.fstab)
+		state, problem = pool_look(self.job_vault, self.since, fstab=self.fstab, vault=True)
 		if problem:
 			raise PoolNotReady(problem)
 		picked = {}
@@ -2394,8 +2402,8 @@ def place_change_list(content_file_name:str, temp_path:str, sync:bool = True) ->
 	removed. The folder's flush asks the pool's own check (fsync_vault_folder()), and flushes each disk it listed and each disk
 	out of the list still mounted; as the version is committed by then, a pool not whole is the next wait's (committed=True):
 	a failed sync of the folder, or a disk of the pool the flush could not reach (one unmounted then, where a power cut can
-	lose the placement: docs/limitations.md, "A power cut right after a backup hides its version until the next start"), is
-	logged with a WARNING. Where a disk could not be reached and the flush also kept an error (the first one: a failed sync of a
+	lose the placement: docs/limitations.md, "A power cut right after a backup hides its version until the next start"; or one
+	read-only then holding part of the job vault), is logged with a WARNING. Where a disk could not be reached and the flush also kept an error (the first one: a failed sync of a
 	folder, or the mount of a disk out of the list that cannot be read), that error's VAULT WRITE ERROR line, at error level,
 	which the log alerts read, goes beside the warning. A rename that fails raises, and leaves the list in its private folder: the
 	job's next scan places it (finish_r_commit()). A batch off a pool passes no sync (do_backup()).
@@ -4931,6 +4939,38 @@ def read_pool_branches(mount_point:str) -> list:
 	value = os.fsdecode(os.getxattr(os.path.join(mount_point, MERGERFS_CONTROL_FILE), MERGERFS_BRANCHES_XATTR))
 	return [branch for branch in value.split(':') if branch]
 
+def parse_branch_modes(value:str) -> tuple:
+	'''
+	The branch paths whose mode is exactly RO in value, user.mergerfs.branches as mergerfs gives it (<path>=<mode>[,<minfreespace>] for each
+	branch, colon-joined; 2.42.0 gives <path>=RW), in order: each part's mode is the text after its last = up to a comma, so a path holding =
+	keeps it; a part with no = has no mode, and an empty part is passed over.
+
+	Examples:
+		>>> parse_branch_modes('/mnt/a=RW:/mnt/b=RO')
+		('/mnt/b',)
+		>>> parse_branch_modes('/mnt/a=RO,1G:/mnt/b=NC')
+		('/mnt/a',)
+		>>> parse_branch_modes('/mnt/x=y=RO:/mnt/z=ro')
+		('/mnt/x=y',)
+		>>> parse_branch_modes('/mnt/a=RO::/mnt/b')
+		('/mnt/a',)
+	'''
+	read_only = []
+	for part in value.split(':'):
+		path, equals, mode = part.rpartition('=')
+		if equals and mode.split(',', 1)[0] == 'RO':
+			read_only.append(path)
+	return tuple(read_only)
+
+def read_only_branches(mount_point:str) -> 'tuple | None':
+	'''
+	The branches of the mergerfs pool mounted at mount_point whose mode in its list is RO (parse_branch_modes() of user.mergerfs.branches, one
+	getxattr through read_pool_option()), each resolved as pool_state() resolves the branch list's. None for ENODATA, a mergerfs that does not
+	give it; raises any other OSError.
+	'''
+	value = read_pool_option(mount_point, 'branches')
+	return None if value is None else tuple(os.path.realpath(branch) for branch in parse_branch_modes(value))
+
 # the options of a mergerfs pool that say what a link (link-exdev) and a rename (rename-exdev) across its disks do: passthrough answers
 # EXDEV, which the job vault's writer copies over; a symlink mode makes a symlink there, where mergerfs 2.42.0 aborts inside the call
 # instead at a hard link, and at a rename of the split layout the job vault's moves make with ignorepponrename false (spec 1; run with
@@ -5035,6 +5075,8 @@ class PoolBranches:
 	the lock stays whole.
 	read_only: a command's copy of the daemon's file (vault_pool_warning()), which only answers: its look() never feeds the
 	record, its load() logs nothing and keeps an unreadable file's problem as load_error, and nothing writes it.
+	modes_unread: the pools whose branch list gave no modes to a look of a job vault (modes_not_read()), each said once in an
+	INFO line, in memory alone, touched under the lock.
 	'''
 	def __init__(self, unique_ids:bool = True, read_only:bool = False):
 		self.unique_ids = unique_ids
@@ -5045,6 +5087,22 @@ class PoolBranches:
 		self.lock = threading.Lock()
 		self.pools = {}
 		self.changed = threading.Event()
+		self.modes_unread = set()
+
+	# [Q75] the INFO line of a pool whose mergerfs gives no modes
+	def modes_not_read(self, pool:str) -> None:
+		'''
+		[Q75] The look of a job vault on the pool mounted at pool found no user.mergerfs.branches (read_only_branches() gave None: a
+		mergerfs that does not give it): one INFO line, the first time for the pool in this record (once per pool and daemon run), says that a
+		disk of it set read-only by its mode is not seen there. Read-only (a command's), it logs nothing.
+		'''
+		if self.read_only:
+			return
+		with self.lock:
+			if pool in self.modes_unread:
+				return
+			self.modes_unread.add(pool)
+		tl.info(log_text(f'Pool {pool} gives no user.mergerfs.branches, so a disk of it set read-only by mode is not seen'))
 
 	def load(self, path:str, boot:str) -> None:
 		'''
@@ -5203,11 +5261,13 @@ def start_pool_record() -> None:
 # problem: what is wrong with the pool, or None; pool_id: the pool's own mount id; recorded: whether this look asked the record
 # (POOL_BRANCHES, or the one the look was given), and fed it unless it is read-only (a pool_id and a record, the branch list
 # read); left: the branches this mount listed that the list lacks, resolved and sorted (PoolBranches.look()'s answer), () where
-# the record is not asked: a folder flush flushes each of them still mounted too (fsync_vault_folder()).
+# the record is not asked: a folder flush flushes each of them still mounted too (fsync_vault_folder()); read_only: the listed branches,
+# resolved, in branch order, that are read-only and hold part of path, each one of problem's texts, () for a look not of a job vault
+# (pool_state()'s vault).
 # pool is None when the mount table cannot be read (problem says so): which pool holds the path is not known.
-PoolState = namedtuple('PoolState', ['pool', 'ids', 'problem', 'pool_id', 'recorded', 'left'], defaults=(False, ()))
+PoolState = namedtuple('PoolState', ['pool', 'ids', 'problem', 'pool_id', 'recorded', 'left', 'read_only'], defaults=(False, (), ()))
 
-def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None) -> 'PoolState | None':
+def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None, vault:bool = False) -> 'PoolState | None':
 	'''
 	The state of the mergerfs pool holding path: its branches' mount ids, and what is wrong (pool_problem()'s texts).
 	None when path is on no mergerfs mount; no branch list is read then. A branch is missing when nothing is mounted at
@@ -5224,6 +5284,13 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 	named after the disks not mounted, and is in left; recorded is True then. With no record or no pool_id, it is neither fed
 	nor asked: the record keeps what it holds, and the next look with an id asks it. A record whose file could not be read
 	(its load_error) is a problem of the pool, after the disks out of its list, as such a disk cannot be told.
+	vault: path is a job's own folder in the vault (the job vault's wait, its guards' looks, its flushes, and the commands' warning), which
+	mergerfs's renames and creates would split across a read-only disk while answering done (spec §12): the modes of the branch list are
+	read after it (read_only_branches(); one that cannot be read is a problem of the pool), and each listed branch with a mount id is asked
+	os.statvfs(), read-only by its mount (ST_RDONLY) or by its mode RO; an lstat of path's place on a read-only one tells whether it holds
+	part of path (nothing there, ENOENT or ENOTDIR: it holds none), and one that does is a problem and in read_only. An error of the statvfs
+	or the lstat is the disk's cannot-be-read problem, its mount id None, as a failed statx is. [Q75] A mergerfs that gives no modes (ENODATA): a disk
+	read-only by its mode alone is not seen, and a record that is the daemon's says so once per pool (PoolBranches.modes_not_read()).
 	'''
 	if mount_table is None:
 		try:
@@ -5242,9 +5309,27 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 		branches = read_pool_branches(pool)
 	except OSError as e:
 		return PoolState(pool, (), f'the disks of pool {pool} cannot be listed: {e.strerror or e}', pool_id)
+	if record is None:
+		record = POOL_BRANCHES
+	# a job vault's look: the branches read-only by their mode; path's place below the pool, worked out once a disk is read-only
+	modes = ()
+	unread_modes = None
+	rel = None
+	if vault:
+		try:
+			found = read_only_branches(pool)
+		except OSError as e:
+			unread_modes = f'the modes of the disks of pool {pool} cannot be read: {e.strerror or e}'
+		else:
+			if found is not None:
+				modes = found
+			# [Q75] no modes from this mergerfs: a disk read-only by its mode alone is not seen; the daemon says so once per pool
+			elif record is not None:
+				record.modes_not_read(pool)
 	ids = []
 	unmounted = []
 	failed = []
+	read_only = []
 	for branch in branches:
 		branch = os.path.realpath(branch)
 		try:
@@ -5254,12 +5339,19 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 			elif f2fs_failed(mount_table, branch):
 				failed.append(f'disk {branch} of pool {pool} has failed: its f2fs checkpoint reports an error')
 				mount_id = None
+			elif vault and (os.statvfs(branch).f_flag & os.ST_RDONLY or branch in modes):
+				if rel is None:
+					rel = os.path.relpath(os.path.realpath(path), pool)
+				# kind_at(): one lstat of path's place there, nothing there (ENOENT, ENOTDIR) holding none, any other error raised
+				if kind_at(os.path.join(branch, rel)) is not None:
+					read_only.append(branch)
+					failed.append(f'disk {branch} of pool {pool} is read-only and holds part of {path}: waiting for it to be writable (mount -o '
+						f'remount,rw {branch}, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is '
+						"mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again)")
 		except OSError as e:
 			failed.append(f'disk {branch} of pool {pool} cannot be read: {e.strerror or e}')
 			mount_id = None
 		ids.append((branch, mount_id))
-	if record is None:
-		record = POOL_BRANCHES
 	recorded = record is not None and pool_id is not None
 	left = record.look(pool, pool_id, [branch for branch, _ in ids]) if recorded else []
 	# a disk of its own nested under a branch, where a pool's path leads (F2 serves a job vault on one): fstab names it and no
@@ -5275,7 +5367,8 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 			fstab, unread = [], fstab_unreadable(e)
 	inner = [point for point in fstab if any(point.startswith(branch.rstrip('/') + '/') for branch, _ in ids)]
 	if inner:
-		rel = os.path.relpath(os.path.realpath(path), pool)
+		if rel is None:
+			rel = os.path.relpath(os.path.realpath(path), pool)
 		for branch, _ in ids:
 			missing = unmounted_fstab_point(os.path.realpath(os.path.join(branch, rel)), mount_table, inner)
 			if missing is not None and missing not in unmounted + nested:
@@ -5294,10 +5387,12 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 		problems.append(record.load_error)
 	if unread is not None:
 		problems.append(unread)
+	if unread_modes is not None:
+		problems.append(unread_modes)
 	problems.extend(failed)
-	return PoolState(pool, tuple(ids), '; '.join(problems) or None, pool_id, recorded, tuple(left))
+	return PoolState(pool, tuple(ids), '; '.join(problems) or None, pool_id, recorded, tuple(left), tuple(read_only))
 
-def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None) -> 'str | None':
+def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None, vault:bool = False) -> 'str | None':
 	'''
 	What is wrong now with the mergerfs pool holding path, None when nothing is or path is on no pool. A disk the pool's
 	mount listed and lists no more, taken out through mergerfs's control file while still mounted, is pool_state()'s problem
@@ -5307,11 +5402,12 @@ def pool_problem(path:str, since:'PoolState' = None, mount_table:list = None, fs
 	does a disk mounted since then, even one dropped and back; and, for a look that did not ask the record (no record, or no
 	pool id now), a disk of since's list the pool no longer lists. A step that began with a problem (since's) keeps it: with
 	no whole pool to compare with, the step fails, and the next one takes a fresh state.
-	fstab and record go to pool_state(). The text of pool_look()'s answer.
+	fstab, record and vault (path is a job's own folder in the vault: a read-only disk holding part of it is a problem too) go to
+	pool_state(). The text of pool_look()'s answer.
 	'''
-	return pool_look(path, since, mount_table, fstab, record=record)[1]
+	return pool_look(path, since, mount_table, fstab, record=record, vault=vault)[1]
 
-def pool_look(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None) -> tuple:
+def pool_look(path:str, since:'PoolState' = None, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None, vault:bool = False) -> tuple:
 	'''
 	(state, problem): pool_state() of one look at the pool holding path, and pool_problem()'s answer for it (the arguments are
 	pool_problem()'s). A caller that goes on over the pool's disks when there is no problem, a flush, takes them from that state,
@@ -5321,7 +5417,7 @@ def pool_look(path:str, since:'PoolState' = None, mount_table:list = None, fstab
 	'''
 	if since is not None and since.problem:
 		return None, since.problem
-	state = pool_state(path, mount_table, fstab, record=record)
+	state = pool_state(path, mount_table, fstab, record=record, vault=vault)
 	if state is None:
 		# a lazy umount of the pool leaves the path on its empty mount folder
 		return None, (None if since is None else f'pool {since.pool} is not mounted')
@@ -5392,7 +5488,7 @@ def fstab_unreadable(e:OSError) -> str:
 # waits share one (wait_for_path(table=)), and its PoolGuard keeps the points
 Look = namedtuple('Look', ['mount_table', 'fstab'])
 
-def vault_disk_problem(path:str, mount_table:list = None, fstab:list = None) -> 'str | None':
+def vault_disk_problem(path:str, mount_table:list = None, fstab:list = None, vault:bool = False) -> 'str | None':
 	'''
 	Why the disk holding the vault path is not there, None when it is. It is not there when the longest fstab mount
 	point at or above the path is not mounted (a bare folder left under it is not that disk, and neither is anything
@@ -5400,7 +5496,8 @@ def vault_disk_problem(path:str, mount_table:list = None, fstab:list = None) -> 
 	read, or fstab cannot be read for another reason than its absence, when a mergerfs pool holding the path has a disk
 	missing (pool_problem()'s text, a disk fstab names under a branch at the path's place on it included), or when the
 	disk holding it off a pool has failed as a pool's disk can (plain_disk_problem()). path need not exist. mount_table
-	and fstab (its points, fstab_mount_points()), when given, are what to look at: neither is read then.
+	and fstab (its points, fstab_mount_points()), when given, are what to look at: neither is read then. vault: path is a job's
+	own folder in the vault, so a read-only disk of its pool holding part of it is not there either (pool_state()'s vault).
 	'''
 	if mount_table is None:
 		try:
@@ -5415,7 +5512,7 @@ def vault_disk_problem(path:str, mount_table:list = None, fstab:list = None) -> 
 	missing = unmounted_fstab_point(os.path.realpath(path), mount_table, fstab)
 	if missing is not None:
 		return f'{missing} is not mounted ({FSTAB_PATH} names it)'
-	return pool_problem(path, mount_table=mount_table, fstab=fstab) or plain_disk_problem(path, mount_table)
+	return pool_problem(path, mount_table=mount_table, fstab=fstab, vault=vault) or plain_disk_problem(path, mount_table)
 
 def vault_pool_symlinks(path:str, mount_table:list) -> 'str | None':
 	'''
@@ -5522,7 +5619,8 @@ def plain_disk_problem(path:str, mount_table:list) -> 'str | None':
 class PoolGuard:
 	'''
 	The mergerfs pools holding paths, as they were when a step began. require() fails the step with PoolNotReady once a
-	disk of one is missing, was mounted again since, or is no longer listed (pool_problem()); poll() does so at most once
+	disk of one is missing, was mounted again since, or is no longer listed, or, for vault, is read-only and holds part of it
+	(pool_problem()); poll() does so at most once
 	every POOL_CHECK_SECONDS, so it can run per entry. Paths on no pool are never checked; while the mount table cannot be
 	read, each path counts as on one.
 	A path is held and asked in its normal spelling (os.path.normpath), as a rule's vault path is not normalised: a guard built on
@@ -5530,10 +5628,14 @@ class PoolGuard:
 	for the pools' states then. fstab, when given, is the points the step's look read (Look.fstab): every check of the
 	guard takes them, so it reads no fstab, and a change to fstab during the step reaches the next step's look; with none,
 	each check reads fstab.
+	vault, when given, is the job's own folder in the vault, one of the paths, normalised as they are: its looks, the step's start and each
+	check, are a job vault's (pool_state()'s vault: a read-only disk holding part of it is a problem); every other path's are not.
 	'''
-	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:list = None):
+	def __init__(self, paths, clock = time.monotonic, mount_table:list = None, fstab:list = None, vault:'str | None' = None):
 		self.fstab = fstab
-		self.states = [(path, state) for path, state in ((path, pool_state(path, mount_table, fstab)) for path in map(os.path.normpath, paths)) if state is not None]
+		self.vault = None if vault is None else os.path.normpath(vault)
+		self.states = [(path, state) for path, state in ((path, pool_state(path, mount_table, fstab, vault=path == self.vault))
+			for path in map(os.path.normpath, paths)) if state is not None]
 		self.clock = clock
 		self.next_check = None
 		self.lock = threading.Lock()
@@ -5541,7 +5643,7 @@ class PoolGuard:
 	def problem(self) -> 'str | None':
 		'''The first problem of the paths, in their order (pool_problem()): the check stops there.'''
 		for path, since in self.states:
-			problem = pool_problem(path, since, fstab=self.fstab)
+			problem = pool_problem(path, since, fstab=self.fstab, vault=path == self.vault)
 			if problem:
 				return problem
 		return None
@@ -6564,7 +6666,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			if os.path.isdir(job_vault):
 				# the wait for the monitored path has no bound: a pool disk that held the database can have left the pool's list meanwhile,
 				# and the open would make a second database over the one it hides. The scan's own check, with nothing between it and the open
-				check_vault_layout(job_vault, None, PoolGuard([job_vault]))
+				check_vault_layout(job_vault, None, PoolGuard([job_vault], vault=job_vault))
 				manifest = VaultManifest(job_vault)
 				recorded = manifest.skip_fingerprint
 			if not startup.load(recorded):
@@ -6605,7 +6707,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			if not running():
 				break
 			# the pools as the batch begins: a disk that drops from here on stops it ( do_backup() ), by the job's own folder, which is what the writer asks of them
-			pool_guard = PoolGuard([job_vault, monitor_path], mount_table=table[0].mount_table, fstab=table[0].fstab)
+			pool_guard = PoolGuard([job_vault, monitor_path], mount_table=table[0].mount_table, fstab=table[0].fstab, vault=job_vault)
 			if job is not None and job.lost_roots():
 				# a lost root noted ( the watcher's, a batch's mount check, a problem of the monitored folder's pool ): the folder now at the path
 				# may not be the one the matched time was recorded for, so before this batch compares anything the matched key says it matches
@@ -7441,7 +7543,7 @@ def do_backup(backup_entries:dict,
 	came_empty = not backup_entries
 	job_vault = os.path.join(vault_path,job_name)
 	if pool_guard is None:
-		pool_guard = PoolGuard([job_vault, monitor_path])
+		pool_guard = PoolGuard([job_vault, monitor_path], vault=job_vault)
 	# the mergerfs pool holding the monitored path as the batch began (None off a pool): the mounts under its disks below the
 	# path's place are inner mounts too ( inner_mount_points() ), its disks the guard's, with no read of their own
 	pool = pool_guard.state_of(monitor_path)
@@ -9532,7 +9634,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	A cut between two renames is finished first (repair_pool_vault()).
 	Raises VaultScanError, or PoolNotReady with a disk of the vault's pool missing, as get_vault_info() does, or JobFailure when a flush fails.
 	'''
-	guard = PoolGuard([job_vault])
+	guard = PoolGuard([job_vault], vault=job_vault)
 	try:
 		repair_pool_vault(job_vault, manifest, guard)
 	except OSError as e:
@@ -9698,7 +9800,7 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	# ex. V0--2021-01-01_00-00-00_-0800
 	# a disk of the vault pool that drops while the vault is read hides what it holds: what the read shows is acted on
 	# only with every disk there all along
-	guard = PoolGuard([job_vault_path])
+	guard = PoolGuard([job_vault_path], vault=job_vault_path)
 	# every vault sync of the scan goes through the handles opened here, before it writes (VaultUnit): those of the batch
 	# when a batch scans
 	with VaultUnit(job_vault_path, guard):
@@ -14242,7 +14344,7 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 	PoolNotReady among them when the pool's own check the flush asks first names a disk (VaultUnit.holding()).
 	'''
 	if guard is None:
-		guard = PoolGuard([job_vault])
+		guard = PoolGuard([job_vault], vault=job_vault)
 	guard.require()
 	staging = staging_path(job_vault)
 	os.makedirs(staging, exist_ok=True)
@@ -17776,8 +17878,9 @@ def require_job_vault(job_vault:str):
 def vault_pool_warning(job_vault:str, state_dir:str = None) -> 'str | None':
 	'''
 	Warn once on stderr when a disk of the mergerfs pool job_vault is on is missing, or out of the pool's list as the daemon's
-	record has it, or when the pool, FSTAB_PATH (which can name a disk under a branch) or that record cannot be read, as what is
-	shown of the vault may be incomplete, and return the problem it warned of (pool_problem()'s text; None for none). Nothing
+	record has it, or read-only and holding part of job_vault (a job vault's look: a hand-over a read-only disk split leaves the
+	version before short until the daemon's next scan, and a command holds no backup lock), or when the pool, FSTAB_PATH (which
+	can name a disk under a branch), its modes or that record cannot be read, as what is shown of the vault may be incomplete, and return the problem it warned of (pool_problem()'s text; None for none). Nothing
 	is printed for a vault off any pool, or on a whole one, but when the mount table cannot be read: whether the vault is on a
 	pool cannot be told then, and any vault gets that problem. The record is the daemon's POOL_DISKS_FILE_NAME in state_dir
 	(state_dir_path()'s, as --state_dir gives it), of this boot only, read into a read-only PoolBranches: a disk the daemon saw
@@ -17786,13 +17889,13 @@ def vault_pool_warning(job_vault:str, state_dir:str = None) -> 'str | None':
 	'''
 	record = PoolBranches(read_only=True)
 	record.load(os.path.join(state_dir_path(state_dir), POOL_DISKS_FILE_NAME), boot_id())
-	problem = pool_problem(job_vault, record=record)
+	problem = pool_problem(job_vault, record=record, vault=True)
 	if problem is not None:
 		print(shown(f'Warning: {problem}: {job_vault} may be incomplete'), file=sys.stderr)
 	return problem
 
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), or has failed (its statx fails, or its f2fs checkpoint reports an error); or the mount table cannot be read, or, for a vault on a pool, its branch list, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list, cannot then be told.'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told.'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -20018,9 +20121,10 @@ def restore_command(args) -> int:
 	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
 	kept as it is by running it again with --accept. One run of a restore into a target at a time. Exits 0 once everything
 	was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked at (check_target()), or
-	the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list
-	or failed (its statx fails, or its f2fs checkpoint reports an error), or the mount table unreadable, or, for a vault on a pool, its
-	branch list, FSTAB_PATH or the daemon's record of the pool's disks; EXIT_USAGE when it cannot start.
+	the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list,
+	failed (its statx fails, or its f2fs checkpoint reports an error) or read-only and holding part of the job vault, or the mount table
+	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; EXIT_USAGE
+	when it cannot start.
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()

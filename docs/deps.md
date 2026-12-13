@@ -10,14 +10,17 @@ entry. The Python packages are pyproject.toml's, with the version the tests ran 
 A union filesystem over several disks (branches), which a vault or a monitored folder can sit on. Run on 2.42.0.
 
 **What we use.** The control file `.mergerfs` at the pool's root, through extended attributes:
-- read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`); `user.mergerfs.link-exdev`,
+- read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`), and `user.mergerfs.branches` beside it at a look of a
+  job vault (the same list with each branch's mode, `<path>=<mode>[,<minfreespace>]` colon-joined, the mode `RW`, `RO` or `NC`;
+  2.42.0 gives `<path>=RW`: `read_only_branches()`, which takes the branches whose mode is exactly `RO`); `user.mergerfs.link-exdev`,
   `user.mergerfs.rename-exdev`, `user.mergerfs.category.create` and `user.mergerfs.ignorepponrename` (the job vault's wait,
   `read_pool_option()` and `vault_pool_symlinks()`);
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
   by the scan's repairs alone (`forget_pool_cache()`), whose old entries the pool and the kernel would otherwise answer for about
   a second;
-- in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`,
-  `user.mergerfs.minfreespace`, and `link-exdev` and `rename-exdev` set at runtime (a symlink mode, then `passthrough`).
+- in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`, and the list
+  set whole with a branch's mode `RO`, then `RW` again; `user.mergerfs.minfreespace`, and `link-exdev` and `rename-exdev` set at
+  runtime (a symlink mode, then `passthrough`).
 
 **Quirks and pitfalls.**
 - An option name it does not know answers ENODATA (pinned on 2.42.0), so a mergerfs older than an option reads it as absent:
@@ -54,6 +57,16 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   a right vault, which passed in the test VM's root suite (2026-12-08, at 4d8af4b).
 - A directory's fsync (fsyncdir) answers ENOSYS, so a folder's flush is made on each branch the pool lists that holds it, and
   on each disk out of the list that is still mounted (`fsync_vault_folder()`).
+- Every action policy (rename, unlink and rmdir among them) passes over a branch "mounted read-only or [whose] mode is RO", and
+  every create policy those and an `NC` one too (its docs, "Filtering"); a create, mkdir, mknod or symlink that meets EROFS marks
+  the branch `RO` itself. A rename is a success "if any of the renames succeed", and on success mergerfs makes two removals:
+  "Remove the target from all branches with no source file" and "Remove the source from all branches which failed to rename",
+  each failing silently (its docs, "rename & link"; a link makes neither). So a rename through the pool with a read-only disk
+  holding part of the folder answers done while that disk keeps its part under the old name (run on 2.42.0, a disk remounted
+  read-only, VM (2) of round 0.56): a hand-over's tree rename moves the writable disks' part alone, and a version committed past it
+  read wrong (VM (3): 12 of 80 batches, pfrd, 24 files). On that disk a folder's fsync and syncfs answer 0, and statvfs gives
+  ST_RDONLY while `user.mergerfs.branches` still reads `=RW` for it (VM (2)): so a look of a job vault asks each listed disk's
+  statvfs beside the modes, and a read-only disk holding part of the job vault makes the job wait (`pool_state()`'s vault, spec §12).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
 - The pool's name limit is that of the disk holding a name (a look, link, rename or unlink of a name on that disk, as run under

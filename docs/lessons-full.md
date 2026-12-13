@@ -304,3 +304,32 @@ entries go last, in the same commit as the change:
 - Why we had to change: in the test VM (2026-12-08), on a pfrd pool whose newest change list and the database's journal sat on a disk taken out of the pool's list before the daemon started, the database on a listed disk, the first attempt logged a traceback, a `FileNotFoundError` on `.reverberator_manifest.sqlite-journal`, before its FAILED line: the open's touch of the journal met a name the kernel still kept for the pool (reasoned), and its OSError passed the open's handlers, which took SQLite's errors only, to the backuper's generic one. Round 0.56's design probed the same with the journal's name a link into a missing folder, with no pool. Round 0.55.9 deferred the fix to go with the removal of the 0.54 code, which left the journal's touch as it was. And a lock's line advised removing a file the lock says nothing about, which after a cut batch holds the only copy of the newest version's folder times.
 - Original design was wrong because: the handlers were written for the errors SQLite raises, while the open does file work of its own around SQLite (the journal's touch and the folder flush, made for a pool's disks) and in its start over (the removes, and the open made again inside a handler, where no handler beside it catches what it raises); and its remedy, written for a database at fault, was printed for errors that say nothing of the file.
 - Lesson: a step that opens a store fails on any error of its own work around the library (a file it touches, a flush, the removes and the open again of a start over) as it does on the library's, with one line naming the error, the store and the retry, and a fallback made inside a handler is wrapped by the same handler as the first try; a remedy that removes data is given only for an error that says the data is at fault, never for a lock, an I/O error or a missing name.
+
+## 2026-12-13 reverberator 0.56: a disk of a vault's pool that is read-only and holds part of the job vault makes the job wait, and history and restore warn of it
+- Changed: a look at a mergerfs pool for a job's own folder in the vault (the job vault's wait, the start and each check of a step's guard for
+  the job vault, the look of the unit of vault work before each flush, the folder flush, and history's and restore's warning) reads, after the
+  branch list, the list's modes (`user.mergerfs.branches`, one getxattr, `read_only_branches()`) and asks each listed disk that has a mount id
+  its `statvfs()`; a disk read-only by its mount (ST_RDONLY) or by its mode `RO` that holds part of the job vault (one lstat of the job vault's
+  place on it) is a problem of the pool, `disk <d> of pool <p> is read-only and holds part of <job vault>: waiting for it to be writable (mount
+  -o remount,rw <d>, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is mounted read-only: end
+  the hibernation, or take the disk out of the pool's list and mount the pool again)`. The job waits with it before its scan and before every
+  batch's first write; a step that meets it at a check or a flush fails with it (PoolNotReady), so a disk turning read-only between the
+  hand-over's renames fails the attempt and the next scan finishes the hand-over; the change list's placement after the commit logs it in
+  its WARNING, as for a disk it could not reach; history and restore warn of it and exit 1, as for a missing disk. A statvfs or an lstat that
+  fails is the disk's `cannot be read` problem, and modes that cannot be read are `the modes of the disks of pool <p> cannot be read:
+  <error>`. [Q75] A mergerfs that gives no `user.mergerfs.branches` (ENODATA) has no modes read, a disk read-only by its mount still seen,
+  and one INFO line once per pool and daemon run says so. A monitored path's looks, and every look off a pool, ask none of it. API:
+  `PoolState.read_only`, and the `vault` argument of `pool_state()`, `pool_problem()`, `pool_look()`, `vault_disk_problem()` and
+  `PoolGuard`, which every guard naming a job vault passes. The look at the old name after each folder rename (spec §12, part 2) comes in
+  its own change.
+- Why we had to change: in the test VM (round 0.56's design, on 0.55.9, mergerfs 2.42.0), with a disk of the vault's pool remounted
+  read-only, a folder's fsync and syncfs answered 0, statvfs gave ST_RDONLY while `user.mergerfs.branches` still read `=RW`, the pool's
+  check found nothing, and a rename through the pool answered done while that disk kept its part under the old name. A backup run so
+  (pfrd, 24 files, one change, 80 runs) committed versions that read wrong in 12 runs, 15 to 29 wrong lines each, still wrong once the
+  disk was writable and a full comparison had run, as nothing marks the split once committed. mergerfs's docs say why: every action
+  policy filters out a branch mounted read-only or of mode RO, and a rename is a success if any of its renames succeed. A disk is read-only
+  so by hand, by an error remount, by its mode, set by hand or by mergerfs after a create met EROFS, or as an NTFS disk Windows left
+  hibernated, which ntfs-3g mounts read-only.
+- Original design was wrong because: the pool's check asked whether each disk was there (mounted, listed, answering, not failed), never
+  whether it took writes, and took mergerfs's answer to a rename for the rename of every part; a read-only disk was a disk that was there.
+- Lesson: a union's rename reports success once one member renamed, and the union passes over a read-only member without a word in its renames and writes, so a folder can split between two names: a writer asks, before it renames or writes there, whether a member holding part of what it changes is read-only, by the system's own flag for that member's mount as well as by the union's mode for it (the union can show a member writable whose mount is read-only, and can know no modes at all), waits while one is, and looks at the old name after a rename; a reader of the same data warns of such a member, as what it reads may be split.
