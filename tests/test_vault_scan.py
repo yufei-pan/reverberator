@@ -376,6 +376,7 @@ def test_the_skeleton_and_the_leftover_list_go_only_on_a_clean_listing(tmp_path,
 def test_a_skeleton_that_cannot_be_removed_fails_the_scan_and_a_clean_scan_removes_it(tmp_path, monkeypatch):
 	# pin: passes on 984b831 and on 3321280 (design R's port of 0.54's test_an_orphan_that_cannot_be_removed_fails_the_scan: the empty folder
 	# after the newest is what R removes). a backup made beside it would take its number, and every scan after that would fail on the two
+	# folders of that number
 	job = three_versions(tmp_path)
 	skeleton = write_incomplete_version(job, 3, {})
 	real_run = rv.multiCMD.run_command
@@ -829,8 +830,9 @@ def first_backup_leftover(tmp_path, manifest, staging=False):
 
 
 def test_a_first_backups_crash_is_removed(tmp_path):
-	# pin: passes on 984b831 and on 3321280 (it made no staging before 0.56's refusal of a vault with versions and none; a first backup does,
-	# before V0's folder). no current_version, no change list, and the manifest the backup opened before making V0, recording no version
+	# pin: passes on 984b831 and on 3321280. The vault has staging, as every first backup's cut has (made before V0's folder; the helper made
+	# none before 0.56 refused a vault with versions and no staging). no current_version, no change list, and the manifest the backup opened
+	# before making V0, recording no version
 	job, timestamp = first_backup_leftover(tmp_path, 'manifest_without_a_version', staging=True)
 	leftover = write_incomplete_version(job, 0, {'x': 'y'}, timestamp=timestamp)
 	assert dict(rv.get_vault_info(job.job_vault).vault_info_dict) == {} and not os.path.exists(leftover)

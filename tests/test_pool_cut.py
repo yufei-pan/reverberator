@@ -42,7 +42,7 @@ from tests.harness import committed_versions, create_job, run_backup, seed_monit
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
 from tests.test_pool_writer import EPMFS_OPTIONS, MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
-from tests.test_r_scan import read_by_links
+from tests.test_r_scan import no_staging_on_a_pool
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, version_number
 
@@ -2028,10 +2028,12 @@ def test_a_disk_hiding_the_database_at_the_first_start_backs_up_over_a_new_one(r
 	# process on a real mergerfs pool (real_pool()'s, pfrd), two disks, V0 and V1 written with b out of the pool's list so every entry of the
 	# job vault is on a; then the database and its journal moved to b, and staging to b (staging on the disk out) or left on a; the pool mounted
 	# again and b taken out of its list before the daemon's first look (the fixture's fresh state folder, as after a reboot: no record holds b,
-	# the approved first-look case). Each backs up over a new database on a: no conversion line, no version folder rebuilt (V0's and V1's
-	# inodes on a as before), the commit's rename of V1's change list still made (the entry's second case), the WARNING where staging was made
-	# again (with its pool sentence) and none where it was there, and two databases once b is listed again, the old one on b as it was; every
-	# version reads right after the listing (the oracle)
+	# the approved first-look case). Staging on a (the listed disk): backs up over a new database on a, no conversion line, no version folder
+	# rebuilt (V0's and V1's inodes on a as before), the commit's rename of V1's change list still made (the entry's second case), and two
+	# databases once b is listed again, the old one on b as it was; every version reads right after the listing (the oracle). Staging on b
+	# too (round 0.56's fix round 2, spec 1.1 step 5: V1's list shows on a, the database and staging are hidden): the daemon refuses the
+	# vault with the fifth text and writes nothing (no version, no staging, no database on a); the staging folder made by hand, as
+	# the text says, it goes on as the other case does, the WARNING never printed (a vault on a pool is not read as R by its links)
 	with real_pool() as root:
 		job = create_job(root)
 		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
@@ -2072,6 +2074,19 @@ def test_a_disk_hiding_the_database_at_the_first_start_backs_up_over_a_new_one(r
 		put_text(job.monitor, 'new.txt', 'new')
 		expected[2] = snapshot_tree(job.monitor)
 		write_rule(job)
+		if staging_on == 'b':
+			refusal = no_staging_on_a_pool(job.job_vault)
+			proc = run_reverberator(job.rule_path)
+			try:
+				wait_until(lambda: refusal in ''.join(proc._out_buf + proc._err_buf), timeout=60, message='no refusal of a vault with no staging on a pool')
+			finally:
+				stopped(proc)
+			# nothing written: no version, no staging, no database on a (the old one is on b)
+			assert len(committed_versions(job)) == 2
+			assert not os.path.lexists(rv.staging_path(job.job_vault)) and not os.path.lexists(os.path.join(on_a, rv.STAGING_NAME))
+			assert not os.path.lexists(os.path.join(on_a, rv.MANIFEST_FILE_NAME))
+			# the way out: the staging folder made by hand (on a, the listed disk), and the job goes on
+			os.mkdir(rv.staging_path(job.job_vault))
 		proc = run_reverberator(job.rule_path)
 		try:
 			wait_until(lambda: len(committed_versions(job)) == 3, timeout=60, message='no version over the new database')
@@ -2082,8 +2097,7 @@ def test_a_disk_hiding_the_database_at_the_first_start_backs_up_over_a_new_one(r
 		assert {name: os.lstat(os.path.join(on_a, name)).st_ino for name in versions} == inodes
 		assert [name for name in os.listdir(rv.staging_path(job.job_vault)) if name in ('old', 'm', 'n')] == []
 		assert v1_list not in os.listdir(on_a) and [name for name in os.listdir(on_a) if name.startswith(versions[1] + '--')]
-		warning = read_by_links(job.job_vault, pooled=True)
-		assert output.count(warning) == (1 if staging_on == 'b' else 0), output
+		assert 'staging made again' not in output, output
 		assert os.path.isfile(os.path.join(on_a, rv.MANIFEST_FILE_NAME))
 		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
 		assert sorted(rv.read_pool_branches(job.vault)) == sorted([a, b])

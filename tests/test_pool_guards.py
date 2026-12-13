@@ -66,8 +66,11 @@ def files(count):
 
 
 def test_the_scan_removes_nothing_when_a_disk_drops_during_it(job, fake_pool, monkeypatch, capsys):
-	# V1 is the oldest committed version, so a list named for a V0 is a stale one the scan would delete
+	# pin: passes on 4acb790. The vault has the staging folder every vault of design R has: on a pool the check refuses a vault
+	# with no layout and no staging (round 0.56, spec 1.1 step 5) before the scan this test is about. V1 is the oldest committed version, so
+	# a list named for a V0 is a stale one the scan would delete
 	write_committed_version(job, 1, {'a.txt': 'a'})
+	os.makedirs(rv.staging_path(job.job_vault))
 	stale = rv.change_list_path(os.path.join(job.job_vault, 'V0--2020-01-01_00-00-00_-0800'), 4096, 1)
 	open(stale, 'w').close()
 	orphan = write_incomplete_version(job, 2, {'a.txt': 'partial'})

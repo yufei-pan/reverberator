@@ -2,7 +2,7 @@
 Round 20: the one walk through a version (spec section 4.1, plan S8). Each path part is looked at with lstat and nothing is
 left to the kernel: a forward link of exactly the right text walks the same path again from the next version's root, and any
 other link is a user's. Most vaults here are hand-written (tests/vaults.py), for the edge cases no batch makes; the tests of round 0.56
-at the end (the commands' one read of the layout) also make real ones, with run_backup() and build_base(). tests/test_history_recheck.py
+at the end (the commands' one read of the layout) also make real ones, with run_backup(). tests/test_history_recheck.py
 reads under a running batch.
 '''
 import errno
@@ -578,7 +578,8 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 	# text saying its database gives no layout. The command's read opens the database read-only: the hot journal is still there after it. The
 	# lock's holders are made once everything else is set up and let go right after the reads, never on a clock the reads must beat; a
 	# threading.Timer(30.0, ...) lets them go in any case, 30 s being far more than the reads take, so the run on 0.55.9 (which waits for the
-	# lock, in ten 0.1 s tries, RESTORE_WAIT_SECONDS) ends with its wait line and never hangs
+	# lock one 0.1 s try (RESTORE_WAIT_SECONDS) after another, for as long as the holder keeps it) ends with its wait line once the Timer lets
+	# the holder go, and never hangs
 	forward_chain(vault, 1, 3, {'a/x': 'held'})
 	chained = str(tmp_path / 'chained')
 	os.mkdir(chained)

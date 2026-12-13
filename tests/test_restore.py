@@ -1311,21 +1311,22 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, capsys):
 	# FAILS: 68ffb80 prints "Waiting for reverberator to finish writing the vault database" and waits for the lock. Section 19: the database
 	# under BEGIN EXCLUSIVE in another connection, the restore reads no layout from it and judges the vault by its staging folder, at once:
-	# it ends while the lock is still held. The holder lets go once the restore has ended, never on a clock the restore must beat; a
-	# threading.Timer(30.0, ...) lets it go in any case, so the run on 0.55.9 (which waits for the lock) ends with its wait line and never
-	# hangs
+	# it ends while the lock is still held. The holder lets go once the restore has ended (the finally). The threading.Timer(30.0, ...) is
+	# the safety net of the run on 0.55.9 alone, which waits for the lock one 0.1 s try after another until the holder lets go, so that run
+	# ends with its wait line (and this test fails) instead of hanging; the restore here reads no layout and never waits (0.02 s in the
+	# container, so 30 s is far beyond it, and a restore the Timer beats is no pass)
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	write(job, 'a.txt', 'a1')
 	backup(job, ('a.txt', 'modify'))
 	write_rule(job)
+	out = destination(tmp_path)
 	holder = sqlite3.connect(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None, check_same_thread=False)
 	holder.execute('BEGIN EXCLUSIVE')
 	released = threading.Event()
 	def release():
 		holder.close()
 		released.set()
-	out = destination(tmp_path)
 	releaser = threading.Timer(30.0, release)
 	releaser.start()
 	try:
