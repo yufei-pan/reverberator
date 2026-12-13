@@ -182,7 +182,11 @@ whose create policy keeps paths, Q64 (a) (33a41db); a disk listed again in a poo
 pool holding the job while a disk of it is out, Q72 (a) (4f13afe). Task 8's review found that the pool check judges each disk by the
 mount at its root, so a pool over folders holds the job (from 0.56 also one inside the monitored tree; no live job has one): a deferred
 entry for the round after 0.56, written with the final review. Task 9's VM probe (Step 0) found NTFS's refused names fall in the four
-classes the spec has. Next: Task 9. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+classes the spec has. Tasks 9 (reserved names on an NTFS-typed vault, 471f9ca) and 10 (a held name stops the attempt with one plain line,
+Q66 (d), ccb1d22) done, each reviewed: approved, minor items deferred to the final review (Task 10's five behaviour gaps around the new
+line first). Task 11 (the check's "Fixed N differences" after the replay) built (9ab8ea8, its tests run before the hold), not yet reviewed.
+HELD since 2026-12-13 12:33 PST on chief's order (a host emergency outside this project): no review, test run or host change until chief
+says the host is restored; then Task 11's review, and Task 12 next. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
