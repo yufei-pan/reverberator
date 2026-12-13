@@ -400,6 +400,16 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     line 59. (b) Deferred: a second row value, "retried and refused", not tried again until the entry changes. Narrows Q69 (a), "One
     retry, then the file is left with whatever attributes the vault did take" (2026-12-09), and "Build the retry (Recommended)"
     (2026-11-17): in that coincidence one retry becomes two. Holds nothing: the plan builds (a), marked.
+- **Q78. A live job's tree is over its size limit, so it keeps one version** (read 2026-12-12 22:0x PST after the host's reboot,
+  read-only; the job, its folders and figures are in the private notes beside the agent's memory, as this repo is public): the
+  largest monitored tree was about 131 GiB this morning and 67 GiB tonight, against a rule's size limit of 50G (46.57 GiB), so each
+  batch prunes the job back to its newest version (one kept of its five); the inode limit is not passed (about 668K of 2,000,000).
+  Its older version, which holds the only copy of what a cleanup removed from the tree today (most of it one project's VM-run
+  evidence, scratch and worktrees), goes at the job's next batch unless the limit rises first. (a) Recommended: raise the size limit
+  to 160G (one full copy at this morning's size plus four days of changes at the measured 3.5 to 5 GiB a batch; the vault's disk has
+  room), an edit of the live rule file, the user's to make or approve; the old version then stays. (b) Keep 50G: one version, no
+  history. Either way, the user's rule of 2026-12-12 (no cache inside the backed-up work folder) bears on the folders that make the
+  size and the churn. Holds nothing of this round's build.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
