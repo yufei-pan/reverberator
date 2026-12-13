@@ -1705,9 +1705,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     whose copies are on the listed disk too, with exit 0 and no warning. The runs did not log where the list sat; the
     lines say it was not there. The first attempt can fail otherwise than the later ones: with the database on the
     listed disk it logged a traceback, a `FileNotFoundError` on the database's `.reverberator_manifest.sqlite-journal`,
-    before its FAILED line, and with the database on the disk out the vault is read as design R, staging made again where
-    it was hidden (from the release after 0.55.9 on, reasoned from the code). The test took the disk out of the list
-    before it started the daemon (the interval was not logged), so the names of the pool that the kernel still cached
+    before its FAILED line. With the database on the disk out, from the release after 0.55.9 on (reasoned from the code,
+    and the refusal and its way out run in the container on hand-made vaults): where no version's change list shows (the
+    run's vault held V0 alone, its list, link, database and staging on the disk out) every attempt is refused with
+    `no change list: <job vault> holds version folders but no change list, its vault database gives no layout and it has no
+    .reverberator_staging folder, so which versions were committed cannot be told`, nothing is written, and the line's way
+    out, if it is still refused once every disk is listed, is to move the version folders out of the job vault, keeping
+    them; where an older version's list shows, the vault is read as design R, staging made again (on a listed disk) where
+    it was hidden. (The variant with the staging folder on a listed disk is the deferred entry "A lone V0 whose list, link and
+    database are on a disk out of the pool is removed when its staging folder shows".) The test took the disk out of the
+    list before it started the daemon (the interval was not logged), so the names of the pool that the kernel still cached
     (mergerfs's `cache.entry` and `cache.attr`, a second by default) are a likely cause (reasoned): a start with the disk
     already out may take the later attempts' path at once, `V0 ... has no change list, and the
     latest committed version cannot be told` or `the manifest ... records V0 ... as committed, but its change list is
@@ -1726,8 +1733,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     before is on that disk is copied into the new version again, with an ERROR line each (`Error comparing <path>:
     [Errno 2] No such file or directory: <its copy in the vault>, treating as modify`; 14 files in one run), and
     `history` of such a file shows the versions made since alone.
-  - Once the disk is listed again no version and no file was lost in these runs, `history` shows every version, and the
-    job goes on with no restart (`RECOVERED after <n> failed attempts` where they failed). Where the vault was converted
+  - Once the disk is listed again no version and no file was lost in these runs (on 0.55.9; the variant with staging on a
+    listed disk, deferred above, can lose V0 on both releases, reasoned from the code), `history` shows every version, and the job goes on with no restart (`RECOVERED after <n> failed attempts` where they failed). Where the vault was converted
     (the second case), two `.reverberator_manifest.sqlite` files stay: the old one on the disk that was out, frozen at
     the version it held, and the new one on the listed disk, with every later version; the pool shows the first listed
     disk's, and nothing merges or removes the other. What a later start that reads the old one first does was not
@@ -1833,9 +1840,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** the vault database is `.reverberator_manifest.sqlite` in the job vault, and SQLite (3.46.1,
   the one Python 3.13 ships) opens a database whose real path, links followed, is at most 504 bytes, so a job vault whose
   real path passes 474 bytes fails every backup of the job at the database's open, with a line naming the limit and the
-  bytes to take off; a vault moved past it fails at the scan the same way. Measured with SQLite 3.46.1 (2026-12-01; the
-  exact limit, 504 bytes opening and 505 failing, 2026-12-06): a link to the folder, a relative path after a `chdir` and a
-  `/proc/self/fd/<n>/` path each failed the same. As old as the database (0.55).
+  bytes to take off; a vault moved past it fails at the scan the same way, and history and restore of it read the vault by its
+  staging folder and its links, with no note (from the release after 0.55.9 on; 0.55.9 printed a note that the vault's layout
+  cannot be read and went on). Measured with SQLite 3.46.1 (2026-12-01; the exact limit, 504 bytes opening and 505 failing,
+  2026-12-06): a link to the folder, a relative path after a `chdir` and a `/proc/self/fd/<n>/` path each failed the same. As old
+  as the database (0.55).
 - **Why:** the limit is SQLite's, set when it is built (its unix file layer's path limit), and Python's `sqlite3` cannot
   pick another file layer. Moving the database out of the job vault to a short path would change a stored format (the
   database travels with the vault) for a rare case: vault paths are mostly tens of bytes.
@@ -1994,6 +2003,27 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   but the fix belongs with the vault database's open as a whole, which the removal of the 0.54 reader, prune and conversion code
   (P2 of docs/progress.md; the conversion's second database is in the entry "A disk already out of a pool's list when the daemon first looks is not seen") rewrites.
 - **Revisit when:** the round after 0.55.9, with that removal.
+
+### A lone V0 whose list, link and database are on a disk out of the pool is removed when its staging folder shows
+
+- **Kind:** deferred.
+- **What the operator sees:** on a vault on a mergerfs pool whose job holds V0 alone, with a disk out of the pool's list at the
+  daemon's first look (the entry "A disk already out of a pool's list when the daemon first looks is not seen") holding V0's
+  change list, the `current_version` link and the vault database, and the staging folder on a listed disk, the daemon reads the
+  vault as design R by its staging folder, its open makes a new database on a listed disk, and the scan takes V0, with no list
+  showing and nothing the new database records, for a first backup's cut: it removes V0's part on the listed disks (`rm -rf`),
+  and a new V0 is backed up. Once the disk is listed again two V0 folders show, and every attempt fails until a person moves
+  one; what the old V0's copies on the listed disks held (the earlier contents of changed files, the only copies of files
+  deleted since) is gone. A job whose tree rarely changes can stay at V0 for long, so this is not limited to new jobs. The
+  same on 0.55.9 (reasoned from the code, not run). With the staging folder on the disk out too, 0.55.9 refused the vault by
+  its 0.54 rules, and round 0.56 refuses it with nothing written (`no change list: ...`, the entry above).
+- **Why:** a first backup's cut always leaves staging (made, and flushed, before V0's folder) and a vault database that records
+  no version, and so does this vault when a disk hides what the first look needs: nothing tells the two apart, except that a
+  real first backup's database was there before the attempt. A plain fix, a layout recorded at V0's start, before its folder,
+  and required by the scan before it removes a lone V0, is a change to V0's start and to the scan's rule, which round 0.56's
+  fix round makes for the variant with no staging only (the check refuses before the scan can remove).
+- **Revisit when:** the round after 0.56: the scan removes a lone V0 only where the vault database records the layout V0's start
+  wrote, and refuses otherwise, with the way out the refusal already gives (move the version folders out, keeping them).
 
 ### The first-version line is logged at error level for every new job
 
