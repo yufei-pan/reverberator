@@ -1087,10 +1087,12 @@ def test_a_refused_commit_is_finished_once_the_manifest_is_emptied(plain_r_vault
 		if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX):
 			shutil.rmtree(os.path.join(job_vault, name))
 	refused = retried(vault)
-	assert refused.error is not None and f'an empty file in place of {rv.MANIFEST_FILE_NAME}' in refused.error
-	# what the refusal says to do (round 0.56: an empty file in its place, not its removal, which a vault on a pool refuses), its journal left
-	with open(os.path.join(job_vault, rv.MANIFEST_FILE_NAME), 'r+b') as f:
-		f.truncate(0)
+	assert refused.error is not None and f'move {rv.MANIFEST_FILE_NAME} in the job vault aside, keeping it, and make an empty file in its place' in refused.error
+	# what the refusal says to do (round 0.56: the database moved aside, keeping it, and an empty file in its place, not its removal, which a vault
+	# on a pool refuses), its journal left
+	database = os.path.join(job_vault, rv.MANIFEST_FILE_NAME)
+	shutil.move(database, os.path.join(os.path.dirname(job_vault), 'kept database'))
+	open(database, 'x').close()
 	again = retried(vault)
 	assert again.error is None and again.committed is True, again
 	assert wrong_after_retry(vault) == []
