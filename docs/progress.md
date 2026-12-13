@@ -164,9 +164,13 @@ accepts cp's two new metadata lines with its warning, each test's margin), and a
 those points (9518272, with Q77 written in the spec); the plan (`plans/2026-12-12-r0560.md`, d1e0a6f, 25 tasks, on the answers and
 the recommended options of Q75 to Q77, marked), checked (one reviewer, eight second opinions and a trial one, which also re-read fix
 9's edits: no design reopened) and fixed (23683ad; no entry, README line or clause of an open question is written before the user's
-answer: the last task writes each one its answer approves). Next: the build on branch `r0560` (worktree `.worktrees/r0560`, from this
-worktree's HEAD: main 0a4281d plus the design commits) by subagent-driven development, its ledger in that worktree's git-ignored
-`.superpowers/sdd/`. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+answer: the last task writes each one its answer approves). Building since 2026-12-12 on branch `r0560` (worktree `.worktrees/r0560`,
+from 984b831: main 0a4281d plus the design commits) by subagent-driven development, its ledger the git-ignored
+`.superpowers/sdd/2026-12-12-r0560/progress.md` there (every ruling, the review triages, the Calls to confirm). Task 1 (a 0.54 vault
+refused before any write, the commands' one layout read, 3321280) built and reviewed: one Important finding, a lone version whose change
+list, link, database and staging a pool's disk hides would be removed (0.55.9 refused it); ruled Fix now at the layout check (refused
+with nothing written), with the variant where staging shows (as on 0.55.9) deferred to the round after; its fix round next, after the
+host's reboot of 2026-12-12. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
