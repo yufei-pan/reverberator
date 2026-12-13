@@ -1796,3 +1796,230 @@ def test_a_chmod_of_an_inner_disks_top_folder_alone_makes_a_version_with_its_new
 	assert len(versions) == 2 and stat.S_IMODE(os.lstat(os.path.join(versions[1], 'disk')).st_mode) == mode
 	assert [(row.event, row.path) for row in rv.iter_change_list(change_list_of(versions[1]))] == [('attrib', disk + '/')]
 	assert open(os.path.join(versions[1], 'disk', 'f.txt'), encoding='utf-8').read() == 'f'
+
+
+# ---- round 0.56, spec §9 (Task 7): a disk listed again in a mergerfs pool mounted inside the monitored tree. Its files show in the pool with
+# no event, and the pool's mount (its fingerprint) does not change with its list, so the watcher keeps each followed inner pool's list, read
+# at each mount table it takes ( watched_inner_pools() ), and at a table where the pool's mount is unchanged and its list holds a disk the
+# one before lacked, logs one line, walks the pool's folder for watches and then queues a 'scan' of it ( follow_inner_mounts() ).
+# d60pool-relist's layout: the monitored folder <tmp>/m on no pool, a fake pool at <m>/inner over disks a and b (folders in <tmp>/disks)
+
+# the watcher's line then, with the pool, 'disk' or 'disks', the disks the list adds, and the pool's folder in the tree
+_INNER_POOL_LISTS = 'Pool {} lists {} {} now, watching {} again and comparing it with the vault'
+
+
+class _InnerWatches:
+	'''
+	The inotify a unit test hands follow_inner_mounts(): each watch asked is recorded in asked as (the path, how many events queue held
+	then) and gets the next wd from 2; a path in refused (path -> errno) has its watch fail with that errno.
+	'''
+	def __init__(self, queue, refused=None):
+		self.queue, self.refused, self.asked = queue, refused or {}, []
+
+	def rm_watch(self, wd):
+		pass
+
+	def add_watch(self, path, mask):
+		path = path.rstrip('/')
+		self.asked.append((path, len(self.queue)))
+		if path in self.refused:
+			raise OSError(self.refused[path], os.strerror(self.refused[path]), path)
+		return len(self.asked) + 1
+
+
+def _an_inner_pool(tmp_path, fake_pool) -> tuple:
+	'''The fake pool at <tmp>/m/inner over disks a and b: (the monitored folder <tmp>/m, the pool's folder <m>/inner).'''
+	monitor = os.path.realpath(tmp_path / 'm')
+	inner = os.path.join(monitor, 'inner')
+	fake_pool.add(inner, ['a', 'b'])
+	return monitor, inner
+
+
+class _AnInnerPoolsWatcher:
+	'''
+	A watcher's state of monitor read from the mount table now, as watchFolder()'s setup reads it: the monitored folder's pool (pool_seen),
+	the inner mounts it follows, and the list of each inner mergerfs pool among them ( watched_inner_pools(), given each mount's real mount
+	point by watched_inner_mounts()'s points ). On a build that keeps no inner pool's list (watched_inner_pools() missing: before round
+	0.56) pools is None and follow() calls follow_inner_mounts() as that build's watcher does, so a pin runs there too. follow() hands it
+	the table now, with this queue and unwatched, and returns what it queued; lines holds the watcher's lines from the start, as
+	(message, 'error' or 'info').
+	'''
+	def __init__(self, monitor, monkeypatch, unwatched=None):
+		table = rv.read_mount_table()
+		self.monitor = monitor
+		self.seen = [rv.watched_pool(monitor, table, None)]
+		lists = getattr(rv, 'watched_inner_pools', None)
+		if lists is None:
+			self.inner, self.pools = rv.watched_inner_mounts(table, monitor, pool=self.seen[0]), None
+		else:
+			points = {}
+			self.inner = rv.watched_inner_mounts(table, monitor, pool=self.seen[0], points=points)
+			self.pools = lists(table, self.inner, points, {})
+		self.queue = rv.ChangeEventQueue(monitor)
+		self.unwatched = set() if unwatched is None else unwatched
+		self.lines = []
+		monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: self.lines.append((message, 'error' if kwargs.get('error') else 'info')))
+
+	def follow(self, inotify=None) -> int:
+		kept = {} if self.pools is None else {'inner_pools': self.pools}
+		return rv.follow_inner_mounts(_InnerWatches(self.queue) if inotify is None else inotify, self.monitor, rv.read_mount_table(), self.inner,
+			self.seen, {}, rv.inotify_resource_manager(), 0, self.queue, threading.Lock(), unwatched=self.unwatched, found={}, **kept)
+
+	def queued(self) -> list:
+		return [(event.event, event.path) for event in self.queue]
+
+	def listed(self, inner) -> list:
+		'''The disks the list kept for the inner pool at inner holds.'''
+		return [branch for branch, _ in self.pools[inner].ids]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('since', ['the start', 'a table after it'])
+def test_a_disk_listed_again_in_an_inner_pool_queues_its_scan(tmp_path, fake_pool, monkeypatch, since):
+	# FAILS: returns 1, queues [('scan', <m>/inner)] after the watches, logs the line (probed: 68ffb80 nothing). b out of the inner pool's
+	# list at the watcher's state (followed since the start; or mounted at a table after it, which queues its scan as any inner mount and
+	# stores its list); inner/only_b/deeper stands in for the folders only b holds, which show in the pool with no event. b listed again:
+	# follow_inner_mounts() logs one line naming the pool and b, asks a watch of inner and of both of b's folders with nothing queued yet,
+	# then queues one 'scan' of inner and returns 1; a table after it queues nothing. On 33a41db the watcher keeps no inner pool's list:
+	# nothing is logged, watched or queued
+	monitor = os.path.realpath(tmp_path / 'm')
+	inner = os.path.join(monitor, 'inner')
+	if since == 'the start':
+		_an_inner_pool(tmp_path, fake_pool)
+		fake_pool.leave(inner, 'b')
+		watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	else:
+		os.makedirs(monitor)
+		watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+		_an_inner_pool(tmp_path, fake_pool)
+		fake_pool.leave(inner, 'b')
+		assert watcher.follow() == 1 and watcher.queued() == [('scan', inner)]
+		watcher.queue.take()
+		del watcher.lines[:]
+	only_b, deeper = os.path.join(inner, 'only_b'), os.path.join(inner, 'only_b', 'deeper')
+	os.makedirs(deeper)
+	fake_pool.come_back(inner, 'b')
+	inotify = _InnerWatches(watcher.queue)
+	assert watcher.follow(inotify) == 1
+	assert watcher.queued() == [('scan', inner)]
+	assert {(inner, 0), (only_b, 0), (deeper, 0)} <= set(inotify.asked), inotify.asked
+	assert watcher.lines[0] == (_INNER_POOL_LISTS.format(inner, 'disk', fake_pool.branch_path('b'), inner), 'info')
+	assert [message for message, _ in watcher.lines if message.startswith('Pool ')] == [watcher.lines[0][0]]
+	assert watcher.follow() == 0 and watcher.queued() == [('scan', inner)]
+
+
+@pytest.mark.unit
+def test_an_inner_pools_disk_taken_out_queues_nothing(tmp_path, fake_pool, monkeypatch):
+	# pin: a and b listed at the watcher's state; b taken out of the inner pool's list (it stays mounted, the mount table unchanged): nothing is
+	# queued, watched or logged (the batch's wait, spec §13, holds a job meanwhile), and the list kept holds a alone (its read reached, on a
+	# build that keeps the lists). On 33a41db, which keeps no inner pool's list, the same
+	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	reads = fake_pool.reads
+	fake_pool.leave(inner, 'b')
+	inotify = _InnerWatches(watcher.queue)
+	assert watcher.follow(inotify) == 0
+	assert watcher.queued() == [] and inotify.asked == [] and watcher.lines == []
+	if watcher.pools is not None:
+		assert fake_pool.reads > reads and watcher.listed(inner) == [fake_pool.branch_path('a')]
+
+
+@pytest.mark.unit
+def test_a_replaced_inner_pool_gives_one_scan_and_no_pool_line(tmp_path, fake_pool, monkeypatch):
+	# pin: b out of the inner pool's list at the watcher's state; then, at one table, the pool mounted again (another mount id: replaced) with
+	# b listed: the inner mount's own route alone, its 'replaced' line and one 'scan' of inner, and no 'Pool ... lists' line, though the new
+	# list holds b, which the list before lacked; a table after it queues nothing more (the replaced pool's list was stored at its table).
+	# 33a41db gives the same
+	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
+	fake_pool.leave(inner, 'b')
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	fake_pool.come_back(inner, 'b')
+	fake_pool.mount(inner)
+	assert watcher.follow() == 1
+	assert watcher.queued() == [('scan', inner)]
+	assert [message for message, _ in watcher.lines if not message.startswith(('Adding watch for ', 'Watching '))] == [
+		f'Inner mount {inner} replaced, watching what is there now and comparing it with the vault']
+	assert watcher.follow() == 0 and watcher.queued() == [('scan', inner)]
+	if watcher.pools is not None:
+		assert watcher.listed(inner) == [fake_pool.branch_path('a'), fake_pool.branch_path('b')]
+
+
+@pytest.mark.unit
+def test_an_unreadable_inner_pool_list_keeps_the_last(tmp_path, fake_pool, monkeypatch):
+	# pin: a and b listed at the watcher's state; at one table the inner pool's list cannot be read (EIO; the fake's read reached, on a build
+	# that keeps the lists), at the next it lists a and b again: nothing is queued or logged at either, the list before kept through the
+	# failed read (a list reset to none would count a and b as gained at the good read). 33a41db reads no inner pool's list: the same
+	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	fake_pool.unreadable(inner, errno.EIO)
+	reads = fake_pool.reads
+	assert watcher.follow() == 0
+	if watcher.pools is not None:
+		assert fake_pool.reads > reads and watcher.listed(inner) == [fake_pool.branch_path('a'), fake_pool.branch_path('b')]
+	fake_pool.unreadable_pools.pop(os.path.realpath(inner))
+	assert watcher.follow() == 0
+	assert watcher.queued() == [] and watcher.lines == []
+
+
+@pytest.mark.unit
+def test_an_inner_pool_whose_first_read_failed_is_scanned_at_its_first_good_read(tmp_path, fake_pool, monkeypatch):
+	# FAILS: Review Focus 3. The start table's read of the inner pool's list raises EIO (the fake's read reached): the watcher keeps the pool
+	# with no disks, as watched_pool() gives it, and a disk out then cannot be told from one listed; the next table reads a, b: one line
+	# naming both, one 'scan' of inner, and it returns 1, as for the monitored folder's own pool. A table after it queues nothing. On 33a41db
+	# nothing
+	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
+	fake_pool.unreadable(inner, errno.EIO)
+	reads = fake_pool.reads
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	fake_pool.unreadable_pools.pop(os.path.realpath(inner))
+	assert watcher.follow() == 1
+	assert watcher.queued() == [('scan', inner)]
+	disks = f"{fake_pool.branch_path('a')}, {fake_pool.branch_path('b')}"
+	assert [line for line in watcher.lines if line[0].startswith('Pool ')] == [(_INNER_POOL_LISTS.format(inner, 'disks', disks, inner), 'info')]
+	assert fake_pool.reads > reads
+	assert watcher.follow() == 0 and watcher.queued() == [('scan', inner)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('failure', ['its own watch is refused', 'its stat answers EIO'])
+def test_an_inner_pools_walk_that_cannot_start_leaves_it_unwatched_and_is_scanned_anyway(tmp_path, fake_pool, monkeypatch, failure):
+	# FAILS (nothing handles the relist on 68ffb80): b out of the inner pool's list at the watcher's state, inner/refused unwatched already
+	# (its watch refused at the start, as at the watch limit), inner/only_b standing in for b's folders; b listed again with the pool's
+	# folder failing as the walk begins: (1) its own watch refused (EACCES, a stand-in add_watch; the walk had forgotten refused first), its
+	# 'Failed to add watch' line the walk's, as for the monitored root, whose walk logs no second line then; (2) its stat answers EIO, which
+	# the walk meets before any watch, silently ( os.path.exists() is False ): the 'Could not walk' line names it. Either way the scan of
+	# inner is queued all the same (Calls to confirm 26), inner and refused are in unwatched, with no new line of refused, and inner is a top
+	# of unwatched that reads, which retry_unwatched() walks at a take. On 33a41db nothing is queued and unwatched holds refused alone
+	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
+	fake_pool.leave(inner, 'b')
+	refused = os.path.join(inner, 'refused')
+	os.mkdir(refused)
+	os.mkdir(os.path.join(inner, 'only_b'))
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch, unwatched={refused})
+	fake_pool.come_back(inner, 'b')
+	inotify = _InnerWatches(watcher.queue, {inner: errno.EACCES, refused: errno.EACCES} if failure == 'its own watch is refused' else {refused: errno.EACCES})
+	real_stat = os.stat
+	stats = []
+	def stat(path, *args, **kwargs):
+		if failure == 'its stat answers EIO' and os.fspath(path).rstrip('/') == inner:
+			stats.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_stat(path, *args, **kwargs)
+	with monkeypatch.context() as patch:
+		patch.setattr(os, 'stat', stat)
+		assert watcher.follow(inotify) == 1
+	assert watcher.queued() == [('scan', inner)]
+	assert watcher.lines[0] == (_INNER_POOL_LISTS.format(inner, 'disk', fake_pool.branch_path('b'), inner), 'info')
+	assert watcher.unwatched == {refused, inner}
+	assert [line for line in watcher.lines if refused in line[0]] == []
+	walk_says = [line for line in watcher.lines if line[0].startswith('Could not walk ')]
+	if failure == 'its own watch is refused':
+		failed = [line for line in watcher.lines if line[0].startswith('Failed to add watch for ')]
+		assert [path for path, _ in inotify.asked] == [inner] and walk_says == []
+		assert len(failed) == 1 and failed[0][0].startswith(f'Failed to add watch for {inner}: ') and failed[0][1] == 'error'
+	else:
+		assert stats and inotify.asked == []
+		assert walk_says == [(f'Could not walk {inner} for watches: its folders stay unwatched, and are tried again at each backup', 'error')]
+	# what retry_unwatched() takes at a take: the topmost folders of unwatched, each walked once its quiet look reads
+	tops = [folder for folder in watcher.unwatched if not any(folder.startswith(other + '/') for other in watcher.unwatched)]
+	assert tops == [inner] and rv.quiet_look(inner, listings={}) == 'folder'

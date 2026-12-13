@@ -3572,10 +3572,14 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	# the inner mounts followed (path -> fingerprint), from a table read before any watch is added: every mount change
 	# after it shows in a table the monitor hands over later. on a mergerfs pool, the mounts under its disks below the
 	# monitored path's place too, its disks read with that table ( watched_pool(), which reads none off a pool ), and kept for the next
-	# table's read to fall back on, and to compare with ( a disk listed again: follow_inner_mounts() )
+	# table's read to fall back on, and to compare with ( a disk listed again: follow_inner_mounts() ). the list of each inner mount that is a
+	# mergerfs pool is read with that table too, at its real mount point, and kept the same way, by the path it is followed at
+	# ( watched_inner_pools() ): on the watcher's thread alone, as store_mount_table() reads pool_seen only
 	start_table = current_mount_table()
 	pool_seen = [watched_pool(monitor_path, start_table, None)]
-	inner_mounts = watched_inner_mounts(start_table, monitor_path, skip_list, pool=pool_seen[0])
+	inner_points = {}
+	inner_mounts = watched_inner_mounts(start_table, monitor_path, skip_list, pool=pool_seen[0], points=inner_points)
+	inner_pools = watched_inner_pools(start_table, inner_mounts, inner_points, {})
 	# the newest mount table from the monitor, until the loop takes it
 	latest_mount_table = [None]
 	mount_table_lock = threading.Lock()
@@ -3656,7 +3660,7 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 					# not the events' monTime and isDir, set only below
 					append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'self_destruct',monitor_path,None))
 					return WATCH_RESULT_SELF_DESTRUCT if difference == 'gone' else WATCH_RESULT_ROOT_REPLACED
-				if follow_inner_mounts(inotify_obj,monitor_path,mount_table,inner_mounts,pool_seen,wdDic,irm,watch_flags,to_process,to_process_lock,skip_list,job_name,unwatched,found=notes.found,forget=notes.forget):
+				if follow_inner_mounts(inotify_obj,monitor_path,mount_table,inner_mounts,pool_seen,wdDic,irm,watch_flags,to_process,to_process_lock,skip_list,job_name,unwatched,found=notes.found,forget=notes.forget,inner_pools=inner_pools):
 					# like an event, so the backuper waits for the tree to settle before comparing the folders
 					lastReadTime = time.monotonic()
 			if taken and unwatched and retry_unwatched():
@@ -4130,7 +4134,7 @@ def forget_unwatched_under(unwatched:set,folder_path:str,among = None) -> None:
 		prefix = folder_norm.rstrip('/') + '/'
 		unwatched.difference_update([folder for folder in (unwatched if among is None else among) if folder == folder_norm or folder.startswith(prefix)])
 
-def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,mount_table:list,inner_mounts:dict,pool_seen:list,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,to_process:ChangeEventQueue,to_process_lock:threading.Lock,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,forget = None) -> int:
+def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,mount_table:list,inner_mounts:dict,pool_seen:list,wdDic:dict,irm:inotify_resource_manager,watch_flags:int,to_process:ChangeEventQueue,to_process_lock:threading.Lock,skip_list:'SkipList' = None,job_name:str = None,unwatched:set = None,found:dict = None,forget = None,inner_pools:dict = None) -> int:
 	'''
 	Bring the watches in line with a new mount table. Each inner mount mounted, unmounted or replaced since inner_mounts
 	(path -> fingerprint, updated here) is watched again from what is there now, and gets a 'scan' event so the backuper
@@ -4144,24 +4148,56 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	pool shows it at (watched_inner_mounts()); the pool's disks are read with each table, alone (watched_pool()), and pool_seen,
 	a one-item list that holds what the table before gave, keeps its list when a read fails.
 	When the pool's list holds a disk the one before lacked (a disk listed again, or added; a list before that read empty too,
-	as after a failed first read), what that disk holds shows in the pool with no event, its folders too, which have no watch
-	unless the disk showed them before it left:
+	as after a failed first read: pool_lists_new()), what that disk holds shows in the pool with no event, its folders too, which
+	have no watch unless the disk showed them before it left:
 	one line says so, monitor_path's tree is walked for watches as at the start, and then a full comparison of it is queued,
-	after the inner mounts' walks, and counted; it absorbs the scans they queued (spec 4, C-h). A walk that cannot start (the
-	root's stat fails with EIO or EACCES, which root_difference() lets pass, or its own watch fails) leaves the root unwatched, with
-	what was unwatched under it, so that retry_unwatched() walks it again at a take, unless the root is gone (its stat or its watch
-	fails with ENOENT, and its parent no longer lists it: root_difference() meets that at the next table, and nothing is added);
-	the comparison is queued all the same. Nothing is
-	queued off a pool, nor when a pool at or above the path is mounted, unmounted or another (the folder at the path changes with
-	it, which the watcher's root_difference() meets first).
+	after the inner mounts' walks, and counted; it absorbs the scans they queued (spec 4, C-h). Nothing is queued off a pool, nor
+	when a pool at or above the path is mounted, unmounted or another (the folder at the path changes with it, which the watcher's
+	root_difference() meets first).
+	inner_pools, given by the watcher, holds the list of each followed inner mount that is a mergerfs pool, by the path it is followed
+	at, read at each table at its real mount point (watched_inner_pools()), stored for every such mount, one newly mounted or replaced
+	too, and dropped when it is unmounted (spec 9). An inner pool's mount does not change with its list, so at a table where its
+	fingerprint is unchanged and its list holds a disk the one before lacked, the same holds for its folder: one line, a walk of that
+	folder for watches, then a 'scan' of it, counted. A disk taken out of a list queues nothing.
+	A walk of either that cannot start (its folder's stat fails with EIO or EACCES, which root_difference() lets pass at the root, or its
+	own watch fails) leaves that folder unwatched, with what was unwatched under it, so that retry_unwatched() walks it again at a
+	take, unless the folder is gone (its stat or its watch fails with ENOENT, and its parent no longer lists it: root_difference(), or
+	the inner mounts' look, meets that at the next table, and nothing is added); the comparison is queued all the same.
 	'''
 	before = pool_seen[0]
 	pool_seen[0] = watched_pool(monitor_path, mount_table, before)
-	current = watched_inner_mounts(mount_table, monitor_path, skip_list, pool=pool_seen[0])
+	points = None if inner_pools is None else {}
+	current = watched_inner_mounts(mount_table, monitor_path, skip_list, pool=pool_seen[0], points=points)
+	# every followed inner pool's list at this table, kept beside its fingerprint: a pool newly mounted or replaced has its own at the next table
+	lists = None if inner_pools is None else watched_inner_pools(mount_table, current, points, inner_pools)
+	def walk_again(folder:str, follow_root:bool = True):
+		# what a disk the list gained holds shows with no event, its folders too, so none of them has a watch (unless the disk showed it before
+		# it left), and a file written or moved into one later would raise none: walked as the start walks it, the watches held kept, quiet for
+		# what was unwatched already ( retry_unwatched()'s walk of a top; a snapshot, as the walk forgets what it holds at and under folder );
+		# not into newDirWDs: the comparison copies what is there
+		quiet = frozenset(unwatched or ())
+		if initializeFolderWatchers(inotify_obj,folder,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,follow_root=follow_root,quiet=quiet) == -1 and unwatched is not None and not folder_gone(folder):
+			# no walk: the folder answered an error that root_difference() lets pass (EIO or EACCES at its stat: no line), or its own watch failed
+			# (a 'Failed to add watch' line, the folder in unwatched already, and what was dropped under it with it). The folders the disk brought
+			# have no watch, and the batch's matched time must not pass them: the folder is unwatched and what was dropped is put back, so that
+			# retry_unwatched() walks it at a take, as it does a root the first walk could not list
+			normalized = folder.rstrip('/') or '/'
+			if normalized not in unwatched:
+				watcherTeeLogToTl(monitor_path,f'Could not walk {folder} for watches: its folders stay unwatched, and are tried again at each backup',error=True)
+			unwatched.update(quiet)
+			unwatched.add(normalized)
 	queued = 0
 	for mount_point in sorted(current.keys() | inner_mounts.keys()):
 		fingerprint = current.get(mount_point)
 		if fingerprint == inner_mounts.get(mount_point):
+			new = [] if lists is None else pool_lists_new(inner_pools.get(mount_point), lists.get(mount_point))
+			if new:
+				# 'now', as for the root's pool below
+				watcherTeeLogToTl(monitor_path,f'Pool {lists[mount_point].pool} lists {"disks" if len(new) > 1 else "disk"} {", ".join(new)} now, watching {mount_point} again and comparing it with the vault')
+				walk_again(mount_point, follow_root=False)
+				# after its watches, as below
+				append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'scan',mount_point,None))
+				queued += 1
 			continue
 		if fingerprint is not None and not os.path.isdir(mount_point):
 			# a file mounted over a file, or a disk that does not answer: nothing to watch, looked at again with the next table
@@ -4178,31 +4214,20 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 		# queued after its watches are in place, so the comparison cannot run first and miss a change made in between
 		append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),True,'scan',mount_point,None))
 		queued += 1
+	if inner_pools is not None:
+		inner_pools.clear()
+		inner_pools.update(lists)
 	now = pool_seen[0]
-	if before is not None and now is not None and now.pool == before.pool:
-		listed = {branch for branch, _ in before.ids}
-		new = [branch for branch, _ in now.ids if branch not in listed]
-		if new:
-			# 'now', not 'again' or 'joined': the watcher cannot tell a disk listed again from one added, nor either from a list
-			# whose read before failed
-			watcherTeeLogToTl(monitor_path,f'Pool {now.pool} lists {"disks" if len(new) > 1 else "disk"} {", ".join(new)} now, watching the whole tree again and comparing it with the vault')
-			# the folders only the new disk holds show with no event, so none of them has a watch (unless the disk showed it before it left), and a file written or moved
-			# into one later would raise none: walked as the start walks the root, the watches held kept, quiet for what was
-			# unwatched already ( retry_unwatched()'s walk of the root ); not into newDirWDs: the comparison copies what is there
-			quiet = frozenset(unwatched or ())
-			if initializeFolderWatchers(inotify_obj,monitor_path,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,quiet=quiet) == -1 and unwatched is not None and not folder_gone(monitor_path):
-				# no walk: the root answered an error that root_difference() lets pass (EIO or EACCES at its stat: no line), or its own watch failed
-				# (a 'Failed to add watch' line, the root in unwatched already, and what was dropped under it with it). The folders the disk brought
-				# have no watch, and the batch's matched time must not pass them: the root is unwatched and what was dropped is put back, so that
-				# retry_unwatched() walks the root at a take, as it does a root the first walk could not list
-				if (monitor_path.rstrip('/') or '/') not in unwatched:
-					watcherTeeLogToTl(monitor_path,f'Could not walk {monitor_path} for watches: its folders stay unwatched, and are tried again at each backup',error=True)
-				unwatched.update(quiet)
-				unwatched.add(monitor_path.rstrip('/') or '/')
-			# after its watches, so the comparison cannot run first and miss a change made in between; under the queue's lock, as
-			# the backuper takes the queue under it: a bare append could race the take and be lost
-			append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),False,'full_scan',monitor_path,None))
-			queued += 1
+	new = pool_lists_new(before, now)
+	if new:
+		# 'now', not 'again' or 'joined': the watcher cannot tell a disk listed again from one added, nor either from a list
+		# whose read before failed
+		watcherTeeLogToTl(monitor_path,f'Pool {now.pool} lists {"disks" if len(new) > 1 else "disk"} {", ".join(new)} now, watching the whole tree again and comparing it with the vault')
+		walk_again(monitor_path)
+		# after its watches, so the comparison cannot run first and miss a change made in between; under the queue's lock, as
+		# the backuper takes the queue under it: a bare append could race the take and be lost
+		append_change_event(to_process, to_process_lock, ChangeEvent(time.monotonic(),False,'full_scan',monitor_path,None))
+		queued += 1
 	return queued
 
 def remove_newly_skipped_watches(inotify_obj:inotify_simple.INotify,folder_path:str,wdDic:dict,irm:inotify_resource_manager,skip_list:'SkipList',forget = None) -> int:
@@ -5720,13 +5745,36 @@ def watched_pool(monitor_path:str, mount_table:list, last:'PoolState | None') ->
 		return last if last is not None and last.pool == pool else PoolState(pool, (), None, None)
 	return PoolState(pool, tuple((os.path.realpath(branch), None) for branch in branches), None, None)
 
-def watched_inner_mounts(mount_table:list, monitor_path:str, skip_list:'SkipList' = None, *, pool:'PoolState | None') -> dict:
+def pool_lists_new(before:'PoolState | None', now:'PoolState | None') -> list:
+	'''
+	The disks now lists that before lacked, in now's order (watched_pool()'s lists of one pool at two tables): a disk listed again,
+	or added, which the watcher cannot tell apart. [] when either is None or they are different pools (a pool mounted, unmounted or
+	another at that place, which a fingerprint or the root's look meets); a before with no disks (a failed first read) gives all of now's.
+
+	Examples:
+		>>> a = PoolState('/srv/pool', (('/mnt/disk1', None),), None, None)
+		>>> ab = PoolState('/srv/pool', (('/mnt/disk1', None), ('/mnt/disk2', None)), None, None)
+		>>> pool_lists_new(a, ab), pool_lists_new(ab, a), pool_lists_new(ab, ab), pool_lists_new(None, ab), pool_lists_new(ab, None)
+		(['/mnt/disk2'], [], [], [], [])
+		>>> pool_lists_new(PoolState('/srv/pool', (), None, None), ab)
+		['/mnt/disk1', '/mnt/disk2']
+		>>> pool_lists_new(a, PoolState('/srv/other', ab.ids, None, None))
+		[]
+	'''
+	if before is None or now is None or now.pool != before.pool:
+		return []
+	listed = {branch for branch, _ in before.ids}
+	return [branch for branch, _ in now.ids if branch not in listed]
+
+def watched_inner_mounts(mount_table:list, monitor_path:str, skip_list:'SkipList' = None, *, pool:'PoolState | None', points:dict = None) -> dict:
 	'''
 	The inner mounts a watcher of monitor_path follows: each mount point strictly under it, as a path under monitor_path
 	as given, mapped to the fingerprint of what is mounted there (the topmost of stacked mounts). A mount point the skip
 	list leaves out, or one in a folder it leaves out, is not followed. With pool (inner_mount_points()), a mount under a
 	disk of the pool is fingerprinted, and looked at, at its mount point under the disk: the pool's own mount holds the
-	path the pool shows it at, whatever is mounted under the disk.
+	path the pool shows it at, whatever is mounted under the disk. points, when given, is filled with {the path a mount is
+	followed at: its real mount point} for each mount followed (pool_inner_mounts()'s value, or the mount point itself strictly
+	under the path), where what is mounted there is asked (watched_inner_pools()).
 
 	Examples:
 		>>> table = [('/', ('1',)), ('/tmp/reverb_doctest/m/disk', ('2',)), ('/tmp/reverb_doctest/m/disk', ('3',)),
@@ -5736,9 +5784,12 @@ def watched_inner_mounts(mount_table:list, monitor_path:str, skip_list:'SkipList
 		>>> watched_inner_mounts(table, '/tmp/reverb_doctest/m', SkipList('/tmp/reverb_doctest/m', ['cache/']), pool=None)
 		{'/tmp/reverb_doctest/m/disk': ('3',)}
 		>>> pool = PoolState('/tmp/reverb_doctest/pool', (('/tmp/reverb_doctest/d1', ('7',)),), None, ('8',))
+		>>> points = {}
 		>>> watched_inner_mounts([('/', ('1',)), ('/tmp/reverb_doctest/pool', ('8',)), ('/tmp/reverb_doctest/d1', ('7',)),
-		...     ('/tmp/reverb_doctest/d1/m/sub', ('9',))], '/tmp/reverb_doctest/pool/m', pool=pool)
+		...     ('/tmp/reverb_doctest/d1/m/sub', ('9',))], '/tmp/reverb_doctest/pool/m', pool=pool, points=points)
 		{'/tmp/reverb_doctest/pool/m/sub': ('9',)}
+		>>> points
+		{'/tmp/reverb_doctest/pool/m/sub': '/tmp/reverb_doctest/d1/m/sub'}
 	'''
 	real_root = os.path.realpath(monitor_path)
 	# where each is looked at: a mount under a disk of the pool at its mount point there, unless one is mounted at the path itself
@@ -5757,8 +5808,34 @@ def watched_inner_mounts(mount_table:list, monitor_path:str, skip_list:'SkipList
 			continue
 		if skip_list is not None and skips_folder_or_parent(skip_list.skips, rel + '/'):
 			continue
-		mounts[os.path.join(monitor_path, rel)] = mount_fingerprint(mount_table, mount_point)
+		followed = os.path.join(monitor_path, rel)
+		mounts[followed] = mount_fingerprint(mount_table, mount_point)
+		if points is not None:
+			points[followed] = mount_point
 	return mounts
+
+def watched_inner_pools(mount_table:list, mounts:dict, points:dict, last:dict) -> dict:
+	'''
+	The list of each inner mount a watcher follows that is a mergerfs pool, by the type its fingerprint holds (mounts, as
+	watched_inner_mounts() gives them; no other mount is asked): {the path it is followed at: watched_pool() of its real mount point
+	(points, as watched_inner_mounts() fills it)}. The real mount point, not the path it is followed at: under the disk of a pool holding
+	the monitored path, that path is the outer pool's, whose list it would give. last holds the lists the table before gave, by the same
+	paths: a list that cannot be read keeps its last, a pool first read with none has no disks (watched_pool()). One getxattr a pool.
+
+	Examples:
+		>>> watched_inner_pools([('/', ('1',))], {'/tmp/reverb_doctest/m/usb': (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs')},
+		...     {'/tmp/reverb_doctest/m/usb': '/tmp/reverb_doctest/m/usb'}, {})
+		{}
+		>>> # an inner pool shown by the monitored path's pool under one of its disks: read at its mount point there (a list that cannot be
+		>>> # read, with none before it: no disks)
+		>>> inner = (b'3', b'0:42', b'/', b'inner', MERGERFS_FSTYPE)
+		>>> lists = watched_inner_pools([('/', ('1',)), ('/tmp/reverb_doctest/d1/m/inner', inner)], {'/srv/pool/m/inner': inner},
+		...     {'/srv/pool/m/inner': '/tmp/reverb_doctest/d1/m/inner'}, {})
+		>>> [(followed, state.pool, state.ids) for followed, state in lists.items()]
+		[('/srv/pool/m/inner', '/tmp/reverb_doctest/d1/m/inner', ())]
+	'''
+	return {followed: watched_pool(points[followed], mount_table, last.get(followed)) for followed, fingerprint in mounts.items()
+		if fingerprint is not None and fingerprint[4:5] == (MERGERFS_FSTYPE,)}
 
 def skips_folder_or_parent(skip, rel:str) -> bool:
 	'''

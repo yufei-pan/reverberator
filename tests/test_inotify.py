@@ -2498,3 +2498,37 @@ def test_a_pool_problem_of_the_monitored_folder_has_the_next_attempts_comparison
 			assert entries <= read, "the next attempt's comparison cut the extended attributes off at the matched time"
 		assert _matched(job)[1] > before[1]
 
+
+
+# ---- round 0.56, spec §9 (Task 7): a disk listed again in a mergerfs pool mounted inside the monitored folder. The job's two threads, as
+# test_a_disk_a_monitored_pool_lists_again_makes_a_full_comparison (tests/test_pool_pause.py) runs them for the monitored folder's own pool
+
+def test_an_unreported_change_in_an_inner_pools_relisted_disk_reaches_its_version(job, tmp_path, fake_pool, poll_fast, monkeypatch):
+	# FAILS: the job's two threads on its monitored folder <m>, on no pool, with a fake pool at <m>/inner over disks a and b, b out of the
+	# pool's list at the start (as at the daemon's first look after a reboot): its watcher reads the pool's list from its start table. Then
+	# inner/x.txt's bytes rewritten through a link to it outside the tree (standing in for the files the pool shows again with no event), b
+	# listed again and a monitor pass: the watcher logs one line naming the pool and b and queues one 'scan' of inner, the next batch
+	# compares that folder, and the change is in its version, with no failed attempt and no full comparison; a later pass queues nothing
+	# more. On 33a41db the pass queues nothing, and the change is in no version
+	inner = os.path.join(job.monitor, 'inner')
+	fake_pool.add(inner, ['a', 'b'])
+	seed_monitor(job, {'top.txt': 't', 'inner/x.txt': 'x', 'inner/d/y.txt': 'y'})
+	outside = os.path.join(tmp_path, 'outside')
+	os.mkdir(outside)
+	os.link(os.path.join(inner, 'x.txt'), os.path.join(outside, 'x.txt'))
+	fake_pool.leave(inner, 'b')
+	def newest_x():
+		with open(os.path.join(committed_versions(job)[-1], 'inner', 'x.txt')) as f:
+			return f.read()
+	with _a_supervised_job(job, monkeypatch) as run:
+		seen = _root_looks(job, monkeypatch)
+		assert newest_x() == 'x'
+		with open(os.path.join(outside, 'x.txt'), 'w') as f:
+			f.write('x as the disk listed again holds it')
+		fake_pool.come_back(inner, 'b')
+		rv.FS_SIGNATURE_MONITOR.wake()
+		wait_until(lambda: newest_x() == 'x as the disk listed again holds it', message='the change no event told of is in no version')
+		_passes(seen, 1)
+		assert run.queued('scan') == [inner] and run.queued('full_scan') == [] and run.full_comparisons() == 0
+		assert run.attempts == [1]
+		assert run.watcher_said('Pool ') == [f"Pool {os.path.realpath(inner)} lists disk {fake_pool.branch_path('b')} now, watching {inner} again and comparing it with the vault"]

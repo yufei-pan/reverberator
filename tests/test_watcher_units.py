@@ -67,7 +67,7 @@ def test_the_roots_and_an_inner_disks_top_folders_own_attrib_is_queued_and_no_ot
 	for rel in ('disk', 'sub'):
 		os.makedirs(os.path.join(monitor, rel))
 	disk = os.path.join(monitor, 'disk')
-	monkeypatch.setattr(rv, 'watched_inner_mounts', lambda mount_table, monitor_path, skip_list=None, *, pool: {disk: ('7',)})
+	monkeypatch.setattr(rv, 'watched_inner_mounts', lambda mount_table, monitor_path, skip_list=None, *, pool, points=None: {disk: ('7',)})
 	watches = {}
 	flags = rv.inotify_simple.flags
 	def own(rel):

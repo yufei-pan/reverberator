@@ -1727,6 +1727,75 @@ def test_a_disk_listed_again_in_a_monitored_pool_is_backed_up_with_no_restart(ru
 				stopped(proc)
 
 
+# --- a disk listed again in a mergerfs pool mounted inside the monitored folder (round 0.56, spec 9, Task 7) ---
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_reverberator, record_property):
+	# FAILS: (the VM gate's: it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build) the daemon as a process, the monitored
+	# folder on no pool (create_job()'s, under REVERB_SCRATCH), with a real mergerfs pool over two f2fs images mounted at <monitored>/inner
+	# (category.create=epmfs, as the monitored pool's test above); disk b holding x.txt and only_b/y.txt, written on the disk itself, and
+	# taken out of the pool's list through mergerfs's control file ('-') before the daemon's first look (the fixture's fresh state folder:
+	# no record holds b, so nothing waits for it): the first version holds inner/a.txt and lacks both. b listed again ('+>'): its files and
+	# folders show in the pool with no event, and a version holds both within the README's figure (a minute and the job's minimum snapshot
+	# delay), from the same daemon, with no restart. Then a file written through the pool into only_b/, a folder only b holds (epmfs puts it
+	# on b), is in a version too: only_b/'s watch was set by the watcher's walk of the pool's folder. On 0.55.9 the watcher reads no inner
+	# pool's list: x.txt is in no version after three minutes (the timeout, as the monitored pool's test above)
+	import tempfile
+	os.makedirs(SCRATCH, exist_ok=True)
+	root = tempfile.mkdtemp(prefix='inner-pool-', dir=SCRATCH)
+	try:
+		job = create_job(root)
+		inner = os.path.join(job.monitor, 'inner')
+		os.mkdir(inner)
+		put_text(job.monitor, 'top.txt', 'top')
+		with LoopImage(os.path.join(root, 'a'), IMAGE_MIB) as first, LoopImage(os.path.join(root, 'b'), IMAGE_MIB) as second:
+			# written on the disks themselves: through the pool, a create can land on another disk
+			put_text(first.mount_point, 'a.txt', 'a')
+			put_text(second.mount_point, 'x.txt', 'x')
+			put_text(second.mount_point, 'only_b/y.txt', 'y')
+			subprocess.run(['mergerfs', f'{first.mount_point}:{second.mount_point}', inner, '-o', EPMFS_OPTIONS], check=True)
+			try:
+				control = os.path.join(inner, rv.MERGERFS_CONTROL_FILE)
+				a, b = rv.read_pool_branches(inner)
+				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+				assert rv.read_pool_branches(inner) == [a] and 'x.txt' not in os.listdir(inner)
+				write_rule(job)
+				proc = run_reverberator(job.rule_path)
+				def newest(*rel):
+					return os.path.join(committed_versions(job)[-1], 'inner', *rel)
+				def text(path):
+					with open(path) as f:
+						return f.read()
+				try:
+					wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
+					assert text(newest('a.txt')) == 'a' and not os.path.lexists(newest('x.txt')) and not os.path.lexists(newest('only_b'))
+					os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
+					listed_at = time.monotonic()
+					assert {'x.txt', 'only_b'} <= set(os.listdir(inner))
+					wait_until(lambda: os.path.lexists(newest('x.txt')), timeout=180, interval=1,
+						message='inner/x.txt is in no version three minutes after its disk was listed again')
+					took = time.monotonic() - listed_at
+					record_property('inner_x_txt_seconds_after_listed_again', round(took, 1))
+					print(f'inner/x.txt reached a version {took:.1f} s after its disk was listed again')
+					assert text(newest('x.txt')) == 'x' and text(newest('only_b', 'y.txt')) == 'y'
+					# the README's figure, with the same margins as the monitored pool's test above
+					assert took <= rv.FS_RECHECK_SECONDS + 1 + 30, f'inner/x.txt took {took:.1f} s to reach a version after its disk was listed again'
+					put_text(inner, 'only_b/new.txt', 'new')
+					assert not os.path.lexists(os.path.join(first.mount_point, 'only_b')), 'a write through the pool made only_b/ on a too'
+					wait_until(lambda: os.path.lexists(newest('only_b', 'new.txt')), timeout=30, interval=1,
+						message='a file written into a folder only the disk listed again holds is in no version: the folder has no watch')
+					assert text(newest('only_b', 'new.txt')) == 'new'
+					assert proc.poll() is None, 'the daemon stopped'
+				finally:
+					if proc.poll() is None:
+						stopped(proc)
+			finally:
+				subprocess.run(['fusermount3', '-u', '-z', inner], check=True)
+	finally:
+		shutil.rmtree(root)
+
+
 # --- history and restore with a disk out of a real pool's list (round 0.55.9, spec 4, Tasks 17 and 18) ---
 
 @pytest.mark.privileged

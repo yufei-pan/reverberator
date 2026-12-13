@@ -1992,19 +1992,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the round after 0.55.9, with a cheap way to ask a row's move, or someone reads a folder's listing of such a
   version.
 
-### A mergerfs pool mounted inside the monitored tree gets nothing on a re-listed disk
-
-- **Kind:** deferred.
-- **What the operator sees:** a disk listed again in a mergerfs pool (or added to it) that the monitored folder is on has the
-  tree walked for watches and compared within about two minutes. A pool mounted at a folder inside the monitored tree is not
-  that pool: the watcher reads only the pool holding the monitored folder, so a disk listed again in it queues nothing, its
-  files show in the tree with no event, and they stay out of every new version until the next full comparison (the Full
-  Comparison Interval, or a restart), which can be past what Keep N Versions or a size limit keeps of the older versions
-  holding them. Read from the code, not run on such a layout.
-- **Why:** the watcher keeps one pool's list for its monitored folder (`pool_seen`); a list for each pool inside the tree is
-  the inner mounts' own state, a larger change than the final fix wave takes.
-- **Revisit when:** the round after 0.55.9, or a job monitors a folder with a pool mounted inside it.
-
 ### The first-version line is logged at error level for every new job
 
 - **Kind:** deferred.
