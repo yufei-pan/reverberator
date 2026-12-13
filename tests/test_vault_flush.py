@@ -5,6 +5,7 @@ current_version moves.
 '''
 import errno
 import os
+import sqlite3
 import shutil
 import subprocess
 import sys
@@ -277,7 +278,7 @@ def test_the_commit_flushes_the_job_vault_after_the_swap_on_a_pool(job, fake_poo
 		assert names[start:] == ['prepare_change_list', 'commit', 'swap_current_version', 'place_change_list']
 
 
-def test_the_change_list_and_the_salt_are_flushed_through_the_helper(tmp_path, monkeypatch):
+def test_the_change_list_is_flushed_through_the_helper(tmp_path, monkeypatch):
 	job_vault = str(tmp_path / 'job')
 	os.makedirs(job_vault)
 	flushed = []
@@ -285,8 +286,6 @@ def test_the_change_list_and_the_salt_are_flushed_through_the_helper(tmp_path, m
 	content = os.path.join(job_vault, 'V0--x.nsv')
 	rv.place_change_list(content, rv.prepare_change_list(content, []))
 	assert flushed == [job_vault]
-	assert rv.vault_prune_salt(job_vault, 'job') is not None
-	assert flushed == [job_vault, job_vault]
 
 
 def test_a_failed_flush_after_the_swap_fails_the_attempt_and_the_next_scan_finishes_it(tmp_path, fake_pool, monkeypatch, capsys):
@@ -373,8 +372,8 @@ def test_a_rollback_then_the_next_open_makes_and_flushes_the_journal_again(tmp_p
 	os.makedirs(job_vault)
 	rv.VaultManifest(job_vault).close()
 	hot_kept_journal(job_vault)
-	# recorded_latest_version() reads in the journal's default mode: its rollback takes the journal away
-	rv.recorded_latest_version(job_vault)
+	# the layout check's read (recorded_layout()) is in the journal's default mode: its rollback takes the journal away
+	rv.recorded_layout(job_vault)
 	assert not os.path.exists(journal_of(job_vault))
 	flushed = []
 	monkeypatch.setattr(rv, 'fsync_vault_folder', flushed.append)
@@ -394,19 +393,6 @@ def test_a_flush_that_fails_at_open_fails_it_and_the_next_open_flushes_again(tmp
 	monkeypatch.setattr(rv, 'fsync_vault_folder', flushed.append)
 	rv.VaultManifest(job_vault).close()
 	assert flushed == [job_vault]
-
-
-def test_forgetting_the_recorded_version_keeps_the_journal_too(tmp_path):
-	job_vault = str(tmp_path / 'job')
-	os.makedirs(job_vault)
-	manifest = rv.VaultManifest(job_vault)
-	manifest.begin()
-	manifest.commit(os.path.join(job_vault, 'V0--2021-01-01_00-00-00_-0800'))
-	manifest.close()
-	os.remove(journal_of(job_vault))
-	rv.forget_manifest_meta(job_vault)
-	assert os.path.exists(journal_of(job_vault))
-	assert rv.recorded_latest_version(job_vault).recorded is None
 
 
 def hot_kept_journal(job_vault):
@@ -432,7 +418,14 @@ def test_a_hot_kept_journal_is_rolled_back(tmp_path):
 	manifest.commit(os.path.join(job_vault, 'V0--2021-01-01_00-00-00_-0800'))
 	manifest.close()
 	hot_kept_journal(job_vault)
-	assert rv.recorded_latest_version(job_vault).recorded == 'V0--2021-01-01_00-00-00_-0800'
+	# the layout check's read rolls it back: the version is still the one committed, and no junk key is left
+	assert rv.recorded_layout(job_vault) == (None, False, True)
+	conn = sqlite3.connect(f'file:{os.path.join(job_vault, rv.MANIFEST_FILE_NAME)}?mode=ro', uri=True)
+	try:
+		assert conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()[0] == 'V0--2021-01-01_00-00-00_-0800'
+		assert conn.execute("SELECT count(*) FROM meta WHERE key LIKE 'junk%'").fetchone()[0] == 0
+	finally:
+		conn.close()
 	hot_kept_journal(job_vault)
 	manifest = rv.VaultManifest(job_vault)
 	try:
@@ -449,8 +442,8 @@ def test_an_empty_journal_is_no_hot_one(tmp_path):
 	manifest.commit(os.path.join(job_vault, 'V0--2021-01-01_00-00-00_-0800'))
 	manifest.close()
 	assert os.path.getsize(journal_of(job_vault)) == 0
-	assert rv.recorded_latest_version(job_vault).recorded == 'V0--2021-01-01_00-00-00_-0800'
-	assert rv.read_recorded_monitor_paths(job_vault) == ([], False)
+	assert rv.recorded_layout(job_vault) == (None, False, True)
+	assert rv.read_command_layout(job_vault) == (None, False)
 
 
 def test_the_scan_and_a_restart_leave_the_journal_alone(tmp_path):

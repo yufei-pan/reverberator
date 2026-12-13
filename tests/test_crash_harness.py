@@ -271,7 +271,8 @@ def test_a_loose_special_file_keeps_its_device_number_and_nothing_else(tmp_path)
 
 
 def test_a_backward_link_in_the_newest_version_of_an_r_vault_is_damage(plain_r_vault):
-	# a walk reads such a link as a user's here, and the check names it all the same, as the monitored tree holds no such link
+	# a walk reads such a link as a user's, and the check names it all the same, as the monitored tree holds no such link: by what the
+	# version holds there, as the oracle reads design R alone since round 0.56 (0.54's backward form is no daemon link to it)
 	job_vault = plain_r_vault.job.job_vault
 	newest, older = (os.path.join(job_vault, folder_of(job_vault, number)) for number in (2, 1))
 	assert check_vault(job_vault, plain_r_vault.base, set()) == []
@@ -282,7 +283,7 @@ def test_a_backward_link_in_the_newest_version_of_an_r_vault_is_damage(plain_r_v
 	os.symlink(os.path.join('..', folder_of(job_vault, 1), 'r.txt'), os.path.join(newest, 'r.txt'))
 	assert read_view(job_vault, folder_of(job_vault, 2))['r.txt'].kind == 'l'
 	problems = check_vault(job_vault, plain_r_vault.base, set())
-	assert any("'r.txt'" in line and 'daemon link' in line for line in problems), problems
+	assert any(line.startswith("V2:'r.txt': the vault holds") for line in problems), problems
 
 
 def test_a_device_replaced_by_another_is_damage(tmp_path):

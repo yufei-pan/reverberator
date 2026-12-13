@@ -136,6 +136,33 @@ def deep_tree(root: str, depth: int, leaf: str = 'f') -> str:
 	return root.rstrip('/') + '/d' * depth
 
 
+def long_rel(room: int) -> str:
+	'''A relative path of exactly room bytes, in parts of 200.'''
+	parts = []
+	while room > 201:
+		parts.append('d' * 200)
+		room -= 201
+	parts.append('f' * room)
+	return '/'.join(parts)
+
+
+def put_long(root: str, rel: str, text: str) -> None:
+	'''A file at a path too long to name at once, made a folder at a time.'''
+	fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+	parts = rel.split('/')
+	for part in parts[:-1]:
+		try:
+			os.mkdir(part, dir_fd=fd)
+		except FileExistsError:
+			pass
+		below = os.open(part, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+		os.close(fd)
+		fd = below
+	file_fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd)
+	os.write(file_fd, text.encode())
+	os.close(file_fd)
+
+
 def on_folder_open(monkeypatch, path: str, action, *, by_path: bool = True) -> None:
 	'''
 	Run action() before each open of the folder at path for a listing, then the real call: action may change the tree (a removal, a
@@ -394,39 +421,16 @@ def carried_from_before(version: str, rel: str) -> bool:
 	return file_read_at(job_vault, name, rel) in inodes.values()
 
 
-# the 0.54 daemon of the running test when it is one on 0.54 (conftest.py): tests/legacy054.py's Legacy054
-LEGACY = None
-
-
 def daemon():
-	'''The module that writes the vaults of the running test: the 0.54 one for a test on 0.54, or a patch of rv never reaches its batches.'''
-	return rv if LEGACY is None else LEGACY.module
-
-
-def prune_before_a_batch(job: JobPaths, keep: int) -> None:
-	'''The product's prune of a 0.54 vault down to keep versions less one, as a batch runs it before its version: what the tests of that prune build on.'''
-	versions = rv.get_vault_info(job.job_vault).vault_info_dict
-	if not keep or len(versions) < keep:
-		return
-	# read without opening the manifest: opening a 0.54 manifest would upgrade it
-	monitor_paths = rv.recorded_monitor_paths(job.job_vault)
-	postponed, salt = [], rv.vault_prune_salt(job.job_vault, job.job_name)
-	while len(versions) >= keep:
-		oldest = next(iter(versions))
-		rv.prune_oldest(versions, job.job_name, job.monitor, postponed, monitor_paths=monitor_paths, prune_salt=salt)
-		if next(iter(versions), None) == oldest:
-			break
+	'''The module that writes the vaults of the running test: rv, which a test patches to reach its batches.'''
+	return rv
 
 
 def run_backup(job: JobPaths, entries=None, **kwargs) -> list:
 	'''
 	One committed backup as the backuper runs it: empty entries delta generate against the latest version.
-	kwargs override do_backup's keywords, such as keep_n_versions. A test on 0.54 gets it from the 0.54 daemon.
+	kwargs override do_backup's keywords, such as keep_n_versions.
 	'''
-	if LEGACY is not None:
-		prune_before_a_batch(job, kwargs.pop('keep_n_versions', 0))
-		LEGACY.backup(job, entries, **kwargs)
-		return committed_versions(job)
 	options = dict(only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0')
 	options.update(kwargs)
 	_, manifest, committed = rv.do_backup(

@@ -2,6 +2,7 @@ import errno
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -10,8 +11,8 @@ import pytest
 import reverberator as rv
 from tests.conftest import REAL_LIBC_SYNCFS, REAL_SYNC_VAULT_FILESYSTEMS
 from tests.scratch_images import LoopImage, needs_f2fs, SCRATCH
-from tests.harness import create_job, mark_unchecked_by_hand, seed_monitor, tracked_manifest, run_backup, latest_version, event_entry, reads_the_file_before, vault_unit
-from tests.test_names import contents, database, schema, schema_1_job
+from tests.harness import create_job, mark_unchecked_by_hand, seed_monitor, tracked_manifest, run_backup, latest_version, event_entry, reads_the_file_before, vault_unit, write_rule
+from tests.test_names import columns, contents, database
 from tests import version_view_ground_truth as view_truth
 from tests.vault_oracle import read_view
 
@@ -572,143 +573,77 @@ def test_a_vault_path_through_a_link_names_the_real_path(job, tmp_path):
 	assert failed.value.reason == too_long(os.path.join(real, job.job_name), 510, 'unable to open database file')
 
 
-# --- schema 3: an in-place upgrade, and the keys design R reads ---
-
-def as_schema_2(job):
-	'''The job's manifest with the schema value 0.54 wrote: schema 3 changed only that value.'''
-	conn = database(job)
-	conn.execute("UPDATE meta SET value = '2' WHERE key = 'schema'")
-	conn.close()
-
-
-def without_schema(meta):
-	return [pair for pair in meta if pair[0] != 'schema']
-
-
-@pytest.mark.unit
-def test_schema_2_upgrades_in_place_keeping_rows(job, monkeypatch):
-	seed_monitor(job, {'a.txt': 'hello', 'sub/b.txt': 'world', 'sub/c/d.txt': 'deep'})
-	run_backup(job)
-	# the second backup reads the copies back once, so every row is recorded and checked
-	run_backup(job)
-	as_schema_2(job)
-	rows, meta = contents(job)
-	assert len(rows) == 5 and all(row[1] is not None for row in rows) and dict(meta)['schema'] == '2'
-	inode = os.stat(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)).st_ino
-	rv.VaultManifest(job.job_vault).close()
-	after_rows, after_meta = contents(job)
-	assert after_rows == rows and without_schema(after_meta) == without_schema(meta)
-	assert schema(job) == '3' == rv.VaultManifest.SCHEMA
-	assert os.stat(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)).st_ino == inode
-	# the whole point: no live job reads its tree again
-	reads = []
-	read = rv.read_vault_record
-	monkeypatch.setattr(rv, 'read_vault_record', lambda *args: reads.append(args) or read(*args))
-	entries = OrderedDict()
-	rv.delta_generate_backup_entries(entries, latest_version(job), job.monitor, paused=frozenset()).close()
-	assert entries == OrderedDict() and reads == []
-
-
-@pytest.mark.unit
-def test_schema_1_upgrades_to_3(job):
-	schema_1_job(job)
-	rows, meta = contents(job)
-	manifest = rv.VaultManifest(job.job_vault)
-	assert manifest.layout() is None
-	manifest.close()
-	after_rows, after_meta = contents(job)
-	assert schema(job) == '3' and len(after_rows) == len(rows) and {key for key, _ in after_meta} == {key for key, _ in meta}
-	assert dict(after_meta)['skip_fingerprint'] == 'abc' and dict(after_meta)['version'] == dict(meta)['version']
-
-
-@pytest.mark.unit
-def test_schema_2_without_its_entries_table_upgrades(job):
-	# _open commits a new database's schema and its entries table one after the other: a crash between them left this
-	os.makedirs(job.job_vault)
-	conn = database(job)
-	conn.execute('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
-	conn.execute("INSERT INTO meta VALUES ('schema', '2')")
-	conn.close()
-	manifest = rv.VaultManifest(job.job_vault)
-	assert manifest.counts() == (0, 0)
-	manifest.close()
-	assert schema(job) == '3'
-
-
-@pytest.mark.unit
-def test_a_schema_2_the_upgrade_cannot_write_stays_for_the_next_attempt(job, monkeypatch):
-	seed_monitor(job, {'a.txt': 'hello'})
-	run_backup(job)
-	as_schema_2(job)
-	before = contents(job)
-	holder = database(job)
-	holder.execute('BEGIN IMMEDIATE')
-	connect = sqlite3.connect
-	monkeypatch.setattr(rv.sqlite3, 'connect', lambda *args, **kwargs: connect(*args, **{**kwargs, 'timeout': 0}))
-	with pytest.raises(rv.JobFailure, match='cannot upgrade'):
-		rv.VaultManifest(job.job_vault)
-	holder.rollback()
-	holder.close()
-	assert contents(job) == before
-	rv.VaultManifest(job.job_vault).close()
-	assert contents(job)[0] == before[0] and schema(job) == '3'
-
-
-@pytest.mark.unit
-def test_the_journal_name_is_flushed_before_an_upgrade_writes(job, monkeypatch):
-	seed_monitor(job, {'a.txt': 'hello'})
-	run_backup(job)
-	# the plain connection of as_schema_2 removes the journal when it ends, as a kill can leave a vault with none
-	as_schema_2(job)
-	journal = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME + '-journal')
-	assert not os.path.exists(journal)
-	calls = []
-	flush = rv.fsync_vault_folder
-	begin = rv.VaultManifest.begin
-
-	def flushing(path):
-		calls.append(('flush', os.path.exists(journal)))
-		return flush(path)
-
-	def beginning(manifest):
-		calls.append(('begin',))
-		return begin(manifest)
-	monkeypatch.setattr(rv, 'fsync_vault_folder', flushing)
-	monkeypatch.setattr(rv.VaultManifest, 'begin', beginning)
-	rv.VaultManifest(job.job_vault).close()
-	assert calls[:2] == [('flush', True), ('begin',)]
-
+# --- schema 3: the keys design R reads, and the entries table with or without 0.54's copy_version ---
 
 @pytest.mark.unit
 def test_the_new_keys_roll_back_with_the_transaction(job):
 	os.makedirs(job.job_vault)
 	manifest = rv.VaultManifest(job.job_vault)
-	nothing = (None, None, set())
-	keys = lambda: (manifest.layout(), manifest.previous_list(), manifest.migrated())
+	nothing = (None, None)
+	keys = lambda: (manifest.layout(), manifest.previous_list())
 	assert keys() == nothing
 	manifest.begin()
 	manifest.set_layout('r')
 	manifest.set_previous_list('old.list', 'new.list')
-	manifest.add_migrated('V1--a')
-	whole = ('r', {'from': 'old.list', 'to': 'new.list'}, {'V1--a'})
+	whole = ('r', {'from': 'old.list', 'to': 'new.list'})
 	assert keys() == whole
 	manifest.rollback()
 	assert keys() == nothing
 	manifest.begin()
 	manifest.set_layout('r')
 	manifest.set_previous_list('old.list', 'new.list')
-	manifest.add_migrated('V1--a')
-	manifest.add_migrated('V2--\udcff')
-	# redoing a version names it once
-	manifest.add_migrated('V1--a')
 	manifest.commit()
 	manifest.close()
 	manifest = rv.VaultManifest(job.job_vault)
-	assert keys() == ('r', {'from': 'old.list', 'to': 'new.list'}, {'V1--a', 'V2--\udcff'})
+	assert keys() == whole
 	manifest.close()
 	conn = database(job)
 	assert json.loads(dict(conn.execute('SELECT * FROM meta'))['previous_list']) == {'from': 'old.list', 'to': 'new.list'}
 	conn.close()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('copy_version', [True, False], ids=['with copy_version', 'without copy_version'])
+def test_databases_with_and_without_copy_version_both_back_up_and_read(job, tmp_path, capsys, copy_version):
+	# pin: the column is unread and unwritten on 68ffb80 too. T8: a database 0.55.9 made has 0.54's copy_version column and one round 0.56
+	# makes has not (spec 1.2); every statement names its columns, so each release backs up on the other's and history and restore read it.
+	# The entries table is made again by SQL in the shape asked, its rows kept, after V0; then a batch, history and restore
+	seed_monitor(job, {'a.txt': 'a0', 'd/b.txt': 'b'})
+	run_backup(job)
+	names = ', '.join(column.split()[0] for column in rv.VaultManifest.SCHEMA_1_COLUMNS.split(', '))
+	conn = database(job)
+	try:
+		conn.execute('BEGIN')
+		conn.execute('ALTER TABLE entries RENAME TO entries_before')
+		conn.execute(f"CREATE TABLE entries({rv.VaultManifest.SCHEMA_1_COLUMNS}{', copy_version INTEGER' if copy_version else ''}) WITHOUT ROWID")
+		conn.execute(f'INSERT INTO entries({names}) SELECT {names} FROM entries_before')
+		conn.execute('DROP TABLE entries_before')
+		conn.execute('COMMIT')
+	finally:
+		conn.close()
+	shape = columns(job)
+	assert ('copy_version' in shape) == copy_version
+	with open(os.path.join(job.monitor, 'a.txt'), 'w') as f:
+		f.write('a1')
+	run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
+	assert columns(job) == shape
+	rows, _ = contents(job)
+	assert {row[0] for row in rows} == {'a.txt', 'd/', 'd/b.txt'}
+	write_rule(job)
+	capsys.readouterr()
+	code = rv.run_command(['history', os.path.join(job.monitor, 'a.txt'), '--rule', job.rule_path, '--state_dir', str(tmp_path / 'state')])
+	out = capsys.readouterr()
+	assert (code, out.err) == (0, '')
+	assert [re.sub(r'  [^ ].*?  ', '  <time>  ', line, count=1) for line in out.out.split('\n')[1:]] == [
+		f'V1  <time>  modified  {rv.show_size(2)}', f'V0  <time>  oldest kept copy  {rv.show_size(2)}', '']
+	target = tmp_path / 'out'
+	target.mkdir()
+	code = rv.run_command(['restore', os.path.join(job.monitor, 'a.txt'), str(target), '--version', '0', '--rule', job.rule_path, '--state_dir', str(tmp_path / 'state')])
+	out = capsys.readouterr()
+	assert (code, out.err) == (0, '')
+	with open(target / 'a.txt', encoding='utf-8') as f:
+		assert f.read() == 'a0'
+	assert columns(job) == shape
 
 
 def manifest_of_rows(job, rows):
@@ -788,16 +723,3 @@ def test_synchronous_stays_full(job):
 	manifest = rv.VaultManifest(job.job_vault)
 	assert manifest.conn.execute('PRAGMA synchronous').fetchone()[0] >= 2
 	manifest.close()
-
-
-@pytest.mark.unit
-def test_a_read_only_open_of_schema_2_reads_no_layout(job, v054):
-	v054.build(job, [lambda monitor: seed_monitor(job, {'a.txt': 'hello'})])
-	before = contents(job)
-	# what a command does: it reads the file as it is, and only a job upgrades it
-	manifest = rv.VaultManifest.__new__(rv.VaultManifest)
-	manifest.conn = sqlite3.connect(f'file:{os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)}?mode=ro', uri=True)
-	assert (manifest.layout(), manifest.previous_list(), manifest.migrated()) == (None, None, set())
-	manifest.conn.close()
-	assert rv.read_recorded_monitor_paths(job.job_vault)[0] == [(0, job.monitor)]
-	assert contents(job) == before and schema(job) == '2'

@@ -20,7 +20,7 @@ import pytest
 
 import reverberator as rv
 from tests.crash_batches import backup_events, build_base, OPTIONS, put_text
-from tests.harness import create_job, event_entry, run_backup, seed_monitor, wait_until, write_committed_version, write_incomplete_version
+from tests.harness import create_job, event_entry, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_committed_version, write_incomplete_version
 from tests.vault_oracle import check_vault, compared, read_view, snapshot_tree, version_number
 from tests.vaults import FORWARD, Link, put_list, version_name, write_version
 
@@ -731,10 +731,9 @@ def test_a_removal_whose_rm_cannot_run_is_the_prunes_line_on_that_disk_and_no_ex
 
 # ---- what leaves staging on a pool leaves through the pool (the pool cut gate's regression, round 0.55.9's last pass)
 
-# a leftover of each kind a scan or a conversion finds in staging: a conversion's three trees, a skeleton, an older release's prune, a
-# writer's staged name; each a folder holding a file
-LEFTOVERS = [rv.REPLACED_NAME, rv.CONVERTED_NAME, rv.READY_NAME, rv.SKELETON_PREFIX + 'V3--2021-01-01_00-00-00_-0800',
-	'V0--2021-01-01_00-00-00_-0800', 'a1b2c3']
+# a leftover of each kind a scan finds in staging: 0.55.9's conversion's three trees (its names, old, m and n, which an older release
+# left and round 0.56 no longer makes), a skeleton, an older release's prune, a writer's staged name; each a folder holding a file
+LEFTOVERS = ['old', 'm', 'n', rv.SKELETON_PREFIX + 'V3--2021-01-01_00-00-00_-0800', 'V0--2021-01-01_00-00-00_-0800', 'a1b2c3']
 
 
 def staging_on_a_fake_pool(job, fake_pool, names, loose=()):
@@ -802,10 +801,10 @@ def test_a_leftover_whose_rename_through_the_pool_fails_is_its_line_and_no_rm(r_
 	# FAILS on 886f027: the rename's stand-in is never reached (each leftover goes by its own name, with no rename). A rename through the pool
 	# that fails (EIO here) gives the existing line, Cannot remove <path> for now: <error>, and no rm of that leftover, on any disk or under
 	# any name: an rm on the disks under a name the pool may still show is the state the rename is for. The others go as ever
-	staging = staging_on_a_fake_pool(r_job, fake_pool, [rv.REPLACED_NAME, 'a1b2c3'])
-	old = os.path.join(staging, rv.REPLACED_NAME)
+	staging = staging_on_a_fake_pool(r_job, fake_pool, [LEFTOVERS[0], 'a1b2c3'])
+	old = os.path.join(staging, LEFTOVERS[0])
 	with monkeypatch.context() as m:
-		events = renames_and_rms(m, failing=[rv.REPLACED_NAME])
+		events = renames_and_rms(m, failing=[LEFTOVERS[0]])
 		lines = logged_lines(m)
 		rv.empty_staging(r_job.job_vault, None, True)
 	tried = [event for event in events if event[0] == 'rename' and event[1] == old]
@@ -813,36 +812,8 @@ def test_a_leftover_whose_rename_through_the_pool_fails_is_its_line_and_no_rm(r_
 	error = OSError(errno.EIO, os.strerror(errno.EIO), old, None, tried[0][2])
 	assert lines == [f'Cannot remove {old} for now: {error}']
 	rms = [paths for kind, *rest in events if kind == 'rm' for paths in rest]
-	assert len(rms) == 2 and all(os.path.basename(paths[0]) not in (rv.REPLACED_NAME, os.path.basename(tried[0][2])) for paths in rms), rms
-	assert os.listdir(staging) == [rv.REPLACED_NAME] and os.path.isfile(os.path.join(old, 'x'))
-
-
-def test_a_conversion_off_a_pool_removes_staging_by_its_own_names_and_reads_no_mount_table_for_them(r_job, root_records, monkeypatch):
-	# FAILS on 886f027: materialize_version() empties staging with empty_staging()'s default, pooled True, so each name it removes off a pool
-	# (a stopped build's tree m, before the build; the old tree, after the swap) goes through vault_disks(), a mount table read each. Here the
-	# conversion looks at the pool once and passes its answer: off a pool each goes by the one rm of its own name, with no rename of it (a
-	# pin: 886f027 renames none either), and remove_staged() never asks vault_disks(); the version reads as it did
-	expected = three_versions(r_job)
-	name = os.path.basename(folder_of(r_job, 2))
-	staging = rv.staging_path(r_job.job_vault)
-	os.makedirs(os.path.join(staging, rv.CONVERTED_NAME, 'stopped'))
-	asked = []
-	real_vault_disks = rv.vault_disks
-	removing = rv.remove_staged.__code__
-	def vault_disks(*args, **kwargs):
-		if sys._getframe(1).f_code is removing:
-			asked.append(args)
-		return real_vault_disks(*args, **kwargs)
-	with monkeypatch.context() as m:
-		m.setattr(rv, 'vault_disks', vault_disks)
-		events = renames_and_rms(m)
-		lines = logged_lines(m)
-		assert rv.materialize_version(r_job.job_vault, name) is True
-	assert asked == [] and [event for event in events if event[0] == 'rename' and is_once_only_name(event[2], staging)] == [], (asked, events)
-	rms = [paths for kind, *rest in events if kind == 'rm' for paths in rest]
-	assert rms and all(len(paths) == 1 and os.path.dirname(paths[0]) == staging and not is_once_only_name(paths[0], staging) for paths in rms), rms
-	assert [line for line in lines if staging in line] == [] and os.listdir(staging) == []
-	assert check_vault(r_job.job_vault, expected, set()) == []
+	assert len(rms) == 2 and all(os.path.basename(paths[0]) not in (LEFTOVERS[0], os.path.basename(tried[0][2])) for paths in rms), rms
+	assert os.listdir(staging) == [LEFTOVERS[0]] and os.path.isfile(os.path.join(old, 'x'))
 
 
 def test_current_version_moves_forward(r_job):
@@ -1041,20 +1012,6 @@ def test_a_vault_shown_empty_by_a_missing_disk_is_still_refused(r_job, fake_pool
 	assert recorded_version_of(r_job) is not None
 
 
-def test_a_batch_on_a_vault_with_no_layout_leaves_it_to_the_migration(r_job):
-	# S1: the layout is set only once the migration's sizes pass; a batch sets none but V0's
-	expected = build_base(r_job, **KEPT)
-	lose_manifest(r_job)
-	put_text(r_job.monitor, 'a/x.txt', 'the new contents')
-	expected[3] = snapshot_tree(r_job.monitor)
-	# the loss is followed by the full comparison every attempt starts with: a batch with entries never comes first over a lost manifest
-	run_backup(r_job, **{**OPTIONS, **KEPT})
-	manifest = opened_manifest(r_job)
-	assert manifest.layout() is None and rv.vault_layout(r_job.job_vault, manifest) == 'converting'
-	manifest.close()
-	assert check_vault(r_job.job_vault, expected, set()) == []
-
-
 # ---- round 0.56 (spec section 1.1): a vault 0.55.9 would convert is refused before any write, and a vault that lost its database
 # and its staging folder is read as design R by its links when a change list shows and it is off a pool (the daemon refuses a vault of
 # version folders with no list showing whose database or staging folder is not there, and one on a pool with no database: the fourth
@@ -1126,7 +1083,7 @@ def hand_made_054(job, schema=None):
 	A vault of 0.54 of two versions, made by hand as 0.54.1 leaves one: V0 holds the copies; V1 its changed b.txt and, for its unchanged
 	a/x.txt, a chain link back to V0's; their change lists and current_version; no staging folder; no vault database, or one of the given
 	schema ('2': the entries table with its copy_version column) written by SQL as 0.54.1 has it (its meta table, no layout and no
-	conversion begun). Nothing of tests/legacy054.py. (rel, version folder name) of V1's chain link.
+	conversion begun). (rel, version folder name) of V1's chain link.
 	'''
 	v0 = write_committed_version(job, 0, {'a/x.txt': 'x', 'b.txt': 'b0'}, timestamp=OLDER, current=False)
 	v1 = write_committed_version(job, 1, {'a/': None, 'b.txt': 'b1'}, timestamp=NEWER)
@@ -1256,7 +1213,7 @@ def test_a_lost_database_and_staging_with_a_cut_tree_is_read_as_r_and_rolled_for
 	# FAILS: 68ffb80 reads a vault with no layout and no staging by the 0.54 rules, which remove the cut batch's tree, the newest version's only
 	# real copy, as an orphan (4 entries read wrong, d60p2-probe). T4: the cut made by hand, the hand-over run and then the database and staging
 	# removed (no kill): read as R by the versions' forward links, staging made again with one WARNING, the tree kept and rolled forward, every
-	# version reading right. Through get_vault_info() and do_backup(), as the backuper's start still converts until P2's removal. Three
+	# version reading right. Through get_vault_info() and do_backup(), as the backuper's start converted until P2's removal (T3 drives it). Three
 	# versions of its own, as build_base() chowns a file, which the container's uid cannot
 	seed_monitor(job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
 	expected = {0: snapshot_tree(job.monitor)}
@@ -1280,6 +1237,42 @@ def test_a_lost_database_and_staging_with_a_cut_tree_is_read_as_r_and_rolled_for
 	manifest.close()
 	assert committed is True
 	assert check_vault(job.job_vault, {**expected, 3: expected[2]}, set()) == []
+
+
+def test_a_lost_database_on_r_gets_its_layout_at_the_next_commit(job, capsys, poll_fast, root_records):
+	# FAILS: on Task 1's commit the backuper's start converts a vault it reads as R by its staging over a lost database ('Converting' lines,
+	# the conversion's migrated key, no layout until its end). T3, replacing test_first_start.py's test_a_lost_manifest_on_r_gets_its_layout_
+	# before_any_batch: two committed versions, the vault database removed and staging kept, a user's link in the monitored folder whose text
+	# is a version's chain text. Driven through the backuper, on a thread as tests/test_pool_pause.py runs it, as do_backup() alone never
+	# converted: no 'Converting' line, the layout written at the next commit (spec 1.2), the link kept as a link in the version
+	from tests.test_pool_pause import _control, _run_backuper, _stop
+	seed_monitor(job, {'a.txt': 'a'})
+	expected = {0: snapshot_tree(job.monitor)}
+	run_backup(job)
+	put_text(job.monitor, 'a.txt', 'b')
+	expected[1] = snapshot_tree(job.monitor)
+	run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
+	lose_manifest(job)
+	assert os.path.isdir(rv.staging_path(job.job_vault))
+	text = f'../{os.path.basename(folder_of(job, 0))}/user.lnk'
+	os.symlink(text, os.path.join(job.monitor, 'user.lnk'))
+	expected[2] = snapshot_tree(job.monitor)
+	capsys.readouterr()
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	wait_for_committed_count(job, 3)
+	_stop(control, thread)
+	out = capsys.readouterr()
+	assert 'Converting' not in out.out + out.err
+	assert rv.recorded_layout(job.job_vault) == ('r', False, True)
+	manifest = opened_manifest(job)
+	try:
+		row = manifest.lookup('user.lnk')
+	finally:
+		manifest.close()
+	assert (row.kind, row.link) == ('l', text)
+	assert os.readlink(os.path.join(folder_of(job, 2), 'user.lnk')) == text
+	assert check_vault(job.job_vault, expected, set()) == []
 
 
 class Listed:
@@ -1462,7 +1455,7 @@ def test_a_link_that_is_no_link_any_more_is_passed_over_by_a_command_and_fails_t
 	path = os.path.join(vault, version_name(1), 'd/x')
 	failing_at(monkeypatch, 'readlink', path, errno.EINVAL)
 	assert rv.layout_refusal(vault, None, False, command=True) == (None, True)
-	assert rv.vault_reading(vault).backward is False
+	assert rv.vault_reading(vault) == rv.VaultReading(None, None)
 	with pytest.raises(rv.VaultScanError) as failed:
 		rv.layout_refusal(vault, None, False)
 	assert failed.value.reason == f'cannot read {path} to tell the layout of {vault}: {os.strerror(errno.EINVAL)}'
@@ -1527,7 +1520,7 @@ def test_version_folders_with_no_change_list_showing_are_refused_and_nothing_is_
 		assert refused.value.message == f'The vault {vault} is not read by this release: {not_on_r(vault, "a/x.txt", version_name(1))}'
 	else:
 		assert rv.layout_refusal(vault, None, False, command=True) == (None, not staged)
-		assert rv.vault_reading(vault).backward is False
+		assert rv.vault_reading(vault) == rv.VaultReading(None, None)
 	assert untouched(vault) == before
 
 
@@ -1613,7 +1606,7 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 		assert refused.value.message == f'The vault {vault} is not read by this release: {wanted}'
 		return
 	assert rv.layout_refusal(vault, None, False, command=True) == (None, not staged)
-	assert rv.vault_reading(vault).backward is False
+	assert rv.vault_reading(vault) == rv.VaultReading(None, None)
 	assert untouched(vault) == before
 	if case.startswith('cut tree'):
 		# the way out where every disk is listed and it is still refused (nothing here is hidden): an empty file at the database's path, which
@@ -1998,8 +1991,8 @@ def test_a_cut_its_database_vouches_for_is_finished_with_no_operator(job, root_r
 	# layout and no version, then staging and V0's folder with no change list) is read and V0 removed, the next attempt backing up one V0;
 	# a batch cut on a pool, its database there, has its tree rolled forward; and off a pool a batch's cut tree over a lost database, staging
 	# kept, is read by staging and rolled forward (T4 is the same with staging lost too). Through get_vault_info() and do_backup(), as T4
-	# is: the backuper's start still runs convert_at_start() after its scan (Task 2 removes it), which would convert a vault read over a
-	# lost database (no layout recorded), so no run of the backuper is pinned here
+	# is: until Task 2 removed it, the backuper's start ran convert_at_start() after its scan, which would convert a vault read over a lost
+	# database (no layout recorded), so no run of the backuper is pinned here (T3 runs one)
 	vault = job.job_vault
 	if case.endswith('on a pool'):
 		request.getfixturevalue('fake_pool').add(job.vault, ['a', 'b'])

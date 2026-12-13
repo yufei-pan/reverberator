@@ -34,14 +34,6 @@ def columns(job):
 		conn.close()
 
 
-def copy_versions(job):
-	conn = database(job)
-	try:
-		return {value for (value,) in conn.execute('SELECT copy_version FROM entries')}
-	finally:
-		conn.close()
-
-
 def contents(job):
 	'''Every row and meta pair the database holds, as stored.'''
 	conn = database(job)
@@ -164,89 +156,19 @@ def test_manifest_round_trips_escape_lookalikes(job):
 
 
 @pytest.mark.unit
-def test_schema_1_upgrades_in_place(job):
-	escape = rv.NAME_ESCAPE
-	schema_1_job(job)
-	manifest = rv.VaultManifest(job.job_vault)
-	assert manifest.lookup('a.txt') == rv.ManifestRecord('f', 5, 123, 0o100644, 0, 0, 'abcdef0123456789', None, 0)
-	assert manifest.skip_fingerprint == 'abc' and manifest.inner_mounts == ['mnt/', 'm' + escape + '\U0010ff80/']
-	assert manifest.describes(os.path.join(job.job_vault, VERSION))
-	assert manifest.folders == ['sub/'] and sorted(manifest.files) == sorted(['a.txt', 'sub/x' + escape + '\U0010ffff', 'n' + escape, 'n' + escape * 2, 'link'])
-	assert manifest.lookup('sub/x' + escape + '\U0010ffff') == unverified() and manifest.lookup('link').link == 'to' + escape + '\U0010ff80'
-	manifest.close()
-	assert schema(job) == rv.VaultManifest.SCHEMA and copy_versions(job) == {None} and columns(job)[-1] == 'copy_version'
-	# the upgraded database is the one a new vault gets
-	os.makedirs(os.path.join(job.root, 'fresh'))
-	rv.VaultManifest(os.path.join(job.root, 'fresh')).close()
-	fresh = sqlite3.connect(os.path.join(job.root, 'fresh', rv.MANIFEST_FILE_NAME))
-	assert [row[1] for row in fresh.execute('PRAGMA table_info(entries)')] == columns(job)
-	fresh.close()
-
-
-@pytest.mark.unit
-def test_failed_upgrade_leaves_schema_1(job, monkeypatch):
-	schema_1_job(job)
-	before = contents(job)
-	upgrade = rv.VaultManifest._upgrade_from_schema_1
-
-	def failing(manifest):
-		# every step runs, then the disk fails before the upgrade commits
-		upgrade(manifest)
-		raise sqlite3.OperationalError('disk I/O error')
-	monkeypatch.setattr(rv.VaultManifest, '_upgrade_from_schema_1', failing)
-	with pytest.raises(rv.JobFailure, match='disk I/O error'):
-		rv.VaultManifest(job.job_vault)
-	assert contents(job) == before and schema(job) == '1' and 'copy_version' not in columns(job)
-	monkeypatch.undo()
-	# the job's next attempt upgrades
-	manifest = rv.VaultManifest(job.job_vault)
-	assert manifest.skip_fingerprint == 'abc' and manifest.lookup('a.txt').size == 5
-	manifest.close()
-	assert schema(job) == rv.VaultManifest.SCHEMA
-
-
-@pytest.mark.unit
-def test_schema_1_without_its_entries_table_upgrades(job):
-	# 0.39 created a new database's meta and its entries table in separate commits: a crash between them left this
-	os.makedirs(job.job_vault)
-	conn = database(job)
-	conn.execute('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
-	conn.executemany('INSERT INTO meta VALUES (?, ?)', [('schema', '1'), ('version', VERSION), ('skip_fingerprint', 'abc'), ('inner_mounts', '["mnt/"]')])
-	conn.close()
-	manifest = rv.VaultManifest(job.job_vault)
-	assert (manifest.files, manifest.folders) == ([], [])
-	assert manifest.describes(os.path.join(job.job_vault, VERSION)) and manifest.skip_fingerprint == 'abc' and manifest.inner_mounts == ['mnt/']
-	manifest.close()
-	assert schema(job) == rv.VaultManifest.SCHEMA and columns(job)[-1] == 'copy_version'
-
-
-@pytest.mark.unit
-def test_unknown_schema_is_started_over(job):
+@pytest.mark.parametrize('value', ['0', '1', '2'])
+def test_unknown_schema_is_started_over(job, value):
+	# 0.39's '1' and 0.54's '2' too, since round 0.56 removed their upgrade (spec 1.2): no 0.55 release leaves one beside staging, and the
+	# rows are listed again from the vault. The table made again holds no copy_version, 0.54's column
 	schema_1_job(job)
 	conn = database(job)
-	conn.execute("UPDATE meta SET value = '0' WHERE key = 'schema'")
+	conn.execute("UPDATE meta SET value = ? WHERE key = 'schema'", (value,))
 	conn.close()
 	manifest = rv.VaultManifest(job.job_vault)
 	assert manifest.files == [] and manifest.skip_fingerprint is None and manifest.inner_mounts is None
+	assert not manifest.describes(os.path.join(job.job_vault, VERSION))
 	manifest.close()
-	assert schema(job) == rv.VaultManifest.SCHEMA
-
-
-@pytest.mark.unit
-def test_upgraded_database_reads_nothing_from_the_vault(job, monkeypatch):
-	seed_monitor(job, {'a.txt': 'hello', 'sub/b.txt': 'world'})
-	# V0 records each row checked at its commit (nothing reads a copy back, L9): a second backup would change no row and no meta pair
-	run_backup(job)
-	rows, meta = contents(job)
-	os.remove(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME))
-	write_schema_1(job, [row[:10] for row in rows], {key: value for key, value in meta if key != 'schema'})
-	reads = []
-	read = rv.read_vault_record
-	monkeypatch.setattr(rv, 'read_vault_record', lambda *args: reads.append(args) or read(*args))
-	entries = OrderedDict()
-	rv.delta_generate_backup_entries(entries, latest_version(job), job.monitor, paused=frozenset()).close()
-	assert entries == OrderedDict() and reads == []
-	assert schema(job) == rv.VaultManifest.SCHEMA
+	assert schema(job) == rv.VaultManifest.SCHEMA and 'copy_version' not in columns(job)
 
 
 # --- names that are not UTF-8 through backups, change lists, pending transactions, the journal and the commands ---

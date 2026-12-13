@@ -1,6 +1,6 @@
 '''
-Round 20 took out the 0.54 writer: its names are gone, and the code a 0.54 vault still needs stays until the release that drops
-the 0.54 reader (spec section 8). reverberator.py is read with ast, so a name that comes back, or goes too soon, fails here.
+Round 20 took out the 0.54 writer (spec section 8), and round 0.56 the 0.54 reader, prune and conversion (spec section 1.2): their names are
+gone, and what design R still needs of them stays. reverberator.py is read with ast, so a name that comes back, or goes too soon, fails here.
 '''
 import ast
 import inspect
@@ -18,14 +18,17 @@ REMOVED = {
 	'command_monitor_paths', 'read_copy_threads', 'learn_copy_version', 'recopy_hops', 'recopy_threshold', 'sysfs_device_rotational', 'recopy_size',
 	'effective_copy_version', 'block_device_rotational', 'manifest_monitor_paths', 'copied_hop', 'CopyInterrupted', 'NEW_VAULT_LAYOUT',
 }
-# spec section 8's kept list: all a 0.54 vault needs until its reader goes, remove_orphan and prune_oldest with it
-KEPT = {
+# spec section 8's kept list, which round 0.56 removed with the 0.54 reader (spec section 1.2): every name whose definition carried its marker
+REMOVED |= {
 	'decrement_stepper', 'VersionMoves', 'vault_chain_hop', 'VaultMoves', 'rows_dropping', 'in_row_order', 'is_real_folder_under', 'PathHashes',
-	'read_change_list_moves', 'write_prune_marker', 'undo_cut_off_commit', 'read_prune_marker', 'CommittedMoves', 'prune_link_path', 'remove_orphan',
+	'read_change_list_moves', 'write_prune_marker', 'undo_cut_off_commit', 'read_prune_marker', 'CommittedMoves', 'prune_link_path',
 	'read_recorded_monitor_paths', 'read_version_moves', 'remember_version_moves', 'written_under', 'forget_real_vault_folders', 'change_list_rows_ended',
-	'UnexplainedChainLink', 'forget_version_moves', 'recorded_monitor_paths', 'UnreadablePruneMarker', 'vault_prune_salt', 'parse_chain_text',
-	'is_prune_temp', 'is_previous_version_name', 'same_inode', 'prune_oldest',
+	'UnexplainedChainLink', 'forget_version_moves', 'recorded_monitor_paths', 'UnreadablePruneMarker', 'vault_prune_salt', 'is_prune_temp',
+	'is_previous_version_name',
 }
+# what stays of it: design R's prune and the scan's removal of an orphan, same_inode() (same_landing(), which path_history() calls), and
+# parse_chain_text(), which the layout check's walk reads the chain form by (spec section 1.1)
+KEPT = {'remove_orphan', 'same_inode', 'prune_oldest', 'parse_chain_text'}
 
 
 def module_names() -> set:

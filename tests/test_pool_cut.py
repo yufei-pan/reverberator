@@ -34,7 +34,7 @@ import traceback
 import pytest
 
 import reverberator as rv
-from tests import chain_ground_truth, version_view_ground_truth as view_truth
+from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_child import in_child, KillPoints, MUTATING_EVENTS, retry, run_do_backup
@@ -47,6 +47,9 @@ from tests.test_tree_writer import a_vault as a_vault_of_two_names
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, version_number
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')
+
+# the product's own do_backup(), as the module is imported before any test's plugin stands in front of it (tests/version_view_ground_truth.py)
+REAL_DO_BACKUP = rv.do_backup
 
 FULL = os.environ.get('REVERB_POOL_CUT') == 'full'
 IMAGE_MIB = 256
@@ -169,13 +172,13 @@ def at_the_top(path: str) -> bool:
 def boundaries(trace: list) -> set:
 	'''
 	The positions at a phase's edge: both sides of every flush, which are also the first and last step of each apply phase; both sides of each rename
-	of a whole version (a hand-over's, a conversion's, the prune's); and every step of the commit, from its change list on.
+	of a whole version (a hand-over's, the prune's); and every step of the commit, from its change list on.
 	'''
 	wanted = {0, len(trace) - 1}
 	for number, step in enumerate(trace, 1):
 		if step[0] == 'flush':
 			wanted |= {number - 1, number}
-		elif step[0] == 'rename' and len(step) == 3 and all(map(at_the_top, step[1:])) and any(version_number(os.path.basename(path).removeprefix(rv.SKELETON_PREFIX)) is not None or os.path.basename(path) in (rv.CONVERTED_NAME, rv.REPLACED_NAME, rv.READY_NAME) for path in step[1:]):
+		elif step[0] == 'rename' and len(step) == 3 and all(map(at_the_top, step[1:])) and any(version_number(os.path.basename(path).removeprefix(rv.SKELETON_PREFIX)) is not None for path in step[1:]):
 			wanted |= {number - 1, number}
 	listed = next((number for number, step in enumerate(trace, 1) if step[0] == 'mkdir' and step[1].startswith(rv.CHANGE_LIST_FOLDER_PREFIX)), None)
 	if listed is not None:
@@ -461,10 +464,9 @@ def test_a_skeleton_renamed_in_on_one_disk_only_goes_in_on_the_other(split_vault
 	# fails on dd7e0df at the readlink of b's V1/d (FileNotFoundError): the pool cut sweep's kills at the skeleton's rename and the utime
 	# after it, before the hand-over's last flush. V1 stood through the pool, from disk a, so the repair renamed nothing in, and disk b's
 	# part of the skeleton stayed in staging, for the scan to remove with it every top-level entry of V1 that b held ('d' here), which
-	# over a lost manifest nothing put back. Of the manifest, with only a skeleton in staging, the repair reads only the layout, whether a
-	# conversion may be left to finish (none on design R): a manifest kept says 'r', one lost (a fresh one) says nothing. Neither case
-	# writes entries rows ('layout r' writes only the layout's meta row): the repair reads none, as they put links back later, in the
-	# roll-forward
+	# over a lost manifest nothing put back. The repair reads nothing of the manifest (since round 0.56: it read the layout for 0.54's
+	# conversion, whose renames it finished): a manifest kept says 'r', one lost (a fresh one) says nothing, and both repair alike. Neither
+	# case writes entries rows ('layout r' writes only the layout's meta row), as they put links back later, in the roll-forward
 	job_vault, a, b = a_skeleton_cut_between_disks(split_vault)
 	moved = moving_a_skeletons_time(monkeypatch)
 	manifest = rv.VaultManifest(job_vault)
@@ -691,207 +693,6 @@ def test_a_skeleton_left_beside_a_committed_version_is_no_tree_to_rename(tmp_pat
 	assert os.path.isfile(os.path.join(b, V1, 'old-record'))
 	assert not os.path.lexists(os.path.join(b, V2, 'old-record'))
 	assert flushes == []
-
-
-def conversion_in_staging(job_vault: str, names: dict) -> None:
-	"""Staging holding each of names, {name: one file's rel in it}, in the job vault shown."""
-	for name, rel in names.items():
-		on_disk(os.path.join(job_vault, rv.STAGING_NAME, name), rel)
-
-
-def a_cut_conversion(tmp_path, fake_pool):
-	"""A version of a vault under conversion, shown over two disks, and its manifest, which says it began."""
-	job_vault, newest = a_vault(str(tmp_path), {'g': 'y'})
-	a, b = fake_pool.add(job_vault, ['a', 'b'])
-	manifest = rv.VaultManifest(job_vault)
-	manifest.begin()
-	manifest.begin_migration({V1: [1, 2]})
-	manifest.commit()
-	return job_vault, newest, a, b, manifest
-
-
-@pytest.mark.unit
-def test_a_cut_migration_is_renamed_into_place(tmp_path, flushes):
-	# a filesystem with no RENAME_EXCHANGE, the job vault its one disk: the version gone, its tree ready
-	job_vault, newest = a_vault(str(tmp_path), {'g': 'y'})
-	staging = os.path.join(job_vault, rv.STAGING_NAME)
-	os.makedirs(staging)
-	os.rename(newest, os.path.join(staging, rv.READY_NAME))
-	manifest = rv.VaultManifest(job_vault)
-	try:
-		manifest.begin()
-		manifest.begin_migration({V1: [1, 2]})
-		manifest.commit()
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
-	finally:
-		manifest.close()
-	assert os.path.isfile(os.path.join(newest, 'g'))
-	assert flushes == [1]
-
-
-@pytest.mark.unit
-def test_a_ready_tree_goes_in_on_each_disk(tmp_path, fake_pool, flushes):
-	# in on one disk and on its way on the other: the version's folder shows, and the half still in staging joins it
-	job_vault, newest, a, b, manifest = a_cut_conversion(tmp_path, fake_pool)
-	try:
-		conversion_in_staging(job_vault, {rv.READY_NAME: 'x', rv.REPLACED_NAME: 'x'})
-		on_disk(a, f'{V1}/landed')
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.READY_NAME}/waiting')
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.REPLACED_NAME}/old')
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
-	finally:
-		manifest.close()
-	assert os.path.isfile(os.path.join(a, V1, 'landed')) and os.path.isfile(os.path.join(b, V1, 'waiting'))
-	assert os.path.isfile(os.path.join(b, rv.STAGING_NAME, rv.REPLACED_NAME, 'old'))
-
-
-@pytest.mark.unit
-def test_a_disk_gone_before_a_conversion_is_renamed_fails_the_repair_and_renames_nothing(tmp_path, fake_pool, flushes):
-	# a conversion's renames are judged by what staging shows through the pool, then made on each disk: the guard is checked before the first.
-	# Fails when the check comes after the renames (b's ready tree is in)
-	job_vault, newest, a, b, manifest = a_cut_conversion(tmp_path, fake_pool)
-	try:
-		conversion_in_staging(job_vault, {rv.READY_NAME: 'x', rv.REPLACED_NAME: 'x'})
-		on_disk(a, f'{V1}/landed')
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.READY_NAME}/waiting')
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.REPLACED_NAME}/old')
-		guard = rv.PoolGuard([job_vault])
-		fake_pool.drop(a)
-		with pytest.raises(rv.PoolNotReady):
-			rv.repair_pool_vault(job_vault, manifest, guard)
-	finally:
-		manifest.close()
-	assert os.path.isfile(os.path.join(b, rv.STAGING_NAME, rv.READY_NAME, 'waiting')) and not os.path.lexists(os.path.join(b, V1, 'waiting'))
-	assert not flushes
-
-
-@pytest.mark.unit
-def test_an_old_tree_out_on_one_disk_only_comes_back(tmp_path, fake_pool, flushes):
-	# the tree built is still under its first name, so no flush said the old one is out of every disk: the version is converted again
-	job_vault, newest, a, b, manifest = a_cut_conversion(tmp_path, fake_pool)
-	try:
-		conversion_in_staging(job_vault, {rv.CONVERTED_NAME: 'x', rv.REPLACED_NAME: 'x'})
-		on_disk(a, f'{V1}/stayed')
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.REPLACED_NAME}/left')
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.CONVERTED_NAME}/built')
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
-	finally:
-		manifest.close()
-	assert os.path.isfile(os.path.join(a, V1, 'stayed')) and os.path.isfile(os.path.join(b, V1, 'left'))
-	assert not os.path.lexists(os.path.join(b, V1, 'built'))
-
-
-@pytest.mark.unit
-def test_a_conversion_whose_tree_is_in_leaves_the_old_one_to_staging(tmp_path, fake_pool, flushes):
-	job_vault, newest, a, b, manifest = a_cut_conversion(tmp_path, fake_pool)
-	try:
-		conversion_in_staging(job_vault, {rv.REPLACED_NAME: 'x'})
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.REPLACED_NAME}/old')
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
-	finally:
-		manifest.close()
-	assert flushes == []
-	assert os.path.isfile(os.path.join(b, rv.STAGING_NAME, rv.REPLACED_NAME, 'old'))
-
-
-@pytest.mark.unit
-def test_a_conversion_on_two_renames_flushes_before_the_version_moves(tmp_path, fake_pool, monkeypatch):
-	# the tree built in staging must be on every disk before the version goes to old: then old on a disk means m or n shows somewhere,
-	# and old with the version showing means the tree is in. without the flush a disk may come back with old and the other with no m
-	job_vault, newest = a_vault(str(tmp_path), {'d/f': 'x', 'g': 'y'})
-	fake_pool.add(job_vault, ['a', 'b'])
-	os.makedirs(os.path.join(job_vault, rv.STAGING_NAME))
-	steps = []
-	real_rename = os.rename
-	def rename(source, target, *args, **kwargs):
-		steps.append(('rename', os.path.basename(source), os.path.basename(target)))
-		return real_rename(source, target, *args, **kwargs)
-	monkeypatch.setattr(os, 'rename', rename)
-	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: steps.append(('flush',)) or [])
-	assert rv.materialize_version(job_vault, V1) is True
-	moves = [step for step in steps if step[0] == 'rename' and step[2] in (rv.REPLACED_NAME, rv.READY_NAME, V1)]
-	assert moves == [('rename', V1, rv.REPLACED_NAME), ('rename', rv.CONVERTED_NAME, rv.READY_NAME), ('rename', rv.READY_NAME, V1)]
-	# a flush before the first of them, and one after each
-	first = steps.index(moves[0])
-	assert first > 0 and steps[first - 1] == ('flush',)
-	for move in moves:
-		assert steps[steps.index(move) + 1] == ('flush',)
-
-
-@pytest.mark.unit
-def test_a_conversion_on_one_swap_has_no_flush_of_its_own(tmp_path, flushes):
-	# a swap in one call (RENAME_EXCHANGE) is one step on one disk
-	job_vault, newest = a_vault(str(tmp_path), {'d/f': 'x', 'g': 'y'})
-	os.makedirs(os.path.join(job_vault, rv.STAGING_NAME))
-	assert rv.materialize_version(job_vault, V1) is True
-	assert flushes == []
-
-
-@pytest.mark.unit
-def test_a_conversion_split_in_the_middle_goes_back(tmp_path, fake_pool, flushes):
-	# m on one disk, n on the other, old on both: the middle rename reached one disk only, and the version is converted again
-	job_vault, newest, a, b, manifest = a_cut_conversion(tmp_path, fake_pool)
-	try:
-		conversion_in_staging(job_vault, {rv.CONVERTED_NAME: 'x', rv.READY_NAME: 'x', rv.REPLACED_NAME: 'x'})
-		on_disk(a, f'{rv.STAGING_NAME}/{rv.CONVERTED_NAME}/built')
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.READY_NAME}/built')
-		on_disk(a, f'{rv.STAGING_NAME}/{rv.REPLACED_NAME}/left-a')
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.REPLACED_NAME}/left-b')
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
-	finally:
-		manifest.close()
-	assert os.path.isfile(os.path.join(a, V1, 'left-a')) and os.path.isfile(os.path.join(b, V1, 'left-b'))
-	assert flushes
-
-
-@pytest.mark.unit
-def test_a_lone_ready_tree_beside_the_version_is_a_leftover(tmp_path, fake_pool, flushes):
-	# a repair put old back and the removal of staging stopped after m: n is half of a tree already given up, and the version shows
-	job_vault, newest, a, b, manifest = a_cut_conversion(tmp_path, fake_pool)
-	try:
-		conversion_in_staging(job_vault, {rv.READY_NAME: 'x'})
-		on_disk(a, f'{V1}/whole')
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.READY_NAME}/half')
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
-		assert rv.finish_conversion_renames(job_vault, manifest, [rv.READY_NAME], rv.PoolGuard([job_vault])) is False
-	finally:
-		manifest.close()
-	assert os.path.isfile(os.path.join(a, V1, 'whole')) and os.path.isfile(os.path.join(b, rv.STAGING_NAME, rv.READY_NAME, 'half'))
-	assert not os.path.lexists(os.path.join(b, V1, 'half'))
-	assert flushes == []
-
-
-@pytest.mark.unit
-def test_a_lone_ready_tree_with_the_version_gone_goes_in(tmp_path, fake_pool, flushes):
-	job_vault, newest, a, b, manifest = a_cut_conversion(tmp_path, fake_pool)
-	try:
-		# the version's folder is out of every disk
-		shutil.rmtree(newest)
-		conversion_in_staging(job_vault, {rv.READY_NAME: 'x'})
-		on_disk(a, f'{rv.STAGING_NAME}/{rv.READY_NAME}/here')
-		on_disk(b, f'{rv.STAGING_NAME}/{rv.READY_NAME}/there')
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
-	finally:
-		manifest.close()
-	assert os.path.isfile(os.path.join(a, V1, 'here')) and os.path.isfile(os.path.join(b, V1, 'there'))
-	assert flushes == [1]
-
-
-@pytest.mark.unit
-def test_the_version_being_converted_is_the_newest_not_done(tmp_path):
-	job_vault, newest = a_vault(str(tmp_path), {'g': 'y'})
-	manifest = rv.VaultManifest(job_vault)
-	try:
-		manifest.begin()
-		manifest.begin_migration({V1: [1, 2], V2: [1, 2]})
-		manifest.commit()
-		assert rv.version_being_converted(job_vault, manifest) == V2
-		manifest.begin()
-		manifest.add_migrated(V2)
-		manifest.commit()
-		assert rv.version_being_converted(job_vault, manifest) == V1
-	finally:
-		manifest.close()
 
 
 @pytest.mark.unit
@@ -1305,8 +1106,8 @@ def in_workers(jobs: list) -> list:
 			failure = b''
 			try:
 				private_mounts()
-				# the plugins read every version before the batch, through the pool, which no daemon does before its scan: what they find is not reported from a child
-				rv.do_backup = chain_ground_truth._real_do_backup
+				# the plugin reads every version before the batch, through the pool, which no daemon does before its scan: what it finds is not reported from a child
+				rv.do_backup = REAL_DO_BACKUP
 				job()
 			except BaseException:
 				failure = traceback.format_exc().encode()

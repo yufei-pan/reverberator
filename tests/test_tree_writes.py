@@ -36,10 +36,6 @@ USERS = {
 	# the helpers themselves, on what their callers name
 	'cp_af_copy_path': {'mcae.run_command'},
 	'copy_new_folder_meta': {'copy_file_meta'},
-	# the prune of a 0.54 vault, the one a conversion finishes
-	'decrement_stepper': {'copy_file_meta'},
-	# the conversion from 0.54: a plain tree built in staging, with the metadata of the version it replaces
-	'materialize_version': {'copy_new_folder_meta'},
 	# a roll-forward's repair of a name left of two kinds across a pool's disks, directly on each disk, before any writer runs
 	'remove_mixed_names': {'remove_entry'},
 	# a roll-forward's put-back of version n's entries, directly in the tree before any writer runs

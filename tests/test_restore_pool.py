@@ -1,7 +1,6 @@
 '''
-Round 9, Task 6: a restore of a folder never writes out pruning's temporary (a hidden .<hash>.reverberator-partial that is
-the same file as a link beside it leads to), and restore and history warn on stderr, and exit 1, while a disk of the
-vault's pool is missing.
+Round 9, Task 6: restore and history warn on stderr, and exit 1, while a disk of the vault's pool is missing. Round 0.56 removed the 0.54
+prune whose temporaries a restore of a folder passed over, and its five tests: these three run on a design R vault made by do_backup().
 '''
 import os
 from collections import OrderedDict
@@ -17,32 +16,20 @@ def _fast(poll_fast):
 	return poll_fast
 
 
-class Killed(BaseException):
-	pass
-
-
 def two_versions(job, tree=None):
-	'''V0 holds the tree's copies; V1, a backup of a change to keep, links d/a (and the rest) to V0's.'''
+	'''V1, a backup of a change to keep, holds the tree; V0 links d (and the rest) forward to V1's.'''
 	seed_monitor(job, {'d/a': 'alpha', 'keep': 'k0'} if tree is None else tree)
 	run_backup(job)
 	write(job, 'keep', 'k1')
 	run_backup(job, OrderedDict([event_entry(job, 'keep', 'modify')]))
 	v0, v1 = rv.list_versions(job.job_vault)
-	assert os.path.islink(os.path.join(v1.path, 'd/a'))
+	assert os.path.islink(os.path.join(v0.path, 'd')) and not os.path.islink(os.path.join(v1.path, 'd'))
 	return v0, v1
 
 
 def write(job, rel, content):
 	with open(os.path.join(job.monitor, rel), 'w', encoding='utf-8') as f:
 		f.write(content)
-
-
-def add_temp(job, v0, v1, salt):
-	'''The temp a prune cut off between its hard link and its rename leaves beside V1's link of d/a.'''
-	copy = os.path.join(v0.path, 'd/a')
-	temp = rv.prune_link_path(os.path.join(v1.path, 'd/a'), os.lstat(copy), salt)
-	os.link(copy, temp)
-	return temp
 
 
 def command(tmp_path, capsys, *argv):

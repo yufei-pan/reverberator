@@ -6,7 +6,7 @@ import threading
 
 import reverberator as rv
 import pytest
-from tests.harness import committed_versions, create_job, get_path_size, path_inodes, run_backup, seed_monitor, tracked_manifest
+from tests.harness import committed_versions, create_job, run_backup, seed_monitor, tracked_manifest
 
 pytestmark = pytest.mark.unit
 
@@ -272,109 +272,3 @@ def test_dir_delete_updates_tracking_sets_without_runtime_error(tmp_path):
 	assert 'sub/' not in result.folders
 	assert 'keep.txt' in result.files
 	result.close()
-
-
-# --- decrement_stepper(): a step that succeeds, and one that aborts ---
-
-def make_pair(root):
-	# V0 real file, V1 symlink to V0 file
-	v0 = os.path.join(root, 'V0--2021-01-01_00-00-00_-0800')
-	v1 = os.path.join(root, 'V1--2021-01-02_00-00-00_-0800')
-	os.makedirs(v0)
-	os.makedirs(v1)
-	with open(os.path.join(v0, 'a.txt'), 'w') as f:
-		f.write('data')
-	# relative, as the daemon links: an absolute link is a user's symlink since 0.44
-	os.symlink(os.path.join('..', os.path.basename(v0), 'a.txt'), os.path.join(v1, 'a.txt'))
-	# content files with parseable names (use get_path_size after)
-	for path, ver in ((v0, 0), (v1, 1)):
-		sz = get_path_size(path)
-		ino = path_inodes(path)
-		sz_s = rv.format_bytes(sz, use_1024_bytes=True, to_str=True).replace(' ', '_')
-		ino_s = rv.format_bytes(ino, use_1024_bytes=False, to_str=True).replace(' ', '')
-		with open(f'{path}--{sz_s}B-{ino_s}_ino{rv.CONTENT_FILE_EXTENSION_NAME}', 'w') as f:
-			f.write('path\tiso_time\tevent\tsource_path\n')
-	d = OrderedDict([
-		(0, rv.VaultEntry(0, v0, 0, get_path_size(v0), path_inodes(v0))),
-		(1, rv.VaultEntry(1, v1, 1, get_path_size(v1), path_inodes(v1))),
-	])
-	return d, v0, v1
-
-
-def test_successful_step_removes_oldest(tmp_path):
-	root = str(tmp_path)
-	d, v0, v1 = make_pair(root)
-	removed_size, removed_inodes = rv.decrement_stepper(d, 'job', os.path.join(root, 'monitor'))
-	assert not os.path.isdir(v0)
-	assert os.path.isfile(os.path.join(v1, 'a.txt'))
-	assert not os.path.islink(os.path.join(v1, 'a.txt'))
-	assert 0 not in d
-	assert removed_size + removed_inodes > 0
-
-
-def test_materialize_failure_keeps_oldest_and_restores_dict(tmp_path):
-	root = str(tmp_path)
-	d, v0, v1 = make_pair(root)
-	real_rename = os.rename
-
-	def boom(src, dst):
-		if os.path.basename(src) == 'a.txt' or os.path.basename(dst) == 'a.txt':
-			raise OSError('simulated')
-		return real_rename(src, dst)
-
-	os.rename = boom
-	try:
-		removed_size, removed_inodes = rv.decrement_stepper(d, 'job', os.path.join(root, 'monitor'))
-	finally:
-		os.rename = real_rename
-	assert (removed_size, removed_inodes) == (0, 0)
-	assert os.path.isdir(v0)
-	assert 0 in d
-	assert os.path.islink(os.path.join(v1, 'a.txt'))
-
-
-def test_dangling_link_into_reference_does_not_block_removal(tmp_path):
-	root = str(tmp_path)
-	d, v0, v1 = make_pair(root)
-	# the real file vanished from the oldest version, so V1's link is
-	# already dangling before the stepper ever touches it
-	os.remove(os.path.join(v0, 'a.txt'))
-	text = os.readlink(os.path.join(v1, 'a.txt'))
-
-	removed_size, removed_inodes = rv.decrement_stepper(d, 'job', os.path.join(root, 'monitor'))
-
-	assert not os.path.isdir(v0)
-	assert 0 not in d
-	# left as it is: it reads as missing either way, and a user's link of its form stays the user's (final fix g)
-	assert os.readlink(os.path.join(v1, 'a.txt')) == text
-	assert removed_size + removed_inodes > 0
-
-
-def test_chained_dangling_links_drain_across_successive_steps(tmp_path):
-	# mirrors the production shape: V2 -> V1 -> V0, where V0's real file is
-	# already gone, so every step must keep making progress
-	root = str(tmp_path)
-	d, v0, v1 = make_pair(root)
-	v2 = os.path.join(root, 'V2--2021-01-03_00-00-00_-0800')
-	os.makedirs(v2)
-	# relative, as the daemon links: an absolute link is a user's symlink since 0.44
-	os.symlink(os.path.join('..', os.path.basename(v1), 'a.txt'), os.path.join(v2, 'a.txt'))
-	sz = get_path_size(v2)
-	ino = path_inodes(v2)
-	sz_s = rv.format_bytes(sz, use_1024_bytes=True, to_str=True).replace(' ', '_')
-	ino_s = rv.format_bytes(ino, use_1024_bytes=False, to_str=True).replace(' ', '')
-	with open(f'{v2}--{sz_s}B-{ino_s}_ino{rv.CONTENT_FILE_EXTENSION_NAME}', 'w') as f:
-		f.write('path\tiso_time\tevent\tsource_path\n')
-	d[2] = rv.VaultEntry(2, v2, 2, sz, ino)
-	os.remove(os.path.join(v0, 'a.txt'))
-
-	rv.decrement_stepper(d, 'job', os.path.join(root, 'monitor'))
-	assert not os.path.isdir(v0)
-	assert list(d) == [1, 2]
-
-	rv.decrement_stepper(d, 'job', os.path.join(root, 'monitor'))
-	assert not os.path.isdir(v1)
-	assert list(d) == [2]
-	# V1's dangling link, left as it was, is what V2 holds now: it names V0, which is gone
-	assert os.readlink(os.path.join(v2, 'a.txt')) == os.path.join('..', os.path.basename(v0), 'a.txt')
-	assert not os.path.exists(os.path.join(v2, 'a.txt'))

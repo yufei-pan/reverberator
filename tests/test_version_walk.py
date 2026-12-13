@@ -53,7 +53,7 @@ def test_each_component_is_lstated_and_nothing_followed_by_the_kernel(vault, mon
 		patched.setattr(os, 'lstat', lstat)
 		patched.setattr(os, 'stat', never)
 		patched.setattr(os.path, 'realpath', never)
-		walked = rv.walk_version(vault, 1, 'a/b/c', False)
+		walked = rv.walk_version(vault, 1, 'a/b/c')
 	assert seen == [at(vault, 1), at(vault, 1, 'a'), at(vault, 1, 'a/b'), at(vault, 2), at(vault, 2, 'a'),
 		at(vault, 3), at(vault, 3, 'a'), at(vault, 3, 'a/b'), at(vault, 3, 'a/b/c')]
 	# nothing above an entry looked at was a link: the kernel had none to follow
@@ -66,10 +66,10 @@ def test_each_component_is_lstated_and_nothing_followed_by_the_kernel(vault, mon
 @pytest.mark.parametrize('hops', [1, 2, 5, 41, 60])
 def test_a_forward_link_lands_in_the_version_after(vault, hops):
 	forward_chain(vault, 1, 1 + hops, {'d/e/f': 'held'})
-	walked = rv.walk_version(vault, 1, 'd/e/f', False)
+	walked = rv.walk_version(vault, 1, 'd/e/f')
 	assert (walked.kind, walked.path) == ('file', at(vault, 1 + hops, 'd/e/f'))
 	assert walked.followed == [(at(vault, number, 'd'), forward_text('d', version_name(number + 1))) for number in range(1, 1 + hops)]
-	folder = rv.walk_version(vault, 1, 'd/e', False)
+	folder = rv.walk_version(vault, 1, 'd/e')
 	assert (folder.kind, folder.path) == ('folder', at(vault, 1 + hops, 'd/e'))
 
 
@@ -78,8 +78,8 @@ def test_a_forward_link_is_judged_at_every_depth(vault):
 	write_version(vault, 2, {'a/b/': None, 'a/b/c': FORWARD})
 	write_version(vault, 3, {'a': FORWARD})
 	write_version(vault, 4, {'a/b/c/f': 'held'})
-	assert rv.walk_version(vault, 1, 'a/b/c/f', False).path == at(vault, 4, 'a/b/c/f')
-	assert [path for path, _ in rv.walk_version(vault, 1, 'a/b/c/f', False).followed] == [at(vault, 1, 'a/b/c/f'), at(vault, 2, 'a/b/c'), at(vault, 3, 'a')]
+	assert rv.walk_version(vault, 1, 'a/b/c/f').path == at(vault, 4, 'a/b/c/f')
+	assert [path for path, _ in rv.walk_version(vault, 1, 'a/b/c/f').followed] == [at(vault, 1, 'a/b/c/f'), at(vault, 2, 'a/b/c'), at(vault, 3, 'a')]
 
 
 def test_the_tree_of_a_cut_batch_is_walked_with_no_change_list(vault):
@@ -87,14 +87,14 @@ def test_the_tree_of_a_cut_batch_is_walked_with_no_change_list(vault):
 	write_version(vault, 1, {'a': FORWARD})
 	write_version(vault, 2, {'a': 'in the tree'})
 	assert not [name for name in os.listdir(vault) if name.endswith(rv.CONTENT_FILE_EXTENSION_NAME)]
-	assert rv.walk_version(vault, 1, 'a', False).path == at(vault, 2, 'a')
+	assert rv.walk_version(vault, 1, 'a').path == at(vault, 2, 'a')
 
 
 def test_a_special_file_and_the_root_read_as_ever(vault):
 	top = write_version(vault, 1, {'a/': None})
 	os.mkfifo(os.path.join(top, 'pipe'))
-	assert rv.walk_version(vault, 1, 'pipe', False).kind == 'file'
-	root = rv.walk_version(vault, 1, '', False)
+	assert rv.walk_version(vault, 1, 'pipe').kind == 'file'
+	root = rv.walk_version(vault, 1, '')
 	assert (root.kind, root.path, root.followed) == ('folder', top, [])
 
 
@@ -112,7 +112,7 @@ def test_a_special_file_and_the_root_read_as_ever(vault):
 def test_a_users_link_is_never_followed(vault, text):
 	write_version(vault, 1, {'l': Link(text)})
 	write_version(vault, 2, {'l': 'held', 'other': 'held', 'a': 'held'})
-	walked = rv.walk_version(vault, 1, 'l', False)
+	walked = rv.walk_version(vault, 1, 'l')
 	assert (walked.kind, walked.path, walked.followed) == ('symlink', at(vault, 1, 'l'), [])
 	assert walked.detail == text
 
@@ -122,8 +122,8 @@ def test_a_users_link_naming_a_later_versions_real_path_is_a_users_link(vault):
 	write_version(vault, 1, {'abs': Link(at(vault, 2, 'abs')), 'far': Link(forward_text('far', version_name(3)))})
 	write_version(vault, 2, {'abs': 'held', 'far': FORWARD})
 	write_version(vault, 3, {'far': 'held'})
-	assert rv.walk_version(vault, 1, 'abs', False)[:2] == ('symlink', at(vault, 1, 'abs'))
-	assert rv.walk_version(vault, 1, 'far', False)[:2] == ('symlink', at(vault, 1, 'far'))
+	assert rv.walk_version(vault, 1, 'abs')[:2] == ('symlink', at(vault, 1, 'abs'))
+	assert rv.walk_version(vault, 1, 'far')[:2] == ('symlink', at(vault, 1, 'far'))
 
 
 @pytest.mark.parametrize('number', [0, 1, 2, 4, 12])
@@ -132,7 +132,7 @@ def test_a_forward_text_for_another_number_is_a_users_link(vault, number):
 	write_version(vault, 3, {'held': 'x'})
 	write_version(vault, 4, {'held': 'x'})
 	write_version(vault, 2, {'l': Link(forward_text('l', version_name(number)))})
-	walked = rv.walk_version(vault, 2, 'l', False)
+	walked = rv.walk_version(vault, 2, 'l')
 	assert (walked.kind, walked.path, walked.followed) == ('symlink', at(vault, 2, 'l'), [])
 
 
@@ -140,33 +140,33 @@ def test_a_link_above_the_last_component_is_a_missing_path(vault):
 	write_version(vault, 1, {'real/': None, 'real/x': 'x', 'rel': Link('real'), 'out': Link('/usr'), 'up': Link('../V2--2030-01-01_00-00-00_+0000/real'), 'f': 'file'})
 	write_version(vault, 2, {'real/x': 'x'})
 	for rel, part in (('rel/x', 'rel'), ('out/bin', 'out'), ('up/x', 'up')):
-		walked = rv.walk_version(vault, 1, rel, False)
+		walked = rv.walk_version(vault, 1, rel)
 		assert walked.kind == 'missing', rel
 		assert walked.path == at(vault, 1, rel)
 		assert f'{part} is a symlink' in walked.detail
-	assert rv.walk_version(vault, 1, 'f/x', False).kind == 'missing'
+	assert rv.walk_version(vault, 1, 'f/x').kind == 'missing'
 	# a forward link to a file above the last component too
 	write_version(vault, 3, {'g': FORWARD})
 	write_version(vault, 4, {'g': 'a file'})
-	assert rv.walk_version(vault, 3, 'g/x', False).kind == 'missing'
+	assert rv.walk_version(vault, 3, 'g/x').kind == 'missing'
 
 
 def test_a_version_removed_by_hand_reads_as_missing_not_an_error(vault):
 	forward_chain(vault, 1, 3, {'a/x': 'held'})
 	os.rename(at(vault, 2), at(vault, 2) + '.gone')
-	walked = rv.walk_version(vault, 1, 'a/x', False)
+	walked = rv.walk_version(vault, 1, 'a/x')
 	assert walked.kind == 'missing' and walked.followed == [(at(vault, 1, 'a'), forward_text('a', version_name(2)))]
 	assert rv.resolve_version_entry(vault, at(vault, 1), 'a/x', '/monitored').kind == 'missing'
 	# the version asked for itself
-	assert rv.walk_version(vault, 2, 'a/x', False).kind == 'missing'
-	assert rv.walk_version(vault, 9, 'a/x', False).kind == 'missing'
-	assert rv.walk_version(os.path.join(vault, 'no vault'), 1, 'a/x', False).kind == 'missing'
+	assert rv.walk_version(vault, 2, 'a/x').kind == 'missing'
+	assert rv.walk_version(vault, 9, 'a/x').kind == 'missing'
+	assert rv.walk_version(os.path.join(vault, 'no vault'), 1, 'a/x').kind == 'missing'
 
 
 def test_an_entry_gone_from_the_tree_reads_as_missing(vault):
 	forward_chain(vault, 1, 3, {'a/x': 'held'})
 	os.remove(at(vault, 3, 'a/x'))
-	assert rv.walk_version(vault, 1, 'a/x', False).kind == 'missing'
+	assert rv.walk_version(vault, 1, 'a/x').kind == 'missing'
 
 
 def test_a_folder_that_cannot_be_looked_at_is_unreadable(vault, monkeypatch):
@@ -177,7 +177,7 @@ def test_a_folder_that_cannot_be_looked_at_is_unreadable(vault, monkeypatch):
 			raise OSError(errno.EIO, 'Input/output error')
 		return real_lstat(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'lstat', lstat)
-	walked = rv.walk_version(vault, 1, 'a/x', False)
+	walked = rv.walk_version(vault, 1, 'a/x')
 	assert walked.kind == 'unreadable' and 'Input/output error' in walked.detail
 
 
@@ -193,7 +193,7 @@ def test_a_link_turned_real_as_it_is_read_is_walked_again(vault, monkeypatch):
 				f.write('recorded')
 		return real_readlink(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'readlink', readlink)
-	walked = rv.walk_version(vault, 1, 'a/x', False)
+	walked = rv.walk_version(vault, 1, 'a/x')
 	assert (walked.kind, walked.path, walked.followed) == ('file', at(vault, 1, 'a/x'), [])
 
 
@@ -209,29 +209,23 @@ def test_a_chain_form_link_to_a_folder_or_through_a_link_is_a_users_link(vault):
 	write_version(vault, 1, {'folder/inside': 'in', 'real/x': 'x', 'via': Link('real')})
 	write_version(vault, 2, {'l': Link(f'../{version_name(1)}/folder'), 'm': Link(f'../{version_name(1)}/via/x')})
 	for rel in 'lm':
-		walked = rv.walk_version(vault, 2, rel, True)
+		walked = rv.walk_version(vault, 2, rel)
 		assert (walked.kind, walked.path, walked.followed) == ('symlink', at(vault, 2, rel), [])
 
 
 def test_a_chain_link_above_the_last_component_is_a_missing_path(vault):
 	write_version(vault, 1, {'folder/inside': 'in'})
 	write_version(vault, 2, {'l': Link(f'../{version_name(1)}/folder')})
-	assert rv.walk_version(vault, 2, 'l/inside', True).kind == 'missing'
+	assert rv.walk_version(vault, 2, 'l/inside').kind == 'missing'
 
 
-def test_a_chain_link_leading_nowhere_is_dangling(vault):
+def test_any_chain_form_text_leading_nowhere_is_a_users_link(vault):
+	# what 0.55.9's conversion made of it too: a dangling chain became the link itself. Refusing its restore would lose it. Since round 0.56
+	# a chain-form text naming its own path is a user's link as well (its 'dangling' kind went with the backward walk)
 	write_version(vault, 1, {'other': 'x'})
-	write_version(vault, 2, {'a/x': Link(f'../../{version_name(1)}/a/x')})
-	walked = rv.walk_version(vault, 2, 'a/x', True)
-	assert walked.kind == 'dangling' and 'a/x' in walked.detail
-
-
-def test_any_other_chain_form_text_leading_nowhere_is_a_users_link(vault):
-	# what the migration makes of it too: a dangling chain becomes the link itself. Refusing its restore would lose it
-	write_version(vault, 1, {'other': 'x'})
-	write_version(vault, 2, {'a/x': Link(f'../../{version_name(1)}/b/y'), 'a/y': Link(f'../{version_name(1)}/a/y')})
-	for rel in ('a/x', 'a/y'):
-		walked = rv.walk_version(vault, 2, rel, True)
+	write_version(vault, 2, {'a/x': Link(f'../../{version_name(1)}/b/y'), 'a/y': Link(f'../{version_name(1)}/a/y'), 'a/z': Link(f'../../{version_name(1)}/a/z')})
+	for rel in ('a/x', 'a/y', 'a/z'):
+		walked = rv.walk_version(vault, 2, rel)
 		assert (walked.kind, walked.path, walked.followed) == ('symlink', at(vault, 2, rel), [])
 
 
@@ -239,8 +233,8 @@ def test_links_each_way_never_walk_for_ever(vault):
 	# a user's link of chain form, in a vault whose manifest was lost: V1 forwards to it, and it names V1
 	write_version(vault, 1, {'a': FORWARD})
 	write_version(vault, 2, {'a': Link(f'../{version_name(1)}/a')})
-	assert rv.walk_version(vault, 1, 'a', True)[:2] == ('symlink', at(vault, 2, 'a'))
-	assert rv.walk_version(vault, 2, 'a', True)[:2] == ('symlink', at(vault, 2, 'a'))
+	assert rv.walk_version(vault, 1, 'a')[:2] == ('symlink', at(vault, 2, 'a'))
+	assert rv.walk_version(vault, 2, 'a')[:2] == ('symlink', at(vault, 2, 'a'))
 
 
 def test_a_lost_manifest_reads_forward_links(vault):
@@ -260,12 +254,11 @@ def test_the_layout_is_read_once_a_pass(vault):
 	assert rv.read_vault_layout_for_command(vault)[0] == 'r'
 	path = os.path.join(vault, rv.MANIFEST_FILE_NAME)
 	reading = rv.vault_reading(vault)
-	assert reading.backward is False
+	assert reading == rv.VaultReading(None, None)
 	os.remove(path)
 	assert rv.read_walked(vault, 1, 'a/x', reading).kind == 'file'
-	assert reading.backward is False
 	# a vault that lost its database (and has no staging folder) reads as design R by its forward links since round 0.56
-	assert rv.vault_reading(vault).backward is False
+	assert rv.vault_reading(vault) == rv.VaultReading(None, None)
 
 
 def test_resolve_keeps_its_kinds_on_design_r(vault):
@@ -320,8 +313,8 @@ def read_text(vault, number, rel, reading):
 
 def test_read_walked_reads_the_landing(vault):
 	forward_chain(vault, 1, 3, {'a/x': 'held'})
-	assert read_text(vault, 1, 'a/x', rv.VaultReading(False, None, None)) == 'held'
-	assert read_text(vault, 1, 'nothing', rv.VaultReading(False, None, None)) == 'missing'
+	assert read_text(vault, 1, 'a/x', rv.VaultReading(None, None)) == 'held'
+	assert read_text(vault, 1, 'nothing', rv.VaultReading(None, None)) == 'missing'
 
 
 def test_the_layout_a_pass_reads_is_the_vaults(vault):
@@ -350,7 +343,7 @@ def test_read_walked_walks_again_when_a_followed_link_changed(vault, monkeypatch
 				f.write('new')
 		return walked
 	monkeypatch.setattr(rv, 'walk_version', walking)
-	assert text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading(False, None, None))) == 'old, recorded'
+	assert text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading(None, None))) == 'old, recorded'
 	assert walks == ['old', 'old, recorded']
 
 
@@ -360,7 +353,7 @@ def test_a_missing_entry_waits_for_a_running_backup(vault, capsys):
 	os.rename(at(vault, 1), at(vault, 1) + '.away')
 	fd = lock_backup()
 	got = []
-	reader = threading.Thread(target=lambda: got.append(text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading(False, 'j', None)))))
+	reader = threading.Thread(target=lambda: got.append(text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None)))))
 	reader.start()
 	reader.join(0.3)
 	assert reader.is_alive() and not got
@@ -382,13 +375,13 @@ def test_a_batch_ending_between_the_check_and_the_wait_gives_the_second_walk(vau
 		os.rename(at(vault, 1) + '.away', at(vault, 1))
 		return False
 	monkeypatch.setattr(rv, 'wait_for_backup', ended)
-	assert text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading(False, 'j', None))) == 'held'
+	assert text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None))) == 'held'
 	assert waits == ['j']
 
 
 def test_a_missing_entry_with_no_backup_running_is_missing_at_once(vault):
 	write_version(vault, 1, {'a': 'held'})
-	assert rv.read_walked(vault, 1, 'nothing', rv.VaultReading(False, 'j', None)).kind == 'missing'
+	assert rv.read_walked(vault, 1, 'nothing', rv.VaultReading('j', None)).kind == 'missing'
 
 
 def test_a_link_leading_nowhere_waits_too(vault):
@@ -396,7 +389,7 @@ def test_a_link_leading_nowhere_waits_too(vault):
 	os.rename(at(vault, 2), at(vault, 2) + '.away')
 	fd = lock_backup()
 	got = []
-	reader = threading.Thread(target=lambda: got.append(text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading(False, 'j', None)))))
+	reader = threading.Thread(target=lambda: got.append(text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None)))))
 	reader.start()
 	reader.join(0.3)
 	assert reader.is_alive()
@@ -422,7 +415,7 @@ def test_a_stop_ends_the_wait_for_a_backup(vault):
 	rv.RESTORE_STOP.set()
 	try:
 		with pytest.raises(KeyboardInterrupt):
-			text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading(False, 'j', None)))
+			text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None)))
 	finally:
 		rv.RESTORE_STOP.clear()
 		os.close(fd)
@@ -438,7 +431,7 @@ def test_a_users_link_recorded_between_the_lstat_and_the_readlink_comes_with_its
 			os.rename(os.path.join(held, 'u'), path)
 		return real(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'readlink', readlink)
-	walked = rv.walk_version(vault, 1, 'u', False)
+	walked = rv.walk_version(vault, 1, 'u')
 	assert (walked.kind, walked.path, walked.detail) == ('symlink', at(vault, 1, 'u'), 'elsewhere')
 	assert rv.same_inode(walked.st, os.lstat(at(vault, 1, 'u')))
 
@@ -455,7 +448,7 @@ def test_a_real_batch_vault_walks_as_the_oracle_reads(tmp_path):
 		while pending:
 			rel = pending.pop()
 			place = landing(job.job_vault, name, rel)
-			walked = rv.walk_version(job.job_vault, number, rel, False)
+			walked = rv.walk_version(job.job_vault, number, rel)
 			assert walked.path == os.path.join(job.job_vault, *place), rel
 			checked += 1
 			if walked.kind == 'folder':
@@ -622,9 +615,9 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 		reading = rv.vault_reading(vault)
 		err = capsys.readouterr().err
 		assert 'Note:' not in err and 'Waiting' not in err, err
-		assert reading.backward is False
+		assert reading == rv.VaultReading(None, None)
 		os.rmdir(staging)
-		assert rv.vault_reading(vault).backward is False
+		assert rv.vault_reading(vault) == rv.VaultReading(None, None)
 		with pytest.raises(rv.CommandError) as refused:
 			rv.vault_reading(chained)
 		# the commands' one read, which never waits or prints: no layout and no conversion begun

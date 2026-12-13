@@ -5,14 +5,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### The conversion from 0.54 judges links by their text
 
 - **Kind:** known limitation.
-- **What the operator sees:** until a job's one-time conversion ends, and during it, a symlink of the user's whose
-  text has the shape of a 0.54 chain link (for example `a/U -> ../../V<n-1>--<timestamp>/a/U`) is taken for the
-  vault's own link. It reads, restores and converts as the file it names, not as a link. A vault whose manifest was
-  lost with a hot journal is read the same way and logs a Note; that case is by reading the code, not tested. Once a
-  job is converted, its versions are plain trees and no link is judged by its text.
+- **What the operator sees:** this release no longer converts: it refuses a 0.54 vault, and the refusal's way out runs
+  reverberator 0.55.9, whose one-time conversion this entry describes. Until that conversion ends, and during it, a
+  symlink of the user's whose text has the shape of a 0.54 chain link (for example `a/U -> ../../V<n-1>--<timestamp>/a/U`)
+  is taken for the vault's own link. It reads, restores and converts as the file it names, not as a link. A vault whose
+  manifest was lost with a hot journal is read the same way by 0.55.9 and logs a Note; that case is by reading the code,
+  not tested. Once a job is converted, its versions are plain trees and no link is judged by its text.
 - **Why:** a 0.54 vault holds nothing that tells such a link from the daemon's own. Telling it would need a new
   per-version record for a format that is going away.
-- **Revisit when:** the 0.54 reader goes, a release after 0.55; this entry goes with it.
+- **Revisit when:** the refusal's way out no longer names 0.55.9 (no 0.54 vault is left to convert); this entry goes
+  with it.
 - **Approved:** 2026-10-22, "Leave it (Recommended)"; 2026-11-04, "Accept for the conversion"; 2026-11-06, "Accept
   (Recommended)" for reading a vault before its conversion.
 
@@ -309,8 +311,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** on a vault whose filesystem refuses a hard link, a record is a copy, and that copy holds
-  the only copy of an older version's file (a cut batch's record, or a 0.54 conversion's tree). That file can then read
-  wrong in two ways: it can hold lost bytes with no alert, when another program's sync of the disk saw the copy's write
+  the only copy of an older version's file (a cut batch's record; before round 0.56, a 0.54 conversion's tree too). That
+  file can then read wrong in two ways: it can hold lost bytes with no alert, when another program's sync of the disk saw the copy's write
   error before the next attempt opened its handles; or it can be lost after a VAULT WRITE ERROR on that disk, when the
   batch's own flush of the record copy fails and the retry does not make the record again and replaces the tree's file.
   After a batch cut on such a vault, the next start makes the newest version the one before again by copying back each
@@ -670,24 +672,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A copy lost before the upgrade restores as a broken link
 
 - **Kind:** known limitation.
-- **What the operator sees:** a file whose copy was already lost before the conversion to 0.55 restores from the older
-  versions that held it as a broken link, with no FAILED line, where 0.54 printed FAILED. The conversion logs one
-  error line for each, `<path> of <version> is a chain that leads nowhere (...): its copy was lost before the
-  conversion, so it stays the link`. That line raises no alert: firewatcher's patterns do not match it.
+- **What the operator sees:** a file whose copy was already lost before a vault's conversion from 0.54 restores from the
+  older versions that held it as a broken link, with no FAILED line, where 0.54 printed FAILED. The conversion (0.55.9's,
+  as this release no longer converts) logged one error line for each, `<path> of <version> is a chain that leads nowhere
+  (...): its copy was lost before the conversion, so it stays the link`. That line raises no alert: firewatcher's patterns
+  do not match it.
 - **Why:** keeping the FAILED would mean carrying the 0.54 rule on design R for ever.
 - **Revisit when:** such files are found on a real vault.
 - **Approved:** 2026-11-06, "Accept, log line only (Recommended)".
-
-### The conversion runs on one thread
-
-- **Kind:** known limitation.
-- **What the operator sees:** at a job's first start on 0.55 its backups wait for a one-time conversion that does not
-  fill the machine: 2 min 23 s for five versions of about 93,000 entries on a real SSD with nothing cached, where a loop
-  image with its data cached took half a minute; 3.5 to 5 minutes for four versions of 183,000 files on a loop image on a
-  busier machine; and under 3 s for small jobs.
-- **Why:** it runs once, it is the riskiest step, and its code goes with the 0.54 reader a release later.
-- **Revisit when:** a job with far more entries is converted.
-- **Approved:** 2026-11-06, "Accept (Recommended)".
 
 ### history can name a place a file only passed through
 
@@ -722,10 +714,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A manifest lost after a cut, on a pool
 
 - **Kind:** known limitation.
-- **What the operator sees:** on a pool, if the manifest is lost in the same power cut that left a folder record or a
-  conversion's rename on one disk and not on another, the repair cannot tell a removed entry from a new one. An older
-  version can lose an entry, or part of a version being converted can go with staging, with no error. Two faults at
-  once. Run in the test VM on 2026-12-06 (the pool cut sweep's lost-manifest shape): each of the 4 sampled cuts that
+- **What the operator sees:** on a pool, if the manifest is lost in the same power cut that left a folder record on one
+  disk and not on another, the repair cannot tell a removed entry from a new one. An older version can lose an entry,
+  with no error. Two faults at once. Run in the test VM on 2026-12-06 (the pool cut sweep's lost-manifest shape): each of the 4 sampled cuts that
   fell among a batch's records (of 5 sampled over the batch; the fifth, before the first record, was right) left an
   older version missing entries, or holding forward links that lead nowhere in their place, the same on 0.55.7's daemon.
   And when the database is lost after a backup was cut (a kill or a power loss), a file that backup had just copied in
@@ -1045,7 +1036,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   another way (its text in a file with a marker) would add code, and browsing would show a file where the link was.
   Linux refuses a path past 4,095 bytes on every filesystem, so no version can hold such an entry by its path. A shorter
   temporary name (about 20 bytes) would let entries into folders of 4,041 to about 4,075 bytes, at the price of a second
-  name form that the restore's clean-up of its leftovers and the 0.54 prune reader would read from then on. Before 0.55.2
+  name form that the restore's clean-up of its leftovers would read from then on. Before 0.55.2
   such a link stopped every backup of the job until it was gone, and before 0.55.6 such a path did. An entry is left out
   before its path grows, while every path still fits, so that this release writes no entry into a version past the limit
   (one already past stays, named): keeping it would mean
@@ -1491,25 +1482,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A flush not redone
 
 - **Kind:** deferred.
-- **What the operator sees:** four flushes of the job vault's folder are not done again by the next attempt when they
+- **What the operator sees:** two flushes of the job vault's folder are not done again by the next attempt when they
   fail, as the write they were to make durable stands and the next attempt finds it done: the one after the job vault's
-  file of inner mount points is written (the next commit finds the file holding the set and leaves it), the one after
-  the scan undoes a commit cut off before its list was placed when no committed version is left (current_version removed
-  and the vault database's version forgotten, so the next scan finds no cut-off commit to undo), the one after the
-  0.54 prune's secret is made (a warning, and the secret is used), and the one after a version's change list is placed
-  (a warning: the version is committed, and the next attempt, finding it so, does not flush it again). Such a flush fails on an I/O error, or on a vault on
+  file of inner mount points is written (the next commit finds the file holding the set and leaves it), and the one after
+  a version's change list is placed (a warning: the version is committed, and the next attempt, finding it so, does not
+  flush it again). Round 0.56 removed the other two with the 0.54 code: the 0.54 scan's after it undid a commit cut off
+  before its list was placed, and the one after the 0.54 prune's secret was made. Such a flush fails on an I/O error, or on a vault on
   a mergerfs pool when the pool's own check, which the flush asks first, finds any problem (a disk out of its list, mounted
-  or not, a listed disk not mounted or failed, the pool mounted again during the step), but for the fourth, which raises
-  that problem only for a disk it could not flush. The first fails its attempt and the second its scan, each with the
-  error or the pool's text, and the third and the fourth warn, so each is said; but a power cut soon after, within a disk's
-  writeback or checkpoint interval, can bring back a removed current_version link or the old set of inner mount points
-  (which counts only with the vault database lost too), or lose the secret's name, so a later prune names its temporary
-  files under a new secret and a temporary file a cut-off prune left stays a stray, or hide the new version until the
-  next start ("A power cut right after a backup hides its version until the next start"). Reasoned from the code, not run.
+  or not, a listed disk not mounted or failed, the pool mounted again during the step), but for the second, which raises
+  that problem only for a disk it could not flush. The first fails its attempt with the error or the pool's text, and the
+  second warns, so each is said; but a power cut soon after, within a disk's writeback or checkpoint interval, can bring
+  back the old set of inner mount points (which counts only with the vault database lost too), or hide the new version
+  until the next start ("A power cut right after a backup hides its version until the next start"). Reasoned from the code, not run.
 - **Why:** none is a line to fix: each needs the flush redone where the next attempt finds the write standing, by state
   kept or a flush at every pass. The same as 0.55.8, which did not redo them either; round 0.55.9 made the flush ask the
   pool's own check (spec section 3), which names a disk out where 0.55.8 passed over it.
-- **Revisit when:** the round after 0.55.9: each of the four writes keeps its flush owed until one succeeds, or the
+- **Revisit when:** the round after 0.55.9: each of the two writes keeps its flush owed until one succeeds, or the
   step that finds the write standing flushes the folder once more.
 
 ### A record across a pool's disks under a create policy that keeps paths fails every attempt
@@ -1852,7 +1840,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   that fixes the abort. It takes an operator changing a live pool's option during a backup.
 - **Revisit when:** a vault is put on a path-preserving pool, or a mergerfs release fixes the abort; then each link a
   record makes is compared with its source's inode, as `link_kept()` does, in `link_or_copy()`, the one place every
-  record link goes through, and in the 0.54 layout's own links.
+  record link goes through.
 - **Approved:** chief's decision, 2026-12-07 (Q50 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
 
@@ -2044,8 +2032,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the database's open reads the journal's name through the pool, which the kernel's name cache (mergerfs's
   `cache.entry` and `cache.attr`: the cause is reasoned, the traceback was run) can still show for a second or so; the open does not catch the miss. A catch is one line,
   but the fix belongs with the vault database's open as a whole, which the removal of the 0.54 reader, prune and conversion code
-  (P2 of docs/progress.md; the conversion's second database is in the entry "A disk already out of a pool's list when the daemon first looks is not seen") rewrites.
-- **Revisit when:** the round after 0.55.9, with that removal.
+  (P2 of docs/progress.md, done in round 0.56; the conversion's second database is in the entry "A disk already out of a pool's list when the daemon first looks is not seen") changed: its schema upgrade went, and the journal's touch stayed.
+- **Revisit when:** the round after 0.55.9, after that removal.
 
 ### The first-version line is logged at error level for every new job
 
@@ -2143,21 +2131,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** on a vault on a mergerfs pool, the scan's repairs after a cut (`finish_tree_rename()`,
-  `finish_skeleton_rename()`, `finish_conversion_renames()`, `remove_mixed_names()`) still rename or remove folder names on
-  each disk directly, behind the pool, as on 0.55.8. mergerfs 2.42.0 keeps a node for a folder the kernel looked into once
+  `finish_skeleton_rename()`, `remove_mixed_names()`) still rename or remove folder names on each disk directly, behind the
+  pool, as on 0.55.8. mergerfs 2.42.0 keeps a node for a folder the kernel looked into once
   it is gone from the disks, and a rename through the pool onto that name can abort mergerfs (docs/deps.md): the pool then
   answers every program on it `Transport endpoint is not connected` until it is mounted again, and the attempt fails. The
-  corner reasoned to reach it: a conversion from 0.54 that failed or was killed between its renames with mergerfs still up (a
-  power cut is not one: the pool's next mount holds no such node), then the retry's rename through the pool onto `old` or `n`.
-  Not measured: the release gate's sweep cuts with a power loss, which mounts the pool again. Whether every version reads exact
+  corner reasoned to reach it was a conversion from 0.54 that failed or was killed between its renames with mergerfs still up (a
+  power cut is not one: the pool's next mount holds no such node), then the retry's rename through the pool onto `old` or `n`;
+  round 0.56 removed the conversion (`finish_conversion_renames()` with it), and that corner with it. Not measured: the release gate's sweep cuts with a power loss, which mounts the pool again. Whether every version reads exact
   once such an abort is followed by a new mount was not run either (the gate's runs that met the abort ended in errors before
   the oracle read the vault).
-- **Why:** these repairs read the conversion's and the hand-over's fixed names (`old`, `m`, `n`, `skel-<V>`, the version's) for
+- **Why:** these repairs read the hand-over's fixed names (`skel-<V>`, the version's; 0.55.9's conversion's `old`, `m`, `n` too) for
   their meaning on each disk, as a cut leaves each disk at its own checkpoint, so they act on each disk; they nearly always run
   on a fresh mount after a power cut, and on 2.41.0 and later the scan writes the pool's forget after them. Round 0.55.9's last
   pass made what leaves staging leave through the pool (`empty_staging()`, `prune_version()`: a rename there to a name used
   once, then the removal on each disk), for the gate's failure, the conversion's rename onto `old` right after `old` was
   removed on the disks (its check is the gate's sweep, in the test VM), and left these repairs as 0.55.8 has them; the
-  conversion's code goes with the 0.54 reader.
-- **Revisit when:** the round after 0.55.9: measure the corner with the cut probe's kill variant (a kill with no new mount
-  between the conversion's renames, then the retry) and bucket it; or with the removal of the 0.54 reader.
+  conversion's code went with the 0.54 reader in round 0.56.
+- **Revisit when:** the round after 0.55.9: the repairs left (the conversion's corner went with its code, so its
+  kill-variant measurement is dropped).

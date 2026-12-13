@@ -834,7 +834,6 @@ def test_restore_failure_reasons():
 	version = rv.KeptVersion(3, '/v/job/V3--x', 'V3--x', 0.0, 0, 0, '/v/job/V3--x.nsv')
 	entry = lambda kind, detail='': rv.restore_failure(rv.ResolvedEntry(kind, '/v/job/V3--x/a', detail), version)
 	assert (entry('file'), entry('symlink')) == (None, None)
-	assert entry('dangling', 'V2--y is missing') == 'dangling vault link: V2--y is missing'
 	assert entry('referenced', '/m/a') == 'not held in the vault (referenced backup)'
 	assert entry('unreadable', 'Input/output error') == 'unreadable in the vault: Input/output error'
 	# met while walking a folder: a folder above it became a symlink, or the version went
@@ -1042,14 +1041,14 @@ def test_failures_are_streamed_and_the_summary_repeats_the_first_twenty(capsys):
 	report = rv.RestoreReport()
 	report.target = '/out/proj'
 	for number in range(25):
-		report.fail(f'proj/f{number:02}', 'dangling vault link: x')
+		report.fail(f'proj/f{number:02}', 'unreadable in the vault: x')
 	report.warn('proj/w', 'copied without all of its metadata')
 	assert (report.failed, len(report.failures), report.warned) == (25, rv.RESTORE_SUMMARY_LINES, 1)
 	err = capsys.readouterr().err.split('\n')
-	assert err[:25] == [f'FAILED proj/f{number:02}: dangling vault link: x' for number in range(25)]
+	assert err[:25] == [f'FAILED proj/f{number:02}: unreadable in the vault: x' for number in range(25)]
 	assert err[25] == 'WARNING proj/w: copied without all of its metadata'
 	lines = report.summary().split('\n')
-	assert [line for line in lines if line.startswith('FAILED ')] == [f'FAILED proj/f{number:02}: dangling vault link: x' for number in range(20)]
+	assert [line for line in lines if line.startswith('FAILED ')] == [f'FAILED proj/f{number:02}: unreadable in the vault: x' for number in range(20)]
 	assert '5 more failed: shown above as they happened' in lines
 	assert lines[0] == 'Restored 0 entries (0 B)'
 	# the head, the warning, 20 failures and the count of the rest

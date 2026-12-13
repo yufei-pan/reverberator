@@ -1563,7 +1563,7 @@ def test_a_failed_sync_whose_record_cannot_be_written_leaves_the_claims_record(j
 # the failures no run again can fix: RESTORE_FINAL_KINDS, and a path the target's filesystem refuses as too long (ENAMETOOLONG)
 # at each step of restoring an entry: its copy by cp, its folder, the rename of its copy into place and, as a run again
 # picking up an earlier run's output looks at what is there, a look at it
-FINAL_KINDS = ['dangling', 'referenced', 'too_long', 'folder', 'rename', 'lstat']
+FINAL_KINDS = ['referenced', 'too_long', 'folder', 'rename', 'lstat']
 # the look at what is there is made only by a run picking up an earlier run's output
 FIRST_RUN_KINDS = [kind for kind in FINAL_KINDS if kind != 'lstat']
 # a stop in the hand-over comes between two folders: a folder that cannot be made leaves the target the only one
@@ -1582,14 +1582,6 @@ def a_final_failure(kind, job, monkeypatch):
 		# a referenced backup links the vault entry to the monitored file itself
 		os.symlink(f'{job.monitor}/proj/sub/b.txt', held)
 		return 'proj/sub/b.txt', re.escape('not held in the vault (referenced backup)'), ['a.txt']
-	if kind == 'dangling':
-		resolved_entry = rv.resolved_entry
-
-		def resolving(job_vault, walked, monitor_path):
-			found = resolved_entry(job_vault, walked, monitor_path)
-			return rv.ResolvedEntry('dangling', found.path, 'V0 is missing') if walked.path.endswith('b.txt') else found
-		monkeypatch.setattr(rv, 'resolved_entry', resolving)
-		return 'proj/sub/b.txt', re.escape('dangling vault link: V0 is missing'), ['a.txt']
 	if kind == 'too_long':
 		copy_command = rv.copy_command
 		monkeypatch.setattr(rv, 'copy_command', lambda source, dest: ['sh', '-c', 'echo "cp: cannot create regular file \'$1\': File name too long" >&2; exit 1', 'sh', dest]
@@ -1877,25 +1869,6 @@ def test_a_marker_without_made_never_says_to_remove_the_target(job, tmp_path, ca
 	assert 'made' not in rv.read_restore_marker(target)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', os.path.dirname(target), '--version', '0', '--accept')
 	assert code == rv.EXIT_USAGE and err.endswith(f'{way_out(target, False)}\n')
-
-
-@pytest.mark.unit
-def test_a_dangling_chain_on_a_vault_missing_a_disk_is_not_final(job, tmp_path, capsys, monkeypatch):
-	backed_up(job)
-	out = destination(tmp_path)
-	target = os.path.join(out, 'proj')
-	with monkeypatch.context() as incomplete:
-		# a chain of a 0.54 vault to a file on the missing disk reads as leading nowhere
-		a_final_failure('dangling', job, incomplete)
-		incomplete.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: VAULT_PROBLEM)
-		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	# a run again may find it once the disk is back: the target is held for it
-	assert code == rv.EXIT_COMMAND_FAILED
-	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
-	assert stdout.splitlines()[-1] == f'1 failed. The vault may be incomplete: {VAULT_PROBLEM}. So entries this run did not meet may be missing: run the same restore again once that is fixed, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}. {rv.held_way_out(target, True, 0)}'
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert (code, err) == (0, ''), stdout
-	assert whole(target) and os.path.isfile(os.path.join(target, 'sub', 'b.txt')) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
 def recopy_summary(target, made=True, missing=False):

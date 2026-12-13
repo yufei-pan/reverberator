@@ -1,6 +1,6 @@
 '''
-The writer on a mergerfs pool, and on a filesystem with no RENAME_EXCHANGE (spec section 5, plan S11): the hand-over, each folder record
-and a conversion go by two renames, the tree keeps every entry until its apply phase, and every disk is flushed before a change
+The writer on a mergerfs pool, and on a filesystem with no RENAME_EXCHANGE (spec section 5, plan S11): the hand-over and each folder record
+go by two renames, the tree keeps every entry until its apply phase, and every disk is flushed before a change
 that needs what came before it. Most of it runs with fake_pool. The kill sweep on a real mergerfs of two f2fs images needs
 REVERB_SCRATCH, root, /dev/fuse and mergerfs. A process kill loses nothing written, so every kill must pass; what a power cut does to
 each disk is tests/test_pool_cut.py's.
@@ -37,7 +37,7 @@ pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a 
 
 DEFAULT_KILL_POINTS = 40
 MERGERFS_OPTIONS = ('allow_other,fsname=reverb_pool_writer_test,read-thread-count=-1,func.readdir=cor,passthrough.io=rw,readahead=2048,'
-	# test_prune_power_loss.py's, but for the free space, as an image is smaller than the 4 GiB a branch must have free by default
+	# the release's own, but for the free space, as an image is smaller than the 4 GiB a branch must have free by default
 	'security_capability=false,category.create=pfrd,lazy-umount-mountpoint=true,minfreespace=1M')
 needs_mergerfs = pytest.mark.skipif(not SCRATCH or os.geteuid() != 0 or not shutil.which('mergerfs') or not shutil.which('mkfs.f2fs') or not os.path.exists('/dev/fuse'),
 	reason='needs REVERB_SCRATCH, root, /dev/fuse, mergerfs and mkfs.f2fs')
@@ -1843,15 +1843,12 @@ CHAIN_DEPTH = 12
 CACHED_POOL_OPTIONS = MERGERFS_OPTIONS + ',cache.attr=10,cache.entry=10'
 
 
-def chain_looked_at(top, attribute=False):
-	'''A chain of CHAIN_DEPTH folders under top, made, a file f at its end holding x; each folder down it looked at through the pool, as a batch writing into the version, or a restore reading it, does; with attribute each folder has an extended attribute. The chain's names.'''
+def chain_looked_at(top):
+	'''A chain of CHAIN_DEPTH folders under top, made, a file f at its end holding x; each folder down it looked at through the pool, as a batch writing into the version, or a restore reading it, does. The chain's names.'''
 	chain = [f'd{i}' for i in range(CHAIN_DEPTH)]
 	os.makedirs(os.path.join(top, *chain))
 	with open(os.path.join(top, *chain, 'f'), 'w') as f:
 		f.write('x')
-	if attribute:
-		for depth in range(1, CHAIN_DEPTH + 1):
-			os.setxattr(os.path.join(top, *chain[:depth]), 'user.reverb_test', b'1')
 	for depth in range(1, CHAIN_DEPTH + 1):
 		os.lstat(os.path.join(top, *chain[:depth]))
 	return chain
@@ -1868,11 +1865,11 @@ def logged(monkeypatch):
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('forget_refused', [False, True], ids=['forget', 'no_forget_command'])
-@pytest.mark.parametrize('door', ['prune', 'leftover', 'conversion'])
+@pytest.mark.parametrize('door', ['prune', 'leftover'])
 def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_rename(monkeypatch, door, forget_refused):
-	# FAILS: on 0.55.8 the prune and the conversion, at the rm through the pool of what they renamed into staging (Cannot remove
-	# <vault>/job/.reverberator_staging/<the version's name>, what is left of ..., for now: rm: fts_read failed: No such file or directory;
-	# the conversion's Cannot remove <vault>/job/.reverberator_staging/old for now: the same), the folder left; the leftover passes there,
+	# FAILS: on 0.55.8 the prune, at the rm through the pool of what it renamed into staging (Cannot remove
+	# <vault>/job/.reverberator_staging/<the version's name>, what is left of ..., for now: rm: fts_read failed: No such file or directory),
+	# the folder left (and 0.54's conversion, whose door round 0.56 removed with it); the leftover passes there,
 	# as 0.55.8 removes it by its own name with no rename. In round 0.55.9 before the pool's cache was dropped (3281f15) all three fail so,
 	# the leftover renamed short first (3 runs of 3 a door in the VM, the conversion's with an extended attribute on each folder); after it
 	# (c587acc) all three fail so where mergerfs refuses the forget, as one before 2.41.0 does ([no_forget_command]), and [forget] fails on
@@ -1881,7 +1878,7 @@ def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_ren
 	# while the kernel keeps the old one of each folder the look below reached for the pool's cache time; rm through the pool records that
 	# one on its way down, '..' answers the new one on its way back up, and rm stops. The fix removes a staged name on each disk directly
 	# (remove_staged()), where no cache of the pool's stands between rm and the folders: no line, staging empty through the pool and on each
-	# disk, no forget written. Since round 0.55.9's last pass the leftover and the conversion's old tree are first renamed through the pool to a
+	# disk, no forget written. Since round 0.55.9's last pass the leftover is first renamed through the pool to a
 	# name used once (empty_staging(), as the prune's own rename is), so the rename after the look is through the pool at each door; the rm
 	# then runs on each disk as before (expected to pass, not yet run so). That rename is not asserted here (E3's leftover half and
 	# tests/test_r_scan.py assert it). The caches are held 10 s here, so no flush between the rename and the rm can outlast them: E3 on a pool
@@ -1893,77 +1890,15 @@ def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_ren
 		name = 'V0--2026-12-08_00-00-00_+0000'
 		# the version, or an older release's leftover in staging under the version's own name
 		top = os.path.join(staging if door == 'leftover' else job_vault, name)
-		# the conversion's walk reads each folder after its look, after which the kernel asks the pool again; a folder with an extended
-		# attribute then has its metadata copied by copy_file_meta(), whose stat is a look after the walk: with plain folders the rm
-		# through the pool passed before the fix too (3 runs of 3 in the VM, and on 0.55.8)
-		chain = chain_looked_at(top, attribute=door == 'conversion')
+		chain = chain_looked_at(top)
 		lines = logged(monkeypatch)
 		forgets = forgets_written(monkeypatch, forget_refused)
 		if door == 'prune':
 			rv.prune_version(job_vault, rv.VaultEntry(0, top, None, 0, 0))
 			assert not os.path.lexists(top)
-		elif door == 'leftover':
-			rv.empty_staging(job_vault)
 		else:
-			assert rv.materialize_version(job_vault, name) is True
-			with open(os.path.join(top, *chain, 'f')) as f:
-				assert f.read() == 'x'
+			rv.empty_staging(job_vault)
 		# no line naming staging, as E3 checks, nor one of the step's own that does not
-		assert [line for line in lines if staging in line or 'Cannot remove' in line] == [] and os.listdir(staging) == []
-		assert staging_left_on_disks(staging, pool.vault, pool.branches) == {} and forgets == []
-
-
-@pytest.mark.privileged
-@needs_mergerfs
-def test_two_versions_converted_back_to_back_on_a_pool_leave_staging_empty(monkeypatch):
-	# FAILS on 5913a03 (the test VM, 2026-12-08, 3 runs of 3), at forgets == []: its materialize_version() wrote the pool's forget, which the
-	# per-disk removal does not need. The cached-name part is a pin, which 5913a03 passes: the second conversion renames its version onto old in
-	# staging at once after the first's removal of old. On 618b333 to 886f027 old was removed on the disks behind the pool under its own name,
-	# so mergerfs could still hold a node for it, and that rename through the pool could abort mergerfs (2.42.0, an assertion on its node
-	# table: the release gate's pool cut sweep, 0.4 to 1.6% a shape, about 1% overall, under its 16 workers; never in this test's single run). Since
-	# round 0.55.9's last pass old leaves through the pool first, renamed to a name used once (empty_staging()), so the rename onto old finds
-	# no node (reasoned, not checked here): expected, not yet run, the rename lands, and both trees and staging are as they should be, with no
-	# line and no forget written. Each folder of both
-	# versions has an extended attribute and is looked at first, as the mechanism test's conversion
-	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
-		job_vault = os.path.join(pool.vault, 'job')
-		staging = rv.staging_path(job_vault)
-		os.makedirs(staging)
-		names = ['V0--2026-12-08_00-00-00_+0000', 'V1--2026-12-08_00-00-01_+0000']
-		chains = [chain_looked_at(os.path.join(job_vault, name), attribute=True) for name in names]
-		lines = logged(monkeypatch)
-		forgets = forgets_written(monkeypatch)
-		for name in names:
-			assert rv.materialize_version(job_vault, name) is True
-		for name, chain in zip(names, chains):
-			with open(os.path.join(job_vault, name, *chain, 'f')) as f:
-				assert f.read() == 'x'
-			assert os.getxattr(os.path.join(job_vault, name, *chain), 'user.reverb_test') == b'1'
-		assert [line for line in lines if staging in line or 'Cannot remove' in line] == [] and os.listdir(staging) == []
-		assert staging_left_on_disks(staging, pool.vault, pool.branches) == {} and forgets == []
-
-
-@pytest.mark.privileged
-@needs_mergerfs
-def test_a_conversion_right_after_a_cut_ones_leftover_tree_makes_its_tree_at_that_name(monkeypatch):
-	# FAILS on 5913a03 (the test VM, 2026-12-08, 3 runs of 3), at forgets == []: its materialize_version() wrote the pool's forget. The
-	# cached-name part is a pin, which 5913a03 passes: a cut conversion left its tree, m, in staging, and it was looked at through the pool; the
-	# next conversion renames it through the pool to a name used once and removes it on the disks under that name (empty_staging(),
-	# remove_staged(); on 618b333 to 886f027 it was removed on the disks under m itself), then makes m again through the pool at once: through
-	# the pool m is gone at the rename, so the mkdir meets no name the kernel or mergerfs holds (reasoned, not checked here); expected, not
-	# yet run: the conversion goes through, and staging ends empty, with no line and no forget written
-	with exdev_pool(CACHED_POOL_OPTIONS) as pool:
-		job_vault = os.path.join(pool.vault, 'job')
-		staging = rv.staging_path(job_vault)
-		os.makedirs(staging)
-		name = 'V0--2026-12-08_00-00-00_+0000'
-		chain = chain_looked_at(os.path.join(job_vault, name), attribute=True)
-		chain_looked_at(os.path.join(staging, rv.CONVERTED_NAME))
-		lines = logged(monkeypatch)
-		forgets = forgets_written(monkeypatch)
-		assert rv.materialize_version(job_vault, name) is True
-		with open(os.path.join(job_vault, name, *chain, 'f')) as f:
-			assert f.read() == 'x'
 		assert [line for line in lines if staging in line or 'Cannot remove' in line] == [] and os.listdir(staging) == []
 		assert staging_left_on_disks(staging, pool.vault, pool.branches) == {} and forgets == []
 

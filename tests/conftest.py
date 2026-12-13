@@ -7,18 +7,10 @@ import tempfile
 import threading
 import pytest
 import reverberator as rv
-from tests import harness
 from tests.harness import FakePool, create_job, reverberator_script
 
-# the chain-link ground truth over the whole suite (REVERB_CHAIN_GROUND_TRUTH=0 turns it off), and what each committed version
-# reads around every batch on design R (REVERB_VIEW_GROUND_TRUTH=0)
-pytest_plugins = ['tests.chain_ground_truth', 'tests.version_view_ground_truth', 'tests.legacy054']
-
-# the 0.54 code that stays for a later release: tests/legacy054.py builds their vaults, as the product's writer no longer does
-STILL_054 = {
-	'test_prune_power_loss.py', 'test_prune_threads.py', 'test_vault_chain_hop.py', 'test_vault_chain_hop_oracle.py', 'test_restore_pool.py',
-	'test_chain_links.py',
-}
+# what each committed version reads around every batch on design R (REVERB_VIEW_GROUND_TRUTH=0 turns it off)
+pytest_plugins = ['tests.version_view_ground_truth']
 
 # the real helper and binding, for the tests that run them: isolated_runtime() replaces them for every test. the real
 # syncfs only ever on a scratch image's own mount (tests/scratch_images.py)
@@ -40,24 +32,21 @@ def syncfs_stand_in(fd:int) -> int:
 
 
 @pytest.fixture(autouse=True)
-def restore_runtime_globals(request, tmp_path):
+def restore_runtime_globals(tmp_path):
 	# the isolation below has a monkeypatch of its own: a test's monkeypatch.undo() would otherwise drop it too
 	with pytest.MonkeyPatch.context() as isolation:
-		if request.node.get_closest_marker('on_054') is not None or request.path.name in STILL_054:
-			isolation.setattr(harness, 'LEGACY', request.getfixturevalue('v054'))
 		yield from isolated_runtime(tmp_path, isolation)
 
 
 def isolated_runtime(tmp_path, monkeypatch):
 	old_poll = rv.POLL_WAIT_SECONDS
 	rv.GREEN_LIGHT.set()
-	# a test may write a version's change list again after its moves were read
-	rv.VERSION_MOVES.clear()
-	rv.VERSION_MOVES_WARNED.clear()
-	# a test's aborted prunes must not hold back another's FAILED marker
-	rv.PRUNE_ABORTED.clear()
-	# and a test's warning that pruning has no secret must not hold back another's
-	rv.PRUNE_SALT_MISSING.clear()
+	# 68ffb80's (0.55.9's) 0.54 reader kept a version's moves, aborted prunes and missing-secret warnings across tests: round 0.56 has
+	# none of them, but its new tests also run on 68ffb80's reverberator.py with this conftest (the VM gate's runs on 0.55.9), where
+	# one test's would leak into the next
+	for name in ('VERSION_MOVES', 'VERSION_MOVES_WARNED', 'PRUNE_ABORTED', 'PRUNE_SALT_MISSING'):
+		if hasattr(rv, name):
+			getattr(rv, name).clear()
 	# and a test's vault seen with versions must not make a later scan of a new vault at that path fail
 	rv.VAULTS_WITH_VERSIONS.clear()
 	rv.RESTORE_STOP.clear()
@@ -249,7 +238,6 @@ def run_reverberator(tmp_path, process_env):
 
 
 def pytest_configure(config):
-	config.addinivalue_line('markers', 'on_054: this test is of a vault on 0.54: run_backup() and the vaults it writes are the 0.54 daemon\'s (tests/legacy054.py)')
 	# every process of the suite runs with the open file limit the daemon gives itself at start (soft raised to hard), so no
 	# test depends on whether an earlier one in its worker built the daemon's limits: a 1,500 folder deep tree's rmtree
 	# holds an fd per level, over the 1,024 a login shell starts with (2026-11-09, VM gate, EMFILE). The daemon and restore raise

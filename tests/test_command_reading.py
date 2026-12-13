@@ -4,7 +4,6 @@ from collections import OrderedDict
 import pytest
 import TSVZ
 import reverberator as rv
-from tests import harness
 from tests.harness import seed_monitor, write_rule, rule_row, write_committed_version, run_backup, create_job, event_entry
 
 pytestmark = pytest.mark.unit
@@ -37,18 +36,12 @@ def versions_of(job):
 	return rv.list_versions(job.job_vault)
 
 
-@pytest.fixture(params=['r'])
-def either_layout(request):
-	'''
-	A reader's rule on design R, where a version leads forward. A vault not yet migrated, which led backward (spec 4.3), is refused since
-	round 0.56 (layout_refusal()), and the readers walk forward alone: the branches below for it go with the 0.54 reader.
-	'''
-	return request.param
-
-
 def far_ends(paths):
-	'''The version a reader starts its longest walk at, and the one that holds the real copy.'''
-	return (paths[0], paths[-1]) if harness.LEGACY is None else (paths[-1], paths[0])
+	'''
+	The version a reader starts its longest walk at, and the one that holds the real copy: on design R a version leads forward. A vault
+	0.54 linked backward is refused since round 0.56 (layout_refusal()), and the readers walk forward alone.
+	'''
+	return paths[0], paths[-1]
 
 
 def test_read_only_parse_leaves_the_rule_file_unchanged(job):
@@ -122,7 +115,7 @@ def test_parse_change_list_name():
 	assert rv.parse_change_list_name(f'V3--{T}') is None
 
 
-def test_resolve_follows_chains(job, either_layout):
+def test_resolve_follows_chains(job):
 	start, end = far_ends(three_versions(job))
 	got = rv.resolve_version_entry(job.job_vault, start, 'a/x', job.monitor)
 	assert got.kind == 'file' and got.path == os.path.join(end, 'a/x') and got.path != os.path.join(start, 'a/x')
@@ -134,20 +127,19 @@ def test_resolve_missing_entry(job):
 	assert rv.resolve_version_entry(job.job_vault, paths[2], 'nothing', job.monitor).kind == 'missing'
 
 
-@pytest.mark.chain_ground_truth_allows('refused_chain', reason='V1 is renamed by hand, so the links of V2 name no version')
-def test_resolve_dangling_chain(job, either_layout):
+def test_resolve_a_forward_link_to_a_version_renamed_by_hand_is_missing(job):
 	paths = three_versions(job)
 	os.rename(paths[1], paths[1] + '.gone')
 	got = rv.resolve_version_entry(job.job_vault, far_ends(paths)[0], 'a/x', job.monitor)
 	# a forward link is the daemon's whatever is behind it, so what it led to is simply not there
-	assert got.kind == ('missing' if either_layout == 'r' else 'dangling') and 'V1' in got.detail
+	assert got.kind == 'missing' and 'V1' in got.detail
 
 
-def test_resolve_chain_to_a_pruned_entry_is_dangling(job, either_layout):
+def test_resolve_a_forward_link_to_a_removed_entry_is_missing(job):
 	start, end = far_ends(three_versions(job))
 	os.remove(os.path.join(end, 'a/x'))
 	got = rv.resolve_version_entry(job.job_vault, start, 'a/x', job.monitor)
-	assert got.kind == ('missing' if either_layout == 'r' else 'dangling') and 'a/x' in got.detail
+	assert got.kind == 'missing' and 'a/x' in got.detail
 
 
 def test_resolve_old_absolute_link_to_a_removed_version_is_a_symlink(job):
@@ -161,8 +153,6 @@ def test_resolve_old_absolute_link_to_a_removed_version_is_a_symlink(job):
 	got = rv.resolve_version_entry(job.job_vault, v2, 'a/x', job.monitor)
 	assert got == ('symlink', os.path.join(v2, 'a/x'), text)
 	os.rename(v0, v0 + '.gone')
-	# a command runs in a process of its own, which has not seen V0's folders
-	rv.REAL_VAULT_FOLDERS.clear()
 	got = rv.resolve_version_entry(job.job_vault, v2, 'a/x', job.monitor)
 	assert got == ('symlink', os.path.join(v2, 'a/x'), text)
 
@@ -224,11 +214,11 @@ def test_resolve_through_a_relative_user_folder_symlink_is_missing(job):
 	assert rv.resolve_version_entry(job.job_vault, paths[2], 'a/x', job.monitor).kind == 'file'
 
 
-def test_resolve_unreadable_link(job, monkeypatch, either_layout):
+def test_resolve_unreadable_link(job, monkeypatch):
 	paths = three_versions(job)
 	start = far_ends(paths)[0]
 	# on R the folder a is the link: nothing in it changed
-	link = os.path.join(start, 'a' if either_layout == 'r' else 'a/x')
+	link = os.path.join(start, 'a')
 	real_readlink = os.readlink
 	def refuse(path, *args, **kwargs):
 		if path == link:
@@ -239,7 +229,7 @@ def test_resolve_unreadable_link(job, monkeypatch, either_layout):
 	assert got.kind == 'unreadable' and 'Input/output error' in got.detail
 
 
-def test_resolve_unreadable_folder_on_the_way(job, monkeypatch, either_layout):
+def test_resolve_unreadable_folder_on_the_way(job, monkeypatch):
 	paths = three_versions(job)
 	real_lstat = os.lstat
 	def lstat(path, *args, **kwargs):
@@ -247,7 +237,6 @@ def test_resolve_unreadable_folder_on_the_way(job, monkeypatch, either_layout):
 			raise OSError(errno.EIO, 'Input/output error')
 		return real_lstat(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'lstat', lstat)
-	rv.REAL_VAULT_FOLDERS.clear()
 	assert rv.resolve_version_entry(job.job_vault, far_ends(paths)[0], 'a/x', job.monitor).kind == 'unreadable'
 
 

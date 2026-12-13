@@ -1,7 +1,7 @@
 '''
-A job's first start (spec sections 2.8, 3.1, 4.4 and 7, plan S1 and S2): a new vault is no conversion, a vault on design R that lost its
-manifest gets its layout before any batch, and Keep 1 Complete Backup means what it means on design R. A vault of 0.54, which this
-start converted until round 0.56, is refused there now (tests/test_r_scan.py, spec section 1.1).
+A job's first start (spec sections 2.8, 3.1, 4.4 and 7, plan S1 and S2): a vault on design R that lost its manifest rolls a cut tree
+forward, and Keep 1 Complete Backup means what it means on design R. A vault of 0.54, which this start converted until round 0.56, is
+refused there now, and one that lost its database gets its layout at its next commit (tests/test_r_scan.py, spec sections 1.1 and 1.2).
 
 Each step is observed from inside the start or from an event it sets, never by a sleep: a thread's order is forced, not assumed.
 '''
@@ -11,10 +11,8 @@ import threading
 import pytest
 
 import reverberator as rv
-from tests.harness import create_job, run_backup, seed_monitor, wait_until, write_rule
+from tests.harness import create_job, seed_monitor, wait_until, write_rule
 from tests.test_r_scan import build_base, cut_batch, KEPT, kept_versions_wrong
-from tests.test_migration import expected
-from tests.vault_oracle import check_vault
 from tests.version_view_ground_truth import committed_folders
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')
@@ -62,17 +60,6 @@ def stop(control, *threads):
 		assert not thread.is_alive()
 
 
-def before_the_conversion(monkeypatch, look):
-	'''Run look() as the migration is called, with what it gives kept in the list returned, as an assert on the backuper's thread would only fail its job.'''
-	seen = []
-	real = rv.migrate_job_vault
-	def migrate(*args, **kwargs):
-		seen.append(look())
-		return real(*args, **kwargs)
-	monkeypatch.setattr(rv, 'migrate_job_vault', migrate)
-	return seen
-
-
 def batches(monkeypatch, look=lambda *args, **kwargs: None):
 	'''Run look(backup_entries, **do_backup's keywords) as each do_backup begins, with what it gives kept in the list returned.'''
 	seen = []
@@ -82,19 +69,6 @@ def batches(monkeypatch, look=lambda *args, **kwargs: None):
 		return real(*args, **kwargs)
 	monkeypatch.setattr(rv, 'do_backup', do_backup)
 	return seen
-
-
-@pytest.mark.unit
-def test_a_new_vault_is_no_conversion(tmp_path, monkeypatch):
-	job = create_job(str(tmp_path))
-	os.makedirs(job.job_vault)
-	seed_monitor(job, {'a.txt': 'a'})
-	calls = before_the_conversion(monkeypatch, lambda: None)
-	control = control_of(job)
-	thread = start(job, control)
-	wait_for_committed_count(job, 1)
-	stop(control, thread)
-	assert calls == [] and rv.recorded_layout(job.job_vault)[0] == 'r'
 
 
 @pytest.mark.unit
@@ -128,39 +102,6 @@ def test_keep_one_true_says_nothing(job, run_reverberator):
 	assert 'Keep 1 Complete Backup is False' not in ''.join(proc._out_buf + proc._err_buf)
 
 
-def row_of(job, rel):
-	manifest = rv.VaultManifest(job.job_vault)
-	try:
-		return manifest.lookup(rel)
-	finally:
-		manifest.close()
-
-
-@pytest.mark.unit
-def test_a_lost_manifest_on_r_gets_its_layout_before_any_batch(tmp_path, monkeypatch):
-	# the batch reads links by the manifest's layout (record_dirty_entries(), compare_scopes()): a link of the user's with a chain link's text
-	# must stay the link, which the rows of VaultMoves would not say on a vault still 'converting'
-	job = create_job(str(tmp_path))
-	seed_monitor(job, {'a.txt': 'a'})
-	run_backup(job, keep_n_versions=9)
-	seed_monitor(job, {'a.txt': 'b'})
-	run_backup(job, keep_n_versions=9)
-	versions = committed_versions(job)
-	os.remove(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME))
-	before = expected(job)
-	text = f'../{os.path.basename(versions[0])}/user.lnk'
-	os.symlink(text, os.path.join(job.monitor, 'user.lnk'))
-	layouts = batches(monkeypatch, lambda *args, **kwargs: rv.recorded_layout(job.job_vault)[0])
-	control = control_of(job)
-	thread = start(job, control)
-	wait_for_committed_count(job, 3)
-	stop(control, thread)
-	assert layouts[0] == 'r'
-	assert check_vault(job.job_vault, {**before, 2: expected(job)[2]}, set()) == []
-	assert row_of(job, 'user.lnk').kind == 'l' and row_of(job, 'user.lnk').link == text
-	assert os.readlink(os.path.join(committed_versions(job)[-1], 'user.lnk')) == text
-
-
 @pytest.mark.unit
 def test_a_lost_manifest_with_a_cut_tree_rolls_forward_after_the_start(tmp_path, monkeypatch):
 	job = create_job(str(tmp_path))
@@ -172,5 +113,7 @@ def test_a_lost_manifest_with_a_cut_tree_rolls_forward_after_the_start(tmp_path,
 	thread = start(job, control, **KEPT)
 	wait_for_committed_count(job, len(wanted) + 1)
 	stop(control, thread)
-	assert seen[0] == (tree, 'r')
+	# the layout a lost database lacks is written at the next commit since round 0.56 (spec 1.2): the batch starts with none recorded
+	assert seen[0] == (tree, None)
 	assert kept_versions_wrong(job, wanted) == []
+	assert rv.recorded_layout(job.job_vault)[0] == 'r'

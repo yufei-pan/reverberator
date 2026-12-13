@@ -14,9 +14,8 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
 from tests.crash_child import failing_copy_command
-from tests.harness import create_job, event_entry, run_backup
-from tests.test_migration import long_rel, put_long
-from tests.test_r_scan import not_on_r
+from tests.harness import create_job, event_entry, long_rel, put_long, run_backup
+from tests.test_r_scan import hand_made_054, not_on_r
 from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, version_number
 
 pytestmark = pytest.mark.unit
@@ -226,7 +225,7 @@ def test_a_new_vault_is_r(tmp_path):
 	run_backup(job)
 	assert os.path.isdir(os.path.join(job.job_vault, rv.STAGING_NAME))
 	manifest = rv.VaultManifest(job.job_vault)
-	assert manifest.layout() == 'r' and rv.vault_layout(job.job_vault, manifest) == 'r'
+	assert manifest.layout() == 'r'
 	manifest.close()
 	assert os.path.islink(os.path.join(job.job_vault, folder_of(job, 1), 'a')) is False
 	assert view_truth.TOTALS is not None
@@ -259,8 +258,8 @@ def test_a_lost_manifest_on_r_lists_the_tree_before_the_hand_over(r_job):
 	run_backup(r_job, **{**OPTIONS, **KEPT})
 	assert check_vault(r_job.job_vault, expected, set()) == []
 	manifest = rv.VaultManifest(r_job.job_vault)
-	# the layout comes back through the migration's sizes pass (plan S1), never a batch
-	assert manifest.layout() is None and manifest.lookup('b/y.txt') is not None
+	# the layout a lost database lacks is written by the batch's commit since round 0.56 (spec 1.2), as no conversion sets it
+	assert manifest.layout() == 'r' and manifest.lookup('b/y.txt') is not None
 	manifest.close()
 
 
@@ -684,15 +683,12 @@ def test_a_paused_inner_mount_keeps_its_last_backed_up_contents_in_the_newest_ve
 	assert check_vault(r_job.job_vault, {0: before, 1: after, 2: third}, set(), folder_times=False) == []
 
 
-@pytest.mark.chain_ground_truth_allows('blind_spot', reason='the user link is made with the text of a chain link to the version before on purpose')
 def test_the_attributes_of_a_users_link_go_on_the_link_itself_in_the_tree(r_job, monkeypatch):
 	# Only Sync Attributes: a file's attributes go on the end of its chain, and in the tree of design R there is no chain: a link is a user's,
 	# also one whose text has the form of 0.54's chain link to the version before the one being made (../<that version>/<its own path>). To have
-	# the name of a version before it is made, every version folder gets the same time in its name; the plugin reads that link as a daemon
-	# link to nowhere, and no oracle can tell them apart, so the vault is looked at by hand
+	# the name of a version before it is made, every version folder gets the same time in its name; the vault is looked at by hand
 	monkeypatch.setattr(rv, 'VAULT_TIMESTAMP_FORMAT', '2030-01-01_00-00-00_-0800')
 	rv.is_version_folder_name.cache_clear()
-	rv.is_previous_version_name.cache_clear()
 	try:
 		build_base(r_job, only_sync_attributes=True, **KEPT)
 		link = at(r_job.monitor, 'ulink')
@@ -701,19 +697,13 @@ def test_the_attributes_of_a_users_link_go_on_the_link_itself_in_the_tree(r_job,
 		backup_events(r_job, [(False, 'create', 'ulink', None)], only_sync_attributes=True, **KEPT)
 		os.chown(link, 1234, 1235, follow_symlinks=False)
 		os.utime(link, ns=(5 * 10 ** 18, 5 * 10 ** 18), follow_symlinks=False)
-		# no chain is followed from a link of the tree
-		followed = []
-		real = rv.vault_chain_hop
-		monkeypatch.setattr(rv, 'vault_chain_hop', lambda job_vault, link_path, *args: followed.append(link_path) or real(job_vault, link_path, *args))
 		backup_events(r_job, [(False, 'attrib', 'ulink', None)], only_sync_attributes=True, **KEPT)
-		assert [path for path in followed if path.endswith('/ulink')] == []
 		path = os.path.join(r_job.job_vault, folder_of(r_job, 4), 'ulink')
 		st = os.lstat(path)
 		assert (stat.S_ISLNK(st.st_mode), st.st_uid, st.st_gid, st.st_mtime_ns, os.readlink(path)) == (True, 1234, 1235, 5 * 10 ** 18, text)
 	finally:
 		take_wrong()
 		rv.is_version_folder_name.cache_clear()
-		rv.is_previous_version_name.cache_clear()
 
 
 def test_a_users_link_with_the_text_of_a_daemon_link_is_no_daemon_link_in_the_newest_version(r_job):
@@ -746,22 +736,18 @@ def test_a_tree_of_the_users_own_vault_is_backed_up_as_it_is(r_job, capsys):
 	assert os.readlink(os.path.join(rv.list_versions(r_job.job_vault)[-1].path, f'inner/job/V1--{stamp}/a/x')) == text
 
 
-def test_a_054_vault_gets_no_batch_and_the_plugin_reads_nothing_of_it(tmp_path, monkeypatch, v054):
+def test_a_054_vault_gets_no_batch_and_the_plugin_reads_nothing_of_it(tmp_path, monkeypatch):
 	# one that showed only after the attempt's scan: since round 0.56 do_backup()'s own open of the database refuses it first, with the
-	# refusal's text (spec 1.1). Two versions of 0.54.1, so V1 holds a chain link back to V0's a
+	# refusal's text (spec 1.1). Two versions of 0.54.1, made by hand (tests/test_r_scan.py), so V1 holds a chain link back to V0's a/x
 	job = create_job(str(tmp_path))
-	put_text(job.monitor, 'a', 'a')
-	v054.backup(job)
-	put_text(job.monitor, 'b', 'b')
-	v054.backup(job)
+	rel, v1 = hand_made_054(job)
 	read = []
 	monkeypatch.setattr(view_truth, 'read_view', lambda *args: read.append(args))
 	put_text(job.monitor, 'a', 'c')
 	before = sorted(os.listdir(job.job_vault))
-	v1 = next(name for name in before if name.startswith('V1--') and os.path.isdir(os.path.join(job.job_vault, name)))
 	with pytest.raises(rv.VaultScanError) as refused:
 		run_backup(job)
-	assert refused.value.reason == not_on_r(job.job_vault, 'a', v1)
+	assert refused.value.reason == not_on_r(job.job_vault, rel, v1)
 	assert read == [] and sorted(os.listdir(job.job_vault)) == before
 
 

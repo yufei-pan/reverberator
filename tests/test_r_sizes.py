@@ -789,10 +789,10 @@ def test_a_prune_waits_for_a_history_command(r_job, run, monkeypatch, tmp_path):
 
 
 def test_a_prune_on_r_needs_no_secret(r_job, run):
-	# the 0.54 prune's secret for its temps: design R has no temps, and the migration removes the file
+	# the 0.54 prune's secret for its temps, in its file of that name: design R has no temps, and round 0.56 has no code that writes it
 	one = run()
 	one.base()
 	put_text(r_job.monitor, 'top.txt', 'again')
 	one.events([(False, 'modify', 'top.txt', None)])
 	assert sorted(folders_of(r_job)) == [1, 2, 3]
-	assert not os.path.lexists(os.path.join(r_job.job_vault, rv.PRUNE_SALT_FILE_NAME))
+	assert not os.path.lexists(os.path.join(r_job.job_vault, '.reverberator_prune_salt'))

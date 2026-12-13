@@ -115,7 +115,7 @@ def landing(walked) -> tuple:
 def wrong_reads(vault, offset, monkeypatch) -> list:
 	'''The walks of versions 1 and 2 that land elsewhere than in the quiet vault, whose walks the oracle checks first, the batch started offset changes before the first.'''
 	restore(vault)
-	reading = rv.VaultReading(False, None, None)
+	reading = rv.VaultReading(None, None)
 	wrong = []
 	wanted = {}
 	for number in (1, 2):
@@ -123,7 +123,7 @@ def wrong_reads(vault, offset, monkeypatch) -> list:
 			if want.kind not in ('f', 'l'):
 				continue
 			walked = rv.read_walked(vault.job.job_vault, number, rel, reading)
-			got = None if walked.kind in ('missing', 'dangling') else entry_view(walked.path)
+			got = None if walked.kind == 'missing' else entry_view(walked.path)
 			if want.kind == 'l':
 				# a link's own time and owner are not what a version promises
 				same = got is not None and (got.kind, got.data) == (want.kind, want.data)
@@ -165,7 +165,7 @@ HISTORY_PATHS = (('a/x.txt', False), ('b/y.txt', False), ('a/sub/m.txt', False),
 
 
 def history_of(vault, listed) -> dict:
-	reading = rv.VaultReading(False, None, None)
+	reading = rv.VaultReading(None, None)
 	return {rel: [(row.version.number, row.event, row.size, row.source) for row in rv.path_history(vault.job.job_vault, listed, vault.job.monitor, rel, folder, reading=reading)]
 		for rel, folder in HISTORY_PATHS}
 

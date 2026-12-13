@@ -258,29 +258,9 @@ def two_versions(job):
 	return v0, v1
 
 
-def two_versions_054(job, v054):
-	'''The vault two_versions() leaves as 0.54 had it, for the prune of a 0.54 vault: V1's a.txt and D/x.txt link into V0. Their folders.'''
-	def create(monitor):
-		seed_monitor(job, {'b.txt': 'b'})
-		return [(False, 'create', 'b.txt', None)]
-	v054.build(job, [lambda monitor: seed_monitor(job, {'a.txt': 'a', 'D/x.txt': 'x'}), create])
-	v0, v1 = version_folder(job, 0), version_folder(job, 1)
-	assert os.path.islink(os.path.join(v1, 'a.txt'))
-	return v0, v1
-
-
 def lists_of(job, folder):
 	name = os.path.basename(folder)
 	return [entry for entry in os.listdir(job.job_vault) if entry.startswith(name + '--') and entry.endswith(rv.CONTENT_FILE_EXTENSION_NAME)]
-
-
-def prune_finishes(job, v0, v1):
-	'''A prune with every disk there removes V0 whole, its copies now V1's.'''
-	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1]
-	rv.decrement_stepper(rv.get_vault_info(job.job_vault).vault_info_dict, 'job', job.monitor)
-	assert not os.path.lexists(v0) and lists_of(job, v0) == []
-	assert open(os.path.join(v1, 'a.txt')).read() == 'a' and not os.path.islink(os.path.join(v1, 'a.txt'))
-	assert open(os.path.join(v1, 'D/x.txt')).read() == 'x'
 
 
 def test_the_scan_names_the_disk_when_a_drop_hid_a_change_list(job, fake_pool, tmp_path, monkeypatch, capsys):
@@ -795,31 +775,6 @@ def test_an_accepted_restore_with_a_disk_out_of_the_list_says_the_vault_may_be_i
 	assert lines[-1] == (f'The vault may be incomplete: {problem}. So entries no run of this restore met may be missing from {target}: once that '
 		'is fixed, restore into another folder to get them')
 	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and not os.path.lexists(os.path.join(target, 'sub', 'b.txt'))
-
-
-def test_a_dangling_chain_with_a_disk_out_keeps_the_marker(job, fake_pool, monkeypatch, tmp_path, capsys):
-	# FAILS: 0.55.8, which reads no file, takes the dangling entry for final and removes the marker; c23c9c6 keeps it (Task 17's
-	# vault_incomplete retries the chain) but its last line is the failed count's ("1 failed: run the same restore again to retry them,
-	# ...") with no word of the vault. The dangle through tests/test_restore_sync.py's a_final_failure('dangling') (a stand-in
-	# resolved_entry(); FakePool routes no files, so a disk out cannot make a chain dangle in the container), b out: exit 1, the marker
-	# kept, the target private, the held line led by the count. b listed again, the run again finds the chain whole and finishes
-	b, problem = b_out_of_the_list(job, fake_pool, monkeypatch)
-	out = destination(tmp_path)
-	target = os.path.join(out, 'proj')
-	with monkeypatch.context() as dangling:
-		rel, reason, _ = a_final_failure('dangling', job, dangling)
-		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert code == rv.EXIT_COMMAND_FAILED, (stdout, err)
-	failed = [line for line in stdout.splitlines() if line.startswith('FAILED')]
-	assert len(failed) == 1 and re.fullmatch(f'FAILED {rel}: ' + reason, failed[0])
-	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and marker_synced(target)
-	assert stat.S_IMODE(os.lstat(target).st_mode) == 0o700
-	assert stdout.splitlines()[-1] == held_line(problem, target, failed=1)
-	fake_pool.come_back(job.vault, b)
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert (code, err) == (0, ''), stdout
-	assert whole(target) and os.path.isfile(os.path.join(target, 'sub', 'b.txt'))
-	assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
 def test_a_held_folder_restore_with_failed_entries_leads_with_their_count(job, fake_pool, monkeypatch, tmp_path, capsys):

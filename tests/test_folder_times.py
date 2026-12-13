@@ -2,15 +2,14 @@
 Round 18: every version's folders keep the monitored folders' own times, mode, owner and extended attributes as of
 that version's batch, set after the last write into them: the referenced copy sets them once its links are made, the
 complete copy once its copies are in place, the replay and its verification once they are done (each folder they wrote
-into gets the monitored folder's times, each they made or synced all of its metadata), and a prune gives each folder of
-the next version it wrote into its times back. A restore then gives each folder its own times.
+into gets the monitored folder's times, each they made or synced all of its metadata). A restore then gives each folder its own
+times.
 
 The oracle runs random batches (creates, deletes, renames, folder moves, chmod, chown, touch and xattrs of folders) as
 the watcher reports them, with their verification as the daemon runs a batch, and full comparisons (which compare
 folders' mtimes, so they find a folder whose times alone moved), keeping a few versions so prunes run: after each backup
 every kept version's folders, its own top folder among them, are as the monitored ones were at its batch.
 '''
-import errno
 import os
 import random
 import shutil
@@ -266,70 +265,6 @@ def test_a_restored_folder_gets_its_own_times_back(tmp_path, capsys):
 	assert [os.lstat(os.path.join(out, 'd', rel)).st_mtime_ns for rel in ('', 'e')] == [OLD, OLD]
 
 
-def three_versions(tmp_path):
-	'''V0 to V2 with folders at old times, V1 and V2 each changing keep: V1's other files are chain links into V0.'''
-	job = create_job(str(tmp_path))
-	seed_monitor(job, {'a': 'a', 'D/b': 'b', 'D/E/c': 'c', 'F/d': 'd', 'keep': 'k'})
-	for rel in ('D/E', 'D', 'F'):
-		os.utime(os.path.join(job.monitor, rel), ns=(OLD, OLD + 7))
-	run_backup(job)
-	for i in (1, 2):
-		with open(os.path.join(job.monitor, 'keep'), 'w') as f:
-			f.write(f'v{i}')
-		run_backup(job, OrderedDict([event_entry(job, 'keep', 'modify')]))
-	return job
-
-
-@pytest.mark.on_054
-def test_a_prune_leaves_the_next_versions_folder_times(tmp_path):
-	job = three_versions(tmp_path)
-	v1 = committed_versions(job)[1]
-	before = folders_of(v1)
-	assert before['D'][0] == OLD + 7
-	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	rv.decrement_stepper(info, job.job_name, job.monitor, prune_salt=b's' * 16)
-	assert list(info) == [1, 2]
-	assert not os.path.islink(os.path.join(v1, 'D/E/c'))
-	assert folders_of(v1) == before
-
-
-@pytest.mark.on_054
-def test_a_prune_that_moves_its_copies_leaves_the_folder_times(tmp_path, monkeypatch):
-	# a filesystem without hard links: each copy is moved in place of its link
-	job = three_versions(tmp_path)
-	v1 = committed_versions(job)[1]
-	before = folders_of(v1)
-	def no_link(*args, **kwargs):
-		raise OSError(errno.EXDEV, 'no hard links')
-	monkeypatch.setattr(os, 'link', no_link)
-	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	rv.decrement_stepper(info, job.job_name, job.monitor, prune_salt=b's' * 16)
-	assert list(info) == [1, 2]
-	assert not os.path.islink(os.path.join(v1, 'D/E/c'))
-	assert folders_of(v1) == before
-
-
-@pytest.mark.on_054
-def test_the_cut_repair_leaves_the_next_versions_folder_times(tmp_path, monkeypatch):
-	job = three_versions(tmp_path)
-	monkeypatch.setattr(rv.PoolGuard, 'covers', lambda self, path: True)
-	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: [])
-	v0, v1 = committed_versions(job)[:2]
-	before = folders_of(v1)
-	# the cut: the marker names V0, and V1 lost its links D/b and D/E/c on a disk that came back without them; the
-	# folders' times as they were
-	rv.write_prune_marker(job.job_vault, os.path.basename(v0))
-	for rel in ('D/b', 'D/E/c'):
-		os.remove(os.path.join(v1, rel))
-	for rel, held in before.items():
-		os.utime(os.path.join(v1, rel), ns=(held[0], held[0]))
-	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	rv.decrement_stepper(info, job.job_name, job.monitor, prune_salt=b's' * 16)
-	assert list(info) == [1, 2]
-	assert open(os.path.join(v1, 'D/E/c')).read() == 'c'
-	assert folders_of(v1) == before
-
-
 def test_a_folder_whose_metadata_the_copy_could_not_take_gets_the_monitored_ones(tmp_path, monkeypatch):
 	# the healing check: the referenced copy fails to copy D's metadata from V0; the batch's end copies the monitored D's
 	job = create_job(str(tmp_path))
@@ -429,23 +364,6 @@ def test_copy_new_folder_meta_never_follows_a_link_in_the_folders_place(tmp_path
 	os.symlink(target, link)
 	rv.copy_new_folder_meta(str(source), str(link), os.lstat(source), [])
 	assert stat.S_IMODE(os.lstat(target).st_mode) == 0o755 and os.lstat(target).st_mtime_ns != OLD
-
-
-@pytest.mark.on_054
-def test_a_prune_that_fails_mid_walk_gives_the_folder_times_back(tmp_path, monkeypatch):
-	job = three_versions(tmp_path)
-	v1 = committed_versions(job)[1]
-	before = folders_of(v1)
-	real = rv.in_row_order
-	def walk_then_fail(pool, rows, work, handled, stop, check=None, alone=None):
-		real(pool, rows, work, handled, stop, check, alone)
-		raise RuntimeError('cut')
-	monkeypatch.setattr(rv, 'in_row_order', walk_then_fail)
-	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	with pytest.raises(RuntimeError):
-		rv.decrement_stepper(info, job.job_name, job.monitor, prune_salt=b's' * 16)
-	assert not os.path.islink(os.path.join(v1, 'D/E/c'))
-	assert folders_of(v1) == before
 
 
 def test_a_full_comparison_gives_a_folder_whose_mtime_alone_moved_its_times(tmp_path, monkeypatch):

@@ -20,13 +20,8 @@ from tests.test_r_scan import Listed, no_change_list
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture(autouse=True)
-def _fresh_folders():
-	rv.REAL_VAULT_FOLDERS.clear()
-
-
 def three_versions(tmp_path):
-	'''V0 holding D/secret and keep, then V1 and V2, each modifying keep. On design R V0 and V1 forward D/secret to V2's; on 0.54 V1's D/secret links to V0's, V2's to V1's.'''
+	'''V0 holding D/secret and keep, then V1 and V2, each modifying keep: V0 and V1 forward D/secret to V2's.'''
 	job = create_job(str(tmp_path))
 	def seed(monitor):
 		seed_monitor(job, {'D/secret': 'secret', 'keep': 'k'})
@@ -205,7 +200,6 @@ def renamed(job, number, change):
 	return folder, change_list
 
 
-@pytest.mark.chain_ground_truth_allows('refused_chain', reason='V1 is renamed by hand, so the links of V2 name no version')
 def test_a_version_number_that_is_not_ascii_digits_fails_the_scan(tmp_path, monkeypatch):
 	# haiku9 p1: isdigit() takes V², int() then raised outside the inner try: the scan returned V0 and V2, and a backup
 	# keeping 2 removed V0, whose copy V²'s and V2's D/secret named
@@ -227,7 +221,6 @@ def test_a_folder_whose_number_is_not_ascii_digits_and_has_no_change_list_is_lef
 	assert list(info.vault_info_dict) == [0, 1, 2] and os.path.isdir(odd)
 
 
-@pytest.mark.chain_ground_truth_allows('refused_chain', reason='V1 is renamed by hand, so the links of V2 name no version')
 @pytest.mark.parametrize('first', ['change_list', 'folder'])
 @pytest.mark.parametrize('bad', ['non_utf8', 'unparsable'])
 def test_a_timestamp_that_does_not_parse_fails_the_scan_in_either_order(tmp_path, monkeypatch, first, bad):
@@ -413,15 +406,6 @@ def test_a_skeleton_that_rm_cannot_remove_names_rms_message_on_every_attempt(tmp
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2] and not os.path.exists(skeleton)
 
 
-@pytest.mark.on_054
-def test_the_scans_leave_the_pruning_secret_alone(tmp_path):
-	job = three_versions(tmp_path)
-	salt = rv.vault_prune_salt(job.job_vault, job.job_name)
-	path = os.path.join(job.job_vault, rv.PRUNE_SALT_FILE_NAME)
-	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
-	assert open(path, 'rb').read() == salt
-
-
 def test_a_failed_scan_logs_a_failed_marker_and_the_next_attempt_backs_up(tmp_path, monkeypatch, poll_fast, capsys):
 	# the job's backup does not run on a scan that failed: its attempt fails with the job's FAILED marker, the daemon
 	# goes on, and the next attempt scans again
@@ -516,9 +500,9 @@ class Killed(BaseException):
 	pass
 
 
-@pytest.mark.on_054
 def test_a_removal_cut_short_between_folder_and_list_leaves_a_list_the_scan_deletes(tmp_path, monkeypatch):
-	# the prune removes the folder first: killed before its change list goes, it leaves a stale list below the oldest
+	# the prune removes the folder first: killed before its change list goes, it leaves a stale list below the oldest. On design R since
+	# round 0.56: the prune renames the folder into staging and removes it there (prune_version())
 	job = three_versions(tmp_path)
 	v0 = version(job, 0)
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
@@ -529,7 +513,7 @@ def test_a_removal_cut_short_between_folder_and_list_leaves_a_list_the_scan_dele
 		return real_remove(path, *args, **kwargs)
 	monkeypatch.setattr(rv.os, 'remove', remove)
 	with pytest.raises(Killed):
-		rv.decrement_stepper(info, job.job_name, job.monitor)
+		rv.prune_oldest(info, job.job_name, job.monitor, on_tree=True)
 	monkeypatch.undo()
 	assert not os.path.exists(v0.path) and len(lists_of(job, v0)) == 1
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [1, 2] and lists_of(job, v0) == []
@@ -637,26 +621,14 @@ def strays_beside(job, kept):
 	return made
 
 
-@pytest.mark.on_054
-@pytest.mark.parametrize('how', ['whole', 'cut_short'])
-def test_the_prune_removes_only_the_versions_own_folder_and_list(tmp_path, monkeypatch, how):
-	# haiku10 O9, O10: the prune's glob of V0's path and * took V0--<ts>.stray and V0--<ts>-extra/ with it
+def test_the_prune_removes_only_the_versions_own_folder_and_list(tmp_path):
+	# haiku10 O9, O10: the prune's glob of V0's path and * took V0--<ts>.stray and V0--<ts>-extra/ with it. On design R since round 0.56
+	# (prune_version(): the folder renamed by its own name, its list found by change_list_names()); 0.54's cut-short case went with its prune
 	job = three_versions(tmp_path)
 	v0 = version(job, 0)
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
 	made = strays_beside(job, v0)
-	if how == 'cut_short':
-		real_run = rv.multiCMD.run_command
-		def run(command, *args, **kwargs):
-			if command[0] == 'rm':
-				shutil.rmtree(v0.path)
-				return 1
-			return real_run(command, *args, **kwargs)
-		monkeypatch.setattr(rv.multiCMD, 'run_command', run)
-		rv.decrement_stepper(info, job.job_name, job.monitor)
-		monkeypatch.undo()
-		assert not os.path.exists(v0.path) and len(lists_of(job, v0)) == 1
-	rv.decrement_stepper(info, job.job_name, job.monitor)
+	rv.prune_oldest(info, job.job_name, job.monitor, on_tree=True)
 	assert list(info) == [1, 2] and not os.path.exists(v0.path) and lists_of(job, v0) == []
 	assert all(os.path.lexists(path) for path in made), made
 	assert os.path.isdir(os.path.join(made[1], 'inside'))
@@ -691,7 +663,6 @@ def test_a_new_vault_still_starts_at_v0(tmp_path):
 
 # --- Task 2b fix round 1b ---
 
-@pytest.mark.chain_ground_truth_allows('refused_chain', reason='V2 is removed by hand, so the links of V3 name no version')
 def test_a_gap_in_the_committed_versions_fails_the_scan(tmp_path):
 	# a version deleted by hand, or a listing that left one out without an error: pruning past the gap would take the
 	# version after it for the next one, and the missing version's links into the oldest would be broken when it is back
@@ -710,11 +681,11 @@ def test_a_gap_in_the_committed_versions_fails_the_scan(tmp_path):
 	assert os.path.isdir(v0.path) and os.path.isfile(v0.change_list)
 
 
-@pytest.mark.on_054
 def test_versions_made_and_pruned_stay_contiguous(tmp_path, monkeypatch):
-	# a failed attempt's number is taken again once its folder goes, and a prune takes only the oldest
+	# a failed attempt's number is taken again once its folder goes, and a prune takes only the oldest. On design R since round 0.56: the
+	# failed attempt's folder is a hand-over's empty skeleton (a tree holding entries is rolled forward instead)
 	job = three_versions(tmp_path)
-	leftover = write_incomplete_version(job, 3, {'x': 'y'})
+	leftover = write_incomplete_version(job, 3, {})
 	with open(os.path.join(job.monitor, 'keep'), 'w') as f:
 		f.write('v3')
 	run_backup(job, OrderedDict([event_entry(job, 'keep', 'modify')]), keep_n_versions=3)
@@ -746,7 +717,6 @@ def test_a_vault_that_shows_no_version_after_its_versions_were_seen_fails_the_sc
 	assert_nothing_done(job, before, backup_keeping_two(job))
 
 
-@pytest.mark.on_054
 def test_a_fresh_daemon_starts_an_empty_vault_at_v0(tmp_path):
 	job = three_versions(tmp_path)
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
@@ -903,7 +873,7 @@ def test_the_newest_list_renamed_by_hand_keeps_its_version(tmp_path):
 def prune_keeping_v0_stale_list(job):
 	'''V0 removed by a prune, then a change list named for it put back: a stale list below the oldest.'''
 	v0 = version(job, 0)
-	rv.decrement_stepper(rv.get_vault_info(job.job_vault).vault_info_dict, job.job_name, job.monitor)
+	rv.prune_oldest(rv.get_vault_info(job.job_vault).vault_info_dict, job.job_name, job.monitor, on_tree=True)
 	assert not os.path.exists(v0.path)
 	stale = rv.change_list_path(v0.path, 4096, 1)
 	open(stale, 'w').close()
@@ -924,58 +894,6 @@ def test_a_stale_list_not_below_the_oldest_fails_the_scan(tmp_path, number):
 	before = vault_names(job)
 	assert_refused_everywhere(job, before)
 	assert os.path.isfile(stale)
-
-
-@pytest.mark.on_054
-def test_an_rm_failure_inside_the_oldest_keeps_its_lists_and_the_next_prune_finishes(tmp_path, monkeypatch):
-	# the folder goes first, its lists only once it is gone: a removal cut short leaves the version committed
-	job = three_versions(tmp_path)
-	v0 = version(job, 0)
-	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	real_run = rv.multiCMD.run_command
-	def run(command, *args, **kwargs):
-		if command[0] == 'rm':
-			# rm got through the change lists it was given, and part of the folder
-			for path in command[2:]:
-				if path.endswith(rv.CONTENT_FILE_EXTENSION_NAME):
-					os.remove(path)
-				elif os.path.isdir(path):
-					os.remove(os.path.join(path, 'keep'))
-			return 1
-		return real_run(command, *args, **kwargs)
-	monkeypatch.setattr(rv.multiCMD, 'run_command', run)
-	rv.decrement_stepper(info, job.job_name, job.monitor)
-	monkeypatch.undo()
-	assert list(info) == [0, 1, 2] and os.path.isdir(v0.path) and len(lists_of(job, v0)) == 1
-	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
-	rv.decrement_stepper(info, job.job_name, job.monitor)
-	assert list(info) == [1, 2] and not os.path.exists(v0.path) and lists_of(job, v0) == []
-	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [1, 2]
-	for kept in rv.list_versions(job.job_vault):
-		assert open(os.path.join(kept.path, 'D/secret')).read() == 'secret', kept.name
-
-
-@pytest.mark.on_054
-def test_one_enoent_on_the_oldest_while_it_is_listed_keeps_it(tmp_path, monkeypatch, capsys):
-	# review11 p4: the cut-short branch trusted one ENOENT and rm -rf'd what the listing showed of V0, unmaterialised
-	job = three_versions(tmp_path)
-	v0, v1 = version(job, 0), version(job, 1)
-	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	real_lstat = os.lstat
-	once = []
-	def lstat(path, *args, **kwargs):
-		# the prune's own look at V0, once
-		if not once and os.path.abspath(os.fspath(path)) == v0.path and sys._getframe(1).f_code.co_name == 'decrement_stepper':
-			once.append(path)
-			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
-		return real_lstat(path, *args, **kwargs)
-	monkeypatch.setattr(rv.os, 'lstat', lstat)
-	capsys.readouterr()
-	assert rv.decrement_stepper(info, job.job_name, job.monitor) == (0, 0)
-	monkeypatch.undo()
-	assert once and list(info) == [0, 1, 2] and os.path.isdir(v0.path) and os.path.isfile(v0.change_list)
-	assert len(alerting_lines(capsys.readouterr().out)) == 1
-	assert os.readlink(os.path.join(v1.path, 'D/secret')).endswith(f'{v0.name}/D/secret')
 
 
 @pytest.mark.parametrize('folder', ['Vacation--2020', 'V--notes', 'V7--old'])
@@ -1002,15 +920,14 @@ def test_the_daemons_own_commits_remember_the_vault(tmp_path, monkeypatch):
 	assert vault_names(job) == before
 
 
-@pytest.mark.on_054
 def test_the_prune_keeps_an_entry_named_like_a_list_that_is_no_file(tmp_path):
-	# review11 p3: a folder named V0--<ts>--<record>.nsv went with V0
+	# review11 p3: a folder named V0--<ts>--<record>.nsv went with V0. On design R since round 0.56 (prune_version())
 	job = three_versions(tmp_path)
 	v0 = version(job, 0)
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
 	odd = os.path.join(job.job_vault, v0.name + '--1_B-1_ino' + rv.CONTENT_FILE_EXTENSION_NAME)
 	os.makedirs(os.path.join(odd, 'inside'))
-	rv.decrement_stepper(info, job.job_name, job.monitor)
+	rv.prune_oldest(info, job.job_name, job.monitor, on_tree=True)
 	assert list(info) == [1, 2] and not os.path.exists(v0.path) and os.path.isdir(os.path.join(odd, 'inside'))
 
 
@@ -1063,7 +980,6 @@ def test_a_lone_committed_v0_whose_list_and_link_are_hidden_is_kept(tmp_path, mo
 def restart_and_scan(job):
 	'''A restart: nothing in memory, then the job's scan: (the version folders it removed, the versions or the refusal).'''
 	rv.VAULTS_WITH_VERSIONS.clear()
-	rv.REAL_VAULT_FOLDERS.clear()
 	folders = {os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault) if name.startswith('V')} if os.path.isdir(job.job_vault) else set()
 	try:
 		scanned = list(rv.get_vault_info(job.job_vault).vault_info_dict)
@@ -1130,24 +1046,6 @@ def private_folders(job):
 	return [name for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
 
 
-@pytest.mark.on_054
-def test_a_prune_that_finds_no_list_for_the_next_version_makes_none(tmp_path, monkeypatch, capsys):
-	# haiku12 F5: with V1's list out of the listing, the prune wrote an empty one, and the two wedged the job when the
-	# branch came back
-	job = three_versions(tmp_path)
-	v0, v1 = version(job, 0), version(job, 1)
-	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	aside = os.path.join(job.job_vault, 'x-' + os.path.basename(v1.change_list))
-	os.rename(v1.change_list, aside)
-	capsys.readouterr()
-	assert rv.decrement_stepper(info, job.job_name, job.monitor) == (0, 0)
-	assert len(alerting_lines(capsys.readouterr().out)) == 1
-	assert list(info) == [0, 1, 2] and os.path.isdir(v0.path) and lists_of(job, v1) == []
-	os.rename(aside, v1.change_list)
-	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
-	every_folder_reads_right(job)
-
-
 # --- final fix a: the commit's undo decides only on what it can tell ---
 
 def eio(path):
@@ -1198,7 +1096,6 @@ def test_a_change_list_placed_that_cannot_be_looked_at_keeps_the_records_on_it(t
 	monkeypatch.undo()
 	assert len(done) == 1 and os.path.isfile(done[0])
 	assert link_number(job) == number
-	assert rv.vault_version_number(rv.recorded_latest_version(job.job_vault).recorded or '') in (None, number)
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
 		assert manifest.describes(version(job, number).path)
@@ -1219,7 +1116,6 @@ def test_a_first_backups_link_that_cannot_be_looked_at_keeps_the_manifests_versi
 	monkeypatch.undo()
 	assert len(done) == 1
 	assert link_number(job) == 0
-	assert rv.vault_version_number(rv.recorded_latest_version(job.job_vault).recorded or 'none') is None
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
 		assert rv.vault_version_number(manifest.conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()[0]) == 0
@@ -1227,7 +1123,6 @@ def test_a_first_backups_link_that_cannot_be_looked_at_keeps_the_manifests_versi
 		manifest.close()
 
 
-@pytest.mark.on_054
 @pytest.mark.parametrize('first', [False, True])
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 def test_a_current_version_that_is_no_link_fails_the_scan_and_is_left_as_it_is(tmp_path, monkeypatch, kind, first):
@@ -1402,11 +1297,11 @@ def test_the_jobs_scan_removes_only_real_folders_of_the_private_prefix(tmp_path)
 	assert not os.path.exists(private) and os.path.islink(link) and os.listdir(elsewhere) == ['kept'] and os.path.isdir(near)
 
 
-# --- the four rules telling a version's change list agree (final wave) ---
+# --- the rules telling a version's change list agree (final wave; 0.54's read_version_moves(), the fourth, went in round 0.56) ---
 
-def test_the_four_rules_telling_a_versions_change_list_agree(tmp_path):
-	# read_job_vault() (CHANGE_LIST_RECORD), the prune's own_paths(), change_list_of() / parse_change_list_name() and
-	# read_version_moves() each tell whether an entry is the change list of a version folder: on every name the daemon
+def test_the_three_rules_telling_a_versions_change_list_agree(tmp_path):
+	# read_job_vault() (CHANGE_LIST_RECORD), the prune's change_list_names() (version_change_list()) and change_list_of() /
+	# parse_change_list_name() each tell whether an entry is the change list of a version folder: on every name the daemon
 	# writes, and on the odd names of the scan's tests, they say the same
 	from tests.harness import write_change_list
 	folder = 'V3--2021-01-01_00-00-00_-0800'
@@ -1434,8 +1329,7 @@ def test_the_four_rules_telling_a_versions_change_list_agree(tmp_path):
 			by_scan = False
 		by_prune = rv.change_list_names(name, folder)
 		by_name = (rv.parse_change_list_name(name) or (None, None))[1] == folder
-		by_moves = rv.read_version_moves(vault, version_path, '/m')[0] is not None
-		told[name] = (by_scan, by_prune, by_name, by_moves)
+		told[name] = (by_scan, by_prune, by_name)
 	assert [name for name, verdicts in told.items() if len(set(verdicts)) != 1] == []
 	assert all(told[name][0] for name in written)
 	# of the odd ones, only these are change lists: forms format_bytes() writes too
@@ -1455,24 +1349,6 @@ def cut_off_at_the_swap(job, step='swap', **backup_options):
 	attempt = [name for name in os.listdir(job.job_vault) if name.startswith('V3--') and os.path.isdir(os.path.join(job.job_vault, name))]
 	assert len(attempt) == 1
 	return os.path.join(job.job_vault, attempt[0])
-
-
-def test_forgetting_removed_versions_keeps_a_key_naming_another_version(tmp_path):
-	job_vault = str(tmp_path / 'job')
-	os.makedirs(job_vault)
-	manifest = rv.VaultManifest(job_vault)
-	manifest.begin()
-	manifest.record_matched(os.path.join(job_vault, 'V2--b'), 5)
-	manifest.commit(os.path.join(job_vault, 'V3--c'))
-	manifest.close()
-	rv.forget_manifest_meta(job_vault, version=False, gone={'V3--c'})
-	manifest = rv.VaultManifest(job_vault)
-	assert manifest.matched == ('V2--b', 5) and manifest.describes(os.path.join(job_vault, 'V3--c'))
-	manifest.close()
-	rv.forget_manifest_meta(job_vault, gone={'V2--b', 'V4--d'})
-	manifest = rv.VaultManifest(job_vault)
-	assert manifest.matched is None and not manifest.describes(os.path.join(job_vault, 'V3--c'))
-	manifest.close()
 
 
 def test_a_cut_off_commit_is_still_refused_while_a_disk_is_missing(tmp_path, monkeypatch, fake_pool):

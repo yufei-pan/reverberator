@@ -1,11 +1,10 @@
 '''
-The flush round: every vault sync of the daemon goes through handles a unit of its work (a batch, a scan, a conversion) opened
+The flush round: every vault sync of the daemon goes through handles a unit of its work (a batch, a scan) opened
 before its first write (VaultUnit), so a write error that another program's sync, a restore's or another job's met first is still
 heard; a sync that fails commits nothing and fails the attempt, whose next attempt copies again what the cut batch wrote; the
 comparison no longer syncs; and no failed-sync marker is written. The kernel's rule stands in at the syncfs binding
 (tests/errseq.py): one model per filesystem, sampled at each open.
 '''
-import contextlib
 import datetime
 import errno
 import os
@@ -364,22 +363,6 @@ def test_the_scans_removal_of_a_stale_list_on_a_pool_hears_it_and_keeps_the_list
 	assert 'whose folders are gone, stay for now' in failed.value.reason
 	assert len(vault_write_errors(capsys.readouterr().out)) == 1
 	assert all(os.path.lexists(os.path.join(r_job.job_vault, name)) for name in stale) and stale
-
-
-@pytest.mark.unit
-def test_the_054_module_is_unfaked_after_a_build_in_a_test_that_faked_the_pool(tmp_path, v054, fake_pool):
-	# fails on 2b9d00b: a build gave the module the running test's fake pool setup (isolate()) and kept it, so a later test that uses the
-	# module with no build of its own (daemon()) read a finished test's fake mount table: FileNotFoundError
-	from tests.legacy054 import POOL_SEAM
-	from tests.test_migration import SMALL
-	assert rv.MOUNTINFO_PATH != v054.own['MOUNTINFO_PATH']
-	job = create_job(str(tmp_path))
-	v054.build(job, SMALL, keep_n_versions=2)
-	assert all(getattr(v054.module, name) is v054.own[name] for name in POOL_SEAM)
-	# a backup of its own gives the module the same setup
-	put_text(job.monitor, 'late.txt', 'late')
-	v054.backup(job, keep_n_versions=2)
-	assert all(getattr(v054.module, name) is v054.own[name] for name in POOL_SEAM)
 
 
 # ---- 5. a disk that joins a pool
@@ -818,32 +801,6 @@ def test_a_placement_with_a_left_disks_mount_that_cannot_be_read_warns_the_pools
 		f'({os.strerror(errno.EIO)}), so its folder was not synced'), lines
 	warnings = [line for line in out.splitlines() if 'Could not sync the folder of' in line]
 	assert len(warnings) == 1 and warnings[0].endswith(f'Could not sync the folder of {content} to disk: {record_text(r_job.vault, b)}'), warnings
-
-
-@pytest.mark.unit
-def test_the_054_marker_and_secret_with_a_disk_out(tmp_path, v054, fake_pool, monkeypatch, capsys):
-	# FAILS: 0.55.8 sees no disk out at either flush: the marker made stays, and the secret is made with no warning. b out of the list,
-	# still mounted, at the marker's flush: write_prune_marker() removes the marker it made and raises PoolNotReady; at the secret's
-	# flush: vault_prune_salt() warns with the pool's text and returns the secret, whose file is whole and synced (each armed by its caller)
-	from tests.test_migration import SMALL
-	job = create_job(str(tmp_path))
-	v054.build(job, SMALL, keep_n_versions=9)
-	_, b = pool_vault(job, fake_pool)
-	assert rv.pool_problem(job.job_vault) is None
-	marker = os.path.join(job.job_vault, rv.PRUNE_MARKER_FILE_NAME)
-	out = out_during(monkeypatch, fake_pool, job.vault, b, 'fsync_vault_folder', called_from('write_prune_marker'))
-	with pytest.raises(rv.PoolNotReady) as failure:
-		rv.write_prune_marker(job.job_vault, os.path.basename(committed_versions(job)[0]))
-	assert out and failure.value.reason == record_text(job.vault, b) and not os.path.lexists(marker)
-	secret_file = os.path.join(job.job_vault, rv.PRUNE_SALT_FILE_NAME)
-	with contextlib.suppress(FileNotFoundError):
-		os.remove(secret_file)
-	out = out_during(monkeypatch, fake_pool, job.vault, b, 'fsync_vault_folder', called_from('make_secret'))
-	capsys.readouterr()
-	secret = rv.vault_prune_salt(job.job_vault, job.job_name)
-	assert out and secret is not None and len(secret) == rv.PRUNE_SALT_BYTES and read_bytes(secret_file) == secret
-	assert (f"The vault's secret for pruning's temp names was made in {secret_file}, but {job.job_vault} cannot be synced: "
-		f'{record_text(job.vault, b)}') in capsys.readouterr().out
 
 
 @pytest.mark.unit

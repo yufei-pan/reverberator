@@ -43,7 +43,7 @@ def test_a_test_with_no_layer_marker_is_named():
 
 def test_each_layer_counts_and_another_marker_does_not():
 	marked = [stand_in(f'tests/test_a.py::test_{layer}', layer) for layer in LAYERS]
-	other = stand_in('tests/test_a.py::test_on_054', 'on_054', 'parametrize')
+	other = stand_in('tests/test_a.py::test_skipped', 'skipif', 'parametrize')
 	assert LAYERS == ('unit', 'inotify', 'process', 'privileged')
 	assert unmarked_tests(marked + [other]) == [other.nodeid]
 
@@ -89,7 +89,7 @@ def test_the_hook_reports_each_module_with_a_two_layer_test_once_with_its_tests(
 
 
 def test_the_hook_reports_nothing_when_every_test_has_one_layer():
-	items = [stand_in('tests/test_a.py::test_ok', 'unit'), stand_in('tests/test_a.py::test_p', 'privileged', 'on_054'),
+	items = [stand_in('tests/test_a.py::test_ok', 'unit'), stand_in('tests/test_a.py::test_p', 'privileged', 'skipif'),
 		stand_in('tests/test_b.py::test_ok', 'unit', 'parametrize')]
 	assert hook_reports(*items) == []
 

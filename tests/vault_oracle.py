@@ -2,11 +2,9 @@
 The independent oracle of the crash runs: what a vault's kept versions hold, read with plain os calls and rules of its
 own. It imports nothing from reverberator, so a wrong rule there cannot hide here.
 
-A version is read through two kinds of daemon link, each by its exact text and nothing looser: the forward link of design
-R ('../'*(depth) + next version's folder name + '/' + its own path) and the backward link of 0.54 (the same ups, the
-previous version's folder name, and any path there, as a move keeps its old path). Any other link is a user's link and is
-read as a link. A vault whose manifest says design R has no backward link left, nor does a walk that went forward meet one
-(spec section 4.3): a link of that form there is a user's.
+A version is read through the daemon link of design R, by its exact text and nothing looser: the forward link
+('../'*(depth) + next version's folder name + '/' + its own path). Any other link is a user's link and is read as a link,
+one of 0.54's backward form among them: round 0.56 reads design R alone, and refuses a vault 0.54 linked back.
 
 rows_match_vault(), the row oracle, reads the rows' names and tail hashes with the daemon's own functions, as those are in
 its formats; nothing else here does.
@@ -20,7 +18,7 @@ import re
 import stat
 from collections import Counter, namedtuple
 # a name of its own, as a test that fails the daemon's opens of the manifest patches the module's
-from sqlite3 import Error as SqliteError, connect as sqlite_connect
+from sqlite3 import connect as sqlite_connect
 
 # what a version holds at a path, or the monitored tree. kind: 'f', 'd', 'l', 'special', 'root', or 'dangling' for a daemon
 # link that leads nowhere. data: a file's sha256, a link's text (or the error reading it, link_text()), a dangling link's text, a
@@ -57,19 +55,17 @@ def version_number(name: str):
 	return None if match is None or name.endswith(LIST_SUFFIX) else int(match[1])
 
 
-def linked_place(folder_name: str, rel: str, text: str, backward: bool = True):
+def linked_place(folder_name: str, rel: str, text: str):
 	'''
-	(version folder name, path in it) the link at rel in folder_name leads to, when its text is exactly a forward or, with
-	backward, a 0.54 backward link's; else None, a user's link.
+	(version folder name, path in it) the link at rel in folder_name leads to, when its text is exactly a forward link's; else None,
+	a user's link (0.54's backward form among them).
 
 	Examples:
 		>>> linked_place('V2--x', 'a/b', '../../V3--y/a/b'), linked_place('V2--x', 'a/b', '../../V1--y/moved/from')
-		(('V3--y', 'a/b'), ('V1--y', 'moved/from'))
+		(('V3--y', 'a/b'), None)
 		>>> [linked_place('V2--x', 'a/b', text) for text in ('../V3--y/a/b', '../../../V3--y/a/b', '../../V3--y/a/c',
 		...     '../../V4--y/a/b', '../../V0--y/a/b', '../../V1--y/a/../b', '../../V1--y/', '../../V1--y', '/v/V3--y/a/b', 'a/x')]
 		[None, None, None, None, None, None, None, None, None, None]
-		>>> linked_place('V2--x', 'a/b', '../../V3--y/a/b', False), linked_place('V2--x', 'a/b', '../../V1--y/moved/from', False)
-		(('V3--y', 'a/b'), None)
 	'''
 	head = '../' * (rel.count('/') + 1)
 	if not text.startswith(head):
@@ -78,10 +74,7 @@ def linked_place(folder_name: str, rel: str, text: str, backward: bool = True):
 	number = version_number(name)
 	if number is None or not named:
 		return None
-	own = version_number(folder_name)
-	if number == own + 1 and named == rel:
-		return name, named
-	if backward and number == own - 1 and not any(part in ('', '.', '..') for part in named.split('/')):
+	if number == version_number(folder_name) + 1 and named == rel:
 		return name, named
 	return None
 
@@ -129,14 +122,11 @@ def link_text(path: str):
 		return e
 
 
-def landing(job_vault: str, folder_name: str, rel: str, backward: bool = None):
+def landing(job_vault: str, folder_name: str, rel: str):
 	'''
 	(version folder name, path in it) that holds rel of folder_name once every daemon link on the way is followed, one
-	path part at a time; the entry there may be a user's link. None when it leads nowhere. backward: whether a 0.54 link
-	is one, by default as the manifest says; never once the walk went forward.
+	path part at a time; the entry there may be a user's link. None when it leads nowhere.
 	'''
-	if backward is None:
-		backward = not recorded_design_r(job_vault)
 	seen = set()
 	while True:
 		if (folder_name, rel) in seen:
@@ -153,13 +143,12 @@ def landing(job_vault: str, folder_name: str, rel: str, backward: bool = None):
 			if stat.S_ISLNK(mode):
 				text = link_text(path)
 				# a link whose text cannot be read is no daemon link (only its text makes one): read as a user's, which entry_view() reports
-				place = linked_place(folder_name, here, text, backward) if isinstance(text, str) else None
+				place = linked_place(folder_name, here, text) if isinstance(text, str) else None
 				if place is None:
 					if count == len(parts):
 						return folder_name, rel
 					# nothing of a version is read through a user's link
 					return None
-				backward = backward and version_number(place[0]) < version_number(folder_name)
 				folder_name, rel = place[0], '/'.join((place[1], *parts[count:]))
 				break
 			if count < len(parts) and not stat.S_ISDIR(mode):
@@ -224,12 +213,11 @@ def read_view(job_vault: str, folder_name: str, inodes: dict = None) -> dict:
 	'''
 	view = {'': root_record_view(os.path.join(job_vault, folder_name))}
 	top = os.path.join(job_vault, folder_name)
-	backward = not recorded_design_r(job_vault)
 	pending = [(name, folder_name, name) for name in os.listdir(top)]
 	# a list, as a tree may be deeper than the interpreter's stack
 	while pending:
 		rel, version, at = pending.pop()
-		place = landing(job_vault, version, at, backward)
+		place = landing(job_vault, version, at)
 		if place is None:
 			text = os.readlink(os.path.join(job_vault, version, at)) if os.path.islink(os.path.join(job_vault, version, at)) else None
 			view[rel] = EntryView('dangling', text, None, None, None, None, ())
@@ -268,23 +256,8 @@ def compared(view: EntryView, folder_times: bool, loose: bool) -> EntryView:
 	return view
 
 
-def recorded_design_r(job_vault: str) -> bool:
-	'''Whether the manifest of job_vault says its layout is design R (its meta row 'layout'), read as it lies, whatever a cut left in its journal.'''
-	path = os.path.join(job_vault, '.reverberator_manifest.sqlite')
-	if not os.path.exists(path):
-		return False
-	conn = sqlite_connect(f'file:{path}?immutable=1', uri=True)
-	try:
-		row = conn.execute("SELECT value FROM meta WHERE key = 'layout'").fetchone()
-	except SqliteError:
-		return False
-	finally:
-		conn.close()
-	return row is not None and row[0] == 'r'
-
-
 def daemon_links(job_vault: str, folder_name: str) -> list:
-	'''[(rel, text)] of the links in the folder of a version whose text is a daemon link's (linked_place()), forward or backward.'''
+	'''[(rel, text)] of the links in the folder of a version whose text is a daemon link's (linked_place()).'''
 	found = []
 	top = os.path.join(job_vault, folder_name)
 	for folder, names, files in os.walk(top):
@@ -313,8 +286,8 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	read by one version only passes for never shared, but a batch that changes a file's attributes in place and then swaps
 	it for a fresh copy, or drops it, leaves a version with the changed attributes on an inode no other version reads; that exact vault is
 	reported, and the check is not widened for it. A version's own folder must have the mode and owner of the job vault's (the
-	daemon makes both, and a version's root is recorded in its attribute instead). On design R the newest version is the real
-	tree and holds no daemon link, of 0.54's kind or any, except a user's own link whose text has that form, which the
+	daemon makes both, and a version's root is recorded in its attribute instead). The newest version is the real
+	tree and holds no daemon link, except a user's own link whose text has that form, which the
 	monitored tree holds with that text (expected for the newest version). Staging holds nothing but links a cut left there naming the
 	newest version folder (kept_in_staging()), and a link whose text cannot be read, which the daemon keeps while an orphan stands
 	(kept_staging_link()). That is accepted whatever the state: the folder is a cut tree until its commit, which the scan keeps the
@@ -382,7 +355,7 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	listed_versions = [number for number in kept if lists.get(folders[number])]
 	# a folder after the newest listed one has no list: the tree of a cut batch, which the newest listed version links to
 	cut_tree = bool(listed_versions) and kept[-1] != listed_versions[-1]
-	if kept and not cut_tree and recorded_design_r(job_vault):
+	if kept and not cut_tree:
 		held = expected.get(kept[-1], {})
 		for rel, text in daemon_links(job_vault, folders[kept[-1]]):
 			if held.get(rel) is None or held[rel].kind != 'l' or held[rel].data != text:

@@ -1246,7 +1246,6 @@ def test_a_version_being_written_is_never_trusted_for_its_folders(tmp_path):
 	version's D/g, and a touch -h on it: nothing about the version written first may be taken as known, or the attribute
 	sync reaches through D to the outside file.
 	'''
-	rv.REAL_VAULT_FOLDERS.clear()
 	job = create_job(str(tmp_path))
 	xattrs = xattrs_supported(job.root)
 	outside = os.path.join(job.root, 'outside_dir')
@@ -1264,7 +1263,6 @@ def test_a_version_being_written_is_never_trusted_for_its_folders(tmp_path):
 	run_backup(job, rv.change_events_to_backup_entries(deque(events), job.monitor), touched=rv.touched_scopes(events, job.monitor))
 	v1 = rv.list_versions(job.job_vault)[-1]
 	assert os.path.islink(os.path.join(v1.path, 'D'))
-	cached = [key for key in rv.REAL_VAULT_FOLDERS if key[0] == os.path.abspath(v1.path)]
 	os.makedirs(os.path.join(job.monitor, 'a'))
 	os.symlink(f'../{v1.name}/D/g', os.path.join(job.monitor, 'a', 'U'))
 	decoy = os.path.join(job.monitor, v1.name, 'D', 'g')
@@ -1279,7 +1277,6 @@ def test_a_version_being_written_is_never_trusted_for_its_folders(tmp_path):
 	run_backup(job, rv.change_events_to_backup_entries(deque(events), job.monitor), touched=rv.touched_scopes(events, job.monitor))
 	assert rv.list_versions(job.job_vault)[-1].number == 3
 	assert entry_meta(victim, xattrs) == held
-	assert cached == []
 
 
 def test_copy_file_meta_never_follows_a_link_named_with_a_trailing_slash(tmp_path):
@@ -1354,7 +1351,6 @@ def test_a_users_link_of_chain_form_never_redirects_an_attribute_sync(tmp_path, 
 	Since 0.44 its version's rows tell it for the user's link, which is the end of its chain: it gets the link's
 	owner, as a file's copy gets its file's attributes, and nothing else changes.
 	"""
-	rv.REAL_VAULT_FOLDERS.clear()
 	job = create_job(str(tmp_path))
 	xattrs = xattrs_supported(job.root)
 	write_tree(job.monitor, {'D/secret': 'secret', 'keep': 'k'})
@@ -1400,7 +1396,6 @@ def test_a_users_link_of_chain_form_never_redirects_an_attribute_sync(tmp_path, 
 
 
 def test_an_attribute_sync_of_a_link_naming_a_folder_lands_on_the_link_alone(tmp_path, monkeypatch):
-	rv.REAL_VAULT_FOLDERS.clear()
 	job = create_job(str(tmp_path))
 	write_tree(job.monitor, {'D/g': 'g', 'keep': 'k'})
 	run_backup(job)

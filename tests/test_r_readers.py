@@ -325,21 +325,19 @@ def size_of(number, size):
 	return rv.KeptVersion(number, f'/v/V{number}', f'V{number}', 0.0, size, 1, f'/v/V{number}.nsv')
 
 
-@pytest.mark.parametrize('backward, free, chosen, outcome', [
-	(False, 999, 1, 'refused'), (False, 1000, 3, 'quiet'), (False, 1149, 1, 'warned'), (False, 1150, 1, 'quiet'), (False, 1049, 2, 'warned'), (False, 1050, 2, 'quiet'),
-	# a vault not yet migrated: its oldest version holds the whole tree, and a file's copy is at or below the version
-	(True, 99, 1, 'refused'), (True, 149, 2, 'warned'), (True, 150, 2, 'quiet'),
+@pytest.mark.parametrize('free, chosen, outcome', [
+	(999, 1, 'refused'), (1000, 3, 'quiet'), (1149, 1, 'warned'), (1150, 1, 'quiet'), (1049, 2, 'warned'), (1050, 2, 'quiet'),
 ])
-def test_whole_job_refuses_below_the_newest_size_and_warns_below_the_sum(tmp_path, monkeypatch, backward, free, chosen, outcome):
+def test_whole_job_refuses_below_the_newest_size_and_warns_below_the_sum(tmp_path, monkeypatch, free, chosen, outcome):
 	kept = [size_of(1, 100), size_of(2, 50), size_of(3, 1000)]
 	monkeypatch.setattr(os, 'statvfs', lambda path: types.SimpleNamespace(f_bavail=free, f_frsize=1))
 	status = types.SimpleNamespace(alive=False, jobs={})
 	stderr = io.StringIO()
-	confirm = lambda: rv.confirm_whole_job_in_place('job', kept[chosen - 1], kept, str(tmp_path), status, True, False, None, stderr, backward)
+	confirm = lambda: rv.confirm_whole_job_in_place('job', kept[chosen - 1], kept, str(tmp_path), status, True, False, None, stderr)
 	if outcome == 'refused':
 		with pytest.raises(rv.CommandError) as refused:
 			confirm()
-		assert f'V{1 if backward else 3}' in refused.value.message
+		assert 'V3' in refused.value.message
 		return
 	confirm()
 	assert ('may not fit' in stderr.getvalue()) == (outcome == 'warned')
@@ -362,7 +360,7 @@ def test_iter_version_entries_goes_forward_parents_first(vault):
 	write_version(vault, 1, {'a/': None, 'a/x': 'x1', 'a/sub': FORWARD, 'f': FORWARD, 'u': Link('elsewhere')})
 	write_version(vault, 2, {'a/sub/': None, 'a/sub/in': FORWARD, 'a/sub/deep': FORWARD, 'f': 'f2'})
 	write_version(vault, 3, {'a/sub/in': 'i3', 'a/sub/deep/z': 'z3'})
-	found = list(rv.iter_version_entries(vault, 1, '', False))
+	found = list(rv.iter_version_entries(vault, 1, ''))
 	assert [rel for rel, _ in found][0] == ''
 	order = [rel for rel, _ in found]
 	assert sorted(order) == ['', 'a', 'a/sub', 'a/sub/deep', 'a/sub/deep/z', 'a/sub/in', 'a/x', 'f', 'u']
@@ -380,20 +378,20 @@ def test_iter_version_entries_goes_forward_parents_first(vault):
 
 def test_iter_version_entries_starts_at_any_path(vault):
 	forward_chain(vault, 1, 4, {'d/e/f': 'held'})
-	assert [rel for rel, _ in rv.iter_version_entries(vault, 1, 'd/e', False)] == ['d/e', 'd/e/f']
-	assert [(rel, walked.kind) for rel, walked in rv.iter_version_entries(vault, 1, 'd/e/f', False)] == [('d/e/f', 'file')]
-	assert [(rel, walked.kind) for rel, walked in rv.iter_version_entries(vault, 1, 'nothing', False)] == [('nothing', 'missing')]
+	assert [rel for rel, _ in rv.iter_version_entries(vault, 1, 'd/e')] == ['d/e', 'd/e/f']
+	assert [(rel, walked.kind) for rel, walked in rv.iter_version_entries(vault, 1, 'd/e/f')] == [('d/e/f', 'file')]
+	assert [(rel, walked.kind) for rel, walked in rv.iter_version_entries(vault, 1, 'nothing')] == [('nothing', 'missing')]
 
 
 def test_iter_version_entries_goes_past_the_kernels_limit_of_links(vault):
 	forward_chain(vault, 1, 60, {'d/f': 'held'})
-	assert [(rel, walked.path) for rel, walked in rv.iter_version_entries(vault, 1, 'd', False)][1:] == [('d/f', os.path.join(vault, version_name(60), 'd/f'))]
+	assert [(rel, walked.path) for rel, walked in rv.iter_version_entries(vault, 1, 'd')][1:] == [('d/f', os.path.join(vault, version_name(60), 'd/f'))]
 
 
 def test_a_folder_refused_as_it_is_met_is_not_gone_into(vault):
 	forward_chain(vault, 1, 2, {'d/f': 'held', 'e/g': 'held'})
 	refused = {'d'}
-	assert sorted(rel for rel, _ in rv.iter_version_entries(vault, 1, '', False, refused)) == ['', 'd', 'e', 'e/g']
+	assert sorted(rel for rel, _ in rv.iter_version_entries(vault, 1, '', refused)) == ['', 'd', 'e', 'e/g']
 
 
 def test_a_folder_that_cannot_be_listed_is_told(vault, monkeypatch):
@@ -405,14 +403,14 @@ def test_a_folder_that_cannot_be_listed_is_told(vault, monkeypatch):
 		return real(path)
 	monkeypatch.setattr(os, 'scandir', refusing)
 	errors = []
-	assert [rel for rel, _ in rv.iter_version_entries(vault, 1, '', False, errors=errors)] == ['', 'd']
+	assert [rel for rel, _ in rv.iter_version_entries(vault, 1, '', errors=errors)] == ['', 'd']
 	assert [rel for rel, _ in errors] == ['d']
 
 
 # --- while a batch runs ---
 
-def reading(backward, job=None):
-	return rv.VaultReading(backward, job, None)
+def reading(job=None):
+	return rv.VaultReading(job, None)
 
 
 def waits_of(monkeypatch):
@@ -440,11 +438,11 @@ def test_a_path_missing_from_an_old_version_does_not_wait_for_a_batch(vault, mon
 	fd = lock_backup()
 	try:
 		for number in (1, 2):
-			assert rv.read_walked(vault, number, 'nothing', reading(False, 'job')).kind == 'missing'
+			assert rv.read_walked(vault, number, 'nothing', reading('job')).kind == 'missing'
 		assert asked == []
 		# V4, the newest, and V3 below it are what a batch changes
 		for number in (3, 4):
-			assert rv.read_walked(vault, number, 'nothing', reading(False, 'job')).kind == 'missing'
+			assert rv.read_walked(vault, number, 'nothing', reading('job')).kind == 'missing'
 		assert asked == ['job', 'job']
 	finally:
 		os.close(fd)
@@ -459,18 +457,7 @@ def test_the_version_a_walk_ended_in_decides_the_wait_not_where_it_began(vault, 
 	asked = waits_of(monkeypatch)
 	fd = lock_backup()
 	try:
-		assert rv.read_walked(vault, 1, 'a', reading(False, 'job')).kind == 'missing'
-		assert asked == ['job']
-	finally:
-		os.close(fd)
-
-
-def test_a_vault_not_yet_migrated_waits_at_every_version(vault, monkeypatch):
-	forward_chain(vault, 1, 4, {'a': 'held'})
-	asked = waits_of(monkeypatch)
-	fd = lock_backup()
-	try:
-		assert rv.read_walked(vault, 1, 'nothing', reading(True, 'job')).kind == 'missing'
+		assert rv.read_walked(vault, 1, 'a', reading('job')).kind == 'missing'
 		assert asked == ['job']
 	finally:
 		os.close(fd)
@@ -479,7 +466,7 @@ def test_a_vault_not_yet_migrated_waits_at_every_version(vault, monkeypatch):
 def test_no_batch_running_means_no_wait(vault, monkeypatch):
 	forward_chain(vault, 1, 2, {'a': 'held'})
 	asked = waits_of(monkeypatch)
-	assert rv.read_walked(vault, 2, 'nothing', reading(False, 'job')).kind == 'missing'
+	assert rv.read_walked(vault, 2, 'nothing', reading('job')).kind == 'missing'
 	assert asked == []
 
 

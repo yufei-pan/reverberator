@@ -1754,8 +1754,6 @@ def test_a_killed_commit_then_a_restart_drops_an_xattr_the_user_removed(job, log
 		with pytest.raises(Killed):
 			rv.do_backup(batch(job, (False, 'attrib', 'x', None)), job_name=job.job_name, monitor_path=m, vault_path=job.vault,
 				only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0')
-	rv.VERSION_MOVES.clear()
-	rv.REAL_VAULT_FOLDERS.clear()
 	versions = run_backup(job)
 	assert len(versions) == 2
 	assert os.listxattr(resolved(job, versions[-1], 'x')) == []

@@ -81,7 +81,7 @@ def test_a_walk_needs_no_frame_a_level(tmp_path, walk):
 		os.symlink(rv.forward_text('d', V2), vault / V1 / 'd')
 		errors = []
 		with stack_for_half_the_folders(DEPTH):
-			walked = [(rel, entry.kind, entry.path) for rel, entry in rv.iter_version_entries(str(vault), 1, '', False, errors=errors)]
+			walked = [(rel, entry.kind, entry.path) for rel, entry in rv.iter_version_entries(str(vault), 1, '', errors=errors)]
 		assert errors == []
 		assert walked[0] == ('', 'folder', str(vault / V1))
 		assert walked[1:] == [(rel.rstrip('/'), 'folder' if rel.endswith('/') else 'file', os.path.join(vault, V2, rel.rstrip('/'))) for rel in deep_rels(DEPTH)]
@@ -119,7 +119,7 @@ def test_a_walk_stopped_early_closes_every_listing(tmp_path, walk):
 	else:
 		vault = tmp_path / 'vault'
 		deep_tree(str(vault / f'V1--{T}'), depth)
-		start, rel_of = lambda: rv.iter_version_entries(str(vault), 1, '', False), lambda entry: entry[0]
+		start, rel_of = lambda: rv.iter_version_entries(str(vault), 1, ''), lambda entry: entry[0]
 	bottom = 'd/' * depth + 'f'
 	before = open_fds()
 	def at_the_bottom(entry) -> bool:

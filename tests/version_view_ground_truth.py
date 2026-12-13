@@ -5,8 +5,9 @@ nothing of the daemon.
 
 Only file metadata under Only Sync Attributes may differ, as spec section 2.4 has an attribute change reach every version
 sharing the file. A link that led nowhere before may be gone after: the version read as holding nothing there both ways. A
-version pruned by the batch is not compared. A vault with no staging folder is on the 0.54 layout: one lexists and no read,
-so the suite's cost stays flat. A tree of more than MAX_ENTRIES is not read either, and nothing is checked while tracemalloc
+version pruned by the batch is not compared. A vault with no staging folder is not read (one lexists), so the suite's cost
+stays flat: a new vault's first batch, a 0.54 vault the layout check refuses, or one that lost its staging folder, which the
+check makes again. A tree of more than MAX_ENTRIES is not read either, and nothing is checked while tracemalloc
 traces, so a memory test measures the daemon alone. REVERB_VIEW_GROUND_TRUTH=0 turns the plugin off.
 
 After a batch that committed, each kept version's change list must also name what the oracle counts it as holding (spec section 6).
@@ -105,8 +106,7 @@ def checking_do_backup(backup_entries, job_name, monitor_path, vault_path, *args
 
 
 @pytest.fixture(autouse=True)
-def version_view_ground_truth(chain_ground_truth):
-	# after the chain plugin's, whose do_backup this one stands in front of
+def version_view_ground_truth():
 	global _wrapped
 	if not ENABLED:
 		yield
