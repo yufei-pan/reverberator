@@ -400,6 +400,21 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     line 59. (b) Deferred: a second row value, "retried and refused", not tried again until the entry changes. Narrows Q69 (a), "One
     retry, then the file is left with whatever attributes the vault did take" (2026-12-09), and "Build the retry (Recommended)"
     (2026-11-17): in that coincidence one retry becomes two. Holds nothing: the plan builds (a), marked.
+- **Q79. At the daemon's first look after a boot, a disk out of a vault pool's list can make the daemon act on what that disk
+  hides** (round 0.56's Task 1, its fourth review, 2026-12-13; reasoned from the code, not run). The build refuses, with nothing
+  written, every such state its reviews found that could cost a committed version (a hidden database, a hidden newest change list, a
+  recorded version with no folder showing, a damaged database file). One more remains: an older version's folder hidden while its
+  change list shows is taken for a cut prune's leftover and its list deleted; once the disk is listed again that version reads as
+  lost, and every attempt fails until a person moves its folder out. Every fix so far was one condition, and the reviews keep reaching
+  the same root: nothing the daemon keeps across boots says a disk was ever in the pool (the approved entry "A disk already out of a
+  pool's list when the daemon first looks is not seen", chief's decision on Q51, 2026-12-07). By the agent rules' step back no further
+  code round starts on that part without a decision. (a) Recommended: one more condition (on a pool the scan keeps a change list whose
+  folder does not show, a small file a cut prune can leave behind) and the approved entry names the states that stay (everything on the
+  disk out: the vault reads as new, a new first version, then a stop once the disk is back). (b) A design round for a record of each
+  vault pool's disks kept across boots (Q51's undo words, "keep the pool's disk list across boots"): it closes the root, but a disk
+  taken out on purpose while the machine was off then needs a command to let it go. (c) The entry widened to the deleted list, no
+  code. Narrows nothing the user asked for ("Support pools with a limitation", 2026-11-04). Holds only that finding; no vault of the
+  user's is on a pool.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
