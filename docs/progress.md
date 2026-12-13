@@ -167,10 +167,13 @@ the recommended options of Q75 to Q77, marked), checked (one reviewer, eight sec
 answer: the last task writes each one its answer approves). Building since 2026-12-12 on branch `r0560` (worktree `.worktrees/r0560`,
 from 984b831: main 0a4281d plus the design commits) by subagent-driven development, its ledger the git-ignored
 `.superpowers/sdd/2026-12-12-r0560/progress.md` there (every ruling, the review triages, the Calls to confirm). Task 1 (a 0.54 vault
-refused before any write, the commands' one layout read, 3321280) built and reviewed: one Important finding, a lone version whose change
-list, link, database and staging a pool's disk hides would be removed (0.55.9 refused it); ruled Fix now at the layout check (refused
-with nothing written), with the variant where staging shows (as on 0.55.9) deferred to the round after; its fix round next, after the
-host's reboot of 2026-12-12. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+refused before any write, the commands' one layout read) done (984b831..1d2fb26, 2026-12-13): built, reviewed and fixed five times;
+its behaviour findings kept landing in one part (what the daemon does with a vault whose versions nothing it wrote vouches for), so a
+fresh design check (the agent rules' step back, 2026-12-13) gave the design built: the daemon's refusals key on the vault database
+file, the record the commit point writes, not on the staging folder (on a mergerfs pool a vault of versions with no database is
+refused with nothing written, its way out an empty database file once every disk is listed; off a pool a lost database is still read
+by its links); its last review's leftovers are parked for the final review (the ledger's t1-parked.md), and one more state at the
+approved first-look limitation's root is Q79 below. Next: Task 2 (the 0.54 code removed). Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
