@@ -16,11 +16,6 @@ from tests.test_pool_writer import needs_mergerfs, real_pool
 from tests.test_vault_units import KEPT, base, lists_of, modify_big, no_exchange, pool_vault, roll_forward, tree_of, vault_wrong
 from tests.vault_oracle import snapshot_tree
 
-# spec 1: both exdev options at a symlink mode (a decorator runs at import, so it is defined here, not in the test), and the two options
-# by name (a test that fails on 0.55.8 must fail there for the missing wait, which has no rv.MERGERFS_EXDEV_OPTIONS)
-BOTH = {'link-exdev': 'rel-symlink', 'rename-exdev': 'abs-symlink'}
-EXDEV_OPTIONS = ('link-exdev', 'rename-exdev')
-
 
 @pytest.fixture
 def grace(monkeypatch, poll_fast):
@@ -1851,25 +1846,23 @@ def test_a_monitored_folder_off_any_pool_queues_no_comparison(tmp_path, fake_poo
 	assert not queue
 
 
-# ---- spec 1 (round 0.55.9): the job vault's wait holds the job while its pool sets a symlink mode of link-exdev or rename-exdev under a
-# create policy that keeps paths (mergerfs 2.42.0 aborts at a link or rename across its disks there). fake_pool's os.getxattr answers each
-# pool's options (FakePool.set_option()), so the real read_pool_option() reads them
-
-# how the reason names each create policy the tests set (an errno: the policy's read answers it)
-POLICY_SAID = {'epmfs': 'epmfs keeps paths', 'msppfrd': 'msppfrd keeps paths', 'a-policy-it-does-not-know': 'a-policy-it-does-not-know may keep paths',
-	errno.ENODATA: 'mergerfs does not name may keep paths'}
+# ---- spec §8 (round 0.56, Q64 (a)): the job vault's wait holds the job while its pool's create policy keeps paths, or may, and
+# ignorepponrename is not true (mergerfs then answers EXDEV to a link or rename into a folder the source's disk lacks, which a record's rename
+# into the version before cannot copy over); the exdev options are no longer read. fake_pool's os.getxattr answers each pool's options
+# (FakePool.set_option(); otherwise mergerfs 2.42.0's defaults: category.create pfrd, ignorepponrename false, both exdev options
+# passthrough), so the real read_pool_option() reads them
 
 
-def _symlink_reason(pool, modes, policy_said):
+def _kept_paths_reason(pool, said, other_policy=True):
 	'''
-	The job vault's wait's reason, as spec 1 words it, while modes ((option, value) pairs, link-exdev first) are set on the pool at pool
-	(its real path) under the create policy policy_said names ('epmfs keeps paths').
+	The job vault's wait's reason, as spec §8 words it, while ignorepponrename is not true on the pool at pool (its real path) under the
+	create policy said names ('epmfs keeps paths'); other_policy False: without the way out of a create policy that keeps no path, for a
+	pool that does not answer its create policy.
 	'''
-	head = f'{" and ".join(f"{name}={value}" for name, value in modes)} on pool {pool}, whose create policy {policy_said}, where a vault needs passthrough: '
-	if len(modes) == 1:
-		return head + f'waiting for it (setfattr -n user.mergerfs.{modes[0][0]} -v passthrough {pool}/.mergerfs, or mount the pool without it)'
-	return head + (f'waiting for both (setfattr -n user.mergerfs.link-exdev -v passthrough {pool}/.mergerfs, and the same for rename-exdev; '
-		'or mount the pool without them)')
+	way_out = f"setfattr -n user.mergerfs.ignorepponrename -v true {pool}/.mergerfs, and ignorepponrename=true in the pool's mount options"
+	if other_policy:
+		way_out += "; or a create policy that keeps no path, pfrd, mergerfs's default"
+	return f'ignorepponrename is not true on pool {pool}, whose create policy {said}: waiting for it ({way_out})'
 
 
 def _links_and_renames_into(monkeypatch, folder):
@@ -1905,62 +1898,88 @@ def _vault_on_a_pool(job, fake_pool, options):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('options, policy', [
-	({'link-exdev': 'rel-symlink'}, 'epmfs'), ({'rename-exdev': 'abs-symlink'}, 'epmfs'), (BOTH, 'epmfs'),
-	({'link-exdev': 'an-unknown-value'}, 'epmfs'), ({'link-exdev': 'rel-symlink'}, 'msppfrd'),
-	({'link-exdev': 'rel-symlink'}, 'a-policy-it-does-not-know'), ({'link-exdev': 'rel-symlink'}, errno.ENODATA),
-	({'link-exdev': 'rel-symlink', 'ignorepponrename': errno.ENODATA}, 'epmfs')],
-	ids=['link-exdev', 'rename-exdev', 'both', 'an_unknown_value', 'msppfrd', 'a_policy_it_does_not_know', 'no_policy', 'no_ignorepponrename'])
-def test_a_symlink_mode_under_a_policy_that_keeps_paths_holds_the_job_before_its_scan(job, fake_pool, grace, board, output, tmp_path, monkeypatch, options, policy):
-	# FAILS: 0.55.8 reads no option, so the job scans its vault and commits. Each a symlink mode the rule waits for: a mode under epmfs or
-	# msppfrd (path-keeping), a value other than passthrough, a policy the rule does not know, one mergerfs does not give (ENODATA), and
-	# ignorepponrename that mergerfs does not give (ENODATA, read as not true). The job waits before its scan, the marker and status naming
-	# the option and the policy: no version, the scan leftover stays, no os.link or os.rename into the job vault. Set back to passthrough,
-	# the goes-on line once and the commit
-	orphan, _, pool = _vault_on_a_pool(job, fake_pool, {**options, 'category.create': policy})
+@pytest.mark.parametrize('policy', ['epmfs', 'mspmfs', 'a_list', 'an_unknown_name', 'no_policy', 'no_ignorepponrename'])
+def test_a_path_keeping_pool_without_ignorepponrename_waits_before_the_scan(job, fake_pool, grace, board, output, tmp_path, monkeypatch, policy):
+	# FAILS: 0.55.9 reads both exdev options, at passthrough here, and nothing more, so the job scans its vault and commits. Each a create
+	# policy that keeps paths, or may, with both exdev options at passthrough and ignorepponrename not true: epmfs and mspmfs (keep), a list
+	# where the category's functions were set apart and a name the rule does not know (may keep), the policy unanswered (ENODATA) with
+	# ignorepponrename false, and ignorepponrename unanswered (ENODATA) under epmfs. The job waits before its scan, the marker and status
+	# naming the setting and its way out: no version, the scan leftover stays, no os.link or os.rename into the job vault. Set as the reason
+	# says (ignorepponrename true; with it unanswered, a create policy that keeps no path), the goes-on line once and the commit; no exdev
+	# option is ever read
+	created, setting = {'epmfs': ('epmfs', 'false'), 'mspmfs': ('mspmfs', 'false'), 'a_list': ('epmfs,pfrd', 'false'),
+		'an_unknown_name': ('a-policy-it-does-not-know', 'false'), 'no_policy': (errno.ENODATA, 'false'),
+		'no_ignorepponrename': ('epmfs', errno.ENODATA)}[policy]
+	orphan, _, pool = _vault_on_a_pool(job, fake_pool, {'category.create': created, 'ignorepponrename': setting})
+	reason = {'epmfs': _kept_paths_reason(pool, 'epmfs keeps paths'), 'mspmfs': _kept_paths_reason(pool, 'mspmfs keeps paths'),
+		'a_list': _kept_paths_reason(pool, 'epmfs,pfrd may keep paths'),
+		'an_unknown_name': _kept_paths_reason(pool, 'a-policy-it-does-not-know may keep paths'),
+		'no_policy': _kept_paths_reason(pool, 'mergerfs does not name may keep paths', other_policy=False),
+		'no_ignorepponrename': (f'pool {pool} does not answer ignorepponrename (a mergerfs too old for it), and its create policy epmfs keeps '
+			"paths: waiting for a create policy that keeps no path (pfrd, mergerfs's default)")}[policy]
+	release = ('category.create', 'pfrd') if policy == 'no_ignorepponrename' else ('ignorepponrename', 'true')
 	into = _links_and_renames_into(monkeypatch, job.job_vault)
 	control = _control(job)
 	thread = _run_backuper(job, control)
 	try:
-		modes = [(name, options[name]) for name in EXDEV_OPTIONS if name in options]
-		reason = _symlink_reason(pool, modes, POLICY_SAID[policy])
 		wait_until(lambda: _marker(job.job_vault, reason) in output(), timeout=5, message='no waiting marker')
-		assert os.path.lexists(orphan), 'the vault was scanned while a symlink mode is set'
+		assert os.path.lexists(orphan), 'the vault was scanned while its pool keeps paths'
 		assert len(committed_versions(job)) == 1 and into == []
 		assert _state(tmp_path)['state'] == 'waiting' and _state(tmp_path)['detail'] == f'{job.job_vault}: {reason}'
-		for name, _ in modes:
-			fake_pool.set_option(job.vault, name, 'passthrough')
+		fake_pool.set_option(job.vault, *release)
 		wait_until(lambda: not os.path.lexists(orphan), timeout=5, message='the orphan stayed')
 		wait_for_committed_count(job, 2)
 		wait_until(lambda: _goes_on(job.job_vault) in output(), timeout=5, message='no goes on line')
 		assert output().count(_goes_on(job.job_vault)) == 1
-		# the stand-ins were reached: the commit links and renames into the job vault
+		# the stand-ins were reached: the commit links and renames into the job vault, and the wait read the pool's options
 		assert into and fake_pool.option_reads
+		assert {name for _, name in fake_pool.option_reads} <= {'category.create', 'ignorepponrename'}, fake_pool.option_reads
 	finally:
 		_stop(control, thread)
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('failing', ['link-exdev', 'category.create', 'ignorepponrename'])
-def test_an_option_that_cannot_be_read_holds_the_job_naming_it(job, fake_pool, grace, board, output, tmp_path, failing):
-	# FAILS: 0.55.8 reads no option. The failing read answers EIO: 'link-exdev' alone; 'category.create' with link-exdev=rel-symlink;
-	# 'ignorepponrename' with link-exdev=rel-symlink under epmfs. Nothing is known then, so each holds the job before its scan with its
-	# cannot-be-read reason. Once the read answers again (its default), link-exdev at passthrough, the job goes on
-	options = {} if failing == 'link-exdev' else {'link-exdev': 'rel-symlink'}
-	if failing == 'ignorepponrename':
+@pytest.mark.parametrize('which', ['category.create', 'ignorepponrename'])
+def test_an_unreadable_policy_or_setting_is_the_reason(job, fake_pool, grace, board, output, tmp_path, which):
+	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here, and goes on. The read of which answers EIO ('ignorepponrename' under
+	# epmfs): nothing is known then, so the job waits before its scan with that read's cannot-be-read reason. Once it answers (the create
+	# policy pfrd, or ignorepponrename true), the job goes on
+	options = {which: errno.EIO}
+	if which == 'ignorepponrename':
 		options['category.create'] = 'epmfs'
-	orphan, _, pool = _vault_on_a_pool(job, fake_pool, {**options, failing: errno.EIO})
+	orphan, _, pool = _vault_on_a_pool(job, fake_pool, options)
 	control = _control(job)
 	thread = _run_backuper(job, control)
 	try:
-		what = 'the create policy' if failing == 'category.create' else 'the options'
+		what = 'the create policy' if which == 'category.create' else 'ignorepponrename'
 		reason = f'{what} of pool {pool} cannot be read: {os.strerror(errno.EIO)}'
 		wait_until(lambda: _marker(job.job_vault, reason) in output(), timeout=5, message='no waiting marker')
 		assert os.path.lexists(orphan) and len(committed_versions(job)) == 1
 		assert _state(tmp_path)['detail'] == f'{job.job_vault}: {reason}'
-		assert (pool, failing) in fake_pool.option_reads
-		fake_pool.set_option(job.vault, 'link-exdev', 'passthrough')
-		fake_pool.set_option(job.vault, failing, fake_pool.OPTION_DEFAULTS[failing])
+		assert (pool, which) in fake_pool.option_reads
+		fake_pool.set_option(job.vault, which, {'category.create': 'pfrd', 'ignorepponrename': 'true'}[which])
+		wait_for_committed_count(job, 2)
+		wait_until(lambda: _goes_on(job.job_vault) in output(), timeout=5, message='no goes on line')
+	finally:
+		_stop(control, thread)
+
+
+@pytest.mark.unit
+def test_neither_option_answered_waits_naming_both(job, fake_pool, grace, board, output, tmp_path):
+	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here, and goes on. A mergerfs that answers neither category.create nor
+	# ignorepponrename (ENODATA: older than both): whether the pool keeps paths is not known, so the job waits before its scan, its reason
+	# naming the two. Once both answer (a newer mergerfs: 2.42.0's defaults, pfrd and false), the job goes on
+	orphan, _, pool = _vault_on_a_pool(job, fake_pool, {'category.create': errno.ENODATA, 'ignorepponrename': errno.ENODATA})
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	try:
+		reason = (f'pool {pool} answers neither category.create nor ignorepponrename (a mergerfs too old for them), so whether it keeps paths '
+			'is not known: waiting')
+		wait_until(lambda: _marker(job.job_vault, reason) in output(), timeout=5, message='no waiting marker')
+		assert os.path.lexists(orphan) and len(committed_versions(job)) == 1
+		assert _state(tmp_path)['detail'] == f'{job.job_vault}: {reason}'
+		fake_pool.set_option(job.vault, 'ignorepponrename', 'false')
+		fake_pool.set_option(job.vault, 'category.create', 'pfrd')
 		wait_for_committed_count(job, 2)
 		wait_until(lambda: _goes_on(job.job_vault) in output(), timeout=5, message='no goes on line')
 	finally:
@@ -1969,11 +1988,11 @@ def test_an_option_that_cannot_be_read_holds_the_job_naming_it(job, fake_pool, g
 
 @pytest.mark.unit
 def test_a_missing_disk_shows_before_the_options_reason(job, fake_pool, grace, board, output, tmp_path):
-	# FAILS: 0.55.8 has no option wait, so once the disk is back the job goes on. Disk a of the vault's pool missing and link-exdev=rel-symlink
-	# under epmfs: the disk's reason shows first (the Vault Path's wait), as its fix comes first; once the disk is back the option's reason
-	# follows, in the job folder's own wait. That disk missing again while it waits: the poll that sees both says the disk's, and once
-	# the disk is back the option's again
-	orphan, a, pool = _vault_on_a_pool(job, fake_pool, {'link-exdev': 'rel-symlink', 'category.create': 'epmfs'})
+	# FAILS: 0.55.9 reads both exdev options at passthrough and nothing more, so once the disk is back the job goes on. Disk a of the vault's
+	# pool missing, under epmfs with ignorepponrename false: the disk's reason shows first (the Vault Path's wait), as its fix comes first;
+	# once the disk is back the pool's reason follows, in the job folder's own wait. That disk missing again while it waits: the poll that
+	# sees both says the disk's, and once the disk is back the pool's again. ignorepponrename set true, the job goes on
+	orphan, a, pool = _vault_on_a_pool(job, fake_pool, {'category.create': 'epmfs'})
 	fake_pool.drop(a)
 	control = _control(job)
 	thread = _run_backuper(job, control)
@@ -1982,14 +2001,14 @@ def test_a_missing_disk_shows_before_the_options_reason(job, fake_pool, grace, b
 		wait_until(lambda: _marker(job.vault, missing) in output(), timeout=5, message='no waiting marker for the disk')
 		assert _state(tmp_path)['detail'] == f'{job.vault}: {missing}'
 		fake_pool.mount(a)
-		option = _symlink_reason(pool, [('link-exdev', 'rel-symlink')], 'epmfs keeps paths')
+		option = _kept_paths_reason(pool, 'epmfs keeps paths')
 		wait_until(lambda: _marker(job.job_vault, option) in output(), timeout=5, message='no waiting marker for the option')
 		fake_pool.drop(a)
 		wait_until(lambda: _state(tmp_path).get('detail') == f'{job.job_vault}: {missing}', timeout=5, message='the disk\'s reason did not win')
 		fake_pool.mount(a)
 		wait_until(lambda: _state(tmp_path).get('detail') == f'{job.job_vault}: {option}', timeout=5, message='the option\'s reason did not follow')
 		assert os.path.lexists(orphan) and len(committed_versions(job)) == 1
-		fake_pool.set_option(job.vault, 'link-exdev', 'passthrough')
+		fake_pool.set_option(job.vault, 'ignorepponrename', 'true')
 		wait_for_committed_count(job, 2)
 		wait_until(lambda: _goes_on(job.job_vault) in output(), timeout=5, message='no goes on line')
 	finally:
@@ -1997,13 +2016,14 @@ def test_a_missing_disk_shows_before_the_options_reason(job, fake_pool, grace, b
 
 
 @pytest.mark.unit
-def test_a_symlink_mode_set_between_batches_holds_the_next_one(job, fake_pool, grace, board, output, tmp_path):
-	# FAILS: 0.55.8 reads no option. The wait before a batch's first write, whose polls share the batch's look (wait_for_path()'s table):
-	# link-exdev=rel-symlink set under epmfs once V0 is committed holds the next batch, its marker naming the option, no version. Set back to
-	# passthrough, the batch commits
+def test_ignorepponrename_set_false_between_batches_holds_the_next_one(job, fake_pool, grace, board, output, tmp_path):
+	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here, and goes on. The wait before a batch's first write, whose polls share
+	# the batch's look (wait_for_path()'s table): under epmfs with ignorepponrename true V0 commits; ignorepponrename set false then holds the
+	# next batch, its marker naming the setting, no version. Set true again, the batch commits
 	seed_monitor(job, {'a.txt': 'a'})
 	fake_pool.add(job.vault, ['a', 'b'])
 	fake_pool.set_option(job.vault, 'category.create', 'epmfs')
+	fake_pool.set_option(job.vault, 'ignorepponrename', 'true')
 	to_process = rv.ChangeEventQueue(job.monitor)
 	lock = threading.Lock()
 	to_process_flag = threading.Event()
@@ -2011,15 +2031,15 @@ def test_a_symlink_mode_set_between_batches_holds_the_next_one(job, fake_pool, g
 	thread = _run_backuper(job, control, to_process, lock, to_process_flag)
 	try:
 		wait_for_committed_count(job, 1)
-		fake_pool.set_option(job.vault, 'link-exdev', 'rel-symlink')
+		fake_pool.set_option(job.vault, 'ignorepponrename', 'false')
 		seed_monitor(job, {'b.txt': 'b'})
 		with lock:
 			to_process.append(rv.ChangeEvent(time.monotonic(), False, 'create', os.path.join(job.monitor, 'b.txt'), None))
 		to_process_flag.set()
-		reason = _symlink_reason(os.path.realpath(job.vault), [('link-exdev', 'rel-symlink')], 'epmfs keeps paths')
+		reason = _kept_paths_reason(os.path.realpath(job.vault), 'epmfs keeps paths')
 		wait_until(lambda: _marker(job.job_vault, reason) in output(), timeout=5, message='no waiting marker')
 		assert len(committed_versions(job)) == 1
-		fake_pool.set_option(job.vault, 'link-exdev', 'passthrough')
+		fake_pool.set_option(job.vault, 'ignorepponrename', 'true')
 		wait_for_committed_count(job, 2)
 		assert os.path.isfile(os.path.join(latest_version(job).path, 'b.txt'))
 	finally:
@@ -2027,12 +2047,32 @@ def test_a_symlink_mode_set_between_batches_holds_the_next_one(job, fake_pool, g
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('case', ['pfrd', 'ff', 'epmfs_ignorepponrename', 'msppfrd_ignorepponrename', 'monitored_pool_only', 'enodata'])
+@pytest.mark.parametrize('case', ['pfrd', 'epmfs_ignorepponrename'])
+def test_a_symlink_mode_alone_holds_nothing_where_paths_are_not_kept(job, fake_pool, grace, output, case):
+	# pin: link-exdev and rename-exdev both at a symlink mode, under pfrd (a create policy that keeps no path) and under epmfs with
+	# ignorepponrename true: mergerfs applies them only where paths are kept, so the job does not wait and its batch commits, on 0.55.9 (which
+	# reads them, then the policy, then ignorepponrename, and gives no reason) and now (which never reads them). The wait a path-keeping
+	# policy with ignorepponrename false makes with no mode set is test_a_path_keeping_pool_without_ignorepponrename_waits_before_the_scan's
+	options = {'link-exdev': 'rel-symlink', 'rename-exdev': 'abs-symlink', 'category.create': 'pfrd'}
+	if case == 'epmfs_ignorepponrename':
+		options.update({'category.create': 'epmfs', 'ignorepponrename': 'true'})
+	orphan, _, _ = _vault_on_a_pool(job, fake_pool, options)
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	try:
+		wait_for_committed_count(job, 2)
+		assert not os.path.lexists(orphan)
+		assert 'FAILED: waiting' not in output()
+		assert fake_pool.option_reads
+	finally:
+		_stop(control, thread)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('case', ['pfrd', 'ff', 'epmfs_ignorepponrename', 'msppfrd_ignorepponrename', 'monitored_pool_only'])
 def test_a_pool_whose_options_do_nothing_does_not_hold_the_job(job, fake_pool, grace, output, case):
-	# pin: 0.55.8 never waits, and the job does not wait now where the options do nothing: link-exdev=rel-symlink under pfrd or ff (create
-	# policies that keep no path); under epmfs or msppfrd with ignorepponrename true; under epmfs on the pool of the monitored folder, the
-	# vault off any pool; both options ENODATA (a mergerfs that does not know them), here under epmfs, so only ENODATA read as passthrough
-	# lets it go on
+	# pin: on 0.55.9 and now the job does not wait where the options do nothing: link-exdev=rel-symlink under pfrd or ff (create policies that
+	# keep no path); under epmfs or msppfrd with ignorepponrename true; under epmfs on the pool of the monitored folder, the vault off any pool
 	seed_monitor(job, {'a.txt': 'a'})
 	_v0(job)
 	orphan = write_scan_leftover(job)
@@ -2040,11 +2080,7 @@ def test_a_pool_whose_options_do_nothing_does_not_hold_the_job(job, fake_pool, g
 	pool = job.monitor if case == 'monitored_pool_only' else job.vault
 	fake_pool.add(pool, ['a', 'b'])
 	fake_pool.set_option(pool, 'category.create', {'pfrd': 'pfrd', 'ff': 'ff', 'msppfrd_ignorepponrename': 'msppfrd'}.get(case, 'epmfs'))
-	if case == 'enodata':
-		for name in EXDEV_OPTIONS:
-			fake_pool.set_option(pool, name, errno.ENODATA)
-	else:
-		fake_pool.set_option(pool, 'link-exdev', 'rel-symlink')
+	fake_pool.set_option(pool, 'link-exdev', 'rel-symlink')
 	if case.endswith('_ignorepponrename'):
 		fake_pool.set_option(pool, 'ignorepponrename', 'true')
 	control = _control(job)
@@ -2104,39 +2140,23 @@ def _reads_of_a_batch(job, fake_pool, options):
 	return {name for _, name in fake_pool.option_reads}
 
 
-@pytest.mark.unit
-def test_both_options_at_passthrough_read_nothing_more(job, fake_pool, grace):
-	# FAILS: 0.55.8 reads no option. mergerfs's defaults (both exdev options at passthrough): the wait reads those two alone (spec 1's cost is two
-	# getxattrs a poll; the assert is of the set of options read, not of how many reads), never the policy or ignorepponrename
-	assert _reads_of_a_batch(job, fake_pool, {}) == {'link-exdev', 'rename-exdev'}
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('policy', ['pfrd', 'ff'])
-def test_a_mode_under_a_policy_without_paths_reads_two_options_and_the_policy(job, fake_pool, grace, policy):
-	# FAILS: 0.55.8 reads no option. link-exdev=rel-symlink under a create policy that keeps no path: the wait reads both exdev options and
-	# the policy, and never ignorepponrename, which only a policy that keeps paths asks
-	assert _reads_of_a_batch(job, fake_pool, {'link-exdev': 'rel-symlink', 'category.create': policy}) == {'link-exdev', 'rename-exdev', 'category.create'}
+def test_ignorepponrename_true_is_no_wait_and_two_reads(job, fake_pool, grace):
+	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here. epmfs with ignorepponrename true: the wait reads the create policy and
+	# ignorepponrename (spec §8's cost, two getxattrs a poll under a policy that keeps paths; the assert is of the set of options read, not of
+	# how many reads, as the wait reads at every poll), never an exdev option, and the job goes on: its batch commits
+	assert _reads_of_a_batch(job, fake_pool, {'category.create': 'epmfs', 'ignorepponrename': 'true'}) == {'category.create', 'ignorepponrename'}
 
 
 @pytest.mark.unit
-def test_a_mode_with_ignorepponrename_true_reads_four(job, fake_pool, grace):
-	# FAILS: 0.55.8 reads no option. link-exdev=rel-symlink under epmfs with ignorepponrename true: the four, and the job goes on
-	assert _reads_of_a_batch(job, fake_pool, {'link-exdev': 'rel-symlink', 'category.create': 'epmfs', 'ignorepponrename': 'true'}) == {
-		'link-exdev', 'rename-exdev', 'category.create', 'ignorepponrename'}
-
-
-@pytest.mark.unit
-def test_a_mode_under_lup_keeps_no_path_and_does_not_hold_the_job(job, fake_pool):
-	# FAILS: the base's MERGERFS_POLICIES_WITHOUT_PATHS lacks lup, so it reads ignorepponrename (false) and holds the job ("link-exdev=rel-symlink
-	# on pool <pool>, whose create policy lup may keep paths, ..."). Round 0.55.9's VM run: mergerfs 2.42.0 takes category.create=lup, and
-	# under it a link across the disks with link-exdev=rel-symlink lands on the source's disk with no abort. The job vault's wait reads both
-	# exdev options and the policy, gives no reason, and never reads ignorepponrename
-	fake_pool.add(job.vault, ['a', 'b'])
-	fake_pool.set_option(job.vault, 'link-exdev', 'rel-symlink')
-	fake_pool.set_option(job.vault, 'category.create', 'lup')
-	assert rv.vault_pool_symlinks(job.job_vault, rv.current_mount_table()) is None
-	assert [name for _, name in fake_pool.option_reads] == ['link-exdev', 'rename-exdev', 'category.create']
+@pytest.mark.parametrize('policy', ['pfrd', 'ff', 'lup'])
+def test_a_policy_without_paths_is_no_wait_and_one_option_read(job, fake_pool, grace, policy):
+	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here. A create policy that keeps no path (pfrd, mergerfs's default; ff; lup,
+	# under which round 0.55.9's VM run saw a link and renames across the disks land on the source's disk): the wait reads the policy alone
+	# (spec §8's cost, one getxattr a poll), never ignorepponrename nor an exdev option, and the job goes on
+	assert _reads_of_a_batch(job, fake_pool, {'category.create': policy}) == {'category.create'}
 
 
 # ---- spec §12, part 1 (round 0.56): a disk of the job vault's pool that is read-only, by its mount (statvfs's ST_RDONLY) or by its mode in

@@ -321,18 +321,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   can free space. And where the batch was cut before it changed a name, the newest version's own file, flushed at the
   commit of the version before, is replaced by a copy of the record copy, which no flush is known to cover; at a name the
   retry does not copy again (under an inner mount unmounted at the start, say) the newest version keeps that copy under a
-  checked row. A mergerfs pool that answers EXDEV between its disks does the same. Such a pool, one whose create policy
-  is path-preserving (epmfs, say) with `link-exdev` and `rename-exdev` at passthrough, their default, also refuses a
-  rename between its disks: a move in the tree whose entry and new folder sit on different disks of the vault's pool is
-  deleted and copied, so the moved bytes (a folder's whole subtree) are stored twice until the version before is pruned.
-  Every version holds the right bytes (run on a test pool of two disks, 2026-11-23). Under a create policy that is not
-  path-preserving (pfrd, mergerfs's default) a link or a rename is made on the source's disk and nothing is copied.
-- **Why:** no other copy of those bytes exists; and on a pool that cannot rename or link between its disks, a copy is
-  the only way to put the move into a version.
-- **Revisit when:** a vault ever shows refused hard links, or a vault is put on a path-preserving pool.
+  checked row.
+- **Why:** no other copy of those bytes exists.
+- **Revisit when:** a vault ever shows refused hard links.
 - **Approved:** 2026-11-09, the user's choice "Known limitation (Recommended)", then "Widen the entry (Recommended)"
   for the second way; 2026-11-13, "Widen the entry (Recommended)"; 2026-11-24, chief's decision, widening it to moves
-  between the disks of a path-preserving pool, on the user's words "Support pools with a limitation" (2026-11-04).
+  between the disks of a path-preserving pool, on the user's words "Support pools with a limitation" (2026-11-04). Those
+  pool clauses went with Q64 (a), the user's answer, 2026-12-09 (through chief), "The job waits (recommended)": the job
+  waits on such a pool unless `ignorepponrename` is true (README line 63), and one set so during a backup is "A vault's
+  pool set to keep paths during a backup can fail the attempt or break the pool".
 
 ### A clock set back after a read was stamped
 
@@ -1500,33 +1497,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the round after 0.55.9: each of the two writes keeps its flush owed until one succeeds, or the
   step that finds the write standing flushes the folder once more.
 
-### A record across a pool's disks under a create policy that keeps paths fails every attempt
-
-- **Kind:** deferred.
-- **What the operator sees:** on a vault on a mergerfs pool whose create policy keeps paths (epmfs, say), with both
-  exdev options at `passthrough` and `ignorepponrename` not true, a backup keeps the version before's copy of an entry
-  it changes, deletes or moves another onto by a hard link into `.reverberator_staging` and a rename from there into the
-  version before. Where that version's folder at the entry's place is on another disk than the entry (a new version's
-  folders go where the policy puts them, so the version before's can be made on another disk than its files), the rename
-  answers EXDEV and the attempt fails, `Job failed: recording <path> in <version before> failed: [Errno 18] Invalid
-  cross-device link: '<job vault>/.reverberator_staging/<name>' -> '<version before>/<path>'`, and so does every attempt
-  after it (a move onto an entry fails on the destination's record, then on the source's), so the job makes no version
-  while that lasts. No committed version is wrong: the new one stays cut, with no change list, and one staging link is
-  left, which the next attempt's scan removes. Run in the test VM, 2026-12-08, on 0.55.8 and on the branch at 4d8af4b
-  alike, for a file's change and a move onto a file; a delete and a folder are reasoned from the code, as on a pool
-  every record is a link into staging and a rename. Until the fix, mounting the pool with `ignorepponrename=true` or a
-  create policy that keeps no path (pfrd, mergerfs's default) lets such a rename land on the entry's disk (reasoned from
-  the runs of such renames on 2.42.0, docs/deps.md; not run for this record). A name a version holds past a pool's fallen
-  limit meets it too, in the record's `keep_entry()`: its hard link into the staged folder answers the same EXDEV, and its
-  fallback copy is made in that folder, on whichever disk the policy keeps the folder, which may be the shorter disk and
-  answers ENAMETOOLONG for the copy, at every attempt, while the tree no longer holds the name (reasoned from the code and
-  mergerfs's docs, not run): Q56's way out (the name renamed or removed in the tree) cannot work once the tree no longer holds the name.
-- **Why:** the record stages its link on the entry's disk and then renames it into the version before in a second call,
-  which mergerfs refuses across its disks under a create policy that keeps paths (its docs); found by the design's
-  re-read (spec section 2), from before 0.55.9, whose changes do not reach it.
-- **Revisit when:** the round after 0.55.9: a record staged on its destination's disk, so its rename never crosses the
-  pool's disks.
-
 ### A disk that joins a pool or is mounted under one, and goes again during a restore, is not seen
 
 - **Kind:** known limitation.
@@ -1794,15 +1764,24 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** chief's decision, 2026-12-07 (Q51 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
 
-### A symlink mode set on a vault's pool during a backup breaks the pool
+### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
 
 - **Kind:** known limitation.
-- **What the operator sees:** from 0.55.9 the job waits before it writes while its vault's mergerfs pool has
-  `link-exdev` or `rename-exdev` at anything but `passthrough` under a create policy that keeps paths, or may (one
-  reverberator does not know), with `ignorepponrename` not true, and while the two options cannot be read or, with one
-  of them set, the create policy or `ignorepponrename` cannot be (README line 64). One set during a backup, after the
-  job vault's wait that comes before the backup's writes (while the backup then waits for its monitored folder or for a
-  restore's lock, or writes), or such a policy set while a mode is, still breaks the pool on mergerfs 2.42.0: the
+- **What the operator sees:** from 0.56 the job waits before it writes while its vault's mergerfs pool has a create
+  policy that keeps paths, or may (a list, one reverberator does not know, or none given), with `ignorepponrename` not
+  true, and while the policy or `ignorepponrename` cannot be read (README line 63). A pool set so during a backup, after
+  the job vault's wait that comes before the backup's writes (while the backup then waits for its monitored folder or for
+  a restore's lock, or writes), `ignorepponrename` set false or such a policy set, is not seen until the job vault's next
+  wait, before the next batch or attempt. Until then a link of a kept file into a folder that the source's disk lacks
+  answers EXDEV and is copied, and a move between the disks logs one WARNING (`Not renaming <source> to <target>: the
+  vault refuses that rename (Invalid cross-device link); ...`) and is copied, so the moved bytes (a folder's whole
+  subtree) are stored twice until the version before is pruned; keeping an entry in the version before across the
+  disks fails the attempt (`Job failed: recording <path> in <version before> failed: [Errno 18] Invalid cross-device
+  link: ...`), and so does a folder rename that leaves a part behind (`a disk of the pool left part of <folder> behind
+  ...`), every committed version right, and the next attempt waits. Run in the test VM on a pool kept under epmfs from
+  its start (rounds 0.55.9 and 0.56, mergerfs 2.42.0) for the copy, the WARNING and the record's failure; a setting
+  changed during a backup is reasoned from the code. With `link-exdev` or `rename-exdev` at anything but `passthrough`
+  as well, such a setting breaks the pool on mergerfs 2.42.0: the
   backup's first link (`link-exdev`) or rename (`rename-exdev`) across the pool's disks after it aborts mergerfs inside
   the call (a rename did so on the split layout the backup's moves make, with `ignorepponrename` false; the same rename on a
   flat layout answered EXDEV with no abort: run; the run's evidence added to the decided text, chief's decision, 2026-12-09), the attempt fails (`Job failed: ...: Transport endpoint is not connected`, under `rename-exdev` after an
@@ -1811,9 +1790,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   plain `umount` answers `target is busy` (run, with the test's backup thread idle and during a backup; the daemon's
   open vault database being why: reasoned), so take the pool off with `fusermount3 -uz <pool>` and mount it, or stop
   reverberator first (run with the test's own backup thread stopped before the mount and a new one started after it, a
-  stand-in for the daemon, not with the service stopped). A mode set at runtime is gone after the mount, and the next attempt rolls the cut backup forward by
-  itself, every version right (a mode in the pool's mount options makes the job wait again, naming it: reasoned from the
-  code, as the runs mounted it at `passthrough`); meanwhile `history` through the new mount answers as before. What
+  stand-in for the daemon, not with the service stopped). A value set at runtime is gone after the mount, and the next attempt rolls the cut backup forward by
+  itself, every version right, once the pool's mount options keep no path or set `ignorepponrename=true` (where they keep
+  paths without it, the job waits first, naming `ignorepponrename`: reasoned from the code, as the runs mounted the pool
+  with `passthrough` on round 0.55.9's code); meanwhile `history` through the new mount answers as before. What
   stays in `.mergerfs_rename_exdev/` at the top of a disk: nothing under `link-exdev`; under `rename-exdev`, the file or
   folder the rename moved (below it, the entry's path below the pool's root), an extra name of a file the version before
   holds (for a folder, of the files it holds: a direct folder rename was run and left the folder there, the backup's own
@@ -1831,17 +1811,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   while a mode is set meets the same abort (reasoned; each stays within one folder, so rarely). On a mergerfs that fixed
   the abort, that backup's links across the disks would be symlinks, an older version showing the tree's later bytes
   with no line, and a rename a symlink into the hidden folder (reasoned). Beyond the decided text of Q50 (a), chief's
-  decision, 2026-12-09: the wait for `ignorepponrename` when it cannot be read, the way out by stopping reverberator first
-  (run with that stand-in, as above), the run's evidence of the split layout's rename above, and, reasoned from the code,
-  the roll-forward through a lazy mount, an option set later in the backup and a policy set while a mode is.
-- **Why:** on 2.42.0 the mode aborts the pool inside mergerfs's call, never making a symlink, and no check of ours runs
-  there (the options read again at every pool check of a backup's steps is not built). A symlink needs a future mergerfs
-  that fixes the abort. It takes an operator changing a live pool's option during a backup.
-- **Revisit when:** a vault is put on a path-preserving pool, or a mergerfs release fixes the abort; then each link a
-  record makes is compared with its source's inode, as `link_kept()` does, in `link_or_copy()`, the one place every
-  record link goes through.
+  decision, 2026-12-09: the way out by stopping reverberator first (run with that stand-in, as above), the run's evidence
+  of the split layout's rename above, and, reasoned from the code, the roll-forward through a lazy mount, an option set
+  later in the backup and a policy set while a mode is.
+- **Why:** the pool's settings are read at the job vault's wait, before a backup's writes; reading them again at every
+  pool check of a backup's steps is not built, for an operator changing a live pool's setting during a backup. On 2.42.0
+  a symlink mode aborts the pool inside mergerfs's call, never making a symlink, where no check of ours runs; a symlink
+  needs a future mergerfs that fixes the abort.
+- **Revisit when:** a mergerfs release fixes the abort (then each link a record makes is compared with its source's
+  inode, as `link_kept()` does, in `link_or_copy()`, the one place every record link goes through), or a vault's pool is
+  seen set to keep paths during a backup.
 - **Approved:** chief's decision, 2026-12-07 (Q50 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Narrowed to a pool set to keep paths during a backup, with the copies, the WARNING and the record's failure it then
+  meets (from "A copy made where the vault refused a hard link" and the deferred entry "A record across a pool's disks
+  under a create policy that keeps paths fails every attempt", closed by the wait): Q64 (a), the user's answer, 2026-12-09
+  (through chief), "The job waits (recommended)".
 
 ### A folder deleted and made again beside a run of failed opens is taken as there
 

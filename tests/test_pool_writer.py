@@ -31,7 +31,7 @@ from tests.harness import committed_versions, create_job, event_entry, run_backu
 from tests.scratch_images import LoopImage, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
 from tests.test_tree_writer import a_vault, V1, V2
-from tests.vault_oracle import check_vault, read_view, snapshot_tree, VERSION_LIST, version_number
+from tests.vault_oracle import check_vault, read_view, snapshot_tree, version_number
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')
 
@@ -877,9 +877,12 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 	# - 'exdev': category.create=epmfs and link-exdev=passthrough in pfrd's place, as P19 ran them on mergerfs 2.42.0 (2026-11-23): epmfs preserves
 	#   paths, so a link into a folder that only the other disk holds answers EXDEV, and the file is copied there. The version's folder is on both
 	#   disks (as a pool that ran pfrd before, or mergerfs.balance, leaves it) and the old copy's disk is the fuller, so epmfs makes the new
-	#   folder on the other; staging is on the old copy's disk alone, so the hand-over and the record stay there
-	# This test sets no link-exdev symlink mode: on 2.42.0 each aborts mergerfs at a link across disks under epmfs (P19). Only the symlink mode
-	# tests below set one, and only their runs on 0.55.8, which never waits for it, meet the abort. The symlink is forced by the unit stand-ins
+	#   folder on the other; staging is on the old copy's disk alone, so the hand-over and the record stay there. From round 0.56 the job
+	#   vault's wait holds the job on such a pool while ignorepponrename is not true (spec §8), so the daemon meets this EXDEV only where the
+	#   setting is changed during a backup, after that wait; the batch here is run directly, with no wait, as such a backup's is past it, and
+	#   link_or_copy()'s copy stays for it
+	# This test sets no link-exdev symlink mode: on 2.42.0 each aborts mergerfs at a link across disks under epmfs (P19). The symlink mode
+	# tests below set one only where mergerfs does not apply it (ignorepponrename true, or pfrd). The symlink is forced by the unit stand-ins
 	# at the copy name, and link_kept()'s inode check stays the guard for a mergerfs that fixes the abort
 	options = MERGERFS_OPTIONS
 	if answer == 'exdev':
@@ -954,8 +957,9 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 			assert os.lstat(on(branch, v1, 'new')).st_mtime_ns == expected[1]['new'].mtime_ns, branch
 
 
-# ---- spec 1 (round 0.55.9): a symlink mode of a vault pool's exdev options, on mergerfs 2.42.0 (the VM gate). Every runtime value set is
-# rel-symlink, then passthrough again (Step 0's probe ran both on 2.42.0)
+# ---- spec §8 (round 0.56, Q64 (a)): a vault pool whose create policy keeps paths, with ignorepponrename false or true, on mergerfs 2.42.0
+# (the VM gate, Task 24 step 4); and round 0.55.9's pins of the exdev options' symlink modes, which mergerfs applies only where paths are kept.
+# Every runtime value set is rel-symlink, then passthrough again (Step 0's probe of round 0.55.9 ran both on 2.42.0)
 
 EPMFS_OPTIONS = MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=epmfs')
 
@@ -969,12 +973,12 @@ def pool_answers(vault):
 	return None
 
 
-def symlink_marker(job, option):
-	'''The job vault's waiting marker while option is rel-symlink on the vault's pool under epmfs (spec 1's reason, word for word).'''
+def kept_paths_marker(job):
+	'''The job vault's waiting marker while ignorepponrename is not true on the vault's pool under epmfs (spec §8's reason, word for word).'''
 	pool = os.path.realpath(job.vault)
-	return (f'reverberator job {job.job_name} FAILED: waiting 0 min for {job.job_vault}: {option}=rel-symlink on pool {pool}, whose create policy '
-		f'epmfs keeps paths, where a vault needs passthrough: waiting for it (setfattr -n user.mergerfs.{option} -v passthrough {pool}/.mergerfs, '
-		'or mount the pool without it)')
+	return (f'reverberator job {job.job_name} FAILED: waiting 0 min for {job.job_vault}: ignorepponrename is not true on pool {pool}, whose '
+		f'create policy epmfs keeps paths: waiting for it (setfattr -n user.mergerfs.ignorepponrename -v true {pool}/.mergerfs, and '
+		"ignorepponrename=true in the pool's mount options; or a create policy that keeps no path, pfrd, mergerfs's default)")
 
 
 def goes_on_line(job):
@@ -1063,125 +1067,62 @@ def moves_across_the_disks(job, pool, split=True):
 	return SimpleNamespace(layout=layout, run=run, events=events)
 
 
-def committed_on_disks(job, branches):
-	'''The names committed_versions() finds for job, read on its pool's disks (branches) directly, so with the pool off too: the pool shows their union.'''
-	names = set()
-	for branch in branches:
-		if os.path.isdir(on_branch(job, branch)):
-			names.update(os.listdir(on_branch(job, branch)))
-	return sorted({match[1] for match in map(VERSION_LIST.fullmatch, names) if match is not None} & names)
-
-
-def moves_copied(job, pool, layout, number=2):
-	'''The vault after the moves' version (number) committed: what is wrong with it, as lines (empty: right).'''
-	version = os.path.basename(committed_versions(job)[number])
-	wrong = check_vault(job.job_vault, layout.expected, set()) + view_truth.wrong_lists(job.job_vault)
-	# each copy on the other disk alone, as the moves' sources are on the old copy's disk alone (moves_across_the_disks()): d was there alone
-	# at V1, and n, which the batch made, is too, so both moves crossed the disks
-	for rels in (('d', 'kept.bin'), ('n', 'moved.bin')):
-		held = [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, version, *rels))]
-		if held != [layout.new] or not os.path.isfile(on_branch(job, layout.new, version, *rels)):
-			wrong.append(f'{"/".join(rels)} not copied onto the other disk alone: on {held}')
-	# a symlink mode's rename across the disks leaves its source in .mergerfs_rename_exdev/ for good (spec 1): set back before the batch's
-	# writes, the folder is empty after the set-back, or not there
-	for branch in pool.branches:
-		hidden = os.path.join(branch, '.mergerfs_rename_exdev')
-		if os.path.lexists(hidden) and os.listdir(hidden):
-			wrong.append(f'{hidden} holds {os.listdir(hidden)}')
-	return wrong
-
-
 @pytest.mark.privileged
 @needs_mergerfs
-@pytest.mark.parametrize('option', ['link-exdev', 'rename-exdev'])
-def test_a_symlink_mode_set_at_runtime_holds_the_job_until_it_is_set_back(option, capsys, monkeypatch, poll_fast):
-	# FAILS: on 0.55.8, which reads no option, the batch's first link (link-exdev) or rename (rename-exdev) across the disks aborts mergerfs
-	# 2.42.0: ECONNABORTED, then ENOTCONN from every look through the pool, which the teardown takes off lazily. Each option on a fresh pool
-	# (epmfs, the split layout), set to rel-symlink with os.setxattr() once V1 is committed, then a cross-disk move and a move into a new
-	# folder: the batch waits with the reason, and the pool still answers. Set back to passthrough: the batch commits, the moves copied onto
-	# the other disk, check_vault() right, .mergerfs_rename_exdev/ empty
-	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
-	output = Captured(capsys)
-	with exdev_pool(EPMFS_OPTIONS) as pool:
-		job = create_job(pool.root)
-		moved = moves_across_the_disks(job, pool)
-		try:
-			set_pool_option(pool.vault, option, 'rel-symlink')
-			moved.run.queue(*moved.events)
-			marker = symlink_marker(job, option)
-			wait_until(lambda: marker in output() or pool_answers(pool.vault) is not None, timeout=60, message='no waiting marker')
-			assert pool_answers(pool.vault) is None, 'the pool aborted'
-			assert marker in output() and len(committed_versions(job)) == 2
-			set_pool_option(pool.vault, option, 'passthrough')
-			wait_for_committed_count(job, 3, timeout=60)
-			wait_until(lambda: goes_on_line(job) in output(), timeout=10, message='no goes on line')
-			assert moves_copied(job, pool, moved.layout) == []
-		finally:
-			moved.run.stop()
-
-
-@pytest.mark.privileged
-@needs_mergerfs
-def test_a_symlink_mode_gone_with_a_remount_lets_the_job_go_on(capsys, monkeypatch, poll_fast):
-	# FAILS: on 0.55.8 the batch's link across the disks aborts mergerfs 2.42.0, as above. The way out a remount gives (spec 1): link-exdev set
-	# to rel-symlink at runtime, the moves' batch waits; the pool unmounted (fusermount3 -u -z) and mounted again with its own options, which
-	# name no mode: the runtime setting is gone, so the batch goes on and commits, check_vault() right. Mounted again with the mode among its
-	# options, the next batch waits again; set back to passthrough at runtime, it commits. The pool is in fstab, as one the job's vault is on
-	# should be: while it is off, the wait is for it to be mounted, and nothing is made under its bare mount point
+def test_epmfs_without_ignorepponrename_waits_until_it_is_set(capsys, monkeypatch, poll_fast):
+	# FAILS: on 0.55.9, which reads both exdev options alone, at passthrough here, and nothing more, the job makes V0 at once. A pool under
+	# epmfs with ignorepponrename false (mergerfs 2.42.0's default): the job waits before its first write, the marker naming the setting, and
+	# makes no version. ignorepponrename set true at runtime, through the control file (the reason's way out): the job goes on within a poll
+	# and V0 commits. The pool mounted again with its own options, which do not set it: the runtime value is gone (read back false), so the
+	# next batch waits again; mounted again with ignorepponrename=true among its options, that batch goes on, and the one after it commits
+	# with no wait. Every version right. The pool is in fstab, as one the job's vault is on should be, so that between an unmount and the
+	# mount after it the wait is for the pool, and nothing is made under its bare mount point
 	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
 	output = Captured(capsys)
 	with exdev_pool(EPMFS_OPTIONS) as pool:
 		write_fstab(pool.vault)
+		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
+		assert os.getxattr(control, 'user.mergerfs.ignorepponrename') == b'false'
 		job = create_job(pool.root)
-		# the job vault's wait's polls: what each found missing (vault_disk_problem()), None when nothing
-		polls = []
-		real_problem = rv.vault_disk_problem
-		def vault_disk_problem(path, *args, **kwargs):
-			problem = real_problem(path, *args, **kwargs)
-			if path == job.job_vault:
-				polls.append(problem)
-			return problem
-		monkeypatch.setattr(rv, 'vault_disk_problem', vault_disk_problem)
-		moved = moves_across_the_disks(job, pool)
+		put_text(job.monitor, 'a.txt', 'a')
+		expected = {0: snapshot_tree(job.monitor)}
+		run = backuper_on(job)
 		try:
-			set_pool_option(pool.vault, 'link-exdev', 'rel-symlink')
-			moved.run.queue(*moved.events)
-			marker = symlink_marker(job, 'link-exdev')
-			wait_until(lambda: marker in output() or pool_answers(pool.vault) is not None, timeout=60, message='no waiting marker')
-			assert pool_answers(pool.vault) is None, 'the pool aborted'
-			assert marker in output() and len(committed_versions(job)) == 2
-			committed = committed_on_disks(job, pool.branches)
-			assert committed == sorted(os.path.basename(path) for path in committed_versions(job))
+			marker = kept_paths_marker(job)
+			wait_until(lambda: marker in output(), timeout=60, message='no waiting marker')
+			assert committed_versions(job) == [] and not os.path.lexists(job.job_vault)
+			set_pool_option(pool.vault, 'ignorepponrename', 'true')
+			wait_for_committed_count(job, 1, timeout=60)
+			wait_until(lambda: goes_on_line(job) in output(), timeout=10, message='no goes on line')
 			pool.unmount()
-			# while the pool is off, the wait is for it to be mounted: three of its polls (poll_fast's 0.05 s), so at least two begun after the
-			# unmount, make nothing under the bare mount point and commit nothing (read on the disks)
-			seen = len(polls)
-			wait_until(lambda: len(polls) >= seen + 3, timeout=10, message='the wait did not poll while the pool was off')
-			assert polls[-1] is not None, 'the wait found the pool there while it was off'
-			assert not os.path.lexists(job.job_vault) and committed_on_disks(job, pool.branches) == committed
 			pool.mount(EPMFS_OPTIONS)
-			assert os.getxattr(os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.link-exdev') == b'passthrough'
-			wait_for_committed_count(job, 3, timeout=60)
-			assert moves_copied(job, pool, moved.layout) == []
-			pool.unmount()
-			pool.mount(f'{EPMFS_OPTIONS},link-exdev=rel-symlink')
-			put_text(job.monitor, 'again.txt', 'again')
-			moved.layout.expected[3] = snapshot_tree(job.monitor)
-			moved.run.queue((False, 'create', 'again.txt', None))
+			assert os.getxattr(control, 'user.mergerfs.ignorepponrename') == b'false'
+			put_text(job.monitor, 'b.txt', 'b')
+			expected[1] = snapshot_tree(job.monitor)
+			run.queue((False, 'create', 'b.txt', None))
 			wait_until(lambda: output().count(marker) >= 2, timeout=60, message='no second waiting marker')
-			assert len(committed_versions(job)) == 3 and pool_answers(pool.vault) is None
-			set_pool_option(pool.vault, 'link-exdev', 'passthrough')
-			wait_for_committed_count(job, 4, timeout=60)
-			assert check_vault(job.job_vault, moved.layout.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+			assert len(committed_versions(job)) == 1
+			pool.unmount()
+			pool.mount(f'{EPMFS_OPTIONS},ignorepponrename=true')
+			assert os.getxattr(control, 'user.mergerfs.ignorepponrename') == b'true'
+			wait_for_committed_count(job, 2, timeout=60)
+			seen = output().count(marker)
+			put_text(job.monitor, 'c.txt', 'c')
+			expected[2] = snapshot_tree(job.monitor)
+			run.queue((False, 'create', 'c.txt', None))
+			wait_for_committed_count(job, 3, timeout=60)
+			assert output().count(marker) == seen
+			assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 		finally:
-			moved.run.stop()
+			run.stop()
 
 
 @pytest.mark.privileged
 @needs_mergerfs
 def test_mergerfs_answers_enodata_for_an_option_it_does_not_know():
-	# pin: mergerfs's own behaviour, which read_pool_option() reads as passthrough (spec 1): the control file's getxattr of a name it does not
-	# know answers ENODATA (Step 0 on 2.42.0)
+	# pin: mergerfs's own behaviour, which read_pool_option() reads as not answered (None), as a mergerfs older than the option gives it, and
+	# the job vault's wait as not knowing whether the pool keeps paths (spec §8): the control file's getxattr of a name it does not know
+	# answers ENODATA (Step 0 of round 0.55.9, on 2.42.0)
 	with exdev_pool() as pool:
 		with pytest.raises(OSError) as raised:
 			os.getxattr(os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.no-such-option-reverb')
@@ -1191,8 +1132,8 @@ def test_mergerfs_answers_enodata_for_an_option_it_does_not_know():
 @pytest.mark.privileged
 @needs_mergerfs
 def test_each_exdev_option_takes_at_runtime():
-	# pin: mergerfs's own behaviour, which the reason's way out (setfattr) relies on: link-exdev and rename-exdev each read passthrough by default
-	# and take rel-symlink, then passthrough again, at runtime (Step 0 on 2.42.0)
+	# pin: mergerfs's own behaviour, which test_ignorepponrename_true_keeps_a_symlink_mode_from_aborting's runtime set relies on: link-exdev and
+	# rename-exdev each read passthrough by default and take rel-symlink, then passthrough again, at runtime (Step 0 of round 0.55.9, on 2.42.0)
 	with exdev_pool() as pool:
 		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
 		for option in ('link-exdev', 'rename-exdev'):
@@ -1205,8 +1146,8 @@ def test_each_exdev_option_takes_at_runtime():
 @needs_mergerfs
 @pytest.mark.parametrize('policy', ['pfrd', 'epmfs'])
 def test_the_create_policy_reads_one_name(policy):
-	# pin: mergerfs's own behaviour, which vault_pool_symlinks() judges by name: category.create reads the one policy the mount set (Step 0 on
-	# 2.42.0), and ignorepponrename reads false by default
+	# pin: mergerfs's own behaviour, which vault_pool_keeps_paths() judges by name: category.create reads the one policy the mount set (Step 0
+	# of round 0.55.9, on 2.42.0), and ignorepponrename reads false by default
 	with exdev_pool(MERGERFS_OPTIONS if policy == 'pfrd' else EPMFS_OPTIONS) as pool:
 		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
 		assert os.getxattr(control, 'user.mergerfs.category.create') == policy.encode()
@@ -1215,25 +1156,73 @@ def test_the_create_policy_reads_one_name(policy):
 
 @pytest.mark.privileged
 @needs_mergerfs
-@pytest.mark.parametrize('option', ['link-exdev', 'rename-exdev'])
+@pytest.mark.parametrize('option', ['link-exdev', 'rename-exdev', 'both'])
 def test_ignorepponrename_true_keeps_a_symlink_mode_from_aborting(option, capsys, monkeypatch, poll_fast):
-	# pin: mergerfs's own behaviour, on 0.55.8 and now (which does not wait there): with ignorepponrename true (a mount option) under epmfs and
-	# option at rel-symlink, a cross-disk move and a move into a new folder do not abort the pool: the job goes on, the batch commits,
-	# check_vault() right. link-exdev's is Step 0's on 2.42.0 (P4: the link and the rename went to their source's disk, making the folder
-	# there); rename-exdev's rests on that route, which never reaches mergerfs's exdev handling, as P4 set link-exdev alone: this run shows it
+	# pin: mergerfs's own behaviour, on 0.55.8, 0.55.9 and now (none waits there): with ignorepponrename true (a mount option) under epmfs and
+	# option at rel-symlink ('both': link-exdev and rename-exdev together), a cross-disk move and a move into a new folder do not abort the
+	# pool: the job goes on, the batch commits, check_vault() right. link-exdev's is Step 0's on 2.42.0 (P4: the link and the rename went to
+	# their source's disk, making the folder there); rename-exdev's and both's rest on that route, which never reaches mergerfs's exdev
+	# handling, as P4 set link-exdev alone: these runs show it. Round 0.56 reads neither option (spec §8), so the removal of round 0.55.9's
+	# symlink-mode wait rests on docs/deps.md's 2.42.0 line until 'both' runs (tests §8 item 9)
 	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
 	output = Captured(capsys)
 	with exdev_pool(f'{EPMFS_OPTIONS},ignorepponrename=true') as pool:
 		job = create_job(pool.root)
 		moved = moves_across_the_disks(job, pool)
 		try:
-			set_pool_option(pool.vault, option, 'rel-symlink')
+			for name in (('link-exdev', 'rename-exdev') if option == 'both' else (option,)):
+				set_pool_option(pool.vault, name, 'rel-symlink')
 			moved.run.queue(*moved.events)
 			wait_for_committed_count(job, 3, timeout=60)
 			assert pool_answers(pool.vault) is None and 'FAILED: waiting' not in output()
 			assert check_vault(job.job_vault, moved.layout.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 		finally:
 			moved.run.stop()
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('case', ['modify', 'move_onto', 'delete', 'change_in_a_folder'])
+def test_records_across_disks_commit_with_ignorepponrename(case):
+	# pin: mergerfs's own behaviour, which the job vault's wait lets a pool that keeps paths run on, on 0.55.9 and now (a batch run directly,
+	# with no wait). VM (5) of round 0.56's design: epmfs, the job's folder and staging on both disks and V0's folder on the old copy's disk
+	# alone, so the record of an entry the batch changes, a link into staging on the entry's disk then a rename into the version before,
+	# whose folder the batch makes on the other disk, crosses the disks. With ignorepponrename false every attempt failed with EXDEV
+	# (recording <rel> in <V0> failed); with it true (a mount option) the rename takes the entry's disk, making V0's folder there too: a
+	# modify, a move onto the entry, its delete, and a change of a file in a folder each commit at the first attempt, the vault right,
+	# staging empty on both disks
+	with exdev_pool(f'{EPMFS_OPTIONS},ignorepponrename=true') as pool:
+		assert os.getxattr(os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.ignorepponrename') == b'true'
+		job = create_job(pool.root)
+		put_text(job.monitor, 'other.bin', past_inline('OB'))
+		put_text(job.monitor, 'sub/in.bin', past_inline('SB'))
+		layout = kept_on_the_fuller_disk(job, pool.branches)
+		# the job's folder and staging made on the other disk too, with their attributes on the old copy's, V0's folder not: the folder the
+		# batch makes in V0's place goes where epmfs puts it, the other disk
+		for rels in ((), (rv.STAGING_NAME,)):
+			os.makedirs(on_branch(job, layout.new, *rels), exist_ok=True)
+			shutil.copystat(on_branch(job, layout.old, *rels), on_branch(job, layout.new, *rels))
+		assert [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, layout.v0))] == [layout.old]
+		if case == 'modify':
+			put_text(job.monitor, 'kept.bin', past_inline('K2'))
+			events = [(False, 'modify', 'kept.bin', None)]
+		elif case == 'move_onto':
+			os.replace(os.path.join(job.monitor, 'other.bin'), os.path.join(job.monitor, 'kept.bin'))
+			events = [(False, 'move', 'kept.bin', 'other.bin')]
+		elif case == 'delete':
+			os.remove(os.path.join(job.monitor, 'kept.bin'))
+			events = [(False, 'delete', 'kept.bin', None)]
+		else:
+			put_text(job.monitor, 'sub/in.bin', past_inline('S2'))
+			events = [(False, 'modify', 'sub/in.bin', None)]
+		layout.expected[1] = snapshot_tree(job.monitor)
+		backup_events(job, events)
+		assert check_vault(job.job_vault, layout.expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		# V0's folder on both disks: the batch made it on the other, and the record's rename made it on the entry's
+		assert [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, layout.v0))] == pool.branches
+		for branch in pool.branches:
+			staging = on_branch(job, branch, rv.STAGING_NAME)
+			assert not os.path.isdir(staging) or os.listdir(staging) == [], (branch, os.listdir(staging))
 
 
 @pytest.mark.privileged
@@ -1612,7 +1601,9 @@ def test_a_move_between_a_pools_disks_is_one_warning(monkeypatch):
 	# Doing delete & copy instead, for each move (P19's run on 2.42.0, 2026-11-23). Spec 2 on a real pool: epmfs with both exdev options at
 	# passthrough, the split layout; kept.bin and a folder s, both in V0 on the old copy's disk, moved into d, a folder V1 made on the other disk
 	# alone, so mergerfs answers each move's rename with EXDEV: one WARNING each, the copy's tail, no ERROR and no traceback, the moves copied onto
-	# the other disk, check_vault() right
+	# the other disk, check_vault() right. From round 0.56 the job vault's wait holds the job on such a pool while ignorepponrename is not true
+	# (spec §8), so the daemon meets this EXDEV only where the setting is changed during a backup, after that wait; the batches here are run
+	# directly, with no wait, as such a backup's are past it
 	with exdev_pool(EPMFS_OPTIONS) as pool:
 		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
 		assert [os.getxattr(control, f'user.mergerfs.{option}') for option in ('link-exdev', 'rename-exdev')] == [b'passthrough'] * 2

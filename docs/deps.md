@@ -13,19 +13,20 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`), and `user.mergerfs.branches` beside it at a look of a
   job vault (the same list with each branch's mode: its docs give `<path>=<mode>[,<minfreespace>]` colon-joined, the mode `RW`,
   `RO` or `NC`; run on 2.42.0 (VM (2) of round 0.56), it gives `<path>=RW`: `read_only_branches()`, which takes the branches whose
-  mode is exactly `RO`); `user.mergerfs.link-exdev`,
-  `user.mergerfs.rename-exdev`, `user.mergerfs.category.create` and `user.mergerfs.ignorepponrename` (the job vault's wait,
-  `read_pool_option()` and `vault_pool_symlinks()`);
+  mode is exactly `RO`); `user.mergerfs.category.create` and, where it may keep paths, `user.mergerfs.ignorepponrename` (the
+  job vault's wait, `read_pool_option()` and `vault_pool_keeps_paths()`; from round 0.56 `user.mergerfs.link-exdev` and
+  `user.mergerfs.rename-exdev` are no longer read);
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
   by the scan's repairs alone (`forget_pool_cache()`), whose old entries the pool and the kernel would otherwise answer for about
   a second;
 - in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`, and the list
-  set whole with a branch's mode `RO`, then `RW` again (its docs; not run on 2.42.0 yet: round 0.56's VM gate); `user.mergerfs.minfreespace`, and `link-exdev` and `rename-exdev` set at
-  runtime (a symlink mode, then `passthrough`).
+  set whole with a branch's mode `RO`, then `RW` again (its docs; not run on 2.42.0 yet: round 0.56's VM gate); `user.mergerfs.minfreespace`; `link-exdev` and `rename-exdev` set at
+  runtime (a symlink mode, then `passthrough`); and `ignorepponrename` set at runtime to `true`, the way out the job vault's wait names.
 
 **Quirks and pitfalls.**
 - An option name it does not know answers ENODATA (pinned on 2.42.0), so a mergerfs older than an option reads it as absent:
-  `read_pool_option()` gives None, which the job vault's wait reads as passthrough.
+  `read_pool_option()` gives None, which the job vault's wait reads as not knowing: a create policy not given may keep paths, and an
+  `ignorepponrename` not given is not true, so the job waits (with neither given, whatever the policy; 2.42.0 gives both).
 - `link-exdev` and `rename-exdev` apply only "if using path preservation" (its docs): under a create policy that keeps paths, the
   `msp` ones counting, and not with `ignorepponrename` true (a mount option), under which rename and link always take the
   non-path-preserving way. At passthrough, with `ignorepponrename` false, under such a policy, a link or rename into a folder that the source's disk lacks answers EXDEV (its docs, and run under epmfs: below). A symlink mode is meant to make a
@@ -35,13 +36,15 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   `.mergerfs_rename_exdev/` on its disk. The abort was seen for a link across the disks, in the flat and in the split layout, and
   for a rename of a file and of a folder in the split layout (a folder both disks hold, the destination's folder only the other
   disk's); the same rename in the flat layout (a top-level file into a top-level folder only the other disk holds) answered EXDEV
-  with no abort, and why the two differ was not found. So the job vault's wait holds the job while a mode is set where mergerfs
-  applies it, with the `setfattr` that sets it back; one set during a backup still aborts the pool.
+  with no abort, and why the two differ was not found. Round 0.55.9's job vault's wait held the job while a mode was set where
+  mergerfs applies it; from round 0.56 it holds the job wherever paths are kept with `ignorepponrename` not true (below), which covers
+  every place mergerfs applies a mode, so neither option is read. A mode with `ignorepponrename` true did not abort (below; with both
+  options set together: round 0.56's VM gate). A pool set to keep paths during a backup, after its wait, with a mode set, still aborts.
 - `category.create` reads one policy name while the category's functions share it, and a list when they were set apart (a
   pool mounted with `category.create=pfrd,func.create=epmfs` read `epmfs,pfrd`, and a link across its disks with
   `link-exdev` at a symlink mode aborted it, run on 2.42.0), which is none of the policies the job vault's wait knows to
-  keep no path, so it waits; each exdev option takes a new value at runtime through `setfattr`; a remount goes back to
-  the mount options.
+  keep no path, so it waits unless `ignorepponrename` is true; `ignorepponrename` (run under epmfs and pfrd, VM (4) of round 0.56)
+  and each exdev option take a new value at runtime through `setfattr`; a remount goes back to the mount options.
 - Under `category.create=lup` (least used percentage, one of the policies that keep no path), 2.42.0 took it at mount and at
   runtime, and a link across the disks with `link-exdev=rel-symlink`, and a rename of a file and of a folder with
   `rename-exdev=rel-symlink` set at runtime, did not abort mergerfs: each landed on the source's disk, with no symlink made and
@@ -50,9 +53,13 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - Under a create policy that keeps paths, with `ignorepponrename` false, a link or rename into a folder that the source's disk
   lacks answers EXDEV (run on 2.42.0 under epmfs, and its docs). The writer copies over a refused link of a kept file and a
   move's own rename, a move between the disks then storing its bytes twice until the version before is pruned; a record's
-  staged rename into the version before it does not copy over, and it fails the attempt (docs/limitations.md, "A record across
-  a pool's disks under a create policy that keeps paths fails every attempt"). With `ignorepponrename` true they take the way
-  that keeps no path and succeed: a rename of a file and of a folder into a folder only the other disk held, with
+  staged rename into the version before it does not copy over, and every attempt failed so (VM (5) of round 0.56: a change, a
+  move onto an entry, a delete and a change in a folder); and a folder held on two disks, renamed into a folder only one disk
+  holds, moved only that disk's part, answering done (VM (1)). So from round 0.56 the job vault's wait holds the job there
+  (`vault_pool_keeps_paths()`); the copies, the record's failure and the split are met only where a pool is set so during a
+  backup, after its wait (docs/limitations.md, "A vault's pool set to keep paths during a backup can fail the attempt or break the
+  pool"). With `ignorepponrename` true they take the way that keeps no path and succeed (VM (5): the four records committed at
+  the first attempt, the vault right; VM (1): both parts moved): a rename of a file and of a folder into a folder only the other disk held, with
   `rename-exdev` at a symlink mode, made real entries on the source's disk, the folder made there too (run on 2.42.0 under
   epmfs); a link across the disks with `link-exdev` at one did the same in an earlier probe, and a test pins it as no abort and
   a right vault, which passed in the test VM's root suite (2026-12-08, at 4d8af4b).

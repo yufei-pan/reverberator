@@ -1292,9 +1292,10 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	and puts them there, so once the wait returns it holds the look the wait saw last, with no wait after it. Only a look
 	whose two reads succeeded goes in it; a read that failed is the poll's reason.
 	vault: path is the job's own folder in the vault (the job vault's wait, backuper()'s wait_for_vault()): each poll also waits while a
-	read-only disk of its mergerfs pool holds part of it (vault_disk_problem()'s vault), and asks the options of that pool, with the mount
-	table the poll looked at, and waits while a symlink mode of an exdev option is set where mergerfs applies it (vault_pool_symlinks()). A
-	missing or read-only disk's reason wins, as its fix comes first. A monitored path's wait asks neither.
+	read-only disk of its mergerfs pool holds part of it (vault_disk_problem()'s vault), and asks that pool's create policy, and where it
+	may keep paths its ignorepponrename, with the mount table the poll looked at, and waits while the policy may keep paths and
+	ignorepponrename is not true (vault_pool_keeps_paths()). A missing or read-only disk's reason wins, as its fix comes first. A monitored
+	path's wait asks neither.
 	'''
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
 	started = clock()
@@ -1310,7 +1311,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 				except OSError as e:
 					reason = mount_table_unreadable(e)
 				else:
-					reason = vault_disk_problem(path, mount_table, vault=vault) or (vault_pool_symlinks(path, mount_table) if vault else None)
+					reason = vault_disk_problem(path, mount_table, vault=vault) or (vault_pool_keeps_paths(path, mount_table) if vault else None)
 			else:
 				reason = None
 				if polled or not table:
@@ -1326,7 +1327,7 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 							reason = fstab_unreadable(e)
 				if reason is None:
 					look = table[0]
-					reason = vault_disk_problem(path, look.mount_table, look.fstab, vault=vault) or (vault_pool_symlinks(path, look.mount_table) if vault else None)
+					reason = vault_disk_problem(path, look.mount_table, look.fstab, vault=vault) or (vault_pool_keeps_paths(path, look.mount_table) if vault else None)
 			polled = True
 			if reason is None and create and not os.path.lexists(path):
 				try:
@@ -4972,18 +4973,13 @@ def read_only_branches(mount_point:str) -> 'tuple | None':
 	value = read_pool_option(mount_point, 'branches')
 	return None if value is None else tuple(os.path.realpath(branch) for branch in parse_branch_modes(value))
 
-# the options of a mergerfs pool that say what a link (link-exdev) and a rename (rename-exdev) across its disks do: passthrough answers
-# EXDEV, which the job vault's writer copies over; a symlink mode makes a symlink there, where mergerfs 2.42.0 aborts inside the call
-# instead at a hard link, and at a rename of the split layout the job vault's moves make with ignorepponrename false (spec 1; run with
-# rel-symlink, the one mode tried: the same rename on a flat layout answered EXDEV, with no abort), so the job vault's wait holds the job
-# while one is set (vault_pool_symlinks())
-MERGERFS_EXDEV_OPTIONS = ('link-exdev', 'rename-exdev')
-# mergerfs's documented create policies that keep no path, under which neither option acts: its docs apply them only "if using path
-# preservation", the msp policies counting. Any other value (an ep or msp policy, a name this list does not know, a list where the
-# category's functions were set apart) may keep paths. lup (least used percentage) keeps none: mergerfs 2.42.0 took category.create=lup at
-# mount and at runtime, and under it a link across the disks with link-exdev=rel-symlink, and a rename of a file and of a folder with
-# rename-exdev=rel-symlink (set at runtime, lup as a mount option; the options' mount-option form not run), did not abort but landed on
-# the source's disk, no symlink made and nothing left in .mergerfs_rename_exdev/ (run in the test VM, 2026-12-09)
+# mergerfs's documented create policies that keep no path: under them a rename or a link takes the source's disk, making the folders it
+# needs there, and its docs apply link-exdev and rename-exdev only "if using path preservation", the msp policies counting. Any other value
+# (an ep or msp policy, a name this list does not know, a list where the category's functions were set apart) may keep paths, and the job
+# vault's wait asks ignorepponrename there (vault_pool_keeps_paths()). lup (least used percentage) keeps none: mergerfs 2.42.0 took
+# category.create=lup at mount and at runtime, and under it a link across the disks with link-exdev=rel-symlink, and a rename of a file
+# and of a folder with rename-exdev=rel-symlink (set at runtime, lup as a mount option; the options' mount-option form not run), did not
+# abort but landed on the source's disk, no symlink made and nothing left in .mergerfs_rename_exdev/ (run in the test VM, 2026-12-09)
 MERGERFS_POLICIES_WITHOUT_PATHS = frozenset({'all', 'erofs', 'ff', 'lfs', 'lup', 'lus', 'mfs', 'newest', 'pfrd', 'rand'})
 
 def read_pool_option(mount_point:str, name:str) -> 'str | None':
@@ -5530,29 +5526,21 @@ def vault_disk_problem(path:str, mount_table:list = None, fstab:list = None, vau
 		return f'{missing} is not mounted ({FSTAB_PATH} names it)'
 	return pool_problem(path, mount_table=mount_table, fstab=fstab, vault=vault) or plain_disk_problem(path, mount_table)
 
-def vault_pool_symlinks(path:str, mount_table:list) -> 'str | None':
+def vault_pool_keeps_paths(path:str, mount_table:list) -> 'str | None':
 	'''
-	Why the job vault at path waits for the options of the mergerfs pool holding it, None when it need not (spec 1): a symlink mode of
-	link-exdev or rename-exdev aborts mergerfs 2.42.0 at a link or rename across the pool's disks, inside the call, so the job waits
-	before it writes while one is set where mergerfs applies it. None off a pool (mergerfs_mount() of mount_table). On one, link-exdev
-	and then rename-exdev are read (read_pool_option(), a name mergerfs does not know read as passthrough), each compared exactly with
-	passthrough: both at it, None, and nothing more is read. Else the create policy (category.create) is read and judged by our own rule:
-	one of MERGERFS_POLICIES_WITHOUT_PATHS, None; any other (one mergerfs does not give included) may keep paths, so ignorepponrename is
-	read, and exactly true, which keeps rename and link from preserving paths, is None. Else exdev_reason(). An error of a read is the
-	reason, as nothing is known then: the options' cannot be read, or the create policy's.
+	Why the job vault at path waits for the settings of the mergerfs pool holding it, None when it need not (spec §8, Q64 (a)). Under a
+	create policy that keeps paths, with ignorepponrename not true, mergerfs answers EXDEV to a link or rename into a folder that the
+	source's disk lacks, which a record's rename into the version before cannot copy over (every attempt failed so on 2.42.0), and a folder
+	held on two disks and renamed into one only one disk holds moves only that disk's part, answering done; with ignorepponrename true, or
+	under a policy that keeps no path, mergerfs makes what such a link or rename needs on the source's disk. So the job waits before it
+	writes until one of the two holds. None off a pool (mergerfs_mount() of mount_table). On one the create policy (category.create) is
+	read (read_pool_option()) and judged by our own rule: one of MERGERFS_POLICIES_WITHOUT_PATHS is None, with nothing more read; any other
+	(an ep or msp policy, a list, a name the rule does not know, or none given: a mergerfs too old for it) may keep paths, so
+	ignorepponrename is read, and exactly true is None. Else kept_paths_reason(). A read that fails is the reason, as nothing is known then.
+	link-exdev and rename-exdev are not read: mergerfs applies them only where paths are kept, which this wait already holds the job for.
 	'''
 	pool = mergerfs_mount(mount_table, path)
 	if pool is None:
-		return None
-	modes = []
-	try:
-		for name in MERGERFS_EXDEV_OPTIONS:
-			value = read_pool_option(pool, name)
-			if value is not None and value != 'passthrough':
-				modes.append((name, value))
-	except OSError as e:
-		return f'the options of pool {pool} cannot be read: {e.strerror or e}'
-	if not modes:
 		return None
 	try:
 		policy = read_pool_option(pool, 'category.create')
@@ -5561,40 +5549,52 @@ def vault_pool_symlinks(path:str, mount_table:list) -> 'str | None':
 	if policy in MERGERFS_POLICIES_WITHOUT_PATHS:
 		return None
 	try:
-		if read_pool_option(pool, 'ignorepponrename') == 'true':
-			return None
+		setting = read_pool_option(pool, 'ignorepponrename')
 	except OSError as e:
-		return f'the options of pool {pool} cannot be read: {e.strerror or e}'
-	return exdev_reason(pool, modes, policy)
+		return f'ignorepponrename of pool {pool} cannot be read: {e.strerror or e}'
+	if setting == 'true':
+		return None
+	return kept_paths_reason(pool, policy, setting)
 
-def exdev_reason(pool:str, modes:list, policy:'str | None') -> str:
+def kept_paths_reason(pool:str, policy:'str | None', setting:'str | None') -> str:
 	'''
-	What the job vault's wait says while modes, the (option, value) pairs of MERGERFS_EXDEV_OPTIONS not at passthrough, in their order, are
-	set on the mergerfs pool mounted at pool under the create policy policy, one that may keep paths (vault_pool_symlinks(); None: mergerfs
-	gives none). The option first, then the way out. The values are mergerfs's, so shown().
+	What the job vault's wait says while the mergerfs pool mounted at pool may keep paths and its ignorepponrename is not true
+	(vault_pool_keeps_paths()): policy its create policy and setting its ignorepponrename, each None where mergerfs gives none (ENODATA, a
+	mergerfs too old for it). The setting first, then the way out: ignorepponrename set at runtime and in the pool's mount options, as a
+	value set at runtime is lost when the pool is mounted again, or a create policy that keeps no path. A policy mergerfs does not give
+	cannot be set, so that reason offers ignorepponrename alone; an ignorepponrename it does not give, a policy alone; neither, no way out
+	but a newer mergerfs. keeps for one name starting ep or msp, may keep for any other value (a list included, where the category's
+	functions were set apart). The policy is mergerfs's, so shown().
 
 	Examples:
-		>>> print(exdev_reason('/mnt/pool', [('link-exdev', 'rel-symlink')], 'epmfs'))
-		link-exdev=rel-symlink on pool /mnt/pool, whose create policy epmfs keeps paths, where a vault needs passthrough: waiting for it (setfattr -n user.mergerfs.link-exdev -v passthrough /mnt/pool/.mergerfs, or mount the pool without it)
-		>>> print(exdev_reason('/mnt/pool', [('link-exdev', 'rel-symlink'), ('rename-exdev', 'abs-symlink')], 'epmfs'))
-		link-exdev=rel-symlink and rename-exdev=abs-symlink on pool /mnt/pool, whose create policy epmfs keeps paths, where a vault needs passthrough: waiting for both (setfattr -n user.mergerfs.link-exdev -v passthrough /mnt/pool/.mergerfs, and the same for rename-exdev; or mount the pool without them)
-		>>> print(exdev_reason('/mnt/pool', [('rename-exdev', 'rel-symlink')], 'a-new-policy'))
-		rename-exdev=rel-symlink on pool /mnt/pool, whose create policy a-new-policy may keep paths, where a vault needs passthrough: waiting for it (setfattr -n user.mergerfs.rename-exdev -v passthrough /mnt/pool/.mergerfs, or mount the pool without it)
-		>>> print(exdev_reason('/mnt/pool', [('link-exdev', 'rel-symlink')], None))
-		link-exdev=rel-symlink on pool /mnt/pool, whose create policy mergerfs does not name may keep paths, where a vault needs passthrough: waiting for it (setfattr -n user.mergerfs.link-exdev -v passthrough /mnt/pool/.mergerfs, or mount the pool without it)
+		>>> print(kept_paths_reason('/mnt/pool', 'epmfs', 'false'))
+		ignorepponrename is not true on pool /mnt/pool, whose create policy epmfs keeps paths: waiting for it (setfattr -n user.mergerfs.ignorepponrename -v true /mnt/pool/.mergerfs, and ignorepponrename=true in the pool's mount options; or a create policy that keeps no path, pfrd, mergerfs's default)
+		>>> print(kept_paths_reason('/mnt/pool', 'a-new-policy', 'false'))
+		ignorepponrename is not true on pool /mnt/pool, whose create policy a-new-policy may keep paths: waiting for it (setfattr -n user.mergerfs.ignorepponrename -v true /mnt/pool/.mergerfs, and ignorepponrename=true in the pool's mount options; or a create policy that keeps no path, pfrd, mergerfs's default)
+		>>> print(kept_paths_reason('/mnt/pool', 'epmfs,pfrd', 'false'))
+		ignorepponrename is not true on pool /mnt/pool, whose create policy epmfs,pfrd may keep paths: waiting for it (setfattr -n user.mergerfs.ignorepponrename -v true /mnt/pool/.mergerfs, and ignorepponrename=true in the pool's mount options; or a create policy that keeps no path, pfrd, mergerfs's default)
+		>>> print(kept_paths_reason('/mnt/pool', None, 'false'))
+		ignorepponrename is not true on pool /mnt/pool, whose create policy mergerfs does not name may keep paths: waiting for it (setfattr -n user.mergerfs.ignorepponrename -v true /mnt/pool/.mergerfs, and ignorepponrename=true in the pool's mount options)
+		>>> print(kept_paths_reason('/mnt/pool', 'mspmfs', None))
+		pool /mnt/pool does not answer ignorepponrename (a mergerfs too old for it), and its create policy mspmfs keeps paths: waiting for a create policy that keeps no path (pfrd, mergerfs's default)
+		>>> print(kept_paths_reason('/mnt/pool', None, None))
+		pool /mnt/pool answers neither category.create nor ignorepponrename (a mergerfs too old for them), so whether it keeps paths is not known: waiting
 	'''
-	named = ' and '.join(f'{name}={shown(value)}' for name, value in modes)
+	if policy is None and setting is None:
+		return (f'pool {pool} answers neither category.create nor ignorepponrename (a mergerfs too old for them), so whether it keeps paths is '
+			'not known: waiting')
 	if policy is None:
 		kept = 'mergerfs does not name may keep paths'
 	else:
-		kept = f'{shown(policy)} {"keeps" if policy.startswith(("ep", "msp")) else "may keep"} paths'
-	control = os.path.join(pool, MERGERFS_CONTROL_FILE)
-	if len(modes) == 1:
-		way_out = f'waiting for it (setfattr -n user.mergerfs.{modes[0][0]} -v passthrough {control}, or mount the pool without it)'
-	else:
-		way_out = (f'waiting for both (setfattr -n user.mergerfs.{modes[0][0]} -v passthrough {control}, and the same for {modes[1][0]}; or mount '
-			'the pool without them)')
-	return f'{named} on pool {pool}, whose create policy {kept}, where a vault needs passthrough: {way_out}'
+		kept = f'{shown(policy)} {"keeps" if "," not in policy and policy.startswith(("ep", "msp")) else "may keep"} paths'
+	if setting is None:
+		return (f'pool {pool} does not answer ignorepponrename (a mergerfs too old for it), and its create policy {kept}: waiting for a create '
+			"policy that keeps no path (pfrd, mergerfs's default)")
+	way_out = (f'setfattr -n user.mergerfs.ignorepponrename -v true {os.path.join(pool, MERGERFS_CONTROL_FILE)}, and ignorepponrename=true in '
+		"the pool's mount options")
+	if policy is not None:
+		way_out += "; or a create policy that keeps no path, pfrd, mergerfs's default"
+	return f'ignorepponrename is not true on pool {pool}, whose create policy {kept}: waiting for it ({way_out})'
 
 def unmounted_fstab_point(real:str, mount_table:list, points:list) -> 'str | None':
 	'''
@@ -6646,8 +6646,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# place on a pool's branch) lies below the Vault Path's, so only a wait on the folder sees it missing, and the job waits
 			# for it as for any disk, instead of failing its scan and retrying; it waits the same while a file stands at that place.
 			# the folder is made once its disk is there, like the Vault Path. Its wait also holds the job while the folder's mergerfs pool
-			# sets a symlink mode of an exdev option where mergerfs applies it, which aborts the pool at the job's first link or rename
-			# across its disks (spec 1): at each attempt's start, before its scan, before every batch's first write, and in the idle wait
+			# has a create policy that may keep paths and ignorepponrename not true, where a record's rename across the pool's disks fails
+			# every attempt (spec §8): at each attempt's start, before its scan, before every batch's first write, and in the idle wait
 			# while the vault's flag is down
 			wait_for_path(job, flag, vault_path, 'vault filesystem not ready', table=table)
 			wait_for_path(job, None, job_vault, 'job vault not made yet', create=True, table=table, vault=True)
@@ -15593,8 +15593,9 @@ class TreeWriter:
 
 		An OSError of alone(): False, with nothing done, and the caller copies. Any OSError of the link or of the look after it, or a copy
 		name that is not the kept inode (a symlink, as mergerfs's documentation says a link-exdev symlink mode answers a link across the
-		pool's disks; 2.42.0 aborts there instead, inside the link, which the job vault's wait for such a mode keeps from happening but for a mode
-		set during a batch, after that wait: docs/limitations.md, "A symlink mode set on a vault's pool during a backup breaks the pool"): False,
+		pool's disks where it keeps paths; 2.42.0 aborts there instead, inside the link, which the job vault's wait for a pool that keeps paths
+		keeps from happening but for a setting changed during a batch, after that wait: docs/limitations.md, "A vault's pool set to keep
+		paths during a backup can fail the attempt or break the pool"): False,
 		with whatever is at the copy name removed, and the caller copies. A link refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP,
 		ENOSYS) also sets links_refused; EXDEV (a pool's disks) and EMLINK (one file's limit) stay per file. Raises JobFailure as copy() does (a record, a flush, the look for a copy name: VersionLookError),
 		and when the copy name cannot be removed, as that name of the kept inode would be committed beside the copy that follows;
@@ -15667,8 +15668,9 @@ class TreeWriter:
 		Move the entry at src to dst, in the place of what is there, a real folder with everything in it. False, and the
 		entry stays, when its source or the folder it goes into is not in the version, or dst lies under src: delete &
 		copy instead. Any other error is raised, a look that fails as VersionLookError (spec 7), and EXDEV from the rename itself,
-		where its two places cannot be renamed into each other (the disks of a mergerfs pool whose create policy keeps paths): the
-		caller's to copy, as for False, with what dst held already gone and src recorded (round 0.55.9, spec 2). What dst held is recorded and
+		where its two places cannot be renamed into each other (the disks of a mergerfs pool whose create policy keeps paths, with
+		ignorepponrename not true: set during a batch, after the job vault's wait for it, vault_pool_keeps_paths()): the caller's to copy,
+		as for False, with what dst held already gone and src recorded (round 0.55.9, spec 2). What dst held is recorded and
 		goes first, then src is recorded by hard links, as the old inodes must stay in the previous version when a later copy
 		replaces them at dst.
 		On a pool (self.pooled, spec §12, part 2), a folder's source is looked at after its rename, one lstat: a disk that did not rename its
@@ -16527,7 +16529,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					if isinstance(e, OSError) and e.errno == errno.EXDEV:
 						# the move's own rename alone answers EXDEV here ( TreeWriter.rename(): a record's error is a JobFailure, and
 						# link_or_copy() copies on it ): its two places cannot be renamed into each other, as between the disks of a mergerfs
-						# pool whose create policy keeps paths. what the rename removed and recorded stands, as for NotRenamed: the copy, or
+						# pool whose create policy keeps paths with ignorepponrename not true ( set so during the batch, after the job vault's
+						# wait ). what the rename removed and recorded stands, as for NotRenamed: the copy, or
 						# the source's delete alone when the entry moved on, puts the version right. foreseen, so one warning and no traceback
 						applied[event_source_real_path] = copy_instead_of_move(isDir,event_source_real_path,event_relative_path,file_vault_target_path,link_source_backup_real_path,link_source_relative_path,mcae,
 							line=f'Not renaming {link_source_backup_real_path} to {link_target_backup_real_path}: the vault refuses that rename (Invalid cross-device link)')
