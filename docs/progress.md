@@ -161,8 +161,8 @@ heals each in one or two versions, then none; the file mark mends a one-time fai
 short re-read of §17 and the answers (re-read 5: the design ready, text points only), fix round 8 on those points (86c82ef, text
 only: the margin's remainder, the heal's counts and keys, the mark for FIFOs, sockets and devices as for files, a restore that
 accepts cp's two new metadata lines with its warning, each test's margin), and a scoped re-read of its edits (re-read 6: ready after a short text pass; one new question, Q77, below); fix round 9 on
-those points (9518272, with Q77 written in the spec); the plan (`plans/2026-12-12-r0560.md`, being written), whose check also
-re-reads fix 9's edits; then the build on branch `r0560`. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+those points (9518272, with Q77 written in the spec); the plan (`plans/2026-12-12-r0560.md`, d1e0a6f, 25 tasks, on the answers and
+the recommended options of Q75 to Q77, marked), being checked (its check also re-reads fix 9's edits); then the build on branch `r0560`. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
