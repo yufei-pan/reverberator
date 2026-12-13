@@ -6573,6 +6573,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# the list is read now that both filesystems are ready, so one on a disk that mounts late still loads
 			recorded = None
 			if os.path.isdir(job_vault):
+				# the wait for the monitored path has no bound: a pool disk that held the database can have left the pool's list meanwhile,
+				# and the open would make a second database over the one it hides. The scan's own check, with nothing between it and the open
+				check_vault_layout(job_vault, None, PoolGuard([job_vault]))
 				manifest = VaultManifest(job_vault)
 				recorded = manifest.skip_fingerprint
 			if not startup.load(recorded):
@@ -7600,7 +7603,8 @@ def do_backup(backup_entries:dict,
 			this_timestamp = datetime.datetime.now().astimezone().strftime(VAULT_TIMESTAMP_FORMAT)
 			backup_folder = os.path.join(job_vault,f'V0--{this_timestamp}')
 			latest_version_info = None
-			# on the disk before V0's folder: a vault whose manifest is lost reads as design R by it (vault_layout())
+			# on the disk before V0's folder (the second witness: off a pool a vault whose database is lost reads as design R by it, with a
+			# change list showing, layout_refusal(); on a pool a lost database is refused first, and the vault database is the key)
 			os.makedirs(staging_path(job_vault),exist_ok=True)
 			fsync_vault_folder(job_vault)
 			if not make_version_folder(job_name,backup_folder):
@@ -8144,15 +8148,18 @@ def layout_known(job_vault:str, recorded:'str | None') -> 'str | None':
 	except (FileNotFoundError, NotADirectoryError):
 		return None
 
-def recorded_layout(job_vault:str) -> tuple:
+def recorded_layout(job_vault:str, pool:bool = False) -> tuple:
 	'''
 	(layout, migrated, there) as job_vault's vault database records them, from one query on both keys: layout the recorded 'r' or None,
 	migrated whether a conversion from 0.54 began there (its key present, even holding [], as begin_migration() writes it first), and there
 	whether the database's file is there at all (its lstat, which the read makes anyway): the record a vault's first backup makes before
 	anything else (do_backup()'s open), and the one the layout check keys a vault with versions on (layout_refusal()). Read as
 	recorded_latest_version() reads the database: creating nothing and discarding nothing. (None, False, False) with no database; (None,
-	False, True) for a file that is no database, or is malformed, or is empty (it answered: it records nothing), which VaultManifest's
-	open then discards or fills. Raises sqlite3.Error or OSError when it cannot be asked, as when locked or on a failing disk.
+	False, True) for an empty file, or one with no meta table (it answered: it records nothing), which VaultManifest's open then fills; and
+	for a file that is no database, or is malformed, which that open discards: there too, but with pool (job_vault is on a mergerfs pool,
+	the caller's guard says so), where such a file is no database, as a disk out of the pool's list can hide the real one with the newest
+	version's change list and the open would make a new one over it, (None, False, False). Raises sqlite3.Error or OSError when it cannot
+	be asked, as when locked or on a failing disk.
 	'''
 	path = os.path.join(job_vault, MANIFEST_FILE_NAME)
 	try:
@@ -8167,7 +8174,7 @@ def recorded_layout(job_vault:str) -> tuple:
 			return None, False, True
 		raise
 	except sqlite3.DatabaseError:
-		return None, False, True
+		return None, False, not pool
 	finally:
 		conn.close()
 	return recorded.get('layout'), 'migrated' in recorded, True
@@ -8253,7 +8260,8 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	(refusal, make_staging) for job_vault, whose vault database gave layout and migrated (recorded_layout()): refusal the text of why this
 	release does not read the vault, None when it reads it on design R; make_staging whether its staging folder is to be made again. It
 	writes nothing; the daemon's check makes staging (check_vault_layout()), and a command ignores it (vault_reading()). database: the
-	database's file is there (recorded_layout()'s lstat, or the caller has it open; no look is made here), the record a first backup makes
+	database's file is there (recorded_layout()'s lstat, or the caller has it open; no look is made here; on a pool a file that is no database
+	counts as not there, recorded_layout()), the record a first backup makes
 	before anything else, at do_backup()'s open, flushed, and the one a commit writes its commit point in: the refusals key on it, never on
 	the staging folder alone, a second witness a disk can hide or show apart from it. pool: job_vault is on a mergerfs pool (the caller's
 	guard covers it; no look is made here). Only the daemon says either: a command, which writes nothing, reads at step 3a by staging
@@ -8272,12 +8280,13 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	   no list, no layout) is a disk that hides the lists with the database or staging (a 0.54 vault's lists among them), or a vault whose
 	   lists are gone: read as R, the scan would take a lone V0 for a first backup's cut and remove it.
 	5. no staging: the versions' links tell (first_version_link()): the first link of either form decides, a chain link refusing the vault
-	   as 0.54's (with staging there, as 0.55.9 converts, no walk).
+	   as 0.54's (the walk is made only with no staging folder: with staging there, as 0.55.9 converts, none).
 	6. on a pool with no database, for the daemon: refused (the fifth text), nothing written. A disk out of the pool's list hides entries
 	   only, and can hide the database with the newest version's change list, staging shown or not, while an older list shows: read as R,
 	   the open would make a second database recording nothing and the R scan would take that version's folder for a cut batch's tree and
 	   roll it forward over what it committed. The way out, once every disk is listed, is an empty file where the database is (step 3a,
-	   or step 7 with staging made again). The walk comes first, so a 0.54 vault on a pool gets the third text and its way out.
+	   or step 7 with staging made again). The walk comes first, but is made only with no staging folder: a 0.54 vault on a pool with none
+	   gets the third text and its way out, and with staging there the fifth text, whatever its links.
 	7. otherwise (a forward link, or no link at all, or staging there with a change list showing off a pool): read as R, make_staging when
 	   staging is not there.
 	The answer on a pool can be false while a disk leaves (a vault read whole, or a cut tree hidden): the daemon asks its guard after
@@ -8342,7 +8351,8 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	if not command and not any(names_a_change_list(name) for name in names):
 		return (f'no change list: {job_vault} holds version folders but no change list, and its vault database is not there or gives no layout, '
 			'so which versions were committed cannot be told. Nothing in the vault is changed. If it is still refused once every disk of the vault '
-			'is there, move its version folders out of the job vault, keeping them, and the job goes on'), False
+			'is there, move its version folders out of the job vault, keeping them, and restart reverberator if it has been running since it last '
+			'listed them, and the job goes on'), False
 	if not staged:
 		found = first_version_link(job_vault, versions, command=command)
 		if found is not None and found[0] == 'chain':
@@ -8362,7 +8372,8 @@ def check_vault_layout(job_vault:str, manifest:'VaultManifest' = None, guard:'Po
 	'''
 	The daemon's check of job_vault's layout, before any write into it: at the scan (get_vault_info()) and at do_backup()'s own open of
 	the vault database, which a direct call reaches first. The layout and the migrated key come from manifest, when the caller has it
-	open, else from the database read as it is (recorded_layout()), with whether its file is there (true with it open); layout_refusal()
+	open, else from the database read as it is (recorded_layout()), with whether its file is there (true with it open; on a pool a file that
+	is no database counts as not there); layout_refusal()
 	judges them, told whether the guard covers job_vault (on a pool). A vault this release does not read, or whose database, staging
 	folder or versions cannot be read now, fails the attempt with VaultScanError (not permanent: the next attempt reads it again), its
 	line logged, having changed nothing; a database past SQLite's path limit is named as such (sqlite_path_too_long()), any other error
@@ -8379,7 +8390,7 @@ def check_vault_layout(job_vault:str, manifest:'VaultManifest' = None, guard:'Po
 		if manifest is not None:
 			layout, migrated, database = manifest.layout(), manifest.migrated_value() is not None, True
 		else:
-			layout, migrated, database = recorded_layout(job_vault)
+			layout, migrated, database = recorded_layout(job_vault, pooled)
 		reason, make_staging = layout_refusal(job_vault, layout, migrated, database=database, pool=pooled)
 	except (VaultScanError, OSError, sqlite3.Error) as e:
 		# a look or a read that failed can be a disk's that left a pool meanwhile (a folder or a link answers ENOENT) or a dying one's (EIO): the
@@ -8409,7 +8420,8 @@ def check_vault_layout(job_vault:str, manifest:'VaultManifest' = None, guard:'Po
 	if make_staging:
 		os.makedirs(staging_path(job_vault), exist_ok=True)
 		fsync_vault_folder(job_vault)
-		backuperTeeLogToTl(job_vault, f'{job_vault} holds versions, but its vault database records no layout and it has no staging folder there: read as design R by its links, staging made again', warning=True)
+		held = 'its vault database records no layout' if database else 'it has no vault database'
+		backuperTeeLogToTl(job_vault, f'{job_vault} holds versions, but {held} and it has no staging folder there: read as design R by its links, staging made again', warning=True)
 
 # what a change list's name holds after its version folder's name and --: the size and inodes it records, as
 # change_list_path() writes them (format_bytes(), its spaces as _ or left out), and the change list extension
@@ -8873,12 +8885,13 @@ def finish_previous_list(job_vault:str, manifest:'VaultManifest') -> bool:
 	os.rename(os.path.join(job_vault, names['from']), os.path.join(job_vault, names['to']))
 	return True
 
-def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListing) -> bool:
+def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListing, pool:bool = False) -> bool:
 	'''
 	What a commit cut off after the manifest named its version has left to do, in the commit's own order (spec section 2.6):
 	current_version, the previous list's rename, the new list's placement. Whether anything changed, so the listing is
 	old. VaultScanError, with nothing changed, when the manifest names a version with no list in a private folder: a
-	missing disk may be hiding it. Raises OSError when a step fails, or PoolNotReady, unwrapped, when the flush after
+	missing disk may be hiding it (pool: job_vault is on a mergerfs pool, whose text asks every disk to be listed first, as one out of the
+	pool's list since before the daemon's first look does not come back by itself). Raises OSError when a step fails, or PoolNotReady, unwrapped, when the flush after
 	current_version finds a problem of the pool (fsync_vault_folder()); the next scan does what is left. The list's own
 	flush only warns (place_change_list()).
 	'''
@@ -8892,8 +8905,14 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 		if private is None:
 			# the way out empties the database rather than removing it, which on a mergerfs pool would be refused as a database a disk out
 			# hides (layout_refusal()): run in the container on and off a fake pool, with the TRUNCATE journal of 0 bytes and with a hot
-			# journal left beside it (SQLite deletes the hot journal of a database of no pages at the next read, and rolls nothing back)
-			raise VaultScanError(f'the manifest of {job_vault} records {named} as committed, but its change list is not there, nor in a private folder. If a disk is missing, it comes back at the next attempt; if the list is gone for good, an empty file in place of {MANIFEST_FILE_NAME} in the job vault lets the next attempt read the tree and finish it')
+			# journal left beside it (SQLite deletes the hot journal of a database of no pages at the next read, and rolls nothing back).
+			# On a pool the empty file is no way out while the list may be on a disk that is out: read with no database and no list, the scan
+			# would take that version's folder for a cut tree and roll it forward over what it committed, so the pool's text lists the disks first
+			if pool:
+				missing = "A disk that was out of the pool's list when this daemon first looked does not come back by itself: list every disk of the pool. If the list is gone for good with every disk of the pool listed,"
+			else:
+				missing = 'If a disk is missing, it comes back at the next attempt; if the list is gone for good,'
+			raise VaultScanError(f'the manifest of {job_vault} records {named} as committed, but its change list is not there, nor in a private folder. {missing} an empty file in place of {MANIFEST_FILE_NAME} in the job vault lets the next attempt read the tree and finish it')
 		swap_current_version(job_vault, named)
 		fsync_vault_folder(job_vault)
 	renamed = finish_previous_list(job_vault, manifest)
@@ -9761,9 +9780,16 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		if e.errno == errno.EINVAL:
 			raise no_link_error(link)
 	if not listing.versions and not listing.orphans and manifest.recorded_version() is not None:
-		# every version removed by hand, the hidden files kept: read_vault_whole() has shown it is no disk hiding them, and nothing
-		# is left to finish. the vault starts at V0, as 0.54's did. a conversion begun is not touched: V0 sets the layout and ends it,
-		# and folders put back before that still read as 0.54's (vault_layout())
+		named = manifest.recorded_version()
+		if guard.covers(job_vault):
+			# on a mergerfs pool read_vault_whole() has shown no such thing: VAULTS_WITH_VERSIONS is per process, so at the daemon's first look a
+			# disk already out of the pool's list can hide every version folder and list while the database, on a listed disk, records the
+			# newest. Forgetting the version would start V0 beside the hidden ones (every later start would then fail on two folders of
+			# one number). Refused, nothing written; the way out was run in the container on the tests' fake pool (round 0.56)
+			raise VaultScanError(f"no version folder on a pool: the vault database of {job_vault} records {named} as committed, but no version folder shows, which a disk out of the pool's list can hide. Nothing in the vault is changed. List every disk of the pool; if it is still refused with every disk listed and the versions were removed by hand, an empty file in place of {MANIFEST_FILE_NAME} in the job vault lets the job start at V0")
+		# every version removed by hand, the hidden files kept: off a pool read_vault_whole() has shown it is no disk hiding them, and
+		# nothing is left to finish. the vault starts at V0, as 0.54's did. a conversion begun is not touched: V0 sets the layout and ends
+		# it, and folders put back before that still read as 0.54's (vault_layout())
 		try:
 			manifest.begin()
 			manifest.forget_version()
@@ -9771,7 +9797,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		except (OSError, sqlite3.Error) as e:
 			raise VaultScanError(f'cannot forget the version the manifest of {job_vault} records, though the vault holds none: {e}')
 	try:
-		if finish_r_commit(job_vault, manifest, listing):
+		if finish_r_commit(job_vault, manifest, listing, guard.covers(job_vault)):
 			listing = read_vault_whole(job_vault, guard, judge_orphans=False)
 	except OSError as e:
 		raise VaultScanError(f'cannot finish the last commit of {job_vault}: {e}')
@@ -9903,8 +9929,9 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	A vault that is there is checked first (check_vault_layout(), which makes nothing but a lost staging folder again), before its
 	manifest is opened and anything in it is repaired or made: one this release does not read (0.54's, one whose conversion from it has
 	not ended, one of version folders with no change list and no layout whose database or staging folder is not there, or, on a
-	mergerfs pool, one of version folders with no vault database and no chain link) fails with VaultScanError, having changed nothing,
-	and every other is read by design R's rules
+	mergerfs pool, one of version folders with no vault database (a file that is no database counts as none there) and, with no staging
+	folder, no chain link; on a pool too, one whose database records a committed version where no version folder shows) fails with
+	VaultScanError, having changed nothing, and every other is read by design R's rules
 	(read_job_vault_r()), with its manifest, opened here unless the caller has one open. Any scan that can reach such a vault changes
 	it: its caller holds the job's locks (BackupLocks).
 	'''

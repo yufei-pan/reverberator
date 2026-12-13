@@ -2037,8 +2037,8 @@ def test_a_disk_hiding_the_database_at_the_first_start_is_refused_until_it_is_li
 	# database. The way out's first step, b listed again: the daemon reads the vault on its database's 'r' and backs up over it, no conversion
 	# line, no version folder rebuilt (V0's and V1's inodes on a as before), the commit's rename of V1's change list made, one database. Then
 	# the database really lost (removed through the pool with its journal, the daemon stopped): refused again, nothing written; the way out's
-	# second step with every disk listed, an empty file at the database's path: the job goes on, the WARNING never printed (staging shows), and
-	# every version reads right (the oracle)
+	# second step with every disk listed, an empty file at the database's path: the job goes on, the WARNING never printed (staging shows: b is
+	# listed again, with the staging folder it holds), and every version reads right (the oracle)
 	with real_pool() as root:
 		job = create_job(root)
 		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)

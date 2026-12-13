@@ -20,7 +20,7 @@ import pytest
 
 import reverberator as rv
 from tests.crash_batches import backup_events, build_base, OPTIONS, put_text
-from tests.harness import create_job, event_entry, run_backup, seed_monitor, write_committed_version, write_incomplete_version
+from tests.harness import create_job, event_entry, run_backup, seed_monitor, wait_until, write_committed_version, write_incomplete_version
 from tests.vault_oracle import check_vault, compared, read_view, snapshot_tree, version_number
 from tests.vaults import FORWARD, Link, put_list, version_name, write_version
 
@@ -939,7 +939,7 @@ def test_a_vault_with_no_staging_and_no_layout_is_read_as_r_by_its_links(job, ca
 	assert os.path.isdir(orphan)
 	assert os.path.isdir(os.path.join(job.job_vault, rv.STAGING_NAME))
 	out = capsys.readouterr()
-	assert (out.out + out.err).count(read_by_links(job.job_vault)) == 1
+	assert (out.out + out.err).count(read_by_links(job.job_vault, database == 'unreadable')) == 1
 
 
 def test_a_manifest_that_cannot_be_asked_removes_nothing(job):
@@ -1092,17 +1092,24 @@ def no_change_list(job_vault):
 	'''The refusal of a vault of version folders with no change list showing, no layout recorded, and no database or no staging folder (the fourth text).'''
 	return (f'no change list: {job_vault} holds version folders but no change list, and its vault database is not there or gives no layout, '
 		'so which versions were committed cannot be told. Nothing in the vault is changed. If it is still refused once every disk of the vault '
-		'is there, move its version folders out of the job vault, keeping them, and the job goes on')
+		'is there, move its version folders out of the job vault, keeping them, and restart reverberator if it has been running since it last '
+		'listed them, and the job goes on')
 
 
-def read_by_links(job_vault):
-	'''The WARNING of a vault with no staging folder read as design R by its links, its staging folder made again (on a pool, only with its database there).'''
-	return (f'{job_vault} holds versions, but its vault database records no layout and it has no staging folder there: read as design R by its '
-		'links, staging made again')
+def read_by_links(job_vault, database):
+	'''
+	The WARNING of a vault with no staging folder read as design R by its links, its staging folder made again (on a pool, only with its
+	database there): database whether the vault database's file is there, which then records no layout; else the vault has none.
+	'''
+	held = 'its vault database records no layout' if database else 'it has no vault database'
+	return f'{job_vault} holds versions, but {held} and it has no staging folder there: read as design R by its links, staging made again'
 
 
 def no_database_on_a_pool(job_vault):
-	'''The refusal, on a mergerfs pool, of a vault of versions with a change list showing, no vault database and no chain link (the fifth text).'''
+	'''
+	The refusal, on a mergerfs pool, of a vault of versions with a change list showing and no vault database (a file that is no database
+	counts as none there), and, where the versions are walked (only with no staging folder), no chain link (the fifth text).
+	'''
 	return (f"no vault database on a pool: {job_vault} is on a mergerfs pool and holds versions but no vault database, which a disk out of the "
 		"pool's list can hide with the newest version's change list. Nothing in the vault is changed. List every disk of the pool; if it is "
 		f'still refused with every disk listed, make an empty file {os.path.join(job_vault, MANIFEST)} and the job goes on')
@@ -1266,7 +1273,7 @@ def test_a_lost_database_and_staging_with_a_cut_tree_is_read_as_r_and_rolled_for
 	assert info.tree == writer.tree and list(info.vault_info_dict) == [0, 1, 2]
 	assert os.path.isdir(rv.staging_path(job.job_vault))
 	out = capsys.readouterr()
-	assert (out.out + out.err).count(read_by_links(job.job_vault)) == 1
+	assert (out.out + out.err).count(read_by_links(job.job_vault, False)) == 1
 	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info,
 		matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
 	manifest.close()
@@ -1353,7 +1360,7 @@ def test_the_walk_reads_links_in_sorted_order_and_the_first_link_decides(tmp_pat
 		rv.check_vault_layout(vault)
 		assert os.path.isdir(rv.staging_path(vault))
 		out = capsys.readouterr()
-		assert (out.out + out.err).count(read_by_links(vault)) == 1
+		assert (out.out + out.err).count(read_by_links(vault, False)) == 1
 	elif case in ('a newer version first', 'command writes nothing'):
 		write_listed(1, {'a/': None, 'a/x': FORWARD, 'b': 'kept'})
 		write_listed(2, {'a/x': 'x'})
@@ -1365,7 +1372,7 @@ def test_the_walk_reads_links_in_sorted_order_and_the_first_link_decides(tmp_pat
 			rv.check_vault_layout(vault)
 			assert os.path.isdir(rv.staging_path(vault))
 			out = capsys.readouterr()
-			assert (out.out + out.err).count(read_by_links(vault)) == 1 and 'staging made again' in out.out + out.err
+			assert (out.out + out.err).count(read_by_links(vault, False)) == 1 and 'staging made again' in out.out + out.err
 	elif case == 'own, two away, then chain':
 		write_listed(2, {'a': Link(f'../{version_name(2)}/a'), 'b': Link(f'../{version_name(4)}/b'), 'c': Link(f'../{version_name(0)}/c'),
 			'd': Link(chain_text('d', 2)), 'e': FORWARD})
@@ -1535,7 +1542,9 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 	# (a real loss), 'newest list hidden, staging showing' (round 2's state: the R scan takes V1's folder, whose list the disk out hides, for a
 	# cut batch's tree and rolls it forward over what V1 committed) and 'database alone hidden' (a second database). 'chain links' passes on
 	# both, a pin (the third text comes first). T12, spec 1.1 step 6: on a mergerfs pool (the fake pool's mount table) the daemon refuses a
-	# vault of versions with a change list showing, no vault database and no chain link, staging showing or not, with the fifth text, at
+	# vault of versions with a change list showing and no vault database (a file that is no database counts as none: the test of that name
+	# below), staging showing or not, with the fifth text, unless the walk finds a chain link (it is made only with no staging folder: with
+	# staging showing the fifth text is given whatever the links, which no test here covers), at
 	# get_vault_info() and do_backup(), twice, nothing written (no staging made, no database or journal: untouched()), because a disk out of
 	# the pool's list can hide the database with the newest version's list, and the database is what records the commit point; a command
 	# reads it by its staging folder or its links as before. The way out, run in the container before the text was committed: every disk
@@ -1566,8 +1575,9 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 			if case == 'cut tree, database and staging lost':
 				shutil.rmtree(staging)
 		else:
-			# what a disk out of the pool's list hides: the database and its journal always; but for 'database alone hidden', the newest
-			# version's list; staging but where it shows; current_version only in 'newest list and the link hidden'. An older list shows
+			# what a disk out of the pool's list hides: the database and its journal in every case; the newest version's list in every case
+			# but 'database alone hidden'; staging in 'newest list hidden' and 'newest list and the link hidden' only (it shows in the other
+			# two); current_version in 'newest list and the link hidden' only. An older list shows
 			os.mkdir(hidden)
 			newest = os.path.basename(folder_of(job, 1))
 			out_with_it = [MANIFEST]
@@ -1616,7 +1626,7 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 		manifest.close()
 		assert committed is True
 		out = capsys.readouterr()
-		assert (out.out + out.err).count(read_by_links(vault)) == (0 if staged else 1)
+		assert (out.out + out.err).count(read_by_links(vault, True)) == (0 if staged else 1)
 		assert check_vault(vault, {**expected, 3: expected[2]}, set()) == []
 	else:
 		# the way out's first step: every disk listed, so what the disk out hid shows again, the one database among it
@@ -1629,6 +1639,248 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 		assert sorted(name for name in os.listdir(vault) if name.startswith(MANIFEST)) == [MANIFEST, MANIFEST + '-journal']
 
 
+def move_out(job, wanted):
+	"""What a disk out of a pool's list hides: every entry of the job vault whose name wanted() takes goes to a folder beside the vault (its path)."""
+	hidden = os.path.join(job.root, 'on the disk out')
+	os.makedirs(hidden, exist_ok=True)
+	for name in sorted(os.listdir(job.job_vault)):
+		if wanted(name):
+			shutil.move(os.path.join(job.job_vault, name), os.path.join(hidden, name))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	return hidden
+
+
+def move_back(job, hidden):
+	"""The disk listed again: what move_out() hid shows."""
+	for name in os.listdir(hidden):
+		shutil.move(os.path.join(hidden, name), os.path.join(job.job_vault, name))
+
+
+def refused_at_both_doors(job, text):
+	"""Twice, get_vault_info() and run_backup() fail with text, not permanent, and the vault is as it was (untouched())."""
+	vault = job.job_vault
+	before = untouched(vault)
+	for attempt in range(2):
+		for door in (lambda: rv.get_vault_info(vault), lambda: run_backup(job)):
+			with pytest.raises(rv.VaultScanError) as refused:
+				door()
+			assert refused.value.reason == text and not refused.value.permanent
+		assert untouched(vault) == before
+
+
+def two_versions(job):
+	"""Two versions backed up (V0 and V1, V1 changing a/x.txt): what each holds."""
+	seed_monitor(job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+	expected = {0: snapshot_tree(job.monitor)}
+	run_backup(job)
+	put_text(job.monitor, 'a/x.txt', 'changed in 1')
+	expected[1] = snapshot_tree(job.monitor)
+	run_backup(job, OrderedDict([event_entry(job, 'a/x.txt', 'modify')]))
+	return expected
+
+
+def a_change_backed_up(job, expected, number):
+	"""c.txt changed and backed up as the version numbered number, which expected then holds."""
+	put_text(job.monitor, 'c.txt', f'changed in {number}')
+	expected[number] = snapshot_tree(job.monitor)
+	run_backup(job, OrderedDict([event_entry(job, 'c.txt', 'modify')]))
+
+
+def no_version_folder_on_a_pool(job_vault, named):
+	"""The refusal, on a mergerfs pool, of a vault whose database records a committed version and no version folder shows."""
+	return (f"no version folder on a pool: the vault database of {job_vault} records {named} as committed, but no version folder shows, which a "
+		"disk out of the pool's list can hide. Nothing in the vault is changed. List every disk of the pool; if it is still refused with every "
+		f'disk listed and the versions were removed by hand, an empty file in place of {MANIFEST} in the job vault lets the job start at V0')
+
+
+@pytest.mark.parametrize('case', ['the versions hidden', 'the versions removed by hand'])
+def test_a_pool_vault_whose_database_records_a_version_that_no_folder_shows_is_refused(job, fake_pool, root_records, case):
+	# FAILS: on 93dd30f the scan forgets the version the database records and the next backup starts V0 beside the versions a disk out of
+	# the pool's list hides: no refusal ('DID NOT RAISE VaultScanError'), as the premise of the forgetting, that read_vault_whole() has shown
+	# no disk hides them, holds only for what this process listed (VAULTS_WITH_VERSIONS), which at the daemon's first look is nothing; once
+	# the disk is listed again two folders have the number 0 and every attempt fails on them until a person moves one. Spec 1.1, after step 7:
+	# on a mergerfs pool the scan refuses it with the new text, at both doors, twice, nothing written, the version not forgotten. The way out,
+	# run in the container before the text was committed: the disk listed again (the job reads and backs up V1 on the vault as it was), or,
+	# with the versions really removed and every disk there, an empty file in place of the database (the job starts at V0). Off a pool the
+	# version is forgotten as before (test_a_vault_started_over_by_hand_goes_on_as_new)
+	vault = job.job_vault
+	fake_pool.add(job.vault, ['a', 'b'])
+	seed_monitor(job, {'a/x.txt': 'x0', 'c.txt': 'c0'})
+	expected = {0: snapshot_tree(job.monitor)}
+	run_backup(job)
+	named = os.path.basename(folder_of(job, 0))
+	hidden = move_out(job, lambda name: name.startswith(named) or name == 'current_version')
+	assert rv.PoolGuard([vault]).covers(vault) and recorded_version_of(job) == named
+	if case == 'the versions removed by hand':
+		shutil.rmtree(hidden)
+	refused_at_both_doors(job, no_version_folder_on_a_pool(vault, named))
+	assert recorded_version_of(job) == named
+	assert sorted(name for name in os.listdir(vault) if name.startswith(MANIFEST)) == [MANIFEST, MANIFEST + '-journal']
+	if case == 'the versions hidden':
+		move_back(job, hidden)
+		a_change_backed_up(job, expected, 1)
+		assert check_vault(vault, expected, set()) == []
+		assert sorted(name for name in os.listdir(vault) if name.startswith(MANIFEST)) == [MANIFEST, MANIFEST + '-journal']
+	else:
+		os.remove(os.path.join(vault, MANIFEST))
+		open(os.path.join(vault, MANIFEST), 'x').close()
+		put_text(job.monitor, 'c.txt', 'changed in 1')
+		want = snapshot_tree(job.monitor)
+		run_backup(job)
+		assert os.path.isdir(folder_of(job, 0)) and check_vault(vault, {0: want}, set()) == []
+
+
+@pytest.mark.parametrize('pooled', [True, False], ids=['on a pool', 'off a pool'])
+def test_a_file_that_is_no_database_is_no_database_on_a_pool(job, request, root_records, pooled):
+	# FAILS: on 93dd30f [on a pool] the file counts as the database ((None, False, True)), so with the newest version's list on a disk out of
+	# the pool's list the daemon reads the vault: the open discards the file and makes an empty database, and the scan takes the newest
+	# version's folder, whose list shows nowhere, for a cut batch's tree and rolls it forward over what it committed (no refusal, 'DID NOT
+	# RAISE VaultScanError'). Spec 1.1 step 6 and recorded_layout(): on a pool a file that is no database (or malformed) counts as none, so the
+	# fifth text is given, twice, at both doors, the file kept, nothing written; with every disk listed it is still refused, the way out being
+	# the fifth text's own, an empty file in the file's place (an empty file answers that it records nothing, and counts as the database).
+	# [off a pool] passes on both, a pin: nothing hides entries there, so the file counts as there, as before, and the vault is read
+	vault = job.job_vault
+	database = os.path.join(vault, MANIFEST)
+	junk = b'this is no database' * 200
+	if pooled:
+		request.getfixturevalue('fake_pool').add(job.vault, ['a', 'b'])
+	expected = two_versions(job)
+	newest = os.path.basename(folder_of(job, 1))
+	hidden = move_out(job, lambda name: name.startswith(newest + '--'))
+	with open(database, 'wb') as f:
+		f.write(junk)
+	assert rv.PoolGuard([vault]).covers(vault) == pooled
+	assert rv.recorded_layout(vault) == (None, False, True)
+	if not pooled:
+		before = untouched(vault)
+		assert rv.check_vault_layout(vault, None, rv.PoolGuard([vault])) is None
+		assert untouched(vault) == before
+		return
+	refused_at_both_doors(job, no_database_on_a_pool(vault))
+	with open(database, 'rb') as f:
+		assert f.read() == junk
+	assert rv.recorded_layout(vault, True) == (None, False, False)
+	move_back(job, hidden)
+	refused_at_both_doors(job, no_database_on_a_pool(vault))
+	with open(database, 'wb') as f:
+		pass
+	assert rv.recorded_layout(vault, True) == (None, False, True)
+	# the attempt over an emptied database starts with the full comparison, as every attempt does
+	put_text(job.monitor, 'c.txt', 'changed in 2')
+	expected[2] = snapshot_tree(job.monitor)
+	run_backup(job)
+	assert check_vault(vault, expected, set()) == []
+
+
+@pytest.mark.parametrize('pooled', [True, False], ids=['on a pool', 'off a pool'])
+def test_a_commit_whose_change_list_is_gone_for_good_is_refused_with_the_advice_for_where_it_is(job, request, root_records, monkeypatch, pooled):
+	# FAILS: on 93dd30f [on a pool] the text says 'If a disk is missing, it comes back at the next attempt', which a disk out of a pool's list
+	# since before the daemon's first look does not, and the empty file it gives next, made with that disk still out, would have the scan take
+	# the version's folder for a cut tree and roll it forward over what it committed (the first-look entry's first case, by hand). Spec 1.4:
+	# on a mergerfs pool the text names the pool's list first, the empty file only once the list is gone for good with every disk listed.
+	# [off a pool] passes on both, a pin: the text as before. The way out was run in the container, on and off a fake pool, with the database's
+	# journal left beside it (a TRUNCATE journal of 0 bytes, and a hot one): the next attempt reads the tree and finishes it; run here too
+	vault = job.job_vault
+	database = os.path.join(vault, MANIFEST)
+	if pooled:
+		request.getfixturevalue('fake_pool').add(job.vault, ['a', 'b'])
+	expected = two_versions(job)
+	put_text(job.monitor, 'b/y.txt', 'changed in 2')
+	expected[2] = snapshot_tree(job.monitor)
+	run_backup(job, OrderedDict([event_entry(job, 'b/y.txt', 'modify')]))
+	expected[3] = commit_cut_at(job, monkeypatch, 'swap_current_version')
+	for name in privates(job):
+		shutil.rmtree(os.path.join(vault, name))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	named = os.path.basename(folder_of(job, 3))
+	if pooled:
+		missing = ("A disk that was out of the pool's list when this daemon first looked does not come back by itself: list every disk of the "
+			"pool. If the list is gone for good with every disk of the pool listed,")
+	else:
+		missing = 'If a disk is missing, it comes back at the next attempt; if the list is gone for good,'
+	text = (f'the manifest of {vault} records {named} as committed, but its change list is not there, nor in a private folder. {missing} an '
+		f'empty file in place of {MANIFEST} in the job vault lets the next attempt read the tree and finish it')
+	assert rv.PoolGuard([vault]).covers(vault) == pooled
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.get_vault_info(vault)
+	assert refused.value.reason == text and not refused.value.permanent
+	os.remove(database)
+	open(database, 'x').close()
+	info = rv.get_vault_info(vault)
+	assert info.tree is not None and os.path.basename(info.tree) == named and list(info.vault_info_dict) == [0, 1, 2]
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info,
+		matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
+	manifest.close()
+	assert committed is True and check_vault(vault, expected, set()) == []
+
+
+def test_the_fourth_texts_way_out_needs_a_restart_where_the_daemon_listed_the_versions(job, root_records):
+	# FAILS: on 93dd30f at the fourth text alone, which ended '... keeping them, and the job goes on', where the way out fails in a daemon that
+	# has listed the vault's versions (the rest passes there, a pin): the version folders moved out of the job vault leave a vault that shows
+	# no committed version, which read_vault_whole() refuses ('shows no committed version, though this daemon found versions in it: not
+	# starting it again') while this process has listed the vault's versions (VAULTS_WITH_VERSIONS, per process); the job goes on once
+	# reverberator is restarted. Run in the container (round 0.56) before the text was written: same daemon refused, restarted backs up
+	vault = job.job_vault
+	two_versions(job)
+	# what a disk out of the pool's list hides here: the database, the link and every change list, the folders showing
+	move_out(job, lambda name: name.startswith(MANIFEST) or name == 'current_version' or (name.startswith('V') and os.path.isfile(os.path.join(vault, name))))
+	# the daemon lists the versions before they are hidden: move_out() cleared that, as a daemon at its first look has listed none
+	rv.VAULTS_WITH_VERSIONS.add(os.path.abspath(vault))
+	versions = [name for name in os.listdir(vault) if rv.is_version_folder_name(name)]
+	assert len(versions) == 2 and not [name for name in os.listdir(vault) if name.startswith(MANIFEST)]
+	refused_at_both_doors(job, no_change_list(vault))
+	kept = os.path.join(job.root, 'kept')
+	os.makedirs(kept)
+	for name in versions:
+		shutil.move(os.path.join(vault, name), os.path.join(kept, name))
+	put_text(job.monitor, 'c.txt', 'changed')
+	want = snapshot_tree(job.monitor)
+	with pytest.raises(rv.VaultScanError) as refused:
+		run_backup(job)
+	assert 'shows no committed version, though this daemon found versions in it: not starting it again' in refused.value.reason
+	# reverberator restarted
+	rv.VAULTS_WITH_VERSIONS.clear()
+	run_backup(job)
+	assert os.path.isdir(folder_of(job, 0)) and check_vault(vault, {0: want}, set()) == []
+
+
+def test_the_starts_open_of_the_database_is_checked_after_the_wait_for_the_monitored_path(job, fake_pool, root_records, monkeypatch):
+	# FAILS: on 93dd30f the attempt's start scans the vault, waits for the monitored path (the wait has no bound) and opens the vault database
+	# with no check between: a disk of the pool holding the database that leaves the pool's list during the wait lets the open make a second
+	# database over the one it hides, and the attempt goes on over it (the second opinion's finding, reasoned; this run is the stand-in of
+	# the wait that moves the database away). Spec 1.1, "The daemon": the open is checked right before, as the scan's and do_backup()'s are,
+	# so the attempt fails with the fifth text and nothing is made
+	vault = job.job_vault
+	fake_pool.add(job.vault, ['a', 'b'])
+	seed_monitor(job, {'a/x.txt': 'x0', 'c.txt': 'c0'})
+	run_backup(job)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	real_wait, hidden = rv.wait_for_path, []
+	def waits(control, flag, path, *args, **kwargs):
+		if path == job.monitor and not hidden:
+			hidden.append(move_out(job, lambda name: name.startswith(MANIFEST)))
+		return real_wait(control, flag, path, *args, **kwargs)
+	monkeypatch.setattr(rv, 'wait_for_path', waits)
+	control = rv.JobControl(job.job_name)
+	control.start_attempt()
+	startup = rv.JobStartup(job.job_name, job.monitor)
+	startup.watching.set()
+	ready = threading.Event()
+	ready.set()
+	thread = threading.Thread(target=rv.backuper, args=(job.job_name, rv.ChangeEventQueue(job.monitor), threading.Lock(), job.monitor, job.vault,
+		'N/A', threading.Event(), ready), kwargs=dict(startup=startup, job=control, keep_n_versions=0), daemon=True)
+	thread.start()
+	try:
+		wait_until(lambda: hidden and (control.failure is not None or os.path.lexists(os.path.join(vault, MANIFEST))), timeout=30,
+			message='the attempt neither failed nor made a database after the wait')
+	finally:
+		control.fail('stop')
+		thread.join(timeout=30)
+	assert not thread.is_alive() and hidden
+	assert control.failure is not None and control.failure.reason == no_database_on_a_pool(vault)
+	assert not [name for name in os.listdir(vault) if name.startswith(MANIFEST)]
+
+
 NO_OPERATOR_CASES = ('first backup cut, on a pool', 'first backup cut, off a pool', 'batch cut, on a pool', 'batch cut, database lost, staging kept')
 
 
@@ -1638,7 +1890,9 @@ def test_a_cut_its_database_vouches_for_is_finished_with_no_operator(job, root_r
 	# reads as before, on a pool too, with no operator: a first backup cut before its commit (the database its open made, recording no
 	# layout and no version, then staging and V0's folder with no change list) is read and V0 removed, the next attempt backing up one V0;
 	# a batch cut on a pool, its database there, has its tree rolled forward; and off a pool a batch's cut tree over a lost database, staging
-	# kept, is read by staging and rolled forward (T4 is the same with staging lost too)
+	# kept, is read by staging and rolled forward (T4 is the same with staging lost too). Through get_vault_info() and do_backup(), as T4
+	# is: the backuper's start still runs convert_at_start() after its scan (Task 2 removes it), which would convert a vault read over a
+	# lost database (no layout recorded), so no run of the backuper is pinned here
 	vault = job.job_vault
 	if case.endswith('on a pool'):
 		request.getfixturevalue('fake_pool').add(job.vault, ['a', 'b'])
