@@ -379,6 +379,17 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     a known limitation for such a mergerfs, a README line naming the release from which modes are read. (b) Wait on any such pool
     (it could never clear). Narrows "Support pools with a limitation" (2026-11-04). Added at 53a611e (2026-12-09 19:10 PST), after
     the text chief put to the user.
+  - **Q77. A refused attribute retried within 10 s after its change makes two versions that change nothing, once** (§17's design,
+    re-read 6, 2026-12-12; the main session had first ruled it Not an issue, which the rules' ladder does not allow for a result an
+    operator sees): an entry whose extended attribute the vault refuses every time, and whose one retry comes within 10 s after the
+    entry's last change (a restart's or a job retry's full comparison, an overflow's scan, a scans escalation, a batch covering it), is
+    read again at the next full comparison, marked again and retried at the one after: two more versions that change nothing but their
+    ERROR lines, once; under Keep N each pushes an old version out (0.55.9: a version at every full comparison, for good). Why not fix:
+    telling that read from a new failure needs a second row state (a stored-format change) for a coincidence of a refusal and a retry
+    within 10 s. Revisit when a log shows such a pair. (a) Recommended: a known limitation, one clause in the folder entry and README
+    line 59. (b) Deferred: a second row value, "retried and refused", not tried again until the entry changes. Narrows Q69 (a), "One
+    retry, then the file is left with whatever attributes the vault did take" (2026-12-09), and "Build the retry (Recommended)"
+    (2026-11-17): in that coincidence one retry becomes two. Holds nothing: the plan builds (a), marked.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
