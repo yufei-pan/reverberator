@@ -409,7 +409,10 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   to 160G (one full copy at this morning's size plus four days of changes at the measured 3.5 to 5 GiB a batch; the vault's disk has
   room), an edit of the live rule file, the user's to make or approve; the old version then stays. (b) Keep 50G: one version, no
   history. Either way, the user's rule of 2026-12-12 (no cache inside the backed-up work folder) bears on the folders that make the
-  size and the churn. Holds nothing of this round's build.
+  size and the churn. Holds nothing of this round's build. **Answered** (the user, Sat 2026-12-12 about 22:05 PST, through chief, on
+  option (a) as shown, "Raise to 160G": "1. maybe use % instead of actual raw size?"): they raised the live rule's size limit to 160G
+  themselves at 22:06 (the old rule file backed up) and restarted the service; whether it becomes the percent form (16% of the vault's
+  disk) stays open with them, through chief.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
