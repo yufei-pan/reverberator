@@ -503,8 +503,8 @@ class FakePool:
 	unique mount ids count up from 1000 on every mount, and option_reader() for os.getxattr's reads of a pool's options and of its
 	branch list's modes (user.mergerfs.branches, set_mode()). An f2fs branch's source is a /dev/mapper-like link to a dm-<n>
 	device in tmp_path/dev, with its cp_status in f2fs_sysfs, found by its major:minor in sys_dev_block. Every change rewrites the file and wakes the monitor.
-	os.statvfs is stood in for from the start, through monkeypatch (statvfs_reader()): a branch set_read_only() made read-only
-	answers ST_RDONLY in f_flag.
+	os.statvfs is stood in for from the start, through monkeypatch (statvfs_reader()): a branch, or a disk mounted below one
+	(add_mount()), that set_read_only() made read-only answers ST_RDONLY in f_flag, for itself and for every path on it.
 	'''
 	ROOT_LINE = '22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
 	# ckpt_flags as the live f2fs disks show them: CP_CRC_RECOVERY_FLAG (0x40) | CP_COMPACT_SUM_FLAG (0x4)
@@ -537,12 +537,15 @@ class FakePool:
 		self.options = {}
 		# (real mount point of a pool, option) for each option its control file answered (option_reader())
 		self.option_reads = []
-		# real mount point of a pool -> {real branch: mode} set_mode() gave, over RW for every branch its list holds; None for a pool whose
-		# control file answers ENODATA for user.mergerfs.branches, as a mergerfs that does not give it
+		# real mount point of a pool -> {real branch: mode} set_mode() gave, over RW for every branch its list holds
 		self.modes = {}
+		# the real mount points of the pools whose control file answers ENODATA for user.mergerfs.branches, as a mergerfs that does not give
+		# it does; the modes set_mode() gave are kept, as such a mergerfs may hold them (a mount option) and tell nothing of them
+		self.no_modes = set()
 		# how many reads of user.mergerfs.branches option_reader() answered (they are not in option_reads)
 		self.mode_reads = 0
-		# the real paths of the branches set_read_only() made read-only, and the real path of each branch os.statvfs was asked of
+		# the real paths of the filesystems (a branch, or a disk mounted below one) set_read_only() made read-only, and the real path
+		# os.statvfs was asked of for each call on or below a branch of a pool of this table
 		self.read_only = set()
 		self.statvfs_reads = []
 		monkeypatch.setattr(os, 'statvfs', self.statvfs_reader(os.statvfs))
@@ -697,24 +700,33 @@ class FakePool:
 	def set_option(self, pool_mount:str, name:str, value):
 		'''
 		The option name (what follows user.mergerfs.) of the pool at pool_mount, as its control file answers it from now on: value a
-		str, or an int, the errno its read raises (ENODATA: a mergerfs that does not know the name).
+		str, or an int, the errno its read raises (ENODATA: a mergerfs that does not know the name). Not 'branches': that is the pool's
+		list with its modes, answered by set_mode() (ValueError here, as option_reader() would never reach the option).
 		'''
+		if name == 'branches':
+			raise ValueError("user.mergerfs.branches is the pool's list with its modes: set_mode() sets them")
 		self.options.setdefault(os.path.realpath(pool_mount), {})[name] = value
 
 	def set_mode(self, pool_mount:str, branch:str, mode:'str | None'):
 		'''
 		The mode of branch in the pool at pool_mount's list, as its control file answers user.mergerfs.branches from now on (RW, RO or NC;
 		every branch is RW until set). mode None: that read answers ENODATA, as a mergerfs that does not give it, for every branch (branch
-		is not read then), until a mode is set again.
+		is not read then; the modes set before are kept, and answered again once a mode is set), until a mode is set again.
 		'''
 		pool = os.path.realpath(pool_mount)
 		if mode is None:
-			self.modes[pool] = None
+			self.no_modes.add(pool)
 		else:
-			self.modes[pool] = {**(self.modes.get(pool) or {}), self.branch_path(branch): mode}
+			self.no_modes.discard(pool)
+			self.modes[pool] = {**self.modes.get(pool, {}), self.branch_path(branch): mode}
 
 	def set_read_only(self, branch:str, read_only:bool = True):
-		'''The branch's filesystem read-only, as a mount -o ro or an error remount leaves it (os.statvfs's ST_RDONLY), or writable again.'''
+		'''
+		The filesystem mounted at branch (a branch of a pool of this table, or a disk mounted below one, add_mount()) read-only, as a mount
+		-o ro or an error remount leaves it (os.statvfs's ST_RDONLY, for it and for every path on it that no deeper mount holds), or writable
+		again. A branch that is a folder of a mounted disk (join()) is the filesystem its path names, as a bare name is made a folder in
+		tmp_path/disks: the stand-in takes the deepest of the marked paths and mount points above a path.
+		'''
 		if read_only:
 			self.read_only.add(self.branch_path(branch))
 		else:
@@ -723,19 +735,30 @@ class FakePool:
 	def statvfs_reader(self, real_statvfs):
 		'''
 		A stand-in for os.statvfs: the answer of real_statvfs, the function current when it was made, with ST_RDONLY added to f_flag for a
-		branch set_read_only() made read-only. A call on a branch of a pool of this table (by its real path) is recorded in statvfs_reads.
+		path on a filesystem set_read_only() made read-only: the deepest of the marked paths and the table's mount points that is the path
+		or above it decides, so a disk mounted below a read-only branch (add_mount()) is writable, and one marked below a writable branch is
+		read-only. A call on a branch of a pool of this table, or on a path below one (by its real path), is recorded in statvfs_reads.
 		'''
 		def statvfs(path):
 			found = real_statvfs(path)
 			if not isinstance(path, (str, bytes, os.PathLike)):
 				return found
 			real = os.path.realpath(os.fsdecode(path))
-			if any(real == os.path.realpath(branch) for branches in self.pools.values() for branch in branches):
+			if any(real == branch or real.startswith(branch + '/') for branches in self.pools.values()
+					for branch in map(os.path.realpath, branches)):
 				self.statvfs_reads.append(real)
-			if real not in self.read_only:
+			if not self.is_read_only(real):
 				return found
 			return os.statvfs_result(tuple(found[:8]) + (found.f_flag | os.ST_RDONLY,) + tuple(found[9:]), {'f_fsid': found.f_fsid})
 		return statvfs
+
+	def is_read_only(self, real:str) -> bool:
+		'''Whether the path real (a real path) is on a filesystem set_read_only() made read-only (statvfs_reader()).'''
+		deepest = ''
+		for point in [point for point, _, _, _ in self.lines] + list(self.read_only):
+			if (real == point or real.startswith(point.rstrip('/') + '/')) and len(point) >= len(deepest):
+				deepest = point
+		return deepest in self.read_only
 
 	def option_reader(self, real_getxattr):
 		'''
@@ -754,9 +777,9 @@ class FakePool:
 					option = name[len(self.OPTION_PREFIX):]
 					if pool in self.pools and option == 'branches':
 						self.mode_reads += 1
-						modes = self.modes.get(pool, {})
-						if modes is None:
+						if pool in self.no_modes:
 							raise OSError(errno.ENODATA, os.strerror(errno.ENODATA), spelled)
+						modes = self.modes.get(pool, {})
 						return ':'.join(f'{branch}={modes.get(os.path.realpath(branch), "RW")}' for branch in self.pools[pool]).encode()
 					if pool in self.pools and option in options:
 						self.option_reads.append((pool, option))

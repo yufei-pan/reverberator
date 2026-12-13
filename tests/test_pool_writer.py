@@ -1262,7 +1262,7 @@ def test_a_pfrd_pool_with_a_symlink_mode_goes_on(capsys, monkeypatch, poll_fast)
 def read_only_shape(job, pool):
 	"""
 	V0 of 24 files past the inline size in three folders, committed on the pool, which pfrd spreads over both disks (all on one is 2 in 2**24):
-	(expected, with V0's view, and the rel of a file of V0 on disk a, which the test's change modifies).
+	(expected: {0: the monitored tree's snapshot, which V0 must read as}, and the rel of a file of V0 on disk a, which the test's change modifies).
 	"""
 	for number in range(24):
 		put_text(job.monitor, f'd{number % 3}/f{number}.bin', past_inline(f'F{number}'))
@@ -1279,16 +1279,31 @@ def read_only_shape(job, pool):
 
 
 def disk_listing(job, pool):
-	"""What the job vault's folder holds on each disk of the pool, read on the disks directly: {branch: sorted rels}."""
-	return {branch: sorted(os.path.relpath(os.path.join(folder, name), on_branch(job, branch))
-		for folder, folders, names in os.walk(on_branch(job, branch)) for name in folders + names) for branch in pool.branches}
+	"""
+	What the job vault's folder holds on each disk of the pool, read on the disks directly: {branch: sorted (rel, st_size, st_mtime_ns,
+	st_mode) of each entry, by lstat}, so a rewrite in place of a file shows too.
+	"""
+	listing = {}
+	for branch in pool.branches:
+		top = on_branch(job, branch)
+		found = []
+		for folder, folders, names in os.walk(top):
+			for name in folders + names:
+				path = os.path.join(folder, name)
+				st = os.lstat(path)
+				found.append((os.path.relpath(path, top), st.st_size, st.st_mtime_ns, st.st_mode))
+		listing[branch] = sorted(found)
+	return listing
 
 
 def set_branch_mode(pool, branch, mode):
-	"""branch's mode in the pool's list set at runtime (user.mergerfs.branches written whole, every other branch RW), and read back by the daemon's parser."""
+	"""branch's mode in the pool's list set at runtime (user.mergerfs.branches written whole, every other branch RW), and read back from the control file."""
 	control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
 	os.setxattr(control, 'user.mergerfs.branches', ':'.join(f'{other}={mode if other == branch else "RW"}' for other in pool.branches).encode())
-	assert rv.read_only_branches(pool.vault) == ((os.path.realpath(branch),) if mode == 'RO' else ())
+	# read back as mergerfs gives it (<path>=<mode>[,<minfreespace>] for each branch), not through the daemon's parser, which a run on the base lacks
+	given = {os.path.realpath(path): mode_part.split(',')[0] for path, _, mode_part in
+		(part.rpartition('=') for part in os.getxattr(control, 'user.mergerfs.branches').decode().split(':'))}
+	assert given[os.path.realpath(branch)] == mode, given
 
 
 def make_read_only(pool, branch, how, read_only=True):
@@ -1346,7 +1361,8 @@ def test_a_read_only_disk_makes_the_job_wait_and_commits_right_once_writable(how
 @needs_mergerfs
 @pytest.mark.parametrize('at', ['tree', 'skeleton'], ids=['after_the_tree_rename', 'after_the_skeleton_rename'])
 def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_attempt(at, monkeypatch):
-	# FAILS: on 0.55.9 (68ffb80), which never asks whether a disk is read-only, the attempt commits. VM (3)'s shape, b's mode set to RO by a hook
+	# FAILS: on 0.55.9 (68ffb80), which never asks whether a disk is read-only, the attempt commits (pytest.raises(PoolNotReady): DID NOT
+	# RAISE). VM (3)'s shape, b's mode set to RO by a hook
 	# (a remount read-only fails while a file there is open for writing, so the mode is the trigger) right after the hand-over's tree rename
 	# ('tree': the second flush's look fails the attempt, skel-<V> kept in staging) or right after its skeleton's rename ('skeleton': the third
 	# flush's), then RW again: the next attempt's scan finishes the hand-over and its batch commits, 0 wrong lines
@@ -1375,7 +1391,9 @@ def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_at
 				with pytest.raises(rv.PoolNotReady) as failure:
 					backup_events(job, [(False, 'modify', changed, None)])
 			assert hooked and failure.value.reason == read_only_reason(job, b)
-			assert len(committed_versions(job)) == 1
+			# the cut after the tree rename hides V0 (its folder is renamed to the new version's, whose list is not made, and the skeleton is not
+			# renamed in yet) until the next attempt's scan finishes it; after the skeleton's rename V0 stands as its forward links
+			assert len(committed_versions(job)) == (0 if at == 'tree' else 1)
 			if at == 'tree':
 				assert [name for name in os.listdir(staging) if name.startswith(rv.SKELETON_PREFIX)]
 		finally:
@@ -1390,7 +1408,8 @@ def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_at
 @pytest.mark.privileged
 @needs_mergerfs
 def test_the_hibernated_disks_way_out(poll_fast):
-	# FAILS: on 0.55.9 (68ffb80) the job vault's wait never asks whether a disk is read-only, so it ends at once. The way out the read-only reason
+	# FAILS: on 0.55.9 (68ffb80) wait_for_path() takes no vault argument and the job vault's wait never asks whether a disk is read-only: the
+	# thread dies on a TypeError, and the test fails at its first wait_until ("the wait neither waited nor ended"). The way out the read-only reason
 	# names for a disk that cannot be made writable (an NTFS disk Windows left hibernated, which ntfs-3g mounts read-only; b remounted read-only
 	# stands in for it): b taken out of the pool's list through its control file, the wait goes on, now for b out of the list; the pool mounted
 	# again over a alone, the wait ends (spec §12: run before the reason's text is fixed). The pool is in fstab, as a vault's should be

@@ -309,13 +309,17 @@ entries go last, in the same commit as the change:
 - Changed: a look at a mergerfs pool for a job's own folder in the vault (the job vault's wait, the start and each check of a step's guard for
   the job vault, the look of the unit of vault work before each flush, the folder flush, and history's and restore's warning) reads, after the
   branch list, the list's modes (`user.mergerfs.branches`, one getxattr, `read_only_branches()`) and asks each listed disk that has a mount id
-  its `statvfs()`; a disk read-only by its mount (ST_RDONLY) or by its mode `RO` that holds part of the job vault (one lstat of the job vault's
-  place on it) is a problem of the pool, `disk <d> of pool <p> is read-only and holds part of <job vault>: waiting for it to be writable (mount
+  whether it holds part of the job vault (one lstat of the job vault's place on it); one that does is asked its mode and the `statvfs()` of
+  its root, which mergerfs's policies ask before they pass over a branch (read in their source, not run), and of that place, where a disk
+  fstab mounts nested under the branch answers for itself and refuses its part's rename with EROFS. One read-only by its mount (ST_RDONLY)
+  or by its mode `RO` is a problem of the pool, `disk <d> of pool <p> is read-only and holds part of <job vault>: waiting for it to be writable (mount
   -o remount,rw <d>, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is mounted read-only: end
   the hibernation, or take the disk out of the pool's list and mount the pool again)`. The job waits with it before its scan and before every
   batch's first write; a step that meets it at a check or a flush fails with it (PoolNotReady), so a disk turning read-only between the
   hand-over's renames fails the attempt and the next scan finishes the hand-over; the change list's placement after the commit logs it in
-  its WARNING, as for a disk it could not reach; history and restore warn of it and exit 1, as for a missing disk. A statvfs or an lstat that
+  its WARNING, as for a disk it could not reach; history and restore warn of it and exit 1, as for a missing disk, in the commands' voice, as
+  they wait for nothing: `disk <d> of pool <p> is read-only and holds part of <job vault> (a backup it split shows the previous version short
+  until the daemon's next scan finishes it, once the disk is writable)`. A statvfs or an lstat that
   fails is the disk's `cannot be read` problem, and modes that cannot be read are `the modes of the disks of pool <p> cannot be read:
   <error>`. [Q75] A mergerfs that gives no `user.mergerfs.branches` (ENODATA) has no modes read, a disk read-only by its mount still seen,
   and one INFO line once per pool and daemon run says so. A monitored path's looks, and every look off a pool, ask none of it. API:
@@ -332,4 +336,4 @@ entries go last, in the same commit as the change:
   hibernated, which ntfs-3g mounts read-only.
 - Original design was wrong because: the pool's check asked whether each disk was there (mounted, listed, answering, not failed), never
   whether it took writes, and took mergerfs's answer to a rename for the rename of every part; a read-only disk was a disk that was there.
-- Lesson: a union's rename reports success once one member renamed, and the union passes over a read-only member without a word in its renames and writes, so a folder can split between two names: a writer asks, before it renames or writes there, whether a member holding part of what it changes is read-only, by the system's own flag for that member's mount as well as by the union's mode for it (the union can show a member writable whose mount is read-only, and can know no modes at all), waits while one is, and looks at the old name after a rename; a reader of the same data warns of such a member, as what it reads may be split.
+- Lesson: a union's rename reports success once one member renamed, and the union passes over a read-only member without a word in its renames and writes, so a folder can split between two names: a writer asks, before it renames or writes there, whether a member holding part of what it changes is read-only, by the system's own flag for that member's mount as well as by the union's mode for it (the union can show a member writable whose mount is read-only, and can know no modes at all), waits while one is, and looks at the old name after a rename (the look after a rename is the next change's, spec §12 part 2); a reader of the same data warns of such a member, as what it reads may be split.

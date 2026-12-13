@@ -2151,6 +2151,12 @@ def _read_only_reason(pool, branch, path):
 		"read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again)")
 
 
+def _read_only_seen(pool, branch, path):
+	'''The same disk's text for history and restore, which wait for nothing: what was seen, and what a read shows (README's clause).'''
+	return (f'disk {branch} of pool {os.path.realpath(pool)} is read-only and holds part of {path} (a backup it split shows the previous version '
+		"short until the daemon's next scan finishes it, once the disk is writable)")
+
+
 def _make_read_only(fake_pool, pool, branch, how, read_only=True):
 	'''branch of the pool at pool made read-only (read_only False: writable again) by its mount ('mount', ST_RDONLY) or by its mode ('mode', RO).'''
 	if how == 'mount':
@@ -2209,14 +2215,18 @@ def test_a_read_only_disk_holding_part_of_the_vault_makes_the_job_wait(job, fake
 @pytest.mark.unit
 def test_a_read_only_disk_holding_none_of_the_vault_holds_nothing(job, fake_pool, grace, output):
 	# pin: the base never asks; now disk b, read-only by its mount and by its mode, holds nothing of the job vault (no folder of it there: its
-	# lstat answers ENOENT), so the job does not wait: its scan runs and its batch commits
-	orphan, _, _ = _vault_on_a_pool(job, fake_pool, {})
+	# lstat answers ENOENT), so the job does not wait: its scan runs and its batch commits. Disk a, writable, holds part of it. The last
+	# assertion holds for the new order only (the lstat of the job vault's place first, then the statvfs of a disk that holds part): a, which
+	# holds part, was asked, and b, which holds none, was not (8039e4b asked b's statvfs before its lstat, 86274b6 asked none)
+	orphan, a, _ = _vault_on_a_pool(job, fake_pool, {})
+	os.makedirs(os.path.join(a, job.job_name))
 	b = fake_pool.branch_path('b')
 	fake_pool.set_read_only(b)
 	fake_pool.set_mode(job.vault, b, 'RO')
 	# the stand-ins answer read-only, asked here
 	assert os.statvfs(b).f_flag & os.ST_RDONLY
 	assert f'{b}=RO' in os.getxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches').decode()
+	fake_pool.statvfs_reads.clear()
 	control = _control(job)
 	thread = _run_backuper(job, control)
 	try:
@@ -2225,6 +2235,7 @@ def test_a_read_only_disk_holding_none_of_the_vault_holds_nothing(job, fake_pool
 		assert 'FAILED: waiting' not in output()
 	finally:
 		_stop(control, thread)
+	assert a in fake_pool.statvfs_reads and b not in fake_pool.statvfs_reads
 
 
 @pytest.mark.unit
@@ -2252,6 +2263,54 @@ def test_a_read_only_disk_of_the_monitored_pool_holds_nothing(job, fake_pool, gr
 	finally:
 		_stop(control, thread)
 	assert not {m, n} & set(fake_pool.statvfs_reads)
+
+
+@pytest.mark.unit
+def test_the_fake_pool_takes_the_branch_list_through_set_mode_alone(job, fake_pool):
+	# the stand-in's own pin: option_reader() answers user.mergerfs.branches from set_mode() and never reaches set_option()'s table, so a
+	# set_option(pool, 'branches', ...) would be ignored without a word: it raises instead
+	fake_pool.add(job.vault, ['a', 'b'])
+	with pytest.raises(ValueError, match='set_mode'):
+		fake_pool.set_option(job.vault, 'branches', '/x=RO')
+	a = fake_pool.branch_path('a')
+	fake_pool.set_mode(job.vault, a, 'RO')
+	assert f'{a}=RO' in os.getxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches').decode()
+
+
+@pytest.mark.unit
+def test_a_read_only_disk_nested_at_the_vaults_place_makes_the_job_wait(job, fake_pool, grace, board, output, tmp_path, monkeypatch):
+	# FAILS: on 8039e4b the look asks the statvfs of the branch's root alone, which is writable. Disk b holds part of the job vault, and a
+	# disk of its own is mounted at the job vault's place on b (a vault on its disk under a branch, as fstab names it), read-only: b's root is
+	# writable, so mergerfs does not pass over b, and the nested disk refuses the rename of its part with EROFS while the other disks'
+	# parts answer done, a split. The job waits before its scan with b's reason, and goes on once the nested disk is writable. The look
+	# asked the statvfs of the place
+	orphan, b, pool = _vault_on_a_pool_holding(job, fake_pool)
+	nested = fake_pool.add_mount(os.path.join(b, job.job_name))
+	fake_pool.set_read_only(nested)
+	# the stand-in answers: the nested disk read-only, b's root writable, asked here
+	assert os.statvfs(nested).f_flag & os.ST_RDONLY and not os.statvfs(b).f_flag & os.ST_RDONLY
+	fake_pool.statvfs_reads.clear()
+	_waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, _read_only_reason(pool, b, job.job_vault),
+		lambda: fake_pool.set_read_only(nested, False), orphan)
+	assert nested in fake_pool.statvfs_reads
+
+
+@pytest.mark.unit
+def test_a_read_only_branch_root_over_a_writable_nested_disk_makes_the_job_wait(job, fake_pool, grace, board, output, tmp_path, monkeypatch):
+	# pin: passes on 8039e4b and now. mergerfs's policies ask the statvfs of the branch's root before they pass over a branch (statvfs of
+	# branch.path in its policy code, read in its source, not run), whatever is mounted below it: disk b's root read-only, with a writable disk
+	# of its own mounted at the job vault's place on b, is passed over, and its part of a rename stays under the old name while the other
+	# disks' parts answer done, a split. So the job waits with b's reason, as for any read-only disk holding part, and goes on once b is
+	# writable. b's root was asked
+	orphan, b, pool = _vault_on_a_pool_holding(job, fake_pool)
+	nested = fake_pool.add_mount(os.path.join(b, job.job_name))
+	fake_pool.set_read_only(b)
+	# the stand-in answers: b's root read-only, the nested disk writable, asked here
+	assert os.statvfs(b).f_flag & os.ST_RDONLY and not os.statvfs(nested).f_flag & os.ST_RDONLY
+	fake_pool.statvfs_reads.clear()
+	_waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, _read_only_reason(pool, b, job.job_vault),
+		lambda: fake_pool.set_read_only(b, False), orphan)
+	assert b in fake_pool.statvfs_reads
 
 
 @pytest.mark.unit
@@ -2293,15 +2352,21 @@ def test_a_disk_turning_read_only_after_the_tree_rename_fails_the_second_flush(j
 
 @pytest.mark.unit
 def test_no_branch_modes_waits_for_nothing_by_mode(job, fake_pool, grace, output):
-	# [Q75] pin: 0.55.9's behaviour, kept where the modes cannot be read. The pool's control file answers ENODATA for user.mergerfs.branches (a
-	# mergerfs that does not give it), so a disk set read-only by its mode alone cannot be seen: disk b, holding part of the job vault and
-	# writable by its mount, does not hold the job, whose scan runs and whose batch commits. (The INFO line is the next test's)
+	# [Q75] pin: 0.55.9's behaviour, kept where the modes cannot be read. Disk b holds part of the job vault, is writable by its mount, and has
+	# its mode set to RO (the stand-in keeps it, as a mergerfs given the mode at mount may); the pool's control file answers ENODATA for
+	# user.mergerfs.branches (a mergerfs that does not give it), so the mode alone cannot be seen: the job does not wait, its scan runs and
+	# its batch commits. (The INFO line is the next test's.) The last two assertions hold for the new look only (the base reads no modes and
+	# asks no statvfs): it asked the modes' read and b's statvfs
 	orphan, b, _ = _vault_on_a_pool_holding(job, fake_pool)
+	fake_pool.set_mode(job.vault, b, 'RO')
 	fake_pool.set_mode(job.vault, None, None)
-	# the stand-in answers ENODATA, asked here
+	# the stand-ins answer: b writable by its mount, the modes' read ENODATA, asked here
+	assert not os.statvfs(b).f_flag & os.ST_RDONLY
 	with pytest.raises(OSError) as unread:
 		os.getxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches')
 	assert unread.value.errno == errno.ENODATA
+	asked = fake_pool.mode_reads
+	fake_pool.statvfs_reads.clear()
 	control = _control(job)
 	thread = _run_backuper(job, control)
 	try:
@@ -2310,6 +2375,7 @@ def test_no_branch_modes_waits_for_nothing_by_mode(job, fake_pool, grace, output
 		assert 'FAILED: waiting' not in output()
 	finally:
 		_stop(control, thread)
+	assert fake_pool.mode_reads > asked and b in fake_pool.statvfs_reads
 
 
 @pytest.mark.unit
@@ -2374,10 +2440,11 @@ def test_no_branch_modes_still_waits_for_a_read_only_mount(job, fake_pool, grace
 
 
 @pytest.mark.unit
-def test_a_hibernated_ntfs_disk_waits_with_its_ways_out(job, fake_pool, grace, board, output, tmp_path, monkeypatch):
-	# FAILS: the base never asks whether a disk is read-only. Disk b an NTFS disk through ntfs-3g (fuseblk) that Windows left hibernated, which
-	# ntfs-3g mounts read-only, holding part of the job vault: the job waits, its reason naming the ways out for such a disk (ending the
-	# hibernation; the disk taken out of the pool's list, then the pool mounted again) beside the remount; writable, the job goes on
+def test_a_read_only_ntfs_3g_disk_waits_like_any_other(job, fake_pool, grace, board, output, tmp_path, monkeypatch):
+	# FAILS: the base never asks whether a disk is read-only. Disk b an NTFS disk through ntfs-3g (a fuseblk line in the mount table), the kind
+	# Windows can leave hibernated, which ntfs-3g mounts read-only, holding part of the job vault: it is a disk like any other to the look, and
+	# the job waits with the reason every read-only disk gets (its ways out, the hibernation's among them, are in the text the helper pins);
+	# writable, the job goes on
 	seed_monitor(job, {'a.txt': 'a'})
 	_v0(job)
 	orphan = write_scan_leftover(job)
@@ -2385,9 +2452,8 @@ def test_a_hibernated_ntfs_disk_waits_with_its_ways_out(job, fake_pool, grace, b
 	_, b = fake_pool.add(job.vault, ['a', 'b'], fstype=['xfs', 'fuseblk'])
 	os.makedirs(os.path.join(b, job.job_name))
 	fake_pool.set_read_only(b)
-	reason = _read_only_reason(job.vault, b, job.job_vault)
-	assert 'end the hibernation' in reason and "take the disk out of the pool's list and mount the pool again" in reason
-	_waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, reason, lambda: fake_pool.set_read_only(b, False), orphan)
+	_waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, _read_only_reason(job.vault, b, job.job_vault),
+		lambda: fake_pool.set_read_only(b, False), orphan)
 	assert b in fake_pool.statvfs_reads
 
 
@@ -2501,10 +2567,11 @@ def test_a_mode_path_through_a_link_matches_its_branch(fake_pool, tmp_path):
 @pytest.mark.unit
 @pytest.mark.parametrize('how', ['mount', 'mode'])
 def test_history_and_restore_name_a_read_only_disk_and_exit_1(job, fake_pool, tmp_path, monkeypatch, capsys, how):
-	# FAILS: the base's commands warn of no read-only disk and exit 0. Disk b of the vault's pool, holding part of the job vault, read-only by
-	# its mount or by its mode: history and a file restore each warn once on stderr with b's reason, the vault maybe incomplete (a read in a
-	# hand-over split by it returns the version before short, and a restore holds no backup lock), and exit 1, as for a missing disk; the
-	# restore still restores
+	# FAILS: on 8039e4b the warning is in the daemon's voice, "waiting for it to be writable" and a way out that hides the disk's part from
+	# a restore; on 86274b6 the commands warn of no read-only disk and exit 0. Disk b of the vault's pool, holding part of the job vault, read-only by
+	# its mount or by its mode: history and a file restore each warn once on stderr, in the commands' voice (what was seen, and what a read
+	# shows: a hand-over split by it returns the previous version short, and a restore holds no backup lock; they wait for nothing, so not the
+	# daemon's "waiting for it to be writable"), the vault maybe incomplete, and exit 1, as for a missing disk; the restore still restores
 	write_rule(job)
 	fake_pool.add(job.vault, ['a', 'b'])
 	b = fake_pool.branch_path('b')
@@ -2514,7 +2581,7 @@ def test_history_and_restore_name_a_read_only_disk_and_exit_1(job, fake_pool, tm
 	_make_read_only(fake_pool, job.vault, b, how)
 	# as a command's process has it
 	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
-	warning = f'Warning: {_read_only_reason(job.vault, b, job.job_vault)}: {job.job_vault} may be incomplete'
+	warning = f'Warning: {_read_only_seen(job.vault, b, job.job_vault)}: {job.job_vault} may be incomplete'
 	def command(*argv):
 		capsys.readouterr()
 		code = rv.run_command(list(argv))
@@ -2523,10 +2590,13 @@ def test_history_and_restore_name_a_read_only_disk_and_exit_1(job, fake_pool, tm
 	fake_pool.statvfs_reads.clear()
 	code, out, err = command('history', os.path.join(job.monitor, 'keep'), '--rule', job.rule_path)
 	assert 'V0' in out and err == warning + '\n' and code == 1, (code, out, err)
+	assert 'waiting for it to be writable' not in err
 	dest = tmp_path / 'out'
 	dest.mkdir()
 	code, out, err = command('restore', '--version', '0', os.path.join(job.monitor, 'keep'), str(dest), '--rule', job.rule_path)
 	assert err.count(warning) == 1 and code == 1, (code, out, err)
 	with open(dest / 'keep', 'rb') as f:
 		assert f.read() == b'k0'
-	assert b in fake_pool.statvfs_reads and fake_pool.mode_reads
+	# the stand-ins were reached: the modes' read, and b's statvfs where its mount is what made it read-only (a mode RO is seen first, as the
+	# look asks the mode before the statvfs)
+	assert fake_pool.mode_reads and (how == 'mode' or b in fake_pool.statvfs_reads)
