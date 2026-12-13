@@ -8170,10 +8170,14 @@ def recorded_layout(job_vault:str) -> tuple:
 		conn.close()
 	return recorded.get('layout'), 'migrated' in recorded
 
-# what each refusal of a vault this release does not read ends with (layout_refusal()): that nothing is changed, and the way out, 0.55.9's
-# conversion, which this release no longer has
+# what the refusals of a vault this release does not read end with (layout_refusal()): that nothing is changed, and the way out, 0.55.9's
+# conversion, which this release no longer has. Where the vault database is lost, which a conversion cut in the staging folder is read
+# without (the second text), it comes first: 0.55.9 converts from what the database records, and with none it removes what staging
+# holds, and the version's changed files with it (traced in the code, as T2's oldest-of-several case on 0.55.9 fails)
 LAYOUT_REFUSAL_WAY_OUT = ('Nothing in the vault is changed. Run reverberator 0.55.9 (with every disk of the pool listed, on a mergerfs pool) until '
 	'the job backs up, then this release')
+LAYOUT_LOST_DATABASE_WAY_OUT = ('Nothing in the vault is changed. Put the vault database back, so that it records the conversion (with every disk '
+	'of the pool listed, on a mergerfs pool), then run reverberator 0.55.9 until the job backs up, then this release')
 
 def layout_look_failed(job_vault:str, path:str, error:OSError) -> 'VaultScanError':
 	'''The VaultScanError of a look at path, telling the layout of job_vault, that failed with error: no answer is no layout.'''
@@ -8188,8 +8192,8 @@ def first_version_link(job_vault:str, versions:list, *, command:bool = False) ->
 	is followed: a version folder's name held by a link, or a file, is not read. A link of neither form (a user's, one naming its own
 	version or a version two away) is passed over. None when no link of either form is met: the versions then hold the same on both
 	designs. Any look that fails raises VaultScanError (layout_look_failed()), as an unreadable folder must never read a 0.54 vault as R;
-	with command, an entry gone as it is looked at (ENOENT, ENOTDIR: removed while a command reads) is passed over as missing, as
-	walk_folder() reads it.
+	with command, an entry gone as it is looked at (ENOENT, ENOTDIR: removed while a command reads; at the readlink, EINVAL too: no link
+	any more) is passed over as missing, as walk_folder() reads it.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
@@ -8199,12 +8203,12 @@ def first_version_link(job_vault:str, versions:list, *, command:bool = False) ->
 		...     first_version_link(job_vault, sorted(os.listdir(job_vault)))
 		('chain', 'V2--2021-01-02_00-00-00_-0800', 'a/x')
 	'''
-	def look(path:str, call):
-		# one look of the walk: its answer, or None for an entry gone while a command reads
+	def look(path:str, call, gone:tuple = (errno.ENOENT, errno.ENOTDIR)):
+		# one look of the walk: its answer, or None for an entry gone while a command reads (gone: the errors that say so)
 		try:
 			return call()
 		except OSError as e:
-			if command and e.errno in (errno.ENOENT, errno.ENOTDIR):
+			if command and e.errno in gone:
 				return None
 			raise layout_look_failed(job_vault, path, e)
 	def listed(path:str) -> list:
@@ -8230,7 +8234,8 @@ def first_version_link(job_vault:str, versions:list, *, command:bool = False) ->
 			if kind == 'folder':
 				folders.append([entry_rel, look(entry.path, lambda: listed(entry.path)) or []])
 			elif kind == 'link':
-				text = look(entry.path, lambda: os.readlink(entry.path))
+				# EINVAL: no link any more, a batch turned it real after the listing said link, as walk_folder() reads it
+				text = look(entry.path, lambda: os.readlink(entry.path), (errno.ENOENT, errno.ENOTDIR, errno.EINVAL))
 				if text is not None and forward_name(text, entry_rel, number) is not None:
 					return 'forward', version, entry_rel
 				if text is not None and parse_chain_text(job_vault, text, entry.path) is not None:
@@ -8248,19 +8253,27 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, command
 	   that conversion cut with its database lost is refused, as the R scan would remove them and the cut version's change list with them.
 	4. no version folder (by name, a link or a leftover with no list counted, as one listing of the job vault shows them): read, V0's
 	   start making staging.
+	4a. no change list named for any version folder, in that same listing, for the daemon (not with command): refused, whatever the versions
+	   link. A first backup always has staging, made and flushed before V0's folder, and a vault with staging is read at step 3, so what
+	   shows here (version folders, no list, no layout, no staging) is a disk that hides the lists, the database and staging, or a vault
+	   whose lists are gone: the R scan would take a lone V0 for a first backup's cut and remove it, and the attempt that made staging
+	   and a database would have the next one read them as that cut.
 	5. otherwise the versions' links tell (first_version_link()): the first link of either form decides, a chain link refusing the vault
 	   as 0.54's and a forward link, or no link at all, reading it as R with make_staging.
 	The answer on a pool can be false while a disk leaves (a vault read whole, or a cut tree hidden): the daemon asks its guard after
 	it. A failed look raises VaultScanError (layout_look_failed()), with command too, but a listing of the job vault that finds it gone
 	(ENOENT, ENOTDIR), which a command reads as no version folder, and an entry gone during the walk (first_version_link()).
-	Each refusal says what is wrong, that nothing is changed and the way out, LAYOUT_REFUSAL_WAY_OUT.
+	Each refusal says what is wrong, that nothing is changed and the way out (LAYOUT_REFUSAL_WAY_OUT, the fourth's own).
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
 		...     answers = [layout_refusal(job_vault, 'r', True), layout_refusal(job_vault, None, False)]
-		...     os.mkdir(os.path.join(job_vault, 'V0--2021-01-01_00-00-00_-0800'))
+		...     version = os.path.join(job_vault, 'V0--2021-01-01_00-00-00_-0800')
+		...     os.mkdir(version)
+		...     answers += [layout_refusal(job_vault, None, False)[0][:15], layout_refusal(job_vault, None, False, command=True)]
+		...     open(change_list_path(version, 0, 1), 'w').close()
 		...     answers + [layout_refusal(job_vault, None, False)]
-		[(None, False), (None, False), (None, True)]
+		[(None, False), (None, False), 'no change list:', (None, True), (None, True)]
 	'''
 	if layout == 'r':
 		return None, False
@@ -8281,16 +8294,28 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, command
 		if left is None:
 			return None, False
 		return (f'conversion from 0.54 not ended: the staging folder of {job_vault} holds {left}, which a conversion from 0.54 leaves, and the '
-			f'vault database records no layout; this release no longer finishes a conversion. {LAYOUT_REFUSAL_WAY_OUT}'), False
+			f'vault database gives no layout; this release no longer finishes a conversion. {LAYOUT_LOST_DATABASE_WAY_OUT}'), False
 	try:
 		with os.scandir(job_vault) as entries:
-			versions = [entry.name for entry in entries if is_version_folder_name(entry.name)]
+			names = [entry.name for entry in entries]
 	except OSError as e:
 		if command and e.errno in (errno.ENOENT, errno.ENOTDIR):
 			return None, False
 		raise layout_look_failed(job_vault, job_vault, e)
+	versions = [name for name in names if is_version_folder_name(name)]
 	if not versions:
 		return None, False
+	# a change list's name starts with its version folder's name (V<n>--<timestamp>, which holds one --): the folder a name would belong to is
+	# its first two parts, and change_list_names() tells the rest
+	folders = set(versions)
+	def names_a_change_list(name:str) -> bool:
+		first, _, rest = name.partition('--')
+		folder = f'{first}--{rest.partition("--")[0]}'
+		return folder in folders and change_list_names(name, folder)
+	if not command and not any(names_a_change_list(name) for name in names):
+		return (f'no change list: {job_vault} holds version folders but no change list, its vault database gives no layout and it has no '
+			f'{STAGING_NAME} folder, so which versions were committed cannot be told. Nothing in the vault is changed. If it is still refused once '
+			'every disk of the vault is there, move its version folders out of the job vault, keeping them, and the job goes on'), False
 	found = first_version_link(job_vault, versions, command=command)
 	if found is None or found[0] == 'forward':
 		return None, True
@@ -8307,7 +8332,8 @@ def check_vault_layout(job_vault:str, manifest:'VaultManifest' = None, guard:'Po
 	attempt reads it again), its line logged, having changed nothing; a database past SQLite's path limit is named as such
 	(sqlite_path_too_long()), any other error reading it as one the next attempt reads again, with no advice to remove it. On a pool
 	(guard covering job_vault) a vault whose database records no 'r' has the guard asked after the answer, either answer, as a disk
-	that left or came back meanwhile makes it false: PoolNotReady, logged, having changed nothing. A vault read as R by its links has
+	that left or came back meanwhile makes it false, and first after a look that failed, as a disk that left can make one fail:
+	PoolNotReady, logged, having changed nothing. A vault read as R by its links has
 	its staging folder made again, as V0's start makes it (the second witness its layout reads by), flushed, and one WARNING, which on a
 	pool says a disk out of the pool's list can hide the database; an OSError of that raises, as at V0's start.
 	'''
@@ -8319,6 +8345,12 @@ def check_vault_layout(job_vault:str, manifest:'VaultManifest' = None, guard:'Po
 			layout, migrated = recorded_layout(job_vault)
 		reason, make_staging = layout_refusal(job_vault, layout, migrated)
 	except VaultScanError as e:
+		# a look that failed can be a disk's that left a pool meanwhile (a folder or a link answers ENOENT): the pool's problem comes first,
+		# as read_vault_whole() gives it
+		problem = guard.problem() if guard is not None and guard.covers(job_vault) else None
+		if problem:
+			backuperTeeLogToTl(job_vault, f'Cannot scan the vault, nothing in it is removed: {problem}', error=True)
+			raise PoolNotReady(problem) from e
 		reason = e.reason
 	except (OSError, sqlite3.Error) as e:
 		# the error first, as status cuts a reason at 40 characters. a vault moved to a path too long for SQLite has its own way out, which
@@ -8340,7 +8372,7 @@ def check_vault_layout(job_vault:str, manifest:'VaultManifest' = None, guard:'Po
 		os.makedirs(staging_path(job_vault), exist_ok=True)
 		fsync_vault_folder(job_vault)
 		pooled = "; on a mergerfs pool a disk out of the pool's list can hide the database, and a new one is made meanwhile" if guard is not None and guard.covers(job_vault) else ''
-		backuperTeeLogToTl(job_vault, f'{job_vault} holds versions, but its vault database records no layout and its staging folder is gone: read as design R by its links, staging made again{pooled}', warning=True)
+		backuperTeeLogToTl(job_vault, f'{job_vault} holds versions, but its vault database records no layout and it has no staging folder there: read as design R by its links, staging made again{pooled}', warning=True)
 
 # what a change list's name holds after its version folder's name and --: the size and inodes it records, as
 # change_list_path() writes them (format_bytes(), its spaces as _ or left out), and the change list extension
@@ -9828,10 +9860,11 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	backup prunes or writes on a partial view. A disk of the vault's mergerfs pool missing once the vault was read, or
 	mounted again since the read began, raises PoolNotReady the same way, having deleted nothing.
 
-	A vault that is there is checked first (check_vault_layout()), before anything in it is opened, repaired or made: one this release does
-	not read (0.54's, or one whose conversion from it has not ended) fails with VaultScanError, having changed nothing, and every other is
-	read by design R's rules (read_job_vault_r()), with its manifest, opened here unless the caller has one open. Any scan that can reach
-	such a vault changes it: its caller holds the job's locks (BackupLocks).
+	A vault that is there is checked first (check_vault_layout()), before its manifest is opened and anything in it is repaired or made:
+	one this release does not read (0.54's, one whose conversion from it has not ended, or one of version folders with no change list,
+	no layout and no staging) fails with VaultScanError, having changed nothing, and every other is read by design R's rules
+	(read_job_vault_r()), with its manifest, opened here unless the caller has one open. Any scan that can reach such a vault changes
+	it: its caller holds the job's locks (BackupLocks).
 	'''
 	# job vault subfolder should follow: V{version}--{ISO8601ish time}
 	# ex. V0--2021-01-01_00-00-00_-0800
@@ -9859,7 +9892,7 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 		finally:
 			if own_manifest:
 				manifest.close()
-		# goes with the 0.54 reader: unreached, as the check above refuses every vault these rules would read
+		# goes with the 0.54 reader: unreached, as every vault is refused above or read by the R rules
 		listing = read_vault_whole(job_vault_path, guard)
 		if listing is None:
 			return VaultInfo({},0,0)
@@ -19380,10 +19413,9 @@ def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Wal
 	a batch needs. It is returned once the links followed still read as they did: a batch only turns a link into a real entry, so
 	what the links led to was the version's all along. Else it walks again. An entry missing or a link leading nowhere while
 	reading.job's batch runs (backup_is_running()) can be a pool's two renames: it waits for the batch to end, whatever the wait
-	finds (the batch may end just before it), then walks again. Not on a vault of layout 'r' when the walk ended in a version
-	numbered at least two below a version folder there, as a batch touches only the two newest, and most paths are missing from
-	some old version; a vault not yet migrated waits at any version, as a migration changes them all. The Walked holds the
-	entry's lstat, and nothing opens the entry: no caller reads inside it. A reader holding the restore lock passes no job: no
+	finds (the batch may end just before it), then walks again. Not when the walk ended in a version numbered at least two below a
+	version folder there, as a batch touches only the two newest, and most paths are missing from some old version. The Walked holds
+	the entry's lstat, and nothing opens the entry: no caller reads inside it. A reader holding the restore lock passes no job: no
 	batch changes the vault then, and one waiting for that lock holds the backup lock.
 	'''
 	backward, job, state_dir = reading
@@ -20263,9 +20295,10 @@ def history_command(args) -> int:
 		incomplete = vault_pool_warning(job_vault, args.state_dir)
 		try:
 			require_job_vault(job_vault)
-			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
-			# the layout, read once for the whole command, waiting while the daemon writes the manifest
+			# the layout, read once for the whole command, before any version is listed: a vault this release does not read is refused
+			# with its text first, and a listing that fails, or waits for a batch, never comes before it
 			reading = vault_reading(job_vault, rule.job_name, args.state_dir)
+			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
 			kind = path_kind(job_vault, versions, rel, reading) if versions else None
 			if kind is not None:
 				# each row is printed as it is found, so a job's whole history is never held; the lock is held all the while,
@@ -21712,8 +21745,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	Copy what version holds at rel ('' for the monitored path) to target, filling report in. Nothing in the vault is
 	written: it is only read from.
 
-	A file or a user's symlink is one checked copy of the entry the walk reaches through its forward links (and, on a vault not yet
-	converted, its 0.54 chain links; cp -a copies a symlink as a symlink), put at target only while nothing is there. A folder target is made by this restore alone (anything there
+	A file or a user's symlink is one checked copy of the entry the walk reaches through its forward links (cp -a copies a symlink as a
+	symlink), put at target only while nothing is there. A folder target is made by this restore alone (anything there
 	is a CommandError, naming aside, where a restore in place moved what was there) with mode 0700, or with resume is
 	the folder already there, made 0700: the unfinished output of an earlier run of this same restore, or for the whole
 	job in place the empty monitored path (the caller checks which). It is marked as this restore's own
@@ -21733,11 +21766,10 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	anything failed that a run again may fix, or a sync failed before the hand-over, or when the restore stops, or while the
 	vault may be incomplete (below), the marker stays and every folder is left as this restore made it, the target 0700, for a
 	run of the same restore to pick up.
-	A file of the walk that is a prune's temporary (is_prune_temp()) is passed over: not restored, counted or warned of.
-	A dangling chain, a link to the live file of a referenced backup, an entry that cannot be read, a failed copy or an
+	A link to the live file of a referenced backup, an entry that cannot be read, a failed copy or an
 	OSError is a failure of that entry alone; so is a folder whose place holds a symlink, something else or another
-	user's folder, which is left as it is and never written through: nothing in it is restored. A dangling chain and a
-	link to the live file of a referenced backup (RESTORE_FINAL_KINDS), and an entry whose path the target's filesystem
+	user's folder, which is left as it is and never written through: nothing in it is restored. A link to the live file of a
+	referenced backup (RESTORE_FINAL_KINDS), and an entry whose path the target's filesystem
 	refuses as too long (ENAMETOOLONG, at any step: its folder made, its copy by cp, the rename of it into place, a look
 	at it on resume), or a name that is not UTF-8 as it cannot store it (EINVAL or EILSEQ, at the same steps, see
 	RestoreReport.fail()), are failures no run again can fix: they hold nothing back, and the
@@ -21865,7 +21897,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 		if reason is None and cp_af_copy_path(resolved.path, dest, mcae, pending) is False:
 			reason = f'{resolved.path} is gone from the vault'
 		if reason is not None:
-			# on a vault missing a disk (a 0.54 vault's chain to a file on it reads dangling) a run again may find it
+			# on a vault missing a disk a run again may find it
 			report.fail(entry_rel, reason, rerun=resolved.kind not in RESTORE_FINAL_KINDS or (resolved.kind == 'dangling' and report.vault_incomplete))
 
 	def clear_partials(folder:str, held:str, entry_rel:str):
@@ -22546,10 +22578,10 @@ def restore_command(args) -> int:
 		incomplete = vault_pool_warning(job_vault, args.state_dir)
 		try:
 			require_job_vault(job_vault)
-			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
-			# the layout, read once for the picking, waiting while the daemon writes the manifest. no restore lock is held yet,
-			# so these reads are checked against a running batch, and may wait for it
+			# the layout, read once for the picking, before any version is listed, as history does. no restore lock is held yet, so the
+			# reads below are checked against a running batch, and may wait for it
 			reading = vault_reading(job_vault, rule.job_name, args.state_dir)
+			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
 			kind = path_kind(job_vault, versions, rel, reading) if versions else None
 			if kind is None:
 				raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/')))

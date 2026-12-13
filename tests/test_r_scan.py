@@ -22,7 +22,7 @@ import reverberator as rv
 from tests.crash_batches import backup_events, build_base, OPTIONS, put_text
 from tests.harness import create_job, event_entry, run_backup, seed_monitor, write_committed_version, write_incomplete_version
 from tests.vault_oracle import check_vault, compared, read_view, snapshot_tree, version_number
-from tests.vaults import FORWARD, Link, version_name, write_version
+from tests.vaults import FORWARD, Link, put_list, version_name, write_version
 
 pytestmark = pytest.mark.unit
 
@@ -358,6 +358,19 @@ def test_a_stale_list_below_the_oldest_is_removed(r_job):
 	assert not os.path.lexists(os.path.join(r_job.job_vault, stale))
 	assert os.listdir(os.path.join(r_job.job_vault, rv.STAGING_NAME)) == []
 	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+def test_the_scan_of_a_single_filesystem_flushes_nothing_for_a_stale_list(r_job, monkeypatch):
+	# pin: passes on 984b831 and on 3321280 (design R's port of 0.54's test_prune_power_loss.py::test_the_scan_of_a_single_filesystem_flushes_nothing:
+	# removing a stale list off a pool flushes no disk, as only a vault on a pool's disks has more than one; the pool's flush is test_vault_units.py's)
+	three_versions(r_job)
+	stale = list_of(r_job, 0)
+	folder = folder_of(r_job, 0)
+	os.rename(folder, os.path.join(rv.staging_path(r_job.job_vault), os.path.basename(folder)))
+	flushes = []
+	monkeypatch.setattr(rv, 'flush_vault_disks', lambda *args: flushes.append(args) or [])
+	assert list(rv.get_vault_info(r_job.job_vault).vault_info_dict) == [1, 2]
+	assert flushes == [] and not os.path.lexists(os.path.join(r_job.job_vault, stale))
 
 
 # ---- a pruned version's staged name (spec 7)
@@ -1045,6 +1058,9 @@ def test_a_batch_on_a_vault_with_no_layout_leaves_it_to_the_migration(r_job):
 # the way out each refusal ends with, verbatim from the spec's texts
 WAY_OUT = ('Nothing in the vault is changed. Run reverberator 0.55.9 (with every disk of the pool listed, on a mergerfs pool) until the job '
 	'backs up, then this release')
+# the second text's own: with no database, 0.55.9 cannot finish the conversion, so the database comes first
+WAY_OUT_DATABASE = ('Nothing in the vault is changed. Put the vault database back, so that it records the conversion (with every disk of the '
+	'pool listed, on a mergerfs pool), then run reverberator 0.55.9 until the job backs up, then this release')
 OLDER, NEWER, NEWEST = '2021-01-01_00-00-00_-0800', '2021-01-02_00-00-00_-0800', '2021-01-03_00-00-00_-0800'
 
 
@@ -1055,9 +1071,9 @@ def not_ended(job_vault):
 
 
 def leftover_in_staging(job_vault, name):
-	'''The refusal of a vault whose staging holds name, which a cut conversion leaves, and whose database records no layout (the second text).'''
+	'''The refusal of a vault whose staging holds name, which a cut conversion leaves, and whose database gives no layout (the second text).'''
 	return (f'conversion from 0.54 not ended: the staging folder of {job_vault} holds {name}, which a conversion from 0.54 leaves, and the '
-		f'vault database records no layout; this release no longer finishes a conversion. {WAY_OUT}')
+		f'vault database gives no layout; this release no longer finishes a conversion. {WAY_OUT_DATABASE}')
 
 
 def not_on_r(job_vault, rel, version):
@@ -1066,9 +1082,16 @@ def not_on_r(job_vault, rel, version):
 		f'vault database gives no layout and it has no .reverberator_staging folder: this release does not read or convert 0.54 vaults. {WAY_OUT}')
 
 
+def no_change_list(job_vault):
+	'''The refusal of a vault of version folders with no change list showing, no layout recorded and no staging folder (the fourth text).'''
+	return (f'no change list: {job_vault} holds version folders but no change list, its vault database gives no layout and it has no '
+		'.reverberator_staging folder, so which versions were committed cannot be told. Nothing in the vault is changed. If it is still refused '
+		'once every disk of the vault is there, move its version folders out of the job vault, keeping them, and the job goes on')
+
+
 def read_by_links(job_vault, pooled=False):
 	'''The WARNING of a vault read as design R by its links, its staging folder made again.'''
-	line = (f'{job_vault} holds versions, but its vault database records no layout and its staging folder is gone: read as design R by its '
+	line = (f'{job_vault} holds versions, but its vault database records no layout and it has no staging folder there: read as design R by its '
 		'links, staging made again')
 	return line + ("; on a mergerfs pool a disk out of the pool's list can hide the database, and a new one is made meanwhile" if pooled else '')
 
@@ -1081,9 +1104,9 @@ def chain_text(rel, number):
 def hand_made_054(job, schema=None):
 	'''
 	A vault of 0.54 of two versions, made by hand as 0.54.1 leaves one: V0 holds the copies; V1 its changed b.txt and, for its unchanged
-	a/x.txt, a chain link back to V0's; their change lists and current_version; no staging folder; no vault database, or with schema one
-	written by SQL as 0.54.1 has it (its meta table and the entries with copy_version, no layout and no conversion begun). Nothing of
-	tests/legacy054.py. (rel, version folder name) of V1's chain link.
+	a/x.txt, a chain link back to V0's; their change lists and current_version; no staging folder; no vault database, or one of the given
+	schema ('2': the entries table with its copy_version column) written by SQL as 0.54.1 has it (its meta table, no layout and no
+	conversion begun). Nothing of tests/legacy054.py. (rel, version folder name) of V1's chain link.
 	'''
 	v0 = write_committed_version(job, 0, {'a/x.txt': 'x', 'b.txt': 'b0'}, timestamp=OLDER, current=False)
 	v1 = write_committed_version(job, 1, {'a/': None, 'b.txt': 'b1'}, timestamp=NEWER)
@@ -1284,7 +1307,7 @@ def failing_at(monkeypatch, name, path, err=errno.EIO, calls=None):
 
 T10_CASES = ('one version', 'a newer version first', 'own, two away, then chain', 'R first beside chain', 'chain first beside R',
 	'oldest first meets chain', 'three folders down', 'scandir EIO', 'lstat EIO', 'readlink EIO', 'pool, read as R', 'pool, refused',
-	'command writes nothing', 'no version folder')
+	'pool, a look fails as the disk leaves', 'command writes nothing', 'no version folder')
 
 
 @pytest.mark.parametrize('case', T10_CASES)
@@ -1294,10 +1317,16 @@ def test_the_walk_reads_links_in_sorted_order_and_the_first_link_decides(tmp_pat
 	# two away are passed over; each folder's entries are read in sorted order, whatever order the listing gives, and the first link of either
 	# form decides, the oldest-first walk meeting a kept chain-form link first refusing (the spec's Not an issue ruling, pinned); the walk goes
 	# into every folder, depth-first; a listing, lstat or readlink that fails raises VaultScanError, never a read as R; on a pool a disk
-	# leaving during the walk is PoolNotReady from check_vault_layout() on either answer, with nothing made; a command's call writes nothing,
-	# and the daemon's check makes staging again only on make_staging
+	# leaving during the walk is PoolNotReady from check_vault_layout() on either answer, or when the walk's look fails as it leaves (the
+	# pool's line, not 'cannot read ... to tell the layout': a look that fails there is the disk's), with nothing made; a command's call writes nothing,
+	# and the daemon's check makes staging again only on make_staging. Each version has a change list showing (put_list()): with none the
+	# daemon's check refuses before the walk, whatever the links (the test below)
 	vault = str(tmp_path / 'job')
 	os.mkdir(vault)
+	def write_listed(number, entries):
+		# a version with a change list showing, as every version of a vault is: with none the daemon's check refuses before the walk
+		write_version(vault, number, entries)
+		put_list(vault, number)
 	if case.startswith('pool'):
 		fake_pool = request.getfixturevalue('fake_pool')
 		pool = str(tmp_path / 'pool')
@@ -1305,11 +1334,16 @@ def test_the_walk_reads_links_in_sorted_order_and_the_first_link_decides(tmp_pat
 		vault = os.path.join(pool, 'job')
 		os.mkdir(vault)
 	if case == 'one version':
-		write_version(vault, 3, {'a/x': 'x', 'b': 'b'})
+		write_listed(3, {'a/x': 'x', 'b': 'b'})
 		assert rv.layout_refusal(vault, None, False) == (None, True)
+		capsys.readouterr()
+		rv.check_vault_layout(vault)
+		assert os.path.isdir(rv.staging_path(vault))
+		out = capsys.readouterr()
+		assert (out.out + out.err).count(read_by_links(vault)) == 1
 	elif case in ('a newer version first', 'command writes nothing'):
-		write_version(vault, 1, {'a/': None, 'a/x': FORWARD, 'b': 'kept'})
-		write_version(vault, 2, {'a/x': 'x'})
+		write_listed(1, {'a/': None, 'a/x': FORWARD, 'b': 'kept'})
+		write_listed(2, {'a/x': 'x'})
 		before = untouched(vault)
 		assert rv.layout_refusal(vault, None, False, command=case == 'command writes nothing') == (None, True)
 		assert untouched(vault) == before
@@ -1320,14 +1354,14 @@ def test_the_walk_reads_links_in_sorted_order_and_the_first_link_decides(tmp_pat
 			out = capsys.readouterr()
 			assert (out.out + out.err).count(read_by_links(vault)) == 1 and 'staging made again' in out.out + out.err
 	elif case == 'own, two away, then chain':
-		write_version(vault, 2, {'a': Link(f'../{version_name(2)}/a'), 'b': Link(f'../{version_name(4)}/b'), 'c': Link(f'../{version_name(0)}/c'),
+		write_listed(2, {'a': Link(f'../{version_name(2)}/a'), 'b': Link(f'../{version_name(4)}/b'), 'c': Link(f'../{version_name(0)}/c'),
 			'd': Link(chain_text('d', 2)), 'e': FORWARD})
-		write_version(vault, 3, {'e': 'e'})
+		write_listed(3, {'e': 'e'})
 		assert rv.layout_refusal(vault, None, False) == (not_on_r(vault, 'd', version_name(2)), False)
 	elif case in ('R first beside chain', 'chain first beside R'):
 		forward, chain = ('a', 'b') if case == 'R first beside chain' else ('b', 'a')
-		write_version(vault, 1, {forward: FORWARD, chain: Link(chain_text(chain, 1))})
-		write_version(vault, 2, {forward: 'x'})
+		write_listed(1, {forward: FORWARD, chain: Link(chain_text(chain, 1))})
+		write_listed(2, {forward: 'x'})
 		wanted = (None, True) if forward == 'a' else (not_on_r(vault, chain, version_name(1)), False)
 		assert rv.layout_refusal(vault, None, False) == wanted
 		calls = []
@@ -1336,17 +1370,17 @@ def test_the_walk_reads_links_in_sorted_order_and_the_first_link_decides(tmp_pat
 		assert os.path.join(vault, version_name(1)) in calls
 	elif case == 'oldest first meets chain':
 		# a vault converted from 0.54 that lost its database and staging, its oldest kept version holding a chain-form link the conversion kept
-		write_version(vault, 1, {'a/': None, 'a/u': Link(chain_text('a/u', 1)), 'b': FORWARD})
-		write_version(vault, 2, {'b': 'b'})
+		write_listed(1, {'a/': None, 'a/u': Link(chain_text('a/u', 1)), 'b': FORWARD})
+		write_listed(2, {'b': 'b'})
 		assert rv.layout_refusal(vault, None, False) == (not_on_r(vault, 'a/u', version_name(1)), False)
 	elif case == 'three folders down':
 		# the top level holds folders only, in every version: no link shows there
-		write_version(vault, 1, {'a/b/c/x': Link(chain_text('a/b/c/x', 1)), 'z/': None})
-		write_version(vault, 2, {'a/b/c/x': 'x', 'z/': None})
+		write_listed(1, {'a/b/c/x': Link(chain_text('a/b/c/x', 1)), 'z/': None})
+		write_listed(2, {'a/b/c/x': 'x', 'z/': None})
 		assert rv.layout_refusal(vault, None, False) == (not_on_r(vault, 'a/b/c/x', version_name(1)), False)
 	elif case.endswith('EIO'):
-		write_version(vault, 1, {'d/': None, 'd/x': FORWARD})
-		write_version(vault, 2, {'d/x': 'x'})
+		write_listed(1, {'d/': None, 'd/x': FORWARD})
+		write_listed(2, {'d/x': 'x'})
 		path = {'scandir EIO': os.path.join(vault, version_name(1), 'd'), 'lstat EIO': rv.staging_path(vault),
 			'readlink EIO': os.path.join(vault, version_name(1), 'd/x')}[case]
 		calls = []
@@ -1356,31 +1390,110 @@ def test_the_walk_reads_links_in_sorted_order_and_the_first_link_decides(tmp_pat
 				rv.layout_refusal(vault, None, False, command=command)
 			assert failed.value.reason == f'cannot read {path} to tell the layout of {vault}: {os.strerror(errno.EIO)}'
 		assert calls
-		assert not os.path.lexists(rv.staging_path(vault))
+		# not lexists: it asks os.lstat, which the stand-in fails, and an error there reads as not there
+		assert not os.path.isdir(rv.staging_path(vault))
 	elif case.startswith('pool'):
-		if case == 'pool, read as R':
-			write_version(vault, 1, {'a': FORWARD})
-			write_version(vault, 2, {'a': 'x'})
+		if case == 'pool, refused':
+			write_listed(1, {'a': Link(chain_text('a', 1))})
 		else:
-			write_version(vault, 1, {'a': Link(chain_text('a', 1))})
+			write_listed(1, {'a': FORWARD})
+			write_listed(2, {'a': 'x'})
 		real, left = os.readlink, []
 		def readlink(path, *args, **kwargs):
 			if not left:
-				fake_pool.leave(pool, b)
+				# noted first: leaving the pool asks os.path.realpath(), which reads a link of the path with this very stand-in
 				left.append(path)
+				fake_pool.leave(pool, b)
+				if case == 'pool, a look fails as the disk leaves':
+					# a disk that leaves answers a name of it ENOENT: the look fails, which is the pool's problem, not the vault's
+					raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), path)
 			return real(path, *args, **kwargs)
 		monkeypatch.setattr(rv.os, 'readlink', readlink)
 		guard = rv.PoolGuard([vault])
 		assert guard.covers(vault)
-		with pytest.raises(rv.PoolNotReady):
+		capsys.readouterr()
+		with pytest.raises(rv.PoolNotReady) as failed:
 			rv.check_vault_layout(vault, None, guard)
 		assert left
 		assert not os.path.lexists(rv.staging_path(vault))
+		out = capsys.readouterr()
+		assert f'Cannot scan the vault, nothing in it is removed: {failed.value.reason}' in out.out + out.err
+		assert 'to tell the layout' not in out.out + out.err
 	elif case == 'no version folder':
 		os.mkdir(os.path.join(vault, 'other'))
 		assert rv.layout_refusal(vault, None, False) == (None, False)
 		rv.check_vault_layout(vault)
 		assert not os.path.lexists(rv.staging_path(vault))
+
+
+def test_a_link_that_is_no_link_any_more_is_passed_over_by_a_command_and_fails_the_daemons_walk(tmp_path, monkeypatch):
+	# FAILS: on 3321280 a command's walk takes the readlink's EINVAL (the entry was a link at the listing, and a batch has turned it real
+	# since) for a failed look: VaultScanError, so history and restore refuse a vault on design R with 'cannot be read' (the first failure is
+	# the stand-in's OSError 22, and the VaultScanError chained to it). walk_folder() reads it as the entry walked again, so a command passes it
+	# over like an entry gone (ENOENT, ENOTDIR); the daemon holds the job's locks, no batch runs, and any failed look fails its attempt
+	vault = str(tmp_path / 'job')
+	os.mkdir(vault)
+	write_version(vault, 1, {'d/': None, 'd/x': FORWARD})
+	write_version(vault, 2, {'d/x': 'x'})
+	put_list(vault, 1)
+	put_list(vault, 2)
+	path = os.path.join(vault, version_name(1), 'd/x')
+	failing_at(monkeypatch, 'readlink', path, errno.EINVAL)
+	assert rv.layout_refusal(vault, None, False, command=True) == (None, True)
+	assert rv.vault_reading(vault).backward is False
+	with pytest.raises(rv.VaultScanError) as failed:
+		rv.layout_refusal(vault, None, False)
+	assert failed.value.reason == f'cannot read {path} to tell the layout of {vault}: {os.strerror(errno.EINVAL)}'
+
+
+NO_LIST_CASES = ('lone V0', 'lone V0, a database recording nothing', 'forward links', 'chain links')
+
+
+@pytest.mark.parametrize('case', NO_LIST_CASES)
+def test_version_folders_with_no_change_list_showing_are_refused_and_nothing_is_written(job, capsys, case):
+	# FAILS: on 3321280 'lone V0' and 'lone V0, a database recording nothing' (what a disk that hides the lists, the database and staging
+	# leaves of a committed V0: the VM run's vault held V0 alone) read as design R by their links (none), staging is made again, and the R
+	# scan removes V0 as a first backup's cut: no refusal ('DID NOT RAISE VaultScanError'); 'forward links' fails at the scan's own error
+	# for two folders with no list, and 'chain links' is refused with the third text, not the fourth. The daemon's check refuses a vault of
+	# version folders none of whose change lists shows, with no layout recorded and no staging, with the fourth text whatever the versions
+	# link (a first backup's cut always has staging, made before V0's folder), at both doors, on every attempt, and writes nothing: no
+	# staging, no database. A command skips the check (it writes nothing) and reads the vault by its links
+	vault = job.job_vault
+	seed_monitor(job, {'a/x.txt': 'x', 'b.txt': 'b'})
+	if case == 'lone V0, a database recording nothing':
+		os.makedirs(vault)
+		rv.VaultManifest(vault).close()
+	if case.startswith('lone V0'):
+		write_version(vault, 0, {'a/x.txt': 'x', 'b.txt': 'b'})
+	elif case == 'forward links':
+		write_version(vault, 0, {'a/x.txt': FORWARD, 'b.txt': 'b'})
+		write_version(vault, 1, {'a/x.txt': 'x'})
+	else:
+		write_version(vault, 0, {'a/x.txt': 'x', 'b.txt': 'b'})
+		write_version(vault, 1, {'a/x.txt': Link(chain_text('a/x.txt', 1))})
+	text = no_change_list(vault)
+	before = untouched(vault)
+	for attempt in range(2):
+		capsys.readouterr()
+		with pytest.raises(rv.VaultScanError) as scanned:
+			rv.get_vault_info(vault)
+		assert scanned.value.reason == text and not scanned.value.permanent
+		out = capsys.readouterr()
+		assert f'Cannot read the vault, nothing in it is removed: {text}' in out.out + out.err
+		with pytest.raises(rv.VaultScanError) as backed_up:
+			run_backup(job)
+		assert backed_up.value.reason == text and not backed_up.value.permanent
+		assert untouched(vault) == before
+		assert not os.path.lexists(rv.staging_path(vault))
+	assert os.path.lexists(os.path.join(vault, MANIFEST)) == (case == 'lone V0, a database recording nothing')
+	# a command reads such a vault as before: by its links
+	if case == 'chain links':
+		with pytest.raises(rv.CommandError):
+			rv.vault_reading(vault)
+	else:
+		assert rv.layout_refusal(vault, None, False, command=True) == (None, True)
+		assert rv.vault_reading(vault).backward is False
+	assert untouched(vault) == before
 
 
 # ---- the pieces

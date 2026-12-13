@@ -1,7 +1,8 @@
 '''
 Round 20: the one walk through a version (spec section 4.1, plan S8). Each path part is looked at with lstat and nothing is
 left to the kernel: a forward link of exactly the right text walks the same path again from the next version's root, and any
-other link is a user's. The vaults here are hand-written (tests/vaults.py): no batch makes them. tests/test_history_recheck.py
+other link is a user's. Most vaults here are hand-written (tests/vaults.py), for the edge cases no batch makes; the tests of round 0.56
+at the end (the commands' one read of the layout) also make real ones, with run_backup() and build_base(). tests/test_history_recheck.py
 reads under a running batch.
 '''
 import errno
@@ -530,6 +531,27 @@ def test_history_and_restore_refuse_a_054_vault_and_read_a_lost_staging_r_vault(
 	assert untouched(vault) == before
 
 
+@pytest.mark.parametrize('name', ['history', 'restore'])
+def test_a_vault_this_release_does_not_read_is_refused_before_its_versions_are_listed(job, capsys, tmp_path, monkeypatch, name):
+	# FAILS: on 3321280 history and restore list the versions (and wait for a batch that runs) before vault_reading() refuses, so a listing
+	# that fails (here a stand-in raising EIO) is the command's 'cannot be read' line in place of the refusal: the assert on the line. The
+	# refusal comes first, and the listing is never made of such a vault
+	rel, version = hand_made_054(job)
+	write_rule(job)
+	listings = []
+	def failing(*args, **kwargs):
+		listings.append(args)
+		raise OSError(errno.EIO, os.strerror(errno.EIO))
+	monkeypatch.setattr(rv, 'versions_of_a_batch', failing)
+	dest = tmp_path / 'out'
+	dest.mkdir()
+	argv = [os.path.join(job.monitor, rel)] + ([str(dest), '--version', '1'] if name == 'restore' else [])
+	code, out, err = command(job, capsys, name, *argv)
+	assert (code, err.splitlines()) == (rv.EXIT_COMMAND_FAILED,
+		[f'The vault {job.job_vault} is not read by this release: {not_on_r(job.job_vault, rel, version)}'])
+	assert listings == []
+
+
 # a writer killed in its transaction once its cache spilled: SQLite synced the journal, its header's magic written, and wrote pages into the
 # database, so the journal left is hot (a journal never synced has a zeroed header, which no reader rolls back)
 KILLED_WRITER = '''
@@ -554,13 +576,13 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 	# read now (an error, a lock held by another connection, none, a file that is no database, a hot journal a killed writer left) counts as no
 	# layout: the vault is judged by staging and links, with no note and no wait; a vault with T1's chain links and no staging is refused, the
 	# text saying its database gives no layout. The command's read opens the database read-only: the hot journal is still there after it. The
-	# lock's holder lets go from a threading.Timer(1.0, ...), as 0.55.9's tests/test_user_links.py lock_manifest() test did (ten of 0.55.9's 0.1 s
-	# tries, RESTORE_WAIT_SECONDS), so the run on 0.55.9 ends with its wait line and never hangs
+	# lock's holders are made once everything else is set up and let go right after the reads, never on a clock the reads must beat; a
+	# threading.Timer(30.0, ...) lets them go in any case, 30 s being far more than the reads take, so the run on 0.55.9 (which waits for the
+	# lock, in ten 0.1 s tries, RESTORE_WAIT_SECONDS) ends with its wait line and never hangs
 	forward_chain(vault, 1, 3, {'a/x': 'held'})
 	chained = str(tmp_path / 'chained')
 	os.mkdir(chained)
 	chain_vault(chained)
-	timers = []
 	for job_vault in (vault, chained):
 		database = os.path.join(job_vault, rv.MANIFEST_FILE_NAME)
 		if case == 'malformed':
@@ -572,17 +594,20 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 				record_layout(job_vault, 'r')
 			else:
 				rv.VaultManifest(job_vault).close()
-		if case == 'locked':
-			holder = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
-			holder.execute('BEGIN EXCLUSIVE')
-			timers.append(threading.Timer(1.0, holder.close))
-			timers[-1].start()
 	journal = os.path.join(vault, rv.MANIFEST_FILE_NAME + '-journal')
 	if case == 'hot journal':
 		subprocess.run([sys.executable, '-c', KILLED_WRITER, os.path.join(vault, rv.MANIFEST_FILE_NAME)])
 		with open(journal, 'rb') as f:
 			hot = f.read()
 		assert hot.startswith(JOURNAL_MAGIC), 'the killed writer left no hot journal'
+	# the lock's holders, after the setup: each lets go at the end of the test, or at 30 s on its own
+	holders, timers = [], []
+	if case == 'locked':
+		for job_vault in (vault, chained):
+			holders.append(sqlite3.connect(os.path.join(job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None, check_same_thread=False))
+			holders[-1].execute('BEGIN EXCLUSIVE')
+			timers.append(threading.Timer(30.0, holders[-1].close))
+			timers[-1].start()
 	calls = []
 	if case == 'unread':
 		def refuse(*args, **kwargs):
@@ -605,7 +630,10 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 		layout = rv.read_vault_layout_for_command(vault)
 	finally:
 		for timer in timers:
+			timer.cancel()
 			timer.join()
+		for holder in holders:
+			holder.close()
 	assert refused.value.code == rv.EXIT_COMMAND_FAILED and 'gives no layout' in refused.value.message
 	assert layout == (None, False)
 	assert capsys.readouterr().err == ''

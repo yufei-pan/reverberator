@@ -42,6 +42,13 @@ def write_version(job_vault: str, number: int, entries: dict) -> str:
 	return top
 
 
+def put_list(job_vault: str, number: int) -> str:
+	'''An empty change list for version number, named as do_backup() names one (the name is all a listing of the job vault reads), and its path.'''
+	path = rv.change_list_path(os.path.join(job_vault, version_name(number)), 0, 1)
+	open(path, 'w').close()
+	return path
+
+
 def forward_chain(job_vault: str, first: int, last: int, entries: dict) -> str:
 	'''Versions first to last - 1 forwarding every top entry of entries, and version last holding entries; the path of version first.'''
 	tops = {rel.partition('/')[0]: FORWARD for rel in entries}

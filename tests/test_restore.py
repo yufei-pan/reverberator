@@ -1311,8 +1311,9 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, capsys):
 	# FAILS: 68ffb80 prints "Waiting for reverberator to finish writing the vault database" and waits for the lock. Section 19: the database
 	# under BEGIN EXCLUSIVE in another connection, the restore reads no layout from it and judges the vault by its staging folder, at once:
-	# it ends while the lock is still held. The holder lets go from a threading.Timer(1.0, ...), as 0.55.9's tests/test_user_links.py
-	# lock_manifest() test did, so the run on 0.55.9 ends with its wait line and never hangs
+	# it ends while the lock is still held. The holder lets go once the restore has ended, never on a clock the restore must beat; a
+	# threading.Timer(30.0, ...) lets it go in any case, so the run on 0.55.9 (which waits for the lock) ends with its wait line and never
+	# hangs
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	write(job, 'a.txt', 'a1')
@@ -1324,14 +1325,16 @@ def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, caps
 	def release():
 		holder.close()
 		released.set()
-	releaser = threading.Timer(1.0, release)
+	out = destination(tmp_path)
+	releaser = threading.Timer(30.0, release)
 	releaser.start()
 	try:
-		out = destination(tmp_path)
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
 		while_held = not released.is_set()
 	finally:
+		releaser.cancel()
 		releaser.join()
+		holder.close()
 	assert (code, err) == (0, '')
 	assert while_held
 	assert tree(out) == {'a.txt': 'a'}

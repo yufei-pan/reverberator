@@ -2029,7 +2029,7 @@ def test_a_disk_hiding_the_database_at_the_first_start_backs_up_over_a_new_one(r
 	# job vault is on a; then the database and its journal moved to b, and staging to b (staging on the disk out) or left on a; the pool mounted
 	# again and b taken out of its list before the daemon's first look (the fixture's fresh state folder, as after a reboot: no record holds b,
 	# the approved first-look case). Each backs up over a new database on a: no conversion line, no version folder rebuilt (V0's and V1's
-	# inodes on a as before), the commit's rename of V1's change list still made (the entry's third case), the WARNING where staging was made
+	# inodes on a as before), the commit's rename of V1's change list still made (the entry's second case), the WARNING where staging was made
 	# again (with its pool sentence) and none where it was there, and two databases once b is listed again, the old one on b as it was; every
 	# version reads right after the listing (the oracle)
 	with real_pool() as root:

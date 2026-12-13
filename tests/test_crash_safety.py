@@ -38,9 +38,12 @@ def test_deletes_vdir_without_content_file_keeps_committed(tmp_path):
 # --- get_vault_info() and orphan versions ---
 
 def test_orphan_dir_is_removed_not_indexed(tmp_path):
-	# a first backup that did not commit: a V0 alone, with no record and no change list (Task 2b fix round 2)
+	# pin: passes on 984b831 and on 3321280 (a first backup makes the staging folder before V0's folder, which a vault of a version folder with
+	# no list and no layout needs to be read at all: with none the daemon's check refuses it, round 0.56). a first backup that did not commit:
+	# a V0 alone, with no record and no change list (Task 2b fix round 2)
 	job_vault = str(tmp_path)
-	# the manifest the backup opened before making V0, recording no version
+	# the staging folder and the manifest the backup made before V0's folder, the manifest recording no version
+	os.makedirs(rv.staging_path(job_vault))
 	rv.VaultManifest(job_vault).close()
 	orphan = os.path.join(job_vault, 'V0--2021-01-03_00-00-00_-0800')
 	os.makedirs(orphan)

@@ -15,6 +15,7 @@ import pytest
 import reverberator as rv
 from tests.harness import create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
 from tests.test_log_text import alerting_lines
+from tests.test_r_scan import no_change_list
 
 pytestmark = pytest.mark.unit
 
@@ -346,6 +347,69 @@ def test_a_change_list_whose_folder_cannot_be_looked_at_fails_the_scan(tmp_path,
 		rv.get_vault_info(job.job_vault)
 	assert os.strerror(code) in failure.value.reason
 	assert os.path.isfile(gone)
+
+
+def stale_list_below_the_oldest(job):
+	'''V0 taken into staging by a prune cut before its list went: a list whose folder is gone, below the oldest. The list's path.'''
+	v0 = version(job, 0)
+	os.rename(v0.path, os.path.join(rv.staging_path(job.job_vault), v0.name))
+	return v0.change_list
+
+
+def test_the_skeleton_and_the_leftover_list_go_only_on_a_clean_listing(tmp_path, monkeypatch):
+	# pin: passes on 984b831 and on 3321280 (design R's port of 0.54's test_the_orphan_and_the_leftover_list_go_only_on_a_clean_listing: the
+	# orphan that R removes is the empty folder after the newest, not one holding entries, which it keeps as a cut batch's tree). a skeleton,
+	# a list whose folder is gone, and an entry that cannot be looked at: nothing goes until the listing is whole
+	job = three_versions(tmp_path)
+	gone = stale_list_below_the_oldest(job)
+	skeleton = write_incomplete_version(job, 3, {})
+	hidden_from = change_list_name(job, 2)
+	listing(monkeypatch, job, fail={hidden_from: errno.EIO}, first=lambda listed: not listed.startswith('V2--'))
+	with pytest.raises(rv.JobFailure):
+		rv.get_vault_info(job.job_vault)
+	assert os.path.isdir(skeleton) and os.path.isfile(gone)
+	monkeypatch.undo()
+	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [1, 2]
+	assert not os.path.exists(skeleton) and not os.path.exists(gone)
+
+
+def test_a_skeleton_that_cannot_be_removed_fails_the_scan_and_a_clean_scan_removes_it(tmp_path, monkeypatch):
+	# pin: passes on 984b831 and on 3321280 (design R's port of 0.54's test_an_orphan_that_cannot_be_removed_fails_the_scan: the empty folder
+	# after the newest is what R removes). a backup made beside it would take its number, and every scan after that would fail on the two
+	job = three_versions(tmp_path)
+	skeleton = write_incomplete_version(job, 3, {})
+	real_run = rv.multiCMD.run_command
+	monkeypatch.setattr(rv.multiCMD, 'run_command', lambda command, *args, **kwargs: real_run(['false'] if command[0] == 'rm' else command, *args, **kwargs))
+	with pytest.raises(rv.JobFailure):
+		rv.get_vault_info(job.job_vault)
+	assert os.path.isdir(skeleton)
+	monkeypatch.undo()
+	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2] and not os.path.exists(skeleton)
+
+
+def test_a_skeleton_that_rm_cannot_remove_names_rms_message_on_every_attempt(tmp_path, monkeypatch, capsys):
+	# pin: passes on 984b831 and on 3321280 (design R's port of 0.54's test_an_orphan_that_rm_cannot_remove_names_rms_message_on_every_attempt).
+	# a stuck entry (the stand-in fails as rm does on an immutable one): each scan's reason and its log line carry rm's own first line, not
+	# only the first attempt's log
+	job = three_versions(tmp_path)
+	skeleton = write_incomplete_version(job, 3, {})
+	real_run = rv.multiCMD.run_command
+	script = 'echo "rm: cannot remove \'$1/x\': Operation not permitted" >&2; echo "rm: second line" >&2; exit 1'
+	def run(command, *args, **kwargs):
+		if command[:2] == ['rm', '-rf']:
+			command = ['sh', '-c', script, 'sh', command[-1]]
+		return real_run(command, *args, **kwargs)
+	monkeypatch.setattr(rv.multiCMD, 'run_command', run)
+	for attempt in range(2):
+		capsys.readouterr()
+		with pytest.raises(rv.VaultScanError) as failure:
+			rv.get_vault_info(job.job_vault)
+		assert skeleton in failure.value.reason and 'Operation not permitted' in failure.value.reason, attempt
+		assert 'second line' not in failure.value.reason
+		logged = [line for line in capsys.readouterr().out.splitlines() if f'Failed to remove the orphan {skeleton}' in line]
+		assert len(logged) == 1 and 'Operation not permitted' in logged[0], attempt
+	monkeypatch.undo()
+	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2] and not os.path.exists(skeleton)
 
 
 @pytest.mark.on_054
@@ -748,11 +812,14 @@ def test_a_leftover_past_the_recorded_latest_plus_one_fails_the_scan(tmp_path, n
 	assert_refused_everywhere(job, before)
 
 
-def first_backup_leftover(tmp_path, manifest):
+def first_backup_leftover(tmp_path, manifest, staging=False):
 	job = create_job(str(tmp_path))
 	timestamp = '2021-01-02_00-00-00_-0800'
+	if staging:
+		# a first backup makes it, and flushes it, before V0's folder: a real cut leaves it
+		os.makedirs(rv.staging_path(job.job_vault))
 	if manifest != 'no_manifest':
-		os.makedirs(job.job_vault)
+		os.makedirs(job.job_vault, exist_ok=True)
 		recorded = rv.VaultManifest(job.job_vault)
 		if manifest != 'manifest_without_a_version':
 			recorded.begin()
@@ -762,22 +829,41 @@ def first_backup_leftover(tmp_path, manifest):
 
 
 def test_a_first_backups_crash_is_removed(tmp_path):
-	# no current_version, no change list, and the manifest the backup opened before making V0, recording no version
-	job, timestamp = first_backup_leftover(tmp_path, 'manifest_without_a_version')
+	# pin: passes on 984b831 and on 3321280 (it made no staging before 0.56's refusal of a vault with versions and none; a first backup does,
+	# before V0's folder). no current_version, no change list, and the manifest the backup opened before making V0, recording no version
+	job, timestamp = first_backup_leftover(tmp_path, 'manifest_without_a_version', staging=True)
 	leftover = write_incomplete_version(job, 0, {'x': 'y'}, timestamp=timestamp)
 	assert dict(rv.get_vault_info(job.job_vault).vault_info_dict) == {} and not os.path.exists(leftover)
 
 
-@pytest.mark.parametrize('manifest', ['manifest_naming_it', 'manifest_naming_an_earlier_v0'])
+@pytest.mark.parametrize('manifest', ['no_manifest', 'manifest_naming_it', 'manifest_naming_an_earlier_v0'])
 def test_a_lone_v0_without_a_manifest_that_records_nothing_is_kept(tmp_path, manifest):
-	# review12: a lone committed V0 whose list and link are out of the listing looks like this, the manifest shown (naming V0); a first
-	# backup whose manifest names V0 had its commit under way. With no manifest (and no staging, no link) the vault reads as design R by
-	# its links since round 0.56, whose scan removes a lone V0 orphan as it does with staging there
+	# FAILS: (no_manifest) on 3321280 the vault reads as design R by its links (none), staging is made again and the scan removes the lone V0 as
+	# a first backup's cut: no refusal ('DID NOT RAISE'), the leftover gone; the two with a manifest are refused there too, by the scan and
+	# not by the check (another text, staging made). review12: a lone committed V0 whose list and link are out of the listing looks like this,
+	# the manifest shown (naming V0) or not; a first backup whose manifest names V0 had its commit under way, and has staging, which a real cut
+	# always leaves. With no staging and no list showing, the daemon's check refuses with the fourth text and writes nothing (no staging, no
+	# database made or changed): on two attempts in a row, at both doors
 	job, timestamp = first_backup_leftover(tmp_path, manifest)
 	leftover = write_incomplete_version(job, 0, {'x': 'y'}, timestamp=timestamp)
-	with pytest.raises(rv.JobFailure):
-		rv.get_vault_info(job.job_vault)
-	assert os.path.isdir(leftover)
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	def kept_as_is():
+		content = None
+		if os.path.exists(database):
+			with open(database, 'rb') as f:
+				content = f.read()
+		return sorted(os.listdir(job.job_vault)), content
+	before = kept_as_is()
+	for attempt in range(2):
+		with pytest.raises(rv.VaultScanError) as scanned:
+			rv.get_vault_info(job.job_vault)
+		assert scanned.value.reason == no_change_list(job.job_vault) and not scanned.value.permanent
+		with pytest.raises(rv.VaultScanError) as backed_up:
+			run_backup(job)
+		assert backed_up.value.reason == no_change_list(job.job_vault)
+		assert os.path.isdir(leftover) and kept_as_is() == before
+	assert not os.path.lexists(rv.staging_path(job.job_vault))
+	assert os.path.exists(database) == (manifest != 'no_manifest')
 
 
 def test_an_orphan_below_the_oldest_fails_the_scan(tmp_path):
@@ -1141,11 +1227,13 @@ def test_a_first_backups_link_that_cannot_be_looked_at_keeps_the_manifests_versi
 @pytest.mark.parametrize('first', [False, True])
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 def test_a_current_version_that_is_no_link_fails_the_scan_and_is_left_as_it_is(tmp_path, monkeypatch, kind, first):
-	# something there that is no link, which the swap would have replaced (a file) or failed on (a folder)
+	# pin: passes on 984b831 and on 3321280 (a first backup's cut has the staging folder made before V0's folder, which a vault of a version
+	# folder with no list and no layout needs to be read at all). something there that is no link, which the swap would have replaced (a
+	# file) or failed on (a folder)
 	if first:
 		job = create_job(str(tmp_path))
 		seed_monitor(job, {'D/secret': 'secret', 'keep': 'k'})
-		os.makedirs(job.job_vault)
+		os.makedirs(rv.staging_path(job.job_vault))
 	else:
 		job = three_versions(tmp_path)
 	link = os.path.join(job.job_vault, 'current_version')
@@ -1196,6 +1284,38 @@ def test_the_link_is_moved_forward_atomically_by_the_commits_own_swap(tmp_path, 
 	monkeypatch.setattr(rv, 'swap_current_version', swap)
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
 	assert swaps == [version(job, 2).name] and os.readlink(os.path.join(job.job_vault, 'current_version')) == version(job, 2).name
+
+
+def test_a_scan_never_moves_the_link_back(tmp_path):
+	# pin: passes on 984b831 and on 3321280 (design R's port of the first half of 0.54's test_a_scan_never_moves_the_link_back_nor_after_a_failure:
+	# the second half, a failed scan keeping a link behind it, is 0.54's, as an orphan after the newest holding entries is R's cut tree, not a
+	# failure). a link naming a version above the newest listed (its list may be out of the listing), or the newest, stays
+	job = three_versions(tmp_path)
+	link = os.path.join(job.job_vault, 'current_version')
+	for text in ('V7--2021-01-01_00-00-00_-0800', version(job, 2).name):
+		os.remove(link)
+		os.symlink(text, link)
+		assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
+		assert os.readlink(link) == text
+
+
+@pytest.mark.parametrize('step', ['manifest', 'swap'])
+def test_a_first_backup_cut_after_its_manifest_commit_or_its_link_swap_is_finished_and_v0_is_kept(tmp_path, monkeypatch, step):
+	# pin: passes on 984b831 and on 3321280 (design R's port of 0.54's test_a_crash_at_each_step_of_a_first_backups_commit, whose V0 went:
+	# 0.54 removed a V0 a kill left with no list, where R finishes the commit the manifest names, places its list and keeps it). a first
+	# backup's manifest names V0 from its commit on: killed just after it, or just after the link swap, the restart's scan finishes the commit
+	job = create_job(str(tmp_path))
+	seed_monitor(job, {'D/secret': 'secret', 'keep': 'k'})
+	commit_hooks(monkeypatch, kill_at=step)
+	with pytest.raises(Killed):
+		run_backup(job)
+	monkeypatch.undo()
+	attempt = [name for name in os.listdir(job.job_vault) if name.startswith('V0--')]
+	assert len(attempt) == 1
+	removed, scanned = restart_and_scan(job)
+	assert removed == [] and scanned == [0] and private_folders(job) == []
+	assert link_number(job) == 0 and sorted(committed_folders(job)) == [0]
+	assert open(os.path.join(job.job_vault, attempt[0], 'keep')).read() == 'k'
 
 
 # --- final fix i: the job's own scan removes the private folders of change lists a crash cut off ---
