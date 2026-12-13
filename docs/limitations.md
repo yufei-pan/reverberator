@@ -732,7 +732,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   new, whose source cannot be read at the retry, keeps the cut copy as its backed-up copy, wrong bytes if the cut
   damaged it, until the file changes again; its UNREADABLE line ends "keeping the copy a cut backup made of it, which
   may be damaged". Run on a stand-in pool. Off a pool the start removes such a copy whatever the database, and the file
-  is left out of the version with its line.
+  is left out of the version with its line. From the release after 0.55.9 on, a vault on a pool whose database is lost is
+  first refused with nothing written (`no vault database on a pool: ...`), as a disk out of the pool's list can hide the
+  database: once every disk is listed, an empty file made at the database's path, as the line says, lets the start go on
+  over the lost database as above (run on a stand-in pool).
 - **Why:** a fix would need staged links that carry their path, a new format for a layout no vault here uses. Over a lost
   database on a pool the start cannot tell what the cut backup made from an entry of a version whose record is on
   another disk (the split above), so it removes neither, and a copy it keeps is copied again only when its source reads.
@@ -1705,43 +1708,46 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     whose copies are on the listed disk too, with exit 0 and no warning. The runs did not log where the list sat; the
     lines say it was not there. The first attempt can fail otherwise than the later ones: with the database on the
     listed disk it logged a traceback, a `FileNotFoundError` on the database's `.reverberator_manifest.sqlite-journal`,
-    before its FAILED line. With the database on the disk out, from the release after 0.55.9 on (reasoned from the code,
-    and the refusals and their way outs run in the container: on a real V0 backed up by the harness, its list, link, database,
-    journal and staging then moved away, and on the tests' fake pool for the vault with an older list showing): where no
-    version's change list shows (the run's vault held V0 alone, its list, link, database and staging on the disk out) every
-    attempt is refused with `no change list: <job vault> holds version folders but no change list, its vault database gives
-    no layout and it has no .reverberator_staging folder, so which versions were committed cannot be told`, nothing is
-    written, and the line's way out, if it is still refused once every disk is listed, is to move the version folders out of
-    the job vault, keeping them; where an older version's list shows, every attempt is refused with `no staging on a pool:
-    <job vault> is on a mergerfs pool, its vault database gives no layout and it has no .reverberator_staging folder, which a
-    disk out of the pool's list can hide with the newest version's change list`, nothing is written, and the line's way out, if
-    it is still refused once every disk is listed, is to make the staging folder by hand (a disk out can hide the newest
-    version's list together with the database and staging, and reading the vault as design R would take that version's folder
-    for a cut batch's tree and roll it forward over what it committed, run: a file deleted since lost, one changed again
-    since read wrong, and two lists for that version once the disk is listed again). (The variant with the staging folder on
-    a listed disk is the deferred entry "A lone V0 whose list, link and database are on a disk out of the pool is removed when
-    its staging folder shows".) The test took the disk out of the
+    before its FAILED line. With the database on the disk out, from the release after 0.55.9 on, wherever the staging folder
+    is (reasoned from the code, and the refusals and their way outs run in the container: on a real V0 backed up by the
+    harness, its list, link, database and journal then moved away, staging moved away or left, and on the tests' fake pool
+    for a vault of two versions whose newer list, database and journal were moved away, staging moved away or left): where
+    no version's change list shows (the run's vault held V0 alone, its list, link, database and staging on the disk out)
+    every attempt is refused with `no change list: <job vault> holds version folders but no change list, and its vault
+    database is not there or gives no layout, so which versions were committed cannot be told`, nothing is written, and the
+    line's way out, if it is still refused once every disk is listed, is to move the version folders out of the job vault,
+    keeping them; where a version's list shows, every attempt is refused with `no vault database on a pool: <job vault> is on
+    a mergerfs pool and holds versions but no vault database, which a disk out of the pool's list can hide with the newest
+    version's change list`, nothing is written, no second database either, and the line's way out, if it is still refused
+    once every disk is listed, is an empty file made at the database's path (a disk out can hide the newest version's list
+    together with the database, and reading the vault without the database, which records what was committed, would take
+    that version's folder for a cut batch's tree and roll it forward over what it committed, run: a file deleted since lost,
+    one changed again since read wrong, and two lists for that version once the disk is listed again). The test took the disk out of the
     list before it started the daemon (the interval was not logged), so the names of the pool that the kernel still cached
     (mergerfs's `cache.entry` and `cache.attr`, a second by default) are a likely cause (reasoned): a start with the disk
     already out may take the later attempts' path at once, `V0 ... has no change list, and the
     latest committed version cannot be told` or `the manifest ... records V0 ... as committed, but its change list is
     not there`.
-  - The vault database on it and the newest version's change list on a listed disk: the daemon takes the vault for one
-    to convert (`Converting job vault: V0 (1 of 1)`) and makes a second database on a listed disk. With the file of
-    inner mount points (`.reverberator_inner_mounts`) on a listed disk, the backups go on meanwhile: the first makes a
-    version that copies again each file whose copy in the version before is on the disk out, with no change in the tree,
-    and `history` of such a file shows that version alone. With that file on the disk out, every attempt fails (`Job
+  - The vault database on it and the newest version's change list on a listed disk: from the release after 0.55.9 on, every
+    attempt is refused with the `no vault database on a pool` line above, nothing is written and no second database is made,
+    until the disk is listed again (run in the container on the tests' fake pool: the database and its journal moved away,
+    every list and staging showing; once they showed again the job backed up on its database). The runs, on 0.55.9: the daemon took the vault for one
+    to convert (`Converting job vault: V0 (1 of 1)`) and made a second database on a listed disk. With the file of
+    inner mount points (`.reverberator_inner_mounts`) on a listed disk, the backups went on meanwhile: the first made a
+    version that copied again each file whose copy in the version before was on the disk out, with no change in the tree,
+    and `history` of such a file showed that version alone. With that file on the disk out, every attempt failed (`Job
     failed: ... .reverberator_inner_mounts is not there and the vault database lost the inner mount points it held:
-    ...`, with its advice to write the file) until the disk is listed again, no version is made meanwhile, and `history`
-    of a file whose copies are on the disk out says it was never backed up; the first attempt after the listing goes on,
-    so the file need not be written, and listing the disk again makes its advice needless.
+    ...`, with its advice to write the file) until the disk was listed again, no version was made meanwhile, and `history`
+    of a file whose copies were on the disk out said it was never backed up; the first attempt after the listing went on,
+    so the file need not be written, and listing the disk again made its advice needless.
   - Only files on it, the database and the newest version's change list on a listed disk: the first attempt can fail as
     the first case's did with the database listed, then the backups go on, and each file whose copy in the version
     before is on that disk is copied into the new version again, with an ERROR line each (`Error comparing <path>:
     [Errno 2] No such file or directory: <its copy in the vault>, treating as modify`; 14 files in one run), and
     `history` of such a file shows the versions made since alone.
-  - Once the disk is listed again no version and no file was lost in these runs (on 0.55.9; the variant with staging on a
-    listed disk, deferred above, can lose V0 on both releases, reasoned from the code), `history` shows every version, and the job goes on with no restart (`RECOVERED after <n> failed attempts` where they failed). Where the vault was converted
+  - Once the disk is listed again no version and no file was lost in these runs (on 0.55.9, which with the staging folder on
+    a listed disk could also read a vault whose database and newest list were on the disk out as design R and roll that
+    version forward, or remove a lone V0, reasoned from the code), `history` shows every version, and the job goes on with no restart (`RECOVERED after <n> failed attempts` where they failed). Where 0.55.9 converted the vault
     (the second case), two `.reverberator_manifest.sqlite` files stay: the old one on the disk that was out, frozen at
     the version it held, and the new one on the listed disk, with every later version; the pool shows the first listed
     disk's, and nothing merges or removes the other. What a later start that reads the old one first does was not
@@ -1750,7 +1756,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     it to read from the vault`); where the disk with the new database goes out again, a restart in the same boot waits for
     that disk, as the daemon's record of the boot holds both disks once the disk was listed again, so it never reads the old
     database, and after a reboot it is this entry's own case again (the disk is in no record then), what follows depending
-    on what that disk holds (with the newest version's list on it, every attempt fails, as in the first case). Where backups went on while the disk was out (the second case with
+    on what that disk holds (with the newest version's list on it, every attempt fails, as in the first case). Where backups went on while the disk was out (the second case on 0.55.9 with
     the file of inner mount points on a listed disk, and the third), the change list of the version made before the disk
     went out was renamed from what the pool showed meanwhile, so its name keeps a size and an inode count that are too
     low, through the later versions and the listing of the disk (0.00 B and 10 inodes where 86.13 KiB and 24 were right,
@@ -2010,30 +2016,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   but the fix belongs with the vault database's open as a whole, which the removal of the 0.54 reader, prune and conversion code
   (P2 of docs/progress.md; the conversion's second database is in the entry "A disk already out of a pool's list when the daemon first looks is not seen") rewrites.
 - **Revisit when:** the round after 0.55.9, with that removal.
-
-### A lone V0 whose list, link and database are on a disk out of the pool is removed when its staging folder shows
-
-- **Kind:** deferred.
-- **What the operator sees:** on a vault on a mergerfs pool whose job holds V0 alone, with a disk out of the pool's list at the
-  daemon's first look (the entry "A disk already out of a pool's list when the daemon first looks is not seen") holding V0's
-  change list and the vault database (with or without the `current_version` link, which does not save V0: the scan removes a
-  lone V0 whatever the link says), and the staging folder on a listed disk, the daemon reads the
-  vault as design R by its staging folder, its open makes a new database on a listed disk, and the scan takes V0, with no list
-  showing and nothing the new database records, for a first backup's cut: it removes V0's part on the listed disks (`rm -rf`),
-  and a new V0 is backed up. Once the disk is listed again two V0 folders show, and every attempt fails until a person moves
-  one; what the old V0's copies on the listed disks held (the earlier contents of changed files, the only copies of files
-  deleted since) is gone. A job whose tree rarely changes can stay at V0 for long, so this is not limited to new jobs. The
-  same on 0.55.9 (reasoned from the code, not run). With the staging folder on the disk out too, 0.55.9 refused the vault by
-  its 0.54 rules, and round 0.56 refuses it with nothing written (`no change list: ...`, in the entry "A disk already out of a
-  pool's list when the daemon first looks is not seen").
-- **Why:** a first backup's cut always leaves staging (made, and flushed, before V0's folder) and a vault database that records
-  no version, and so does this vault when a disk hides what the first look needs: nothing tells the two apart, except that a
-  real first backup's database was there before the attempt. A plain fix, a layout recorded at V0's start, before its folder,
-  and required by the scan before it removes a lone V0, is a change to V0's start and to the scan's rule, which round 0.56 does
-  not make: its check refuses the variant with no staging showing before the scan can remove, and the change to V0's start and
-  the scan's rule is still to come.
-- **Revisit when:** the round after 0.56: the scan removes a lone V0 only where the vault database records the layout V0's start
-  wrote, and refuses otherwise, with the way out the refusal already gives (move the version folders out, keeping them).
 
 ### The first-version line is logged at error level for every new job
 
