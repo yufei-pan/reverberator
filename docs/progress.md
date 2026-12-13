@@ -403,13 +403,18 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 - **Q79. At the daemon's first look after a boot, a disk out of a vault pool's list can make the daemon act on what that disk
   hides** (round 0.56's Task 1, its fourth review, 2026-12-13; reasoned from the code, not run). The build refuses, with nothing
   written, every such state its reviews found that could cost a committed version (a hidden database, a hidden newest change list, a
-  recorded version with no folder showing, a damaged database file). One more remains: an older version's folder hidden while its
+  recorded version with no folder showing, a damaged database file). Two more remain: an older version's folder hidden while its
   change list shows is taken for a cut prune's leftover and its list deleted; once the disk is listed again that version reads as
-  lost, and every attempt fails until a person moves its folder out. Every fix so far was one condition, and the reviews keep reaching
+  lost, and every attempt fails until a person moves its folder out (a folder wholly on one disk is likely only under a create policy
+  that keeps paths, such as epmfs: under mergerfs's default, pfrd, a folder of more than a few entries spreads over the disks); and,
+  run in the container in the last round, with every version folder, the database, staging and the link out and the change lists
+  showing, the scan refuses only after its open has made an empty second database on a listed disk (two databases once the disk is
+  back). Every fix so far was one condition, and the reviews keep reaching
   the same root: nothing the daemon keeps across boots says a disk was ever in the pool (the approved entry "A disk already out of a
   pool's list when the daemon first looks is not seen", chief's decision on Q51, 2026-12-07). By the agent rules' step back no further
-  code round starts on that part without a decision. (a) Recommended: one more condition (on a pool the scan keeps a change list whose
-  folder does not show, a small file a cut prune can leave behind) and the approved entry names the states that stay (everything on the
+  code round starts on that part without a decision. (a) Recommended: two more conditions (on a pool the scan keeps a change list whose
+  folder does not show, a small file a cut prune can leave behind; on a pool with no database the check refuses where a change list
+  shows and no version folder does) and the approved entry names the states that stay (everything on the
   disk out: the vault reads as new, a new first version, then a stop once the disk is back). (b) A design round for a record of each
   vault pool's disks kept across boots (Q51's undo words, "keep the pool's disk list across boots"): it closes the root, but a disk
   taken out on purpose while the machine was off then needs a command to let it go. (c) The entry widened to the deleted list, no
