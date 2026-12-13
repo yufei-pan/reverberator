@@ -577,6 +577,133 @@ def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsy
 			subprocess.run(['fusermount3', '-u', '-z', pool], check=True)
 
 
+# ---- round 0.56, spec section 3 (the tests file's section 3, VM): off a pool, on a vault on NTFS mounted with windows_names (ntfs3's option,
+# ntfs-3g's -o windows_names, on a loop device so its mount shows fuseblk), a name of a class NTFS reserves is left out with the cannot-store
+# line, one probe a batch for each class; without the option every name is backed up. The VM gate's (Task 24). Each step prints an N1 line,
+# which the gate's log keeps, before it is asserted, and so does each probe, with its time (Task 24's measurement of the probe on NTFS)
+
+# the names both drivers refused with the option in the test VM (N1, 2026-12-09, and round 0.56's Step 0, 2026-12-13, at create and mkdir):
+# each reserved character, each of the 31 control characters, a last dot or space, and each device name, alone or with an extension, in any case
+N1_REFUSED = ([f'a{c}b' for c in '"*:<>?\\|'] + [f'a{chr(c)}' for c in range(1, 32)] + ['a.', 'a ', 'a..', 'a. ']
+	+ ['CON', 'PRN', 'AUX', 'NUL', *(f'COM{n}' for n in range(1, 10)), *(f'LPT{n}' for n in range(1, 10)), 'con.txt', 'com1.txt', 'LPT9.txt'])
+# and the names both took with it (the same runs): names like a device name that are none, the superscript forms, the console names, a first
+# space or dot, DEL
+N1_TAKEN = ['COM0', 'LPT0', 'COM0.txt', 'CONx', 'CON1', 'COM10', 'LPT10', 'CON .txt', 'a.con', 'x-CON', ' a', '.a', 'a.b', 'a\x7f',
+	'COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³', 'COM¹.txt', 'CONIN$', 'CONOUT$', 'conin$', 'CLOCK$']
+# what each class's probe asks (spec section 3), as a batch meeting all four asks them, sorted
+N1_CLASS_PROBES = sorted(['a:b', 'a\x01', 'a.', 'CON'])
+
+
+def n1(*parts):
+	print('N1', *(rv.shown(part) for part in parts), file=sys.__stdout__, flush=True)
+
+
+def timed_probes(monkeypatch, label) -> list:
+	'''The names VaultNames.probe() asks the vault about (not those it answers from answers), as str, each printed as an N1 line with its time.'''
+	asked, real = [], rv.VaultNames.probe
+	def probe(self, name):
+		fresh, start = name not in self.answers, time.perf_counter_ns()
+		answer = real(self, name)
+		if fresh:
+			took = time.perf_counter_ns() - start
+			asked.append(os.fsdecode(name))
+			n1(label, 'probe', os.fsdecode(name), 'taken' if answer is None else errno.errorcode.get(answer, answer), f'{took / 1e6:.3f} ms')
+		return answer
+	monkeypatch.setattr(rv.VaultNames, 'probe', probe)
+	return asked
+
+
+@pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
+def test_n1s_names_are_left_out_on_ntfs_with_windows_names(tmp_path, capsys, monkeypatch, driver):
+	# FAILS (reasoned, not run): on 0.55.9 (68ffb80), which asks nothing of a name of valid UTF-8 within the threshold, step (a) fails at the
+	# first version on both drivers with a raw OSError: [Errno 22] Invalid argument out of finish_copies() (the rename of a reserved name's copy
+	# into place, replace_entry()), as the container's stand-in made it fail on 4f13afe, Task 9's base. A 64 MiB NTFS image made by mkfs.ntfs,
+	# mounted through driver with windows_names as the vault (ntfs-3g on a loop device, so the table names its mount fuseblk: the premise,
+	# printed and asserted), the monitored folder on the VM's own disk, which takes any name: (a) a first version of N1_REFUSED, N1_TAKEN and
+	# ok holds N1_TAKEN and ok, each of N1_REFUSED left out with the cannot-store line (EINVAL on both drivers, Step 0), each class asked once;
+	# (b) a batch making a folder d:e holding f, a folder g holding CON.txt and h, and changing ok holds the change, g and g/h, d:e and g/CON.txt
+	# left out with their lines, the two classes met asked once. Every [ERROR] line of a step is a NOT BACKED UP line (but a fresh vault's
+	# first-version line), and no probe folder is left in staging
+	mkfs, fstype, size_mib, _ = E1_PROBE_FILESYSTEMS[driver]
+	lacking = q60_lacking(driver)
+	if lacking:
+		n1(driver, f'not run: the VM has no {", ".join(lacking)}')
+		pytest.skip(f'needs {", ".join(lacking)}')
+	cause = cannot_store_line(errno.EINVAL)
+	asked = timed_probes(monkeypatch, driver)
+	def step(label, call, *args):
+		try:
+			result = shown_failure(call, *args)
+		except AssertionError as failure:
+			n1(driver, label, 'failed:', str(failure))
+			raise
+		n1(driver, label, 'ran')
+		return result
+	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib, 'windows_names') as vault_disk:
+		mounted = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]
+		n1(driver, 'vault type', os.fsdecode(mounted))
+		assert mounted == Q60_TYPES[driver]
+		job = e1_job(str(tmp_path), vault_disk, 'n1')
+		at = lambda rel: os.path.join(job.monitor, rel)
+		unprobed = SimpleNamespace(job_vault=job.job_vault)
+		# (a)
+		seed_monitor(job, {**{name: name for name in N1_REFUSED + N1_TAKEN}, 'ok': 'ok'})
+		capsys.readouterr()
+		step('(a) first version', run_backup, job)
+		lines = name_lines(capsys, strict=True, first=True)
+		n1(driver, '(a)', version_names(job, 0), sorted(lines), asked)
+		assert version_names(job, 0) == sorted(N1_TAKEN + ['ok']) and lines == {rv.shown(at(name)): cause for name in N1_REFUSED}
+		assert sorted(asked) == N1_CLASS_PROBES and probe_folders_left(unprobed) == []
+		asked.clear()
+		# (b)
+		os.makedirs(at('d:e'))
+		write(at('d:e/f'), 'f')
+		os.makedirs(at('g'))
+		write(at('g/CON.txt'), 'c')
+		write(at('g/h'), 'h')
+		write(at('ok'), 'ok2')
+		versions = step('(b) a batch', watched, job, ('create', at('d:e') + '/'), ('create', at('d:e/f')), ('create', at('g') + '/'),
+			('create', at('g/CON.txt')), ('create', at('g/h')), ('modify', at('ok')))
+		lines = name_lines(capsys, strict=True)
+		n1(driver, '(b)', len(versions), version_names(job, 1) if len(versions) == 2 else None, sorted(lines), asked)
+		assert len(versions) == 2 and version_names(job, 1) == sorted(N1_TAKEN + ['g', 'g/h', 'ok']) and read(os.path.join(versions[-1], 'ok')) == 'ok2'
+		assert lines == {rv.shown(at('d:e')): cause, rv.shown(at('g/CON.txt')): cause}
+		assert sorted(asked) == ['CON', 'a:b'] and probe_folders_left(unprobed) == []
+		n1(driver, 'passed')
+
+
+@pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
+def test_without_windows_names_every_name_is_backed_up(tmp_path, capsys, monkeypatch, driver):
+	# pin: N1 found both drivers taking every name without the option (Step 0 ran ntfs3 so again); 0.55.9 asks nothing of these names and the
+	# branch asks each class once, taken, so both back every name up. The same image and driver as above, mounted with no option: a first
+	# version of N1_REFUSED, N1_TAKEN and ok holds them all, with no line; a batch changing ok, a:b and con.txt holds the three changes, with no
+	# line. The probes asked are printed, not asserted (0.55.9 asks none)
+	mkfs, fstype, size_mib, options = E1_PROBE_FILESYSTEMS[driver]
+	lacking = q60_lacking(driver)
+	if lacking:
+		n1(driver, f'not run: the VM has no {", ".join(lacking)}')
+		pytest.skip(f'needs {", ".join(lacking)}')
+	label = f'{driver} without windows_names'
+	asked = timed_probes(monkeypatch, label)
+	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib, options) as vault_disk:
+		job = e1_job(str(tmp_path), vault_disk, 'n1')
+		at = lambda rel: os.path.join(job.monitor, rel)
+		every = N1_REFUSED + N1_TAKEN + ['ok']
+		seed_monitor(job, {name: name for name in every})
+		capsys.readouterr()
+		shown_failure(run_backup, job)
+		lines = name_lines(capsys, strict=True, first=True)
+		n1(label, '(a)', len(version_names(job, 0)), sorted(lines), asked)
+		assert version_names(job, 0) == sorted(every) and lines == {}
+		for name in ('ok', 'a:b', 'con.txt'):
+			write(at(name), name + '2')
+		versions = shown_failure(watched, job, *(('modify', at(name)) for name in ('ok', 'a:b', 'con.txt')))
+		lines = name_lines(capsys, strict=True)
+		n1(label, '(b)', len(versions), sorted(lines), asked)
+		assert len(versions) == 2 and all(read(os.path.join(versions[-1], name)) == name + '2' for name in ('ok', 'a:b', 'con.txt')) and lines == {}
+		n1(label, 'passed')
+
+
 # ---- round 0.55.9, spec section 14 (Task 9): a monitored folder that is itself the mount point of a disk mounted outside fstab, with an N/A
 # signature: an ext4 loop mounted there by hand, or a real mergerfs pool over two ext4 loops mounted there. The VM gate's (Task 21), each run on
 # 0.55.8 first. The job's two threads run as the daemon starts them, through run_job() (tests/test_inotify.py's _a_supervised_job()), the retry

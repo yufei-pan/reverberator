@@ -2569,6 +2569,30 @@ def is_utf8(name:bytes) -> bool:
 	return True
 
 
+# the device names NTFS mounted with windows_names refuses, alone or before the first dot of a name, in any case
+WINDOWS_DEVICES = {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{n}' for n in range(1, 10)), *(f'LPT{n}' for n in range(1, 10))}
+# round 0.56 (spec section 3): the classes of name ntfs3 mounted with windows_names and ntfs-3g with -o windows_names refuse at a create, a mkdir,
+# a symlink's name, a rename's target and a link's (EINVAL), as name_limited_vault()'s windows refuses them: {class: whether a name, a str, is of
+# it}. The stand-in's own rules, written from the names the test VM measured (N1, 2026-12-09, and round 0.56's Step 0, 2026-12-13: each of the
+# 31 control characters, anywhere in a name, refused; COM0, LPT0, COM¹, CONIN$, CLOCK$, a first dot or space, a.con, x-CON, CON1, COM10 and
+# CONx taken), never from rv.WINDOWS_RESERVED, which the tests would then check against itself
+WINDOWS_CLASSES = {
+	# a reserved character, " * : < > ? \ |
+	'character': lambda name: any(c in '"*:<>?\\|' for c in name),
+	# a control character, 0x01 to 0x1F
+	'control': lambda name: any('\x01' <= c <= '\x1f' for c in name),
+	# a last space or dot
+	'last': lambda name: name.endswith((' ', '.')),
+	# a device name, alone or with an extension: what comes before the first dot is one, in any case
+	'device': lambda name: name.split('.', 1)[0].upper() in WINDOWS_DEVICES,
+}
+
+
+def windows_refuses(windows, name) -> bool:
+	'''Whether name_limited_vault()'s windows (False, True or a set of WINDOWS_CLASSES' names) refuses name, a str, for a class it is of.'''
+	return bool(windows) and any(of(name) for kind, of in WINDOWS_CLASSES.items() if windows is True or kind in windows)
+
+
 @pytest.fixture
 def name_limited_vault(job, monkeypatch):
 	'''
@@ -2589,9 +2613,14 @@ def name_limited_vault(job, monkeypatch):
 	recorded in on_disks as (call, path), looks too, and goes on to the real function, never refused; os.pathconf() of a disk too, as ('pathconf',
 	path), answered by the real function, not reported (the daemon asks the pool's limit once, of the job vault, never of a disk, so it is no look
 	disk_writes() leaves out).
+	windows, False at the start and settable (round 0.56, spec section 3): True refuses, with EINVAL, a name of any class of WINDOWS_CLASSES, as
+	ntfs3 mounted with windows_names and ntfs-3g with -o windows_names do; a set of those classes' names ({'character'}, {'device'}, ...)
+	refuses a name of those alone. Only a call that makes the name refuses it, as NTFS does: a create (os.open() with O_CREAT, builtins.open()
+	writing), a mkdir, a symlink's own name, and the target of a rename, a replace or a link; the name made is the path's last, asked after
+	not_utf8 and the length, as a longer name is refused for its length first. False, no name is refused for its class.
 	'''
 	top = os.path.abspath(job.job_vault)
-	vault = SimpleNamespace(reported=100, refuse_over=100, not_utf8=None, disks=[], on_disks=[], refused=[], creates=[], job_vault=top)
+	vault = SimpleNamespace(reported=100, refuse_over=100, not_utf8=None, windows=False, disks=[], on_disks=[], refused=[], creates=[], job_vault=top)
 	real_readlink = os.readlink
 
 	def held(path, dir_fd=None):
@@ -2608,9 +2637,10 @@ def name_limited_vault(job, monkeypatch):
 		path = os.path.abspath(path)
 		return path if any(path == root or path.startswith(root + '/') for root in (top, *vault.disks)) else None
 
-	def refuse(call, path, dir_fd=None):
+	def refuse(call, path, dir_fd=None, makes=False):
 		# the call refused as ext4 refuses a name past its limit, for a path at or under the job vault with a name too long; first, with
-		# not_utf8, as NTFS refuses a name it cannot store. At or under a disk of a fake pool, recorded and never refused
+		# not_utf8, as NTFS refuses a name it cannot store; then, for a call that makes the path's last name (makes), with windows, as NTFS
+		# with windows_names refuses a name of a class it reserves. At or under a disk of a fake pool, recorded and never refused
 		at = held(path, dir_fd)
 		if at is None:
 			return at
@@ -2623,6 +2653,8 @@ def name_limited_vault(job, monkeypatch):
 			code = vault.not_utf8
 		elif any(len(name) > vault.refuse_over for name in names):
 			code = errno.ENAMETOOLONG
+		elif makes and windows_refuses(vault.windows, os.path.basename(at)):
+			code = errno.EINVAL
 		if code is not None:
 			vault.refused.append((call, at))
 			raise OSError(code, os.strerror(code), path)
@@ -2631,7 +2663,7 @@ def name_limited_vault(job, monkeypatch):
 	def one_path(name):
 		real = getattr(os, name)
 		def stand_in(*args, **kwargs):
-			refuse(name, args[0] if args else kwargs.get('path', '.'), kwargs.get('dir_fd'))
+			refuse(name, args[0] if args else kwargs.get('path', '.'), kwargs.get('dir_fd'), makes=name == 'mkdir')
 			return real(*args, **kwargs)
 		monkeypatch.setattr(os, name, stand_in)
 
@@ -2639,7 +2671,7 @@ def name_limited_vault(job, monkeypatch):
 		real = getattr(os, name)
 		def stand_in(src, dst, *args, **kwargs):
 			refuse(name, src, kwargs.get('src_dir_fd'))
-			refuse(name, dst, kwargs.get('dst_dir_fd'))
+			refuse(name, dst, kwargs.get('dst_dir_fd'), makes=True)
 			return real(src, dst, *args, **kwargs)
 		monkeypatch.setattr(os, name, stand_in)
 
@@ -2650,7 +2682,7 @@ def name_limited_vault(job, monkeypatch):
 	real_symlink = os.symlink
 	def symlink(src, dst, *args, **kwargs):
 		# the link's own path: its text is no path the vault looks up
-		refuse('symlink', dst, kwargs.get('dir_fd'))
+		refuse('symlink', dst, kwargs.get('dir_fd'), makes=True)
 		return real_symlink(src, dst, *args, **kwargs)
 	monkeypatch.setattr(os, 'symlink', symlink)
 	real_open = os.open
@@ -2660,12 +2692,12 @@ def name_limited_vault(job, monkeypatch):
 		if at is not None and flags & os.O_CREAT:
 			vault.creates.append(at)
 		writes = flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND)
-		refuse('open to write' if writes else 'open', path, kwargs.get('dir_fd'))
+		refuse('open to write' if writes else 'open', path, kwargs.get('dir_fd'), makes=bool(flags & os.O_CREAT))
 		return real_open(path, flags, *args, **kwargs)
 	monkeypatch.setattr(os, 'open', os_open)
 	real_builtin_open = builtins.open
 	def builtin_open(file, mode='r', *args, **kwargs):
-		refuse('open to write' if any(c in mode for c in 'wax+') else 'open', file)
+		refuse('open to write' if any(c in mode for c in 'wax+') else 'open', file, makes=any(c in mode for c in 'wxa'))
 		return real_builtin_open(file, mode, *args, **kwargs)
 	monkeypatch.setattr(builtins, 'open', builtin_open)
 	real_pathconf = os.pathconf
@@ -3915,3 +3947,236 @@ def test_on_a_pool_that_lists_no_disks_a_name_that_is_not_utf8_fails_the_attempt
 	with pytest.raises(rv.PoolNotReady) as failure:
 		names.refused('d/' + SHORT_NOT_UTF8)
 	assert not failure.value.permanent and str(failure.value) == (problem or f'the pool holding {tmp_path} lists no disks')
+
+
+# ---- round 0.56, spec section 3: off a pool, on a vault the mount table types ntfs3 or fuseblk (ntfs-3g's), a name of a class NTFS refuses when
+# mounted with windows_names (a reserved character, a control character, a last space or dot, a device name) is asked of the vault by one probe
+# a batch for its class, of a fixed name of the class, and left out with Q60's cannot-store line where the vault refuses it. The vault's folder is
+# typed in a fake mount table (FakePool.add_mount()); name_limited_vault()'s windows stands in for the option, with rules of its own
+# (WINDOWS_CLASSES)
+
+# a name of each class, as the tests met them in the test VM (N1): a reserved character, a last dot, a device name with an extension, a control
+# character
+RESERVED_NAMES = ['a:b', 'x.', 'CON.txt', 'c\x01']
+# the name each class's probe asks about (spec section 3), as probes() lists them: one a batch for each class the batch meets
+CLASS_PROBES = {'character': 'a:b', 'control': 'a\x01', 'last': 'a.', 'device': 'CON'}
+
+
+def ntfs_typed(job, fake_pool, vault, windows, fstype='ntfs3'):
+	'''The job's vault folder made a mount of fstype (ntfs3, or fuseblk, ntfs-3g's) in the fake mount table, and vault's windows set (name_limited_vault()).'''
+	fake_pool.add_mount(job.vault, fstype)
+	vault.windows = windows
+
+
+def in_monitor(job, *rels) -> list:
+	'''The monitored paths of rels.'''
+	return [os.path.join(job.monitor, rel) for rel in rels]
+
+
+@pytest.mark.parametrize('fstype', ['ntfs3', 'fuseblk'])
+def test_reserved_names_on_an_ntfs_vault_are_left_out_after_one_probe_a_class(job, fake_pool, name_limited_vault, capsys, fstype):
+	# FAILS on 4f13afe (Task 9's base, as on 0.55.9), which asks nothing of a name of valid UTF-8 within the threshold: the first version fails,
+	# on both types, with a raw OSError: [Errno 22] Invalid argument: '<V0>/a:b' out of finish_copies() (TreeWriter.place()'s replace_entry(),
+	# the rename of the copy into place).
+	# On a vault typed ntfs3, or fuseblk (ntfs-3g's), that refuses every class: a first version of a:b, x., CON.txt, c and 0x01, and ok holds ok
+	# alone, four lines, four probes, one a class; a later batch making a folder d:e holding f and changing ok commits ok's change and leaves the
+	# folder out whole, with one line, its class asked once
+	ntfs_typed(job, fake_pool, name_limited_vault, True, fstype)
+	seed_monitor(job, {**{name: name for name in RESERVED_NAMES}, 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['ok']
+	assert name_lines(capsys, name_limited_vault) == lines_of(*in_monitor(job, *RESERVED_NAMES), cause=cannot_store_line(errno.EINVAL))
+	assert probes(name_limited_vault) == sorted(CLASS_PROBES.values())
+	folder, ok = in_monitor(job, 'd:e', 'ok')
+	os.mkdir(folder)
+	write(os.path.join(folder, 'f'), 'f')
+	write(ok, 'ok2')
+	versions = shown_failure(watched, job, ('create', folder + '/'), ('create', os.path.join(folder, 'f')), ('modify', ok))
+	assert len(versions) == 2 and version_names(job, 1) == ['ok'] and read(os.path.join(versions[-1], 'ok')) == 'ok2'
+	assert name_lines(capsys, name_limited_vault) == lines_of(folder, cause=cannot_store_line(errno.EINVAL))
+	assert probes(name_limited_vault) == ['a:b']
+
+
+@pytest.mark.parametrize('fstype', ['ntfs3', 'fuseblk'])
+def test_a_vault_taking_reserved_names_backs_them_up(job, fake_pool, name_limited_vault, capsys, fstype):
+	# FAILS on 4f13afe by its probe count, on both types: assert [] == ['CON', 'a\x01', 'a.', 'a:b'] (it asks nothing; all is backed up there
+	# too).
+	# An NTFS-typed vault that takes every name (ntfs3 without windows_names, its default): the first version holds the four names and ok, with no
+	# line, one probe a class; a batch changing each backs each up, each class asked once again
+	ntfs_typed(job, fake_pool, name_limited_vault, False, fstype)
+	seed_monitor(job, {**{name: name for name in RESERVED_NAMES}, 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == sorted(RESERVED_NAMES + ['ok']) and name_lines(capsys, name_limited_vault) == {}
+	assert probes(name_limited_vault) == sorted(CLASS_PROBES.values())
+	for path in in_monitor(job, *RESERVED_NAMES):
+		write(path, 'changed')
+	versions = shown_failure(watched, job, *(('modify', path) for path in in_monitor(job, *RESERVED_NAMES)))
+	assert len(versions) == 2 and all(read(os.path.join(versions[-1], name)) == 'changed' for name in RESERVED_NAMES)
+	assert name_lines(capsys, name_limited_vault) == {} and probes(name_limited_vault) == sorted(CLASS_PROBES.values())
+
+
+def test_an_xfs_typed_vault_probes_no_reserved_name(job, name_limited_vault, monkeypatch, capsys):
+	# pin: passes on 4f13afe, which reads the table 3 times in the first version and 4 in a later batch, as here: the rule takes the batch's
+	# table and reads none of its own.
+	# A vault whose mount the table types xfs, which takes every name: the four names and ok backed up in the first version and in a batch
+	# changing each, with no line, no probe and no search of the classes' pattern; each batch reads the mount table as many times as 0.55.9 does
+	table = rv.read_mount_table() + [(os.path.realpath(job.vault), (b'9001', b'0:91', b'/', b'/dev/fake', b'xfs'))]
+	reads, searches = [], []
+	def current_mount_table():
+		reads.append(None)
+		return list(table)
+	monkeypatch.setattr(rv, 'current_mount_table', current_mount_table)
+	# raising=False: 0.55.9 has no such pattern, and searches none
+	monkeypatch.setattr(rv, 'WINDOWS_RESERVED_ANY', SimpleNamespace(search=lambda rel: searches.append(rel)), raising=False)
+	seed_monitor(job, {**{name: name for name in RESERVED_NAMES}, 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == sorted(RESERVED_NAMES + ['ok']) and name_lines(capsys, name_limited_vault) == {}
+	assert probes(name_limited_vault) == [] and searches == [] and len(reads) == 3
+	reads.clear()
+	for path in in_monitor(job, *RESERVED_NAMES):
+		write(path, 'changed')
+	versions = shown_failure(watched, job, *(('modify', path) for path in in_monitor(job, *RESERVED_NAMES)))
+	assert len(versions) == 2 and all(read(os.path.join(versions[-1], name)) == 'changed' for name in RESERVED_NAMES)
+	assert name_lines(capsys, name_limited_vault) == {} and probes(name_limited_vault) == [] and searches == [] and len(reads) == 4
+
+
+def test_on_a_pool_of_xfs_and_ntfs3_a_reserved_name_is_judged_as_today(job, fake_pool, name_limited_vault, rule_reads, capsys):
+	# pin: passes on 4f13afe.
+	# A pool of an xfs disk and an ntfs3 one, whose create lands where it takes the name (the stand-in's windows off): no class is asked on a
+	# pool, where a probe would land where the create policy puts it, so a:b is judged by the pool's limit alone, as on 0.55.9: backed up in the
+	# first version and in a batch changing it, with no line, no probe, no read of the mount table for the rule and no write on a disk
+	disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'ntfs3')
+	seed_monitor(job, {'a:b': 'a', 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['a:b', 'ok'] and name_lines(capsys, name_limited_vault) == {}
+	write(os.path.join(job.monitor, 'a:b'), 'a2')
+	versions = shown_failure(watched, job, ('modify', os.path.join(job.monitor, 'a:b')))
+	assert len(versions) == 2 and read(os.path.join(versions[-1], 'a:b')) == 'a2' and name_lines(capsys, name_limited_vault) == {}
+	assert probes(name_limited_vault) == [] and rule_reads == [] and disk_writes(name_limited_vault, disks) == []
+
+
+def test_reserved_names_are_matched_per_part(job, fake_pool, name_limited_vault, capsys):
+	# FAILS on 4f13afe: the first version's walk makes the folder x. and fails with a raw OSError: [Errno 22] Invalid argument: '<V0>/x.'.
+	# On an ntfs3-typed vault refusing every class, a name is judged by each part of its path alone, the whole part: a.con, x-CON and a.b are
+	# backed up; the folders x. and CON.txt are left out with all under them (x./f, CON.txt/f), one line each, and so are d/CON, d/CON.txt and
+	# d/x. beside the folder d they are in, which is backed up, in the first version; and in a batch, a folder y. holding g and a file e/NUL.x
+	# made beside a change of a.b: the change committed, the two left out, one line each. The two classes met asked once a batch
+	ntfs_typed(job, fake_pool, name_limited_vault, True)
+	taken, refused = ['a.con', 'x-CON', 'a.b'], ['x./f', 'CON.txt/f', 'd/CON', 'd/CON.txt', 'd/x.']
+	seed_monitor(job, {rel: rel for rel in taken + refused})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == sorted(taken + ['d'])
+	assert name_lines(capsys, name_limited_vault) == lines_of(*in_monitor(job, 'x.', 'CON.txt', 'd/CON', 'd/CON.txt', 'd/x.'), cause=cannot_store_line(errno.EINVAL))
+	assert probes(name_limited_vault) == ['CON', 'a.']
+	folder, file, change = in_monitor(job, 'y.', 'e/NUL.x', 'a.b')
+	os.mkdir(folder)
+	write(os.path.join(folder, 'g'), 'g')
+	os.mkdir(os.path.dirname(file))
+	write(file, 'n')
+	write(change, 'a.b2')
+	versions = shown_failure(watched, job, ('create', folder + '/'), ('create', os.path.join(folder, 'g')), ('create', os.path.dirname(file) + '/'),
+		('create', file), ('modify', change))
+	assert len(versions) == 2 and version_names(job, 1) == sorted(taken + ['d', 'e']) and read(os.path.join(versions[-1], 'a.b')) == 'a.b2'
+	assert name_lines(capsys, name_limited_vault) == lines_of(folder, file, cause=cannot_store_line(errno.EINVAL))
+	assert probes(name_limited_vault) == ['CON', 'a.']
+
+
+def test_an_unreadable_mount_table_turns_the_reserved_rule_off(job, fake_pool, name_limited_vault, monkeypatch, capsys):
+	# pin: passes on 4f13afe, which reads no type.
+	# On an ntfs3-typed vault whose mount table the batch cannot read (current_mount_table() gives [], as it does for a table it cannot read): no
+	# TypeError, and no class is asked. With the stand-in's windows off, a:b and ok are backed up in the first version, with no probe; with it on,
+	# a batch making c:d beside a change of ok writes c:d, which the vault refuses, so the attempt fails with the raw error, as on 0.55.9, nothing
+	# committed
+	ntfs_typed(job, fake_pool, name_limited_vault, False)
+	monkeypatch.setattr(rv, 'current_mount_table', lambda: [])
+	seed_monitor(job, {'a:b': 'a', 'ok': 'ok'})
+	capsys.readouterr()
+	versions = shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['a:b', 'ok'] and name_lines(capsys, name_limited_vault) == {} and probes(name_limited_vault) == []
+	name_limited_vault.windows = True
+	new, ok = in_monitor(job, 'c:d', 'ok')
+	write(new, 'c')
+	write(ok, 'ok2')
+	with pytest.raises(OSError) as failure:
+		watched(job, ('create', new), ('modify', ok))
+	assert failure.value.errno == errno.EINVAL, failure.value
+	assert committed_versions(job) == versions and probes(name_limited_vault) == []
+
+
+@pytest.mark.parametrize('refuses', ['character', 'device'])
+def test_each_class_is_judged_by_its_own_probe(job, fake_pool, name_limited_vault, capsys, refuses):
+	# FAILS on 4f13afe: the first version fails with a raw OSError: [Errno 22] Invalid argument: '<V0>/a:b' ('character') or '<V0>/CON'
+	# ('device'), out of finish_copies().
+	# On an ntfs3-typed vault that refuses one class and takes the others (a reserved character refused and a device name taken, and the
+	# reverse): a:b, CON and CON.a:b, a name of both classes, are judged by their classes' answers, each class asked once: CON.a:b left out
+	# whichever refuses; CON:x, whose device name has neither a dot nor its name's end after it, is of the character class alone (ntfs3's rule,
+	# and Step 0's CONx and CON1, taken), so it is left out only where that class is refused
+	ntfs_typed(job, fake_pool, name_limited_vault, {refuses})
+	names = ['a:b', 'CON', 'CON.a:b', 'CON:x', 'ok']
+	out = {'character': ['a:b', 'CON.a:b', 'CON:x'], 'device': ['CON', 'CON.a:b']}[refuses]
+	seed_monitor(job, {name: name for name in names})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == sorted(set(names) - set(out))
+	assert name_lines(capsys, name_limited_vault) == lines_of(*in_monitor(job, *out), cause=cannot_store_line(errno.EINVAL))
+	assert probes(name_limited_vault) == ['CON', 'a:b']
+
+
+def test_a_long_name_with_a_colon_on_a_mount_taking_colons_keeps_the_limit_line(job, fake_pool, name_limited_vault, capsys):
+	# pin: passes on 4f13afe, which asks such a name by its own probe as here.
+	# On an ntfs3-typed vault that takes colons (the other classes refused), a name of 201 bytes holding a colon, past the limit of 100 it
+	# reports, is asked by its own probe and left out with the limit's line, as on 0.55.9: a class's answer only ever adds a refusal, and is not
+	# asked for a name past the threshold, whose own probe answers for it
+	ntfs_typed(job, fake_pool, name_limited_vault, {'control', 'last', 'device'})
+	long = 'c:' + 'x' * 199
+	seed_monitor(job, {long: 'l', 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['ok'] and name_lines(capsys, name_limited_vault) == lines_of(os.path.join(job.monitor, long))
+	assert probes(name_limited_vault) == [long]
+
+
+def test_a_wine_dosdevices_folder_on_an_ntfs_vault(job, fake_pool, name_limited_vault, capsys):
+	# FAILS on 4f13afe: the first version fails with a raw OSError: [Errno 22] Invalid argument: '<V0>/dosdevices/c:'.
+	# Review Focus 1: a Wine prefix's dosdevices folder, whose links are named for drives and ports (c: to ../drive_c, z: to /, com1 to com12 to
+	# /dev/ttyS0 to /dev/ttyS11), on an ntfs3-typed vault refusing every class: c:, z: and com1 to com9 are left out, one line each; com10 to
+	# com12, no device names, are backed up as the links they are; two probes, the character class's and the device class's
+	ntfs_typed(job, fake_pool, name_limited_vault, True)
+	folder = os.path.join(job.monitor, 'dosdevices')
+	os.makedirs(os.path.join(job.monitor, 'drive_c'))
+	os.makedirs(folder)
+	links = {'c:': '../drive_c', 'z:': '/', **{f'com{n}': f'/dev/ttyS{n - 1}' for n in range(1, 13)}}
+	for name, text in links.items():
+		os.symlink(text, os.path.join(folder, name))
+	capsys.readouterr()
+	versions = shown_failure(run_backup, job)
+	kept = ['com10', 'com11', 'com12']
+	assert version_names(job, 0) == sorted(['dosdevices', 'drive_c'] + [f'dosdevices/{name}' for name in kept])
+	assert all(os.readlink(os.path.join(versions[-1], 'dosdevices', name)) == links[name] for name in kept)
+	assert name_lines(capsys, name_limited_vault) == lines_of(*(os.path.join(folder, name) for name in links if name not in kept),
+		cause=cannot_store_line(errno.EINVAL))
+	assert probes(name_limited_vault) == ['CON', 'a:b']
+
+
+def test_mac_icon_files_are_left_out_after_one_probe(job, fake_pool, name_limited_vault, capsys):
+	# FAILS on 4f13afe: the first version fails with a raw OSError: [Errno 22] Invalid argument: '<V0>/A/Icon\x0d' (shown()).
+	# Review Focus 2: macOS's custom-icon file, Icon and a carriage return, in three folders beside other files, on an ntfs3-typed vault refusing
+	# every class: each left out, its line printing the carriage return as \x0d through shown() (no raw carriage return in the output), after one
+	# probe, the control class's; the rest backed up
+	ntfs_typed(job, fake_pool, name_limited_vault, True)
+	folders = ['A', 'B', 'B/C']
+	seed_monitor(job, {**{f'{folder}/Icon\r': '' for folder in folders}, **{f'{folder}/f': folder for folder in folders}})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	out = capsys.readouterr()
+	assert '\r' not in out.out + out.err
+	assert version_names(job, 0) == sorted(folders + [f'{folder}/f' for folder in folders])
+	icons = in_monitor(job, *(f'{folder}/Icon\r' for folder in folders))
+	assert name_lines(SimpleNamespace(readouterr=lambda: out), name_limited_vault) == lines_of(*icons, cause=cannot_store_line(errno.EINVAL))
+	assert all(rv.shown(icon).endswith('Icon\\x0d') for icon in icons)
+	assert probes(name_limited_vault) == ['a\x01']

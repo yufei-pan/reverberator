@@ -7742,9 +7742,6 @@ def do_backup(backup_entries:dict,
 	# there is staging's, which the scan empties. on a pool nothing is probed: a name's rule reads the mount table (VaultNames.unstoring())
 	locks = BackupLocks(job_name, job=job)
 	try:
-		# the name rule of the batch ( spec 5 ): what the vault's filesystem takes, read once, inside this try, so a read that fails leaves
-		# nothing open; on a pool, its disks' filesystem types are read once too, at the batch's first name whose bytes are not UTF-8
-		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard)
 		if not vaultInfo or not vaultInfo.vault_info_dict:
 			# the scan can change the vault: under the locks, which a vault with no version keeps for its first backup. the
 			# locks can be waited for, and a disk can go meanwhile, so the checks below look at a table read after them
@@ -7760,6 +7757,10 @@ def do_backup(backup_entries:dict,
 		# they keep what the vault holds for them
 		if mount_table is None:
 			mount_table = current_mount_table()
+		# the name rule of the batch ( spec 5 ): what the vault's filesystem takes, read once, inside this try, so a read that fails leaves
+		# nothing open; on a pool, its disks' filesystem types are read once too, at the batch's first name whose bytes are not UTF-8; off one,
+		# whether the classes of name NTFS reserves are asked, from the type of the vault's mount in the batch's table (round 0.56, spec 3)
+		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table)
 		# the table read after the delta's walk ( drop_unmounted_entries() ), which a batch that commits no version remembers
 		# inner mounts from, as no copy follows its walk. a commit reads the table again, after its copies
 		walked_table = None
@@ -11415,6 +11416,30 @@ NAME_UNSTORED_ERRORS = (errno.EINVAL, errno.EILSEQ)
 # checked), so a fuseblk disk counts, whatever it holds. Not listed: vfat and exFAT, which hold no symlinks, so no vault's disk is
 # one; hfsplus, not run; ntfs, the kernel's older name for a read-only driver (from memory, not checked)
 NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
+# [Q60] the classes of name NTFS refuses on a mount with windows_names (ntfs3's option, ntfs-3g's -o windows_names), as (the class's pattern, the
+# name VaultNames.probe() asks the vault about for every name of the class): a reserved character, " * : < > ? \ |; a control character, 0x01 to
+# 0x1F, anywhere in the name; a last space or dot; a device name, CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9, alone or before the first
+# dot of its name, in any case. Each pattern finds, in a path or in one name, a name of its class: a reserved or control character anywhere; a
+# space or dot that ends a name, followed by / or the end (\Z, as $ also matches before a last newline, which would end a name holding one);
+# a device name that begins a name, at the start or after /, followed by a dot or the name's end. They answer as patterns matching each whole
+# name would ((?:^|/)(?:[^/]*[ .])(?=/|\Z) and the like; the same answer on 400,000 random paths and their names, checked in the build), with no
+# backtracking: one search of a path of 56 bytes took about 1 µs where those took 3 (measured in the build's container). Measured in the test
+# VM: N1 (2026-12-09), on ntfs3 with the option and ntfs-3g with it, which refused a reserved character, 0x01 and 0x1F, a last space or dot
+# and a device name, alone or with an extension, at create, mkdir, a symlink's name, link and rename, with EINVAL on both, and took every name
+# without it; and round 0.56's Step 0 (2026-12-13), a create and a mkdir on both drivers with the option: each of the 31 control characters,
+# the 8 reserved characters, a last dot or space, and CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9, with or without an extension, in any
+# case, refused with EINVAL on both; COM0, LPT0, COM¹ to COM³ and LPT¹ to LPT³ (with an extension too), CONIN$, CONOUT$, CLOCK$, a first dot
+# or space, a.con, x-CON, CON1, COM10, LPT10 and CONx taken by both; and ntfs3 without the option took every name. No mount took one name of
+# a class and refused another, so one probe answers for its class. ntfs-3g's option is not in the mount table, so the vault's type decides
+# where the classes are asked (VaultNames)
+WINDOWS_RESERVED = (
+	(re.compile(r'["*:<>?\\|]'), 'a:b'),
+	(re.compile(r'[\x01-\x1f]'), 'a\x01'),
+	(re.compile(r'[ .](?=/|\Z)'), 'a.'),
+	(re.compile(r'(?<![^/])(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?=[./]|\Z)', re.IGNORECASE), 'CON'),
+)
+# [Q60] the four of WINDOWS_RESERVED in one pattern: whether a path holds a name of any class, one search a path
+WINDOWS_RESERVED_ANY = re.compile('|'.join(pattern.pattern for pattern, _ in WINDOWS_RESERVED), re.IGNORECASE)
 # [Q60] a character os.fsdecode() gives for a byte of a name that is not UTF-8 (a lone surrogate, as storable_name() reads it): a name holding
 # one is looked at whatever its length ( VaultNames.refused() ): asked of the vault off a pool, judged by its disks' filesystem types on one
 UNDECODED_BYTE = re.compile('[\udc80-\udcff]')
@@ -11469,8 +11494,9 @@ class VaultNames:
 	the size estimate, the replay and its renames, the settle), asked before the length rule's vault_path_too_long() there, before any
 	look in the version or any write. The sweep, the growth scan and a moved folder's rows ( leave_out_moved() ), which reach only what a
 	version already holds, are judged by the length rule alone.
-	do_backup() makes one a batch, once its unit and manifest are open, and passes it to every door as vault_names. limit is the vault's
-	own report, one os.pathconf(job_vault, 'PC_NAME_MAX') (on a mergerfs pool its branches' smallest, never asked per disk), None
+	do_backup() makes one a batch, once its unit and manifest are open and it has read the batch's mount table, and passes it to every door as
+	vault_names. limit is the vault's own report, one os.pathconf(job_vault, 'PC_NAME_MAX') (on a mergerfs pool its branches' smallest, never
+	asked per disk), None
 	for 0 or less (a FUSE filesystem leaving it unset). A read that fails fails the attempt (JobFailure), as the batch cannot tell what
 	the vault takes; the next attempt reads it again. pooled: whether job_vault is on a pool (PoolGuard.covers()), guard the step's PoolGuard
 	(a pool's disks are the state it took of the pool as the step began).
@@ -11484,11 +11510,19 @@ class VaultNames:
 	batch removes (a delete, a move's source) is judged by neither, only by the path rule the caller asks (refused() held). Nothing is
 	written on a pool's disks to ask: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay. answers: the vault's answer for each name
 	asked this batch (probe()); disk, unstoring()'s answer once disks_read.
+	reserved (round 0.56, spec 3): whether a name of a class NTFS refuses on a mount with windows_names (WINDOWS_RESERVED) is asked of the vault,
+	by one probe a batch for its class: off a pool, where the mount holding the job vault in mount_table, the batch's (do_backup()'s), is of a type
+	of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's shows), as the option is not in the table for ntfs-3g and the probe tells whether it is set.
+	Never on a pool, where the probe would land where the create policy puts it. Decided once, here: no table (None: the doctests' and the tests'
+	constructions), or one that could not be read (current_mount_table()'s []), which holds no mount, turns it off for the batch, as before.
 	'''
-	def __init__(self, job_vault:str, pooled:bool, guard:'PoolGuard | None' = None):
+	def __init__(self, job_vault:str, pooled:bool, guard:'PoolGuard | None' = None, *, mount_table:list = None):
 		self.job_vault = job_vault
 		self.pooled = pooled
 		self.guard = guard
+		# the type read as the pool checks read it (fingerprint[4:5]): a fingerprint the table gives names its type fifth
+		fingerprint = None if pooled or mount_table is None else mount_fingerprint(mount_table, os.path.realpath(job_vault))
+		self.reserved = fingerprint is not None and not NAMES_AS_UTF16.isdisjoint(fingerprint[4:5])
 		try:
 			limit = os.pathconf(job_vault, 'PC_NAME_MAX')
 		except OSError as e:
@@ -11523,6 +11557,11 @@ class VaultNames:
 		of its entry works [C-ag, C-ah]. One the version does not hold stays refused: nothing of it is there to remove, and its source has
 		nothing to rename. Asked only for a name a rule would refuse, once a rel. Off a pool the vault is asked as for any name, whatever
 		held is.
+		Where reserved (round 0.56, spec 3: off a pool, on an NTFS-typed vault), a name of a class NTFS refuses with windows_names
+		(WINDOWS_RESERVED) is looked at too, whatever its length (WINDOWS_RESERVED_ANY, one search of rel): a name past threshold or not UTF-8
+		keeps its own probe's answer, which is of its own bytes and so already says whether its class is refused; any other is asked of its
+		class, each class it is of, by one probe a batch of the class's own name (answers keeps it), and is refused, with the error's words, as a
+		name the vault cannot store [Q60] where one of them is refused. A class's answer only ever adds a refusal.
 
 		Examples:
 			>>> names = VaultNames(tempfile.gettempdir(), True)
@@ -11562,11 +11601,36 @@ class VaultNames:
 			(None, None, None)
 			>>> names.refused('d/' + os.fsdecode(b'caf\\xe9'), no) == names.refused('d/' + os.fsdecode(b'caf\\xe9')) and names.refused('d' * 101, no) is not None
 			True
+			>>> # reserved off a pool where the batch's mount table types the vault's mount ntfs3 or fuseblk; never on a pool, nor with no table
+			>>> # or an empty one (one that could not be read)
+			>>> table = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')), (os.path.realpath(tempfile.gettempdir()), (b'2', b'8:17', b'/', b'/dev/sdb1', b'ntfs3'))]
+			>>> [VaultNames(tempfile.gettempdir(), pooled, mount_table=given).reserved for pooled, given in ((False, table), (True, table), (False, []), (False, None))]
+			[True, False, False, False]
+			>>> # the classes of a name (WINDOWS_RESERVED's order: a reserved character, a control character, a last space or dot, a device name)
+			>>> [''.join('x' if pattern.search(name) else '-' for pattern, _ in WINDOWS_RESERVED) for name in ('a:b', 'Icon\\r', 'a. ', 'lpt9.x', 'CON.a:b',
+			...     'COM0', 'CONx', 'x-CON', 'a.con', ' a', '.a', 'COM¹', 'CONIN$')]
+			['x---', '-x--', '--x-', '---x', 'x--x', '----', '----', '----', '----', '----', '----', '----', '----']
+			>>> # there, each name of a path of a class is asked of each class it is of, the whole name (the answers given here, as each class's
+			>>> # probe would have it: a reserved character, a last dot and a control character refused, a device name taken)
+			>>> names = VaultNames(tempfile.gettempdir(), False)
+			>>> names.reserved, names.answers = True, {b'a:b': errno.EINVAL, b'a.': errno.EINVAL, b'a\\x01': errno.EINVAL, b'CON': None}
+			>>> names.refused('d/x:y'), names.refused('x./f'), names.refused('CON.txt/f'), names.refused('CON.a:b') == names.refused('d/x:y')
+			("the vault's filesystem cannot store a name in its path (Invalid argument)", "the vault's filesystem cannot store a name in its path (Invalid argument)", None, True)
+			>>> names.refused('d/a.con'), names.refused('x-CON/a.b'), names.refused('d/.x'), names.refused('a.\\n') is not None, len(names.answers)
+			(None, None, None, True, 4)
+			>>> # a last newline ends the name, not the dot or the device name before it: of the control class alone, taken where that class is
+			>>> names.answers[b'a\\x01'] = None
+			>>> names.refused('a.\\n'), names.refused('CON\\n')
+			(None, None)
+			>>> # a name past the threshold keeps its own probe's answer, here taken, whatever its class's
+			>>> names.limit, names.threshold, names.answers[b'c:' + b'x' * 299] = 300, 255, None
+			>>> names.refused('c:' + 'x' * 299), len(names.answers)
+			(None, 5)
 		'''
 		# [Q60] whether rel holds a name whose bytes are not UTF-8, where such a name is looked at: off a pool asked of the vault, on a pool
 		# judged by its disks' filesystem types
 		undecoded = (self.asks or self.pooled) and not rel.isascii() and UNDECODED_BYTE.search(rel) is not None
-		if not undecoded and not vault_name_too_long(rel, self.threshold):
+		if not undecoded and not vault_name_too_long(rel, self.threshold) and not (self.reserved and WINDOWS_RESERVED_ANY.search(rel)):
 			return None
 		if held is not None and self.pooled and held(rel.rstrip('/')):
 			# [C-ag, C-ah] on a pool a name the batch removes that the version holds is asked of no name rule, the encoding's or the limit's,
@@ -11579,6 +11643,15 @@ class VaultNames:
 			unstorable = undecoded and UNDECODED_BYTE.search(part) is not None
 			within = self.threshold is None or len(name) <= self.threshold
 			if within and not unstorable:
+				if self.reserved:
+					# round 0.56 (spec 3): a name of a class NTFS refuses with windows_names, asked of each class it is of by the class's own probe,
+					# once a batch (answers); one past threshold or not UTF-8 is asked below, by its own bytes, whose answer carries its class's
+					for pattern, probe_name in WINDOWS_RESERVED:
+						if pattern.search(part) is not None:
+							answer = self.probe(os.fsencode(probe_name))
+							if answer is not None:
+								# [Q60] a name it cannot store
+								return f'{NAME_UNSTORED} ({os.strerror(answer)})'
 				continue
 			answer = errno.ENAMETOOLONG
 			if self.asks:
@@ -11641,8 +11714,9 @@ class VaultNames:
 		a batch: answers keeps the answer. Any other error of the create, or of the folders' open or mkdir, fails the attempt (JobFailure, not
 		permanent), as the batch cannot tell whether the vault takes the name: EIO, EACCES, ENOSPC. A removal that fails passes: a probe a cut
 		or a failed removal leaves is a leftover of staging, which the scan empties. Cost: two opens of a folder, a mkdir, a create and an
-		rmdir in staging, and an unlink for a name it takes, per distinct such name a batch meets; one more open and staging's make when it
-		is not there. Never on a pool (refused()): there the create would land where the pool's create policy puts it.
+		rmdir in staging, and an unlink for a name it takes, per distinct such name a batch meets, and per class of WINDOWS_RESERVED it meets
+		on an NTFS-typed vault (refused()); one more open and staging's make when it is not there. Never on a pool (refused()): there the
+		create would land where the pool's create policy puts it.
 		'''
 		if name in self.answers:
 			return self.answers[name]

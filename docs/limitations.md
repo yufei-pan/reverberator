@@ -939,7 +939,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     length, a name whose bytes are not UTF-8, which NTFS keeps in UTF-16 and refused at 8 and at 300 bytes in the test VM
     (2026-12-08), is created once a backup in a folder of its own in the job vault's `.reverberator_staging` and removed
     at once (a cut's leftover is emptied by the job's next scan); a name of valid UTF-8 within that threshold is not
-    asked. One the vault refuses there as too
+    asked, but on a vault the mount table types ntfs3 or fuseblk (NTFS), a name of a class NTFS refuses when mounted with
+    `windows_names` (a reserved character, `" * : < > ? \ |`; a control character, 0x01 to 0x1F; a last space or dot; a
+    device name, CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9, alone or with an extension, in any case) is judged by
+    one probe a backup for its class, of a fixed name of the class (`a:b`, `a` and 0x01, `a.`, `CON`), each name asked
+    of each class it is of, and left out with the cannot-store line below where the vault refuses the class (EINVAL, from
+    ntfs3 with the option and ntfs-3g with `-o windows_names` for every name of the four classes in the test VM,
+    2026-12-09 and 2026-12-13), backed up where it takes it (both drivers without the option), as the option is not in the
+    mount table for ntfs-3g; a name past that threshold keeps its own probe's answer (round 0.56, under the user's Q60
+    (a) answer below, as such a name is one the vault's filesystem cannot store). One the vault refuses there as too
     long is left out, with the line above where it passes the reported limit, else with `reverberator job <name> NOT
     BACKED UP: <path>: the vault's filesystem refused a name in its path (File name too long); ...` and the same tail; one
     it cannot store (EINVAL or EILSEQ: in that run ntfs3 answered EINVAL and ntfs-3g EILSEQ for a name of 300 bytes that is
@@ -1050,8 +1058,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   keeps names in UTF-16, while ext4 and the like are taken to store it as it is, so it is asked the same way, whatever its
   length (the length a name is asked at is the rule's; the run measured the two sizes); the try costs two folder opens, a mkdir, a
   create, an unlink (for a name taken) and an rmdir in staging per distinct such name a backup meets, and no try for any
-  other name (one of valid UTF-8 within the threshold costs one look at its characters, none for an ASCII one). On a
-  pool no try is made for a name of valid UTF-8, so the reported limit decides there alone (a try's create would land on the
+  other name (one of valid UTF-8 within the threshold costs one look at its characters, none for an ASCII one), but on a
+  vault typed ntfs3 or fuseblk one per class of name NTFS reserves that a backup meets, four at most, and one search of
+  each path for the four (about 0.2 to 1 µs for a path of 5 to 56 bytes, measured in a container in round 0.56's build).
+  On a pool no try is made for a name of valid UTF-8, so the reported limit decides there alone (a try's create would land on the
   disk the create policy picks, not always where a name is held, so its answer would not be exact); and for a name whose
   bytes are not UTF-8 nothing is tried at all, as a try written behind mergerfs lands on a disk and makes what it needs
   there (its folders, which stay, on a disk that lacked them; a write on a disk the pool keeps writes off: reasoned from the
@@ -1122,28 +1132,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a): off a pool the vault
   is asked by the same try as for Q48; on a pool, this entry).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
-
-### A name of valid UTF-8 that an NTFS mount refuses is not left out
-
-- **Kind:** deferred.
-- **What the operator sees:** a monitored name of valid UTF-8 at or under the threshold the name rule asks the vault
-  about (the limit the vault reports where that is 255 bytes or less, else 255 bytes), holding a character NTFS reserves,
-  on an ntfs3 vault mounted with `windows_names` (from memory of its docs, not run: `" * : < > ? \ |`, and a name ending
-  in a space or a dot), is not asked, so it is not left out: its write answers EINVAL and fails the attempt at every
-  backup that meets it (reasoned from the code and from vfat's and exFAT's answer to a colon, not run on ntfs3: `Job
-  failed: copying <path> into the vault failed: cp: cannot create regular file ...: Invalid argument`, or a traceback
-  ending `OSError: [Errno 22] Invalid argument` out of a first version's walk), until it is renamed or removed in the
-  monitored tree, as before 0.55.9. vfat and exFAT answer EINVAL for a colon too (run in
-  the test VM, 2026-12-08) but hold no symlinks, so they cannot be vaults. The entry "A symlink or a path the vault can't
-  hold is left out" says a name the vault refuses is left out: not this one yet.
-- **Why:** the name rule asks the vault about a name past a length or whose bytes are not UTF-8, as one probe a name
-  costs a mkdir, a create and its removals (an rmdir, and an unlink for a name taken), and a name of valid UTF-8 within
-  the threshold is nearly every name ("as light and as fast as possible", the user, 2026-11-03): asking each would put
-  those on every new name a backup meets, for a mount option that is off by default (from memory of ntfs3's docs, not
-  checked).
-- **Revisit when:** the round after 0.55.9, with its fix: the probe asks about a name holding such a character when the
-  vault's mount sets `windows_names` (read once a backup from the mount table, then one look at each name's characters),
-  so the name is left out with the cannot-store line.
 
 ### A name a version holds whose bytes are not UTF-8 can stop the job on a pool with an NTFS disk
 
