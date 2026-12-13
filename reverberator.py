@@ -16266,8 +16266,10 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	the touched subtrees and tracked ones missing there are copied (sweep_version_folder()). Each fix is appended to
 	verified as a (monitored path, BackupEntryValues) pair, a folder's path ending with /: the comparison's entries,
 	then a delete for each entry removed, then a create for each one missing; one the replay could not apply is left
-	out. recheck_mounts(fixes), when given, runs once the comparison walked the tree: it drops the fixes under inner
-	mounts unmounted meanwhile, and raises JobFailure when the monitored root's filesystem changed.
+	out. Once their copies are in place, one line counts the rows of the comparison's fixes applied (Fixed N
+	differences; round 0.56, spec 5), when there are any: an entry a rule leaves out is none. recheck_mounts(fixes), when
+	given, runs once the comparison walked the tree: it drops the fixes under inner mounts unmounted meanwhile, and raises
+	JobFailure when the monitored root's filesystem changed.
 	pool_guard, when given, is polled while copies are queued and waited for: a disk of its pools that drops stops them
 	with PoolNotReady, so nothing more is written into the version.
 	Each entry whose metadata could not be copied, which may lack its extended attributes, is appended to unsynced
@@ -16921,7 +16923,6 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			recheck_mounts(fixes)
 		applied = {}
 		if fixes:
-			backuperTeeLogToTl(path=monitor_path,message=f'Fixing {len(fixes)} differences between {backup_folder} and the touched places of the monitored tree')
 			# its deletes are the batch's too, for delete_path()'s lines: a row past the limit under a folder it deletes has none
 			gone.update(os.path.relpath(path,monitor_path) for path, values in fixes.items() if values.event == 'delete')
 			pre_record(lambda: replay_ops(fixes,monitor_path,only_sync_attributes,version_bytes,kept_bytes,vault_names=vault_names,held=manifest.tracks))
@@ -16944,8 +16945,15 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			queued.update(pruned_entries(missing_entries,prepared))
 			copied = replay(prepared)
 			wait_for_async_commands(mcae)
+		# the fixes applied, judged once no copy of theirs is left in flight ( the waits above ), as the change list takes them: one the replay
+		# left out ( a name or a path a rule refuses, which the comparison does not ask ) or could not apply is none. its line, after the
+		# replay, counts the rows applied ( a folder's move's bound adds its deletes ), never what the comparison found to do. read once, as
+		# applied_fixes() pops bound_left
+		fixed = list(applied_fixes(fixes, applied))
+		if fixed:
+			backuperTeeLogToTl(path=monitor_path,message=f'Fixed {len(fixed)} differences between {backup_folder} and the touched places of the monitored tree')
 		if verified is not None:
-			verified.extend(applied_fixes(fixes, applied))
+			verified.extend(fixed)
 			verified.extend((os.path.join(monitor_path, rel), BackupEntryValues(fix_time, 'delete', None)) for rel in removed)
 			verified.extend(applied_fixes(missing_entries, copied))
 	def applied_fixes(entries, results):

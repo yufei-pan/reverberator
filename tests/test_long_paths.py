@@ -4757,3 +4757,57 @@ def test_other_failures_keep_their_raw_line(job, fake_pool, name_limited_vault, 
 	reason, out, _ = failed_with(job, monkeypatch, capsys, error)
 	raw = error.reason if isinstance(error, rv.JobFailure) else f'{type(error).__name__}: {error}'
 	assert reason == rv.shown(raw) and ('Traceback' in out) != isinstance(error, rv.JobFailure)
+
+
+# ---- round 0.56 (spec section 5): the check counts its fixes after the replay, as rows applied, and logs "Fixed N differences" then, in place of
+# "Fixing N differences" before it: an entry a rule leaves out in a touched place, which the comparison finds each time (it asks neither rule),
+# is no fix
+
+
+def backuper_lines(monkeypatch) -> list:
+	'''The backuper's lines from now on, as given to backuperTeeLogToTl(), in order; each is logged as before too.'''
+	lines = []
+	real = rv.backuperTeeLogToTl
+	def spy(path, message, **kwargs):
+		lines.append(message)
+		return real(path, message, **kwargs)
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', spy)
+	return lines
+
+
+@pytest.mark.parametrize('shape', ['a new name that is not UTF-8 on a pool with ntfs3', 'a held name modified', 'a new 101-byte name off a pool'])
+def test_a_left_out_name_in_a_touched_place_logs_no_fixing_line(job, fake_pool, name_limited_vault, monkeypatch, capsys, shape):
+	# FAILS (probed): a new not-UTF-8 name on a pool with ntfs3, a held one modified with a sibling, a new 101-byte name off a
+	# pool, each with a sibling's change: no 'Fixing' and no 'Fixed' line
+	# 0.55.9 logs "Fixing 1 differences" before the check's replay, which leaves the entry out again. The held name: p/caf\xe9 backed up while
+	# both disks of the pool were xfs, the first then ntfs3 (held_on_a_pool()), below the top, as a held top-level name stops the hand-over
+	# (spec section 4). Each batch commits the sibling, a.txt, the entry left out with its one line (the stand-in reached), the version keeping
+	# what it held of it
+	sibling = os.path.join(job.monitor, 'a.txt')
+	if shape == 'a new name that is not UTF-8 on a pool with ntfs3':
+		disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'ntfs3')
+		seed_monitor(job, {'a.txt': 'a'})
+		shown_failure(run_backup, job)
+		entry, event, cause = os.path.join(job.monitor, SHORT_NOT_UTF8), 'create', unstored_on_disk_line('ntfs3', disks[1])
+	elif shape == 'a held name modified':
+		assert held_on_a_pool(job, fake_pool, name_limited_vault, {'a.txt': 'a', f'p/{HELD_FILE}': 'h'}) == ['a.txt', 'p', f'p/{HELD_FILE}']
+		entry, event, cause = os.path.join(job.monitor, 'p', HELD_FILE), 'modify', unstored_on_disk_line('ntfs3', name_limited_vault.disks[0])
+	else:
+		seed_monitor(job, {'a.txt': 'a'})
+		run_backup(job)
+		entry, event, cause = os.path.join(job.monitor, 'f' * 101), 'create', LIMIT_LINE
+	write(entry, 'new')
+	write(sibling, 'a2')
+	lines = backuper_lines(monkeypatch)
+	capsys.readouterr()
+	versions = shown_failure(watched, job, (event, entry), ('modify', sibling))
+	out = capsys.readouterr()
+	text = out.out + out.err
+	assert 'Traceback' not in text
+	assert {path: [rest.partition('; ')[0] for rest in rests] for path, rests in not_backed_up_in(text).items()} == {rv.shown(entry): [cause]}
+	assert len(versions) == 2 and read(os.path.join(versions[-1], 'a.txt')) == 'a2'
+	if shape == 'a held name modified':
+		assert read(os.path.join(versions[-1], 'p', HELD_FILE)) == 'h'
+	else:
+		assert version_names(job, 1) == ['a.txt']
+	assert [line for line in lines if line.startswith(('Fixing ', 'Fixed '))] == []

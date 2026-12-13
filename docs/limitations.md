@@ -2024,17 +2024,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   alone; a scope of one file is a new part.
 - **Revisit when:** the round after 0.55.9, or a mount that fails on one file at the top is seen.
 
-### The check logs "Fixing N differences" for a tracked name a rule refuses
-
-- **Kind:** deferred.
-- **What the operator sees:** a tracked entry whose name or path the name rule or the length rule leaves out of a write (a
-  modified file whose name a pool's NTFS disk cannot store, or one whose path has grown past the limit) differs from the
-  version, so each batch that touches it logs `Fixing <n> differences` beside its NOT BACKED UP line, while the replay applies
-  nothing of it. Cosmetic: no version is wrong and none is made for it alone.
-- **Why:** the comparison of the touched places asks neither rule (it compares the tree with the rows), so it reports the
-  entry as a difference each time; asking the rules there would add a door to the comparison for a line.
-- **Revisit when:** the round after 0.55.9, or the line misleads someone reading a log.
-
 ### A held name moved to a name the rules refuse is in the newest version under neither name
 
 - **Kind:** deferred.
