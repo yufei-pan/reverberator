@@ -411,8 +411,10 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   history. Either way, the user's rule of 2026-12-12 (no cache inside the backed-up work folder) bears on the folders that make the
   size and the churn. Holds nothing of this round's build. **Answered** (the user, Sat 2026-12-12 about 22:05 PST, through chief, on
   option (a) as shown, "Raise to 160G": "1. maybe use % instead of actual raw size?"): they raised the live rule's size limit to 160G
-  themselves at 22:06 (the old rule file backed up) and restarted the service; whether it becomes the percent form (16% of the vault's
-  disk) stays open with them, through chief.
+  themselves at 22:06 (the old rule file backed up) and restarted the service; then, about 22:07 PST: "you can use 20% for both size
+  and inode? 25 even works if want to leave some room": chief made that edit at their word, the rule now `20%,i20%` of the vault's
+  disk (190.77 GiB and 1.96 M inodes as `status` reads them), the service restarted at 22:08:38 (the 160G file backed up); the three
+  versions, the oldest included, are kept.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
