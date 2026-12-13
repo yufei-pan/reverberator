@@ -154,8 +154,11 @@ built, and files get the same mark and one retry (Q69 (a), the user's answer, ma
 recommended no file retry as cheaper); a folder whose place in the version is not a real folder loses its rows and is made again
 (Q74 (a), chief's decision, carried one step further); the mode and times are set after a refused attribute; cp -a reports no
 attribute failure (its manual), so a new question, Q76. Q64 to Q70 and Q72 to Q74 are answered or decided (2026-12-09: Closed);
-Q75 and Q76 are below (neither holds the build). Next: fix round 7 on the check's answer and those answers (the git-ignored design
-folder's designcheck2-triage.md), a container probe of the heal, a short re-read of §17, then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+Q75 and Q76 are below (neither holds the build). Fix round 7 (e615374, 2026-12-12) wrote the check's design, the file mark of Q69
+(a) and the answers into the spec (its questions now a short Answers list); a container probe ran the heal on 0.55.9 and on a
+throwaway patch first (0.55.9 repeats a version at each full comparison for both refusals under a folder that is not real; the patch
+heals each in one or two versions, then none; the file mark mends a one-time failed attribute sync that nothing else mends). Next: a
+short re-read of §17 and the answers (running), then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
