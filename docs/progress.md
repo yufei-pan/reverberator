@@ -415,6 +415,23 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   taken out on purpose while the machine was off then needs a command to let it go. (c) The entry widened to the deleted list, no
   code. Narrows nothing the user asked for ("Support pools with a limitation", 2026-11-04). Holds only that finding; no vault of the
   user's is on a pool.
+- **Q80. multiCMD 1.80 is released, but not as the spec's §21 planned** (chief's note, 2026-12-13 01:40 PST, quoting the multiCMD
+  session's report: "multiCMD 1.80 is on PyPI (multicmd>=1.80). A running command's watching thread now wakes about 10 times a second
+  once the command has run about a minute (27 at 20 s, about 138 at 3 to 6 s, unchanged below 1 s; 1.79 about 590 throughout), for a
+  small share of 1.79's CPU after the first few seconds (about 1.25 times 1.79's in a command's first second). A short command returns
+  as fast as on 1.79; a command's end is found in a fraction of 1.79's time; a stop (task.stop = True) wakes the wait at once; an
+  inactivity timeout fires when due. No pidfd and nothing to set."). The spec planned about 10 wakeups a second from a command's start.
+  Most of this daemon's commands (a file's cp, an rm) end within a second, where 1.80 wakes as 1.51 does, at about 1.25 times its
+  CPU; a long copy gets far lighter. The user's condition for the multiCMD change ("yes as long it is a pure improvement, or within the
+  ball park to the previous timing then I am good for multiCMD", 2026-12-09) is met on timing. What waits on the answer: Task 23
+  (the floor, the pin, the deferred entry "multiCMD polls a running command about 600 times a second"). (a) Recommended: take 1.80:
+  the floor `multicmd>=1.80`; the pin measured on a command past about 40 s of age (where "at most 15 wakeups a second" holds); the
+  deferred entry narrowed to a command's first seconds and written as a known limitation (about 590 wakeups a second and about 1.25
+  times 1.51's polling CPU in a command's first second, about 5 ms of CPU a second of a command's life; revisit when multiCMD wakes
+  less there), which needs the user's OK. (b) Keep the floor at 1.51 and leave the entry deferred until a multiCMD release wakes less in
+  a command's first seconds. (c) Ask the multiCMD session for the spec's untimed or pidfd wait in a later release (its design check
+  chose the age-scaled step instead). It narrows the spec's "a command costs 10 wakeups a second" (§21), the main session's reading of
+  "as light and as fast as possible", not words of the user's. Holds only Task 23.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
