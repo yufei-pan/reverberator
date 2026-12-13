@@ -324,8 +324,17 @@ entries go last, in the same commit as the change:
   <error>`. [Q75] A mergerfs that gives no `user.mergerfs.branches` (ENODATA) has no modes read, a disk read-only by its mount still seen,
   and one INFO line once per pool and daemon run says so. A monitored path's looks, and every look off a pool, ask none of it. API:
   `PoolState.read_only`, and the `vault` argument of `pool_state()`, `pool_problem()`, `pool_look()`, `vault_disk_problem()` and
-  `PoolGuard`, which every guard naming a job vault passes. The look at the old name after each folder rename (spec §12, part 2) comes in
-  its own change.
+  `PoolGuard`, which every guard naming a job vault passes. After each folder rename on a pool (spec §12, part 2), which the look before it
+  cannot cover (a disk set read-only between that look and the rename, or one refusing the new name), one lstat looks at the old name, and
+  a part still there fails the attempt: a record's second rename in the version before (`TreeWriter.exchange_in()`) first renames what
+  moved to staging under a name used once and the forward link back, `a disk of the pool left part of <staged folder> behind when it was
+  renamed onto <path> (a disk read-only, or refusing the name): the version before is put back as it was, and the next attempt records
+  <rel> again`; a folder move in the tree (`TreeWriter.rename()`), `a disk of the pool left part of <old> behind when it was moved to
+  <new>; the next attempt compares it again`; the prune's rename into staging (`prune_version()`), before any removal, `a disk of the
+  pool left part of <version folder> behind when it was renamed into staging; its change list stays, and the next prune removes it
+  again`. And a record's second rename that raises (a disk refusing the name, spec §4) renames the forward link back before its error
+  goes on. Off a pool none of it runs, nor on a filesystem with no RENAME_EXCHANGE, which also takes two renames. API:
+  `TreeWriter.pooled`.
 - Why we had to change: in the test VM (round 0.56's design, on 0.55.9, mergerfs 2.42.0), with a disk of the vault's pool remounted
   read-only, a folder's fsync and syncfs answered 0, statvfs gave ST_RDONLY while `user.mergerfs.branches` still read `=RW`, the pool's
   check found nothing, and a rename through the pool answered done while that disk kept its part under the old name. A backup run so
@@ -333,7 +342,10 @@ entries go last, in the same commit as the change:
   disk was writable and a full comparison had run, as nothing marks the split once committed. mergerfs's docs say why: every action
   policy filters out a branch mounted read-only or of mode RO, and a rename is a success if any of its renames succeed. A disk is read-only
   so by hand, by an error remount, by its mode, set by hand or by mergerfs after a create met EROFS, or as an NTFS disk Windows left
-  hibernated, which ntfs-3g mounts read-only.
+  hibernated, which ntfs-3g mounts read-only. A disk that refuses the new name does the same (VM P1, on 0.55.9, ntfs3 and ntfs-3g, both
+  disk orders, the pool's calls alone: a staged folder on two disks renamed through the pool onto a name the NTFS disk refuses answered
+  done, that disk's part staying under the staged name), and the daemon's scan would then remove that part, the version before short of
+  those entries (reasoned from the code, not run).
 - Original design was wrong because: the pool's check asked whether each disk was there (mounted, listed, answering, not failed), never
   whether it took writes, and took mergerfs's answer to a rename for the rename of every part; a read-only disk was a disk that was there.
-- Lesson: a union's rename reports success once one member renamed, and the union passes over a read-only member without a word in its renames and writes, so a folder can split between two names: a writer asks, before it renames or writes there, whether a member holding part of what it changes is read-only, by the system's own flag for that member's mount as well as by the union's mode for it (the union can show a member writable whose mount is read-only, and can know no modes at all), waits while one is, and looks at the old name after a rename (the look after a rename is the next change's, spec §12 part 2); a reader of the same data warns of such a member, as what it reads may be split.
+- Lesson: a union's rename reports success once one member renamed, and the union passes over a read-only member without a word in its renames and writes, so a folder can split between two names: a writer asks, before it renames or writes there, whether a member holding part of what it changes is read-only, by the system's own flag for that member's mount as well as by the union's mode for it (the union can show a member writable whose mount is read-only, and can know no modes at all), waits while one is, and looks at the old name after each rename, as a member can turn read-only after that look or refuse the new name: a part still there fails the step, which first puts back what the version before would miss; a reader of the same data warns of such a member, as what it reads may be split.

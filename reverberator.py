@@ -14352,8 +14352,12 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 	disk at a time, and the folder is removed on each disk directly (remove_staged()); off a pool it is one rm, with no look at the mount
 	table. The folder goes, and its change list last: a disk out during the rename can bring part of the folder back under the version's
 	name, and a version folder with no list below the newest is an error for every scan, while one with its list is the oldest version,
-	pruned again. A failed rename raises OSError with nothing changed. Past it, the version is gone whatever else fails: an error line says
-	what is left, which the scan removes (staging, and a list whose folder is gone).
+	pruned again. A failed rename raises OSError with nothing changed. On a pool the version's folder is looked at after the rename, one
+	lstat (spec §12, part 2): a disk that did not rename its part (set read-only since the guard's look, or refusing the name) keeps it
+	there while mergerfs answers done, so a part left behind is a JobFailure before any removal, the change list kept: the version is
+	still the oldest, pruned again by the next prune, and what reached staging is the next scan's to remove (a look that fails otherwise
+	than as an absence is a VersionLookError, the list kept alike). Past that look, the version is gone whatever else fails: an error line
+	says what is left, which the scan removes (staging, and a list whose folder is gone).
 
 	guard holds the pools as the step began, by default the vault's now: PoolNotReady, with the list kept, when a disk is missing, was
 	mounted again, is out of the pool's list, or is read-only and holds part of the job vault, before the rename or by the end of the
@@ -14365,9 +14369,12 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 	staging = staging_path(job_vault)
 	os.makedirs(staging, exist_ok=True)
 	staged = once_only_name(staging)
-	os.rename(entry.path, staged)
-	# the guard has asked already, at the step's start
+	# the guard has asked already, at the step's start; asked before the rename, which the look after it follows on a pool
 	pooled = guard.covers(job_vault)
+	os.rename(entry.path, staged)
+	if pooled and kind_in_version(entry.path) is not None:
+		raise JobFailure(f'a disk of the pool left part of {entry.path} behind when it was renamed into staging; its change list stays, and the next '
+			'prune removes it again')
 	if pooled:
 		flush_or_fail(job_vault, os.path.basename(job_vault), f'{entry.path} is not removed yet; the next scan does it')
 	cause = remove_staged(staged, pooled)
@@ -15154,8 +15161,10 @@ class TreeWriter:
 	phase's records and flushes once, and a record made inline, when the phase turned out other than foreseen, is flushed by
 	flush_if_needed() in the verb, before its change.
 
-	pooled, when given, is whether the vault is on a pool, asked once for the batch by do_backup(); a writer made alone asks. links is
-	the number of forward links the hand-over made, the start of the sizes (BatchSizes).
+	pooled, when given, is whether the vault is on a pool, asked once for the batch by do_backup(); a writer made alone asks. It is kept
+	as self.pooled, for the look after each folder rename on a pool (spec §12, part 2: exchange_in(), rename()), which two_renames cannot
+	stand for: a filesystem with no RENAME_EXCHANGE sets it too. links is the number of forward links the hand-over made, the start of
+	the sizes (BatchSizes).
 	'''
 	def __init__(self, tree:str, previous:str = None, job_vault:str = None, manifest:'VaultManifest' = None, links:int = 0, pooled:bool = None):
 		self.tree = tree
@@ -15173,6 +15182,7 @@ class TreeWriter:
 		self.removing = set()
 		# a link of link_kept() refused for want of hard links (EPERM, ENOTSUP, EOPNOTSUPP, ENOSYS): the rest of the batch copies, with no compare
 		self.links_refused = False
+		self.pooled = bool(pooled)
 		if previous is not None:
 			self.tree_name = os.path.basename(os.path.normpath(tree))
 			self.job_vault = job_vault or os.path.dirname(os.path.normpath(tree))
@@ -15180,7 +15190,7 @@ class TreeWriter:
 			# whether the vault is on a pool is the batch's to say, once (do_backup()); a writer made alone asks
 			if pooled is None:
 				pooled = pool_state(self.job_vault) is not None
-			self.two_renames = pooled
+			self.pooled = self.two_renames = pooled
 			# what the previous version alone holds, told of each record below; links, those of the hand-over
 			self.sizes = BatchSizes(previous, links)
 
@@ -15313,15 +15323,40 @@ class TreeWriter:
 		On two renames the link is moved to staging first, then the folder in: the previous version holds nothing at rel between
 		them, and a cut there has the scan put the link back, as the tree still holds what it led to: by the manifest's rows
 		(put_back_forward_links()), or by the text of the link in staging when the manifest is lost (put_back_staged_links()).
+		When the second rename raises (a disk refusing the name, spec §4), the link is renamed back to rel, so the previous version is
+		whole, and the error is raised; a rename back that fails too leaves the cut above for the put-backs, and the first error is raised.
+
+		On a pool (self.pooled, spec §12, part 2) mergerfs answers the second rename done once one disk renamed its part, and a disk that
+		did not (set read-only since the vault's last look, or refusing the name, as an NTFS disk does) keeps its part under holder's name:
+		the previous version would lack those entries, silently. So holder is looked at after it, one lstat. Gone: the swap goes on. Still
+		there: what reached rel is renamed through the pool to a once_only_name() in staging, then the link back to rel, both onto names
+		that are not there, and JobFailure; what is left in staging is the next scan's to remove (empty_staging()). Any other error of the
+		look, or of either rename back, is raised as it is, leaving the cut for the put-backs.
 		'''
 		link = holder
-		if self.two_renames or not exchanged(holder, self.kept_path(rel)):
+		kept = self.kept_path(rel)
+		if self.two_renames or not exchanged(holder, kept):
 			self.two_renames = True
 			link = self.staged()
-			os.rename(self.kept_path(rel), link)
-			os.rename(holder, self.kept_path(rel))
+			os.rename(kept, link)
+			try:
+				os.rename(holder, kept)
+			except OSError:
+				with contextlib.suppress(OSError):
+					os.rename(link, kept)
+				raise
+			if self.pooled:
+				try:
+					os.lstat(holder)
+				except FileNotFoundError:
+					pass
+				else:
+					os.rename(kept, once_only_name(self.staging))
+					os.rename(link, kept)
+					raise JobFailure(f'a disk of the pool left part of {holder} behind when it was renamed onto {kept} (a disk read-only, or refusing the '
+						f'name): the version before is put back as it was, and the next attempt records {rel} again')
 		times = (st.st_atime_ns, st.st_mtime_ns)
-		os.utime(self.kept_path(rel), ns=times, follow_symlinks=False)
+		os.utime(kept, ns=times, follow_symlinks=False)
 		self.saved[rel] = times
 		self.give_back_times(os.path.dirname(rel))
 		os.unlink(link)
@@ -15636,14 +15671,21 @@ class TreeWriter:
 		caller's to copy, as for False, with what dst held already gone and src recorded (round 0.55.9, spec 2). What dst held is recorded and
 		goes first, then src is recorded by hard links, as the old inodes must stay in the previous version when a later copy
 		replaces them at dst.
+		On a pool (self.pooled, spec §12, part 2), a folder's source is looked at after its rename, one lstat: a disk that did not rename its
+		part (set read-only since the vault's last look, or refusing the name) keeps it there while mergerfs answers done. Still there:
+		JobFailure, and the next attempt's roll-forward and full comparison redo the move from what the tree and the records hold. A folder
+		is told by the kind read before the move (kind_in_version()), never by a trailing /, which is stripped. With no previous version
+		(V0's writer, which replays no move) nothing is looked at.
 		'''
 		src, dst = src.rstrip('/'), dst.rstrip('/')
 		if dst.startswith(src + '/'):
 			return False
 		source, target = self.path(src), self.path(dst)
+		kind = None
 		if self.previous is not None:
 			# looked at first, so a move that will not happen records nothing
-			if kind_in_version(source) is None or not real_folders_to(self.tree, dst, strict=True):
+			kind = kind_in_version(source)
+			if kind is None or not real_folders_to(self.tree, dst, strict=True):
 				return False
 			# dst's own rows, sized from: the move's rows go there only once the rename is made
 			self.record(dst, False)
@@ -15662,6 +15704,8 @@ class TreeWriter:
 			if e.filename2 != target:
 				raise
 			return False
+		if kind == 'd' and self.pooled and kind_in_version(source) is not None:
+			raise JobFailure(f'a disk of the pool left part of {source} behind when it was moved to {target}; the next attempt compares it again')
 		return True
 
 	def folder_times(self, rel:str, st:os.stat_result) -> None:

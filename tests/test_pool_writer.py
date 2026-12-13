@@ -1444,6 +1444,165 @@ def test_the_hibernated_disks_way_out(poll_fast):
 			subprocess.run(['mount', '-o', 'remount,rw', b], check=True)
 
 
+# ---- spec §12, part 2 (round 0.56): on a pool, a look at the old name after each folder rename, on mergerfs 2.42.0 (the VM gate, Task 24
+# step 3). Item 11: VM (3)'s shape, a disk's mode set to RO by a hook just before one of the three folder renames the look follows. Item
+# 12: VM P1's shape, a staged folder on an ext4 disk and an NTFS disk renamed onto a name the NTFS disk refuses
+
+def parts_on_disks(pool, job, path):
+	"""The disks of the pool (its branches, in their order) holding a part of path, a path in the job vault through the pool, read on each disk directly."""
+	rel = os.path.relpath(path, job.job_vault)
+	return [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, rel))]
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('at', ['record', 'move', 'prune'], ids=['before_a_records_folder_rename', 'before_a_folder_move', 'before_the_prunes_rename'])
+def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
+	# FAILS: on 0.55.9 (68ffb80), which looks at nothing after a folder rename, the attempt goes on and commits (the test's assertion "the
+	# attempt committed"), silently: the version before short of the part the record's rename left in staging, which the next scan removes
+	# ('record'); the tree's part left under the move's old name ('move'); part of V0 left under its name with its change list removed
+	# ('prune'). Not run on 0.55.9 nor here: the VM gate's. VM (3)'s shape (pfrd over two f2fs images, 24 files over both disks in d0 to d2).
+	# A hook sets the mode of a disk holding part of the folder to RO in the pool's list just before the rename the look follows, past the
+	# batch's checks of the pool (a remount read-only fails while a file there is open for writing, so the mode is the trigger, as in the
+	# test above): mergerfs renames the other disk's part alone and answers done.
+	# - 'record': exchange_in()'s second rename, the folder of the changed file's folder built in staging, onto the version before's;
+	# - 'move': the tree's folder of the changed file renamed to e (mv <folder> e);
+	# - 'prune': V0's folder renamed into staging (Keep N Versions 2, V0 and V1 kept, then a change of a file).
+	# The attempt fails with a JobFailure (the look's; or the error of the link's rename back, raised in its place, where the link sat on the
+	# disk set RO: the put-backs give it back at the next scan). The mode back to RW, the next attempt commits, and check_vault() and
+	# wrong_lists() give no line. pfrd places each part: where the folder had a part on one disk only (about 1 in 128 for 8 entries) the
+	# test says so and fails; run it again
+	with exdev_pool() as pool:
+		job = create_job(pool.root)
+		expected, changed = read_only_shape(job, pool)
+		folder = os.path.dirname(changed)
+		options = dict(OPTIONS)
+		if at == 'prune':
+			put_text(job.monitor, changed, past_inline('first change'))
+			backup_events(job, [(False, 'modify', changed, None)])
+			expected = {1: snapshot_tree(job.monitor)}
+			options['keep_n_versions'] = 2
+		oldest, previous = committed_versions(job)[0], committed_versions(job)[-1]
+		staging = os.path.abspath(rv.staging_path(job.job_vault))
+		if at == 'move':
+			os.rename(os.path.join(job.monitor, folder), os.path.join(job.monitor, 'e'))
+			events = [(True, 'move', 'e', folder)]
+		else:
+			put_text(job.monitor, changed, past_inline('changed'))
+			events = [(False, 'modify', changed, None)]
+		expected[max(expected) + 1] = snapshot_tree(job.monitor)
+		def reached(source, target):
+			if at == 'record':
+				return target == os.path.join(previous, folder) and os.path.dirname(source) == staging
+			if at == 'move':
+				return (os.path.basename(source), os.path.basename(target)) == (folder, 'e') and os.path.dirname(source) == os.path.dirname(target) != previous
+			return source == oldest and os.path.dirname(target) == staging
+		# [(the folder renamed, the disks holding part of it then)], and the disk set RO
+		hooked, set_ro = [], []
+		real_rename = os.rename
+		def rename(source, target, *args, **kwargs):
+			source_path, target_path = os.path.abspath(os.fsdecode(source)), os.path.abspath(os.fsdecode(target))
+			# the first such rename: the undo of 'record' renames the link from staging onto the same target
+			if not hooked and reached(source_path, target_path):
+				holding = parts_on_disks(pool, job, source_path)
+				hooked.append((source_path, holding))
+				if len(holding) == 2:
+					set_ro.append(holding[1])
+					set_branch_mode(pool, holding[1], 'RO')
+			return real_rename(source, target, *args, **kwargs)
+		failure = None
+		try:
+			with monkeypatch.context() as hook:
+				hook.setattr(os, 'rename', rename)
+				try:
+					backup_events(job, events, **options)
+				except rv.JobFailure as e:
+					failure = e
+		finally:
+			if set_ro:
+				set_branch_mode(pool, set_ro[0], 'RW')
+		assert hooked, 'the rename was never reached'
+		assert len(hooked[0][1]) == 2, f'{hooked[0][0]} had a part on {hooked[0][1]} alone (pfrd placed it so): run again'
+		assert failure is not None, 'the attempt committed'
+		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
+			matched_since=time.time_ns(), **options)
+		manifest.close()
+		assert committed is True and len(committed_versions(job)) == 2
+		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('first', ['ext4', 'ntfs'], ids=['ext4_first', 'ntfs_first'])
+@pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
+def test_a_rename_onto_a_name_one_disk_refuses_is_a_failed_attempt(tmp_path, monkeypatch, driver, first):
+	# FAILS: on 0.55.9 (68ffb80), which looks at nothing after exchange_in()'s second rename, the record returns (pytest.raises(JobFailure):
+	# DID NOT RAISE), the version before's d\xff holding a alone, short of b, silently (VM P1, run on 68ffb80 with the pool's calls alone: the
+	# rename answers done and the NTFS disk keeps its part under the staged name). Not run on 0.55.9 nor here: the VM gate's. A pool of an ext4
+	# disk and an NTFS one (ntfs3 or ntfs-3g), category.create=ff, the NTFS disk first or last in its list. V0 holds the folder d\xff (bytes
+	# not UTF-8, which NTFS cannot store) with a and b and top.txt, written while the pool lists the ext4 disk alone (as VM N2 did; with the
+	# NTFS disk listed the name is left out), V1 a change of top.txt, so V0's d\xff is a forward link. Then the NTFS disk joins the list, and a
+	# writer of V1 records d\xff in V0 (record(), its folder built in staging by hard links, which land on the ext4 disk). A hook makes VM P1's
+	# layout just before exchange_in()'s second rename, on the disks directly: the staged folder on both disks, a on the ext4 disk, b on the
+	# NTFS disk (the daemon's own creates do not put an entry there: under ff with the NTFS disk first the hand-over or the record of a
+	# folder above fails on the name first, spec §4; with it last every create lands on the ext4 disk). The rename through the pool answers
+	# done and b stays under the staged name; the look finds it: JobFailure naming both, the forward link back at d\xff, b still in the staged
+	# folder on the NTFS disk. The next scan removes what staging holds, and check_vault() and wrong_lists() give no line
+	from tests.test_privileged import E1_FILESYSTEMS, E1_PROBE_FILESYSTEMS, loop_filesystem, q60_lacking
+	lacking = q60_lacking('ext4', driver)
+	if lacking:
+		pytest.skip(f'needs {", ".join(lacking)}')
+	held = os.fsdecode(b'd\xff')
+	root = str(tmp_path)
+	with loop_filesystem(root, 'e', *E1_FILESYSTEMS['ext4']) as ext4, loop_filesystem(root, 'n', *E1_PROBE_FILESYSTEMS[driver]) as ntfs:
+		ext4, ntfs = os.path.realpath(ext4), os.path.realpath(ntfs)
+		job = create_job(root)
+		subprocess.run(['mergerfs', ext4, job.vault, '-o', MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=ff')], check=True)
+		try:
+			seed_monitor(job, {f'{held}/a': 'A', f'{held}/b': 'B', 'top.txt': 't0'})
+			run_backup(job)
+			expected = {0: snapshot_tree(job.monitor)}
+			put_text(job.monitor, 'top.txt', 't1')
+			backup_events(job, [(False, 'modify', 'top.txt', None)])
+			expected[1] = snapshot_tree(job.monitor)
+			v0, v1 = committed_versions(job)
+			kept = os.path.join(v0, held)
+			assert os.readlink(kept) == rv.forward_text(held, os.path.basename(v1))
+			os.setxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches', os.fsencode(('+<' if first == 'ntfs' else '+>') + ntfs))
+			assert [os.path.realpath(disk) for disk in rv.read_pool_branches(os.path.realpath(job.vault))] == ([ntfs, ext4] if first == 'ntfs' else [ext4, ntfs])
+			staging = rv.staging_path(job.job_vault)
+			staged_rel = os.path.relpath(staging, job.job_vault)
+			laid = []
+			real_rename = os.rename
+			def rename(source, target, *args, **kwargs):
+				source_path = os.path.abspath(os.fsdecode(source))
+				if not laid and os.path.abspath(os.fsdecode(target)) == kept and os.path.dirname(source_path) == os.path.abspath(staging):
+					# VM P1's layout: b moved from the staged folder on the ext4 disk to the same folder on the NTFS disk
+					name = os.path.basename(source_path)
+					on_ext4, on_ntfs = (os.path.join(disk, job.job_name, staged_rel, name) for disk in (ext4, ntfs))
+					os.makedirs(on_ntfs, exist_ok=True)
+					shutil.copy2(os.path.join(on_ext4, 'b'), os.path.join(on_ntfs, 'b'))
+					os.remove(os.path.join(on_ext4, 'b'))
+					laid.append((source_path, on_ntfs))
+				return real_rename(source, target, *args, **kwargs)
+			writer = rv.TreeWriter(v1, previous=v0, job_vault=job.job_vault, pooled=True)
+			with monkeypatch.context() as hook:
+				hook.setattr(os, 'rename', rename)
+				with pytest.raises(rv.JobFailure) as failure:
+					writer.record(held, True)
+			assert laid, "exchange_in()'s second rename was never reached"
+			holder, on_ntfs = laid[0]
+			assert failure.value.reason == (f'a disk of the pool left part of {holder} behind when it was renamed onto {kept} (a disk read-only, or '
+				f'refusing the name): the version before is put back as it was, and the next attempt records {held} again')
+			assert os.readlink(kept) == rv.forward_text(held, os.path.basename(v1))
+			assert os.listdir(on_ntfs) == ['b']
+			rv.get_vault_info(job.job_vault)
+			assert os.listdir(staging) == []
+			assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		finally:
+			subprocess.run(['fusermount3', '-u', '-z', job.vault], check=True)
+
+
 # ---- spec 2 (round 0.55.9): a move between a pool's disks, on mergerfs 2.42.0 (the VM gate)
 
 @pytest.mark.privileged

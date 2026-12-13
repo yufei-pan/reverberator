@@ -3,16 +3,17 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections import OrderedDict
 import pytest
 import reverberator as rv
-from tests.crash_batches import backup_events
+from tests.crash_batches import backup_events, put_text
 from tests.harness import (write_scan_leftover, change_list_of, committed_versions, create_job, latest_version, run_backup, seed_monitor, wait_for_committed_count,
 	wait_until, write_fstab, write_incomplete_version, write_rule)
 from tests.test_pool_writer import needs_mergerfs, real_pool
-from tests.test_vault_units import KEPT, base, lists_of, modify_big, pool_vault, roll_forward, vault_wrong
+from tests.test_vault_units import KEPT, base, lists_of, modify_big, no_exchange, pool_vault, roll_forward, tree_of, vault_wrong
 from tests.vault_oracle import snapshot_tree
 
 # spec 1: both exdev options at a symlink mode (a decorator runs at import, so it is defined here, not in the test), and the two options
@@ -2600,3 +2601,198 @@ def test_history_and_restore_name_a_read_only_disk_and_exit_1(job, fake_pool, tm
 	# the stand-ins were reached: the modes' read, and b's statvfs where its mount is what made it read-only (a mode RO is seen first, as the
 	# look asks the mode before the statvfs)
 	assert fake_pool.mode_reads and (how == 'mode' or b in fake_pool.statvfs_reads)
+
+
+# ---- spec §12, part 2 (round 0.56): on a pool, a look after each folder rename. mergerfs answers a rename done once one disk renamed its
+# part, and a disk that did not (set read-only since the vault's last look, or refusing the name, as an NTFS disk does: VM P1) keeps its
+# part under the old name, with no error. The stand-in rename below moves the folder, then puts its first entry back under the old name in
+# a folder of its own: one disk's part renamed, the other's left behind (VM P1's shape)
+
+
+def _splitting_rename(monkeypatch, splits):
+	'''
+	os.rename stood in for, wrapping the function current: a rename for which splits(source, target) holds, both made absolute, moves the
+	folder, then its first entry by name back under the old name, in a folder made there, as a disk of a pool that refused its part keeps it;
+	every other rename goes through. The (source, target) of each rename split, as given: a list.
+	'''
+	real = os.rename
+	split = []
+	def rename(source, target, *args, **kwargs):
+		real(source, target, *args, **kwargs)
+		source, target = os.fsdecode(source), os.fsdecode(target)
+		if splits(os.path.abspath(source), os.path.abspath(target)):
+			split.append((source, target))
+			os.mkdir(source)
+			first = sorted(os.listdir(target))[0]
+			real(os.path.join(target, first), os.path.join(source, first))
+	monkeypatch.setattr(os, 'rename', rename)
+	return split
+
+
+def _folder_on_a_pool(job, fake_pool):
+	'''V0 of job on a fake pool of disks a and b, holding d/a.txt, d/b.txt and top.txt: (V0's folder, {0: what V0 must read as}).'''
+	pool_vault(job, fake_pool)
+	for rel in ('d/a.txt', 'd/b.txt', 'top.txt'):
+		put_text(job.monitor, rel, rel)
+	run_backup(job, **KEPT)
+	return committed_versions(job)[-1], {0: snapshot_tree(job.monitor)}
+
+
+@pytest.mark.unit
+def test_a_record_whose_folder_rename_leaves_a_part_fails_and_puts_the_link_back(job, fake_pool, monkeypatch):
+	# FAILS: the base looks at nothing after exchange_in()'s second rename, so the batch commits with the version before short of d/a.txt
+	# (the part left in staging, which the next scan removes), silently. On the pool a change in d records d in the version before
+	# (unfold()): its folder, built in staging, is renamed onto the version before's d, and the stand-in leaves part of it (a.txt) under the
+	# staged name. The look finds it: what moved goes to staging under a name of its own, the forward link is renamed back to d, and the
+	# attempt fails with the line naming both; the next attempt commits, and every version reads right
+	previous, expected = _folder_on_a_pool(job, fake_pool)
+	put_text(job.monitor, 'd/a.txt', 'a1')
+	expected[1] = snapshot_tree(job.monitor)
+	staging = os.path.abspath(rv.staging_path(job.job_vault))
+	kept = os.path.abspath(os.path.join(previous, 'd'))
+	with monkeypatch.context() as stand_in:
+		# exchange_in()'s second rename, the folder from staging onto d: the first such, as the undo renames the link back onto d too
+		split = _splitting_rename(stand_in, lambda source, target: target == kept and os.path.dirname(source) == staging and not split)
+		with pytest.raises(rv.JobFailure) as failure:
+			backup_events(job, [(False, 'modify', 'd/a.txt', None)], **KEPT)
+	assert len(split) == 1
+	holder, onto = split[0]
+	assert failure.value.reason == (f'a disk of the pool left part of {holder} behind when it was renamed onto {onto} (a disk read-only, or '
+		'refusing the name): the version before is put back as it was, and the next attempt records d again')
+	# the forward link is back at d; the part left behind and what moved are in staging, the next scan's leftovers
+	assert os.readlink(kept) == rv.forward_text('d', os.path.basename(tree_of(job)))
+	assert os.listdir(holder) == ['a.txt'] and len(os.listdir(staging)) == 2
+	roll_forward(job)
+	assert len(committed_versions(job)) == 2
+	assert vault_wrong(job, expected) == []
+
+
+@pytest.mark.unit
+def test_a_second_rename_that_raises_puts_the_link_back(job, fake_pool, monkeypatch):
+	# FAILS: on the base the forward link stays in staging, d missing from the version before until the next scan's put-back. On the pool a
+	# change in d records d by exchange_in()'s two renames; a stand-in takes the first (the forward link into staging) and refuses the second
+	# (the folder onto d) with EINVAL, as a disk refusing the name does (spec §4): the link is renamed back to d at once and the error
+	# re-raised, in unfold()'s line (the raw one; spec §4's plain line is a later change's), so the version before reads whole after the
+	# failed attempt (the suite's ground truth reads it); the next attempt commits
+	previous, expected = _folder_on_a_pool(job, fake_pool)
+	put_text(job.monitor, 'd/a.txt', 'a1')
+	expected[1] = snapshot_tree(job.monitor)
+	staging = os.path.abspath(rv.staging_path(job.job_vault))
+	kept = os.path.abspath(os.path.join(previous, 'd'))
+	real = os.rename
+	refused = []
+	def rename(source, target, *args, **kwargs):
+		if not refused and os.path.abspath(os.fsdecode(target)) == kept and os.path.dirname(os.path.abspath(os.fsdecode(source))) == staging:
+			refused.append(OSError(errno.EINVAL, os.strerror(errno.EINVAL), source, None, target))
+			raise refused[0]
+		return real(source, target, *args, **kwargs)
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(os, 'rename', rename)
+		with pytest.raises(rv.JobFailure) as failure:
+			backup_events(job, [(False, 'modify', 'd/a.txt', None)], **KEPT)
+	assert len(refused) == 1
+	assert failure.value.reason == f'recording d in {previous} failed: {refused[0]}'
+	assert os.readlink(kept) == rv.forward_text('d', os.path.basename(tree_of(job)))
+	roll_forward(job)
+	assert len(committed_versions(job)) == 2
+	assert vault_wrong(job, expected) == []
+
+
+@pytest.mark.unit
+def test_a_folder_move_that_leaves_a_part_fails_and_is_redone(job, fake_pool, monkeypatch):
+	# FAILS: the base looks at nothing after a move's rename, so the batch goes on with part of d left under its old name in the tree. On the
+	# pool d is moved to e (mv d e): the replay's move renames the tree's d to e by the rels it reads, which never end in / (TreeWriter.rename()
+	# decides by the kind it read), and the stand-in leaves part of d (a.txt) under d. The look finds it: the attempt fails with the line
+	# naming both; the next attempt's roll-forward and full comparison redo the move, and every version reads right (the version before
+	# holds d, recorded before the rename)
+	previous, expected = _folder_on_a_pool(job, fake_pool)
+	os.rename(os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 'e'))
+	expected[1] = snapshot_tree(job.monitor)
+	def the_move(source, target):
+		# the tree's d to the tree's e, not a rename of the version before's
+		return (os.path.basename(source), os.path.basename(target)) == ('d', 'e') and os.path.dirname(source) == os.path.dirname(target) != previous
+	with monkeypatch.context() as stand_in:
+		split = _splitting_rename(stand_in, the_move)
+		with pytest.raises(rv.JobFailure) as failure:
+			backup_events(job, [(True, 'move', 'e', 'd')], **KEPT)
+	assert len(split) == 1
+	source, target = split[0]
+	assert os.path.dirname(source) == tree_of(job)
+	assert failure.value.reason == f'a disk of the pool left part of {source} behind when it was moved to {target}; the next attempt compares it again'
+	roll_forward(job)
+	assert len(committed_versions(job)) == 2
+	assert vault_wrong(job, expected) == []
+
+
+@pytest.mark.unit
+def test_a_prune_rename_that_leaves_a_part_keeps_the_list(job, fake_pool, monkeypatch):
+	# FAILS: the base looks at nothing after the prune's rename, so it removes what reached staging, then V0's change list, leaving part of
+	# V0 under its name with no list. On the pool, three versions; the prune of V0 renames its folder into staging, and the stand-in leaves
+	# part of it under V0's name. The look finds it: a JobFailure before any removal, V0's change list kept. The next scan removes what
+	# reached staging and finds V0 again as the oldest version; the next prune removes it, and every version left reads right
+	previous, expected = _folder_on_a_pool(job, fake_pool)
+	for number, rel in ((1, 'top.txt'), (2, 'd/a.txt')):
+		put_text(job.monitor, rel, f'{rel} {number}')
+		backup_events(job, [(False, 'modify', rel, None)], **KEPT)
+		expected[number] = snapshot_tree(job.monitor)
+	info = rv.get_vault_info(job.job_vault).vault_info_dict
+	v0 = info[0]
+	assert os.path.abspath(v0.path) == os.path.abspath(previous)
+	listed = lists_of(job)
+	with monkeypatch.context() as stand_in:
+		split = _splitting_rename(stand_in, lambda source, target: source == os.path.abspath(v0.path))
+		with pytest.raises(rv.JobFailure) as failure:
+			rv.prune_tree_version(info, job.job_name)
+	assert len(split) == 1
+	assert failure.value.reason == (f'a disk of the pool left part of {v0.path} behind when it was renamed into staging; its change list stays, and '
+		'the next prune removes it again')
+	assert os.path.isdir(v0.path) and lists_of(job) == listed and list(info) == [0, 1, 2]
+	info = rv.get_vault_info(job.job_vault).vault_info_dict
+	assert list(info) == [0, 1, 2] and os.listdir(rv.staging_path(job.job_vault)) == []
+	rv.prune_tree_version(info, job.job_name)
+	assert list(info) == [1, 2] and not os.path.lexists(v0.path) and len(lists_of(job)) == 2
+	del expected[0]
+	assert vault_wrong(job, expected) == []
+
+
+@pytest.mark.unit
+def test_no_look_after_a_rename_off_a_pool(job, monkeypatch):
+	# pin (the base has no look, and none runs off a pool now): off a pool, on a vault with no RENAME_EXCHANGE, whose writer takes two renames
+	# as on a pool (the look must not follow two_renames, which such a vault sets too), one batch prunes the oldest version (prune_version()),
+	# records d by exchange_in()'s two renames (a change in d) and moves the folder f to g (TreeWriter.rename()): a counting os.lstat sees no
+	# lstat of a renamed folder's old name made after its rename inside the call that renamed it. Each of the three renamed a folder (the
+	# count was in their path)
+	no_exchange(monkeypatch)
+	for rel in ('d/a.txt', 'f/x.txt', 'top.txt'):
+		put_text(job.monitor, rel, rel)
+	run_backup(job, **KEPT)
+	put_text(job.monitor, 'top.txt', 'top 1')
+	backup_events(job, [(False, 'modify', 'top.txt', None)], **KEPT)
+	put_text(job.monitor, 'd/a.txt', 'a 2')
+	os.rename(os.path.join(job.monitor, 'f'), os.path.join(job.monitor, 'g'))
+	functions = {rv.TreeWriter.exchange_in.__code__: 'exchange_in', rv.TreeWriter.rename.__code__: 'rename', rv.prune_version.__code__: 'prune_version'}
+	real_rename, real_lstat = os.rename, os.lstat
+	# {the frame of a call of one of the functions: the old names of the folders it renamed so far}, and each lstat of one of them made after
+	renamed, looked = {}, []
+	def caller(frame):
+		while frame is not None and frame.f_code not in functions:
+			frame = frame.f_back
+		return frame
+	def rename(source, target, *args, **kwargs):
+		real_rename(source, target, *args, **kwargs)
+		frame = caller(sys._getframe(1))
+		if frame is not None and os.path.isdir(target) and not os.path.islink(target):
+			renamed.setdefault(frame, set()).add(os.fsdecode(source))
+	def lstat(path, *args, **kwargs):
+		frame = caller(sys._getframe(1))
+		if frame is not None and not isinstance(path, int) and os.fsdecode(path) in renamed.get(frame, ()):
+			looked.append((functions[frame.f_code], os.fsdecode(path)))
+		return real_lstat(path, *args, **kwargs)
+	with monkeypatch.context() as counting:
+		counting.setattr(os, 'rename', rename)
+		counting.setattr(os, 'lstat', lstat)
+		backup_events(job, [(False, 'modify', 'd/a.txt', None), (True, 'move', 'g', 'f')], keep_n_versions=2)
+	assert {functions[frame.f_code] for frame in renamed} == {'exchange_in', 'prune_version', 'rename'}, renamed
+	renamed.clear()
+	assert looked == []
+	assert len(committed_versions(job)) == 2
