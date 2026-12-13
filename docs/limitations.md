@@ -1706,14 +1706,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     lines say it was not there. The first attempt can fail otherwise than the later ones: with the database on the
     listed disk it logged a traceback, a `FileNotFoundError` on the database's `.reverberator_manifest.sqlite-journal`,
     before its FAILED line. With the database on the disk out, from the release after 0.55.9 on (reasoned from the code,
-    and the refusal and its way out run in the container on hand-made vaults): where no version's change list shows (the
-    run's vault held V0 alone, its list, link, database and staging on the disk out) every attempt is refused with
-    `no change list: <job vault> holds version folders but no change list, its vault database gives no layout and it has no
-    .reverberator_staging folder, so which versions were committed cannot be told`, nothing is written, and the line's way
-    out, if it is still refused once every disk is listed, is to move the version folders out of the job vault, keeping
-    them; where an older version's list shows, the vault is read as design R, staging made again (on a listed disk) where
-    it was hidden. (The variant with the staging folder on a listed disk is the deferred entry "A lone V0 whose list, link and
-    database are on a disk out of the pool is removed when its staging folder shows".) The test took the disk out of the
+    and the refusals and their way outs run in the container: on a real V0 backed up by the harness, its list, link, database,
+    journal and staging then moved away, and on the tests' fake pool for the vault with an older list showing): where no
+    version's change list shows (the run's vault held V0 alone, its list, link, database and staging on the disk out) every
+    attempt is refused with `no change list: <job vault> holds version folders but no change list, its vault database gives
+    no layout and it has no .reverberator_staging folder, so which versions were committed cannot be told`, nothing is
+    written, and the line's way out, if it is still refused once every disk is listed, is to move the version folders out of
+    the job vault, keeping them; where an older version's list shows, every attempt is refused with `no staging on a pool:
+    <job vault> is on a mergerfs pool, its vault database gives no layout and it has no .reverberator_staging folder, which a
+    disk out of the pool's list can hide with the newest version's change list`, nothing is written, and the line's way out, if
+    it is still refused once every disk is listed, is to make the staging folder by hand (a disk out can hide the newest
+    version's list together with the database and staging, and reading the vault as design R would take that version's folder
+    for a cut batch's tree and roll it forward over what it committed, run: a file deleted since lost, one changed again
+    since read wrong, and two lists for that version once the disk is listed again). (The variant with the staging folder on
+    a listed disk is the deferred entry "A lone V0 whose list, link and database are on a disk out of the pool is removed when
+    its staging folder shows".) The test took the disk out of the
     list before it started the daemon (the interval was not logged), so the names of the pool that the kernel still cached
     (mergerfs's `cache.entry` and `cache.attr`, a second by default) are a likely cause (reasoned): a start with the disk
     already out may take the later attempts' path at once, `V0 ... has no change list, and the
@@ -2009,19 +2016,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** deferred.
 - **What the operator sees:** on a vault on a mergerfs pool whose job holds V0 alone, with a disk out of the pool's list at the
   daemon's first look (the entry "A disk already out of a pool's list when the daemon first looks is not seen") holding V0's
-  change list, the `current_version` link and the vault database, and the staging folder on a listed disk, the daemon reads the
+  change list and the vault database (with or without the `current_version` link, which does not save V0: the scan removes a
+  lone V0 whatever the link says), and the staging folder on a listed disk, the daemon reads the
   vault as design R by its staging folder, its open makes a new database on a listed disk, and the scan takes V0, with no list
   showing and nothing the new database records, for a first backup's cut: it removes V0's part on the listed disks (`rm -rf`),
   and a new V0 is backed up. Once the disk is listed again two V0 folders show, and every attempt fails until a person moves
   one; what the old V0's copies on the listed disks held (the earlier contents of changed files, the only copies of files
   deleted since) is gone. A job whose tree rarely changes can stay at V0 for long, so this is not limited to new jobs. The
   same on 0.55.9 (reasoned from the code, not run). With the staging folder on the disk out too, 0.55.9 refused the vault by
-  its 0.54 rules, and round 0.56 refuses it with nothing written (`no change list: ...`, the entry above).
+  its 0.54 rules, and round 0.56 refuses it with nothing written (`no change list: ...`, in the entry "A disk already out of a
+  pool's list when the daemon first looks is not seen").
 - **Why:** a first backup's cut always leaves staging (made, and flushed, before V0's folder) and a vault database that records
   no version, and so does this vault when a disk hides what the first look needs: nothing tells the two apart, except that a
   real first backup's database was there before the attempt. A plain fix, a layout recorded at V0's start, before its folder,
-  and required by the scan before it removes a lone V0, is a change to V0's start and to the scan's rule, which round 0.56's
-  fix round makes for the variant with no staging only (the check refuses before the scan can remove).
+  and required by the scan before it removes a lone V0, is a change to V0's start and to the scan's rule, which round 0.56 does
+  not make: its check refuses the variant with no staging showing before the scan can remove, and the change to V0's start and
+  the scan's rule is still to come.
 - **Revisit when:** the round after 0.56: the scan removes a lone V0 only where the vault database records the layout V0's start
   wrote, and refuses otherwise, with the way out the refusal already gives (move the version folders out, keeping them).
 
