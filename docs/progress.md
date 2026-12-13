@@ -158,7 +158,9 @@ Q75 and Q76 are below (neither holds the build). Fix round 7 (e615374, 2026-12-1
 (a) and the answers into the spec (its questions now a short Answers list); a container probe ran the heal on 0.55.9 and on a
 throwaway patch first (0.55.9 repeats a version at each full comparison for both refusals under a folder that is not real; the patch
 heals each in one or two versions, then none; the file mark mends a one-time failed attribute sync that nothing else mends). Next: a
-short re-read of §17 and the answers (running), then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+short re-read of §17 and the answers (re-read 5: the design ready, text points only), fix round 8 on those points (86c82ef, text
+only: the margin's remainder, the heal's counts and keys, the mark for FIFOs, sockets and devices as for files, a restore that
+accepts cp's two new metadata lines with its warning, each test's margin), and a scoped re-read of its edits (running); then the plan. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
