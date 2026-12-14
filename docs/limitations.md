@@ -2085,11 +2085,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   - A folder made 000 while the daemon runs: the backup of that change makes a version holding d at 000. Once d is opened
     again, every attempt fails with `FAILED: cannot look at <version folder>/d in the version: [Errno 13] Permission
     denied: ...; the next attempt goes on with it`. A prune of such a version fails alike (reasoned from the code, not run).
-  - **Way out**, run in the test VM from the 0644 state (2026-12-09): one attempt run as root commits (that version's copy
-    of d keeps mode 0644). A daemon that stays another user goes on once the monitored d is opened again and its copy in
-    the version folder the FAILED line names is searchable by its owner (`chmod u+x <version folder>/d`); either step
-    alone does not. From the 000 state the same is reasoned from the code, not run (root reads the copy; as another user
-    it needs `chmod u+rx`). A daemon run as another user again can meet it again.
+  - **Way out**, run in the test VM from the 0644 state (2026-12-09), starts with the monitored d opened again (`chmod 755
+    d`). Then one attempt run as root commits and leaves that version's copy of d at the folder's mode; or a daemon that
+    stays another user goes on once its copy in the version folder the FAILED line names is searchable and writable by
+    its owner (`chmod u+rwx <version folder>/d`; the run was `chmod u+x`, which gives the same mode, 0744, on a copy of
+    0644). Neither works with d still shut: one attempt as root then commits but leaves the copy at 0644, and once d is
+    opened the next attempt fails with `FAILED: cannot look at <version folder>/d/<file> in the version: [Errno 13]
+    ...`; the chmod of the copy alone is undone (the copy is made 0644 again, and the job fails as before), and opening d
+    alone changes nothing. From the 000 state the way out is reasoned from the code, not run: root reads the copy, and
+    as another user the copy needs `chmod u+rwx` (0700), as `u+rx` would not do (the unfold gives the folder it builds
+    the copy's mode and moves it into the previous version, which the kernel refuses an owner who cannot write it). A
+    daemon run as another user again can meet it again wherever a folder is shut again.
 - **Why:** a daemon that is not root working inside copies that shut out their owner would touch every look and write
   inside a version (the size count, record reads, the roll-forward's preparation, unfolds, links, copies and prunes), each
   opening the copy's mode and putting it back, with the scan repairing a mode a cut left open: a design round for a mode the
