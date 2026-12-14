@@ -2078,6 +2078,86 @@ def test_a_database_read_that_fails_on_a_pool_is_the_pools_problem_when_a_disk_l
 	assert not os.path.lexists(rv.staging_path(vault))
 
 
+# ---- round 0.56 (spec section 20): do_backup()'s first-version line is an error only where the job vault's staging folder was there before
+# V0's start made it, as versions were there (removed by hand) or a first backup was begun (and cut); a new job, and a vault removed whole,
+# log it at the default level (the log file only), as nothing failed. Its text is unchanged
+
+def first_version_levels(monkeypatch, job) -> list:
+	'''
+	The level of each first-version line of job's vault the backuper logs from now on, its text as spec 20 keeps it: 'error', or 'default' for
+	a line logged with no level flag (the log file only), or the flag given. Through a stand-in of backuperTeeLogToTl(), which passes every
+	line on to the function current here.
+	'''
+	text = f'Failed to get any version for {job.job_vault}, treating the vault as new.'
+	levels, real = [], rv.backuperTeeLogToTl
+	def logged(path, message, *args, **flags):
+		if message == text:
+			levels.append(next((flag for flag in ('error', 'ok', 'warning', 'debug') if flags.get(flag)), 'default'))
+		return real(path, message, *args, **flags)
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', logged)
+	return levels
+
+
+def printed_first_version_lines(capsys) -> list:
+	'''The printed lines (what the journal gets) that hold the first-version line's text, since the last read.'''
+	out = capsys.readouterr()
+	return [line for line in (out.out + out.err).splitlines() if 'Failed to get any version for ' in line]
+
+
+@pytest.mark.parametrize('case', ['a new job', 'a vault removed whole, then a restart'])
+def test_a_new_jobs_first_version_line_is_at_the_default_level(job, capsys, monkeypatch, case):
+	# FAILS (probed): on 0.55.9 (spec 20's probe) and on Task 18's base the first-version line is logged at error level in both cases, so it is
+	# printed, as an [ERROR] line, which the journal keeps, though nothing failed (run on 0fc82a6, Task 18's base: both cases fail at the
+	# levels, ['error'] == ['default'], the premise holding). A first version of a new job, and one after the job vault
+	# was removed whole and the daemon restarted (a running daemon's scan refuses a vault it found versions in, VAULTS_WITH_VERSIONS): the
+	# staging folder is not there before it (the premise, asserted), the line is logged once, at the default level, and nothing of it is
+	# printed; V0 is committed, and its start made the staging folder
+	seed_monitor(job, {'a.txt': 'a', 'd/b.txt': 'b'})
+	if case == 'a vault removed whole, then a restart':
+		run_backup(job)
+		shutil.rmtree(job.job_vault)
+		rv.VAULTS_WITH_VERSIONS.clear()
+	assert not os.path.lexists(rv.staging_path(job.job_vault))
+	levels = first_version_levels(monkeypatch, job)
+	capsys.readouterr()
+	versions = run_backup(job)
+	assert levels == ['default'] and printed_first_version_lines(capsys) == []
+	assert len(versions) == 1 and os.path.isdir(rv.staging_path(job.job_vault))
+
+
+@pytest.mark.parametrize('case', ['versions removed by hand, then a restart', 'versions and the database removed by hand, then a restart',
+	'a cut first backup'])
+def test_versions_removed_by_hand_or_a_cut_first_backup_log_error(job, capsys, monkeypatch, case):
+	# pin: 0.55.9 logs the first-version line at error level there too, and the new rule keeps it where staging was there. Two versions
+	# whose folders, change lists and current_version link are removed by hand (the vault database too, in the second case), the staging
+	# folder kept, and the daemon restarted; or a first backup cut before its commit (its V0 folder, staging and the database left, the
+	# next attempt in the same daemon): the staging folder is there before the next first version (the premise, asserted), whose line is
+	# logged once, at error level, printed once as an [ERROR] line, and V0 is committed. Run on 0fc82a6, Task 18's base: all three pass
+	seed_monitor(job, {'a.txt': 'a', 'd/b.txt': 'b'})
+	if case == 'a cut first backup':
+		def cut(*args, **kwargs):
+			raise Cut()
+		with monkeypatch.context() as patched:
+			patched.setattr(rv, 'prepare_change_list', cut)
+			with pytest.raises(Cut):
+				run_backup(job)
+		assert [name for name in os.listdir(job.job_vault) if rv.is_version_folder_name(name)] != [] and list_of(job, 0) is None
+	else:
+		run_backup(job)
+		put_text(job.monitor, 'a.txt', 'a2')
+		assert len(run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))) == 2
+		start_over(job)
+		if 'database' in case:
+			lose_manifest(job)
+	assert os.path.isdir(rv.staging_path(job.job_vault))
+	levels = first_version_levels(monkeypatch, job)
+	capsys.readouterr()
+	versions = run_backup(job)
+	printed = printed_first_version_lines(capsys)
+	assert levels == ['error'] and len(printed) == 1 and '[ERROR]' in printed[0]
+	assert len(versions) == 1 and list_of(job, 0) is not None
+
+
 # ---- the pieces
 
 def test_is_skeleton(tmp_path):

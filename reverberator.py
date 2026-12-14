@@ -7912,8 +7912,12 @@ def do_backup(backup_entries:dict,
 		# next batch's guard does), so this answer holds for the whole batch
 		on_pool = pool_guard.covers(job_vault)
 		if not vault_info_dict:
-			# the locks are held since the scan above
-			backuperTeeLogToTl(job_name,f'Failed to get any version for {job_vault}, treating the vault as new.',error=True)
+			# the locks are held since the scan above. the line is an error only where the staging folder is there, read before the makedirs
+			# below: V0's start makes it and nothing removes it, so versions were there (removed by hand) or a first backup was begun (and cut
+			# or failed). a new job, or a job vault removed whole, has none, and its line is at the default level (the log file only), as
+			# nothing failed: one lstat a first version (spec section 20). a vault with no recorded version says nothing more, as the scan
+			# forgets a version the vault no longer holds ( read_job_vault_r() )
+			backuperTeeLogToTl(job_name,f'Failed to get any version for {job_vault}, treating the vault as new.',error=os.path.lexists(staging_path(job_vault)))
 			this_version_number = 0
 			this_timestamp = datetime.datetime.now().astimezone().strftime(VAULT_TIMESTAMP_FORMAT)
 			backup_folder = os.path.join(job_vault,f'V0--{this_timestamp}')

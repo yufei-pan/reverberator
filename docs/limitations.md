@@ -2115,16 +2115,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the round after 0.55.9, with a cheap way to ask a row's move, or someone reads a folder's listing of such a
   version.
 
-### The first-version line is logged at error level for every new job
-
-- **Kind:** deferred.
-- **What the operator sees:** the first backup of every new job logs `Failed to get any version for <vault>, treating the
-  vault as new.` at error level, which alerts, though nothing failed. It is also logged for a vault that lost every version.
-- **Why:** the line says what a vault with no version means, which for a job just made is no fault; it should be an info line
-  where the job vault has no recorded version and no staging folder, and an error otherwise. It is a log line the alerts act
-  on, so changing its level is an API change, which the final fix wave of 0.55.9 does not make.
-- **Revisit when:** the round after 0.55.9: info where the job vault has no recorded version and no staging, error otherwise.
-
 ### multiCMD polls a running command about 600 times a second
 
 - **Kind:** deferred.

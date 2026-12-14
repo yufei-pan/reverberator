@@ -64,8 +64,8 @@ def resolved(job, version, rel):
 
 
 def assert_moved_cleanly(lines):
-	# a first backup's own error line says the vault is new
-	bad = [line for line in lines if (line.startswith('ERROR ') and 'treating the vault as new' not in line) or any(word in line for word in BAD_LINES)]
+	# a fresh vault's first-version line is at the default level (round 0.56, spec section 20), so no error line is excused
+	bad = [line for line in lines if line.startswith('ERROR ') or any(word in line for word in BAD_LINES)]
 	assert not bad, bad
 
 

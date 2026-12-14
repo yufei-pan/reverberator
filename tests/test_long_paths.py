@@ -147,15 +147,16 @@ def not_backed_up(capsys):
 	return not_backed_up_in(out.out + out.err)
 
 
-def name_lines(capsys, vault=None, strict=False, first=False) -> dict:
+def name_lines(capsys, vault=None, strict=False) -> dict:
 	'''
 	{path as printed: the cause its NOT BACKED UP line gives, the text after the path's ": " up to the first "; "} of what was logged since
 	the last read: a test's key is rv.shown(path), as job_log() prints through shown(). A path with two lines fails here, so each test checks
 	one line a path. First, that nothing failed: no traceback, no UNREADABLE line, and no "cannot look at" line in any case; with vault
 	(name_limited_vault()'s), also no write the vault refused (writes_refused()), and no probe folder left in the job vault's staging; with
 	strict, that every [ERROR] line is a NOT BACKED UP line (a failed copy of an owner or of metadata is logged at error level, with none of
-	the words above), but, with first too, FIRST_VERSION_LINE, which a fresh vault's first backup logs at error level whatever it holds: only
-	the step that makes the first version says first, so a later step in which the daemon read the vault as new fails here.
+	the words above). A fresh vault's first backup logs its first-version line at the default level, and one whose staging folder was there
+	(versions removed, a first backup cut) at error level (round 0.56, spec section 20), so a step in which the daemon read such a vault as
+	new fails here.
 	'''
 	out = capsys.readouterr()
 	text = out.out + out.err
@@ -163,7 +164,7 @@ def name_lines(capsys, vault=None, strict=False, first=False) -> dict:
 	assert 'UNREADABLE' not in text, text
 	assert 'cannot look at' not in text.lower(), text
 	if strict:
-		other = [line for line in text.splitlines() if '[ERROR]' in line and 'NOT BACKED UP: ' not in line and not (first and FIRST_VERSION_LINE in line)]
+		other = [line for line in text.splitlines() if '[ERROR]' in line and 'NOT BACKED UP: ' not in line]
 		assert other == [], other
 	if vault is not None:
 		assert writes_refused(vault) == []
@@ -175,12 +176,6 @@ def name_lines(capsys, vault=None, strict=False, first=False) -> dict:
 			assert path not in found, f'two NOT BACKED UP lines of {path}: {found[path]!r} and {rest!r}'
 			found[path] = rest.partition('; ')[0]
 	return found
-
-
-# the start of the line do_backup() logs at error level at a vault's first backup, when the job vault holds no version (the test VM's run of
-# the Q60 tests on 2026-12-08 met it at each first version): no failure, so name_lines(strict=True, first=True) lets it pass, at the step that
-# makes the first version alone
-FIRST_VERSION_LINE = 'Failed to get any version for '
 
 
 # the os functions name_limited_vault() stands in that take one path, those of them that only look, and those that take two

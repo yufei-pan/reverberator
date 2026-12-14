@@ -419,7 +419,8 @@ def test_q60_names_that_are_not_utf8_on_an_ntfs_vault(tmp_path, capsys, driver):
 	# text is not UTF-8 (the short name as text) created beside a change of a.txt: the version holds the change, the link is left out with its
 	# own line (the driver's answer to such a text ran in the test VM on 2026-12-09: cp's refusal gave the line). Each cannot-store line names the refusal the driver
 	# gives (EINVAL on ntfs3, EILSEQ on ntfs-3g); every [ERROR] line of a step is a NOT BACKED UP line, and no probe folder is left in staging. A step a vault on NTFS fails for another reason fails here, with its Q60 line naming the step and the error (as the
-	# daemon prints it)
+	# daemon prints it). Since round 0.56 (spec section 20) step (a) holds no first-version line at error level either, as the fresh vault has
+	# no staging folder before V0: on 0.55.9 and on Task 18's base 0fc82a6 step (a) fails there, on that line (reasoned, not run: the VM gate's)
 	mkfs, fstype, size_mib, options = E1_PROBE_FILESYSTEMS[driver]
 	lacking = q60_lacking(driver)
 	if lacking:
@@ -444,7 +445,7 @@ def test_q60_names_that_are_not_utf8_on_an_ntfs_vault(tmp_path, capsys, driver):
 		seed_monitor(job, {'a.txt': 'a', 'b/c.txt': 'c', Q60_SHORT: 's'})
 		capsys.readouterr()
 		step('(a) first version', run_backup, job)
-		lines = name_lines(capsys, strict=True, first=True)
+		lines = name_lines(capsys, strict=True)
 		q60(driver, '(a)', version_names(job, 0), lines)
 		assert version_names(job, 0) == ['a.txt', 'b', 'b/c.txt'] and lines == {rv.shown(at(Q60_SHORT)): cause} and probe_folders_left(unprobed) == []
 		# (b)
@@ -513,8 +514,9 @@ def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsy
 	# name: the same again, the version holding a.txt's change, and the name's on the control; (c) a symlink whose text is not UTF-8 (the
 	# short name as text) created beside a change of a.txt: the version holds the change, and the link is left out with its own line from cp's
 	# refusal on the NTFS disk (the driver's answer to such a text ran in the test VM on 2026-12-09), or kept on the control. Every
-	# [ERROR] line of a step is a NOT BACKED UP line (but a fresh vault's first-version line), and no entry of a probe's name is on either disk
-	# after each step. Each step prints a Q60 line
+	# [ERROR] line of a step is a NOT BACKED UP line, and no entry of a probe's name is on either disk after each step. Each step prints a Q60
+	# line. Since round 0.56 (spec section 20) that holds at step (a) too, with no first-version line at error level, as the fresh vault has no
+	# staging folder before V0: on 0.55.9 and on Task 18's base 0fc82a6 step (a) fails there, on that line (reasoned, not run: the VM gate's)
 	lacking = q60_lacking(second)
 	label = f'pool {second}+ext4'
 	if lacking:
@@ -545,7 +547,7 @@ def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsy
 			seed_monitor(job, {'a.txt': 'a', Q60_SHORT: 's'})
 			capsys.readouterr()
 			step('(a) first version', run_backup, job)
-			lines = name_lines(capsys, strict=True, first=True)
+			lines = name_lines(capsys, strict=True)
 			q60(label, '(a)', version_names(job, 0), lines)
 			if cause is None:
 				assert version_names(job, 0) == sorted(['a.txt', Q60_SHORT]) and lines == {}
@@ -624,8 +626,8 @@ def test_n1s_names_are_left_out_on_ntfs_with_windows_names(tmp_path, capsys, mon
 	# printed and asserted), the monitored folder on the VM's own disk, which takes any name: (a) a first version of N1_REFUSED, N1_TAKEN and
 	# ok holds N1_TAKEN and ok, each of N1_REFUSED left out with the cannot-store line (EINVAL on both drivers, Step 0), each class asked once;
 	# (b) a batch making a folder d:e holding f, a folder g holding CON.txt and h, and changing ok holds the change, g and g/h, d:e and g/CON.txt
-	# left out with their lines, the two classes met asked once. Every [ERROR] line of a step is a NOT BACKED UP line (but a fresh vault's
-	# first-version line), and no probe folder is left in staging
+	# left out with their lines, the two classes met asked once. Every [ERROR] line of a step is a NOT BACKED UP line (since round 0.56's spec
+	# section 20 a fresh vault's first-version line is at the default level), and no probe folder is left in staging
 	mkfs, fstype, size_mib, _ = E1_PROBE_FILESYSTEMS[driver]
 	lacking = q60_lacking(driver)
 	if lacking:
@@ -652,7 +654,7 @@ def test_n1s_names_are_left_out_on_ntfs_with_windows_names(tmp_path, capsys, mon
 		seed_monitor(job, {**{name: name for name in N1_REFUSED + N1_TAKEN}, 'ok': 'ok'})
 		capsys.readouterr()
 		step('(a) first version', run_backup, job)
-		lines = name_lines(capsys, strict=True, first=True)
+		lines = name_lines(capsys, strict=True)
 		n1(driver, '(a)', version_names(job, 0), sorted(lines), asked)
 		assert version_names(job, 0) == sorted(N1_TAKEN + ['ok']) and lines == {rv.shown(at(name)): cause for name in N1_REFUSED}
 		assert sorted(asked) == N1_CLASS_PROBES and probe_folders_left(unprobed) == []
@@ -679,7 +681,9 @@ def test_without_windows_names_every_name_is_backed_up(tmp_path, capsys, monkeyp
 	# pin: N1 found both drivers taking every name without the option (Step 0 ran ntfs3 so again); 0.55.9 asks nothing of these names and the
 	# branch asks each class once, taken, so both back every name up. The same image and driver as above, mounted with no option: a first
 	# version of N1_REFUSED, N1_TAKEN and ok holds them all, with no line; a batch changing ok, a:b and con.txt holds the three changes, with no
-	# line. The probes asked are printed, not asserted (0.55.9 asks none)
+	# line. The probes asked are printed, not asserted (0.55.9 asks none). Every [ERROR] line of a step is a NOT BACKED UP line, the first
+	# version's too since round 0.56's spec section 20 (a fresh vault's first-version line at the default level): on 0.55.9 and on Task 18's
+	# base 0fc82a6, which log that line at error level, step (a) fails on it alone (reasoned, not run: the VM gate's)
 	mkfs, fstype, size_mib, options = E1_PROBE_FILESYSTEMS[driver]
 	lacking = q60_lacking(driver)
 	if lacking:
@@ -694,7 +698,7 @@ def test_without_windows_names_every_name_is_backed_up(tmp_path, capsys, monkeyp
 		seed_monitor(job, {name: name for name in every})
 		capsys.readouterr()
 		shown_failure(run_backup, job)
-		lines = name_lines(capsys, strict=True, first=True)
+		lines = name_lines(capsys, strict=True)
 		n1(label, '(a)', len(version_names(job, 0)), sorted(lines), asked)
 		assert version_names(job, 0) == sorted(every) and lines == {}
 		for name in ('ok', 'a:b', 'con.txt'):
