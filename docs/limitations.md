@@ -2105,16 +2105,25 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** reverberator is to run as a user other than root.
 - **Approved:** chief's decision, 2026-12-09 (Q68 (a)), reversed by "a design round for a daemon not run as root".
 
-### multiCMD polls a running command about 600 times a second
+### multiCMD looks at a running command about 600 times a second in its first seconds
 
-- **Kind:** deferred.
-- **What the operator sees:** while a command it runs (a cp or an rm) is running, the multiCMD library wakes about every 1.6 ms
-  (about 610 wakeups a second, read from multiCMD's source, not measured: a sleep that doubles from 1e-7 s while it is under 1 ms,
-  so it settles at 1.6384 ms) to look at it, for as long as the command runs. A copy of a large file keeps a thread waking that often for that long. Nothing is wrong with a result; it is a cost the user
-  asked to keep small ("as light and as fast as possible").
-- **Why:** the poll is inside multiCMD, a library of the user's own (a repo of its own): the fix belongs at the source, a wait
-  on the process's end instead of a poll, and not in a workaround here.
-- **Revisit when:** the round after 0.55.9: the fix at the source in multiCMD, measured first on the daemon's own copy walks.
+- **Kind:** known limitation.
+- **What the operator sees:** while a command the daemon runs (a cp or an rm) is under a second old, the multiCMD library
+  (1.80) wakes the thread that watches it about every 1.6 ms, as 1.51 did for a command's whole life: about 590 wakeups a
+  second, and about 1.25 times 1.51's CPU for that second (multiCMD's own measurement, against 1.79, whose steps are 1.51's;
+  run here, about 1.4 times: 4.1 against 2.9 ms), where 1.51 costs about 5 ms of CPU a second of a command's life (measured
+  for round 0.56's spec). Past that second it waits a 600th of the command's age between its looks, at most 0.1 s: about 138
+  wakeups a second at 3 to 6 s, 27 at 20 s, about 10 once it has run a minute (multiCMD's measurements). So a long copy costs
+  a fraction of what it did: over a `sleep` of 50 s, 2,940 wakeups and 26 ms of CPU on 1.80 against 29,552 and 126 ms on
+  1.51 (run here). Nothing is wrong with a result; it is a cost the user asked to keep small ("as light and as fast as
+  possible").
+- **Why:** 1.80 keeps the old steps for a command's first second so that a short command returns as fast as before, the
+  user's condition for the change (2026-12-09: "2ms to 100ms for short commands is not acceptable. but 60s to 60.1s is
+  fine."). A wait on the process's end (a pidfd), which would wake nothing there, is not in 1.80, and nothing in it can be
+  set: the fix belongs at the source, in multiCMD, not in a workaround here.
+- **Revisit when:** a multiCMD release wakes less in a command's first seconds; the floor then moves to it.
+- **Approved:** chief's decision, 2026-12-13 (Q80 (a)), reversed by "keep reverberator's multiCMD floor at 1.51 and the
+  polling entry deferred".
 
 ### The scan's repairs still move or remove folder names behind a mergerfs pool
 

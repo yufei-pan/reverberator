@@ -1401,7 +1401,8 @@ MANIFEST_BATCH_SIZE = 10000
 PARTIAL_COPY_SUFFIX = '.reverberator-partial'
 # how long a failed backup waits for its stopped copies before it gives up on them
 COPY_STOP_WAIT_SECONDS = 60
-# a stopping daemon waits less: a stopped command is killed within about a second ( multiCMD sends SIGKILL a second after SIGTERM )
+# a stopping daemon waits less: a stopped command is killed within about a second ( multiCMD 1.80 sees a stop at once and sends the
+# command's process group SIGKILL a second after SIGTERM: one that ignores SIGINT and SIGTERM ended 1.01 s after its stop )
 COPY_STOP_GRACE_SECONDS = 2
 # a restore puts its copies in place every RESTORE_COPY_BATCH of them, so a whole job's are never all waiting at once, and then
 # looks at its folder's filesystem and its pool's list (restore_look()): a folder moved, a list that cannot be read, or a place of a
@@ -12404,8 +12405,9 @@ def stop_copies(mcae:multiCMD.AsyncExecutor, pending:list, version_path:str, dis
 	Running commands are killed and waited for, as a retry removes the uncommitted version_path they write into: for
 	COPY_STOP_WAIT_SECONDS at most, COPY_STOP_GRACE_SECONDS once the daemon is stopping. The ones still running then are
 	named in an error line, with the seconds waited, and no longer waited for (a restore's logger writes nowhere, so its stop says
-	none). Each was signalled (multiCMD sends a stopped command SIGINT, then SIGTERM, then SIGKILL after a second, read from its
-	source, not run), so a cp stuck in uninterruptible I/O dies as soon as that I/O returns; no partial file is expected to be left:
+	none). Each was signalled (multiCMD 1.80 wakes a stopped command's wait at once and sends its process group SIGINT, then SIGTERM,
+	then SIGKILL after a second, read from its source and run: one that ignores the first two ended 1.01 s after its stop), so a cp
+	stuck in uninterruptible I/O dies as soon as that I/O returns; no partial file is expected to be left:
 	discard_copies() has unlinked its temporary name, and what it still writes goes into the unlinked file.
 	With discard False, pending is only emptied: for a version_path that is never committed now, whose partial files go
 	with it when it is removed (an orphan the job's next vault scan removes). discard_path is the path discard_copies() keeps to,

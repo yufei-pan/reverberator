@@ -9,7 +9,8 @@ fails when the trim is lost through the start's commit (V0), in the measured pro
 It bounds the growth of each later batch only coarsely (more than about 280 kB a batch from the highest trimmed run, about 430 kB from
 the lowest: 5.5 to 8.4 MB over its 20), and cannot tell a trim lost only after the later commits: the burst's batches (100 files) free about 2 MB each, and what one freed the next reuses, so a
 daemon that keeps its trim after V0 and loses it after every later commit ends inside the trimmed runs' spread (11 MB over the runs of round 0.55.9's final wave). A unit pin
-counts the calls instead: test_every_commit_of_a_job_gives_back_what_it_freed.
+counts the calls instead: test_every_commit_of_a_job_gives_back_what_it_freed. Another unit pin bounds what a command the daemon runs
+costs while it runs: the wakeups of the thread multiCMD watches it from (round 0.56's spec section 21).
 '''
 import json
 import os
@@ -59,6 +60,14 @@ WAVE_SECONDS = 60
 # isolated runs' lowest stubbed figure less their highest trimmed one, and 10,604 kB at the least in a whole-suite run's own pair (44,208 and
 # 54,812 kB); across the whole spread under load the margin is the 2,892 kB above
 BURST_ANON_LIMIT_KB = 47616
+# the multiCMD the daemon runs on wakes a running command's thread at most this often a second once the command has run a while (round
+# 0.56's spec section 21): 1.51 about 590 times a second for as long as the command runs (587 to 598 in each of a `sleep`'s first 50
+# seconds); 1.80 waits a 600th of the command's age between its looks past its first second, at most 0.1 s, so 15 a second from 40 s
+# of age (measured in the test container, one second at a time: 15 in each from 38 s to 42 s, 13 from 44 s to 48 s, 12 from 48 s to 50 s)
+WAKE_LIMIT_PER_SECOND = 15
+# the window measured, past those 40 s: on 1.80 about 13 a second, 600 ln(48 / 45) / 3 (39 wakeups in 3.00 s in the container)
+WAKE_FROM_SECONDS = 45
+WAKE_WINDOW_SECONDS = 3
 
 
 def make_tree(root):
@@ -128,10 +137,43 @@ def anon_kb(pid):
 	return int(fields['RssAnon'][0]) + int(fields['VmSwap'][0])
 
 
+def voluntary_switches(tid):
+	'''The voluntary context switches of this process's thread tid so far: one each time it waited, so its wakeups.'''
+	with open(f'/proc/self/task/{tid}/status', encoding='utf-8') as f:
+		for line in f:
+			if line.startswith('voluntary_ctxt_switches:'):
+				return int(line.split()[1])
+	raise AssertionError(f'thread {tid}: no voluntary_ctxt_switches line in its status')
+
+
 @pytest.mark.unit
 def test_the_trim_is_there():
 	# the gate below would pass on a libc without malloc_trim for the wrong reason
 	assert rv.LIBC_MALLOC_TRIM is not None
+
+
+@pytest.mark.unit
+def test_the_multicmd_it_runs_on_wakes_a_running_commands_thread_at_most_15_times_a_second():
+	# pin: passes on multiCMD 1.80 with or without round 0.56's Task 23 (no code of reverberator's is in it); fails on 1.51 (about 590
+	# a second). Runs about 48 s: one `sleep` under an AsyncExecutor, as the daemon runs its copies, the wakeups of the thread that
+	# watches it (its voluntary context switches, as spec section 21's measurement counted them) counted from WAKE_FROM_SECONDS of
+	# its age for WAKE_WINDOW_SECONDS, then the command stopped
+	executor = rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(1), quiet=True)
+	task = executor.run_command(['sleep', str(WAKE_FROM_SECONDS + WAKE_WINDOW_SECONDS + 60)])
+	try:
+		wait_until(lambda: task.thread is not None and task.thread.native_id is not None, message='the command never got its thread')
+		thread, started = task.thread.native_id, time.monotonic()
+		time.sleep(WAKE_FROM_SECONDS - (time.monotonic() - started))
+		first, at = voluntary_switches(thread), time.monotonic()
+		time.sleep(WAKE_WINDOW_SECONDS)
+		woken, seconds = voluntary_switches(thread) - first, time.monotonic() - at
+		assert task.is_alive(), 'the command ended before its measurement did'
+	finally:
+		executor.stop(timeout=10)
+	measured = f'multiCMD {rv.multiCMD.__version__}: {woken} wakeups of the command\'s thread in {seconds:.2f} s from {WAKE_FROM_SECONDS} s of its age'
+	# none counted would mean the count never reached the thread that watches the command
+	assert woken > 0, measured
+	assert woken / seconds <= WAKE_LIMIT_PER_SECOND, measured
 
 
 @pytest.mark.unit

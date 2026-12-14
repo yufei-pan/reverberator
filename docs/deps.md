@@ -166,7 +166,11 @@ called by the watcher's own thread only; `fileno()`, for the daemon's own FIONRE
 
 ## multicmd
 
-Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=1.51`; run on 1.51.
+Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=1.80`; run on 1.80. Why that floor: 1.80
+is the first release whose watch of a running command wakes less as the command runs (below), where 1.51 and 1.79 wake about
+590 times a second for its whole life; the pin
+`test_the_multicmd_it_runs_on_wakes_a_running_commands_thread_at_most_15_times_a_second` (tests/test_footprint.py) fails on
+1.51. No runtime check: the declared version is the minimum it needs.
 
 **What we use.**
 - `run_command()`: one command, waited for, giving its exit code or its task: `rm -rf` of a folder in staging or of a
@@ -180,21 +184,27 @@ Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=
 - `pretty_format_table()`, for debug lines only.
 
 **Quirks and pitfalls.**
-- A running command is polled with a sleep that doubles from 100 ns to about 1.6 ms, so it costs some 600 wakeups a
-  second for as long as it runs: in a thread of its own under `AsyncExecutor` (or among several run at once), and in the
-  caller's thread for a single `run_command()`. Two more threads read its stdout and stderr a byte at a time into lists
-  of lines (UTF-8, backslashreplace), kept in memory with its task until the executor's `cleanup()`.
-- `timeout` is an inactivity timeout (no new line of output for that many seconds), not a bound on the run, and 0, the
-  default, turns it off: `cp` and `rm` print nothing while they work, so they run with none, and `df`, `lsblk` and
-  `sysctl` get one. A command timed out or stopped gets SIGINT, then SIGTERM 10 ms later, then SIGKILL a second after
-  that; a timeout's exit code is 124.
-- A command it cannot find exits 127, and any other error running it -1; each prints a line on stderr even with `quiet`,
-  and the second also prints its error's text on stdout.
+- A running command is watched from a thread (one of its own under `AsyncExecutor`, or among several run at once; the
+  caller's for a single `run_command()`), which looks at it on a step that grows with the command's age: the old poll's (a
+  sleep doubling from 100 ns to about 1.6 ms) for its first second, then a 600th of its age, at most 0.1 s. A stop, and the
+  end of each output stream, wake it at once. multiCMD's own measurements of 1.80, as reported to this repo (not run here):
+  about 590 wakeups a second while a command is under 1 s old, as on 1.79, about 138 at 3 to 6 s, 27 at 20 s, about 10 once
+  it has run a minute; about 1.25 times 1.79's CPU in a command's first second; a short command returns as fast as on 1.79.
+  Run here, in the test container, against 1.51: about 600 wakeups a second in the first second on both (medians of 25
+  runs), on 1.80 then 15 a second at 40 s of age and 12 at 50 s (1.51 about 590 throughout); the first second's CPU 4.1 ms
+  against 2.9 ms (medians, each run between about 2 and 6 ms); a `true` returns in 0.20 against 0.18 ms run alone and in
+  0.33 against 0.30 ms under an `AsyncExecutor` (medians of 300). The first seconds' wakeups are a known limitation
+  (docs/limitations.md). Two more threads read its stdout and stderr, up to 64 KiB at a time, into lists of lines (UTF-8,
+  backslashreplace), kept in memory with its task until the executor's `cleanup()`.
+- `timeout` is an inactivity timeout (no output at all for that many seconds), not a bound on the run, and 0, the default,
+  turns it off: `cp` and `rm` print nothing while they work, so they run with none, and `df`, `lsblk` and `sysctl` get one.
+  A command timed out or stopped is signalled with everything it started (its process group): SIGINT, then SIGTERM and
+  SIGCONT 10 ms later, then SIGKILL a second after that if any of it is left (run on 1.80: a command that ignores SIGINT
+  and SIGTERM ended 1.01 s after its stop); a timeout's exit code is 124.
+- A command it cannot find exits 127, one it cannot execute 126, and any other error running it -1, with the error in the
+  task's stderr; with `quiet` none of them prints anything.
 - stdin is /dev/null. No command gets `sudo` unless asked (`use_sudo` is off by default): the daemon spells its one `sudo`
   itself.
-- It declares PyPI's `argparse` (1.4.0, a backport from 2015) as a dependency, as tsvz does: harmless while the standard
-  library comes before site-packages on `sys.path`, as in a normal install; a `PYTHONPATH` that puts site-packages first
-  loads the backport in place of the standard library's.
 
 ## tee-logger
 
@@ -256,3 +266,6 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
 - With `strict=False`, a file it cannot create is logged at error level and the append returns without writing or
   raising: the change list's flush that follows (`fsync_path()` in `prepare_change_list()`) then fails, so no version
   commits without its list, while a journal row is lost with that line.
+- It declares PyPI's `argparse` (1.4.0, a backport from 2015) as a dependency (multiCMD 1.51 did too; 1.80 declares
+  none): harmless while the standard library comes before site-packages on `sys.path`, as in a normal install; a
+  `PYTHONPATH` that puts site-packages first loads the backport in place of the standard library's.
