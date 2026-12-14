@@ -2102,11 +2102,13 @@ def test_a_pool_branch_gone_while_a_skeleton_is_walked_keeps_the_folder_times_ve
 
 @pytest.mark.unit
 def test_a_pool_branch_gone_as_a_skeleton_in_staging_is_judged_fails_the_scan_and_renames_nothing(r_job, fake_pool, monkeypatch):
-	# a hand-over cut between its second and third renames leaves the tree under the new name and the skeleton in staging, which the scan renames
-	# into the version's place when nothing shows there: an absence through the pool, and the rename an act on it. A disk that goes as the scan looks
-	# hides what it holds (the version's folder, which only it shows), and the scan has made its guard by then. The guard is checked before the
-	# rename: PoolNotReady, the skeleton in staging and no folder at the version's place. Fails on f88b07b: the skeleton is renamed in (and the scan
-	# fails after it, at its whole read)
+	# a hand-over cut between its second and third renames leaves the tree under the new name and the skeleton in staging, each disk's part of it
+	# in that disk's own staging, which the scan renames into the version's place on that disk while the new version stands with no change list:
+	# an absence through the pool, and each rename an act on it. A disk that goes as the scan looks hides what it holds (the new version's list,
+	# were it on that disk), and the scan has made its guard by then. The guard is checked before each part's rename: PoolNotReady, the skeleton
+	# in staging and no folder at the version's place. FakePool's writes land in the job vault's own folder, the pool's view, so the cut's parts
+	# are put on the disks' staging by hand, as a real pool keeps each part on the disk it was made on. Fails on f88b07b: the skeleton is renamed
+	# in (and the scan fails after it, at its whole read)
 	branches = pool_vault(r_job, fake_pool, ['a', 'b', 'c'])
 	base(r_job)
 	v0 = committed_versions(r_job)[-1]
@@ -2122,6 +2124,13 @@ def test_a_pool_branch_gone_as_a_skeleton_in_staging_is_judged_fails_the_scan_an
 			backup_events(r_job, [(False, 'modify', 'd/inner.txt', None)], **KEPT)
 	skeleton = os.path.join(r_job.job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + os.path.basename(v0))
 	assert os.path.isdir(skeleton) and not os.path.lexists(v0), 'the cut state: the tree is under its new name, and its skeleton is in staging'
+	# disk c holds the skeleton's link of the folder, disk a the others, b none
+	names = sorted(os.listdir(skeleton))
+	assert 'd' in names
+	part, in_version = os.path.relpath(skeleton, r_job.vault), os.path.relpath(v0, r_job.vault)
+	held = {branches[0]: [name for name in names if name != 'd'], branches[2]: ['d']}
+	skeleton_on_the_disks(skeleton, r_job.vault, held)
+	disks = [snapshot_tree(disk) for disk in branches]
 	real_lstat, dropped = os.lstat, []
 	def lstat(path, *args, **kwargs):
 		if os.fspath(path) == v0 and not dropped:
@@ -2134,9 +2143,18 @@ def test_a_pool_branch_gone_as_a_skeleton_in_staging_is_judged_fails_the_scan_an
 			rv.get_vault_info(r_job.job_vault)
 	assert dropped
 	assert os.path.isdir(skeleton) and not os.path.lexists(v0), 'the skeleton was renamed in on a view with a disk gone'
-	# c is back: the scan finishes the rename, and the batch rolls the tree forward with both versions exact
+	assert [snapshot_tree(disk) for disk in branches] == disks, 'a part of the skeleton was renamed in on a view with a disk gone'
+	# c is back: the scan's repair renames each part in on its own disk (carried to the pool's view), and the batch rolls the tree forward
+	# with both versions exact
+	texts = {name: os.readlink(os.path.join(skeleton, name)) for name in names}
 	fake_pool.mount(branches[2])
+	on_disks, _ = recording_renames(monkeypatch, r_job.vault, branches, through=True)
 	roll_forward(r_job)
+	assert on_disks == [(os.path.join(disk, part), os.path.join(disk, in_version)) for disk in held]
+	for disk, links in held.items():
+		assert sorted(os.listdir(os.path.join(disk, in_version))) == links
+		assert [os.readlink(os.path.join(disk, in_version, name)) for name in links] == [texts[name] for name in links]
+	assert not any(os.path.lexists(os.path.join(disk, part)) for disk in branches) and not os.path.lexists(os.path.join(branches[1], in_version))
 	versions = committed_versions(r_job)
 	assert read_bytes(os.path.join(versions[0], 'd', 'inner.txt')) == b'i0'
 	assert read_bytes(os.path.join(versions[-1], 'd', 'inner.txt')) == b'i1'
@@ -2162,6 +2180,93 @@ def a_skeleton_cut_between_two_disks(tmp_path, fake_pool) -> tuple:
 		os.makedirs(folder)
 		os.symlink(rv.forward_text(name, new), os.path.join(folder, name))
 	return job_vault, a, b
+
+
+def a_skeleton_cut_at_the_tree_rename(tmp_path, fake_pool) -> tuple:
+	"""
+	A hand-over cut at its rename of the tree (spec section 5's step 3), which reached disk a and not disk b: a's part of the tree ('g') is
+	under the new version's name (SKELETON_NEW), b's ('d/f') still under the version before's (SKELETON_OLD), and each disk's part of the
+	skeleton is in that disk's own staging, a's of 'g' and b's of 'd', as a real pool keeps each part on the disk it was made on. The new
+	version has no change list. The repair's finish_tree_rename() gives b's part the new name, which leaves the tree under the new name on
+	both disks and the old name vacated on both. The pool's view (job_vault; FakePool has no union) shows a place while a disk holds a part
+	of it, each an empty folder: the version before (from b), the new version (from a) and the skeleton (from both). Returns (job_vault,
+	disk a, disk b).
+	"""
+	old, new = SKELETON_OLD, SKELETON_NEW
+	job_vault = str(tmp_path / 'vault')
+	part = os.path.join(rv.STAGING_NAME, rv.SKELETON_PREFIX + old)
+	for folder in (old, new, part):
+		os.makedirs(os.path.join(job_vault, folder))
+	a, b = fake_pool.add(job_vault, ['a', 'b'])
+	put_text(os.path.join(a, new), 'g', 'g')
+	put_text(os.path.join(b, old), 'd/f', 'd/f')
+	for disk, name in ((a, 'g'), (b, 'd')):
+		os.makedirs(os.path.join(disk, part))
+		os.symlink(rv.forward_text(name, new), os.path.join(disk, part, name))
+	return job_vault, a, b
+
+
+class ThroughThePool(AssertionError):
+	'''A rename through the fake pool's view, which recording_renames() refuses to pass on.'''
+
+
+def recording_renames(monkeypatch, pool, disks, through=False) -> tuple:
+	"""
+	os.rename recorded from now on, wrapping the function current here: (the renames on disks, those through the fake pool mounted at
+	pool), each as (source, dest) under its folder's real path. FakePool has no union: what is written through the pool lands in the
+	folder at pool alone, the pool's view. So a rename on a disk runs and is carried to the view, as a pool shows a place while any disk
+	holds a part of it: the destination's place is made in the view, an empty folder, when it is missing there; and once no disk holds
+	the source's place, the view's is renamed onto the destination's where that is an empty folder, its times kept, or else removed. A
+	rename through the pool runs when through is true; otherwise it would move the view alone and no disk's part, so it is recorded, not
+	passed on, and raises ThroughThePool. Any other rename runs, unrecorded.
+	"""
+	real, on_disks, through_pool = os.rename, [], []
+	pool = os.path.realpath(pool)
+	def place(path):
+		path = os.fsdecode(path)
+		return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+	def rel_on_a_disk(path):
+		return next((os.path.relpath(path, disk) for disk in disks if path.startswith(disk + '/')), None)
+	def rename(source, dest, *args, **kwargs):
+		at, to = place(source), place(dest)
+		if any(path == pool or path.startswith(pool + '/') for path in (at, to)):
+			through_pool.append((at, to))
+			if not through:
+				raise ThroughThePool(f'a rename through the pool: {at} -> {to}')
+			return real(source, dest, *args, **kwargs)
+		gone, made = rel_on_a_disk(at), rel_on_a_disk(to)
+		real(source, dest, *args, **kwargs)
+		if gone is None and made is None:
+			return
+		on_disks.append((at, to))
+		if made is not None and not os.path.lexists(os.path.join(pool, made)):
+			os.mkdir(os.path.join(pool, made))
+		if gone is not None and os.path.lexists(os.path.join(pool, gone)) and not any(os.path.lexists(os.path.join(disk, gone)) for disk in disks):
+			view, onto = os.path.join(pool, gone), None if made is None else os.path.join(pool, made)
+			if onto is not None and os.path.isdir(onto) and not os.path.islink(onto) and not os.listdir(onto):
+				st = os.lstat(view)
+				real(view, onto)
+				os.utime(onto, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
+			elif os.path.isdir(view) and not os.path.islink(view):
+				shutil.rmtree(view)
+			else:
+				os.unlink(view)
+	monkeypatch.setattr(os, 'rename', rename)
+	return on_disks, through_pool
+
+
+def skeleton_on_the_disks(skeleton, pool, held) -> None:
+	'''
+	The skeleton the fake pool's view holds at skeleton (in staging, where a cut hand-over left it) put on the disks' own staging, as a
+	real pool keeps each part on the disk it was made on: held is {disk: the top-level names whose links that disk's part holds}, each
+	link with the view's text, and each part with the view's times.
+	'''
+	rel, st = os.path.relpath(skeleton, pool), os.lstat(skeleton)
+	for disk, names in held.items():
+		os.makedirs(os.path.join(disk, rel))
+		for name in names:
+			os.symlink(os.readlink(os.path.join(skeleton, name)), os.path.join(disk, rel, name))
+		os.utime(os.path.join(disk, rel), ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
 
 
 @pytest.mark.unit
@@ -2213,14 +2318,13 @@ def test_a_failed_look_at_a_skeletons_part_fails_the_repair_and_renames_nothing(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('failing', [1, 2], ids=['first look', 'second look'])
-def test_a_failed_look_at_the_version_through_the_pool_fails_the_repair_and_renames_nothing(tmp_path, fake_pool, monkeypatch, failing):
-	# FAILS: on 587ca8f, DID NOT RAISE, both cases: the repair's looks at the version's name through the pool (os.path.lexists()) read any
-	# error as a name free, so the skeleton in staging was renamed onto it through the pool, with no look at each disk, and every disk was
-	# flushed. A look that fails is no absence: here EIO (a failing disk), and the repair raises it, with nothing renamed and no flush. Each
-	# case fails one look alone, the one before finish_tree_rename() or the one after it (which renames nothing here: a holds the
-	# skeleton's part, b no V1), so either look made lenient again fails its own case (an EIO on every look would let the strict one hide
-	# the other)
+def test_a_failed_look_at_the_version_through_the_pool_fails_the_repair_and_renames_nothing(tmp_path, fake_pool, monkeypatch):
+	# FAILS: on 587ca8f, DID NOT RAISE: the repair's look at the version's name through the pool (os.path.lexists()) read any error as a
+	# name free, so the skeleton in staging was renamed onto it through the pool, with no look at each disk, and every disk was flushed. A
+	# look that fails is no absence: here EIO (a failing disk), and the repair raises it, with nothing renamed and no flush. The look is
+	# the one before finish_tree_rename(), which a name taken for free passes over; 0.55.9's second look, after it, went with its rename
+	# through the pool (round 0.56, spec section 10), and this test's case of it with them
+	failing = 1
 	job_vault, a, b = a_skeleton_cut_between_two_disks(tmp_path, fake_pool)
 	disks = snapshot_tree(a), snapshot_tree(b)
 	version, skeleton = os.path.join(job_vault, SKELETON_OLD), os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + SKELETON_OLD)
@@ -2244,6 +2348,61 @@ def test_a_failed_look_at_the_version_through_the_pool_fails_the_repair_and_rena
 	assert len(looked) == failing and raised.value.errno == errno.EIO
 	assert os.path.isdir(skeleton) and os.path.isdir(version) and not os.listdir(version)
 	assert (snapshot_tree(a), snapshot_tree(b)) == disks and not flushes
+
+
+@pytest.mark.unit
+def test_after_a_cut_at_the_tree_rename_the_skeleton_goes_in_per_disk(tmp_path, fake_pool, monkeypatch):
+	# FAILS (read): with a recording os.rename, finish_tree_rename() renames b's part of the tree on b, then each disk holding a part of
+	# the skeleton renames it onto the vacated name on its own disk, and no os.rename goes through the pool onto that name. 0.55.9 looked at
+	# the name through the pool again after finish_tree_rename(), found it free, and renamed the skeleton onto it through the pool: on a
+	# real pool, once the kernel had looked into the version, a rename onto a name a disk's rename vacated behind the pool, which can
+	# abort mergerfs 2.42.0 (spec section 10). The state is a_skeleton_cut_at_the_tree_rename()'s. The stand-in is reached (the renames on
+	# the disks are recorded, more than none): FakePool has no union, so a rename of a pool path would move the view's empty folder alone,
+	# and the stand-in records it, does not pass it on, and raises
+	old, new = SKELETON_OLD, SKELETON_NEW
+	job_vault, a, b = a_skeleton_cut_at_the_tree_rename(tmp_path, fake_pool)
+	part = os.path.join(rv.STAGING_NAME, rv.SKELETON_PREFIX + old)
+	flushes = []
+	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: flushes.append(1) or [])
+	on_disks, through = recording_renames(monkeypatch, job_vault, (a, b))
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+	finally:
+		manifest.close()
+	assert through == []
+	assert on_disks == [(os.path.join(b, old), os.path.join(b, new)), (os.path.join(a, part), os.path.join(a, old)), (os.path.join(b, part), os.path.join(b, old))]
+	assert [os.readlink(os.path.join(disk, old, name)) for disk, name in ((a, 'g'), (b, 'd'))] == [rv.forward_text('g', new), rv.forward_text('d', new)]
+	assert not os.path.lexists(os.path.join(a, part)) and not os.path.lexists(os.path.join(b, part))
+	assert os.path.isfile(os.path.join(a, new, 'g')) and os.path.isfile(os.path.join(b, new, 'd', 'f'))
+	# the tree's rename flushed before the skeleton's, then the skeleton's
+	assert flushes == [1, 1]
+
+
+@pytest.mark.unit
+def test_a_stale_skeleton_beside_a_committed_version_is_left_for_empty_staging(tmp_path, fake_pool):
+	# FAILS (read): 0.55.9 renamed it into the vacated name. The state of a_skeleton_cut_at_the_tree_rename() with the tree's rename
+	# finished on b too, so the version before's name is vacated on both disks and free through the pool, and the new version's change
+	# list in the job vault (a file named as change_list_names() reads: <new version folder>--1_B-1_ino.modified_contents.nsv): the new
+	# version is committed, so the skeleton in staging is a stale one (not reached in normal flows). 0.55.9's rename onto a free name
+	# asked nothing of the new version, and made an orphan version folder beside the committed one; now nothing is renamed, and the
+	# skeleton is still in staging after the repair, for empty_staging(). (With b's tree still under the old name 0.55.9 renamed nothing
+	# either: handed_over_to() answers None, so the tree's repair leaves the name standing)
+	old, new = SKELETON_OLD, SKELETON_NEW
+	job_vault, a, b = a_skeleton_cut_at_the_tree_rename(tmp_path, fake_pool)
+	os.rename(os.path.join(b, old), os.path.join(b, new))
+	os.rmdir(os.path.join(job_vault, old))
+	listed = new + '--1_B-1_ino.modified_contents.nsv'
+	assert rv.change_list_names(listed, new)
+	open(os.path.join(job_vault, listed), 'x').close()
+	disks = snapshot_tree(a), snapshot_tree(b)
+	manifest = rv.VaultManifest(job_vault)
+	try:
+		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+	finally:
+		manifest.close()
+	assert os.path.isdir(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + old)) and not os.path.lexists(os.path.join(job_vault, old)), 'the skeleton was renamed into the vacated name'
+	assert (snapshot_tree(a), snapshot_tree(b)) == disks
 
 
 @pytest.mark.unit

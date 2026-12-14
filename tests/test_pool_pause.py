@@ -13,7 +13,7 @@ from tests.crash_batches import backup_events, put_text
 from tests.harness import (write_scan_leftover, change_list_of, committed_versions, create_job, latest_version, run_backup, seed_monitor, wait_for_committed_count,
 	wait_until, write_fstab, write_incomplete_version, write_rule)
 from tests.test_pool_writer import needs_mergerfs, real_pool
-from tests.test_vault_units import KEPT, base, lists_of, modify_big, no_exchange, pool_vault, roll_forward, tree_of, vault_wrong
+from tests.test_vault_units import KEPT, base, lists_of, modify_big, no_exchange, pool_vault, recording_renames, roll_forward, skeleton_on_the_disks, tree_of, vault_wrong
 from tests.vault_oracle import snapshot_tree
 
 
@@ -2365,7 +2365,14 @@ def test_a_disk_turning_read_only_after_the_tree_rename_fails_the_second_flush(j
 	assert [name for name in os.listdir(rv.staging_path(job.job_vault)) if name.startswith(rv.SKELETON_PREFIX)]
 	assert branches[1] in fake_pool.statvfs_reads
 	fake_pool.set_read_only(branches[1], False)
+	# FakePool's writes land in the pool's view alone, and the scan renames each disk's part of the skeleton on that disk (spec section 10):
+	# the parts go on the disks' own staging, as a real pool keeps them, and those renames are carried to the view
+	[skeleton] = [os.path.join(rv.staging_path(job.job_vault), name) for name in os.listdir(rv.staging_path(job.job_vault)) if name.startswith(rv.SKELETON_PREFIX)]
+	names = sorted(os.listdir(skeleton))
+	skeleton_on_the_disks(skeleton, job.vault, {branches[0]: names[:1], branches[1]: names[1:]})
+	on_disks, _ = recording_renames(monkeypatch, job.vault, branches, through=True)
 	roll_forward(job)
+	assert len(on_disks) == 2
 	assert committed_versions(job)[:-1] == before and len(committed_versions(job)) == len(before) + 1
 	assert not [name for name in os.listdir(rv.staging_path(job.job_vault)) if name.startswith(rv.SKELETON_PREFIX)]
 	assert vault_wrong(job, expected) == []

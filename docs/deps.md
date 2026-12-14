@@ -110,7 +110,11 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   through the pool, renamed there to a name used once, which nothing names again (`once_only_name()`, a whole uuid:
   `empty_staging()` for each leftover, `prune_version()` for the version it prunes). The scan's repairs after a cut still move
   or remove names behind the pool (docs/limitations.md, "The scan's repairs still move or remove folder names behind a
-  mergerfs pool").
+  mergerfs pool"). From round 0.56 the skeleton a cut hand-over left in staging is renamed in on each disk
+  (`finish_skeleton_rename()`), as the part of the tree a cut left under the old name gets the new one on its disk
+  (`finish_tree_rename()`): 0.55.9 renamed the skeleton through the pool where the name showed free, which after the tree's
+  repair is a rename onto a name a disk's rename has just vacated, the abort's shape once the kernel had looked into the
+  version (spec §10; whether 2.42.0 aborts there is the test VM's to show, by a sweep of that cut with an outside look).
 - Without the forget command (a mergerfs before it), a power cut can leave a wrong folder time (docs/limitations.md, "A mergerfs
   with no forget command"); during an `rm -rf` through it, an lstat in that folder can answer EBADF ("mergerfs answers EBADF to a
   lstat during an rm").

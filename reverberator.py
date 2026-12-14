@@ -9774,11 +9774,14 @@ def handed_over_to(job_vault:str, name:str) -> 'str | None':
 
 def finish_skeleton_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	'''
-	The rename of a hand-over's skeleton to the version in folder name may be on one disk and not on another, as each comes back from a
-	cut at its own last checkpoint: name then stands through the pool, from a disk that got it, while the skeleton's part on another disk
-	waits in staging, which would take it, and with it every top-level entry of the version that part held. So while the new version
-	stands with no change list (handed_over_to()), each disk holding a part in staging has it renamed in there, directly on the disk, where
-	name holds nothing or an empty folder. Nothing there is the usual cut: the tree's rename reached that disk, and the new version keeps
+	A hand-over's skeleton still in staging, whole or in part, after a cut between the tree's rename and its own, as each disk comes back
+	from a cut at its own last checkpoint: the version in folder name is then free on every disk, or stands through the pool from a disk
+	that got the skeleton's rename, while the skeleton's part on another disk waits in staging, which would take it, and with it every
+	top-level entry of the version that part held. So while the new version stands with no change list (handed_over_to()), each disk
+	holding a part in staging has it renamed in there, directly on the disk, where name holds nothing or an empty folder; with no such new
+	version (none, or one with its list, beside which a skeleton is stale) nothing is renamed, and staging takes the skeleton. Never
+	through the pool: a rename there onto a name a disk's rename vacated (finish_tree_rename()), once the kernel had looked into the
+	version, can abort mergerfs 2.42.0 (read from its source: docs/deps.md). Nothing there is the usual cut: the tree's rename reached that disk, and the new version keeps
 	there what the tree had. An empty folder is a part of the tree whose rename missed that disk, which finish_tree_rename() leaves as it
 	cannot tell it from an empty part of a skeleton renamed in, and the part still in staging beside it says it is the tree's: the part takes
 	its place, so the new version has no folder on that disk, which held none of its entries; they show from the other disks. A part beside
@@ -9811,19 +9814,25 @@ def finish_skeleton_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 
 def repair_pool_vault(job_vault:str, manifest:'VaultManifest', guard:PoolGuard) -> None:
 	'''
-	What a cut between two renames left, before the vault is read, as a version then has a list and no folder (spec section 5):
-	- a hand-over's tree still under its old name on a disk gets its new name there (finish_tree_rename()), and every disk is flushed;
-	- a hand-over's skeleton in staging, whose version's name is free, is renamed in: the tree is already under the new version's name;
-	- where the version's name stands, the skeleton's rename may be on one disk and not on another: while the new version stands with no list,
-	  each disk's part still in staging is renamed in on its disk (finish_skeleton_rename()).
-	A list with no folder there is a prune's. Anything else in staging goes as usual, a skeleton among it whose version stands while the new version is not there or has its list (a hand-over
-	cut before its tree's rename, a stale skeleton beside a committed version). Then, when anything was renamed, every disk is flushed. Run
-	again it changes nothing. A look at the version's name that fails is no absence (kind_at()): it raises, as a name taken for free has
-	the skeleton renamed onto it through the pool, with no look at each disk.
+	What a cut between two renames left, before the vault is read, as a version then has a list and no folder (spec section 5), for each
+	hand-over's skeleton in staging:
+	- where the version's name stands, a hand-over's tree still under it on a disk gets the new version's name there (finish_tree_rename()),
+	  and every disk is flushed;
+	- then, while the new version stands with no list, each disk's part of the skeleton still in staging is renamed in on that disk, where
+	  the version's name holds nothing or an empty folder (finish_skeleton_rename()): the name free on every disk, as the tree's rename left
+	  it, or standing through the pool from a disk the skeleton's own rename reached. Never through the pool: on a disk where
+	  finish_tree_rename() has just vacated the name, a rename through the pool onto it, once the kernel had looked into the version, can
+	  abort mergerfs 2.42.0 (read from its source: docs/deps.md, spec section 10).
+	A list with no folder there is a prune's. Anything else in staging goes as usual, a skeleton among it whose new version is not there
+	or has its list (a hand-over cut before its tree's rename; a stale skeleton beside a committed version, whose version's name may be
+	free: it is not renamed in, which would make an orphan version folder beside the committed one). Then, when anything was renamed,
+	every disk is flushed. Run again it changes nothing. A look at the version's name that fails is no absence (kind_at()): it raises, as
+	a name taken for free passes over finish_tree_rename(), and a disk's part of the tree left under it would read as the version's.
 	Each rename is judged by a listing through the pool, which a disk that is gone hides what it holds from, and so is checked first (guard.require(), the
 	scan's own guard, made before this runs): PoolNotReady, with nothing renamed after the disk went; a rename a disk got before is a cut's state, which
-	the next scan finishes. Raises OSError, PoolNotReady, or JobFailure when a flush fails. manifest is not read: it gave 0.54's conversion
-	its renames, which round 0.56 removed.
+	the next scan finishes. Raises OSError, PoolNotReady, or JobFailure when a flush fails. manifest is not read (it gave 0.54's conversion
+	its renames, which round 0.56 removed); it stays for this round's VM gate, which runs the tests that call this on 0.55.9, whose
+	repair_pool_vault() reads it.
 	'''
 	staging = staging_path(job_vault)
 	try:
@@ -9833,17 +9842,13 @@ def repair_pool_vault(job_vault:str, manifest:'VaultManifest', guard:PoolGuard) 
 	repaired = False
 	stopped = f'the scan of {job_vault} stops here; the next attempt goes on with it'
 	for name in names:
-		version = os.path.join(job_vault, name.removeprefix(SKELETON_PREFIX))
-		if name.startswith(SKELETON_PREFIX) and kind_at(version) is not None and finish_tree_rename(job_vault, name.removeprefix(SKELETON_PREFIX), guard):
+		if not name.startswith(SKELETON_PREFIX):
+			continue
+		version = name.removeprefix(SKELETON_PREFIX)
+		if kind_at(os.path.join(job_vault, version)) is not None and finish_tree_rename(job_vault, version, guard):
 			flush_or_fail(job_vault, os.path.basename(job_vault), stopped)
-		# looked at again: the tree's rename just made may have freed the name
-		if name.startswith(SKELETON_PREFIX) and kind_at(version) is None:
-			guard.require()
-			st = os.lstat(os.path.join(staging, name))
-			os.rename(os.path.join(staging, name), version)
-			os.utime(version, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
-			repaired = True
-		elif name.startswith(SKELETON_PREFIX) and finish_skeleton_rename(job_vault, name.removeprefix(SKELETON_PREFIX), guard):
+		# on each disk, a free name and an empty folder alike: no rename through the pool lands on a name a disk's rename vacated
+		if finish_skeleton_rename(job_vault, version, guard):
 			repaired = True
 	if repaired:
 		flush_or_fail(job_vault, os.path.basename(job_vault), stopped)

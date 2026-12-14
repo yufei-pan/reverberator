@@ -389,23 +389,32 @@ def flushes(monkeypatch):
 
 
 @pytest.mark.unit
-def test_a_skeleton_in_staging_is_finished(tmp_path, fake_pool, flushes):
-	job_vault, newest = a_vault(str(tmp_path), {'d/f': 'x', 'g': 'y'})
-	fake_pool.add(job_vault, ['a', 'b'])
-	before = read_view(job_vault, V1)
-	rv.hand_over(job_vault, newest, os.path.join(job_vault, V2))
-	# cut between the two renames: the tree under its new name, the skeleton not in
-	skeleton = os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1)
-	os.rename(newest, skeleton)
-	del flushes[:]
+def test_a_skeleton_in_staging_is_finished(split_vault, flushes):
+	# a hand-over cut between its two renames: the tree under V2's name on each disk, V1's name free on both, and each disk's part of the
+	# skeleton still in that disk's own staging (a's of 'g', b's of 'd'), as a real pool keeps each part on the disk it was made on (FakePool's
+	# writes land in the pool's view alone, so the parts are put on the disks by hand; the view shows V2 and the skeleton). Each part is
+	# renamed in on its own disk, never through the pool, with its times
+	job_vault, newest, a, b = split_vault
+	os.rename(newest, os.path.join(job_vault, V2))
+	os.makedirs(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+	on_disk(a, f'{V2}/g', 'y')
+	on_disk(b, f'{V2}/d/f', 'x')
+	skeleton_part(a, 'g')
+	skeleton_part(b, 'd')
 	manifest = rv.VaultManifest(job_vault)
 	try:
 		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
-		assert not os.path.lexists(skeleton)
-		assert read_view(job_vault, V1) == before
+		assert os.readlink(os.path.join(a, V1, 'g')) == rv.forward_text('g', V2)
+		assert os.readlink(os.path.join(b, V1, 'd')) == rv.forward_text('d', V2)
+		assert os.lstat(os.path.join(a, V1)).st_mtime_ns == os.lstat(os.path.join(b, V1)).st_mtime_ns == SKELETON_MTIME
+		assert not os.path.lexists(os.path.join(a, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+		assert not os.path.lexists(os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1))
+		assert os.path.isfile(os.path.join(a, V2, 'g')) and os.path.isfile(os.path.join(b, V2, 'd/f'))
 		assert flushes == [1]
 		# run again it changes nothing
+		disks = snapshot_tree(a), snapshot_tree(b)
 		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		assert (snapshot_tree(a), snapshot_tree(b)) == disks
 		assert flushes == [1]
 	finally:
 		manifest.close()
@@ -1056,8 +1065,19 @@ def judged_rows(job) -> list:
 		return [f'the rows cannot be read: {type(e).__name__}: {e}']
 
 
-def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, retry_fault=None, rows: bool = False) -> list:
-	'''What is wrong after the run (kill, cuts), as lines. Empty means it passed. With rows, the row oracle reads the vault too.'''
+def looked_into(folder: str) -> None:
+	'''An outside look into folder through the pool, as ls -lR makes one: each folder below it listed and each entry's lstat, which makes the kernel look up every name. An entry that fails is passed over, as ls goes on past it.'''
+	for root, folders, files in os.walk(folder):
+		for name in folders + files:
+			with contextlib.suppress(OSError):
+				os.lstat(os.path.join(root, name))
+
+
+def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, retry_fault=None, rows: bool = False, look: str = None) -> list:
+	'''
+	What is wrong after the run (kill, cuts), as lines. Empty means it passed. With rows, the row oracle reads the vault too. With look, a
+	folder name in the job vault, that folder is looked into through the pool once the pool is back, before the retry's scan (looked_into()).
+	'''
 	job = shape.job_paths()
 	lines = []
 	with Pool(shape.root, work, shape.disks, shape.template, shape.mergerfs_options) as pool:
@@ -1073,6 +1093,8 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 		if not cut.killed:
 			lines.append(f'the cut run: {cut.error or "it was not cut"}')
 		pool.power_back()
+		if look is not None:
+			looked_into(os.path.join(job.job_vault, look))
 		flushing = real_flushes()
 		def fault_after(module):
 			flushing(module)
@@ -1423,6 +1445,68 @@ def test_a_skipped_tree_rename_repair_leaves_every_version_exact(request):
 	print(f'the repair would have renamed a tree in {reached} calls of the retry')
 	assert not wrong, f'{len(wrong)} runs wrong with the repair skipped: {wrong[:3]}'
 	assert reached, 'no run reached the state the repair is for: this test pins nothing'
+
+
+def tree_renamed(trace: list) -> tuple:
+	'''(the number of the hand-over's step that renames the tree to the new version's name, the version before's name): the rename of that name at the top before the skeleton's rename onto it.'''
+	skeleton, previous = skeleton_renamed(trace)
+	[number] = [number for number, step in enumerate(trace[:skeleton - 1], 1) if step[0] == 'rename' and len(step) == 3 and step[1] == previous and '/' not in step[2] and version_number(step[2]) is not None]
+	return number, previous
+
+
+def noting_the_tree_rename(folder: str):
+	'''A retry fault: finish_tree_rename() as it is, each call that renamed a tree on a disk putting a line in folder/<pid>, a file of the retry's own process: the run reached the state the repair is for.'''
+	def fault(module):
+		real = module.finish_tree_rename
+		def noted(*args):
+			renamed = real(*args)
+			if renamed:
+				with open(os.path.join(folder, str(os.getpid())), 'a') as f:
+					f.write('renamed\n')
+			return renamed
+		module.finish_tree_rename = noted
+	return fault
+
+
+# the runs of the one cut at the tree's rename with an outside look: mergerfs's abort is thread order inside it, which no test can force, so the
+# same run is made this many times (the figure of the probe d60pool-tree the design named for it, spec section 10)
+TREE_RENAME_RUNS = 400
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_cut_at_the_tree_rename_with_an_outside_look_aborts_nothing(request):
+	# FAILS: on 0.55.9 if the read is right (the abort, spec section 10); if the VM shows no abort there, it is a pin and Q73 is not needed
+	# (Task 24 step 12 decides, and says which). The sweep's own run of the mixed batch on two disks (CutPoints), cut at the hand-over's
+	# rename of the tree with only disk b, the second, losing it: the kill right after that rename, before the flush after it, disk a put
+	# back after the rename and b at the flush before it, so b's part of the version before stays under its old name and a's is under the
+	# new one. Once the pool is mounted again, the version before is looked into through the pool (looked_into(), what ls -lR does), and
+	# then the retry's scan runs. Its repair renames b's part to the new name directly on b (finish_tree_rename()), which leaves mergerfs a
+	# node for the old name the kernel looked into; 0.55.9 then renamed the skeleton onto that name through the pool, which can abort 2.42.0
+	# (docs/deps.md), where round 0.56 renames each disk's part of the skeleton on its own disk. Any exit of mergerfs before its umount is a
+	# wrong run (Pool.broken()), and so is any line of the oracle or the commands, or a stray rm. Every retry must reach the state: the
+	# repair renamed a tree on a disk. Root and mergerfs only: the VM gate runs it
+	shape = built_shape('mixed-2', request)
+	trace, held = steps_of(shape)
+	renamed, previous = tree_renamed(trace)
+	assert trace[renamed - 2][0] == 'flush' and trace[renamed][0] == 'flush', f'the tree\'s rename, step {renamed}, is not between two flushes: {trace[renamed - 2:renamed + 1]}'
+	runs = [(renamed, renamed, renamed - 1)] * TREE_RENAME_RUNS
+	reached_in = os.path.join(SCRATCH, 'pool-cut', 'tree-rename-looked-into')
+	shutil.rmtree(reached_in, ignore_errors=True)
+	os.makedirs(reached_in)
+	try:
+		wrong = run_all(shape, runs, held, '-tree-rename-looked-into', retry_fault=noting_the_tree_rename(reached_in), runner=functools.partial(one_run, look=previous))
+		reached = 0
+		for name in os.listdir(reached_in):
+			with open(os.path.join(reached_in, name)) as f:
+				reached += len(f.readlines())
+	finally:
+		shutil.rmtree(reached_in, ignore_errors=True)
+	# the first 8 lines of each wrong run are kept (run_all()), the exit's line among them unless the oracle said more
+	aborted = [row for row in wrong if any('mergerfs exited' in line for line in row['wrong'])]
+	print(f'-tree-rename-looked-into: {len(wrong)} of {len(runs)} runs wrong, {len(aborted)} of them with mergerfs exited; the repair renamed a tree in {reached} retries')
+	assert not wrong, f'{len(wrong)} of {len(runs)} runs wrong, {len(aborted)} of them with mergerfs exited: {wrong[:3]}'
+	assert reached == len(runs), f'the repair renamed a tree in {reached} of {len(runs)} retries: a run that did not reach the state pins nothing'
 
 
 # --- a disk lost during the start's repair ---
