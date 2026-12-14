@@ -500,8 +500,10 @@ def test_a_refused_listing_of_the_vault_entry_marks_a_file(job, monkeypatch, cap
 	# at the time its batch records (run on the base, 2026-12-13; the tests file had read the folder's as a pin, which it is for the mark
 	# alone). Margin 0. Q76's loud case: the vault refuses the listing of the entry's own attributes inside a copy_file_meta() onto it alone
 	# (refuse_listing_in_copies()), so the comparisons see no refusal and the counts are the mark's: the attrib's batch makes the failing
-	# version (an ERROR line, the row marked, its own time recorded), the next full comparison one retry (an ERROR again, no new mark), the
-	# one after none
+	# version (an ERROR line, the row marked, its own time recorded; since round 0.56's step 4 the copy holds user.x all the same, as a
+	# failed removal of attributes does not skip copystat(): spec section 17, Call 18), the next full comparison one retry, the one after
+	# none. The file's retry is its sync again, refused again (an ERROR again, no new mark); the folder's finds only its times to give the
+	# version's d (only_times_differ(): owner, mode and attributes already right), so no copy_file_meta() is tried and no ERROR comes
 	user_xattrs_or_skip(job.monitor)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	rel = 'a.txt' if kind == 'file' else 'd'
@@ -516,11 +518,13 @@ def test_a_refused_listing_of_the_vault_entry_marks_a_file(job, monkeypatch, cap
 	assert len(refused) == 1 and failed_copies(capsys) == 1
 	assert row_of(job, row).mode == rv.META_RETRY_MODE
 	assert matched(job) == (name(v1), since)
+	assert os.getxattr(os.path.join(v1, rel), 'user.x') == b'1'
+	tries = 2 if kind == 'file' else 1
 	v2 = run_backup(job, matched_since=time.time_ns())[-1]
-	assert v2 != v1 and len(refused) == 2 and failed_copies(capsys) == 1
+	assert v2 != v1 and len(refused) == tries and failed_copies(capsys) == tries - 1
 	assert _marked_rows(job) == []
 	assert run_backup(job, matched_since=time.time_ns())[-1] == v2
-	assert len(refused) == 2 and failed_copies(capsys) == 0
+	assert len(refused) == tries and failed_copies(capsys) == 0
 
 
 @pytest.mark.unit

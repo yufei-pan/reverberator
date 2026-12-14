@@ -2268,30 +2268,36 @@ def healed_at(job, versions:list, steps:list, case:str, monitored:str, rel:str):
 
 
 CASES = {
-	# P setgid, C without (uid 65534 sets both on its own folders); the copy fails before its chmod. At settle C keeps the bit it
-	# inherited from the vault's P (at first_version it inherits none, and at attrib the bit is the one the test's _give() gave the
-	# monitored C before the batch that reports its attrib, which the vault's C lacks). Kept only when two attempts fail: a folder with no extended attributes on either side is copied
-	# first by copy_new_folder_meta()'s fast path (a request each for the owner, mode and times), and one failed request there falls
-	# back to copy_file_meta(), which mends it in the same batch with no ERROR line. fail_folder_copy_once() fails both on purpose, as
-	# a chmod that keeps failing does. (V0's walk copies each folder with copy_file_meta() itself: no fast path at first_version)
+	# P setgid, C without (uid 65534 sets both on its own folders); copystat() fails before its chmod. At settle C inherited the bit
+	# from the vault's P (at first_version it inherits none), and at attrib the bit is the one the test's _give() gave the monitored C
+	# before the batch that reports its attrib, which the vault's C lacks. Since round 0.56 (spec section 17, step 4) copy_file_meta()
+	# sets the mode after a failed copystat() all the same, so the failing version already reads as the monitored C at every place: at
+	# settle the inherited bit cleared, at attrib the given one set. A folder with no extended attributes on either side is copied first
+	# by copy_new_folder_meta()'s fast path (a request each for the owner, mode and times), and one failed request there falls back to
+	# copy_file_meta(); fail_folder_copy_once() sends the copy straight to copy_file_meta() with its stand-ins. (V0's walk copies each
+	# folder with copy_file_meta() itself: no fast path at first_version)
 	'setgid': 'before_chmod',
 	# P with a default ACL (system.posix_acl_default, an ACL blob written by os.setxattr), C without; the removal step fails. The
 	# single-failure case: at settle the vault's C holds the inherited ACL and at attrib the monitored C has one, so
 	# copy_new_folder_meta() sends the copy straight to copy_file_meta(), which has no fallback (V0's walk calls it itself). The
 	# removal is real only at settle: at first_version and attrib the vault's C has no extended attributes at that step, so the real
 	# drop_xattrs_missing_from() lists the destination's attributes (xattr_names(dest), a listxattr) and returns before any removal.
-	# The stand-in fails before that listing. An EIO from the listing is a real failure at this step at first_version and attrib, and
-	# leaves the state the stand-in does (the pins stand with more reason): no times, no extended attributes and no mode copied, as a
-	# real failure at the next step, the first of copystat(), leaves it too
+	# The stand-in fails before that listing, as an EIO from the listing would at first_version and attrib. Since round 0.56 (spec
+	# section 17, step 4, and its Call 18: a failed removal does not skip copystat()) copystat() runs after the failed step, copying the
+	# times, the monitored C's attributes and its mode: at settle the inherited ACL stays (its removal failed), which the mark heals;
+	# at attrib copystat() copies the ACL the monitored C was given, so the failing version already reads right; at first_version
+	# there is nothing to heal
 	'default_acl': 'drop_missing',
 	# C with user.note = b'x'; copystat()'s attribute step fails, after the times. The single-failure case: the monitored C has an
 	# attribute, so copy_new_folder_meta() sends the copy straight to copy_file_meta(), which has no fallback (V0's walk calls it
-	# itself). Its chmod is not done either, so a C that is new keeps the mode mkdir gave it in the vault (0755 under umask 022, which
-	# umask_022 sets), and its row records that mode: the monitored C, made under the same umask, has the same one, which the test
-	# asserts
+	# itself). Since round 0.56 (spec section 17, step 4) copy_file_meta() sets the mode and times after the failed copystat(), so a C
+	# that is new gets the monitored C's mode, which mkdir gives both under umask 022 (umask_022) anyway, as the test asserts: only
+	# user.note differs, which the attribute check or the mark finds
 	'own_xattr': 'copy_xattrs',
-	# the same with the monitored C at mode 0775, which differs from the vault's new C and from its row: the next full comparison
-	# finds that by the mode, wherever it comes. At attrib, V0 copied the mode (C was right), so this case is as own_xattr there
+	# the same with the monitored C at mode 0775, which differs from the mode mkdir gives the vault's new C. Until round 0.56 the
+	# failed copy left C at that 0755, so the next full comparison found it by the mode, wherever it came; since step 4 of its section
+	# 17 the copy gets 0775, so only user.note differs, as for own_xattr. At attrib, V0 copied the mode (C was right), so this case is
+	# as own_xattr there
 	'own_xattr_0775': 'copy_xattrs',
 }
 # step 1's three places: V0's walk, and settle() of a folder a batch made (mkdir C), where the vault's C is new; at V0 it inherits
@@ -2303,22 +2309,24 @@ PLACES = ['first_version', 'settle', 'attrib']
 # What comes between the failing version and the full comparison, and whether the full comparison's attribute check reaches C. That
 # check compares the extended attributes of the entries whose ctime is not before the matched time less VERIFY_CTIME_MARGIN_SECONDS
 # (10 s: full_comparison_since(), ctime_bound()). A commit records a matched time when no inner mount was paused, nothing was logged
-# unreadable, every metadata copy synced (so the failing version never does) and there is a time to record (the read time of a
-# batch, which is none while a folder is unwatched, or the start of a full comparison). Any other commit leaves the older time, and with none recorded the bound starts at a version's folder time, which holds
-# whole seconds. So the commits between decide, never how late the full comparison itself runs. The test differs from the daemon in
-# where a matched time comes from: its _full() and _backup() pass no matched_since, so a full comparison records none (record_matched()
-# writes nothing with no time and none to carry over), and a batch of backup_events() is stamped with the time of the call
-# no_batch: the full comparison is the commit right after the failing version, which no batch comes between. Nothing is matched in
-# the test, so its bound comes from full_comparison_since()'s fallback, V0's folder time: V0's start in whole seconds. At settle and
-# attrib that is the same instant as the daemon's matched time (the start of V0's full comparison, which the failing version's commit
-# carries over) to within a second; at the first version V0 is the failing version, which records none, so the daemon's bound comes
-# from the same fallback. At settle and attrib C's last change came after V0's start, so the bound reaches C however late the full
-# comparison runs; at the first version V0 is the failing version, and its folder time is within a second of C's last change (it can
-# fall just before it)
+# unreadable and there is a time to record (the read time of a batch, which is none while a folder is unwatched, or the start of a
+# full comparison): since round 0.56 (spec section 17, step 1) a failed metadata copy holds none back, so the failing version records
+# its own where it has one. A commit with no time of its own carries the older time over, and with none recorded the bound starts at
+# a version's folder time, which holds whole seconds. So the commits up to the full comparison decide, never how late it runs. The
+# test differs from the daemon in where a matched time comes from: its _full() and _backup() pass no matched_since, so a full
+# comparison records none of its own (record_matched() carries the older one over, or writes nothing with none to carry), while a
+# batch of _events() (backup_events()) is stamped with the time of the call, milliseconds after C's last change: the failing version
+# records that time at settle and attrib, and none at the first version (V0, made by _full())
+# no_batch: the full comparison is the commit right after the failing version, which no batch comes between. At settle and attrib its
+# bound is the failing batch's time, carried over, less the margin, which reaches C. In the daemon that time is the batch's watcher
+# read time, which reaches C only where it is within the margin of C's last change, as next_commit below says: at the sample rule's
+# 60 s these cells are after_another_batch's, which the mark heals. At the first version the bound comes from full_comparison_since()'s
+# fallback, V0's folder time (its start in whole seconds), within a second of the daemon's, which records the start of V0's full
+# comparison; either reaches C, whose last change came just before V0 (the folder time can fall just before it)
 # no_batch_old_folder: the same at the first version, with C's last change more than the margin before V0's folder time (a folder that
 # was there long before the first backup). The margin is -1 for the full comparison, which puts the bound after C's ctime (0 would
-# leave a C made in the same whole second as the folder's name after it). Not at settle or attrib: C changed after V0's start there,
-# so no time passing puts it before the bound
+# leave a C made in the same whole second as the folder's name after it). Not at settle or attrib: there the failing batch records a
+# time after C's last change, and after_another_batch covers a bound past it
 # next_commit: a batch elsewhere, then a batch that writes into C (the file moves C's ctime and mtime), then the full comparison as
 # the next commit. backup_events() stamps the batch into C with the time of the call, milliseconds after C's last change, so the
 # bound reaches C. In the daemon a batch's matched time is its watcher read time, and next_commit holds only where that is within the
@@ -2338,7 +2346,9 @@ PLACE_TIMINGS = [(place, timing) for place in PLACES for timing in ('no_batch', 
 # the cells main 0.55.5 left wrong (None there): its full comparison found no difference in C. Since step 2 (spec section 16; the
 # user's answer to Q7, 2026-11-17, "Build the retry (Recommended)") C's row holds a mark from the failing version's commit on
 # (META_RETRY_MODE), which the batches between keep (the batch into C gives C its times only), so they heal at the full comparison
-# (HEALS), and at the next batch that compares C (test_a_folder_whose_copy_failed_heals_at_the_next_batch_comparing_it)
+# (HEALS), and at the next batch that compares C (test_a_folder_whose_copy_failed_heals_at_the_next_batch_comparing_it). But
+# default_acl at attrib: since round 0.56 (spec section 17, step 4) its failing version already holds C right, copystat() copying the
+# ACL after the failed removal (HEALS 'failing'), so no batch has anything left to heal there
 LEFT_WRONG_ON_MAIN = [('default_acl', 'settle', 'after_another_batch'), ('default_acl', 'attrib', 'after_another_batch'),
 	('own_xattr', 'first_version', 'no_batch_old_folder'), ('own_xattr', 'first_version', 'after_another_batch'),
 	('own_xattr', 'settle', 'after_another_batch'), ('own_xattr', 'attrib', 'after_another_batch'), ('own_xattr_0775', 'attrib', 'after_another_batch')]
@@ -2352,34 +2362,38 @@ HEALS = {
 	('setgid', 'first_version', 'no_batch_old_folder'): 'failing',
 	('setgid', 'first_version', 'next_commit'): 'failing',
 	('setgid', 'first_version', 'after_another_batch'): 'failing',
-	# main 0.55.5: heals at the full comparison, at any timing, by C's mode against its record (the failed copy stopped before its
-	# chmod, both attempts of it: see CASES)
-	('setgid', 'settle', 'no_batch'): 'full',
-	('setgid', 'settle', 'next_commit'): 'full',
-	('setgid', 'settle', 'after_another_batch'): 'full',
-	('setgid', 'attrib', 'no_batch'): 'full',
-	('setgid', 'attrib', 'next_commit'): 'full',
-	('setgid', 'attrib', 'after_another_batch'): 'full',
+	# main 0.55.5 (and 0.55.9): healed at the full comparison, at any timing, by C's mode against its record (the failed copy stopped
+	# before its chmod). Since round 0.56 (spec section 17, step 4) copy_file_meta() sets the mode after the failed copystat(), so the
+	# failing version already reads as the monitored C (see CASES)
+	('setgid', 'settle', 'no_batch'): 'failing',
+	('setgid', 'settle', 'next_commit'): 'failing',
+	('setgid', 'settle', 'after_another_batch'): 'failing',
+	('setgid', 'attrib', 'no_batch'): 'failing',
+	('setgid', 'attrib', 'next_commit'): 'failing',
+	('setgid', 'attrib', 'after_another_batch'): 'failing',
 	# main 0.55.5: nothing to heal, at any timing, as for setgid
 	('default_acl', 'first_version', 'no_batch'): 'failing',
 	('default_acl', 'first_version', 'no_batch_old_folder'): 'failing',
 	('default_acl', 'first_version', 'next_commit'): 'failing',
 	('default_acl', 'first_version', 'after_another_batch'): 'failing',
 	# main 0.55.5: heals at the full comparison, by C's mtime against its record while no batch has written into C (the failed
-	# removal stopped the times too: the vault's C has its mkdir time), and by the attribute check while it reaches C
+	# removal stopped the times too: the vault's C has its mkdir time), and by the attribute check while it reaches C. Since round 0.56
+	# (spec section 17, step 4) copystat() runs after the failed removal, so the times and the mode are copied and C's record matches:
+	# by the mark, and by the attribute check while it reaches C
 	('default_acl', 'settle', 'no_batch'): 'full',
 	('default_acl', 'settle', 'next_commit'): 'full',
 	# main 0.55.5: None, it did not heal after another batch: the batch that wrote into C gave it its times and recorded them, so C's
 	# record no longer differed, and the attribute check no longer reached C. It healed by C's mode where that was not the 0755 the ACL
 	# gave the vault's C (probed with 0700, 0750, 0775 and 0777, not pinned). Since step 2: at the full comparison, by the mark
 	('default_acl', 'settle', 'after_another_batch'): 'full',
-	# main 0.55.5: heals at the full comparison by the attribute check, which reaches C (its record never differed: an extended
-	# attribute moves no mtime, and the failed copy stopped before it changed anything of C)
-	('default_acl', 'attrib', 'no_batch'): 'full',
-	('default_acl', 'attrib', 'next_commit'): 'full',
-	# main 0.55.5: None, it did not heal after another batch: the attribute check no longer reached C, and its record never differed.
-	# Since step 2: at the full comparison, by the mark
-	('default_acl', 'attrib', 'after_another_batch'): 'full',
+	# main 0.55.5: healed at the full comparison by the attribute check, which reaches C (its record never differed: an extended
+	# attribute moves no mtime, and the failed copy stopped before it changed anything of C); after another batch it did not heal
+	# (None), as the attribute check no longer reached C and its record never differed, and since step 2 the mark healed it at the full
+	# comparison. Since round 0.56 (spec section 17, step 4, and its Call 18: a failed removal does not skip copystat()) copystat()
+	# copies the ACL the monitored C was given, so the failing version already holds it, at any timing
+	('default_acl', 'attrib', 'no_batch'): 'failing',
+	('default_acl', 'attrib', 'next_commit'): 'failing',
+	('default_acl', 'attrib', 'after_another_batch'): 'failing',
 	# main 0.55.5: heals at the full comparison by the attribute check, which reaches C: the bound (the first version's folder time, or
 	# the matched time of the batch into C, less the margin) is not after C's last change here. This is the only way it heals, with the
 	# monitored C at the mode mkdir gave the vault's C (0755): see own_xattr_0775
@@ -2407,8 +2421,10 @@ HEALS = {
 	# main 0.55.5: None, it did not heal after another batch: C's record matched the monitored C's (V0 copied the mode and the times).
 	# Since step 2: at the full comparison, by the mark
 	('own_xattr', 'attrib', 'after_another_batch'): 'full',
-	# main 0.55.5: heals at the full comparison, at any timing, by C's mode against its record: the failed copy stopped before its
-	# chmod, so the vault's C (new here) keeps the 0755 mkdir gave it, and the monitored C is 0775
+	# main 0.55.5 (and 0.55.9): healed at the full comparison, at any timing, by C's mode against its record: the failed copy stopped
+	# before its chmod, so the vault's C (new here) kept the 0755 mkdir gave it, and the monitored C is 0775. Since round 0.56 (spec
+	# section 17, step 4) the failed copy sets the 0775 all the same, so only user.note differs: it heals at the full comparison by the
+	# mark, and by the attribute check where it reaches C, as own_xattr does, at any timing
 	('own_xattr_0775', 'first_version', 'no_batch'): 'full',
 	('own_xattr_0775', 'first_version', 'no_batch_old_folder'): 'full',
 	('own_xattr_0775', 'first_version', 'next_commit'): 'full',
@@ -2500,7 +2516,9 @@ def _read_in(job, version:str, rel:str, case:str):
 @pytest.mark.parametrize('place, timing', PLACE_TIMINGS)
 def test_a_folder_metadata_copy_that_failed_once(umask_022, job, poll_fast, monkeypatch, capsys, case, place, timing):
 	# fails on main for the seven cells of LEFT_WRONG_ON_MAIN, which main 0.55.5 left wrong and step 2's mark heals at the full
-	# comparison; every other cell pins main's answer to the healing check (spec section 16, step 1). The failing version, then (by
+	# comparison; every other cell pins main's answer to the healing check (spec section 16, step 1), but nine that round 0.56 heals in
+	# the failing version itself (setgid at settle and attrib, default_acl at attrib: spec section 17, step 4, see CASES), which fail on
+	# 0.55.9 at the HEALS assert, healing there only at the full comparison. The failing version, then (by
 	# timing) a batch that does not touch C (a file elsewhere) and a batch that touches C (a file in it), and a full comparison (with a
 	# file changed elsewhere, so it commits a version whatever it finds of C): C's setgid bit, its system.posix_acl_default, or its
 	# user.note, read in each version through its daemon links
@@ -2526,7 +2544,7 @@ def test_a_folder_metadata_copy_that_failed_once(umask_022, job, poll_fast, monk
 	assert heals == HEALS[(case, place, timing)], f'{case} at {place}, {timing}: heals at {heals}; the versions read {reads}, the monitored C {_case_reading(folder, case)!r}'
 
 
-@pytest.mark.parametrize('case, place', sorted({(case, place) for case, place, _ in LEFT_WRONG_ON_MAIN}))
+@pytest.mark.parametrize('case, place', sorted({(case, place) for case, place, timing in LEFT_WRONG_ON_MAIN if HEALS[(case, place, timing)] != 'failing'}))
 def test_a_folder_whose_copy_failed_heals_at_the_next_batch_comparing_it(umask_022, job, poll_fast, monkeypatch, capsys, case, place):
 	# fails on main, at the mark assert first (`assert [] == ['P/C/']`: main marks no row), and without it at the assert on Q/C's
 	# reading (the batch left C as the failing version held it): the batch that renames P to Q compares the tree under Q (its
@@ -3205,6 +3223,56 @@ def test_a_marked_row_a_rule_now_refuses_makes_no_version(job, fake_pool, name_l
 		assert run_backup(job, matched_since=time.time_ns()) == versions
 		assert name_lines(capsys, name_limited_vault) == lines_of(os.path.join(job.monitor, held), cause=LIMIT_50_LINE)
 	assert _marked_rows(job) == [rel]
+
+
+# ---- round 0.56, spec section 17, step 4: copy_file_meta() sets the mode and the times after a refused attribute, so a copy whose attribute
+# the vault refuses reads as the entry does but for that attribute, and its row matches after the mark's one retry
+
+@pytest.mark.parametrize('kind', ['folder', 'file'])
+def test_a_new_folder_of_mode_0700_with_a_refused_attribute_keeps_its_mode(umask_022, job, poll_fast, monkeypatch, capsys, kind):
+	# FAILS: 0.55.9 (and the base) give the new folder mkdir's 0755 in the version, and leave the file at its old 0644: copystat() sets the
+	# times, then the extended attributes, then the mode, so the refusal it raises skips its chmod, the copy keeps the mode it was made with,
+	# its row differs from the source's and every full comparison copies it again, a version each. Margin 0. user.x refused at each set on
+	# the vault's entry (ENOSPC under the real copystat(), as a vault with no room for the attribute refuses it): (folder) a batch creating d
+	# at mode 0700 with user.x; (file) a batch of a.txt's attrib, its chmod to 0600 and user.x in one sync, Only Sync Attributes on. The
+	# version's entry has the source's mode and mtime, without user.x; its row is marked and the batch's own time recorded; the first full
+	# comparison makes one version (the mark's retry, refused again with its ERROR line), the row then holding the source's mode; the second
+	# none, with no ERROR line
+	from tests.test_matched_time import refuse_at
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	user_xattrs_or_skip(job.monitor)
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job, matched_since=time.time_ns())
+	rel, mode, event = ('d', 0o700, 'create') if kind == 'folder' else ('a.txt', 0o600, 'attrib')
+	row = rel + '/' if kind == 'folder' else rel
+	entry = os.path.join(job.monitor, rel)
+	if kind == 'folder':
+		os.mkdir(entry)
+	os.chmod(entry, mode)
+	os.setxattr(entry, 'user.x', b'1')
+	refused = refuse_at(monkeypatch, job, rel, 'setxattr', errno.ENOSPC)
+
+	def failed_copies() -> int:
+		out = capsys.readouterr()
+		return (out.out + out.err).count('Failed to copy metadata ')
+	capsys.readouterr()
+	since = time.time_ns()
+	v1 = run_backup(job, OrderedDict([event_entry(job, row, event)]), matched_since=since)[-1]
+	assert len(refused) == 1 and failed_copies() == 1
+	copy, source = os.lstat(os.path.join(v1, rel)), os.lstat(entry)
+	assert stat.S_IMODE(copy.st_mode) == mode, f'the version holds {rel} at mode {stat.S_IMODE(copy.st_mode):o}, the monitored one {mode:o}'
+	assert copy.st_mtime_ns == source.st_mtime_ns
+	assert 'user.x' not in os.listxattr(os.path.join(v1, rel))
+	assert _row(job, row).mode == rv.META_RETRY_MODE
+	assert _matched(job) == (os.path.basename(v1), since)
+	v2 = run_backup(job, matched_since=time.time_ns())[-1]
+	assert v2 != v1, 'the full comparison after the failing version made no version'
+	assert len(refused) == 2 and failed_copies() == 1
+	assert _row(job, row).mode == source.st_mode
+	assert stat.S_IMODE(os.lstat(os.path.join(v2, rel)).st_mode) == mode
+	assert run_backup(job, matched_since=time.time_ns())[-1] == v2, 'a refusal every time was tried more than once more'
+	assert len(refused) == 2 and failed_copies() == 0
 
 
 # ---- round 0.55.7, spec 7 (the version side): a look at the version a backup writes that fails otherwise than as an absence (EACCES, EIO)

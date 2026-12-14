@@ -201,7 +201,9 @@ def test_copy_file_meta_still_copies_mode_times_and_xattrs_when_the_chown_fails(
 
 
 def test_copy_file_meta_fails_when_copystat_fails_after_the_chown(tmp_path, monkeypatch, capsys):
-	# the owner is set first, then copystat: one that fails is reported, and the times are not set by ns over it
+	# the owner is set first, then copystat: one that fails is reported, and since round 0.56 (spec section 17, step 4) the mode and the
+	# times are set all the same, to the nanosecond, so the copy differs from the source only by what copystat() did not copy (here, as
+	# the stand-in fails before any of its steps, the extended attributes)
 	source, dest = metadata_pair(tmp_path)
 	owners = []
 	real_chown = os.chown
@@ -216,5 +218,6 @@ def test_copy_file_meta_fails_when_copystat_fails_after_the_chown(tmp_path, monk
 	assert rv.copy_file_meta(source, dest) is False
 	monkeypatch.undo()
 	assert owners == [(dest, os.stat(source).st_uid, os.stat(source).st_gid)]
-	assert stat.S_IMODE(os.stat(dest).st_mode) == 0o600
+	assert mode_times_xattrs(dest)[:3] == mode_times_xattrs(source)[:3] == (0o640, 1_600_000_000_123_456_789, 1_500_000_000_987_654_321)
+	assert not mode_times_xattrs(dest)[3]
 	assert 'Failed to copy metadata' in capsys.readouterr().out

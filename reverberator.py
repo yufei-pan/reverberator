@@ -1423,10 +1423,14 @@ RESTORE_SUMMARY_LINES = 20
 # the entries a restore's marker names as kept without all of their metadata: at most this many, and this many bytes of them
 RESTORE_MARKER_UNSET_LIMIT = 1000
 RESTORE_MARKER_UNSET_BYTES = 1 << 20
-# what cp says when a copy's contents arrived but some of its metadata could not be kept
-COPY_METADATA_FAILURES = ('failed to preserve ownership', 'failed to preserve authorship', 'preserving permissions for',
-	'preserving times for', 'setting permissions for', 'setting attribute', 'getting attribute', 'listing attributes',
-	'extended attributes', 'security context')
+# what cp says when a copy's contents arrived but some of its metadata could not be kept: coreutils 9.7's own strings for
+# times and permissions it could not keep (in its binary, beside the older "preserving ..." forms; spec section 17, step 5),
+# which name the partial file and would otherwise fail the copy as the vault's ( copy_failure_side() ). The attribute
+# phrases are libattr's, kept should -a's rule change: cp -a prints no line for an extended attribute it could not keep
+# (its manual)
+COPY_METADATA_FAILURES = ('failed to preserve ownership', 'failed to preserve authorship', 'failed to preserve times for',
+	'failed to preserve permissions for', 'preserving permissions for', 'preserving times for', 'setting permissions for',
+	'setting attribute', 'getting attribute', 'listing attributes', 'extended attributes', 'security context')
 # what cp says when the source changed under the copy, which a later event covers
 COPY_SOURCE_REPLACED = 'replaced while being copied'
 
@@ -12491,8 +12495,12 @@ def copy_file_meta(source_file:str,backup_file_path:str,failed:list = None):
 	a folder's rel is: it gets only its own owner and times, from source_file's own (by lstat), as a link has no mode or
 	extended attributes of its own here. A symlink source_file onto anything else is refused, with an error line: what
 	it leads to is another entry, whose metadata is not its own. Returns whether it worked; an error line says why not.
-	source_file is appended to failed, when given, when an error may have left backup_file_path without its extended
-	attributes: a comparison by the times reads them again only of an entry changed since ( VaultManifest.matched ).
+	An extended attribute refused (a removal or a set failing with an error copystat() lets out: ENOSPC where the vault
+	has no room for it, EIO) still lets the rest be copied: copystat() runs after a failed removal, and the mode and times
+	are set after a failed copystat(), so the copy reads as source_file does but for what was refused; the first error is
+	the one reported. source_file is appended to failed, when given, when an error may have left backup_file_path without
+	its extended attributes: the commit marks its row, so the next comparison that meets the entry copies its metadata
+	once more ( do_backup(), VaultManifest.mark_meta_retry() ).
 	'''
 	try:
 		# a trailing / makes the kernel follow a link to a folder
@@ -12521,9 +12529,32 @@ def copy_file_meta(source_file:str,backup_file_path:str,failed:list = None):
 			except OSError as e:
 				owned = False
 				backuperTeeLogToTl(path=source_file,error=True,message=f'Failed to copy the owner of {source_file} onto {backup_file_path}: {e}')
-		# before copystat's mode, which can make the entry read-only
-		drop_xattrs_missing_from(source_file,backup_file_path)
-		copystat(source_file,backup_file_path)
+		# before copystat's mode, which can make the entry read-only. an attribute refused is kept, not raised at once (spec
+		# section 17, step 4): copystat() sets the times, then the extended attributes, then the mode, so its error would skip
+		# the chmod and leave the copy at the mode it was made with (mkdir's, for a new folder), unlike its row at every
+		# comparison. a failed removal still lets copystat() set each attribute the vault takes
+		refused = None
+		try:
+			drop_xattrs_missing_from(source_file,backup_file_path)
+		except OSError as e:
+			refused = e
+		try:
+			copystat(source_file,backup_file_path)
+		except OSError as e:
+			if refused is None:
+				refused = e
+		if refused is not None:
+			# the mode and times all the same, one chmod more on a failed copy alone; an error of either leaves the first one
+			# the one raised
+			try:
+				os.chmod(backup_file_path, stat.S_IMODE(st.st_mode))
+			except OSError:
+				pass
+			try:
+				os.utime(backup_file_path, ns=(st.st_atime_ns, st.st_mtime_ns))
+			except OSError:
+				pass
+			raise refused
 		# to the nanosecond, as copystat set them: times passed as floats come back up to a few hundred ns off
 		os.utime(backup_file_path, ns=(st.st_atime_ns, st.st_mtime_ns))
 		return owned

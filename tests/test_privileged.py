@@ -1,16 +1,18 @@
 import contextlib
 import errno
 import os
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import threading
 import time
+from collections import OrderedDict
 from types import SimpleNamespace
 import pytest
 import reverberator as rv
-from tests.harness import JobPaths, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor
+from tests.harness import JobPaths, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry
 from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS
 from tests.test_long_paths import cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
@@ -1003,3 +1005,152 @@ def test_a_mergerfs_root_keeps_its_device_and_inode_across_tables(tmp_path, poll
 			assert run.full_comparisons() == 0 and run.attempts == [1]
 	finally:
 		disk.close()
+
+
+# ---- round 0.56, spec section 17 (the tests file's section 17, VM): an extended attribute the vault refuses, on real filesystems. Not run in
+# the container: the VM gate's (Task 24), each run on 0.55.9 first. Nothing in the harness sets VERIFY_CTIME_MARGIN_SECONDS (10), so each test
+# sets it to 0 itself: at the default margin a full comparison within 10 s of the change reads the entry's attributes again. A batch is the
+# backup of its entry's event, as the container tests of section 17 run one. The big attribute is 6,000 bytes of user.big, which ext4 holds
+# only with ea_inode: on ext4 without it a set raises ENOSPC, which copystat() lets out (Step 0 of round 0.56's Task 17, the test VM,
+# 2026-12-13)
+BIG_XATTR = b'v' * 6000
+# the line the test VM recorded (Step 0, 2026-12-13, coreutils 9.7) for a file with an ACL copied by the daemon's cp onto a vault mounted
+# noacl (f2fs: ext4 refuses the noacl option on that kernel), verbatim but for the partial file's path
+NOACL_LINE = re.compile(re.escape("cp: preserving permissions for '") + "([^']*)" + re.escape("': Operation not supported"))
+# what makes a vault on ext4 that refuses user.big
+EXT4_WITHOUT_EA_INODE = ['mkfs.ext4', '-q', '-F', '-O', '^ea_inode']
+
+
+@contextlib.contextmanager
+def refusing_vault(tmp_path, vault_mkfs, vault_type, vault_options=''):
+	"""
+	A job whose monitored folder is on ext4 with ea_inode (it holds user.big, and ACLs) and whose vault is on a filesystem vault_mkfs makes,
+	mounted as vault_type with vault_options: 64 MiB loop images, unmounted and removed at the end.
+	"""
+	with loop_filesystem(str(tmp_path), 'monitored', ['mkfs.ext4', '-q', '-F', '-O', 'ea_inode'], 'ext4') as monitored_disk:
+		with loop_filesystem(str(tmp_path), 'vault', vault_mkfs, vault_type, 64, vault_options) as vault_disk:
+			yield e1_job(monitored_disk, vault_disk, 'refused')
+
+
+def skip_lacking(*tools):
+	"""A skip naming each of tools, root and CAP_SYS_ADMIN this machine lacks (a skip at the VM gate is a failure)."""
+	lacking = missing(*tools, scratch=False)
+	if lacking:
+		pytest.skip(f'needs {", ".join(lacking)}')
+
+
+def logged(capsys) -> str:
+	"""What was logged since the last read."""
+	out = capsys.readouterr()
+	return out.out + out.err
+
+
+def test_a_created_file_with_a_big_xattr_is_left_quietly(tmp_path, poll_fast, monkeypatch, capsys):
+	# pin: passes on 0.55.9 and on the branch. Margin 0. On a vault on ext4 without ea_inode, a file created with a 6,000-byte user.big and
+	# backed up by its create's batch: the daemon's cp -af copies it whole, prints nothing and exits 0, as coreutils' manual says of -a (it
+	# keeps extended attributes "but ignore any failure to do that and print no corresponding diagnostic"): the copy in the version without
+	# user.big, no WARNING, no ERROR line, no mark, the batch's own time recorded; the full comparison after it makes no version. The
+	# attribute is left out without a line (Q76)
+	from tests.test_io_errors import _marked_rows, _matched
+	skip_lacking('mkfs.ext4')
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with refusing_vault(tmp_path, EXT4_WITHOUT_EA_INODE, 'ext4') as job:
+		seed_monitor(job, {'a.txt': 'a'})
+		run_backup(job, matched_since=time.time_ns())
+		new = os.path.join(job.monitor, 'n.txt')
+		seed_monitor(job, {'n.txt': 'n'})
+		os.setxattr(new, 'user.big', BIG_XATTR)
+		capsys.readouterr()
+		since = time.time_ns()
+		v1 = run_backup(job, OrderedDict([event_entry(job, 'n.txt', 'create')]), matched_since=since)[-1]
+		text = logged(capsys)
+		assert 'without all of its metadata' not in text and 'Failed to copy metadata ' not in text, text
+		assert read(os.path.join(v1, 'n.txt')) == 'n' and 'user.big' not in os.listxattr(os.path.join(v1, 'n.txt'))
+		assert _marked_rows(job) == [] and _matched(job) == (os.path.basename(v1), since)
+		assert run_backup(job, matched_since=time.time_ns())[-1] == v1, 'the full comparison after the batch made a version'
+		assert 'Failed to copy metadata ' not in logged(capsys)
+
+
+@pytest.mark.parametrize('kind', ['folder', 'file'])
+def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path, poll_fast, monkeypatch, capsys, kind):
+	# FAILS: on 0.55.9 a version per full comparison: the batch whose copy was refused holds the matched time back (the first assert to fail
+	# there is the time's; for the file, the mark's before it, as 0.55.9 marks no file row), so each full comparison reads the entry's
+	# extended attributes again, finds user.big missing from its copy and copies it again, refused again, for good. Margin 0. On a vault on
+	# ext4 without ea_inode, user.big (6,000 bytes) refused with ENOSPC through copy_file_meta()'s copystat(): (folder) a batch creating d
+	# with it; (file) setfattr on a.txt and the batch of its attrib, Only Sync Attributes on. An ERROR line; the version's entry with the
+	# entry's mode and mtime and without user.big, its row marked, the batch's time recorded; the first full comparison makes one version,
+	# its ERROR line again (the mark's one retry), the row then the entry's own; the second makes none, with no ERROR line
+	from tests.test_io_errors import _marked_rows, _matched, _row
+	skip_lacking('mkfs.ext4')
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with refusing_vault(tmp_path, EXT4_WITHOUT_EA_INODE, 'ext4') as job:
+		seed_monitor(job, {'a.txt': 'a'})
+		run_backup(job, matched_since=time.time_ns())
+		rel, event = ('d', 'create') if kind == 'folder' else ('a.txt', 'attrib')
+		row = rel + '/' if kind == 'folder' else rel
+		entry = os.path.join(job.monitor, rel)
+		if kind == 'folder':
+			os.mkdir(entry)
+		os.setxattr(entry, 'user.big', BIG_XATTR)
+		capsys.readouterr()
+		since = time.time_ns()
+		v1 = run_backup(job, OrderedDict([event_entry(job, row, event)]), matched_since=since)[-1]
+		assert logged(capsys).count('Failed to copy metadata ') == 1
+		copy, source = os.lstat(os.path.join(v1, rel)), os.lstat(entry)
+		assert (copy.st_mode, copy.st_mtime_ns) == (source.st_mode, source.st_mtime_ns)
+		assert 'user.big' not in os.listxattr(os.path.join(v1, rel))
+		assert _marked_rows(job) == [row]
+		assert _matched(job) == (os.path.basename(v1), since)
+		v2 = run_backup(job, matched_since=time.time_ns())[-1]
+		assert v2 != v1, 'the full comparison after the failing version made no version'
+		assert logged(capsys).count('Failed to copy metadata ') == 1
+		assert _row(job, row).mode == source.st_mode
+		assert run_backup(job, matched_since=time.time_ns())[-1] == v2, 'a refusal every time was tried more than once more'
+		assert 'Failed to copy metadata ' not in logged(capsys)
+
+
+def test_a_noacl_vaults_cp_line(tmp_path, poll_fast, monkeypatch, capsys):
+	# FAILS: on 0.55.9 a version per full comparison: cp's line is a phrase COPY_METADATA_FAILURES lists, a WARNING and an accepted copy that
+	# holds the matched time back and marks no file row (the first assert to fail there: the mark's), so each full comparison reads the file's
+	# extended attributes again, finds its ACL (system.posix_acl_access) missing from the copy and copies it again, with the same line, for
+	# good. Margin 0; Only Sync Attributes off (the cp route of the tests file's item 8, whose container test prints this line). The vault on
+	# f2fs mounted noacl; a file created with an ACL (setfacl -m u:nobody:rwx) and backed up by its create's batch: the daemon's cp copies it
+	# whole and prints Step 0's line verbatim, naming its partial file; a WARNING with that line alone, the copy in place with the file's mode
+	# and mtime and no ACL, the row marked, the batch's time recorded. The line's fault is the ACL's alone (expected, not yet run: cp sets the
+	# mode bits itself when the ACL is refused; the assert on the copy's mode fails otherwise, and the expectation is then the caveat's, a copy
+	# at each comparison), which leaves nothing the row compares, so the mark's retry is the last: the first full comparison makes one version
+	# (a whole copy by cp, the same line), the second none
+	from tests.test_io_errors import _marked_rows, _matched, _row
+	skip_lacking('mkfs.ext4', 'mkfs.f2fs', 'setfacl')
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+
+	def warned() -> int:
+		# each WARNING's cp lines are Step 0's line alone, naming a partial file in the job's vault
+		errors = re.findall(r' without all of its metadata: (.*)', logged(capsys))
+		for error in errors:
+			found = NOACL_LINE.match(error)
+			assert found and '; ' not in error, error
+			assert found.group(1).startswith(job.job_vault + os.sep) and found.group(1).endswith(rv.PARTIAL_COPY_SUFFIX), error
+		return len(errors)
+	with refusing_vault(tmp_path, ['mkfs.f2fs', '-q', '-f'], 'f2fs', 'noacl') as job:
+		seed_monitor(job, {'a.txt': 'a'})
+		run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)
+		new = os.path.join(job.monitor, 'n.txt')
+		seed_monitor(job, {'n.txt': 'n'})
+		subprocess.run(['setfacl', '-m', 'u:nobody:rwx', new], check=True)
+		assert 'system.posix_acl_access' in os.listxattr(new)
+		capsys.readouterr()
+		since = time.time_ns()
+		v1 = run_backup(job, OrderedDict([event_entry(job, 'n.txt', 'create')]), matched_since=since, only_sync_attributes=False)[-1]
+		assert warned() == 1
+		copy, source = os.lstat(os.path.join(v1, 'n.txt')), os.lstat(new)
+		assert (copy.st_mode, copy.st_mtime_ns) == (source.st_mode, source.st_mtime_ns), 'the line left more than the ACL unlike the file'
+		assert 'system.posix_acl_access' not in os.listxattr(os.path.join(v1, 'n.txt'))
+		assert _marked_rows(job) == ['n.txt']
+		assert _matched(job) == (os.path.basename(v1), since)
+		v2 = run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)[-1]
+		assert v2 != v1, 'the full comparison after the batch made no version: no retry'
+		assert warned() == 1
+		assert _row(job, 'n.txt').mode == source.st_mode
+		assert run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)[-1] == v2, 'the retry was not the last'
+		assert warned() == 0

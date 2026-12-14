@@ -614,10 +614,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   then left by it: where only the entry's extended attributes fail (an inherited default ACL not removed, or the source's
   own attributes not copied), the versions keep its xattrs as they were, so a restore gives them back that way, and the
   traceback or cp's WARNING is logged at each copy. A failed copy that also leaves the entry's mode, owner or mtime unlike
-  the monitored entry's (an attribute write failing with a full disk or an I/O error before the mode is set, a change of
-  owner the vault's filesystem refuses, or cp's line for an owner, a mode or times) is copied again at every comparison that
-  meets it (a folder whose mtime alone differs, at every full comparison), each time making a version that changes
-  nothing, with its line, as 0.55.5 does for a folder; under Keep N Versions each such version pushes the oldest one out.
+  the monitored entry's (a change of owner the vault's filesystem refuses, or cp's line for an owner, a mode or times) is
+  copied again at every comparison that meets it (a folder whose mtime alone differs, at every full comparison), each
+  time making a version that changes nothing, with its line, as 0.55.5 does for a folder; under Keep N Versions each
+  such version pushes the oldest one out.
 - **Why:** records hold no xattrs, so no comparison can see that they differ; recording them would cost every entry. The
   mark gives a failure that would work if tried its one more try for the price of one value in the row; a give-up mark
   for a failure that leaves the mode, owner or mtime different would be a second mark with rules of its own. The mark on
