@@ -613,7 +613,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   failure that hits every time is tried that once more by the mark, which makes one version that changes nothing, and is
   then left by it: where only the entry's extended attributes fail (an inherited default ACL not removed, or the source's
   own attributes not copied), the versions keep its xattrs as they were, so a restore gives them back that way, and the
-  traceback or cp's WARNING is logged at each copy. A failed copy that also leaves the entry's mode, owner or mtime unlike
+  traceback or cp's WARNING is logged at each copy. Where the vault refuses such an attribute every time and that one
+  retry comes within 10 s after the entry's last change (a restart's or a job retry's full comparison, an overflow's
+  scan, a scans escalation, or a batch whose scope covers the entry), the next full comparison, however much later it
+  comes, reads the entry again by its attributes (unless another version commits in between), marks it again, and the
+  one after retries it: two more versions that change nothing but their lines, once (under Keep N Versions each pushes
+  an old version out). A failed copy that also leaves the entry's mode, owner or mtime unlike
   the monitored entry's (a change of owner the vault's filesystem refuses, or cp's line for an owner, a mode or times) is
   copied again at every comparison that meets it (a folder whose mtime alone differs, at every full comparison), each
   time making a version that changes nothing, with its line, as 0.55.5 does for a folder; under Keep N Versions each
@@ -622,7 +627,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   mark gives a failure that would work if tried its one more try for the price of one value in the row; a give-up mark
   for a failure that leaves the mode, owner or mtime different would be a second mark with rules of its own. The mark on
   the entry is the retry's only ask: from round 0.56 a failed copy holds back no matched time, which every entry shares.
-- **Revisit when:** such failures are seen in the log.
+  Telling the read again within 10 s of a change from a new failure would need a second row value (a stored-format
+  change, read on every path that reads the mark) for a refusal and a retry that meet within that margin; the mark alone
+  bounds it to two.
+- **Revisit when:** such failures are seen in the log; for the retry within 10 s, a log shows such a pair.
 - **Approved:** 2026-11-04, the user's choice "All three (Recommended)"; 2026-11-17, the mark and its one retry built,
   the user's answer (through chief) "Build the retry (Recommended)"; 2026-11-26, the copy again at every comparison when
   the mode, owner or mtime is left different, the user's answer (through chief) "Accept it as built (Recommended)".
@@ -631,7 +639,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   retry, then the file is left with whatever attributes the vault did take, and the mark advances. One caveat you already
   accepted for folders: if the failed copy also left the mode or owner wrong, the file is still copied again at each
   comparison." (reversed by "no retry for files"); a FIFO, a socket or a device node as a file: the main session's reading of
-  "the same for files" (round 0.56's design, Calls to confirm 18).
+  "the same for files" (round 0.56's design, Calls to confirm 18). The retry within 10 s after the change, two more
+  versions once: chief's decision, 2026-12-13 (Q77 (a)), reversed by "add a retried-and-refused row value so a refused
+  attribute is tried only once".
 
 ### On a mergerfs pool, a folder cloned to another disk can lose setgid
 
@@ -2125,25 +2135,26 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** chief's decision, 2026-12-13 (Q80 (a)), reversed by "keep reverberator's multiCMD floor at 1.51 and the
   polling entry deferred".
 
-### The scan's repairs still move or remove folder names behind a mergerfs pool
+### On a mergerfs that gives no branch modes, a disk set read-only by its mode alone is not seen
 
-- **Kind:** deferred.
-- **What the operator sees:** on a vault on a mergerfs pool, the scan's repairs after a cut (`finish_tree_rename()`,
-  `finish_skeleton_rename()`, `remove_mixed_names()`) still rename or remove folder names on each disk directly, behind the
-  pool, as on 0.55.8. mergerfs 2.42.0 keeps a node for a folder the kernel looked into once
-  it is gone from the disks, and a rename through the pool onto that name can abort mergerfs (docs/deps.md): the pool then
-  answers every program on it `Transport endpoint is not connected` until it is mounted again, and the attempt fails. The
-  corner reasoned to reach it was a conversion from 0.54 that failed or was killed between its renames with mergerfs still up (a
-  power cut is not one: the pool's next mount holds no such node), then the retry's rename through the pool onto `old` or `n`;
-  round 0.56 removed the conversion (`finish_conversion_renames()` with it), and that corner with it. Not measured: the release gate's sweep cuts with a power loss, which mounts the pool again. Whether every version reads exact
-  once such an abort is followed by a new mount was not run either (the gate's runs that met the abort ended in errors before
-  the oracle read the vault).
-- **Why:** these repairs read the hand-over's fixed names (`skel-<V>`, the version's; 0.55.9's conversion's `old`, `m`, `n` too) for
-  their meaning on each disk, as a cut leaves each disk at its own checkpoint, so they act on each disk; they nearly always run
-  on a fresh mount after a power cut, and on 2.41.0 and later the scan writes the pool's forget after them. Round 0.55.9's last
-  pass made what leaves staging leave through the pool (`empty_staging()`, `prune_version()`: a rename there to a name used
-  once, then the removal on each disk), for the gate's failure, the conversion's rename onto `old` right after `old` was
-  removed on the disks (its check is the gate's sweep, in the test VM), and left these repairs as 0.55.8 has them; the
-  conversion's code went with the 0.54 reader in round 0.56.
-- **Revisit when:** the round after 0.55.9: the repairs left (the conversion's corner went with its code, so its
-  kill-variant measurement is dropped).
+- **Kind:** known limitation.
+- **What the operator sees:** from round 0.56 a disk of a vault's pool that is read-only and holds part of a job's folder
+  in the vault makes that job wait (README, mergerfs pools): read-only by its mount (statvfs's `ST_RDONLY`) or by its mode
+  in the pool's list (`=RO` in `user.mergerfs.branches`, read at each look of a job vault). On a mergerfs that gives no
+  `user.mergerfs.branches` (it answers ENODATA; 2.42.0 gives it, as `<path>=RW`) the modes cannot be read, so a disk set
+  read-only by its mode alone, and not by its mount, is not seen: the job goes on there as on 0.55.9, mergerfs's renames
+  pass over that disk and answer done, and the hand-over's tree rename can move only the writable disks' part of the
+  version, so the version committed past it reads wrong (run on 0.55.9 with a disk remounted read-only, in the test VM for
+  round 0.56: 12 of 80 batches, pfrd, 24 files, wrong lines that stayed after the disk was writable again and a full
+  comparison ran; mergerfs's docs pass over a branch whose mode is RO as over one mounted read-only, so the mode case is
+  reasoned the same, its split not run). The look after each folder rename on a pool (a record's, a folder move's, the
+  prune's) still finds a part left behind and fails the attempt; it does not cover the hand-over's tree rename. History
+  and restore do not warn of such a disk. The daemon logs one INFO line, once per pool and run: `Pool <pool> gives no
+  user.mergerfs.branches, so a disk of it set read-only by mode is not seen`. A disk read-only by its mount still makes
+  the job wait there.
+- **Why:** such a mergerfs does not say a branch's mode, and a wait for it could never clear: it would stop every job on a
+  pool that 0.55.9 runs. Which mergerfs release first gives `user.mergerfs.branches` with the modes is not known: mergerfs's
+  docs do not say, and neither the README nor docs/deps.md names an oldest supported release.
+- **Revisit when:** such a pool is met.
+- **Approved:** chief's decision, 2026-12-13 (Q75 (a)), reversed by "make a job wait on any pool whose disks' modes cannot
+  be read".

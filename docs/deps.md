@@ -20,7 +20,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   by the scan's repairs alone (`forget_pool_cache()`), whose old entries the pool and the kernel would otherwise answer for about
   a second;
 - in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`, and the list
-  set whole with a branch's mode `RO`, then `RW` again (its docs; not run on 2.42.0 yet: round 0.56's VM gate); `user.mergerfs.minfreespace`; `link-exdev` and `rename-exdev` set at
+  set whole with a branch's mode `RO`, then `RW` again (its docs; run on 2.42.0 in round 0.56's test VM session, each mode read back as set); `user.mergerfs.minfreespace`; `link-exdev` and `rename-exdev` set at
   runtime (a symlink mode, then `passthrough`); and `ignorepponrename` set at runtime to `true`, the way out the job vault's wait names.
 
 **Quirks and pitfalls.**
@@ -108,13 +108,14 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   and 2.41.1 lack it); the `delete_node` abort may reach older releases too (their `delete_node` not read). An rmdir, unlink
   or rename through the pool unhashes the name at once, so what the daemon removes from staging behind the pool first leaves
   through the pool, renamed there to a name used once, which nothing names again (`once_only_name()`, a whole uuid:
-  `empty_staging()` for each leftover, `prune_version()` for the version it prunes). The scan's repairs after a cut still move
-  or remove names behind the pool (docs/limitations.md, "The scan's repairs still move or remove folder names behind a
-  mergerfs pool"). From round 0.56 the skeleton a cut hand-over left in staging is renamed in on each disk
-  (`finish_skeleton_rename()`), as the part of the tree a cut left under the old name gets the new one on its disk
-  (`finish_tree_rename()`): 0.55.9 renamed the skeleton through the pool where the name showed free, which after the tree's
-  repair is a rename onto a name a disk's rename has just vacated, the abort's shape once the kernel had looked into the
-  version (spec §10; whether 2.42.0 aborts there is the test VM's to show, by a sweep of that cut with an outside look). From
+  `empty_staging()` for each leftover, `prune_version()` for the version it prunes). The scan's repairs of a cut hand-over's
+  tree and skeleton rename on each disk, behind the pool, and none then renames through the pool onto a name they vacated:
+  from round 0.56 the skeleton a cut hand-over left in staging is renamed in on each disk (`finish_skeleton_rename()`), as
+  the part of the tree a cut left under the old name gets the new one on its disk (`finish_tree_rename()`), where 0.55.9
+  renamed the skeleton through the pool where the name showed free, which after the tree's repair is a rename onto a name a
+  disk's rename has just vacated, the abort's shape once the kernel had looked into the version (spec §10). The test VM's
+  sweep of that cut with an outside look (round 0.56's session, 2026-12-13 and 14: 400 runs, 4,000 of its plain shape and
+  400 with Only Sync Attributes, each on 0.55.9 and on round 0.56) aborted mergerfs in none and left no version wrong. From
   round 0.56 too, a name of the cut tree that is a folder on one disk and something else on another leaves the tree as a
   leftover leaves staging (`remove_mixed_names()`): one rename through the pool to a name used once in staging, then the
   removal on each disk, where 0.55.9 removed each disk's part under its own name behind the pool, a name the roll-forward

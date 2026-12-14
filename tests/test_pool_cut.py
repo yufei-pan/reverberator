@@ -78,8 +78,9 @@ class CutPoints(KillPoints):
 	names is a line in the pool's strays file (Pool.broken()), written before the step, as mergerfs keeps a node for a folder removed behind
 	it, and a rename through the pool onto that name can abort mergerfs (2.42.0, docs/deps.md). The abort is thread order inside mergerfs,
 	which no test can force, so this pins its precondition as unreached for what leaves staging by rm, in every shape and run. The scan's
-	repairs also move names behind the pool, and nothing here sees them (docs/limitations.md, "The scan's repairs still move or remove folder
-	names behind a mergerfs pool").
+	repairs of a cut's tree and skeleton also rename behind the pool, each on its disk, and nothing here sees them; no rename through the
+	pool lands on a name they vacated, and the cut at the tree rename with an outside look aborted nothing in the test VM
+	(test_a_cut_at_the_tree_rename_with_an_outside_look_aborts_nothing; docs/deps.md).
 	'''
 	def __init__(self, job_vault: str, pool: 'Pool', kill: int = None, cuts: dict = None):
 		super().__init__(job_vault)
@@ -1459,9 +1460,9 @@ TREE_RENAME_RUNS = 400
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_cut_at_the_tree_rename_with_an_outside_look_aborts_nothing(request):
-	# FAILS: on 0.55.9 if the read is right (the abort, spec section 10); if the VM shows no abort there, it is a pin and Q73 is not needed
-	# (Task 24 step 12 decides, and says which). The sweep's own run of the mixed batch on two disks (CutPoints), cut at the hand-over's
-	# rename of the tree with only disk b, the second, losing it: the kill right after that rename, before the flush after it, disk a put
+	# pin: passes on 0.55.9 too: the read (the abort, spec section 10) did not show in the test VM (round 0.56's Task 24 step 12: 400 runs
+	# on each, no abort, no wrong line), so Q73 is not needed and the section's deferred entry closed. The sweep's own run of the mixed
+	# batch on two disks (CutPoints), cut at the hand-over's rename of the tree with only disk b, the second, losing it: the kill right after that rename, before the flush after it, disk a put
 	# back after the rename and b at the flush before it, so b's part of the version before stays under its old name and a's is under the
 	# new one. Once the pool is mounted again, the version before is looked into through the pool (looked_into(), what ls -lR does), and
 	# then the retry's scan runs. Its repair renames b's part to the new name directly on b (finish_tree_rename()), which leaves mergerfs a
