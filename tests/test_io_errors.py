@@ -2676,39 +2676,393 @@ def test_a_roll_forward_keeps_a_folders_mark(tmp_path):
 		manifest.close()
 
 
-@pytest.mark.parametrize('place', ['file', 'link'])
-def test_a_folder_attrib_refused_where_the_version_holds_no_folder_is_not_marked(job, poll_fast, monkeypatch, capsys, place):
-	# fails before the fix wave's FW1 (the final review's s09 (1), a regression of Task 18): the replay refuses a folder's attrib where the
-	# version holds a file or a link at the folder's place (an outside change to the vault), copying nothing, and the commit marked the
-	# folder's row for a retry all the same (META_RETRY_MODE): every full comparison after it found an attrib there, refused it again with
-	# its ERROR line and committed a version that changed nothing (Keep N then pushes a real version out). Only a folder whose own metadata
-	# copy was tried and failed is marked now. The attrib is the monitored C's user.note alone, which moves no mode, owner or mtime, so
-	# its record still matches the monitored C; VERIFY_CTIME_MARGIN_SECONDS at -3600 keeps the full comparison's attribute check off every
-	# entry, as for a folder last changed more than the margin before the matched time: only a mark can find C there
-	seed_monitor(job, {'a.txt': 'a', 'P/C/f.txt': 'f'})
-	assert _full(job) is True
-	folder = os.path.join(job.monitor, 'P', 'C')
-	held = os.path.join(committed_versions(job)[-1], 'P', 'C')
-	shutil.rmtree(held)
-	if place == 'file':
-		open(held, 'w').close()
+# ---- round 0.56, spec section 17, step 3 [Q74]: a folder whose place in the version is not a folder (a file, a link, a FIFO, a socket: an
+# outside change to the vault) loses its rows, and the next comparison makes it again with all under it. The monitored tree's P/C holds
+# f.txt and sub/g.txt; P/C.txt and P/CA/x.txt beside it sort inside the range a raw key P/C would take (folder_range_end()), never inside
+# the folder key P/C/'s
+
+HEALED = {'a.txt': 'a', 'P/C/f.txt': 'f', 'P/C/sub/g.txt': 'g', 'P/C.txt': 'c', 'P/CA/x.txt': 'x'}
+UNDER_C = {'P/C/', 'P/C/f.txt', 'P/C/sub/', 'P/C/sub/g.txt'}
+BESIDE_C = {'a.txt', 'P/', 'P/C.txt', 'P/CA/', 'P/CA/x.txt'}
+
+
+def _not_a_folder(path:str, kind:str):
+	'''The version's real folder at path replaced from outside by kind: a file, a link leading nowhere, a FIFO or a socket.'''
+	shutil.rmtree(path)
+	if kind == 'file':
+		open(path, 'w').close()
+	elif kind == 'link':
+		os.symlink('nowhere', path)
+	elif kind == 'fifo':
+		os.mkfifo(path)
 	else:
-		os.symlink('nowhere', held)
-	_give(folder, 'own_xattr')
-	capsys.readouterr()
-	_events(job, [(True, 'attrib', 'P/C', None)])
-	out = capsys.readouterr()
-	assert f'Not syncing the attributes of {folder}/ onto ' in out.out + out.err
-	versions = committed_versions(job)
-	assert _marked_rows(job) == []
-	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', -3600)
-	_full(job)
-	assert committed_versions(job) == versions, 'the full comparison found the refused folder again and made a version that changes nothing'
-	# the change lists name the sizes of what the rows hold, C/f.txt among them, which the outside change took out of the vault: the
-	# version view oracle's lines on that (and only those) are this test's own, looked at and taken out
+		# a socket's path must fit in sun_path's 108 bytes: bound by its name, from its folder
+		here = os.getcwd()
+		os.chdir(os.path.dirname(path))
+		try:
+			bound = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+			bound.bind(os.path.basename(path))
+			bound.close()
+		finally:
+			os.chdir(here)
+
+
+def _c_in(version:str):
+	'''What version holds at P/C: the texts of the files under it by their rels, when it is a real folder; else its kind (kind_in_version()).'''
+	c = os.path.join(version, 'P', 'C')
+	kind = rv.kind_in_version(c)
+	if kind != 'd':
+		return kind
+	texts = {}
+	for folder, _, files in os.walk(c):
+		for name in files:
+			with open(os.path.join(folder, name)) as f:
+				texts[os.path.relpath(os.path.join(folder, name), c)] = f.read()
+	return texts
+
+
+def _rows_of(job, rels) -> set:
+	'''The rels of rels that have a row.'''
+	return {rel for rel in rels if _row(job, rel) is not None}
+
+
+def _add_row(job, version:str, rel:str):
+	'''A row for rel recorded from what version holds there (a file or a link row beside a folder's of the same name), committed.'''
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		manifest.begin()
+		manifest.add(rel, dirty=True)
+		rv.record_dirty_entries(manifest, version)
+		manifest.commit()
+	finally:
+		manifest.close()
+
+
+def _changes(version:str) -> set:
+	'''(event, monitored path) of each row of version's change list.'''
+	from tests.harness import change_list_of
+	return {(row.event, row.path) for row in rv.iter_change_list(change_list_of(version))}
+
+
+def _at_the_verification(monkeypatch, rels) -> dict:
+	'''
+	What each batch's replay left, seen when its verification begins (compare_scopes() inside do_reverb_backup(), after the replay): 'rows',
+	the rels of rels that have a row then, one set a verification; 'unsynced', each replay's unsynced list once it returned (the paths the
+	commit marks). Both stand-ins wrap the functions current at their setup.
+	'''
+	seen = {'rows': [], 'unsynced': []}
+	real_replay, real_compare = rv.do_reverb_backup, rv.compare_scopes
+	inside = []
+	def replay(*args, **kwargs):
+		inside.append(True)
+		try:
+			return real_replay(*args, **kwargs)
+		finally:
+			inside.clear()
+			seen['unsynced'].append(list(kwargs['unsynced']))
+	def compare(fixes, manifest, *args, **kwargs):
+		if inside:
+			seen['rows'].append({rel for rel in rels if manifest.lookup(rel) is not None})
+		return real_compare(fixes, manifest, *args, **kwargs)
+	monkeypatch.setattr(rv, 'do_reverb_backup', replay)
+	monkeypatch.setattr(rv, 'compare_scopes', compare)
+	return seen
+
+
+def _no_version_after(job, versions:list, full, times:int = 3):
+	for _ in range(times):
+		assert full() is True
+		assert committed_versions(job) == versions, 'a full comparison after the heal made a version'
+
+
+def _the_outside_changes_lines():
+	# the change lists name the sizes of what the rows hold, which the test's own change to a version took out of it: the version view
+	# oracle's lines on that (and only those) are this test's own, looked at and taken out
 	from tests import version_view_ground_truth as view_truth
 	assert all('its list should be' in line for line in view_truth.WRONG), view_truth.WRONG
 	view_truth.WRONG.clear()
+
+
+def _text(capsys) -> str:
+	out = capsys.readouterr()
+	return out.out + out.err
+
+
+@pytest.mark.parametrize('row', [False, True], ids=['no_row_beside', 'a_row_beside'])
+@pytest.mark.parametrize('margin', [None, 0], ids=['default_margin', 'margin_0'])
+@pytest.mark.parametrize('place', ['file', 'link'])
+def test_a_folder_attrib_refused_where_the_version_holds_no_folder_drops_its_rows_and_heals(job, poll_fast, monkeypatch, capsys, place, margin, row):
+	# FAILS at the ERROR line: 0.55.9 (and the base of Task 16) logs it with no "; not tracking it", keeps C's rows (the matched time held on
+	# 0.55.9; since Task 15 C is put in unsynced and unmarked), so its batch makes a version that changes nothing, the folder still a file or
+	# a link, and one more at each full comparison. Branch D of the attrib replay: the watched batch of an attrib of P/C (user.note) where the
+	# version holds a file or a link at P/C (an outside change). Since spec section 17 step 3, D logs its ERROR ending "; not tracking it" and
+	# drops P/C/ and all under it (remove_tree() of the folder key), and the batch's own verification (it compares P/C/ alone, and P/C as a
+	# file) finds P/C/ untracked and makes it again: the batch's version holds the real P/C with f.txt and sub/g.txt (its change list: create
+	# P/C/); three full comparisons after it make none, at the default margin and at margin 0. Row pin (a_row_beside): a file or link row
+	# P/C, recorded beside P/C/ for the test, is not among the rows D drops (the verification still finds it, and lists its delete), and the
+	# delete-first replay (order_backup_entries_for_replay()) removes it with the file or link before the create makes the folder
+	if margin is not None:
+		monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', margin)
+	seed_monitor(job, HEALED)
+	assert _full_now(job) is True
+	folder = os.path.join(job.monitor, 'P', 'C')
+	v0 = committed_versions(job)[-1]
+	_not_a_folder(os.path.join(v0, 'P', 'C'), place)
+	if row:
+		_add_row(job, v0, 'P/C')
+		assert _row(job, 'P/C').kind == place[0]
+	_give(folder, 'own_xattr')
+	capsys.readouterr()
+	_events(job, [(True, 'attrib', 'P/C', None)])
+	text = _text(capsys)
+	versions = committed_versions(job)
+	assert len(versions) == 2
+	v1 = versions[-1]
+	assert text.count(f'Not syncing the attributes of {folder}/ onto {os.path.join(v1, "P", "C")}, which is not a real folder in the version; not tracking it') == 1, text
+	assert _c_in(v1) == {'f.txt': 'f', 'sub/g.txt': 'g'}
+	assert os.getxattr(os.path.join(v1, 'P', 'C'), 'user.note') == b'x'
+	assert ('create', folder + '/') in _changes(v1)
+	assert _rows_of(job, UNDER_C | BESIDE_C) == UNDER_C | BESIDE_C and _marked_rows(job) == []
+	if row:
+		assert ('delete', folder) in _changes(v1) and _row(job, 'P/C') is None
+	_no_version_after(job, versions, lambda: _full_now(job))
+	_the_outside_changes_lines()
+
+
+@pytest.mark.parametrize('place', ['file', 'link'])
+@pytest.mark.parametrize('case', ['margin_0', 'margin_0-a_row_beside', 'aged_11_s', 'aged_11_s-a_row_beside', 'within_the_margin'])
+def test_a_file_or_link_in_place_of_a_folder_heals_by_a_full_comparison(job, poll_fast, monkeypatch, capsys, place, case):
+	# FAILS at the ERROR line: 0.55.9 makes a version at each full comparison, with the ERROR, the folder still a file or a link. The
+	# monitored C's mtime moved (put 5 s on, never back), no batch: the full comparison finds C's attrib by its folder times and branch D
+	# refuses it. Aged (margin 0, or the default margin with each recorded matched time put 11 s ahead before the next full comparison,
+	# matched_ahead()): C's children are not compared, so the first full comparison makes a version holding the ERROR only (D drops C's rows,
+	# P/C still a file or a link), the second finds P/C/ untracked and heals it (create P/C/, its children copied), then none. The row pin
+	# (a_row_beside) goes in after the ERROR-only version, not before: a file or link row P/C there at the first full comparison is deleted
+	# first, and the folder's attrib then finds nothing in its place (D is not met). Within the margin (the default margin, nothing aged):
+	# C's children are compared too (their extended attributes, read where the version holds a file or a link), and their entries, replayed
+	# after D, find P/C/ untracked and make it whole in the same version: one version, then none
+	if case.startswith('margin_0'):
+		monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	from tests.harness import matched_ahead
+	def full():
+		if case.startswith('aged'):
+			matched_ahead(job)
+		return _full_now(job)
+	seed_monitor(job, HEALED)
+	assert _full_now(job) is True
+	folder = os.path.join(job.monitor, 'P', 'C')
+	v0 = committed_versions(job)[-1]
+	_not_a_folder(os.path.join(v0, 'P', 'C'), place)
+	st = os.lstat(folder)
+	os.utime(folder, ns=(st.st_atime_ns, st.st_mtime_ns + 5 * 10 ** 9))
+	capsys.readouterr()
+	assert full() is True
+	text = _text(capsys)
+	versions = committed_versions(job)
+	assert len(versions) == 2
+	assert text.count(f'Not syncing the attributes of {folder}/ onto {os.path.join(versions[-1], "P", "C")}, which is not a real folder in the version; not tracking it') == 1, text
+	if case != 'within_the_margin':
+		assert _c_in(versions[-1]) == place[0], 'the first full comparison healed it: the children were compared'
+		assert _rows_of(job, UNDER_C | BESIDE_C) == BESIDE_C
+		if case.endswith('a_row_beside'):
+			_add_row(job, versions[-1], 'P/C')
+			assert _row(job, 'P/C').kind == place[0]
+		assert full() is True
+		versions = committed_versions(job)
+		assert len(versions) == 3
+		assert ('create', folder + '/') in _changes(versions[-1])
+		if case.endswith('a_row_beside'):
+			assert ('delete', folder) in _changes(versions[-1]) and _row(job, 'P/C') is None
+	assert _c_in(versions[-1]) == {'f.txt': 'f', 'sub/g.txt': 'g'}
+	assert _rows_of(job, UNDER_C | BESIDE_C) == UNDER_C | BESIDE_C and _marked_rows(job) == []
+	_no_version_after(job, versions, full, 2)
+	_the_outside_changes_lines()
+
+
+@pytest.mark.parametrize('margin', [None, 0], ids=['default_margin', 'margin_0'])
+@pytest.mark.parametrize('above', ['file', 'link', 'fifo', 'socket'])
+def test_a_child_under_a_folder_that_is_not_a_folder_in_the_version_heals(job, poll_fast, monkeypatch, capsys, above, margin):
+	# FAILS at the rows the replay leaves: 0.55.9 drops f.txt's own row alone and puts it in unsynced, so the verification finds f.txt
+	# untracked and refuses its create (P/C/ still tracked, make_folders_to() still False), and the batch and each full comparison after it
+	# make a version with the ERROR, P/C still not a folder (3 of 3). Branch A of the attrib replay: the watched batch of f.txt's chmod
+	# where the version holds a file, a link, a FIFO or a socket at P/C (kind_in_version() neither None nor 'd'; a device node, the same
+	# branch as the FIFO's, needs root and is not made here). Since spec section 17 step 3, not_through_link() drops the entry's row and the
+	# rows of the topmost entry above it that is not a folder (P/C/, by its folder key: P/C.txt and P/CA/ beside it stay), with nothing in
+	# unsynced; the batch records its own time, and its verification finds f.txt under a folder no row tracks and copies P/C whole: the
+	# batch's own version heals it (create P/C/f.txt), then three full comparisons make none, at the default margin and at margin 0
+	if margin is not None:
+		monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', margin)
+	seed_monitor(job, HEALED)
+	assert _full_now(job) is True
+	v0 = committed_versions(job)[-1]
+	_not_a_folder(os.path.join(v0, 'P', 'C'), above)
+	assert rv.kind_in_version(os.path.join(v0, 'P', 'C')) not in (None, 'd')
+	child = os.path.join(job.monitor, 'P', 'C', 'f.txt')
+	os.chmod(child, 0o600)
+	seen = _at_the_verification(monkeypatch, UNDER_C | BESIDE_C)
+	capsys.readouterr()
+	since = time.time_ns()
+	_events(job, [(False, 'attrib', 'P/C/f.txt', None)])
+	text = _text(capsys)
+	versions = committed_versions(job)
+	assert len(versions) == 2
+	v1 = versions[-1]
+	name, matched = _matched(job)
+	assert name == os.path.basename(v1) and matched >= since, 'the batch did not record its own time'
+	assert seen['rows'] == [BESIDE_C], 'the replay left rows under the folder that is not a folder in the version'
+	assert seen['unsynced'] == [[]]
+	assert text.count(f'Not syncing attributes onto {os.path.join(v1, "P", "C", "f.txt")}: a folder above it in the version is not a real folder; not tracking it') == 1, text
+	assert _c_in(v1) == {'f.txt': 'f', 'sub/g.txt': 'g'}
+	assert stat.S_IMODE(os.lstat(os.path.join(v1, 'P', 'C', 'f.txt')).st_mode) == 0o600
+	assert ('create', child) in _changes(v1)
+	assert _rows_of(job, UNDER_C | BESIDE_C) == UNDER_C | BESIDE_C and _marked_rows(job) == []
+	_no_version_after(job, versions, lambda: _full_now(job))
+	_the_outside_changes_lines()
+
+
+@pytest.mark.parametrize('above', ['file', 'link'])
+@pytest.mark.parametrize('case', ['margin_0', 'aged_11_s', 'within_the_margin', 'a_second_create', 'a_second_modify', 'a_second_attrib', 'a_delete_under_it'])
+def test_a_child_reached_only_by_a_full_comparison_heals_in_two_versions(job, poll_fast, monkeypatch, capsys, above, case):
+	# FAILS: 0.55.9 refuses the copy of each child a full comparison meets, P/C/ still tracked, a version each, for good (aged: at the
+	# second full comparison, whose version lists no create of P/C/; within the margin, with a second entry or with a delete: at the count
+	# of refusal lines, one for each child met). f.txt's contents changed, no batch, the version holding a file or a link at P/C: the
+	# full comparison's modify of f.txt reaches copy_path(), whose make_folders_to() answers False, and not_through_link() drops f.txt's row
+	# and P/C/ with all under it. Aged (margin 0, or the default margin with each recorded matched time put 11 s ahead, matched_ahead()): no
+	# other entry under P/C is compared, so that version holds the ERROR only, and the next full comparison finds P/C/ untracked and makes it
+	# whole: two versions, then none. One version, then none, where the same full comparison holds a second entry under P/C, replayed after
+	# the drop: the default margin with nothing aged (within_the_margin: the children's extended attributes are compared), or, aged at margin
+	# 0, a file created, modified, or chmod-ed beside it. A delete under it (a_delete_under_it, margin 0) moves its folder's mtime, which the
+	# full comparison finds as that folder's attrib: a second entry under P/C, so one version too
+	if case != 'within_the_margin' and case != 'aged_11_s':
+		monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	from tests.harness import matched_ahead
+	def full():
+		if case == 'aged_11_s':
+			matched_ahead(job)
+		return _full_now(job)
+	seed_monitor(job, HEALED)
+	assert _full_now(job) is True
+	v0 = committed_versions(job)[-1]
+	_not_a_folder(os.path.join(v0, 'P', 'C'), above)
+	child = os.path.join(job.monitor, 'P', 'C', 'f.txt')
+	with open(child, 'w') as f:
+		f.write('changed')
+	want = {'f.txt': 'changed', 'sub/g.txt': 'g'}
+	beside = os.path.join(job.monitor, 'P', 'C', 'sub', 'g.txt')
+	if case == 'a_second_create':
+		with open(os.path.join(job.monitor, 'P', 'C', 'sub', 'new.txt'), 'w') as f:
+			f.write('new')
+		want['sub/new.txt'] = 'new'
+	elif case == 'a_second_modify':
+		with open(beside, 'w') as f:
+			f.write('g changed')
+		want['sub/g.txt'] = 'g changed'
+	elif case == 'a_second_attrib':
+		os.chmod(beside, 0o600)
+	elif case == 'a_delete_under_it':
+		os.remove(beside)
+		del want['sub/g.txt']
+	capsys.readouterr()
+	assert full() is True
+	text = _text(capsys)
+	versions = committed_versions(job)
+	assert len(versions) == 2
+	# one refusal: the first entry under P/C the replay meets (f.txt, or a folder beside it, at the same depth), the next finding P/C/ untracked
+	assert text.count('a folder above it in the version is not a real folder; not tracking it') == 1, text
+	if case in ('margin_0', 'aged_11_s'):
+		assert text.count(f'Not copying to {os.path.join(versions[-1], "P", "C", "f.txt")}: a folder above it in the version is not a real folder; not tracking it') == 1, text
+		assert _c_in(versions[-1]) == above[0], 'the first full comparison healed it: another entry under the folder was compared'
+		assert full() is True
+		versions = committed_versions(job)
+		assert len(versions) == 3, 'the second full comparison did not heal it'
+		assert ('create', os.path.join(job.monitor, 'P', 'C') + '/') in _changes(versions[-1])
+	assert _c_in(versions[-1]) == want
+	assert _rows_of(job, UNDER_C | BESIDE_C) == (UNDER_C - ({'P/C/sub/g.txt'} if case == 'a_delete_under_it' else set())) | BESIDE_C
+	assert _marked_rows(job) == []
+	_no_version_after(job, versions, full, 2)
+	_the_outside_changes_lines()
+
+
+@pytest.mark.parametrize('margin', [None, 0], ids=['default_margin', 'margin_0'])
+@pytest.mark.parametrize('above', ['file', 'link'])
+def test_a_create_refused_through_copy_path_heals_alike(job, poll_fast, monkeypatch, capsys, above, margin):
+	# FAILS at the rows the replay leaves: 0.55.9's copy_path() drops the new file's own row alone (it has none), so P/C/ stays tracked and
+	# every comparison refuses the create again, a version each with the ERROR, for good. copy_path()'s create, the other caller of
+	# not_through_link(): the watched batch of the create of P/C/new.txt where the version holds a file or a link at P/C. Since spec section
+	# 17 step 3, P/C/ and all under it lose their rows, and the batch's verification finds new.txt under a folder no row tracks and copies
+	# P/C whole: the batch's own version heals it, then three full comparisons make none, at the default margin and at margin 0
+	if margin is not None:
+		monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', margin)
+	seed_monitor(job, HEALED)
+	assert _full_now(job) is True
+	v0 = committed_versions(job)[-1]
+	_not_a_folder(os.path.join(v0, 'P', 'C'), above)
+	new = os.path.join(job.monitor, 'P', 'C', 'new.txt')
+	with open(new, 'w') as f:
+		f.write('new')
+	seen = _at_the_verification(monkeypatch, UNDER_C | BESIDE_C)
+	capsys.readouterr()
+	_events(job, [(False, 'create', 'P/C/new.txt', None)])
+	text = _text(capsys)
+	versions = committed_versions(job)
+	assert len(versions) == 2
+	v1 = versions[-1]
+	assert seen['rows'] == [BESIDE_C], 'the replay left rows under the folder that is not a folder in the version'
+	assert seen['unsynced'] == [[]]
+	assert text.count(f'Not copying to {os.path.join(v1, "P", "C", "new.txt")}: a folder above it in the version is not a real folder; not tracking it') == 1, text
+	assert _c_in(v1) == {'f.txt': 'f', 'sub/g.txt': 'g', 'new.txt': 'new'}
+	assert ('create', new) in _changes(v1)
+	assert _rows_of(job, UNDER_C | BESIDE_C | {'P/C/new.txt'}) == UNDER_C | BESIDE_C | {'P/C/new.txt'}
+	_no_version_after(job, versions, lambda: _full_now(job))
+	_the_outside_changes_lines()
+
+
+@pytest.mark.parametrize('race', ['ENOENT', 'ENOTDIR-file', 'ENOTDIR-link'])
+def test_the_mkdir_race_drops_only_what_its_answer_says(job, poll_fast, monkeypatch, capsys, race):
+	# FAILS for ENOTDIR (0.55.9 drops the entry's own row alone: Q/P/ and all under it keep their rows, the version holding a file or a link
+	# there); a pin for ENOENT (branch A already drops the entry's own rows there, and nothing more is dropped now). The version lacks
+	# Q/P/C (removed from outside), whose rows stay; a watched batch's attrib of Q/P/C/f.txt (a chmod) makes the folders to it, and the mkdir
+	# of Q/P/C, a stand-in, loses a race at its first call: ENOENT, its folder above, Q/P, gone (removed by the stand-in): the entry's own row
+	# alone goes (file_in_place_of_folder() finds no level that is a file or a link: a level gone gives None); ENOTDIR, Q/P replaced by a
+	# file or by a link to a file: the entry's row and those of the topmost entry above it that is not a folder, Q/P/ and all under it, by
+	# its folder key (Q/P.txt and Q/PA/ beside it stay, and so do Q/ and a.txt above and beside). Read where the verification begins, as it
+	# copies the entry again. Q/P holds nothing but C, so the version before, unfolded down to Q/P by the batch, leads into nothing the race
+	# removes
+	from tests.crash_batches import attempt_events
+	tree = {'a.txt': 'a', 'Q/P/C/f.txt': 'f', 'Q/P/C/sub/g.txt': 'g', 'Q/P.txt': 'p', 'Q/PA/x.txt': 'x'}
+	under_p = {'Q/P/', 'Q/P/C/', 'Q/P/C/f.txt', 'Q/P/C/sub/', 'Q/P/C/sub/g.txt'}
+	beside_p = {'a.txt', 'Q/', 'Q/P.txt', 'Q/PA/', 'Q/PA/x.txt'}
+	seed_monitor(job, tree)
+	assert _full_now(job) is True
+	shutil.rmtree(os.path.join(committed_versions(job)[-1], 'Q', 'P', 'C'))
+	os.chmod(os.path.join(job.monitor, 'Q', 'P', 'C', 'f.txt'), 0o600)
+	raced = []
+	real_mkdir = os.mkdir
+	def mkdir(target, *args, **kwargs):
+		path = os.fspath(target)
+		if not raced and path.startswith(job.job_vault + os.sep) and path.endswith(os.path.join(os.sep, 'Q', 'P', 'C')):
+			raced.append(path)
+			above = os.path.dirname(path)
+			shutil.rmtree(above)
+			if race == 'ENOENT':
+				raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+			if race == 'ENOTDIR-file':
+				open(above, 'w').close()
+			else:
+				os.symlink(os.path.join('..', 'a.txt'), above)
+			raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
+		return real_mkdir(target, *args, **kwargs)
+	monkeypatch.setattr(os, 'mkdir', mkdir)
+	seen = _at_the_verification(monkeypatch, under_p | beside_p)
+	capsys.readouterr()
+	attempt_events(job, [(False, 'attrib', 'Q/P/C/f.txt', None)], **KEPT)
+	assert len(raced) == 1, 'the mkdir stand-in was not reached'
+	if race == 'ENOENT':
+		assert seen['rows'] == [(under_p - {'Q/P/C/f.txt'}) | beside_p]
+	else:
+		assert seen['rows'] == [beside_p]
+	_text(capsys)
+	_the_outside_changes_lines()
 
 
 @pytest.fixture

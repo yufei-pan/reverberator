@@ -7787,8 +7787,7 @@ def do_backup(backup_entries:dict,
 	# their rows for one retry ( META_RETRY_MODE )
 	unsynced = []
 	# the rels of unsynced the commit does not mark: those the replay copied the metadata of again for their rows' mark (a folder's rel
-	# ending with /, a file's or an 'o' row's [Q69]), and the folders whose attributes it did not copy where the version holds no real
-	# folder (no copy was tried)
+	# ending with /, a file's or an 'o' row's [Q69])
 	unmarked = set()
 	opened_manifest = manifest is None
 	# every vault sync of this backup goes through the handles opened here, before its first write into the job vault, and
@@ -8225,7 +8224,8 @@ def do_backup(backup_entries:dict,
 		# and then left, where the record then matches the monitored entry's mode, owner and mtime (its extended attributes alone failed); a
 		# failure that leaves one of those different is copied again at every comparison that compares it (a folder's mtime: a full
 		# comparison), as before (spec section 16, step 2; round 0.56, spec section 17, Q69 (a)). One whose copy the replay never tried (the
-		# version holds no real folder there) is not marked ( unmarked ), and a link's row never is: its metadata is an owner and times. The
+		# version holds no real folder there) is not in unsynced: its rows go, and the next comparison makes it again ( do_reverb_backup(),
+		# round 0.56, spec section 17, step 3 ), and a link's row is never marked: its metadata is an owner and times. The
 		# mark is the retry's only ask: a failed copy holds back no matched time below, which every entry shares. A path of unsynced comes
 		# with or without a folder's /, so each gives its file rel and its folder rel, and the row's kind decides which one marks it
 		if unsynced:
@@ -11000,11 +11000,13 @@ def real_folders_to(version_path:str, rel:str, make:bool = False, missing_ok:boo
 			return False
 	return True
 
-def file_in_place_of_folder(version_path:str, rel:str):
+def file_in_place_of_folder(version_path:str, rel:str, links:bool = False):
 	'''
 	The rel (ending with /) of the first folder above rel in version_path that is a file or another entry that is no
 	folder and no link, as a file made where a folder was leaves it; None when the folders above are real, or the first
-	one that is not is a link, missing or cannot be looked at.
+	one that is not is a link, missing or cannot be looked at. With links, a link there is the answer too (the attrib replay's
+	and copy_path()'s refusal, whose rows go with it: round 0.56, spec section 17, step 3), and the walk still stops at the
+	first level that is no real folder, as a look below a link would follow it out of the version.
 
 	Examples:
 		>>> import tempfile
@@ -11014,6 +11016,8 @@ def file_in_place_of_folder(version_path:str, rel:str):
 		>>> os.symlink('d', os.path.join(version, 'link'))
 		>>> [file_in_place_of_folder(version, rel) for rel in ('d/f/x', 'd/f/sub/', 'd/x', 'link/f/x', 'gone/x')]
 		['d/f/', 'd/f/', None, None, None]
+		>>> [file_in_place_of_folder(version, rel, links=True) for rel in ('d/f/x', 'link/f/x', 'link/', 'd/x', 'gone/x', 'gone/f/x')]
+		['d/f/', 'link/', None, None, None, None]
 		>>> import shutil; shutil.rmtree(version)
 	'''
 	parts = rel.rstrip('/').split('/')[:-1]
@@ -11022,7 +11026,7 @@ def file_in_place_of_folder(version_path:str, rel:str):
 			mode = os.lstat(os.path.join(version_path, *parts[:depth])).st_mode
 		except OSError:
 			return None
-		if stat.S_ISLNK(mode):
+		if stat.S_ISLNK(mode) and not links:
 			return None
 		if not stat.S_ISDIR(mode):
 			return '/'.join(parts[:depth]) + '/'
@@ -16341,11 +16345,13 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	pool_guard, when given, is polled while copies are queued and waited for: a disk of its pools that drops stops them
 	with PoolNotReady, so nothing more is written into the version.
 	Each entry whose metadata could not be copied, which may lack its extended attributes, is appended to unsynced
-	( copy_file_meta()'s failed ), and so is each folder whose attributes the replay does not copy as the version holds no real folder
-	at its place, or above it. unmarked, when given, gets the rel ( ending with / ) of those folders, whose copy was never tried, and of
-	each folder, file or 'o' row ( [Q69]: a file's or an 'o' row's rel, with no / ) whose attrib the replay takes while its row holds
-	META_RETRY_MODE, the mark of a copy that failed before: the commit marks none of them ( do_backup() ), only an entry whose own
-	metadata copy was tried and failed, a link never.
+	( copy_file_meta()'s failed ). One whose attributes the replay does not copy as the version holds no real folder at its place ( a
+	folder whose place holds a file or a link ) or above it never is, as no copy was tried: its rows go, and those of the topmost entry
+	above it that is no folder ( not_through_link() ), so the next comparison makes that folder again, all under it copied (round 0.56,
+	spec section 17, step 3). unmarked, when given, gets the rel of each folder, file or 'o' row ( a folder's ending
+	with /; [Q69]: a file's or an 'o' row's, with no / ) whose attrib the replay takes while its row holds META_RETRY_MODE, the mark of a
+	copy that failed before: the commit marks none of them ( do_backup() ), only an entry whose own metadata copy was tried and failed,
+	a link never.
 	Once nothing more is written into backup_folder, each folder of it the replay or the verification made, removed or
 	renamed an entry in, and each one touched.folders names, gets the monitored folder's times, and each one they made or
 	synced the attributes of all of the monitored folder's metadata (WrittenFolders), and the rows of those given its times
@@ -16433,6 +16439,14 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			manifest.remove_tree(as_folder_entry(rel))
 		else:
 			manifest.discard(rel)
+		# and so do those of the topmost entry above it that is no folder ( a file, a link, a FIFO, a socket, a device ), looked at from the
+		# top: the next comparison finds that folder untracked and makes it again, with all under it, where else every comparison meeting
+		# rel would refuse it again, a version each. its folder key, never the raw one, which would take siblings such as P.txt
+		# ( folder_range_end() ); a file or link row of that name goes by its own delete. a level gone since ( the mkdir's race ), or one
+		# that cannot be looked at, drops nothing more ( round 0.56, spec section 17, step 3 )
+		above = file_in_place_of_folder(backup_folder,rel,links=True)
+		if above is not None:
+			manifest.remove_tree(above)
 	def untracked_folder_above(rel):
 		# the topmost folder above rel ( ending with / ) that no row tracks, or None. its parent's row says, in one lookup,
 		# that there is none, as rows are made from the top down
@@ -16776,22 +16790,20 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					continue
 				# the parents a prior version lacked are made, as real folders
 				if not make_folders_to(event_relative_path):
+					# no copy is tried, so nothing is unsynced or marked: its rows go, and those of the entry above it that is no folder
+					# ( not_through_link() ), so the next comparison makes that folder again with all under it ( round 0.56, spec section 17 )
 					not_through_link(event_relative_path,isDir,'syncing attributes onto')
-					# the version does not match the monitored tree there, and nothing was tried to mark
-					unsynced.append(event_source_real_path)
-					if isDir and unmarked is not None:
-						unmarked.add(as_folder_entry(event_relative_path))
 					applied[event_source_real_path] = False
 					continue
 				if isDir:
 					if kind_in_version(file_vault_target_path) not in (None, 'd'):
-						# the folder's metadata would go through the link, or onto another row's entry. Nothing is copied, so its row is not
-						# marked: a mark would bring the attrib back at every comparison, refused again each time, each a version that changes
-						# nothing
-						backuperTeeLogToTl(path=monitor_path,error=True,message=f'Not syncing the attributes of {event_source_real_path} onto {file_vault_target_path}, which is not a real folder in the version')
-						unsynced.append(event_source_real_path)
-						if unmarked is not None:
-							unmarked.add(as_folder_entry(event_relative_path))
+						# [Q74] the folder's metadata would go through the link, or onto another row's entry ( a file or a link the vault holds
+						# in its place ). Nothing is copied, so nothing is unsynced or marked: a mark would bring the attrib back at every
+						# comparison, refused again each time, each a version that changes nothing. The folder's rows go ( its key: a file or
+						# link row of its name stays, and goes by its own delete ), so the next comparison finds it untracked, replays its
+						# create, which makes it in place of what is there ( make_real_folder() ), and copies all under it
+						backuperTeeLogToTl(path=monitor_path,error=True,message=f'Not syncing the attributes of {event_source_real_path} onto {file_vault_target_path}, which is not a real folder in the version; not tracking it')
+						manifest.remove_tree(as_folder_entry(event_relative_path))
 						applied[event_source_real_path] = False
 						continue
 					# the folder's metadata once the batch has written into it: its times alone when nothing else of it
