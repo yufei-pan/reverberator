@@ -203,7 +203,7 @@ cut tree renamed once through the pool, then removed on each disk, 35dad8c; its 
 2.42.0 moves both parts wherever its rename keeps no paths, a pool the job vault's wait already keeps the scan off) and 21 (the
 docs-only sections: two entries closed as not issues, a daemon not run as root a known limitation, Q68 (a), 10a1dd9; its review found
 the way out's order wrong and a step unrun, fixed in be579f4) done, each reviewed: approved. Task 22 (a mergerfs reproducer) runs in
-Task 24's VM window. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: approved, minor items deferred to the final review (Q81 below from its review). Task 24 (the VM session) running. Q75, Q77 and Q80 decided by chief (2026-12-13:
+Task 24's VM window. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: approved, minor items deferred to the final review (Q81 below from its review). Task 24 (the VM session, 2026-12-13 23:00 to 12-14 00:20 PST) done: every step run on 0.55.9 and the branch, no skip; its tests' own premises (the oracle on NTFS-held entries above all) go to a fix round; Q73's limitation not needed (the cut with an outside look made no abort on 0.55.9 either); its findings Q82 and Q83 below. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 and Q79 with the user. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -451,6 +451,20 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (an API change, with its lessons entry; no supported setup is slowed). (b) A known limitation and a README line for Python 3.9 and
   3.10. Either way docs/deps.md gains the quirk. Narrows nothing the user asked for on 3.11+; on 3.9/3.10 (b) would go against their
   condition. Holds only the final review's fix wave.
+- **Q82. On a vault on NTFS every full comparison makes a version for every file** (round 0.56's VM session, 2026-12-14, run on
+  ntfs3 and ntfs-3g; 0.55.9 does the same): NTFS keeps a file's time to 100 ns, so the copy's time never equals the monitored file's,
+  and each full comparison takes every file as modified and copies it again; under Keep N each such version pushes an older one out, so
+  history shrinks to the last N full comparisons. On ntfs-3g a link owned by a user other than root also loses its owner (an attribute
+  row each time). An ext4 vault makes none. No vault of the user's is on NTFS. (a) Recommended: deferred to the round after 0.56, the
+  fix at its source (compare a file's time at the vault's own granularity, read from the vault's filesystem), its deferred entry and
+  README line written with this round's final review. (b) Fix it in this round's final fix wave. (c) A known limitation (not fixed).
+  Narrows nothing the user asked for; (c) would leave a wrong result (lost history) on such a vault. Holds nothing.
+- **Q83. A daemon not run as root also sticks on a monitored folder without owner write (0555)** (round 0.56's VM session,
+  2026-12-14, run on 0.55.9 and the branch alike): its first batches commit, then every change under that folder fails (a rename into the
+  older version refused) until one attempt as root. It widens the known limitation "A daemon not run as root cannot search its own vault
+  copy of a folder of mode 0644 or 000" (chief's decision on Q68 (a), 2026-12-09). (a) Recommended: one clause in that entry and its
+  README line (the way out: one attempt as root), chief's decision. (b) A design round for a daemon not run as root (Q68's undo words).
+  Holds only the final review's fix wave.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
