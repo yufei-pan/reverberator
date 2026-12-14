@@ -193,8 +193,13 @@ the whole tree, e9e965d), 15 (a copy missing some metadata no longer holds the m
 folder's mark and one retry, Q69 (a), fcaabd7; its Step 0 run in the test VM first: cp 9.7 on a vault without ACLs says "preserving
 permissions for", a phrase already listed) and 16 (a folder whose place in the version is a file or a link loses its rows and is made
 again, Q74 withdrawn, 31c9f7e) done, each reviewed: approved, minor items deferred to the final review (a few low behaviour ones among
-them: a second retry after a cut batch or a moved marked file; a kept watcher top not cleared while nothing is unwatched). Task 17 (the
-mode and times after a refused attribute, cp 9.7's two lines) building. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+them: a second retry after a cut batch or a moved marked file; a kept watcher top not cleared while nothing is unwatched). Tasks 17
+(the mode and times after a refused attribute, 0fc82a6; its Step 0 run in the test VM first; its review found the spec's step 5 rests on
+a false premise — cp's two "failed to preserve" lines come only from cp's --parents path, which the daemon never uses — so the final
+review's fix wave takes step 5 out) and 18 (the first-version line an error only where staging shows versions were there, 5da7c0f) done,
+each reviewed: approved. Task 19 (the scan's repair renames a cut hand-over's skeleton on each disk, 218f110) built and reviewed; its one
+Important finding, a root-only test on the stand-in pool, fixed (b9469e8; run as root in the test VM: passed), in its re-review. Q75,
+Q77 and Q80 decided by chief (2026-12-13: Closed; Task 23 is free); Q76 and Q79 with the user. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -399,8 +404,9 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 - Round 0.55.9's questions (Q41 to Q63) are all answered or decided (Closed).
 - The round after 0.55.9 (P1, P2): its spec's questions, written out at length in its "Questions for the user". Q64 to Q70 and Q72
-  to Q74 are answered or decided (2026-12-09: Closed); three are open (Q75 to Q77), none holding the build (the plan builds each recommended
-  option; each holds the release of what it marks). No vault of the user's is on a pool or NTFS.
+  to Q74 are answered or decided (2026-12-09: Closed); Q75 and Q77 decided by chief (2026-12-13: Closed); Q76 is open, with the user,
+  holding nothing (the plan builds its recommended option; it holds the release of what it marks). No vault of the user's is on a pool
+  or NTFS.
   - **Q76. An extended attribute the vault does not take is left out without a line** (a file copied whole: cp -a ignores any
     attribute failure and prints nothing, by its manual; a folder or an attribute-synced file: the five refusals CPython's copystat
     swallows; a restore gives the entry back without it; every release so far does this): (a) Recommended: a known limitation, one
@@ -408,23 +414,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     folder, one line per job and run. Narrows "Accept: leave it out, warn (Recommended)" (2026-11-09), said of an entry. From §17's
     design check (2026-12-09, after the text chief put to the user); the spec gains it in fix round 7. Chief, 2026-12-09 21:55 PST:
     the user was told the point (such an attribute is dropped silently, today and after, with no option offered to log it) and asked
-    for nothing more; the known limitation's OK is still to be given.
-  - **Q75. A disk set read-only by mode alone, on a mergerfs that gives no `user.mergerfs.branches`** (the vault's look cannot read
-    the mode, so a backup can split a folder as on 0.55.9; a disk read-only by its mount still makes the job wait): (a) Recommended:
-    a known limitation for such a mergerfs, a README line naming the release from which modes are read. (b) Wait on any such pool
-    (it could never clear). Narrows "Support pools with a limitation" (2026-11-04). Added at 53a611e (2026-12-09 19:10 PST), after
-    the text chief put to the user.
-  - **Q77. A refused attribute retried within 10 s after its change makes two versions that change nothing, once** (§17's design,
-    re-read 6, 2026-12-12; the main session had first ruled it Not an issue, which the rules' ladder does not allow for a result an
-    operator sees): an entry whose extended attribute the vault refuses every time, and whose one retry comes within 10 s after the
-    entry's last change (a restart's or a job retry's full comparison, an overflow's scan, a scans escalation, a batch covering it), is
-    read again at the next full comparison, marked again and retried at the one after: two more versions that change nothing but their
-    ERROR lines, once; under Keep N each pushes an old version out (0.55.9: a version at every full comparison, for good). Why not fix:
-    telling that read from a new failure needs a second row state (a stored-format change) for a coincidence of a refusal and a retry
-    within 10 s. Revisit when a log shows such a pair. (a) Recommended: a known limitation, one clause in the folder entry and README
-    line 59. (b) Deferred: a second row value, "retried and refused", not tried again until the entry changes. Narrows Q69 (a), "One
-    retry, then the file is left with whatever attributes the vault did take" (2026-12-09), and "Build the retry (Recommended)"
-    (2026-11-17): in that coincidence one retry becomes two. Holds nothing: the plan builds (a), marked.
+    for nothing more; the known limitation's OK is still to be given. Chief, 2026-12-13: left with the user (it drops the "warn" of
+    their pick of 2026-11-09), not decided by chief.
 - **Q79. At the daemon's first look after a boot, a disk out of a vault pool's list can make the daemon act on what that disk
   hides** (round 0.56's Task 1, its fourth review, 2026-12-13; reasoned from the code, not run). The build refuses, with nothing
   written, every such state its reviews found that could cost a committed version (a hidden database, a hidden newest change list, a
@@ -444,24 +435,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   vault pool's disks kept across boots (Q51's undo words, "keep the pool's disk list across boots"): it closes the root, but a disk
   taken out on purpose while the machine was off then needs a command to let it go. (c) The entry widened to the deleted list, no
   code. Narrows nothing the user asked for ("Support pools with a limitation", 2026-11-04). Holds only that finding; no vault of the
-  user's is on a pool.
-- **Q80. multiCMD 1.80 is released, but not as the spec's §21 planned** (chief's note, 2026-12-13 01:40 PST, quoting the multiCMD
-  session's report: "multiCMD 1.80 is on PyPI (multicmd>=1.80). A running command's watching thread now wakes about 10 times a second
-  once the command has run about a minute (27 at 20 s, about 138 at 3 to 6 s, unchanged below 1 s; 1.79 about 590 throughout), for a
-  small share of 1.79's CPU after the first few seconds (about 1.25 times 1.79's in a command's first second). A short command returns
-  as fast as on 1.79; a command's end is found in a fraction of 1.79's time; a stop (task.stop = True) wakes the wait at once; an
-  inactivity timeout fires when due. No pidfd and nothing to set."). The spec planned about 10 wakeups a second from a command's start.
-  Most of this daemon's commands (a file's cp, an rm) end within a second, where 1.80 wakes as 1.51 does, at about 1.25 times its
-  CPU; a long copy gets far lighter. The user's condition for the multiCMD change ("yes as long it is a pure improvement, or within the
-  ball park to the previous timing then I am good for multiCMD", 2026-12-09) is met on timing. What waits on the answer: Task 23
-  (the floor, the pin, the deferred entry "multiCMD polls a running command about 600 times a second"). (a) Recommended: take 1.80:
-  the floor `multicmd>=1.80`; the pin measured on a command past about 40 s of age (where "at most 15 wakeups a second" holds); the
-  deferred entry narrowed to a command's first seconds and written as a known limitation (about 590 wakeups a second and about 1.25
-  times 1.51's polling CPU in a command's first second, about 5 ms of CPU a second of a command's life; revisit when multiCMD wakes
-  less there), which needs the user's OK. (b) Keep the floor at 1.51 and leave the entry deferred until a multiCMD release wakes less in
-  a command's first seconds. (c) Ask the multiCMD session for the spec's untimed or pidfd wait in a later release (its design check
-  chose the age-scaled step instead). It narrows the spec's "a command costs 10 wakeups a second" (§21), the main session's reading of
-  "as light and as fast as possible", not words of the user's. Holds only Task 23.
+  user's is on a pool. Chief, 2026-12-13: put to the user (the options change what gets built), not decided by chief; no further
+  code round on its part until their answer.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -493,6 +468,19 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- Q75, Q77 and Q80 (round 0.56), chief's decisions, Sun 2026-12-13 21:22 PST, each its recommended option (not the user's words; the
+  user may reverse each; a known limitation's Approved field says "chief's decision, 2026-12-13"; the questions' full text is in this
+  file at 94ffd05):
+  - Q75 (a): a disk set read-only by mode alone, on a mergerfs that gives no `user.mergerfs.branches`: a known limitation for such a
+    mergerfs and a README line naming the release from which modes are read. Undo words: "make a job wait on any pool whose disks'
+    modes cannot be read".
+  - Q77 (a): a refused attribute retried within 10 s after its change makes two versions that change nothing, once: a known
+    limitation, one clause in the folder entry and the README's retry line (now line 58). Chief told the user it as chief's, as it bears
+    on their Q69 (a) and "Build the retry". Undo words: "add a retried-and-refused row value so a refused attribute is tried only once".
+  - Q80 (a): take multiCMD 1.80: the floor `multicmd>=1.80`, the pin measured past about 40 s of a command's age, the polling entry a
+    known limitation for a command's first seconds; on the user's words of 2026-12-09, "yes as long it is a pure improvement, or within
+    the ball park to the previous timing then I am good for multiCMD". Task 23 is free. Undo words: "keep reverberator's multiCMD floor
+    at 1.51 and the polling entry deferred".
 - Q78, a live job's tree over its size limit kept one version (read 2026-12-12 after the host's reboot; details in the private notes):
   answered by the user, 2026-12-12 about 22:05 and 22:07 PST (through chief): first "1. maybe use % instead of actual raw size?" on
   "Raise to 160G" (their own edit and restart), then "you can use 20% for both size and inode? 25 even works if want to leave some
