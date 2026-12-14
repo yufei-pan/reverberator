@@ -380,6 +380,26 @@ def committed_versions(job: JobPaths) -> list:
 		if os.path.isdir(os.path.join(job.job_vault, name))]
 
 
+def matched_ahead(job: JobPaths, seconds: int = 11) -> int:
+	'''
+	The vault's matched time (VaultManifest.matched) put seconds ahead, for the version its key names, in one transaction; returns the
+	new time. A test ages a change so: the next full comparison's attribute bound is that time less VERIFY_CTIME_MARGIN_SECONDS (10 s:
+	full_comparison_since(), ctime_bound()), so 11 s ahead passes every change made before the comparison that recorded the time, as a
+	real wait of 11 s before that comparison would. A utime that sets times back ages nothing: it moves the ctime to now, which the bound
+	compares. The key must be there.
+	'''
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		name, since = manifest.matched
+		ahead = since + seconds * 10 ** 9
+		manifest.begin()
+		manifest.record_matched(name, ahead)
+		manifest.commit()
+		return ahead
+	finally:
+		manifest.close()
+
+
 def change_list_of(version_dir: str) -> str:
 	'''The path of the change list of the version in version_dir, whatever its name counts.'''
 	job_vault, name = os.path.split(version_dir)

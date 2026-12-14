@@ -10,7 +10,7 @@ import time
 from collections import OrderedDict, deque
 import pytest
 import reverberator as rv
-from tests.harness import on_folder_open, run_backup, seed_monitor, committed_versions
+from tests.harness import on_folder_open, run_backup, seed_monitor, committed_versions, event_entry
 from tests.test_long_paths import name_limited_vault, name_lines  # noqa: F401
 from tests.vault_oracle import landing, rows_match_vault, version_number
 
@@ -329,7 +329,7 @@ def test_metadata_only_failure_accepts_the_copy(job, capsys, temp_content):
 		assert not os.path.islink(dest) and open(dest).read() == temp_content
 		out = ''.join(capsys.readouterr())
 		assert 'without all of its metadata' in out and src in out and 'UNREADABLE' not in out
-		# its extended attributes may be missing: the backup does not record that the vault matched the tree
+		# its extended attributes may be missing: the commit marks its row, so the next comparison that meets it copies it once more
 		assert unsynced == [src]
 	else:
 		# no partial file: nothing arrived to accept
@@ -2554,7 +2554,10 @@ def test_a_folder_whose_copy_failed_heals_at_the_next_batch_comparing_it(umask_0
 
 
 def _marked_rows(job) -> list:
-	'''The rels of the manifest rows whose mode is no entry's (below 0): the mark of a folder whose metadata is to be copied again.'''
+	'''
+	The rels of the manifest rows whose mode is no entry's (below 0): the mark of a folder, a file or an 'o' row (a FIFO, a socket, a
+	device) whose metadata is to be copied again.
+	'''
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
 		return [rv.stored_name(path) for (path,) in manifest.conn.execute('SELECT path FROM entries WHERE mode < 0 ORDER BY path')]
@@ -2590,6 +2593,39 @@ def test_a_folder_copy_that_fails_every_time_is_tried_once_more_and_then_left(um
 	text = out.out + out.err
 	assert text.count('Failed to copy metadata ') == 2
 	assert text.count('Traceback (most recent call last)') == 2
+
+
+def _full_now(job):
+	'''A full comparison as the backuper runs one, its matched time its own start (do_backup()'s caller): whether it committed.'''
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
+		matched_since=time.time_ns(), **KEPT)
+	manifest.close()
+	return committed
+
+
+@pytest.mark.parametrize('place', PLACES)
+def test_a_folder_copy_that_fails_every_time_is_tried_once_more_and_then_left_at_margin_0(umask_022, job, poll_fast, monkeypatch, capsys, place):
+	# FAILS at each place (run on the base, 2026-12-13): 0.55.9's hold records no time at the commits whose copy of C failed (the failing
+	# version and the first full comparison), so the second full comparison's bound is full_comparison_since()'s fallback, a version's folder
+	# time in whole seconds, which reaches C at margin 0 (C last changed in that second here): C's attributes differ, and it makes a version
+	# again. The twin of the test above at margin 0, with fail_folder_copy_once()'s EIO stand-in failing every copy onto C, and each
+	# full comparison passing its own start as its matched time, as the backuper does (_full_now()): the first full comparison finds C by its
+	# mark and tries once more, one version; the second, whose bound is the first one's time, makes none. At first_version the failing
+	# version is V0, made by _full(), which records no time: passing a time from the first full comparison on is what keeps the second off C
+	parent, folder, failed_at, failing = _failing_version(job, monkeypatch, 'own_xattr', place, every=True)
+	assert _marked_rows(job) == ['P/C/']
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	assert _full_now(job) is True
+	versions = committed_versions(job)
+	assert len(versions) == failing + 2, 'the full comparison after the failing version made no version: C was not tried again'
+	assert [os.path.dirname(os.path.dirname(os.path.normpath(dest))) for dest in failed_at] == versions[failing:]
+	assert _marked_rows(job) == []
+	assert _full_now(job) is True
+	assert committed_versions(job) == versions, 'a failure every time was tried more than once more'
+	assert len(failed_at) == 2
+	assert _read_in(job, versions[-1], 'P/C', 'own_xattr') is None
+	out = capsys.readouterr()
+	assert (out.out + out.err).count('Failed to copy metadata ') == 2
 
 
 def test_a_folder_whose_copy_works_keeps_its_record(job, poll_fast):
@@ -2673,6 +2709,148 @@ def test_a_folder_attrib_refused_where_the_version_holds_no_folder_is_not_marked
 	from tests import version_view_ground_truth as view_truth
 	assert all('its list should be' in line for line in view_truth.WRONG), view_truth.WRONG
 	view_truth.WRONG.clear()
+
+
+@pytest.fixture
+def cp_saying(monkeypatch):
+	'''
+	say(line, command) -> list: from then on rv.copy_command is stood in, as test_restore.py's test_restore_reports_a_failed_copy does, by a
+	copy made with command (cp and its options, given the source and the partial file), then line printed to stderr, its {partial} the
+	partial file's path, and exit 1: what cp says when it copied the contents and could not keep some metadata. A copy that command fails
+	exits 2 with its own lines. The list returned records each call, as (source, partial file).
+	'''
+	calls = []
+	def say(line:str, command:list) -> list:
+		def copy_command(source_path, dest_path):
+			calls.append((source_path, dest_path))
+			return ['sh', '-c', 'line=$1; shift; "$@" || exit 2; printf "%s\\n" "$line" >&2; exit 1', 'sh', line.format(partial=dest_path),
+				*command, source_path, dest_path]
+		monkeypatch.setattr(rv, 'copy_command', copy_command)
+		return calls
+	return say
+
+
+# cp's own words for an owner it could not keep, and the line the test VM recorded for an ACL'd file copied by the daemon's cp onto a vault
+# mounted noacl (f2fs; Task 17's Step 0, 2026-12-13, coreutils 9.7): both are phrases COPY_METADATA_FAILURES lists
+CP_OWNER_LINE = "cp: failed to preserve ownership for '{partial}': Operation not permitted"
+CP_NOACL_LINE = "cp: preserving permissions for '{partial}': Operation not supported"
+
+
+def _copies_without_all_metadata(capsys) -> int:
+	'''How many copies finish_copies() put in place with its WARNING that some metadata could not be kept, since the last read.'''
+	out = capsys.readouterr()
+	return (out.out + out.err).count(' without all of its metadata: ')
+
+
+def test_cps_owner_line_marks_a_file_once(job, poll_fast, monkeypatch, capsys, cp_saying):
+	# FAILS: 0.55.9 (and the base) takes cp's owner line for a WARNING and an accepted copy that holds the matched time, and marks no file
+	# row, so nothing brings the file back: no retry. Margin 0, Only Sync Attributes off (as the cp route's test below). A new file copied by
+	# cp -af, then cp's owner line printed: a WARNING, the copy in place, the batch's own time recorded and the row marked; the next full
+	# comparison copies it once more (the same stand-in, the same line, no new mark), one version; the one after none, the owner being
+	# 65534's on both sides
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)
+	seed_monitor(job, {'n.txt': 'n'})
+	calls = cp_saying(CP_OWNER_LINE, ['cp', '-af'])
+	capsys.readouterr()
+	since = time.time_ns()
+	v1 = run_backup(job, OrderedDict([event_entry(job, 'n.txt', 'create')]), matched_since=since, only_sync_attributes=False)[-1]
+	assert len(calls) == 1 and _copies_without_all_metadata(capsys) == 1
+	assert _row(job, 'n.txt').mode == rv.META_RETRY_MODE
+	assert _matched(job) == (os.path.basename(v1), since)
+	assert open(os.path.join(v1, 'n.txt')).read() == 'n'
+	v2 = run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)[-1]
+	assert v2 != v1 and len(calls) == 2 and _copies_without_all_metadata(capsys) == 1
+	assert _marked_rows(job) == []
+	assert run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)[-1] == v2
+	assert len(calls) == 2
+
+
+def test_a_cp_metadata_line_marks_the_file_and_it_is_retried_once(job, poll_fast, monkeypatch, capsys, cp_saying):
+	# FAILS: by the line the test VM recorded for a vault mounted noacl (CP_NOACL_LINE), a phrase COPY_METADATA_FAILURES lists: 0.55.9 (and
+	# the base) take it for a WARNING and an accepted copy, which holds the matched time and marks no file row, so each full comparison reads
+	# the file's extended attributes again, finds user.x missing from its copy and copies it again, a version each, for good. The cp route:
+	# Only Sync Attributes off, margin 0. The stand-in copies with cp -f --preserve=mode,timestamps (the file's mode and mtime kept, no
+	# attribute: an ACL would be kept by mode, so the file carries a user.* one), then prints that line: through finish_copies() a WARNING,
+	# the copy in place, the time recorded, the row marked; the next full comparison makes one version (one retry: the same stand-in, the
+	# same line, a copy without the attribute again), the one after none. The line's fault is the ACL's alone, so the copy leaves nothing
+	# the row compares: one retry, then none (a mode or a times line would leave it copied again at each comparison, the caveat)
+	from tests.test_moves_then_changes import user_xattrs_or_skip
+	user_xattrs_or_skip(job.monitor)
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)
+	new = os.path.join(job.monitor, 'n.txt')
+	seed_monitor(job, {'n.txt': 'n'})
+	os.setxattr(new, 'user.x', b'1')
+	calls = cp_saying(CP_NOACL_LINE, ['cp', '-f', '--preserve=mode,timestamps'])
+	capsys.readouterr()
+	since = time.time_ns()
+	v1 = run_backup(job, OrderedDict([event_entry(job, 'n.txt', 'create')]), matched_since=since, only_sync_attributes=False)[-1]
+	assert len(calls) == 1 and _copies_without_all_metadata(capsys) == 1
+	copy, source = os.lstat(os.path.join(v1, 'n.txt')), os.lstat(new)
+	assert (copy.st_mode, copy.st_mtime_ns) == (source.st_mode, source.st_mtime_ns)
+	assert 'user.x' not in os.listxattr(os.path.join(v1, 'n.txt'))
+	assert _row(job, 'n.txt').mode == rv.META_RETRY_MODE
+	assert _matched(job) == (os.path.basename(v1), since)
+	v2 = run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)[-1]
+	assert v2 != v1 and len(calls) == 2 and _copies_without_all_metadata(capsys) == 1
+	assert _row(job, 'n.txt').mode == source.st_mode
+	assert run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)[-1] == v2
+	assert len(calls) == 2
+
+
+def test_an_o_row_whose_copy_reports_a_metadata_line_is_marked_and_retried_once(job, poll_fast, monkeypatch, capsys, cp_saying):
+	# FAILS: 0.55.9 marks no 'o' row, so nothing brings the FIFO back after cp's owner line: no retry version. Margin 0. A FIFO in the
+	# monitored folder copied by cp -af (as itself), then cp's owner line: a WARNING, the row (kind 'o') marked; the next full comparison
+	# makes one version, a whole cp copy (record_vouches() and same_contents() cannot vouch for a FIFO), the row then holding its mode; the
+	# one after none
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job, matched_since=time.time_ns())
+	fifo = os.path.join(job.monitor, 'p')
+	os.mkfifo(fifo)
+	calls = cp_saying(CP_OWNER_LINE, ['cp', '-af'])
+	capsys.readouterr()
+	v1 = run_backup(job, OrderedDict([event_entry(job, 'p', 'create')]), matched_since=time.time_ns())[-1]
+	assert len(calls) == 1 and _copies_without_all_metadata(capsys) == 1
+	assert stat.S_ISFIFO(os.lstat(os.path.join(v1, 'p')).st_mode)
+	assert _marked_rows(job) == ['p']
+	v2 = run_backup(job, matched_since=time.time_ns())[-1]
+	assert v2 != v1 and len(calls) == 2 and _copies_without_all_metadata(capsys) == 1
+	assert _row(job, 'p').mode == os.lstat(fifo).st_mode
+	assert run_backup(job, matched_since=time.time_ns())[-1] == v2
+	assert len(calls) == 2
+
+
+@pytest.mark.parametrize('kind', ['file', 'folder'])
+def test_a_marked_row_a_rule_now_refuses_makes_no_version(job, fake_pool, name_limited_vault, poll_fast, monkeypatch, capsys, kind):
+	# pin: margin 0. A row holding the mark (META_RETRY_MODE, written by hand: 0.55.9 marks folder rows alone) whose 60-byte name a rule now
+	# refuses (the pool's reported limit lowered to 50, as a pool's limit falls when a disk of shorter names joins it): each full comparison
+	# finds it by its mark, and entries_all_drop_out()'s pass 1 leaves it out with its NOT BACKED UP line before any version: no version,
+	# its line at each full comparison, the row still marked (the spec's §17, Not an issue)
+	from tests.test_long_paths import LIMIT_50_LINE, lines_of
+	fake_pool.add(job.vault, ['a', 'b'])
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	held = 'h' * 60
+	rel = held if kind == 'file' else held + '/'
+	seed_monitor(job, {'a.txt': 'a', held if kind == 'file' else f'{held}/x.txt': 'h'})
+	versions = run_backup(job, matched_since=time.time_ns())
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		manifest.begin()
+		manifest.conn.execute('UPDATE entries SET mode = ? WHERE path = ?', (rv.META_RETRY_MODE, rv.storable_name(rel)))
+		manifest.commit()
+	finally:
+		manifest.close()
+	assert _marked_rows(job) == [rel]
+	name_limited_vault.reported = 50
+	for _ in range(2):
+		capsys.readouterr()
+		assert run_backup(job, matched_since=time.time_ns()) == versions
+		assert name_lines(capsys, name_limited_vault) == lines_of(os.path.join(job.monitor, held), cause=LIMIT_50_LINE)
+	assert _marked_rows(job) == [rel]
 
 
 # ---- round 0.55.7, spec 7 (the version side): a look at the version a backup writes that fails otherwise than as an absence (EACCES, EIO)

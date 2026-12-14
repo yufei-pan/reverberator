@@ -504,8 +504,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   then a change made in the new target raises no event, and one made in the old target is read at the link, so from the
   new target. That comparison reads every entry's extended attributes, and so do each full comparison and each scan of
   a folder after it (among them the scan of a folder it could not read, or of an inner disk that was out, once it reads),
-  restarts included, until a full comparison with nothing held back (no path left unreadable, no inner disk paused, no copy
-  left without all of its metadata) has committed. While a path stays unreadable, or an inner
+  restarts included, until a full comparison with nothing held back (no path left unreadable, no inner disk paused) has
+  committed. While a path stays unreadable, or an inner
   disk out, every full comparison (each start's too) and every scan of a folder reads all of them, one more read of each
   entry and of its copy in the vault. But a disk or a link's target swapped while reverberator is stopped, or in the
   wait between a failed attempt and its retry, is compared as at any start, by what changed since the vault last
@@ -513,14 +513,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   in the vault, which that batch does before it compares anything (about the minimum snapshot delay after the watcher
   saw it, the retry delay after a failed attempt, longer while a disk is waited for): an entry whose extended attributes
   alone differ, changed before then, is not backed up until it changes again (as on 0.55.8). A version's commit cut off
-  after the record was stored keeps it: the scan of such a vault finishes or rolls forward the commit, and never undoes it. A
-  batch with a copy that could not be given all of its metadata (an unsynced one) records no matched time, so the stored 0
-  stays, and every full comparison reads every entry's extended attributes for as long as such a copy fails, which can be for
-  good where the vault refuses an entry's extended attributes: that entry, a file or a folder, is then copied again at each
-  full comparison, a version each time, for as long as it stays in the tree (the deferred entry "An entry whose extended
-  attributes the vault refuses is copied again at each full comparison"); off the void the same copy holds the matched time
-  before it, so it is copied again at each full comparison until a backup of other changes records a later time. No wrong
-  version.
+  after the record was stored keeps it: the scan of such a vault finishes or rolls forward the commit, and never undoes it. No
+  wrong version.
   The times above hold while an attempt runs: no watcher runs in the wait between a failed attempt and its retry, so a disk
   mounted again, or a link pointed elsewhere, during that wait is watched from the next attempt's start, whose first
   batch compares the tree whole. Stop reverberator before unmounting such a disk, and start it once it is mounted again,
@@ -611,26 +605,33 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** when copying a folder's metadata into a version fails (an ERROR line with a traceback),
   the commit marks the folder's row, so the next comparison that meets the folder (a full comparison, or a batch that
-  compares it) copies all of its metadata again, its extended attributes (ACLs among them) included, once. A failure
-  that hits every time is tried that once more by the mark, which makes one version that changes nothing, and is then left
-  by it: where only the folder's extended attributes fail (an inherited default ACL not removed, or the source's own
-  attributes not copied), the versions keep its xattrs as they were, so a restore gives them back that way, and the
-  traceback is logged at each copy. The mark is the folder's alone; the failed copy also holds the matched time, so a
-  folder changed after that time is copied again at each full comparison, a version each time, until a backup of other
-  changes records a later time, and for good after a lost root (the deferred entry "An entry whose extended attributes the
-  vault refuses is copied again at each full comparison", for a file too). A failed copy that also leaves the folder's mode, owner or mtime unlike the monitored folder's
-  (an attribute write failing with a full disk or an I/O error before the mode is set, or a change of owner the vault's
-  filesystem refuses) is copied again at every comparison that meets the folder (when only its mtime differs, at every
-  full comparison), each time making a version that changes nothing, with its ERROR line, as 0.55.5 does; under Keep N
-  Versions each such version pushes the oldest one out.
+  compares it) copies all of its metadata again, its extended attributes (ACLs among them) included, once. From round
+  0.56 a file gets the same mark and one retry, and so does a FIFO, a socket or a device node: when its attribute sync
+  fails (an ERROR line with a traceback), or cp copies it with its WARNING that it could not keep some of its metadata (an
+  owner, a mode or an ACL, times). Its retry is a sync of its metadata, or a whole copy by cp (with Only Sync Attributes
+  off, and always for a FIFO, a socket or a device node). A link's row is not marked: its copy is tried once and left. A
+  failure that hits every time is tried that once more by the mark, which makes one version that changes nothing, and is
+  then left by it: where only the entry's extended attributes fail (an inherited default ACL not removed, or the source's
+  own attributes not copied), the versions keep its xattrs as they were, so a restore gives them back that way, and the
+  traceback or cp's WARNING is logged at each copy. A failed copy that also leaves the entry's mode, owner or mtime unlike
+  the monitored entry's (an attribute write failing with a full disk or an I/O error before the mode is set, a change of
+  owner the vault's filesystem refuses, or cp's line for an owner, a mode or times) is copied again at every comparison that
+  meets it (a folder whose mtime alone differs, at every full comparison), each time making a version that changes
+  nothing, with its line, as 0.55.5 does for a folder; under Keep N Versions each such version pushes the oldest one out.
 - **Why:** records hold no xattrs, so no comparison can see that they differ; recording them would cost every entry. The
   mark gives a failure that would work if tried its one more try for the price of one value in the row; a give-up mark
-  for a failure that leaves the mode, owner or mtime different would be a second mark with rules of its own.
+  for a failure that leaves the mode, owner or mtime different would be a second mark with rules of its own. The mark on
+  the entry is the retry's only ask: from round 0.56 a failed copy holds back no matched time, which every entry shares.
 - **Revisit when:** such failures are seen in the log.
 - **Approved:** 2026-11-04, the user's choice "All three (Recommended)"; 2026-11-17, the mark and its one retry built,
   the user's answer (through chief) "Build the retry (Recommended)"; 2026-11-26, the copy again at every comparison when
   the mode, owner or mtime is left different, the user's answer (through chief) "Accept it as built (Recommended)".
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Widened to files, round 0.56: the user's answer Q69 (a), 2026-12-09 (through chief), "The same for files (recommended). One
+  retry, then the file is left with whatever attributes the vault did take, and the mark advances. One caveat you already
+  accepted for folders: if the failed copy also left the mode or owner wrong, the file is still copied again at each
+  comparison." (reversed by "no retry for files"); a FIFO, a socket or a device node as a file: the main session's reading of
+  "the same for files" (round 0.56's design, Calls to confirm 18).
 
 ### On a mergerfs pool, a folder cloned to another disk can lose setgid
 
@@ -2134,30 +2135,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the poll is inside multiCMD, a library of the user's own (a repo of its own): the fix belongs at the source, a wait
   on the process's end instead of a poll, and not in a workaround here.
 - **Revisit when:** the round after 0.55.9: the fix at the source in multiCMD, measured first on the daemon's own copy walks.
-
-### An entry whose extended attributes the vault refuses is copied again at each full comparison
-
-- **Kind:** deferred.
-- **What the operator sees:** an entry, a file or a folder, whose extended attributes the vault's filesystem refuses (a file's
-  cp line `setting attribute` or `extended attributes`, which keeps the bytes and not all the metadata; a folder's metadata
-  copy failing, its ERROR line) leaves its batch with an unsynced copy, which records no matched time: the time of the batch
-  before is carried forward. Each full comparison after it (each start) reads the extended attributes of every entry changed
-  since that time, finds this entry's unlike its copy's, copies it again (a version each time, with its line; with Only Sync
-  Attributes, its attributes written again in place), and carries the time forward again: so while the entry changed after
-  that time it is copied again at each full comparison, until a backup of other changes, with no such copy, records a later
-  time. After a lost root (the entry "Vault disks mounted outside fstab") the stored time is 0, which only a full comparison
-  with nothing held back clears, and that comparison copies the entry again: every entry's attributes are read at each full
-  comparison and each scan, and that entry copied again, for as long as it stays in the tree, which can be for good. A
-  folder's mark ("tried that once more" in "A folder whose extended attributes alone fail to copy keeps the wrong ones") is
-  for folder rows alone, and comes on top of this. No version is wrong. Read from the code (`record_matched()`, the voided rule
-  in `backuper()`, `finish_copies()`'s unsynced list, `compare_entry()`'s read of both sides' attributes, which takes a folder
-  too, `mark_meta_retry()`'s folder rows), not run.
-- **Why:** the matched time claims the whole tree, and a copy not given all its metadata holds it, as a paused mount or an
-  unreadable path does, so that a full comparison looks at it again; a copy that can never be given its attributes holds it
-  for good, and the void too.
-- **Revisit when:** the round after 0.55.9: an unsynced copy holds neither the matched time nor the void, and the once-more rule
-  covers files, so such an entry is tried once more and then left; or a job is seen copying the same entry at each full
-  comparison.
 
 ### The scan's repairs still move or remove folder names behind a mergerfs pool
 

@@ -1144,9 +1144,13 @@ VaultEntry = namedtuple('VaultEntry', VAULT_ENTRY_HEADER)
 # of which the roll-forward copies again each that is a regular file in the monitored tree now (prepare_roll_forward())
 VaultInfo = namedtuple('VaultInfo', VAULT_INFO_HEADER, defaults=[None, ()])
 ManifestRecord = namedtuple('ManifestRecord', MANIFEST_RECORD_HEADER)
-# the mode of a folder row whose own metadata copy failed ( VaultManifest.mark_meta_retry() ): no entry has it, so the next comparison
-# that meets the folder finds an attrib ( compare_monitor_entry(), the one reader of a row's mode that compares it ), and the replay
-# copies all of its metadata again. A release that knows no mark reads it the same way, as a mode that differs
+# the mode of a folder, file or 'o' row whose own metadata copy failed ( VaultManifest.mark_meta_retry(); a link's row is never marked ):
+# no entry has it, and every reader of a row's mode finds the mark by it. compare_monitor_entry() gives the entry an attrib, so the next
+# comparison that meets it copies its metadata again (a file's by a sync or a whole copy, an 'o' row's by a whole copy);
+# vault_copy_matches(), and entries_all_drop_out()'s matches_row() through the two, never match it; the replay's attrib branches read
+# it to take that copy for the retry, whose own failure marks nothing more ( do_backup()'s unmarked ); read_rows_from_tree() keeps it.
+# A release that knows no mark reads it the same way, as a mode that differs, and copies the entry once ( [Q69]: file and 'o' rows
+# since round 0.56, spec section 17 )
 META_RETRY_MODE = -1
 # a copy queued on an executor, which finish_copies() puts in place
 PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path'])
@@ -6977,7 +6981,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				# from the vault, so only a full comparison with nothing held records a time over the void (spec 14, C-n). That rule is here,
 				# where a batch's kind is known (record_matched() is told only a time); a batch that is no full comparison comes after a
 				# committed one, which left the manifest open (none only where a test stands in for do_backup()). a full comparison's time is
-				# held back by what do_backup() holds back alone: a paused inner mount, an unreadable path, an unsynced copy
+				# held back by what do_backup() holds back alone: a paused inner mount, an unreadable path (a copy without all of its metadata
+				# holds nothing back: its row is marked for one retry, spec 17)
 				voided = not full_comparison and manifest is not None and (manifest.matched or (None, None))[1] == 0
 				matched_since = time.time_ns() if full_comparison else (None if unread or voided else to_process_temp.read_wall_ns)
 				# read again after a walk of scanned folders: an inner disk unmounted while it ran is paused by do_backup(), which
@@ -7740,8 +7745,9 @@ def do_backup(backup_entries:dict,
 	# attempt. it does not see a pool that appears after the batch began: a path it found on no pool stays one for this batch
 	# matched_since: the wall clock time, in ns, from which this attempt sees the whole tree ( a full comparison, or a fresh
 	# batch's read time ), None when it does not. the commit records it as the vault's matched time ( VaultManifest.matched )
-	# only when no inner mount was paused, nothing was logged unreadable and every metadata copy worked; else it carries
-	# the old time forward
+	# only when no inner mount was paused and nothing was logged unreadable; else it carries the old time forward. A metadata copy
+	# that failed holds nothing back: the commit marks the entry's row instead ( mark_meta_retry() ), and the next comparison that
+	# meets it copies it once more (spec section 17)
 	# job: the job's JobControl, None outside the daemon: the wait for the locks shows in its status and ends when it stops running
 	# mount_table: the mount table the batch takes ( backuper(): its waits' last read, or one read after its scans walk ), read
 	# here when None, and read again here after the locks: those a vault with no version takes first, and those a later version
@@ -7777,10 +7783,12 @@ def do_backup(backup_entries:dict,
 	# a manifest opened here is closed here if the backup raises, as the caller never gets it back
 	if reported is None:
 		reported = set()
-	# the entries whose metadata could not be copied, which may lack their extended attributes in the new version
+	# the entries whose metadata could not be copied, which may lack their extended attributes in the new version: the commit marks
+	# their rows for one retry ( META_RETRY_MODE )
 	unsynced = []
-	# the folders of unsynced the commit does not mark ( META_RETRY_MODE ): those the replay copied the metadata of again for their rows'
-	# mark, and those whose attributes it did not copy where the version holds no real folder (no copy was tried)
+	# the rels of unsynced the commit does not mark: those the replay copied the metadata of again for their rows' mark (a folder's rel
+	# ending with /, a file's or an 'o' row's [Q69]), and the folders whose attributes it did not copy where the version holds no real
+	# folder (no copy was tried)
 	unmarked = set()
 	opened_manifest = manifest is None
 	# every vault sync of this backup goes through the handles opened here, before its first write into the job vault, and
@@ -8211,17 +8219,19 @@ def do_backup(backup_entries:dict,
 				return VaultInfo({}, 0, 0), manifest, False
 			backuperTeeLogToTl(job_name, f'Backup incomplete for {backup_folder}; not writing content file', error=True)
 			return vaultInfo, manifest, False
-		# a folder whose own metadata copy was tried and failed, recorded from what the version holds, is marked ( META_RETRY_MODE ), so
-		# the next comparison that meets it copies its metadata again, its extended attributes among them, which no record holds; one the
-		# replay took for its mark keeps the record, so by its mark a copy that fails every time is tried once more, and then left, where
-		# the record then matches the monitored folder's mode, owner and mtime (its extended attributes alone failed); a failure that leaves
-		# one of those different is retried at every comparison that compares it (a folder's mtime: a full comparison), as before (spec
-		# section 16, step 2). One whose copy the replay never tried (the version holds no real folder there) is not marked ( unmarked ).
-		# The mark is for folder rows alone: any unsynced copy, a file's too, holds the matched time below, so a full comparison reads its
-		# extended attributes again and copies it again while it changed after that time (docs/limitations.md, "An entry whose extended
-		# attributes the vault refuses is copied again at each full comparison")
+		# a folder, file or 'o' row whose own metadata copy was tried and failed, recorded from what the version holds, is marked
+		# ( META_RETRY_MODE ), so the next comparison that meets it copies its metadata again, its extended attributes among them, which no
+		# record holds; one the replay took for its mark keeps the record, so by its mark a copy that fails every time is tried once more,
+		# and then left, where the record then matches the monitored entry's mode, owner and mtime (its extended attributes alone failed); a
+		# failure that leaves one of those different is copied again at every comparison that compares it (a folder's mtime: a full
+		# comparison), as before (spec section 16, step 2; round 0.56, spec section 17, Q69 (a)). One whose copy the replay never tried (the
+		# version holds no real folder there) is not marked ( unmarked ), and a link's row never is: its metadata is an owner and times. The
+		# mark is the retry's only ask: a failed copy holds back no matched time below, which every entry shares. A path of unsynced comes
+		# with or without a folder's /, so each gives its file rel and its folder rel, and the row's kind decides which one marks it
 		if unsynced:
-			manifest.mark_meta_retry(rel for rel in (as_folder_entry(os.path.relpath(path,monitor_path)) for path in unsynced) if rel not in unmarked)
+			rels = [os.path.relpath(path,monitor_path) for path in unsynced]
+			# [Q69]: a file's or an 'o' row's rel ( no / ) beside a folder's
+			manifest.mark_meta_retry(rel for found in rels for rel in (found, as_folder_entry(found)) if rel not in unmarked)
 		# check the size of the backup
 		this_size, this_inodes = tree_totals(manifest, backup_folder)
 		vault_size += this_size
@@ -8321,7 +8331,7 @@ def do_backup(backup_entries:dict,
 		# empty folder on the root disk, and be hidden once it is back), and the job's next scan, once every disk is
 		# there, finishes the commit (finish_r_commit()), current_version and the list's placement, and the next attempt goes on
 		# the paused inner mounts as the verification left them
-		manifest.record_matched(backup_folder,matched_since if not paused and not unreadable_reported(reported) and not unsynced else None,
+		manifest.record_matched(backup_folder,matched_since if not paused and not unreadable_reported(reported) else None,
 			None if latest_version_info is None else latest_version_info.path)
 		if writer is not None:
 			# named in the commit, so the scan can finish the rename of a commit cut off before it
@@ -9495,8 +9505,8 @@ def read_rows_from_tree(manifest:'VaultManifest', tree:str) -> None:
 	The rows of version n as far as they say what is in the tree of a cut batch: each row's mode and owner, a folder's mtime and a
 	link's text are read from the tree, and a row whose entry is gone or of another kind has no record, which the comparison
 	treats as a new entry. That batch may have changed any of them, and the monitored tree may have gone back since: a
-	comparison with the old row would say nothing differs. A folder row's mark ( META_RETRY_MODE ) stays in place of its mode, as
-	the folder's metadata is still to be copied again. Over a standing manifest the scan made each name the batch recorded
+	comparison with the old row would say nothing differs. A row's mark ( META_RETRY_MODE ), a folder's, a file's or an 'o' row's
+	[Q69], stays in place of its mode, as the entry's metadata is still to be copied again. Over a standing manifest the scan made each name the batch recorded
 	version n's entry again (prepare_roll_forward()), so a row read here reads version n's entry, and what the roll-forward does not
 	copy again keeps version n's record. The caller holds the transaction, as these rows stand only if the version commits: a repeated
 	roll-forward needs version n's folder times again. One look at each row, on a path that a crash alone takes.
@@ -9517,10 +9527,13 @@ def read_rows_from_tree(manifest:'VaultManifest', tree:str) -> None:
 			continue
 		found = record._replace(mode=st.st_mode, uid=st.st_uid, gid=st.st_gid)
 		if record.kind == 'd':
-			# a folder marked to have its metadata copied again ( META_RETRY_MODE ) keeps the mark, which the comparison finds
-			found = found._replace(mtime_ns=st.st_mtime_ns, mode=META_RETRY_MODE if record.mode == META_RETRY_MODE else st.st_mode)
+			found = found._replace(mtime_ns=st.st_mtime_ns)
 		elif record.kind == 'l':
 			found = found._replace(link=os.readlink(path))
+		if record.mode == META_RETRY_MODE:
+			# a row marked to have its metadata copied again keeps the mark, which the comparison finds: a folder's, and [Q69] a file's or
+			# an 'o' row's ( mark_meta_retry() marks no link's )
+			found = found._replace(mode=META_RETRY_MODE)
 		if found != record:
 			changed.append((rel, found))
 	manifest.set_records(changed)
@@ -12215,7 +12228,8 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	whose lstat fails too (one lstat, on that path alone) also puts ('unread', its path) in reported, for the backuper to look at it again
 	before each batch, as feed_unread() says (never for ENAMETOOLONG). A destination holding nothing then stops being tracked in
 	manifest, whose paths are relative to version_path. The source of a copy put in place without all of its metadata is appended to unsynced,
-	when given, as copy_file_meta() appends to failed. Each copy put in place is recorded in manifest as held by version_path, in the
+	when given, as copy_file_meta() appends to failed: the commit marks its row for one retry ( do_backup(), VaultManifest.mark_meta_retry(),
+	[Q69] ). Each copy put in place is recorded in manifest as held by version_path, in the
 	transaction committing that version, and returned (as its path relative to version_path). When writing into the
 	vault is what failed, JobFailure is raised once every copy is dealt with, except for a symlink whose text or path the
 	vault's filesystem refuses as too long, or whose text it cannot store, its bytes not being UTF-8 (link_refused_by_copy(), [Q60]): it
@@ -12767,9 +12781,9 @@ class VaultManifest:
 	tree against the recorded size, mtime, mode, owner and tail hash, so it reads the vault only for unverified rows
 	(no record yet), which it then records. Rows a backup writes are dirty until they are recorded from the new
 	version, before its changes commit. kind is d (folder), f (regular file), o (other file type), l (symlink, its
-	target in link) or r (a referenced backup's link to the monitored file itself). A folder row whose own metadata copy
-	failed holds META_RETRY_MODE as its mode (mark_meta_retry()) until a comparison meets the folder and its metadata is
-	copied again. A file copied by a backup is recorded checked at its commit, which flushed it first; a row an older release
+	target in link) or r (a referenced backup's link to the monitored file itself). A folder, file or 'o' row whose own metadata
+	copy failed holds META_RETRY_MODE as its mode (mark_meta_retry(); a link's row never does) until a comparison meets the entry and
+	its metadata is copied again. A file copied by a backup is recorded checked at its commit, which flushed it first; a row an older release
 	marked unchecked is read back by the next delta generation that walks it, and recorded checked.
 	Paths and link targets are stored through storable_name() and read back through stored_name(), so a name that is
 	not UTF-8 is tracked like any other; rows sort by stored path, in which a folder still comes right before the paths
@@ -13168,11 +13182,12 @@ class VaultManifest:
 
 	def mark_meta_retry(self, rels:list) -> None:
 		'''
-		Mark each folder row of rels (folder rels ending with /) that holds a record: its mode becomes META_RETRY_MODE, so the next
-		comparison that meets the folder copies its metadata again. A rel with no row, or whose row has no record, is left alone. The
-		caller holds the transaction.
+		Mark each folder, file or 'o' row of rels (a folder's rel ending with /) that holds a record: its mode becomes META_RETRY_MODE,
+		so the next comparison that meets the entry copies its metadata again. A link's row is never marked (its metadata is an owner and
+		times), and a rel with no row, or whose row has no record, is left alone. The caller holds the transaction.
 		'''
-		self.conn.executemany("UPDATE entries SET mode = ? WHERE path = ? AND kind = 'd'", ((META_RETRY_MODE, storable_name(rel)) for rel in rels))
+		# [Q69]: 'f' and 'o' beside 'd'
+		self.conn.executemany("UPDATE entries SET mode = ? WHERE path = ? AND kind IN ('d', 'f', 'o')", ((META_RETRY_MODE, storable_name(rel)) for rel in rels))
 
 	def take_dirty_records(self, limit:int) -> list:
 		'''The rels of the dirty rows, each with its record, as (rel, record or None): the record is kept only for a row mark_vouched() marked.'''
@@ -16328,8 +16343,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	Each entry whose metadata could not be copied, which may lack its extended attributes, is appended to unsynced
 	( copy_file_meta()'s failed ), and so is each folder whose attributes the replay does not copy as the version holds no real folder
 	at its place, or above it. unmarked, when given, gets the rel ( ending with / ) of those folders, whose copy was never tried, and of
-	each folder whose attrib the replay takes while its row holds META_RETRY_MODE, the mark of a copy that failed before: the commit
-	marks none of them ( do_backup() ), only a folder whose own metadata copy was tried and failed.
+	each folder, file or 'o' row ( [Q69]: a file's or an 'o' row's rel, with no / ) whose attrib the replay takes while its row holds
+	META_RETRY_MODE, the mark of a copy that failed before: the commit marks none of them ( do_backup() ), only an entry whose own
+	metadata copy was tried and failed, a link never.
 	Once nothing more is written into backup_folder, each folder of it the replay or the verification made, removed or
 	renamed an entry in, and each one touched.folders names, gets the monitored folder's times, and each one they made or
 	synced the attributes of all of the monitored folder's metadata (WrittenFolders), and the rows of those given its times
@@ -16761,7 +16777,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				# the parents a prior version lacked are made, as real folders
 				if not make_folders_to(event_relative_path):
 					not_through_link(event_relative_path,isDir,'syncing attributes onto')
-					# the version does not match the monitored tree there (the matched time holds), and nothing was tried to mark
+					# the version does not match the monitored tree there, and nothing was tried to mark
 					unsynced.append(event_source_real_path)
 					if isDir and unmarked is not None:
 						unmarked.add(as_folder_entry(event_relative_path))
@@ -16771,7 +16787,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					if kind_in_version(file_vault_target_path) not in (None, 'd'):
 						# the folder's metadata would go through the link, or onto another row's entry. Nothing is copied, so its row is not
 						# marked: a mark would bring the attrib back at every comparison, refused again each time, each a version that changes
-						# nothing; the matched time holds, as the version does not match the monitored folder
+						# nothing
 						backuperTeeLogToTl(path=monitor_path,error=True,message=f'Not syncing the attributes of {event_source_real_path} onto {file_vault_target_path}, which is not a real folder in the version')
 						unsynced.append(event_source_real_path)
 						if unmarked is not None:
@@ -16799,7 +16815,12 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					# never does: an mmap write moves only the mtime, so the file is copied and not synced ). a row the vault
 					# held that moved earlier in the batch carries the record of the inode it moved with, one this batch
 					# wrote has none ( VaultManifest.move_tree() )
-					vouched = only_sync_attributes and record_vouches(manifest.lookup(event_relative_path),event_source_real_path,file_vault_target_path)
+					record = manifest.lookup(event_relative_path)
+					if unmarked is not None and record is not None and record.mode == META_RETRY_MODE:
+						# [Q69] the retry its mark asked for, read here once, as add() below wipes the record: its row is recorded from the
+						# version from here on, so a copy that fails again is not marked again ( do_backup() )
+						unmarked.add(event_relative_path)
+					vouched = only_sync_attributes and record_vouches(record,event_source_real_path,file_vault_target_path)
 					if vouched or (only_sync_attributes and same_contents(event_source_real_path,file_vault_target_path)):
 						# we just copy the file metadata
 						writer.file_meta(event_source_real_path,event_relative_path,None,unsynced)
