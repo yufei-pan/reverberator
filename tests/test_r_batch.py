@@ -742,7 +742,7 @@ def test_a_054_vault_gets_no_batch_and_the_plugin_reads_nothing_of_it(tmp_path, 
 	job = create_job(str(tmp_path))
 	rel, v1 = hand_made_054(job)
 	read = []
-	monkeypatch.setattr(view_truth, 'read_view', lambda *args: read.append(args))
+	monkeypatch.setattr(view_truth, 'read_view', lambda *args, **kwargs: read.append(args))
 	put_text(job.monitor, 'a', 'c')
 	before = sorted(os.listdir(job.job_vault))
 	with pytest.raises(rv.VaultScanError) as refused:
@@ -755,7 +755,7 @@ def test_the_plugin_reads_the_versions_of_an_r_vault(r_job, monkeypatch):
 	build_base(r_job, **KEPT)
 	read = []
 	real = view_truth.read_view
-	monkeypatch.setattr(view_truth, 'read_view', lambda job_vault, name: read.append(name) or real(job_vault, name))
+	monkeypatch.setattr(view_truth, 'read_view', lambda job_vault, name, **kwargs: read.append(name) or real(job_vault, name, **kwargs))
 	backup_events(r_job, item_modify(r_job.monitor), **KEPT)
 	# each of the three, before the batch and after it
 	assert sorted(read) == sorted(2 * [folder_of(r_job, number) for number in (0, 1, 2)])
@@ -768,8 +768,9 @@ def test_the_plugin_lets_a_dangling_link_go_and_nothing_else(tmp_path):
 	(job_vault / name).mkdir()
 	(job_vault / name / 'kept').write_text('a')
 	os.symlink('../V1--y/gone', job_vault / name / 'gone')
-	before = {name: read_view(str(job_vault), name)}
-	assert before[name]['gone'].kind == 'dangling'
+	held = {}
+	before = {name: (read_view(str(job_vault), name, ntfs=held), held)}
+	assert before[name][0]['gone'].kind == 'dangling'
 	os.remove(job_vault / name / 'gone')
 	assert view_truth.differences(str(job_vault), before, False) == []
 	(job_vault / name / 'kept').write_text('b')

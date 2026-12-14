@@ -2078,7 +2078,8 @@ def test_a_branch_removed_through_the_control_file_during_a_batch_fails_it(monke
 		run_backup(job, only_sync_attributes=False)
 		expected = {0: snapshot_tree(job.monitor)}
 		v0 = os.path.basename(committed_versions(job)[0])
-		before = read_view(job.job_vault, v0)
+		held = {}
+		before = read_view(job.job_vault, v0, ntfs=held)
 		for name in files:
 			put_text(job.monitor, name, past_inline(f'G{name}'))
 		put_text(job.monitor, 'd/new.txt', 'n')
@@ -2110,7 +2111,7 @@ def test_a_branch_removed_through_the_control_file_during_a_batch_fails_it(monke
 		unreached = sorted(rel for rel in before if rel in hidden and hidden[rel].kind == 'dangling' and before[rel].kind != 'dangling')
 		on_branch = os.path.join(branch, os.path.relpath(job.job_vault, job.vault), v0)
 		assert all(os.path.lexists(os.path.join(on_branch, rel)) for rel in gone), (gone, on_branch)
-		assert view_truth.differences(job.job_vault, {v0: before}, False) == []
+		assert view_truth.differences(job.job_vault, {v0: (before, held)}, False) == []
 		lost = [line for line in view_truth.WRONG if line.startswith(f'{v0}:')]
 		named = {line.split(': read ', 1)[0] for line in lost}
 		assert not view_truth.ENABLED or ({f'{v0}:{rel!r}' for rel in gone} <= named <= {f'{v0}:{rel!r}' for rel in gone + unreached}), (lost, gone, unreached)
