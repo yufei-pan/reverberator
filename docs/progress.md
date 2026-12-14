@@ -203,7 +203,7 @@ cut tree renamed once through the pool, then removed on each disk, 35dad8c; its 
 2.42.0 moves both parts wherever its rename keeps no paths, a pool the job vault's wait already keeps the scan off) and 21 (the
 docs-only sections: two entries closed as not issues, a daemon not run as root a known limitation, Q68 (a), 10a1dd9; its review found
 the way out's order wrong and a step unrun, fixed in be579f4) done, each reviewed: approved. Task 22 (a mergerfs reproducer) runs in
-Task 24's VM window. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: approved, minor items deferred to the final review (Q81 below from its review). Task 24 (the VM session, 2026-12-13 23:00 to 12-14 00:20 PST) done: every step run on 0.55.9 and the branch, no skip; its tests' own premises (the oracle on NTFS-held entries above all) go to a fix round; Q73's limitation not needed (the cut with an outside look made no abort on 0.55.9 either); its findings Q82 and Q83 below. Q75, Q77 and Q80 decided by chief (2026-12-13:
+Task 24's VM window. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: approved, minor items deferred to the final review (Q81 below from its review). Task 24 (the VM session, 2026-12-13 23:00 to 12-14 00:20 PST) done: every step run on 0.55.9 and the branch, no skip; its tests' own premises (the oracle on NTFS-held entries above all) go to a fix round; Q73's limitation not needed (the cut with an outside look made no abort on 0.55.9 either); its findings Q82 and Q83 below. Task 25 (the version 0.56, b21faf4; Q75 (a)'s and Q77 (a)'s entries and the §10 repairs' entry closed, f80778e) built, in review; the release gates run once on the final head, after the final review's fix wave. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 and Q79 with the user. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -549,7 +549,9 @@ Kept so they are not lost; none is planned until the user picks it.
     - Q68 (a): a known limitation widened to the probes, and the README line "run reverberator as root". Reversed by "a design round
       for a daemon not run as root".
     - Q73 (a), only if the VM sweep still shows the abort after the per-disk rename: a known limitation until mergerfs fixes it; the
-      upstream report stays a draft for the user's word. Reversed by "keep the mergerfs abort a deferral".
+      upstream report stays a draft for the user's word. Reversed by "keep the mergerfs abort a deferral". Not needed (round 0.56's VM
+      session, 2026-12-13: the cut at the hand-over's tree rename with an outside look made no abort in 4,800 runs on 0.55.9 or the
+      branch, 0 wrong); the entry "The scan's repairs still move or remove folder names behind a mergerfs pool" is closed (f80778e).
     - Q74 (a): the hold is released for a folder whose place in the version holds a file or link. Reversed by "keep the hold for a
       folder whose place holds a file". §17's design check carries it out and goes one step further, for chief: no hold is left at all,
       and such a folder loses its rows and is made again at the next comparison.
