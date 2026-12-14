@@ -4263,7 +4263,8 @@ def an_attempt(job, capsys, change=None):
 	'''
 	One attempt of the job as run_job() starts it, through backuper() and its handlers: the start's scan, then its first batch, the whole tree's
 	comparison; with change, once that batch committed, change() is called, which changes the monitored tree and gives the events of what it
-	did, as (event, rel), a folder's rel ending with /, which come as the watcher's would: the attempt's second batch, a batch of events.
+	did, as (event, rel), or (event, rel, source rel) for a move, a folder's rel ending with /, which come as the watcher's would: the
+	attempt's second batch, a batch of events.
 	(its FAILED reason as the daemon prints it, rv.shown(), None when it committed; what was logged meanwhile; its JobControl). One that commits
 	is stopped once it has, as its job would wait for events. The reason is shown, as a raw byte in a failed assertion's diff would end a
 	worker of pytest-xdist (shown_failure()): the_line() asks whether the reason itself was.
@@ -4281,8 +4282,9 @@ def an_attempt(job, capsys, change=None):
 	if change is not None and control.committed.is_set():
 		control.committed.clear()
 		now = time.monotonic()
-		for i, (event, rel) in enumerate(change()):
-			queue.append(rv.ChangeEvent(now + i * 0.001, rel.endswith('/'), event, os.path.join(job.monitor, rel.rstrip('/')), None))
+		for i, (event, rel, *source) in enumerate(change()):
+			source = os.path.join(job.monitor, source[0].rstrip('/')) if source else None
+			queue.append(rv.ChangeEvent(now + i * 0.001, rel.endswith('/'), event, os.path.join(job.monitor, rel.rstrip('/')), source))
 		queued.set()
 		wait_until(ended, timeout=60, message='the batch of events neither committed nor ended')
 	committed = control.committed.is_set()
@@ -4811,3 +4813,136 @@ def test_a_left_out_name_in_a_touched_place_logs_no_fixing_line(job, fake_pool, 
 	else:
 		assert version_names(job, 1) == ['a.txt']
 	assert [line for line in lines if line.startswith(('Fixing ', 'Fixed '))] == []
+
+
+# ---- round 0.56, spec section 6 [Q67 (b), the user's answer of 2026-12-09, "Known limitation"]: not built, as the user answered Q66 (d) and
+# Q67 (b). A held name moved to another name the rules refuse stops like any held name where a disk refuses the hand-over's write of it (spec
+# section 4), and the one backup of its way out records the move as 0.55.9 does, the delete of the old name and the new one left out, so the
+# newest version holds neither (docs/limitations.md, "A held name moved to a name the rules refuse is in the newest version under neither
+# name"). "held" is not "tracked": refused(rel, held) passes a name the version holds that a rule now refuses, never one the rules accept, so a
+# tracked name the rules accept, moved to a refused one, is a delete and a copy left out, as any accepted name moved so (Q60 (a))
+
+# a second name whose bytes are not UTF-8, for a file and for a folder: the rules refuse it on a pool with an NTFS disk, as they refuse the first
+OTHER_FILE, OTHER_FOLDER = os.fsdecode(b'th\xe9'), os.fsdecode(b'e\xff')
+
+
+def test_a_held_name_moved_to_another_refused_name_stops_and_the_way_out_leaves_neither(job, fake_pool, name_limited_vault, capsys):
+	# pin: the stop and the way out as section 4 built them, the move adding nothing of its own; 0.55.9 stops alike, with a raw OSError: [Errno
+	# 22] at the hand-over's forward link of caf\xe9 in place of the line (run on 68ffb80's reverberator.py). V0 holds caf\xe9 at the top beside
+	# a.txt, on a pool whose first disk is then ntfs3 under ff (held_on_a_pool(): writes_only, the stand-in refusing what makes a name that is
+	# not UTF-8). Its move to th\xe9, another name the rules refuse, comes as the attempt's second batch, a move event: the hand-over's forward
+	# link of caf\xe9 is refused, the plain line naming caf\xe9, no version, the version before whole. The way out's one backup, the pool's
+	# order changed (the stand-in refusing nothing: writes_only off, not_utf8 unset; the daemon's own rule still reads the ntfs3 disk in the
+	# pool, so it leaves th\xe9 out): the next attempt's comparison records caf\xe9's delete and leaves th\xe9 out, with its line; the newest
+	# version holds neither name, the version before caf\xe9. The order back: a.txt's change commits
+	names = held_on_a_pool(job, fake_pool, name_limited_vault, {'a.txt': 'a', HELD_FILE: 'h'})
+	assert names == sorted(['a.txt', HELD_FILE])
+	def move():
+		os.rename(os.path.join(job.monitor, HELD_FILE), os.path.join(job.monitor, OTHER_FILE))
+		return [('move', OTHER_FILE, HELD_FILE)]
+	stopped_with(job, capsys, HELD_FILE, change=move)
+	assert version_names(job, 0) == names
+	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'symlink')] == [HELD_FILE]
+	name_limited_vault.writes_only, name_limited_vault.not_utf8 = False, None
+	reason, out, _ = an_attempt(job, capsys)
+	assert reason is None and version_names(job, 1) == ['a.txt'] and version_names(job, 0) == names, out[-4000:]
+	assert {path: [rest.partition('; ')[0] for rest in rests] for path, rests in not_backed_up_in(out).items()} == {
+		rv.shown(os.path.join(job.monitor, OTHER_FILE)): [unstored_on_disk_line('ntfs3', name_limited_vault.disks[0])]}
+	assert history_of(job, os.path.join(job.monitor, HELD_FILE))[0] == (1, 'delete') and not tracked(job, OTHER_FILE)
+	name_limited_vault.writes_only, name_limited_vault.not_utf8 = True, errno.EINVAL
+	write(os.path.join(job.monitor, 'a.txt'), 'a2')
+	reason, out, _ = an_attempt(job, capsys)
+	assert reason is None and len(committed_versions(job)) == 3 and version_names(job, 2) == ['a.txt'], out[-4000:]
+
+
+def test_a_held_folder_renamed_to_another_refused_name(job, fake_pool, name_limited_vault, capsys):
+	# pin: as on 0.55.9 (VM N4's baseline, 2026-12-09; run on 68ffb80's reverberator.py). V0 holds the folder d\xff with x beside a.txt, on a
+	# pool whose first disk is then ntfs3 (held_on_a_pool()), with nothing refusing a write (the daemon's own name rule alone, as with the pool's
+	# order changed): its move to e\xff, another name the rules refuse, is the delete of d\xff and e\xff left out whole, with one line: the
+	# newest version holds neither name, the version before d\xff with x
+	names = held_on_a_pool(job, fake_pool, name_limited_vault, {'a.txt': 'a', f'{HELD_FOLDER}/x': 'x'})
+	name_limited_vault.writes_only, name_limited_vault.not_utf8 = False, None
+	old, new = (os.path.join(job.monitor, name) for name in (HELD_FOLDER, OTHER_FOLDER))
+	os.rename(old, new)
+	capsys.readouterr()
+	versions = shown_failure(watched, job, ('move', new + '/', old + '/'))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt']
+	assert version_names(job, 0) == names == sorted(['a.txt', HELD_FOLDER, f'{HELD_FOLDER}/x'])
+	assert name_lines(capsys, name_limited_vault) == lines_of(new, cause=unstored_on_disk_line('ntfs3', name_limited_vault.disks[0]))
+	assert not tracked(job, f'{HELD_FOLDER}/') and not tracked(job, f'{OTHER_FOLDER}/')
+
+
+@pytest.mark.parametrize('refused', ['not UTF-8 on a pool', 'past the pool limit', 'reserved off a pool'])
+def test_an_accepted_file_renamed_to_a_refused_name_is_left_out(job, fake_pool, name_limited_vault, capsys, refused):
+	# pin: as on 0.55.9 (Q60 (a)) for the rules it had (run on 68ffb80's reverberator.py), and as round 0.56's class rule (spec section 3) has it
+	# off a pool, where 0.55.9 asks nothing and fails with a raw OSError: [Errno 22] at a:b's copy into the version. s, backed up, renamed to a
+	# name a rule refuses: th\xe9 on a pool of an xfs disk and an ntfs3 one; a name of 101 bytes on a pool reporting 100; a:b off a pool, on a
+	# vault typed ntfs3 refusing the reserved names (one probe of the class). The new version holds neither name, the version before s, one line
+	# for the new name, no write refused
+	if refused == 'reserved off a pool':
+		ntfs_typed(job, fake_pool, name_limited_vault, True)
+		name, cause = 'a:b', cannot_store_line(errno.EINVAL)
+	else:
+		disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'ntfs3')
+		name, cause = (OTHER_FILE, unstored_on_disk_line('ntfs3', disks[1])) if refused == 'not UTF-8 on a pool' else ('n' * 101, LIMIT_LINE)
+	seed_monitor(job, {'a.txt': 'a', 's': 's'})
+	shown_failure(run_backup, job)
+	old, new = os.path.join(job.monitor, 's'), os.path.join(job.monitor, name)
+	os.rename(old, new)
+	capsys.readouterr()
+	versions = shown_failure(watched, job, ('move', new, old))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt'] and version_names(job, 0) == ['a.txt', 's']
+	assert name_lines(capsys, name_limited_vault) == lines_of(new, cause=cause)
+	assert not tracked(job, 's') and not tracked(job, name)
+
+
+@pytest.mark.parametrize('disk', ['xfs', 'ntfs3'])
+def test_a_tracked_accepted_file_moved_to_a_refused_name_is_left_out_whichever_disk_holds_it(job, fake_pool, name_limited_vault, capsys, disk):
+	# pin: as on 0.55.9 (run on 68ffb80's reverberator.py); it fails on a build whose move rule takes the manifest's tracks() alone for "held",
+	# which would rename s in the version on one pool and leave it out on another (spec section 6). On a pool under ff of an xfs disk and an
+	# ntfs3 one, the disk given first, which takes V0's writes, s among them (the fake disks are typed folders beside the vault's own, so "which
+	# disk holds s" is the order alone): s moved into q as th\xe9, a name the ntfs3 disk cannot store: the new version holds q and not s, the
+	# version before both, one line for q/th\xe9, no write refused
+	types = ('xfs', 'ntfs3') if disk == 'xfs' else ('ntfs3', 'xfs')
+	disks = pool_of_types(job, fake_pool, name_limited_vault, *types)
+	fake_pool.set_option(job.vault, 'category.create', 'ff')
+	seed_monitor(job, {'a.txt': 'a', 's': 's', 'q/x': 'x'})
+	shown_failure(run_backup, job)
+	old, new = os.path.join(job.monitor, 's'), os.path.join(job.monitor, 'q', OTHER_FILE)
+	os.rename(old, new)
+	capsys.readouterr()
+	versions = shown_failure(watched, job, ('move', new, old))
+	assert len(versions) == 2 and version_names(job, 1) == ['a.txt', 'q', 'q/x'] and version_names(job, 0) == ['a.txt', 'q', 'q/x', 's']
+	assert name_lines(capsys, name_limited_vault) == lines_of(new, cause=unstored_on_disk_line('ntfs3', disks[types.index('ntfs3')]))
+	assert not tracked(job, 's') and not tracked(job, f'q/{OTHER_FILE}')
+
+
+def test_off_a_pool_a_held_reserved_names_move_is_as_built(job, fake_pool, name_limited_vault, capsys):
+	# pin: as round 0.56's class rule (spec section 3) and section 4 built it (0.55.9 asks nothing of a reserved name, and fails the move's batch
+	# with recording p/c:d in <V0> failed: [Errno 22], run on 68ffb80's reverberator.py). Off a pool, on a vault typed ntfs3, V0 holds p/a:b
+	# beside p/s and a.txt, backed up before windows_names (the stand-in's windows off); then on, the daemon's own rule alone refusing (one probe
+	# of the class) and nothing written: p/a:b moved to p/c:d, another reserved name, is not recorded, as off a pool the rule judges a delete's
+	# name like any other: no version, the newest keeping p/a:b, one line for each name. The way out with a rename to another reserved name: the
+	# vault without the option (windows off) for one backup, whose comparison records a:b's delete and copies c:d in, so the newest version holds
+	# p/c:d; with the option again (windows and writes_only on), p/s's change stops with the plain line naming p/c:d, a held name again (Q67 (b):
+	# "the renamed name would stop the next backup anyway")
+	ntfs_typed(job, fake_pool, name_limited_vault, False)
+	seed_monitor(job, {'a.txt': 'a', 'p/a:b': 'r', 'p/s': 's'})
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['a.txt', 'p', 'p/a:b', 'p/s']
+	probes(name_limited_vault)
+	name_limited_vault.windows = True
+	old, new = os.path.join(job.monitor, 'p', 'a:b'), os.path.join(job.monitor, 'p', 'c:d')
+	os.rename(old, new)
+	capsys.readouterr()
+	versions = shown_failure(watched, job, ('move', new, old))
+	assert len(versions) == 1 and version_names(job, 0) == ['a.txt', 'p', 'p/a:b', 'p/s'] and tracked(job, 'p/a:b')
+	assert name_lines(capsys, name_limited_vault) == lines_of(old, new, cause=cannot_store_line(errno.EINVAL))
+	assert probes(name_limited_vault) == ['a:b']
+	name_limited_vault.windows = False
+	reason, out, _ = an_attempt(job, capsys)
+	assert reason is None and version_names(job, 1) == ['a.txt', 'p', 'p/c:d', 'p/s'] and version_names(job, 0) == ['a.txt', 'p', 'p/a:b', 'p/s'], out[-4000:]
+	name_limited_vault.windows = name_limited_vault.writes_only = True
+	write(os.path.join(job.monitor, 'p', 's'), 's2')
+	stopped_with(job, capsys, 'p/c:d')
+	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'symlink')] == ['c:d']

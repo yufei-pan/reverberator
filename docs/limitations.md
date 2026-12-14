@@ -803,12 +803,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   `put_back_staged_links()`'s pass over a staged link with no text, and `empty_staging()`'s keep of one (on a pool it
   stays, for a disk that is out).
 
-### A symlink or a path the vault can't hold is left out
+### A symlink the vault can't hold is left out
 
 - **Kind:** known limitation.
-- **What the operator sees:** three kinds of entry in the monitored tree are in no version. Each backup that meets one logs
-  its NOT BACKED UP line once, which alerts, and the rest of the batch is backed up; a batch or full comparison that
-  meets only such entries makes no version.
+- **What the operator sees:** a symlink in the monitored tree whose text the vault cannot hold, as below, is in no version.
+  Each backup that meets one logs its NOT BACKED UP line once, which alerts, and the rest of the batch is backed up; a batch
+  or full comparison that meets only such entries makes no version.
   - A symlink whose text is longer than the vault's filesystem takes: on an XFS vault, a link text of 1,024 bytes and up
     (ext4 and f2fs take up to 4,095), with `reverberator job <name> NOT BACKED UP: <path>: a symlink whose text or path
     is longer than the vault's filesystem takes; left out of this version`. A version that held a link of that name
@@ -836,6 +836,24 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
     stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
     below, not a restore onto them).
+  - A name the vault cannot store, a file's, a link's or a folder's, is left out of a backup as "A name the vault's
+    filesystem can't hold is left out" says; its restore is in this entry, above.
+- **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
+  another way (its text in a file with a marker) would add code, and browsing would show a file where the link was. Before
+  0.55.2 such a link stopped every backup of the job until it was gone.
+- **Revisit when:** someone needs such links kept on an XFS vault.
+- **Approved:** 2026-11-09, "Accept: leave it out, warn (Recommended)", for a symlink. A symlink whose text is not UTF-8, on
+  a vault that cannot store one, left out the same way: the main session's ruling, 2026-12-08, under the user's pick of
+  2026-11-09 for a symlink the vault cannot hold (chief's decision, 2026-12-09).
+  The main session's calls in the body above (a restore's) and the rest of round 0.55.9's clauses: chief's decision,
+  2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+
+### A path the vault can't hold is left out
+
+- **Kind:** known limitation.
+- **What the operator sees:** an entry whose path in the vault Linux would refuse, as below, is in no version. Each backup
+  that meets one logs its NOT BACKED UP line once, which alerts, and the rest of the batch is backed up; a batch or full
+  comparison that meets only such entries makes no version.
   - Any entry whose path in the vault would pass Linux's 4,095 bytes (4,096 with its terminating NUL), whatever the
     filesystem: a file, a link or an entry of another kind, or a folder with everything under it, with `reverberator job
     <name> NOT BACKED UP: <path>: its path in the vault would be longer than Linux takes (4,095 bytes); left out of this
@@ -915,264 +933,288 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     an entry a version holds past the limit (reasoned from the same code, not run). A full comparison runs no sweep, so such
     an entry waits for the next batch that touches its folder, or for the roll-forward of a batch cut after its hand-over,
     whose sweep takes the whole version (read from the code, not run).
-  - Any entry with a name in its path, its own or a folder's above it, that the vault's filesystem does not take (too
-    long, or holding bytes that are not UTF-8, which it cannot store), or that on a mergerfs pool is past the limit the
-    pool reports, a folder with all under it. A monitored tree on a filesystem that lists longer names holds such entries: ntfs3 and
-    ntfs-3g (NTFS), exFAT and vfat count names in UTF-16 units and took CJK names of 258 and 765 bytes in the test VM
-    (2026-12-08), hfsplus counts them so too (read in the kernel's source, not run: the VM has no mkfs.hfsplus), and a
-    FUSE mount can list longer ones; jfs, which reports 255 too, refused both on its default mount in that run. A file
-    renamed to such a name leaves the new version without it, the version before keeping it, and renamed back it is copied
-    in; a folder renamed to one is left out whole, and the version shows it deleted at its old place. Before 0.55.9 such a
-    name failed every backup that met it, at every attempt, until it was gone from the monitored tree. A name is counted
-    in bytes, not characters (85 three-byte CJK characters are 255 bytes), against the limit the vault's filesystem
-    reports (its `PC_NAME_MAX`, read once a backup: 255 bytes on ext4, XFS and f2fs, measured in the test VM on
-    2026-12-08, and on tmpfs, probed in the design, and taken for btrfs, not run; on a mergerfs pool its disks' smallest
-    that is not 0), and one past it is left out, on a mergerfs pool always (but a name whose bytes are not UTF-8, on a
-    pool with a disk that cannot store one, gets the cannot-store line instead, below) and off one where the vault
-    refuses it as too long when asked (below: one it answers EINVAL or EILSEQ for gets the cannot-store line instead), with `reverberator job <name> NOT BACKED UP: <path>: a name in its path is longer than the limit of <n>
-    the vault's filesystem reports; the vault keeps what it holds of it, and this version adds nothing of it; with a
-    shorter name, or on a vault whose filesystem takes it, it is backed up at its next change or the next full
-    comparison`. Off a mergerfs pool the vault is asked rather than its report trusted, as the report can be wrong either
-    way (in that run ntfs3 and ntfs-3g reported 255 bytes and took the longer CJK names, and exFAT and vfat reported 1,530
-    bytes and refused a name of 300 ASCII bytes; a FUSE filesystem can report more than it takes, or nothing): a name past
-    the limit it reports, where that is 255 bytes or less, or past 255 bytes, where it reports more or none, and, at any
-    length, a name whose bytes are not UTF-8, which NTFS keeps in UTF-16 and refused at 8 and at 300 bytes in the test VM
-    (2026-12-08), is created once a backup in a folder of its own in the job vault's `.reverberator_staging` and removed
-    at once (a cut's leftover is emptied by the job's next scan); a name of valid UTF-8 within that threshold is not
-    asked, but on a vault the mount table types ntfs3 or fuseblk (NTFS), a name of a class NTFS refuses when mounted with
+- **Why:** Linux refuses a path past 4,095 bytes on every filesystem, so no version can hold such an entry by its path. A
+  shorter temporary name (about 20 bytes) would let entries into folders of 4,041 to about 4,075 bytes, at the price of a
+  second name form that the restore's clean-up of its leftovers would read from then on. Before 0.55.6 such a path stopped
+  every backup of the job until it was gone. An entry is left out before its path grows, while every path still fits, so
+  that this release writes no entry into a version past the limit (one already past stays, named): keeping it would mean
+  reaching it through folder handles at every place that reads a version by path (the writer, its size counts, the start's
+  repair walks, the restore and history among them), and on a mergerfs pool not at all, as mergerfs makes each call with the
+  whole path on its disk (reasoned, not run). One a version already holds past the limit can be neither recorded nor removed
+  by path, so it is named and left: the vault's path, made short enough again, puts it back within reach whole, where a
+  removal through handles would take it out of every version that shares its copy.
+- **Revisit when:** a NOT BACKED UP alert names a path too long for the vault.
+- **Approved:** 2026-11-09, "Accept: leave it out, warn (Recommended)", for a symlink; widened to every entry whose path in
+  the vault passes 4,095 bytes, the copy's temporary name kept as it is (which drops the shorter name the deferred fix had
+  planned, which "Fixes round (Recommended)", 2026-11-14, had put in this round): chief's decision, 2026-11-15, on the
+  user's pick of 2026-11-09 for the same case in a symlink. Widened to an entry whose path grows past the limit after it was
+  backed up, left out before it grows, with the two cases a version already holds past it named and left (Q22, option (a),
+  "Leave it out before it grows", in place of the handle fix the deferred entry "An entry past the path limit inside a
+  version fails the job's backups when its folder changes" had planned): chief's decision, 2026-11-22, under the user's pick
+  of 2026-11-09. Widened to a backup that leaves out, at a growth, an entry beside one already past, and to a removal of
+  that entry by hand not letting the job go on (Q29 (a), "Known limitation (Recommended)"): chief's decision, 2026-12-01.
+
+### A name the vault's filesystem can't hold is left out
+
+- **Kind:** known limitation.
+- **What the operator sees:** an entry with a name in its path that the vault's filesystem cannot hold, as below, is in no
+  version. Each backup that meets one logs its NOT BACKED UP line once, which alerts, and the rest of the batch is backed
+  up; a batch or full comparison that meets only such entries makes no version.
+  - Any entry with a name in its path, its own or a folder's above it, that the vault's filesystem does not take (too long,
+    or holding bytes that are not UTF-8, which it cannot store), or that on a mergerfs pool is past the limit the pool
+    reports, a folder with all under it. A monitored tree on a filesystem that lists longer names holds such entries: ntfs3
+    and ntfs-3g (NTFS), exFAT and vfat count names in UTF-16 units and took CJK names of 258 and 765 bytes in the test VM
+    (2026-12-08), hfsplus counts them so too (read in the kernel's source, not run: the VM has no mkfs.hfsplus), and a FUSE
+    mount can list longer ones; jfs, which reports 255 too, refused both on its default mount in that run. A file renamed to
+    such a name leaves the new version without it, the version before keeping it, and renamed back it is copied in; a folder
+    renamed to one is left out whole, and the version shows it deleted at its old place. Before 0.55.9 such a name failed
+    every backup that met it, at every attempt, until it was gone from the monitored tree. A name is counted in bytes, not
+    characters (85 three-byte CJK characters are 255 bytes), against the limit the vault's filesystem reports (its
+    `PC_NAME_MAX`, read once a backup: 255 bytes on ext4, XFS and f2fs, measured in the test VM on 2026-12-08, and on tmpfs,
+    probed in the design, and taken for btrfs, not run; on a mergerfs pool its disks' smallest that is not 0), and one past
+    it is left out, on a mergerfs pool always (but a name whose bytes are not UTF-8, on a pool with a disk that cannot store
+    one, gets the cannot-store line instead, below) and off one where the vault refuses it as too long when asked (below:
+    one it answers EINVAL or EILSEQ for gets the cannot-store line instead), with `reverberator job <name> NOT BACKED UP:
+    <path>: a name in its path is longer than the limit of <n> the vault's filesystem reports; the vault keeps what it holds
+    of it, and this version adds nothing of it; with a shorter name, or on a vault whose filesystem takes it, it is backed
+    up at its next change or the next full comparison`.
+  - Off a mergerfs pool the vault is asked rather than its report trusted, as the report can be wrong either way (in that
+    run ntfs3 and ntfs-3g reported 255 bytes and took the longer CJK names, and exFAT and vfat reported 1,530 bytes and
+    refused a name of 300 ASCII bytes; a FUSE filesystem can report more than it takes, or nothing): a name past the limit
+    it reports, where that is 255 bytes or less, or past 255 bytes, where it reports more or none, and, at any length, a
+    name whose bytes are not UTF-8, which NTFS keeps in UTF-16 and refused at 8 and at 300 bytes in the test VM
+    (2026-12-08), is created once a backup in a folder of its own in the job vault's `.reverberator_staging` and removed at
+    once (a cut's leftover is emptied by the job's next scan); a name of valid UTF-8 within that threshold is not asked, but
+    on a vault the mount table types ntfs3 or fuseblk (NTFS), a name of a class NTFS refuses when mounted with
     `windows_names` (a reserved character, `" * : < > ? \ |`; a control character, 0x01 to 0x1F; a last space or dot; a
-    device name, CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9, alone or with an extension, in any case) is judged by
-    one probe a backup for its class, of a fixed name of the class (`a:b`, `a` and 0x01, `a.`, `CON`), each name asked
-    of each class it is of, and left out with the cannot-store line below where the vault refuses the class (EINVAL, from
-    ntfs3 with the option and ntfs-3g with `-o windows_names` for every name of the four classes in the test VM,
-    2026-12-09 and 2026-12-13), backed up where it takes it (both drivers without the option), as the option is not in the
-    mount table for ntfs-3g; a name past that threshold keeps its own probe's answer (round 0.56, under the user's Q60
-    (a) answer below, as such a name is one the vault's filesystem cannot store). One the vault refuses there as too
-    long is left out, with the line above where it passes the reported limit, else with `reverberator job <name> NOT
-    BACKED UP: <path>: the vault's filesystem refused a name in its path (File name too long); ...` and the same tail; one
-    it cannot store (EINVAL or EILSEQ: in that run ntfs3 answered EINVAL and ntfs-3g EILSEQ for a name of 300 bytes that is
-    not UTF-8, and for one of 8) is left out with `reverberator job <name> NOT BACKED UP: <path>: the vault's filesystem cannot store a name in
-    its path (<the error>); the vault keeps what it holds of it, and this version adds nothing of it; with a name the
-    vault's filesystem can store, or on a vault whose filesystem takes it, it is backed up at its next change or the next
-    full comparison`; one it takes is backed up, as before 0.55.9 (a filesystem that keeps a name's bytes as they are,
-    such as ext4, XFS or f2fs, is taken to hold one that is not UTF-8: reasoned, not run for a name of 255 bytes or
-    less); and any other error of that try fails the attempt (`cannot ask the filesystem of <job vault> whether it takes a
-    name of <n> bytes: <error>`). On a mergerfs pool the reported limit decides alone for a name of valid UTF-8, as the
-    try's create would land on the disk the pool's create policy picks, not where a name is held: so on a pool of disks
-    that count names in UTF-16 units (NTFS), names past the 255 bytes they report are left out too, though the disks
-    could hold them; and a pool with a disk that takes shorter names than the pool reports meets "A vault that reports a
-    longer name limit than it takes stops the job at a longer name". A name whose bytes are not UTF-8 is judged on a pool
-    by the filesystem types of its disks instead, whatever its length, as the encoding is each disk's filesystem's and
-    a write lands on whichever disk the create policy picks: the types are read from the mount table, once a backup that
-    meets such a name, and nothing is written on any disk to ask. Where a disk of the pool, at the job vault's place on
-    it (a disk mounted under a branch there counts), is of the type ntfs3 or fuseblk, the name is left out, at any length,
-    with `reverberator job <name> NOT BACKED UP:
-    <path>: the vault's filesystem cannot store a name in its path (its bytes are not UTF-8, which <type> on the pool's
-    disk <its mount point> does not store); <the same tail>`, naming the pool's first such disk; with none, the name is
-    judged by the pool's limit like any name, backed up within it and left out by it past it. ntfs3 and ntfs-3g refused such
-    a name in the test VM (2026-12-08), and the mount table names an ntfs-3g mount fuseblk (run in the test VM,
-    2026-12-09); fuseblk is the type a FUSE mount from a block device shows when it sets no subtype, not only ntfs-3g's, so a fuseblk disk of
-    another filesystem counts too, whatever it holds (reasoned from the kernel's naming of such mounts, not run; a FUSE block mount that
-    sets a subtype may show as `fuseblk.<subtype>`, which the rule does not count: from memory of the kernel's `show_type()`, not checked). A pool that mixes
-    such a disk with one that keeps a name's bytes as they are leaves out a name the second could hold, with its line (run
-    in the test VM, 2026-12-09, on a pool of an NTFS disk, first, and an ext4 one, under `category.create=ff`, with ntfs3
-    and with ntfs-3g: the name left out with the line naming the NTFS disk and its type, and kept where both disks were
-    ext4). Chief's decision, 2026-12-09, on the main session's call of 2026-12-08, after a design check, beyond the user's
-    Q60 answer (whose words are "the vault's filesystem cannot store the name"): the name left out of a pool that mixes such a disk with one
-    that holds it, above, and a name left out too, where 0.55.8 backed it up, on a pool whose NTFS-typed disk can store it or is
-    never written to: an ntfs3 disk mounted with an 8-bit character set (its
-    `iocharset` option), which can store such a name, and a fuseblk disk that is not NTFS (both read from the drivers, not
-    run); and an NTFS disk mergerfs never creates on, one mounted read-only (ntfs-3g mounts a hibernated disk so) or a
-    branch set RO or NC, where the write could not have failed (reasoned from mergerfs's docs, not run). The rule reads
-    the mount table's types, never an option or a branch mode. Chief's decision, 2026-12-09, as well, on the main session's calls beyond the
-    user's Q60 answer: the next sentence, a symlink's text not judged by disk type, and the held names kept as they are,
-    further below. A symlink's text is not judged by disk type: on a pool a
+    device name, CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9, alone or with an extension, in any case) is judged by one
+    probe a backup for its class, of a fixed name of the class (`a:b`, `a` and 0x01, `a.`, `CON`), each name asked of each
+    class it is of, and left out with the cannot-store line below where the vault refuses the class (EINVAL, from ntfs3 with
+    the option and ntfs-3g with `-o windows_names` for every name of the four classes in the test VM, 2026-12-09 and
+    2026-12-13), backed up where it takes it (both drivers without the option), as the option is not in the mount table for
+    ntfs-3g; a name past that threshold keeps its own probe's answer (round 0.56, under the user's Q60 (a) answer below, as
+    such a name is one the vault's filesystem cannot store). One the vault refuses there as too long is left out, with the
+    line above where it passes the reported limit, else with `reverberator job <name> NOT BACKED UP: <path>: the vault's
+    filesystem refused a name in its path (File name too long); ...` and the same tail; one it cannot store (EINVAL or
+    EILSEQ: in that run ntfs3 answered EINVAL and ntfs-3g EILSEQ for a name of 300 bytes that is not UTF-8, and for one of
+    8) is left out with `reverberator job <name> NOT BACKED UP: <path>: the vault's filesystem cannot store a name in its
+    path (<the error>); the vault keeps what it holds of it, and this version adds nothing of it; with a name the vault's
+    filesystem can store, or on a vault whose filesystem takes it, it is backed up at its next change or the next full
+    comparison`; one it takes is backed up, as before 0.55.9 (a filesystem that keeps a name's bytes as they are, such as
+    ext4, XFS or f2fs, is taken to hold one that is not UTF-8: reasoned, not run for a name of 255 bytes or less); and any
+    other error of that try fails the attempt (`cannot ask the filesystem of <job vault> whether it takes a name of <n>
+    bytes: <error>`).
+  - Where the class rule above does not reach, a name of a class NTFS refuses with `windows_names` is not left out: its
+    write fails the attempt, as on 0.55.9, in three cases (a known limitation, Q65 (a), approved below). (i) On a mergerfs
+    pool no class is asked (a probe would land where the create policy puts it), so such a name is judged by the pool's
+    limit as any name, and a backup that writes it where the create policy puts it on an NTFS disk of the pool mounted with
+    the option (`windows_names` with ntfs3, `-o windows_names` with ntfs-3g) fails the attempt, as does every attempt that
+    puts it there again, until the name is renamed or removed in the monitored tree (reasoned, not run). (ii) Off a pool, a
+    vault of a type the rule does not count is not asked, and where it refuses such a name its write fails the attempt the
+    same way: an ntfs-3g vault mounted straight on an image file is one, as the mount table types it `fuse`, not `fuseblk`
+    (run in the test VM, 2026-12-13, where it refused each class with `-o windows_names`; mounted through a loop device it
+    shows as `fuseblk`, 2026-12-09, and is asked); no other type that refuses such names is measured. (iii) A name of such a
+    class that a version holds from before the option was set (backed up while the vault took it) stops the job's attempts
+    that write it anew, a file, a link and a folder alike, with the line `cannot write <entry> anew: ...` and its way out,
+    the vault mounted without the option for one backup that records the name's delete or its rename to a name the vault
+    takes with the option: "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except
+    its delete and its move to a name the rules accept" says both. Off a pool the rule judges the name of a delete or of a
+    move's source as any other: while the option is on, the delete of such a name is not recorded, the newest version
+    keeping it, with its line (reasoned from the code), and neither is its move to another such name, with a line for each
+    name; recorded while the option is off, that move gives the newest version the new name, held again, which stops the
+    next attempt that writes it anew once the option is back (the move's two cases run in the container).
+  - A restore onto a target that cannot store a name (NTFS, for a name whose bytes are not UTF-8) is in "A symlink the vault
+    can't hold is left out".
+- **Why:** a version holds an entry by its own name, browsable with plain tools, so a name the vault's filesystem refuses
+  cannot be held without a second name form (a shortened name and a map back), which every reader of a version would then
+  need. What a vault takes is its own answer, so off a pool it is asked by doing, as a link's text is: a lookup would not
+  do, as vfat answers ENOENT to an lstat of an absent name past its limit and File name too long only to its create (run in
+  the test VM, 2026-12-07); a name whose bytes are not UTF-8 is one NTFS refused at 8 and at 300 bytes in the run of
+  2026-12-08, as it keeps names in UTF-16, while ext4 and the like are taken to store it as it is, so it is asked the same
+  way, whatever its length (the length a name is asked at is the rule's; the run measured the two sizes); the try costs two
+  folder opens, a mkdir, a create, an unlink (for a name taken) and an rmdir in staging per distinct such name a backup
+  meets, and no try for any other name (one of valid UTF-8 within the threshold costs one look at its characters, none for
+  an ASCII one), but on a vault typed ntfs3 or fuseblk one per class of name NTFS reserves that a backup meets, four at
+  most, and one search of each path for the four (about 0.2 to 1 µs for a path of 5 to 56 bytes, measured in a container in
+  round 0.56's build).
+- **Revisit when:** a NOT BACKED UP alert names a name that a monitored tree holds and its vault cannot.
+- **Approved:** Widened to an entry with a name longer than the limit the vault's filesystem reports, a folder with all
+  under it, as the deferred entry "A name longer than the vault's filesystem takes is not left out" planned for the round
+  after 0.55.7 under the user's pick of 2026-11-09 ("Accept: leave it out, warn (Recommended)") for an entry the vault
+  cannot hold: built in round 0.55.9 (its spec's Call 7): chief's decision, 2026-12-09. Off a pool, the vault asked by doing
+  about a name past the limit it reports; on a pool, such a name left out, and one a version holds kept as it is, with the
+  line: the user's answer, 2026-12-07 (through chief), "Ask the vault first (Recommended)" (Q48 (a)). Off a pool, a name
+  past 255 bytes on a vault reporting more, or nothing, asked the same way, and left out with the probe's line when refused:
+  the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a)). A name the vault's filesystem
+  cannot store left out with its NOT BACKED UP line, the job going on: the user's answer, 2026-12-08 (through chief, a
+  dialog pick), "Leave it out, warn (Recommended)" (Q60 (a)), whose text read "such a name is left out with its NOT BACKED
+  UP line (the vault's filesystem cannot store the name) and the job goes on".
+  Q65's three cases, a name of a class NTFS refuses with windows_names whose write fails the attempt where the class rule
+  does not reach: chief's decision, 2026-12-09 (Q65 (a)), reversed by "read ntfs3's windows_names option on a pool".
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation
+  entries").
+
+### On a mergerfs pool, a name is judged by the pool's limit and its disks' filesystem types
+
+- **Kind:** known limitation.
+- **What the operator sees:** on a vault on a mergerfs pool, an entry with a name in its path that the pool's rule below
+  refuses is in no version. Each backup that meets one logs its NOT BACKED UP line once, which alerts, and the rest of the
+  batch is backed up; a batch or full comparison that meets only such entries makes no version.
+  - On a mergerfs pool the reported limit decides alone for a name of valid UTF-8, as the try's create would land on the
+    disk the pool's create policy picks, not where a name is held: so on a pool of disks that count names in UTF-16 units
+    (NTFS), names past the 255 bytes they report are left out too, though the disks could hold them; and a pool with a disk
+    that takes shorter names than the pool reports meets "A vault that reports a longer name limit than it takes stops the
+    job at a longer name". A name whose bytes are not UTF-8 is judged on a pool by the filesystem types of its disks
+    instead, whatever its length, as the encoding is each disk's filesystem's and a write lands on whichever disk the create
+    policy picks: the types are read from the mount table, once a backup that meets such a name, and nothing is written on
+    any disk to ask. Where a disk of the pool, at the job vault's place on it (a disk mounted under a branch there counts),
+    is of the type ntfs3 or fuseblk, the name is left out, at any length, with `reverberator job <name> NOT BACKED UP:
+    <path>: the vault's filesystem cannot store a name in its path (its bytes are not UTF-8, which <type> on the pool's disk
+    <its mount point> does not store); <the same tail>`, naming the pool's first such disk; with none, the name is judged by
+    the pool's limit like any name, backed up within it and left out by it past it. ntfs3 and ntfs-3g refused such a name in
+    the test VM (2026-12-08), and the mount table names an ntfs-3g mount of a block device (a loop device for an image)
+    fuseblk (run in the test VM, 2026-12-09); one mounted straight on an image file it names `fuse` (run in the test VM,
+    2026-12-13), which the rule does not count, so such a disk is one of another type, below; fuseblk is the type a FUSE
+    mount from a block device shows when it sets no subtype, not only ntfs-3g's, so a fuseblk disk of another filesystem
+    counts too, whatever it holds (reasoned from the kernel's naming of such mounts, not run; a FUSE block mount that sets a
+    subtype may show as `fuseblk.<subtype>`, which the rule does not count: from memory of the kernel's `show_type()`, not
+    checked). A pool that mixes such a disk with one that keeps a name's bytes as they are leaves out a name the second
+    could hold, with its line (run in the test VM, 2026-12-09, on a pool of an NTFS disk, first, and an ext4 one, under
+    `category.create=ff`, with ntfs3 and with ntfs-3g: the name left out with the line naming the NTFS disk and its type,
+    and kept where both disks were ext4). Chief's decision, 2026-12-09, on the main session's call of 2026-12-08, after a
+    design check, beyond the user's Q60 answer (whose words are "the vault's filesystem cannot store the name"): the name
+    left out of a pool that mixes such a disk with one that holds it, above, and a name left out too, where 0.55.8 backed it
+    up, on a pool whose NTFS-typed disk can store it or is never written to: an ntfs3 disk mounted with an 8-bit character
+    set (its `iocharset` option), which can store such a name, and a fuseblk disk that is not NTFS (both read from the
+    drivers, not run); and an NTFS disk mergerfs never creates on, one mounted read-only (ntfs-3g mounts a hibernated disk
+    so) or a branch set RO or NC, where the write could not have failed (reasoned from mergerfs's docs, not run). The rule
+    reads the mount table's types, never an option or a branch mode. Chief's decision, 2026-12-09, as well, on the main
+    session's calls beyond the user's Q60 answer: the next sentence, a symlink's text not judged by disk type, and the held
+    names kept as they are, below, in "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it
+    is, except its delete and its move to a name the rules accept". A symlink's text is not judged by disk type: on a pool a
     link is never probed or judged beforehand, and one whose text is not UTF-8 is left out only where cp's copy onto the
-    disk the create policy picks is refused (EINVAL or EILSEQ), with the link's line above (run in the test VM,
-    2026-12-09, a link of such a text beside a change on a pool whose first disk was ntfs3 or ntfs-3g). A disk of another
-    type that refuses such names is not recognised (none is measured; ZFS with its `utf8only` option is one, from memory,
-    not checked): a write of such a name that the create policy puts on it fails the attempt at each backup that the
-    policy puts it there (pfrd, its default, picks a disk at random, weighted by free space; mfs the one with the most),
-    until the name is renamed or removed in the monitored tree, as before 0.55.9: a known limit (Q61 (a), approved below),
-    and the disk's type joins the list once such a disk is in a pool and its answer is measured; pools of ext4, XFS, f2fs
-    or btrfs keep backing such names up as 0.55.8 does. A mount
-    table that cannot be read then fails the attempt (`the mount table cannot be read, so the filesystems of the disks of
-    the pool holding <job vault> cannot be told: <error>`), as does a pool whose disks are not known (the pool's own
-    problem). Run in the container with a fake pool (each disk a folder with its type in a fake mount table), and in the test VM
-    (above), but for the unreadable mount table, whose container test, run in the test VM at 2b08ad0, failed (one version more
-    than expected) and whose fix was checked in the container alone. On a pool, a name a version already holds that the rule now leaves out (one past the limit the pool reports,
-    held before a disk with a shorter name limit joined the pool, which lowers the pool's report to that disk's; or one whose
-    bytes are not UTF-8, of any length, backed up before 0.55.9 onto such NTFS disks, or while the pool had no such disk) is kept
-    as it is: a change to it is not backed up, with the line above at each backup that meets it, and the newest version keeps
+    disk the create policy picks is refused (EINVAL or EILSEQ), with the link's line above (run in the test VM, 2026-12-09,
+    a link of such a text beside a change on a pool whose first disk was ntfs3 or ntfs-3g). A disk of another type that
+    refuses such names is not recognised (none is measured; ZFS with its `utf8only` option is one, from memory, not
+    checked): a write of such a name that the create policy puts on it fails the attempt at each backup that the policy puts
+    it there (pfrd, its default, picks a disk at random, weighted by free space; mfs the one with the most), until the name
+    is renamed or removed in the monitored tree, as before 0.55.9: a known limit (Q61 (a), approved below), and the disk's
+    type joins the list once such a disk is in a pool and its answer is measured; pools of ext4, XFS, f2fs or btrfs keep
+    backing such names up as 0.55.8 does. A mount table that cannot be read then fails the attempt (`the mount table cannot
+    be read, so the filesystems of the disks of the pool holding <job vault> cannot be told: <error>`), as does a pool whose
+    disks are not known (the pool's own problem). Run in the container with a fake pool (each disk a folder with its type in
+    a fake mount table), and in the test VM (above), but for the unreadable mount table, whose container test, run in the
+    test VM at 2b08ad0, failed (one version more than expected) and whose fix was checked in the container alone.
+  - A name of a class NTFS refuses with `windows_names` is not asked on a pool: its write on an NTFS disk mounted with the
+    option fails the attempt (Q65's case (i) in "A name the vault's filesystem can't hold is left out").
+- **Why:** On a pool no try is made for a name of valid UTF-8, so the reported limit decides there alone (a try's create
+  would land on the disk the create policy picks, not always where a name is held, so its answer would not be exact); and
+  for a name whose bytes are not UTF-8 nothing is tried at all, as a try written behind mergerfs lands on a disk and makes
+  what it needs there (its folders, which stay, on a disk that lacked them; a write on a disk the pool keeps writes off:
+  reasoned from the code, not run), while the encoding is the filesystem type's, which the mount table already names: one
+  read of it, and a look for each disk's place in what was read, once a backup that meets such a name. Reading types keeps a
+  list: a type is added once its answer is measured.
+- **Revisit when:** such names are backed up onto a pool of disks that count names in UTF-16 units, or a disk of a type not
+  measured that refuses names whose bytes are not UTF-8 is in a vault's pool (its type then joins the list once such a disk
+  is in a pool and its answer is measured: Q61 (a)).
+- **Approved:** Widened to an entry with a name longer than the limit the vault's filesystem reports, a folder with all
+  under it, as the deferred entry "A name longer than the vault's filesystem takes is not left out" planned for the round
+  after 0.55.7 under the user's pick of 2026-11-09 ("Accept: leave it out, warn (Recommended)") for an entry the vault
+  cannot hold: built in round 0.55.9 (its spec's Call 7): chief's decision, 2026-12-09. Off a pool, the vault asked by doing
+  about a name past the limit it reports; on a pool, such a name left out, and one a version holds kept as it is, with the
+  line: the user's answer, 2026-12-07 (through chief), "Ask the vault first (Recommended)" (Q48 (a)). A name the vault's
+  filesystem cannot store left out with its NOT BACKED UP line, the job going on: the user's answer, 2026-12-08 (through
+  chief, a dialog pick), "Leave it out, warn (Recommended)" (Q60 (a)), whose text read "such a name is left out with its NOT
+  BACKED UP line (the vault's filesystem cannot store the name) and the job goes on". On a pool, a disk of another type that
+  refuses names whose bytes are not UTF-8 is not recognised (a write of such a name the create policy puts on it failing the
+  attempt), a known limit: the user's answer, 2026-12-09, "Known limitation (Recommended)" (Q61 (a)), whose text, as they
+  saw the option, read "One clause in the limitations entry and README; the disk's type joins the list once such a disk is
+  in a pool and measured. Pools of ext4, XFS, f2fs or btrfs keep backing such names up as 0.55.8 does."
+  The pool rule's other clauses, the main session's calls in the body above, and the rest of round 0.55.9's clauses: chief's
+  decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+
+### On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to a name the rules accept
+
+- **Kind:** known limitation.
+- **What the operator sees:**
+  - On a pool, a name a version already holds that the rule now leaves out (one past the limit the pool reports, held before
+    a disk with a shorter name limit joined the pool, which lowers the pool's report to that disk's; or one whose bytes are
+    not UTF-8, of any length, backed up before 0.55.9 onto such NTFS disks, or while the pool had no such disk) is kept as
+    it is: a change to it is not backed up, with the line above at each backup that meets it, and the newest version keeps
     its last copy (it reads as before the change). The delete of such a name is backed up, with no line (the entry is
-    recorded into the version before, and the newest no longer holds it), and so is a move from it to a name the rules accept (a
-    rename in the version, the old name gone from the new one; to a name they refuse too, the newest version holds neither name:
-    the deferred entry "A held name moved to a name the rules refuse is in the newest version under neither name"), as a delete
-    writes no name and the entry stays on the disk that holds it: for its
-    delete and a move's source a name the version holds is judged by the path's 4,095 bytes alone, whether it is past the
-    limit the pool reports or its bytes are not UTF-8. A name the version does not hold stays refused: nothing of it is there to
-    remove, and a look at a name on no disk of a pool answers ENOENT (run through mergerfs 2.42.0 on pools of an NTFS disk
-    and an ext4 one, with names that are not UTF-8, in the test VM, 2026-12-09: the calls through the pool, not the daemon's
-    delete). The main session's calls of 2026-12-09, beyond the user's Q60 answer: C-ag, the delete of a name whose bytes
-    are not UTF-8 (chief's decision, 2026-12-09), and C-ah, that of a name past the pool's fallen limit, which reverses what
-    Q56 (a) said of the delete (kept, so the newest version holds the name the tree no longer has, and the way out below
-    could not work), the user's answer, 2026-12-09, "As built (Recommended)" (Q63 (a)); run in
-    the container with a fake pool, and in the test VM a look, a link, a rename and an unlink of a 200-byte name held past a
-    limit that fell to 60 reached the disk that holds it and worked, under pfrd and epmfs (below). One whose path in the next
-    version would pass 4,095 bytes is removed from it by the growth scan, as any entry grown past the limit is, moved or not
-    (a move then copies it where it lands, and the old place is not kept); and the delete of a folder above it takes it
-    with that folder, with no line of its own, as the delete does in the tree. Where the vault answers File name
-    too long for such a copy (or EINVAL or EILSEQ to the look at a name that is not UTF-8: the same line follows any
-    OSError of a look at the vault's copy), full comparisons also log `Cannot read <path> from the vault, treating as create` (a row
-    with no record yet) or `Error comparing <path>: ..., treating as modify` (its extended attributes compared), or, for a
-    row an older release left unchecked, `Vault copy at <path> does not match its record, copying again`, at error level,
-    before its NOT BACKED UP line. Its own changes fail nothing, but a write that makes such a name anew where mergerfs
-    puts it on the shorter disk (its folder made real in a version for a sibling's change, its entries made again there;
-    under a create policy that keeps paths, also a link or rename of it into a folder that disk lacks, which answers EXDEV
-    and is copied) fails the attempt, as before 0.55.9, and as every attempt's start comparison meets that change again,
-    each attempt fails where the create policy puts the name on that disk again (pfrd, its default, picks a disk at
-    random, weighted by free space; mfs the one with the most), so the job's backups can stop until the name is renamed or
-    removed in the monitored tree, which works (its delete is backed up, above) except where the forward link of a name the
-    version still holds lands on the disk that refuses it, before the batch's delete applies (the deferred entry "A name a
-    version holds whose bytes are not UTF-8 can stop the job on a pool with an NTFS disk"). Reasoned from the code and mergerfs's docs; in the test VM, on a pool of an ext4 disk
-    holding a 200-byte name and a disk of 60-byte names, which reports 60, a look, a link, a rename and an unlink of that
-    name within its folder all reached the ext4 disk and worked, under pfrd and epmfs.
-- **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
-  another way (its text in a file with a marker) would add code, and browsing would show a file where the link was.
-  Linux refuses a path past 4,095 bytes on every filesystem, so no version can hold such an entry by its path. A shorter
-  temporary name (about 20 bytes) would let entries into folders of 4,041 to about 4,075 bytes, at the price of a second
-  name form that the restore's clean-up of its leftovers would read from then on. Before 0.55.2
-  such a link stopped every backup of the job until it was gone, and before 0.55.6 such a path did. An entry is left out
-  before its path grows, while every path still fits, so that this release writes no entry into a version past the limit
-  (one already past stays, named): keeping it would mean
-  reaching it through folder handles at every place that reads a version by path (the writer, its size counts, the
-  start's repair walks, the restore and history among them), and on a mergerfs pool not at all, as mergerfs makes each
-  call with the whole path on its disk (reasoned, not run). One a version already holds past the limit can be neither
-  recorded nor removed by path, so it is named and left: the vault's path, made short enough again, puts it back within
-  reach whole, where a removal through handles would take it out of every version that shares its copy. A version holds
-  an entry by its own name, browsable with plain tools, so a name the vault's filesystem refuses cannot be held without a
-  second name form (a shortened name and a map back), which every reader of a version would then need. What a vault takes
-  is its own answer, so off a pool it is asked by doing, as a link's text is: a lookup would not do, as vfat answers
-  ENOENT to an lstat of an absent name past its limit and File name too long only to its create (run in the test VM,
-  2026-12-07); a name whose bytes are not UTF-8 is one NTFS refused at 8 and at 300 bytes in the run of 2026-12-08, as it
-  keeps names in UTF-16, while ext4 and the like are taken to store it as it is, so it is asked the same way, whatever its
-  length (the length a name is asked at is the rule's; the run measured the two sizes); the try costs two folder opens, a mkdir, a
-  create, an unlink (for a name taken) and an rmdir in staging per distinct such name a backup meets, and no try for any
-  other name (one of valid UTF-8 within the threshold costs one look at its characters, none for an ASCII one), but on a
-  vault typed ntfs3 or fuseblk one per class of name NTFS reserves that a backup meets, four at most, and one search of
-  each path for the four (about 0.2 to 1 µs for a path of 5 to 56 bytes, measured in a container in round 0.56's build).
-  On a pool no try is made for a name of valid UTF-8, so the reported limit decides there alone (a try's create would land on the
-  disk the create policy picks, not always where a name is held, so its answer would not be exact); and for a name whose
-  bytes are not UTF-8 nothing is tried at all, as a try written behind mergerfs lands on a disk and makes what it needs
-  there (its folders, which stay, on a disk that lacked them; a write on a disk the pool keeps writes off: reasoned from the
-  code, not run), while the encoding is the filesystem type's, which the mount table already names: one read of it, and a
-  look for each disk's place in what was read, once a backup that meets such a name. Reading types keeps a list: a type is added once its answer is measured. Nothing records the limit the versions were written under, so a pool's
-  limit that falls is not seen as a fall; a name held past it is kept and named at every backup that meets it rather than
-  stopping the job, which would hold back every backup for a copy kept and named, and only a write of that name anew on
-  the shorter disk fails, loudly.
-- **Revisit when:** someone needs such links kept on an XFS vault, or a NOT BACKED UP alert names a path too long for the
-  vault, or names that a monitored tree holds and its vault cannot; or such names are backed up onto a pool of disks that
-  count names in UTF-16 units, or a pool gains a disk with a shorter name limit; or a disk of a type not measured that
-  refuses names whose bytes are not UTF-8 is in a vault's pool (its type then joins the list once such a disk is in a pool
-  and its answer is measured: Q61 (a)).
-- **Approved:** 2026-11-09, "Accept: leave it out, warn (Recommended)", for a symlink; widened to every entry whose path
-  in the vault passes 4,095 bytes, the copy's temporary name kept as it is (which drops the shorter name the deferred fix
-  had planned, which "Fixes round (Recommended)", 2026-11-14, had put in this round): chief's decision, 2026-11-15, on the
-  user's pick of 2026-11-09 for the same case in a symlink. Widened to an entry whose path grows past the limit after it
-  was backed up, left out before it grows, with the two cases a version already holds past it named and left (Q22, option
-  (a), "Leave it out before it grows", in place of the handle fix the deferred entry "An entry past the path limit inside
-  a version fails the job's backups when its folder changes" had planned): chief's decision, 2026-11-22, under the user's
-  pick of 2026-11-09. Widened to a backup that leaves out, at a growth, an entry beside one already past, and to a
-  removal of that entry by hand not letting the job go on (Q29 (a), "Known limitation (Recommended)"): chief's decision,
-  2026-12-01. Widened to an entry with a name longer than the limit the vault's filesystem reports, a folder with all under
-  it, as the deferred entry "A name longer than the vault's filesystem takes is not left out" planned for the round after
-  0.55.7 under the user's pick of 2026-11-09 ("Accept: leave it out, warn (Recommended)") for an entry the vault cannot
-  hold: built in round 0.55.9 (its spec's Call 7): chief's decision, 2026-12-09. Off a pool, the vault asked by doing about a name
-  past the limit it reports; on a pool, such a name left out, and one a version holds kept as it is, with the line: the
-  user's answer, 2026-12-07 (through chief), "Ask the vault first (Recommended)" (Q48 (a)). A name a version holds past
-  the limit of a pool whose limit fell kept as it is and named at each backup that meets it, a write of it anew on the
-  shorter disk failing the attempt: the user's answer, 2026-12-07 (through chief), "Known limitation (Recommended)" (Q56
-  (a)); its delete, and a move from it to a name the rules accept, are backed up, the main session's call C-ah, 2026-12-09: the user's answer, 2026-12-09 (through chief, a dialog
-  pick), "As built (Recommended)" (Q63 (a); in the body above). Off a pool, a name past 255 bytes on a vault reporting more, or nothing, asked the same way, and left out with the
-  probe's line when refused: the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a)). A name
-  the vault's filesystem cannot store left out with its NOT BACKED UP line, the job going on: the user's answer,
-  2026-12-08 (through chief, a dialog pick), "Leave it out, warn (Recommended)" (Q60 (a)), whose text read "such a name is
-  left out with its NOT BACKED UP line (the vault's filesystem cannot store the name) and the job goes on". A symlink
-  whose text is not UTF-8, on a vault that cannot store one, left out the same way: the main session's ruling, 2026-12-08,
-  under the user's pick of 2026-11-09 for a symlink the vault cannot hold (chief's decision, 2026-12-09). On a pool, a disk of
-  another type that refuses names whose bytes are not UTF-8 is not recognised (a write of such a name the create policy puts on
-  it failing the attempt), a known limit: the user's answer, 2026-12-09, "Known limitation (Recommended)" (Q61 (a)), whose
-  text, as they saw the option, read "One clause in the limitations entry and README; the disk's type joins the list once such a
-  disk is in a pool and measured. Pools of ext4, XFS, f2fs or btrfs keep backing such names up as 0.55.8 does." The pool
-  rule's other clauses, the main session's calls in the body above, and the rest of round 0.55.9's clauses but C-ah's (above):
-  chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
-
-### A vault that reports a longer name limit than it takes stops the job at a longer name
-
-- **Kind:** known limitation.
-- **What the operator sees:** on a vault on a mergerfs pool, the name rule of "A symlink or a path the vault can't hold is
-  left out" takes the name limit the pool reports (its disks' smallest that is not 0) at its word and asks the vault
-  nothing more, for a name of valid UTF-8 (a name whose bytes are not UTF-8 is judged by the disks' filesystem types,
-  as that entry says). A disk of the pool that takes shorter names than that report (a FUSE filesystem that reports more than it
-  takes, or nothing) lets a monitored name past what it takes, and within what the pool reports, through the rule, and a
-  backup that writes that name where mergerfs puts it on that disk fails at the look or the write that meets it, as
-  before 0.55.9 (`Job failed: cannot look at <path> in the version: File name too long; a name in it is longer than the
-  vault's filesystem takes, ...`, or another error ending in File name too long).
-  Every attempt starts with a full comparison that meets the name again, so each attempt fails where the pool's create
-  policy puts the name on that disk again, and the job's backups can stop until the name is renamed or removed in the
-  monitored tree. exFAT and vfat report 1,530 bytes (255 × 6) and take 255 UTF-16 units, but hold no symlinks, so a vault
-  on them fails at its first forward link whatever the names (read in the code, not run). Off a pool the vault is asked
-  by doing, so a name it refuses is left out with its line and the job goes on, but for a name of valid UTF-8 within the
-  threshold, which is not asked (the entry below). Reasoned from the code, not run on such a pool.
-- **Why:** what a disk takes is its own answer, which off a pool the vault gives when asked by doing (a lookup would not
-  do: vfat answers ENOENT to an lstat of an absent name past its limit, and File name too long only to its create, run in
-  the test VM, 2026-12-07); on a pool the try's create lands on the disk the create policy picks, not always the one a
-  name is written to, so its answer is not exact there.
-- **Revisit when:** such a disk is used in a vault's mergerfs pool.
-- **Approved:** the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a): off a pool the vault
-  is asked by the same try as for Q48; on a pool, this entry).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
-
-### A name a version holds whose bytes are not UTF-8 can stop the job on a pool with an NTFS disk
-
-- **Kind:** known limitation.
-- **What the operator sees:** on a vault on a mergerfs pool that has, or gains, a disk of a type that cannot store a name
-  whose bytes are not UTF-8 (ntfs3, or ntfs-3g), a monitored name of such bytes that a version already holds (backed up
-  before 0.55.9, or while the pool had no such disk, onto a disk that keeps a name's bytes as they are) stays in the
-  vault as it is: the rule of "A symlink or a path the vault can't hold is left out" leaves its changes out, with its
-  line at each backup that meets it. But the vault writes that name anew where the create policy puts it: the forward link
-  each backup's hand-over makes in the version it hands over, for every top-level entry; an unfold's links (and a folder
-  of its own when a link's text is too long), which a change beside the name, or below it, makes when it makes the name's
-  folder real in the version before; a record's own folder made in staging (`hard_link_tree()`'s mkdir); a folder renamed
-  onto the name (`exchange_in()`); and the scan's put-backs after a cut. On the NTFS disk that write answers EINVAL (ntfs3)
-  or EILSEQ (ntfs-3g), and a forward link whose text holds the name is refused alike, as NTFS keeps a link's text in UTF-16.
-  The attempt fails with one line, in place of the traceback or the wrapper's raw text 0.55.9 gave:
-  `Job failed: cannot write <entry> anew: <error>; the vault's filesystem (a disk of its pool, on a pool) cannot store that
-  name or a link's text holding it; for a name a version holds from before, docs/limitations.md, "On a mergerfs pool, a
-  name a version holds that the rules now refuse is kept as it is, except its delete and its move to a name the rules
-  accept", gives the way out` (the title of the part of the left-out entry this entry moves into within round 0.56), where
-  `<entry>` is the name's path below its version (the staged path below the job vault for a folder made in staging). No
-  version is made, and the version before stays whole: the hand-over's links come before its first rename, and a
-  folder's rename refused is undone. Every attempt whose writes meet the name fails so: under ff with the NTFS disk first,
-  every attempt that makes a version, for a name at the top level, and every one whose change meets its folder, for a name
-  below; under pfrd (mergerfs's default) those whose write lands on the NTFS disk, at random, weighted by free space. So
-  Q60's answer, that such a name is left out with its line "and the job goes on", is not delivered for a name a version
-  holds: the job stops until the way out. The same holds for a name past the limit of a pool whose limit fell (a disk of
-  shorter names joined it): the write that makes it anew on the shorter disk answers ENAMETOOLONG, and the line names it,
-  but for a long-named file or link below the top level, which `unfold()` keeps real by a hard link, landing on the disk
-  that holds it, so its batch commits. And off a pool, on a vault on NTFS mounted with windows_names, a name of a class it
-  reserves (a reserved or control character, a last space or dot, a device name) that a version holds from before the
-  option fails alike, at the hand-over's link and at a hard link of it. The way out: put a disk that stores the name
-  first in the pool's list (`user.mergerfs.branches`) for one backup that records the name's delete, or its rename to a
-  name the vault takes, in the monitored tree, then put the order back; under pfrd the order does not decide where a write
-  lands, so for that one backup also set `category.create=ff` with that disk first, then set both back. A sibling's change
-  alone with that disk first does not help. For a name past a fallen limit, its delete or its rename to a name the vault
-  takes is backed up wherever the writes land off the shorter disk. Off a pool, mount the vault without windows_names for
-  one backup that records the name's delete or rename (a remount alone records nothing), then with it again. The way out
-  is the spec's (round 0.56, section 4: VM N2 ran it for a name at the top, below it and both, and VM P2 the rename of a
-  held folder to a name the vault takes, with ext4 first; the order back, the pfrd variant and the off-pool remount are
-  reasoned), and runs in the test VM before it ships; in the container the line runs for each door above with a fake
-  pool whose NTFS disk refuses what makes the name (`tests/test_long_paths.py`).
+    recorded into the version before, and the newest no longer holds it), and so is a move from it to a name the rules
+    accept (a rename in the version, the old name gone from the new one; to a name they refuse too, the newest version holds
+    neither name: the known limitation "A held name moved to a name the rules refuse is in the newest version under neither
+    name"), as a delete writes no name and the entry stays on the disk that holds it: for its delete and a move's source a
+    name the version holds is judged by the path's 4,095 bytes alone, whether it is past the limit the pool reports or its
+    bytes are not UTF-8. A name the version does not hold stays refused: nothing of it is there to remove, and a look at a
+    name on no disk of a pool answers ENOENT (run through mergerfs 2.42.0 on pools of an NTFS disk and an ext4 one, with
+    names that are not UTF-8, in the test VM, 2026-12-09: the calls through the pool, not the daemon's delete). The main
+    session's calls of 2026-12-09, beyond the user's Q60 answer: C-ag, the delete of a name whose bytes are not UTF-8
+    (chief's decision, 2026-12-09), and C-ah, that of a name past the pool's fallen limit, which reverses what Q56 (a) said
+    of the delete (kept, so the newest version holds the name the tree no longer has, and the way out below could not work),
+    the user's answer, 2026-12-09, "As built (Recommended)" (Q63 (a)); run in the container with a fake pool, and in the
+    test VM a look, a link, a rename and an unlink of a 200-byte name held past a limit that fell to 60 reached the disk
+    that holds it and worked, under pfrd and epmfs (below). One whose path in the next version would pass 4,095 bytes is
+    removed from it by the growth scan, as any entry grown past the limit is, moved or not (a move then copies it where it
+    lands, and the old place is not kept); and the delete of a folder above it takes it with that folder, with no line of
+    its own, as the delete does in the tree. Where the vault answers File name too long for such a copy (or EINVAL or EILSEQ
+    to the look at a name that is not UTF-8: the same line follows any OSError of a look at the vault's copy), full
+    comparisons also log `Cannot read <path> from the vault, treating as create` (a row with no record yet) or `Error
+    comparing <path>: ..., treating as modify` (its extended attributes compared), or, for a row an older release left
+    unchecked, `Vault copy at <path> does not match its record, copying again`, at error level, before its NOT BACKED UP
+    line. Its own changes fail nothing, but a write that makes such a name anew where mergerfs puts it on the shorter disk
+    (its folder made real in a version for a sibling's change, its entries made again there; under a create policy that
+    keeps paths, set so during a backup (else the job waits first: "A vault's pool set to keep paths during a backup can
+    fail the attempt or break the pool"), also a link or rename of it into a folder that disk lacks, which answers EXDEV and
+    is copied) fails the attempt, as before 0.55.9, and as every attempt's start comparison meets that change again, each
+    attempt fails where the create policy puts the name on that disk again (pfrd, its default, picks a disk at random,
+    weighted by free space; mfs the one with the most), so the job's backups can stop until the name is renamed or removed
+    in the monitored tree, which works (its delete is backed up, above) except where the forward link of a name the version
+    still holds lands on the disk that refuses it, before the batch's delete applies (the stop and its way out, below).
+    Reasoned from the code and mergerfs's docs; in the test VM, on a pool of an ext4 disk holding a 200-byte name and a disk
+    of 60-byte names, which reports 60, a look, a link, a rename and an unlink of that name within its folder all reached
+    the ext4 disk and worked, under pfrd and epmfs.
+  - On a vault on a mergerfs pool that has, or gains, a disk of a type that cannot store a name whose bytes are not UTF-8
+    (ntfs3, or ntfs-3g), a monitored name of such bytes that a version already holds (backed up before 0.55.9, or while the
+    pool had no such disk, onto a disk that keeps a name's bytes as they are) stays in the vault as it is: the rule leaves
+    its changes out (above), with its line at each backup that meets it. But the vault writes that name anew where the
+    create policy puts it: the forward link each backup's hand-over makes in the version it hands over, for every top-level
+    entry; an unfold's links (and a folder of its own when a link's text is too long), which a change beside the name, or
+    below it, makes when it makes the name's folder real in the version before; a record's own folder made in staging
+    (`hard_link_tree()`'s mkdir); a folder renamed onto the name (`exchange_in()`); and the scan's put-backs after a cut. On
+    the NTFS disk that write answers EINVAL (ntfs3) or EILSEQ (ntfs-3g), and a forward link whose text holds the name is
+    refused alike, as NTFS keeps a link's text in UTF-16. The attempt fails with one line, in place of the traceback or the
+    wrapper's raw text 0.55.9 gave: `Job failed: cannot write <entry> anew: <error>; the vault's filesystem (a disk of its
+    pool, on a pool) cannot store that name or a link's text holding it; for a name a version holds from before,
+    docs/limitations.md, "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its
+    delete and its move to a name the rules accept", gives the way out` (this entry), where `<entry>` is the name's path
+    below its version (the staged path below the job vault for a folder made in staging). No version is made, and the
+    version before stays whole: the hand-over's links come before its first rename, and a folder's rename refused is undone.
+    Every attempt whose writes meet the name fails so: under ff with the NTFS disk first, every attempt that makes a
+    version, for a name at the top level, and every one whose change meets its folder, for a name below; under pfrd
+    (mergerfs's default) those whose write lands on the NTFS disk, at random, weighted by free space. So Q60's answer, that
+    such a name is left out with its line "and the job goes on", is not delivered for a name a version holds: the job stops
+    until the way out. The same holds for a name past the limit of a pool whose limit fell (a disk of shorter names joined
+    it): the write that makes it anew on the shorter disk answers ENAMETOOLONG, and the line names it, but for a long-named
+    file or link below the top level, which `unfold()` keeps real by a hard link, landing on the disk that holds it, so its
+    batch commits. And off a pool, on a vault on NTFS mounted with windows_names, a name of a class it reserves (a reserved
+    or control character, a last space or dot, a device name) that a version holds from before the option fails alike, at
+    the hand-over's link and at a hard link of it. The way out: put a disk that stores the name first in the pool's list
+    (`user.mergerfs.branches`) for one backup that records the name's delete, or its rename to a name the vault takes, in
+    the monitored tree, then put the order back; under a create policy other than ff the order does not decide where a write
+    lands (ff alone takes the first disk in the list with room), so for that one backup also set `category.create=ff` with
+    that disk first, then set both back. The held name's move to another name the rules refuse is recorded by that backup as
+    its delete and the new name left out, so the newest version holds neither (the known limitation "A held name moved to a
+    name the rules refuse is in the newest version under neither name"). A sibling's change alone with that disk first does
+    not help. For a name past a fallen limit, its delete or its rename to a name the vault takes is backed up wherever the
+    writes land off the shorter disk. Off a pool, mount the vault without windows_names for one backup that records the
+    name's delete or its rename to a name the vault takes with the option (a remount alone records nothing), then with it
+    again: Q65's case (iii) in "A name the vault's filesystem can't hold is left out". The way out is the spec's (round
+    0.56, section 4: VM N2 ran it for a name at the top, below it and both, and VM P2 the rename of a held folder to a name
+    the vault takes, with ext4 first; the order back, the pfrd variant and the off-pool remount are reasoned), and runs in
+    the test VM before it ships; in the container the line runs for each door above with a fake pool whose NTFS disk refuses
+    what makes the name (`tests/test_long_paths.py`).
 - **Why:** the name rule of round 0.55.9 is asked where a monitored entry comes into a backup, before anything is written
   for it; these writes come from what a version already holds. Three routes that keep the job going were weighed in round
   0.56 and not picked: a held file kept by a hard link in the version before, a folder keeping the stop (Q66 (c)); the same,
@@ -1180,8 +1222,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   versions hold, and the folders' routes were found wrong or costly in three re-reads; leaving the link unwritten would drop
   an entry from the version before without a word, which is worse than a failed attempt. The stop with one plain line is
   the smallest change, and nothing is lost silently. On 0.55.8, which has no name rule, the same writes failed alike.
-- **Revisit when:** a vault is on such a pool, or an operator meets the line and the way out does not serve, or mergerfs
-  can be told to put a name only where it can be stored.
+  Nothing records the limit the versions were written under, so a pool's limit that falls is not seen as a fall; a name held
+  past it is kept and named at every backup that meets it rather than stopping the job, which would hold back every backup
+  for a copy kept and named, and only a write of that name anew on the shorter disk fails, loudly.
+- **Revisit when:** a vault is on such a pool, or a pool gains a disk with a shorter name limit, or an operator meets the
+  line and the way out does not serve, or mergerfs can be told to put a name only where it can be stored.
 - **Approved:** the user's answer of 2026-12-09, "take 1 for all reverberator questions here", whose first option for Q66
   was (d): "A plain line and the stop (recommended). The traceback becomes one line naming the entry and the way out. The
   job stays stopped until you do a manual step: put a disk that accepts the name first in the pool for one backup that
@@ -1190,6 +1235,96 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   windows_names: chief's decision, 2026-12-09 (Q65 (a)). The delete of a held name backed up on a pool: the main session's
   calls of 2026-12-09, beyond the user's Q60 answer, chief's decision, 2026-12-09; for a name past the limit, C-ah, the
   user's answer, 2026-12-09, "As built (Recommended)", Q63 (a).
+  The move of a held name to another name the rules refuse, in the newest version under neither name ("A held name moved to
+  a name the rules refuse is in the newest version under neither name"): the same answer, whose first option for Q67 was
+  (b): "Known limitation (recommended if [Q66] is the stop). Renaming in place would not help, because the renamed name
+  would stop the next backup anyway. The deferred fix then does not come."
+  Off a pool, the vault asked by doing about a name past the limit it reports; on a pool, such a name left out, and one a
+  version holds kept as it is, with the line: the user's answer, 2026-12-07 (through chief), "Ask the vault first
+  (Recommended)" (Q48 (a)).
+  A name a version holds past the limit of a pool whose limit fell kept as it is and named at each backup that meets it, a
+  write of it anew on the shorter disk failing the attempt: the user's answer, 2026-12-07 (through chief), "Known limitation
+  (Recommended)" (Q56 (a)); its delete, and a move from it to a name the rules accept, are backed up, the main session's
+  call C-ah, 2026-12-09: the user's answer, 2026-12-09 (through chief, a dialog pick), "As built (Recommended)" (Q63 (a); in
+  the body above).
+  The main session's calls in the body above, and the rest of round 0.55.9's clauses but C-ah's (above): chief's decision,
+  2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+
+### A held name moved to a name the rules refuse is in the newest version under neither name
+
+- **Kind:** known limitation.
+- **What the operator sees:** on a mergerfs pool, a name a version already holds that the name rule now leaves out (one past
+  the limit of a pool whose limit fell, or one whose bytes are not UTF-8 on a pool with an NTFS disk), a file, a link or a
+  folder, moved in the monitored tree to another name the rules refuse: a file inside a held folder past a fallen limit
+  renamed to another name past it, `mv d\xff/a d\xff/b` inside a held folder of such a name on an NTFS pool, a held long
+  name renamed to another long name, a held folder renamed to another name that is not UTF-8. Where a disk of the pool
+  refuses the write of the held name anew (the NTFS or shorter disk first under ff; under pfrd where the write lands there),
+  the attempt stops first, as for any held name, with the line `cannot write <entry> anew: ...`, until the way out of "On a
+  mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to a name
+  the rules accept"; the one backup of that way out, or any backup where nothing refuses that write, records the move as
+  follows. The source's delete is backed up (a held name's delete is: the main session's calls C-ag, chief's decision,
+  2026-12-09, and C-ah, the user's answer, 2026-12-09, "As built (Recommended)", Q63 (a)) and the target is left out with
+  its NOT BACKED UP line, so the tree has the new name and the newest version has neither it nor the old one: a restore of
+  the newest version lacks the entry, and the version before keeps it under the old name. It is in no later version while
+  the tree holds it under a name the rules refuse, and it goes with the version before once that is pruned. Before C-ah the
+  source was kept in the newest version under its old name, as Q56's "kept as it is". The sentences that say a move from a
+  held name is a rename in the version hold only for a move to a name the rules accept. Read from the code
+  (`renamed_in_place()` asks the rules of the target, and a refused target is replayed as the delete of the source and the
+  target's copy, left out); run for this move in the test VM on 0.55.9 (VM N4's baseline, 2026-12-09, mergerfs 2.42.0: a
+  held file or folder whose name is not UTF-8 moved to another such name, and a 200-byte name moved to another on a pool
+  reporting 60, each committed with the newest version holding neither name), and in the container with a fake pool
+  (`tests/test_long_paths.py`: the stop and the way out's backup for a held file, the move of a held folder, and a tracked
+  name the rules accept moved to a refused one, a delete and a copy left out as for any such name, whichever disk holds it);
+  the rename itself works through a real pool (a rename of a name held on ext4 to a new non-UTF-8 name, on mergerfs 2.42.0
+  with `category.create=ff` in the test VM, 2026-12-09: it landed on the ext4 disk only, even with the NTFS disk first; the
+  call through the pool, not the daemon's replay; under pfrd, the default, reasoned, not run). Off a pool, a held name of a
+  class NTFS reserves on a vault mounted with windows_names is another case: its move is not recorded while the option is
+  on, and recorded with the option off it gives the newest version the new name, held again (Q65's case (iii) in "A name the
+  vault's filesystem can't hold is left out").
+- **Why:** C-ah took the held name out of the name rule for a delete and a move's source, and left the target to the rules
+  as for any new name, so `renamed_in_place()` still takes a refused target out of the rename (the check's pass 1 counts
+  such a move a change at its tracked source, looking at no target). A rename in the version works on the disk that holds
+  the entry (the probe above), so a held source's move to a target only the name rule refuses could stay a rename; but the
+  renamed name would be a held name again, which stops the next backup that writes it anew where a disk refuses it, as every
+  held name does ("On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete
+  and its move to a name the rules accept"), so renaming it in place would not help. The change to `renamed_in_place()` and
+  the check's two doors it would take is not made; its design, for files and links under another answer on the stop (round
+  0.56's Q66 (c) or (a)), is in round 0.56's spec at 86c82ef.
+- **Revisit when:** the stop of a held name is lifted (a held file kept going by a hard link in the version before, round
+  0.56's Q66 (c) or (a)), as renaming in place then helps (Q67 (a), the design at 86c82ef); or an operator meets such a
+  move.
+- **Approved:** the user's answer of 2026-12-09, "take 1 for all reverberator questions here", whose first option for Q67
+  was (b): "Known limitation (recommended if [Q66] is the stop). Renaming in place would not help, because the renamed name
+  would stop the next backup anyway. The deferred fix then does not come." It ends the deferral the user's answer of
+  2026-12-09 (through chief, a dialog pick), "As built (Recommended)" (Q63 (a)), had left, whose text read: "One case stays
+  deferred to the next round: a held name moved to another refused name is in the newest version under neither name (the
+  version before keeps it)."
+
+### A vault that reports a longer name limit than it takes stops the job at a longer name
+
+- **Kind:** known limitation.
+- **What the operator sees:** on a vault on a mergerfs pool, the name rule of "On a mergerfs pool, a name is judged by the
+  pool's limit and its disks' filesystem types" takes the name limit the pool reports (its disks' smallest that is not 0) at
+  its word and asks the vault nothing more, for a name of valid UTF-8 (a name whose bytes are not UTF-8 is judged by the
+  disks' filesystem types, as that entry says). A disk of the pool that takes shorter names than that report (a FUSE
+  filesystem that reports more than it takes, or nothing) lets a monitored name past what it takes, and within what the pool
+  reports, through the rule, and a backup that writes that name where mergerfs puts it on that disk fails at the look or the
+  write that meets it, as before 0.55.9 (`Job failed: cannot look at <path> in the version: File name too long; a name in it
+  is longer than the vault's filesystem takes, ...`, or another error ending in File name too long). Every attempt starts
+  with a full comparison that meets the name again, so each attempt fails where the pool's create policy puts the name on
+  that disk again, and the job's backups can stop until the name is renamed or removed in the monitored tree. exFAT and vfat
+  report 1,530 bytes (255 × 6) and take 255 UTF-16 units, but hold no symlinks, so a vault on them fails at its first
+  forward link whatever the names (read in the code, not run). Off a pool the vault is asked by doing, so a name it refuses
+  is left out with its line and the job goes on, but for a name of valid UTF-8 within the threshold, which is not asked (the
+  entry below). Reasoned from the code, not run on such a pool.
+- **Why:** what a disk takes is its own answer, which off a pool the vault gives when asked by doing (a lookup would not
+  do: vfat answers ENOENT to an lstat of an absent name past its limit, and File name too long only to its create, run in
+  the test VM, 2026-12-07); on a pool the try's create lands on the disk the create policy picks, not always the one a
+  name is written to, so its answer is not exact there.
+- **Revisit when:** such a disk is used in a vault's mergerfs pool.
+- **Approved:** the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a): off a pool the vault
+  is asked by the same try as for Q48; on a pool, this entry).
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A pool disk with a longer path stops a job whose vault holds an entry only the shorter disks can hold
 
@@ -1232,8 +1367,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   into it). On a pool whose disks' paths are equally long, and longer than its mount point (or with a Vault Path through a
   link into it), only a backup that writes V10 (V100, ...) can meet it, the first after the upgrade, say, and the way out
   then takes every disk shorter, or the vault's path below the pool's mount point; on any other pool, any backup that
-  looks can. An entry past the limit on every disk of the pool reaches no path, and is named and kept as "A symlink or a
-  path the vault can't hold is left out" says.
+  looks can. An entry past the limit on every disk of the pool reaches no path, and is named and kept as "A path the vault
+  can't hold is left out" says.
 - **Why:** mergerfs puts a new folder or link on whichever disk its create policy picks, and a backup that writes in an
   entry's folder makes the version before's folder there (built under a short name in staging, then renamed in) with a
   link to the entry, a path the length rule never measured on that disk. Run on 2026-12-05 on a pool of three f2fs disks
@@ -1250,8 +1385,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   to about a second of that backup's writes before the pool check fails the attempt); a backup cut while the longer disk
   was out of the pool and rolled forward after it came back (the roll-forward compares the whole tree again, so likely
   narrower than this); and a pool disk mounted at a path shorter than the pool's own mount point, at a version number's
-  new digit, holding an entry exactly at the limit: the new version names it and keeps it past the limit (as "A symlink
-  or a path the vault can't hold is left out" says of an entry a version already holds past the limit), and a later
+  new digit, holding an entry exactly at the limit: the new version names it and keeps it past the limit (as "A path
+  the vault can't hold is left out" says of an entry a version already holds past the limit), and a later
   write in its folder can put it out of reach in older versions, as on 0.55.7.
 - **Revisit when:** an operator meets the line and cannot shorten the path.
 - **Approved:** 2026-12-05, the user's answer (through chief) on Q39: "do the recommended option". The three cases not
@@ -2023,31 +2158,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the scope a comparison walks (`iter_scope_entries()`'s `scope_rel`) is a folder, so a single file cannot be compared
   alone; a scope of one file is a new part.
 - **Revisit when:** the round after 0.55.9, or a mount that fails on one file at the top is seen.
-
-### A held name moved to a name the rules refuse is in the newest version under neither name
-
-- **Kind:** deferred.
-- **What the operator sees:** on a mergerfs pool, a name a version already holds that the name rule now leaves out (one past
-  the limit of a pool whose limit fell, or one whose bytes are not UTF-8 on a pool with an NTFS disk), moved in
-  the monitored tree to another name the rules refuse: a file inside a held folder past a fallen limit renamed to another name
-  past it, `mv d\xff/a d\xff/b` inside a held folder of such a name on an NTFS pool, a held long name renamed to another long
-  name. The source's delete is backed up (a held name's delete is: the main session's calls C-ag, chief's decision, 2026-12-09, and C-ah, the user's answer,
-  2026-12-09, "As built (Recommended)", Q63 (a)) and the
-  target is left out with its NOT BACKED UP line, so the tree has the new name and the newest version has neither it nor the old
-  one: a restore of the newest version lacks the file, and the version before keeps it under the old name. Before C-ah the
-  source was kept in the newest version under its old name, as Q56's "kept as it is". The sentences that say a move from a held name is a
-  rename in the version hold only for a move to a name the rules accept. Read from the code (`renamed_in_place()` asks the
-  rules of the target, and a refused target is replayed as the delete of the source and the target's copy, left out), not run for
-  this move; the rename itself works through a real pool (a rename of a name held on ext4 to a new non-UTF-8 name, on mergerfs
-  2.42.0 with `category.create=ff` in the test VM, 2026-12-09: it landed on the ext4 disk only, even with the NTFS disk first;
-  the call through the pool, not the daemon's replay; under pfrd, the default, reasoned, not run).
-- **Why:** C-ah took the held name out of the name rule for a delete and a move's source, and left the target to the rules as for
-  any new name, so `renamed_in_place()` still takes a refused target out of the rename (the check's pass 1 counts such a move a
-  change at its tracked source, looking at no target). A rename in the version
-  works on the disk that holds the entry (the probe above), so a held source's move to a target only the name rule refuses could
-  stay a rename; that is a change to `renamed_in_place()` and the check's two doors that the final fix wave did not take.
-- **Revisit when:** the round after 0.55.9: rename in place a move whose held source's target the name rule alone refuses (a target
-  past the length rule stays a copy), and say so in the README and the left-out entry.
 
 ### An entry whose extended attributes the vault refuses is copied again at each full comparison
 

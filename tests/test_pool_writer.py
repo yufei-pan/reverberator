@@ -1679,11 +1679,12 @@ def test_n2s_held_names_stop_with_the_plain_line(tmp_path, capsys, driver, kind,
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
-	# pin: the way out docs/limitations.md's held-name entry names, which commits on 0.55.9 too (VM N2 ran the delete at the top, below and both;
-	# VM P2 the rename of a held folder to a name the vault takes, with ext4 first; the order back is reasoned, run here first). Not run here:
-	# the VM gate's. As above, the stop met once with the NTFS disk first; then the ext4 disk first for one backup that records the held name's
-	# delete, or its rename to plain (a name the vault takes): it commits, the newest version without the held name (with plain for the rename);
-	# then the NTFS disk first again: a.txt's change commits, then p/s's. check_vault() and wrong_lists() give no line
+	# pin: the way out docs/limitations.md's part on held names (rv.HELD_NAME_LIMITATION) names, which commits on 0.55.9 too (VM N2 ran the
+	# delete at the top, below and both; VM P2 the rename of a held folder to a name the vault takes, with ext4 first; the order back is
+	# reasoned, run here first). Not run here: the VM gate's. As above, the stop met once with the NTFS disk first; then the ext4 disk first
+	# for one backup that records the held name's delete, or its rename to plain (a name the vault takes): it commits, the newest version
+	# without the held name (with plain for the rename); then the NTFS disk first again: a.txt's change commits, then p/s's. check_vault() and
+	# wrong_lists() give no line
 	from tests.test_long_paths import an_attempt, remove, stopped_with, version_names
 	with ext4_and_ntfs_pool(tmp_path, driver) as pool:
 		job = pool.job
@@ -1737,6 +1738,101 @@ def test_the_held_names_way_out_from_pfrd(tmp_path, capsys, driver, kind):
 		reason, out, _ = an_attempt(job, capsys)
 		assert reason is None, reason
 		expected[2] = snapshot_tree(job.monitor)
+		no_wrong_line(job, expected)
+
+
+# ---- spec §6 (round 0.56, not built: Q67 (b), the user's answer of 2026-12-09, a known limitation): a held name's rename lands on the disk that
+# holds it (VM N4), a held folder moved to a name the vault takes is renamed in the version or stops (VM P2), and a held name moved to another
+# name the rules refuse is in the newest version under neither name. The VM gate's (Task 24 step 9), not run in the container
+
+N4_SHAPES = [('ntfs3', 'file not UTF-8'), ('ntfs-3g', 'file not UTF-8'), ('minix', 'file of 200 bytes'), ('ntfs3', 'folder, ext4 first'),
+	('ntfs-3g', 'folder, ext4 first'), ('ntfs3', 'folder, NTFS first'), ('ntfs-3g', 'folder, NTFS first')]
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('disk, shape', N4_SHAPES)
+def test_n4s_renames_land_on_the_disk_that_holds_them(tmp_path, capsys, disk, shape):
+	# pin: as built, and on 0.55.9 too but for the line 'folder, NTFS first' stops with (VM N4's and P2's runs on 68ffb80, 2026-12-09,
+	# mergerfs 2.42.0, with the pool's calls and the daemon; here as a test first). Not run here: the VM gate's. A pool under ff of an ext4 disk
+	# alone, V0 holding a held name beside a.txt; then the other disk joins the list: an NTFS disk of the driver disk names, or a minix v3 disk
+	# of 60-byte names, so the pool reports 60. Each move comes as an attempt's second batch, a move event (tests/test_long_paths.py's
+	# an_attempt()). 'file not UTF-8': with the NTFS disk first, a rename through the pool of a name that is not UTF-8, on the ext4 disk alone,
+	# to another such name lands on the ext4 disk (N4: the source's disk decides); with the ext4 disk first, the held caf\xe9 moved to th\xe9
+	# commits with the newest version holding neither name, the version before caf\xe9, one line for th\xe9 naming the NTFS disk
+	# (docs/limitations.md, "A held name moved to a name the rules refuse is in the newest version under neither name"). 'file of 200 bytes':
+	# the same for a 200-byte name moved to another past the pool's 60, with the line of the pool's limit. In both, nothing of the job vault is
+	# on the other disk: the vault's own files stay on the ext4 disk, as minix could not hold its change lists' names of about 70 bytes.
+	# 'folder, ...': the held folder d\xff with x moved to plain, a name the vault takes (VM P2): with the ext4 disk first it is renamed in the
+	# version, on the ext4 disk, and commits, the newest version holding plain/x and not d\xff; with the NTFS disk first the attempt stops with
+	# section 4's line naming d\xff (the hand-over's forward link of it). check_vault() and wrong_lists() give no line
+	from tests.test_long_paths import HELD_FILE, HELD_FOLDER, OTHER_FILE, an_attempt, not_backed_up_in, stopped_with, unstored_on_disk_line, version_names
+	from tests.test_privileged import E1_FILESYSTEMS, loop_filesystem
+	def moved(job, old, new):
+		# change() for an_attempt(): old renamed to new in the monitored tree, given as a move event (a folder's rels ending with /)
+		def change():
+			os.rename(os.path.join(job.monitor, old.rstrip('/')), os.path.join(job.monitor, new.rstrip('/')))
+			return [('move', new, old)]
+		return change
+	def left_out(out):
+		# {path as printed: [the cause of each of its NOT BACKED UP lines]} of what an attempt logged
+		return {path: [rest.partition('; ')[0] for rest in rests] for path, rests in not_backed_up_in(out).items()}
+	def neither(job, capsys, held, other, cause, expected):
+		# held moved to other, a name the rules refuse: it commits with the newest version holding neither, the version before held, one line
+		reason, out, _ = an_attempt(job, capsys, moved(job, held, other))
+		assert reason is None, reason
+		assert version_names(job, 1) == ['a.txt'] and held in version_names(job, 0), out[-4000:]
+		assert left_out(out) == {rv.shown(os.path.join(job.monitor, other)): [cause]}
+		expected[1] = {rel: view for rel, view in snapshot_tree(job.monitor).items() if rel != other}
+	if disk == 'minix':
+		minix = ['mkfs.minix', '-3'] if shutil.which('mkfs.minix') else 'minix by hand'
+		root = str(tmp_path)
+		with loop_filesystem(root, 'e', *E1_FILESYSTEMS['ext4']) as ext4, loop_filesystem(root, 'm', minix, 'minix') as short:
+			job = create_job(root)
+			subprocess.run(['mergerfs', ext4, job.vault, '-o', MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=ff')], check=True)
+			try:
+				held = 'x' * 200
+				seed_monitor(job, {'a.txt': 'a', held: 'h'})
+				run_backup(job)
+				expected = {0: snapshot_tree(job.monitor)}
+				os.setxattr(os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches', os.fsencode('+>' + os.path.realpath(short)))
+				assert os.pathconf(job.vault, 'PC_NAME_MAX') == 60
+				neither(job, capsys, held, 'y' * 200, "a name in its path is longer than the limit of 60 the vault's filesystem reports", expected)
+				assert not os.path.lexists(os.path.join(short, job.job_name))
+				no_wrong_line(job, expected)
+			finally:
+				subprocess.run(['fusermount3', '-u', '-z', job.vault], check=True)
+		return
+	with ext4_and_ntfs_pool(tmp_path, disk) as pool:
+		job = pool.job
+		held = HELD_FOLDER if shape.startswith('folder') else HELD_FILE
+		seed_monitor(job, {'a.txt': 'a', **({f'{held}/x': 'x'} if shape.startswith('folder') else {held: 'h'})})
+		run_backup(job)
+		expected = {0: snapshot_tree(job.monitor)}
+		if shape == 'file not UTF-8':
+			scratch = os.path.join(pool.ext4, 'n4')
+			os.mkdir(scratch)
+			with open(os.path.join(scratch, HELD_FILE), 'w') as f:
+				f.write('n4')
+			ntfs_listed(pool, first=True)
+			os.rename(os.path.join(job.vault, 'n4', HELD_FILE), os.path.join(job.vault, 'n4', OTHER_FILE))
+			assert os.listdir(scratch) == [OTHER_FILE] and not os.path.lexists(os.path.join(pool.ntfs, 'n4'))
+			shutil.rmtree(scratch)
+			ntfs_listed(pool, first=False)
+			neither(job, capsys, held, OTHER_FILE, unstored_on_disk_line({'ntfs3': 'ntfs3', 'ntfs-3g': 'fuseblk'}[disk], pool.ntfs), expected)
+		elif shape == 'folder, NTFS first':
+			ntfs_listed(pool, first=True)
+			stopped_with(job, capsys, held, HELD_STRERROR[disk], change=moved(job, held + '/', 'plain/'))
+		else:
+			ntfs_listed(pool, first=False)
+			reason, out, _ = an_attempt(job, capsys, moved(job, held + '/', 'plain/'))
+			assert reason is None, reason
+			assert 'plain/x' in version_names(job, 1) and held not in version_names(job, 1) and f'{held}/x' in version_names(job, 0), out[-4000:]
+			newest = os.path.basename(committed_versions(job)[-1])
+			assert os.path.isfile(os.path.join(pool.ext4, job.job_name, newest, 'plain', 'x'))
+			expected[1] = snapshot_tree(job.monitor)
+		if shape != 'folder, NTFS first':
+			assert not os.path.lexists(os.path.join(pool.ntfs, job.job_name))
 		no_wrong_line(job, expected)
 
 
@@ -2104,7 +2200,7 @@ def chain_of_length(start, length):
 @pytest.mark.parametrize('reached', ['as_spelled', 'through_a_shorter_link', 'branch_given_as_a_link'])
 def test_a_real_pool_refuses_a_path_past_the_limit_by_what_pool_surplus_counts(reached):
 	# the fix wave's FW12: the I6 probe of Task 9's review, run as a test (the length rule's pool clause was reasoned, not run on a real
-	# pool: docs/limitations.md, "A symlink or a path the vault can't hold is left out"). mergerfs writes <branch>/<the path below its
+	# pool: docs/limitations.md, "A path the vault can't hold is left out"). mergerfs writes <branch>/<the path below its
 	# mount point>, so on a pool whose branch path is S bytes longer than its mount point, a pool path of 4,095 - S bytes is 4,095 on the
 	# branch and is made, and one of 4,095 - S + 1 is refused (ENAMETOOLONG), where S is pool_surplus(): the branch's length over the
 	# mount point's, plus what a shorter link into the pool leaves out of the vault's path (through_a_shorter_link), with the branch as
