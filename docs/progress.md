@@ -197,9 +197,14 @@ them: a second retry after a cut batch or a moved marked file; a kept watcher to
 (the mode and times after a refused attribute, 0fc82a6; its Step 0 run in the test VM first; its review found the spec's step 5 rests on
 a false premise — cp's two "failed to preserve" lines come only from cp's --parents path, which the daemon never uses — so the final
 review's fix wave takes step 5 out) and 18 (the first-version line an error only where staging shows versions were there, 5da7c0f) done,
-each reviewed: approved. Task 19 (the scan's repair renames a cut hand-over's skeleton on each disk, 218f110) built and reviewed; its one
-Important finding, a root-only test on the stand-in pool, fixed (b9469e8; run as root in the test VM: passed), in its re-review. Q75,
-Q77 and Q80 decided by chief (2026-12-13: Closed; Task 23 is free); Q76 and Q79 with the user. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+each reviewed: approved. Tasks 19 (the scan's repair renames a cut hand-over's skeleton on each disk, 218f110; its one Important
+finding, a root-only test on the stand-in pool, fixed in b9469e8 and run as root in the test VM: passed), 20 (a name of two kinds in a
+cut tree renamed once through the pool, then removed on each disk, 35dad8c; its Step 0 run in the test VM: one rename through mergerfs
+2.42.0 moves both parts wherever its rename keeps no paths, a pool the job vault's wait already keeps the scan off) and 21 (the
+docs-only sections: two entries closed as not issues, a daemon not run as root a known limitation, Q68 (a), 10a1dd9; its review found
+the way out's order wrong and a step unrun, fixed in be579f4) done, each reviewed: approved. Task 22 (a mergerfs reproducer) runs in
+Task 24's VM window. Task 23 (multiCMD 1.80, Q80 (a)) building; Task 24's runbook written. Q75, Q77 and Q80 decided by chief (2026-12-13:
+Closed); Q76 and Q79 with the user. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
