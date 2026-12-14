@@ -1807,7 +1807,11 @@ def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_rever
 	# folders show in the pool with no event, and a version holds both within the README's figure (a minute and the job's minimum snapshot
 	# delay), from the same daemon, with no restart. Then a file written through the pool into only_b/, a folder only b holds (epmfs puts it
 	# on b), is in a version too: only_b/'s watch was set by the watcher's walk of the pool's folder. On 0.55.9 the watcher reads no inner
-	# pool's list: x.txt is in no version after three minutes (the timeout, as the monitored pool's test above)
+	# pool's list: x.txt is in no version after three minutes (the timeout, as the monitored pool's test above). The daemon runs with
+	# --verbose, as the watcher's INFO lines print at that level only: its log holds 'Pool <inner> lists disk <b> now, watching <inner>
+	# again and comparing it with the vault', and no 'Inner mount <inner> replaced' line. A list change at runtime leaves the inner mount's
+	# mountinfo fingerprint alone, or the replaced route would take it (still scanned, but with no pool line). The VM gate's run of
+	# Task 24, step 5, printed both
 	import tempfile
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='inner-pool-', dir=SCRATCH)
@@ -1828,7 +1832,7 @@ def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_rever
 				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
 				assert rv.read_pool_branches(inner) == [a] and 'x.txt' not in os.listdir(inner)
 				write_rule(job)
-				proc = run_reverberator(job.rule_path)
+				proc = run_reverberator(job.rule_path, ['--verbose'])
 				def newest(*rel):
 					return os.path.join(committed_versions(job)[-1], 'inner', *rel)
 				def text(path):
@@ -1846,6 +1850,11 @@ def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_rever
 					record_property('inner_x_txt_seconds_after_listed_again', round(took, 1))
 					print(f'inner/x.txt reached a version {took:.1f} s after its disk was listed again')
 					assert text(newest('x.txt')) == 'x' and text(newest('only_b', 'y.txt')) == 'y'
+					# the route taken, from the daemon's own log: the line comes before the version it queued, and the pipe is drained by a thread
+					mounted = os.path.realpath(inner)
+					pool_line = f'lists disk {b} now, watching {mounted} again and comparing it with the vault'
+					wait_until(lambda: pool_line in ''.join(proc._out_buf + proc._err_buf), timeout=10, message="no 'Pool ... lists disk ... now' line in the daemon's log")
+					assert f'Inner mount {mounted} replaced' not in ''.join(proc._out_buf + proc._err_buf)
 					# the README's figure, with the same margins as the monitored pool's test above
 					assert took <= rv.FS_RECHECK_SECONDS + 1 + 30, f'inner/x.txt took {took:.1f} s to reach a version after its disk was listed again'
 					put_text(inner, 'only_b/new.txt', 'new')
@@ -2048,7 +2057,8 @@ def test_a_disk_hiding_the_database_at_the_first_start_is_refused_until_it_is_li
 	# approved first-look case). In both cases the daemon refuses the vault with the fifth text (round 0.56's design check, spec 1.1 step 6: a
 	# vault of versions on a pool with no vault database) and writes nothing: no version, no staging made, no database on a, so no second
 	# database. The way out's first step, b listed again: the daemon reads the vault on its database's 'r' and backs up over it, no conversion
-	# line, no version folder rebuilt (V0's and V1's inodes on a as before), the commit's rename of V1's change list made, one database. Then
+	# line, no version folder rebuilt (V0's inode on a as before: V1's folder is the new version's hand-over's skeleton by then, so its inode
+	# says nothing), the commit's rename of V1's change list made, one database. Then
 	# the database really lost (removed through the pool with its journal, the daemon stopped): refused again, nothing written; the way out's
 	# second step with every disk listed, an empty file at the database's path: the job goes on, the WARNING never printed (staging shows by then:
 	# on a throughout, or, where it was on b, with b listed again), and every version reads right (the oracle)
@@ -2085,7 +2095,9 @@ def test_a_disk_hiding_the_database_at_the_first_start_is_refused_until_it_is_li
 		assert not os.path.lexists(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME))
 		assert os.path.lexists(rv.staging_path(job.job_vault)) == (staging_on == 'a')
 		versions = [os.path.basename(path) for path in committed_versions(job)]
-		inodes = {name: os.lstat(os.path.join(on_a, name)).st_ino for name in versions}
+		# V0's folder only: the new version's hand-over makes V1's folder the skeleton's (another inode, and with every link of the skeleton
+		# on b none on a at all), the VM gate's run of Task 24, step 1. V0's folder is the one that stays where it was
+		inodes = {versions[0]: os.lstat(os.path.join(on_a, versions[0])).st_ino}
 		v1_list = next(name for name in os.listdir(on_a) if name.startswith(versions[1] + '--'))
 		put_text(job.monitor, 'new.txt', 'new')
 		expected[2] = snapshot_tree(job.monitor)
@@ -2117,7 +2129,7 @@ def test_a_disk_hiding_the_database_at_the_first_start_is_refused_until_it_is_li
 			stopped(proc)
 		output = ''.join(proc._out_buf + proc._err_buf)
 		assert f'Converting {job.job_name} vault' not in output, output
-		assert {name: os.lstat(os.path.join(on_a, name)).st_ino for name in versions} == inodes
+		assert {name: os.lstat(os.path.join(on_a, name)).st_ino for name in inodes} == inodes
 		assert [name for name in os.listdir(rv.staging_path(job.job_vault)) if name in ('old', 'm', 'n')] == []
 		assert v1_list not in os.listdir(on_a) and [name for name in os.listdir(on_a) if name.startswith(versions[1] + '--')]
 		assert 'staging made again' not in output, output

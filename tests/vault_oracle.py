@@ -36,6 +36,20 @@ STAGING = '.reverberator_staging'
 KEPT_NAMES = {'current_version', '.reverberator_manifest.sqlite', '.reverberator_manifest.sqlite-journal',
 	'.reverberator_manifest.sqlite-wal', '.reverberator_manifest.sqlite-shm', '.reverberator_prune_salt',
 	'.reverberator_pending_transactions.nsv', 'journal.tsv', '.reverberator_inner_mounts'}
+# The filesystem types of an NTFS disk, as the mount table gives them and the daemon reads them (NAMES_AS_UTF16 in reverberator.py): ntfs3, and
+# fuseblk, which is how ntfs-3g's mount shows and which counts whatever it holds. What each driver does to an entry it holds, as the VM gate's runs
+# found it (Task 24, step 8, both drivers, mergerfs 2.42.0): both keep a time to 100 ns; ntfs3 stores an entry's mode and owner in extended
+# attributes of its own (LX_ATTRIBUTES, which the view lists, while lstat shows the mode and owner as stored); ntfs-3g, with no `permissions`
+# option, keeps no mode and no owner, and shows every entry with the mount's own. An entry that one of these disks holds is judged as that
+# (ntfs_judged()); an entry any other disk holds is judged whole, as before
+NTFS_TYPES = ('ntfs3', 'fuseblk')
+LX_ATTRIBUTES = ('$LXUID', '$LXGID', '$LXMOD', '$LXDEV')
+# an NTFS disk that holds entries: its path (the mount of a vault on it, or a pool's branch), its filesystem type, and, for ntfs-3g, the (mode, uid,
+# gid) it shows for every entry, as its own root does
+NtfsDisk = namedtuple('NtfsDisk', ['path', 'fstype', 'shown'])
+# which disk holds a path of the vault: of(path) its NtfsDisk, None where a disk that is not NTFS holds it; off_ntfs(path) the lstat of the part of it
+# a disk that is not NTFS holds, None when none does
+NtfsHolder = namedtuple('NtfsHolder', ['of', 'off_ntfs'])
 
 
 def forward_text(rel: str, next_name: str) -> str:
@@ -206,13 +220,16 @@ def root_record_view(version_path: str) -> EntryView:
 		return EntryView('root', f'no record: {e}', None, None, None, None, ())
 
 
-def read_view(job_vault: str, folder_name: str, inodes: dict = None) -> dict:
+def read_view(job_vault: str, folder_name: str, inodes: dict = None, ntfs: dict = None) -> dict:
 	'''
 	{rel: EntryView} of the version in folder_name, read through its daemon links; '' is its root record. With inodes, a dict
-	to fill: {rel: (device, inode)} of each entry that is not a folder, as the links lead to it.
+	to fill: {rel: (device, inode)} of each entry that is not a folder, as the links lead to it. With ntfs, a dict to fill:
+	{rel: NtfsDisk} of each entry, the root record apart, that an NTFS disk holds (ntfs_holder(): the disk whose part the pool shows), for
+	ntfs_judged(); it stays empty where no disk of the vault is NTFS, and a caller that gives none reads every entry as it is.
 	'''
 	view = {'': root_record_view(os.path.join(job_vault, folder_name))}
 	top = os.path.join(job_vault, folder_name)
+	holder = ntfs_holder(job_vault) if ntfs is not None else None
 	pending = [(name, folder_name, name) for name in os.listdir(top)]
 	# a list, as a tree may be deeper than the interpreter's stack
 	while pending:
@@ -224,6 +241,9 @@ def read_view(job_vault: str, folder_name: str, inodes: dict = None) -> dict:
 			continue
 		path = os.path.join(job_vault, *place)
 		view[rel] = entry_view(path)
+		disk = None if holder is None else holder.of(path)
+		if disk is not None:
+			ntfs[rel] = disk
 		if view[rel].kind == 'd':
 			pending.extend((f'{rel}/{name}', place[0], f'{place[1]}/{name}') for name in os.listdir(path))
 		elif inodes is not None:
@@ -256,6 +276,160 @@ def compared(view: EntryView, folder_times: bool, loose: bool) -> EntryView:
 	return view
 
 
+def mounts(table: str) -> list:
+	'''
+	[(mount point, filesystem type)] of a mountinfo table (/proc/self/mountinfo), in its order.
+
+	Examples:
+		>>> mounts('36 1 8:1 / / rw - ext4 /dev/sda1 rw\\n37 36 7:0 / /mnt/a\\\\040b rw,noatime shared:1 - ntfs3 /dev/loop0 rw\\n')
+		[('/', 'ext4'), ('/mnt/a b', 'ntfs3')]
+	'''
+	found = []
+	for line in table.splitlines():
+		before, _, after = line.partition(' - ')
+		fields = before.split(' ')
+		if len(fields) >= 5 and after:
+			found.append((re.sub(r'\\([0-7]{3})', lambda match: chr(int(match[1], 8)), fields[4]), after.split(' ', 1)[0]))
+	return found
+
+
+def mount_of(path: str, table: list) -> tuple:
+	'''
+	(mount point, filesystem type) of the mount that holds path, a real path: the longest mount point above it, the later of two alike (a mount
+	over another); (None, None) with none.
+
+	Examples:
+		>>> table = [('/', 'ext4'), ('/mnt/a', 'ntfs3'), ('/mnt/a/b', 'ext4'), ('/mnt/ab', 'xfs')]
+		>>> [mount_of(path, table) for path in ('/mnt/a', '/mnt/a/x', '/mnt/a/b/c', '/mnt/abc', '/etc')]
+		[('/mnt/a', 'ntfs3'), ('/mnt/a', 'ntfs3'), ('/mnt/a/b', 'ext4'), ('/', 'ext4'), ('/', 'ext4')]
+	'''
+	best = (None, None)
+	for point, fstype in table:
+		if (path == point or path.startswith(point.rstrip('/') + '/')) and (best[0] is None or len(point) >= len(best[0])):
+			best = (point, fstype)
+	return best
+
+
+def ntfs_holder(job_vault: str):
+	'''
+	The NtfsHolder of job_vault when a disk that holds its entries is NTFS (NTFS_TYPES, by the type the mount table gives the disk's mount): the
+	mount the vault is on, or, on a mergerfs pool, a branch of it. The disk that holds an entry is the first of the pool's list that has the path,
+	the one the pool shows an entry of (mergerfs's search policy, ff). None when no disk of the vault is NTFS, which is every vault but those of the
+	tests that mount one, and when the mount table or the pool's list cannot be read: nothing is then judged as NTFS stores it, and a difference
+	reads as one.
+
+	Examples:
+		>>> import tempfile
+		>>> ntfs_holder(tempfile.gettempdir()) is None
+		True
+	'''
+	try:
+		with open('/proc/self/mountinfo', errors='surrogateescape') as f:
+			table = mounts(f.read())
+		vault = os.path.realpath(job_vault)
+		point, fstype = mount_of(vault, table)
+		if fstype in NTFS_TYPES:
+			pool, branches = None, [point]
+		elif fstype == 'fuse.mergerfs':
+			pool = point
+			branches = [branch for branch in os.fsdecode(os.getxattr(os.path.join(point, '.mergerfs'), 'user.mergerfs.srcmounts')).split(':') if branch]
+		else:
+			return None
+		disks = []
+		for branch in branches:
+			kind = mount_of(os.path.realpath(branch), table)[1]
+			if kind not in NTFS_TYPES:
+				disks.append(None)
+				continue
+			shown = None
+			if kind == 'fuseblk':
+				root = os.lstat(branch)
+				shown = (stat.S_IMODE(root.st_mode), root.st_uid, root.st_gid)
+			disks.append(NtfsDisk(branch, kind, shown))
+	except OSError:
+		return None
+	if not any(disks):
+		return None
+	def part(branch, path):
+		return os.path.join(branch, os.path.relpath(os.path.join(vault, os.path.relpath(path, job_vault)), pool))
+	def of(path):
+		if pool is None:
+			return disks[0]
+		for branch, disk in zip(branches, disks):
+			if os.path.lexists(part(branch, path)):
+				return disk
+		return None
+	def off_ntfs(path):
+		if pool is not None:
+			for branch, disk in zip(branches, disks):
+				if disk is None and os.path.lexists(part(branch, path)):
+					return os.lstat(part(branch, path))
+		return None
+	return NtfsHolder(of, off_ntfs)
+
+
+def ntfs_judged(view: EntryView, disk: NtfsDisk, held: bool) -> EntryView:
+	'''
+	view for a compare of an entry that the NTFS disk holds, as that disk stores it. Its time is cut to 100 ns, which is all the disk keeps. Then, of
+	a view read from the disk (held), ntfs3's own attributes are left out (LX_ATTRIBUTES: it stores the mode and owner there, and lstat shows them as
+	stored, so those stay compared); of a view of what the entry should be (not held), the mode and owner an ntfs-3g disk shows for every entry
+	(its root's, disk.shown; a link's mode stays None). A kind, a content hash, a link's text and every other attribute are compared as they are.
+	The root record and a link that leads nowhere are not an NTFS disk's to store, and stay as they are.
+
+	Examples:
+		>>> held = EntryView('f', 'hash', 0o644, 0, 0, 1797234143062640600, (('$LXGID', b'0'), ('$LXMOD', b'1'), ('user.tag', b'x')))
+		>>> should = EntryView('f', 'hash', 0o644, 0, 0, 1797234143062640611, (('user.tag', b'x'),))
+		>>> ntfs3 = NtfsDisk('/mnt/n', 'ntfs3', None)
+		>>> ntfs_judged(held, ntfs3, True) == ntfs_judged(should, ntfs3, False)
+		True
+		>>> ntfs_judged(held._replace(xattrs=(('$LXMOD', b'1'),)), ntfs3, True) == ntfs_judged(should, ntfs3, False)
+		False
+		>>> ntfs_judged(held, ntfs3, True) == ntfs_judged(should._replace(mode=0o600), ntfs3, False)
+		False
+		>>> ntfs_judged(held, ntfs3, True) == ntfs_judged(should._replace(data='other'), ntfs3, False)
+		False
+		>>> fuse = NtfsDisk('/mnt/n', 'fuseblk', (0o777, 0, 0))
+		>>> shown = EntryView('f', 'hash', 0o777, 0, 0, 1797234143062640600, ())
+		>>> ntfs_judged(shown, fuse, True) == ntfs_judged(should._replace(xattrs=(), mode=0o640, uid=7, gid=8), fuse, False)
+		True
+		>>> ntfs_judged(shown._replace(mode=0o755), fuse, True) == ntfs_judged(should._replace(xattrs=()), fuse, False)
+		False
+		>>> ntfs_judged(None, fuse, False), ntfs_judged(EntryView('l', 'x', None, 0, 0, 5, ()), fuse, False).mode
+		(None, None)
+	'''
+	if view is None or view.kind in ('root', 'dangling'):
+		return view
+	changes = {}
+	if view.mtime_ns is not None:
+		changes['mtime_ns'] = view.mtime_ns // 100 * 100
+	if held:
+		if disk.fstype == 'ntfs3' and view.xattrs:
+			changes['xattrs'] = tuple(pair for pair in view.xattrs if pair[0] not in LX_ATTRIBUTES)
+	elif disk.fstype == 'fuseblk' and disk.shown is not None:
+		changes.update(mode=None if view.mode is None else disk.shown[0], uid=disk.shown[1], gid=disk.shown[2])
+	return view._replace(**changes)
+
+
+def unfinished_tree_of(names: list):
+	'''
+	The number of the tree of a cut batch among names (the entries of a job vault), or None: the version folder that has no change list, one
+	number after a version folder that has one. The scan keeps it for the next attempt's roll-forward (read_job_vault_r(): the one orphan at
+	the number after the newest version that is no skeleton), and a stopped attempt that failed after its hand-over's tree rename leaves it, with
+	current_version still at the version before.
+
+	Examples:
+		>>> names = ['V0--x', 'V0--x--1.00_KiB-1.00_ino.modified_contents.nsv', 'V1--y', 'current_version']
+		>>> unfinished_tree_of(names), unfinished_tree_of(names[:2]), unfinished_tree_of(names + ['V1--y--2.00_KiB-2.00_ino.modified_contents.nsv'])
+		(1, None, None)
+		>>> unfinished_tree_of(['V0--x', 'V1--y', 'V1--y--2.00_KiB-2.00_ino.modified_contents.nsv'])
+	'''
+	folders = {version_number(name): name for name in names if version_number(name) is not None}
+	listed = {match[1] for match in map(VERSION_LIST.fullmatch, names) if match is not None}
+	if folders and folders[max(folders)] not in listed and max(folders) - 1 in folders and folders[max(folders) - 1] in listed:
+		return max(folders)
+	return None
+
+
 def daemon_links(job_vault: str, folder_name: str) -> list:
 	'''[(rel, text)] of the links in the folder of a version whose text is a daemon link's (linked_place()).'''
 	found = []
@@ -272,9 +446,18 @@ def daemon_links(job_vault: str, folder_name: str) -> list:
 	return found
 
 
-def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: bool = True, free_file_meta: bool = False) -> list:
+def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: bool = True, free_file_meta: bool = False,
+		unfinished_tree: bool = False) -> list:
 	'''
 	What is wrong with job_vault, as lines; empty means exact.
+
+	An entry that an NTFS disk holds (a vault on an NTFS mount, or a pool that has one in its list: ntfs_holder()) is compared as that disk
+	stores it (ntfs_judged(): a time to 100 ns, ntfs3's own attributes, ntfs-3g's fixed mode and owner), and the version folder's mode and owner
+	against what the disk shows or, where the job vault's part the pool shows is such a disk's, against its part on a disk of another kind;
+	an entry on any other disk is compared whole. unfinished_tree: a version folder with no list, one number after the newest listed
+	version, is the cut batch's tree that a stopped attempt left for the next attempt's roll-forward (unfinished_tree_of()): not counted as a
+	version, with no list and no expected view of its own, current_version naming the newest listed version; the versions are read through
+	their links as before, the newest listed one into the tree.
 
 	expected: {version number: its view (snapshot_tree() form)}, every version the vault may keep. A number in allowed_new
 	may be missing, as a batch cut before its commit leaves it; any other must be there, and no other may. folder_times
@@ -294,6 +477,20 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	link for, and the newest version after it, where the scan after the commit removes the link, which this check cannot say it did.
 	A version's link whose text cannot be read is read as a user's link holding the error (link_text()), which no expected view
 	equals: a line names its path.
+
+	Examples:
+		>>> import tempfile
+		>>> with tempfile.TemporaryDirectory() as vault:
+		...     os.chmod(vault, 0o755)
+		...     os.mkdir(os.path.join(vault, STAGING))
+		...     for name in ('V0--x', 'V1--y'):
+		...         os.mkdir(os.path.join(vault, name))
+		...         os.chmod(os.path.join(vault, name), 0o755)
+		...     open(os.path.join(vault, 'V0--x--1.00_KiB-1.00_ino.modified_contents.nsv'), 'w').close()
+		...     os.symlink('V0--x', os.path.join(vault, 'current_version'))
+		...     views = {0: read_view(vault, 'V0--x')}
+		...     check_vault(vault, views, set()), check_vault(vault, views, set(), unfinished_tree=True)
+		(['V1: 0 lists, not one', 'versions not expected: [1]', 'current_version names V0--x, the newest is V1--y'], [])
 	'''
 	problems = []
 	folders, lists = {}, {}
@@ -323,11 +520,12 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	for folder_name, names in lists.items():
 		if version_number(folder_name) not in folders or folders[version_number(folder_name)] != folder_name:
 			problems.append(f'a list with no version folder: {names}')
+	tree = unfinished_tree_of(os.listdir(job_vault)) if unfinished_tree else None
 	for number, name in folders.items():
 		count = len(lists.get(name, ()))
-		if count != 1:
+		if count != 1 and number != tree:
 			problems.append(f'V{number}: {count} lists, not one')
-	kept = sorted(folders)
+	kept = sorted(number for number in folders if number != tree)
 	required = set(expected) - set(allowed_new)
 	if required - set(kept):
 		problems.append(f'versions missing: {sorted(required - set(kept))}')
@@ -347,32 +545,48 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 		for name in names + files:
 			if name.endswith(PARTIAL_SUFFIX) or (name.startswith('.reverberator-change-list-') and folder != job_vault):
 				problems.append(f'left over: {os.path.join(folder, name)!r}')
+	holder = ntfs_holder(job_vault)
 	vault_st = os.lstat(job_vault)
-	for number in kept:
+	if holder is not None and holder.of(job_vault) is not None:
+		# the job vault's part the pool shows is an NTFS disk's, whose mode and owner say nothing of the daemon's (ntfs-3g shows its own for every
+		# entry, and a part mergerfs made there copies them where the disk can keep them): the daemon's are on a disk of another kind, if one holds
+		# the folder
+		vault_st = holder.off_ntfs(job_vault) or vault_st
+	for number in sorted(folders):
 		st = os.lstat(os.path.join(job_vault, folders[number]))
-		if (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid) != (stat.S_IMODE(vault_st.st_mode), vault_st.st_uid, vault_st.st_gid):
+		disk = None if holder is None else holder.of(os.path.join(job_vault, folders[number]))
+		if disk is not None and disk.fstype == 'fuseblk' and disk.shown is not None:
+			want = disk.shown
+		else:
+			want = (stat.S_IMODE(vault_st.st_mode), vault_st.st_uid, vault_st.st_gid)
+		if (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid) != want:
 			problems.append(f'V{number}: the version folder has mode {stat.S_IMODE(st.st_mode):o}, owner {st.st_uid}:{st.st_gid}, not the job vault\'s')
 	listed_versions = [number for number in kept if lists.get(folders[number])]
-	# a folder after the newest listed one has no list: the tree of a cut batch, which the newest listed version links to
-	cut_tree = bool(listed_versions) and kept[-1] != listed_versions[-1]
+	# a folder after the newest listed one has no list: the tree of a cut batch, which the newest listed version links to (with unfinished_tree,
+	# left out of kept: a stopped attempt's)
+	cut_tree = tree is not None or (bool(listed_versions) and kept[-1] != listed_versions[-1])
 	if kept and not cut_tree:
 		held = expected.get(kept[-1], {})
 		for rel, text in daemon_links(job_vault, folders[kept[-1]]):
 			if held.get(rel) is None or held[rel].kind != 'l' or held[rel].data != text:
 				problems.append(f'V{kept[-1]}:{rel!r}: a daemon link in the newest version of a design R vault')
-	views, inodes = {}, {}
+	views, inodes, on_ntfs = {}, {}, {}
 	for number in kept:
 		if number in expected:
-			inodes[number] = {}
-			views[number] = read_view(job_vault, folders[number], inodes[number])
+			inodes[number], on_ntfs[number] = {}, {}
+			views[number] = read_view(job_vault, folders[number], inodes[number], on_ntfs[number])
 	readers = Counter(place for number in inodes for place in set(inodes[number].values()))
 	for number, view in views.items():
 		want = expected[number]
-		newest = number == kept[-1]
+		newest = tree is None and number == kept[-1]
 		for rel in sorted(set(view) | set(want)):
 			loose = free_file_meta and not newest and (readers[inodes[number].get(rel)] > 1 or (cut_tree and number == listed_versions[-1]))
-			held = compared(view.get(rel), folder_times, loose)
-			wanted = compared(want.get(rel), folder_times, loose)
+			held, wanted = view.get(rel), want.get(rel)
+			disk = on_ntfs[number].get(rel)
+			if disk is not None:
+				held, wanted = ntfs_judged(held, disk, True), ntfs_judged(wanted, disk, False)
+			held = compared(held, folder_times, loose)
+			wanted = compared(wanted, folder_times, loose)
 			if held != wanted:
 				problems.append(f'V{number}:{rel!r}: the vault holds {held}, expected {wanted}')
 	return problems

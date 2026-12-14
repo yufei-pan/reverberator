@@ -10,6 +10,11 @@ stays flat: a new vault's first batch, a 0.54 vault the layout check refuses, or
 check makes again. A tree of more than MAX_ENTRIES is not read either, and nothing is checked while tracemalloc
 traces, so a memory test measures the daemon alone. REVERB_VIEW_GROUND_TRUTH=0 turns the plugin off.
 
+An entry that an NTFS disk holds before or after the batch (a pool with one in its list, or a vault on one) is compared as that disk stores it:
+a time to 100 ns, ntfs3's own attributes, ntfs-3g's mode and owner (vault_oracle.ntfs_judged(), by the disk's type in the mount table). The
+pool shows an entry's part on the first disk of its list that has it, so a folder can read as the NTFS disk's part after a batch and as the
+other disk's before. An entry on any other disk is compared whole.
+
 After a batch that committed, each kept version's change list must also name what the oracle counts it as holding (spec section 6).
 
 A test that means to break a version (a negative control) takes the lines out of WRONG, having looked at them.
@@ -18,7 +23,7 @@ import os
 import tracemalloc
 import pytest
 import reverberator as rv
-from tests.vault_oracle import STAGING, VERSION_LIST, compared, read_view, sizes_by_newest_holder, version_number
+from tests.vault_oracle import STAGING, VERSION_LIST, compared, ntfs_judged, read_view, sizes_by_newest_holder, version_number
 
 ENABLED = os.environ.get('REVERB_VIEW_GROUND_TRUTH', '1') != '0'
 MAX_ENTRIES = 5000
@@ -37,29 +42,41 @@ def committed_folders(job_vault: str) -> list:
 
 
 def views_of(job_vault: str):
-	'''{folder name: read_view()} of the committed versions, None when the tree is past MAX_ENTRIES.'''
+	'''{folder name: (read_view(), {rel: the NTFS disk holding it})} of the committed versions, None when the tree is past MAX_ENTRIES.'''
 	views = {}
 	for name in committed_folders(job_vault):
-		views[name] = read_view(job_vault, name)
-		if len(views[name]) > MAX_ENTRIES:
+		on_ntfs = {}
+		views[name] = (read_view(job_vault, name, ntfs=on_ntfs), on_ntfs)
+		if len(views[name][0]) > MAX_ENTRIES:
 			TOTALS['too_big'] += 1
 			return None
 	return views
 
 
 def differences(job_vault: str, before: dict, only_sync_attributes: bool) -> list:
-	'''What each version of before reads differently now, as lines.'''
+	'''
+	What each version of before reads differently now, as lines. An entry an NTFS disk held before the batch or holds now (ntfs_judged(): the pool
+	shows the part of the first disk of its list that has the path, and a batch can make the part of an NTFS disk, which a folder then reads as
+	that disk stores it) is compared as that disk stores it, both reads; an entry no NTFS disk holds, whole.
+	'''
 	lines = []
-	for name, view in before.items():
+	for name, (view, held_before) in before.items():
 		if not os.path.lexists(os.path.join(job_vault, name)):
 			continue
 		TOTALS['versions'] += 1
-		now = read_view(job_vault, name)
+		held_now = {}
+		now = read_view(job_vault, name, ntfs=held_now)
 		for rel in sorted(set(view) | set(now)):
 			was, held = view.get(rel), now.get(rel)
 			if was is not None and was.kind == 'dangling' and held is None:
 				continue
-			if compared(was, True, only_sync_attributes) != compared(held, True, only_sync_attributes):
+			disk = held_now.get(rel) or held_before.get(rel)
+			if disk is None:
+				same = compared(was, True, only_sync_attributes) == compared(held, True, only_sync_attributes)
+			else:
+				same = (compared(ntfs_judged(was, disk, rel in held_before), True, only_sync_attributes)
+					== compared(ntfs_judged(held, disk, rel in held_now), True, only_sync_attributes))
+			if not same:
 				lines.append(f'{name}:{rel!r}: read {was} before the batch, {held} after it')
 	return lines
 

@@ -31,7 +31,7 @@ from tests.harness import committed_versions, create_job, event_entry, recording
 from tests.scratch_images import LoopImage, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
 from tests.test_tree_writer import a_vault, V1, V2
-from tests.vault_oracle import check_vault, read_view, snapshot_tree, version_number
+from tests.vault_oracle import check_vault, read_view, snapshot_tree, unfinished_tree_of, version_number
 
 pytestmark = pytest.mark.skipif(os.geteuid() != 0, reason='the root record is a trusted.* attribute, and a file is chowned')
 
@@ -1374,11 +1374,17 @@ def test_a_read_only_disk_makes_the_job_wait_and_commits_right_once_writable(how
 @needs_mergerfs
 @pytest.mark.parametrize('at', ['tree', 'skeleton'], ids=['after_the_tree_rename', 'after_the_skeleton_rename'])
 def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_attempt(at, monkeypatch):
-	# FAILS: on 0.55.9 (68ffb80), which never asks whether a disk is read-only, the attempt commits (pytest.raises(PoolNotReady): DID NOT
-	# RAISE). VM (3)'s shape, b's mode set to RO by a hook
+	# FAILS: on 0.55.9 (68ffb80), which never asks whether a disk is read-only, and for two different lines (the VM gate's run of Task 24, step 3):
+	# 'tree': the attempt commits (pytest.raises(PoolNotReady): DID NOT RAISE); 'skeleton': it fails at the rename wrapper below, whose real
+	# os.rename meets EROFS on b, read-only by then, at the next rename (the unfold of d0 into staging, which unfold() wraps in a JobFailure
+	# 'recording d0 in <V0> failed: [Errno 30] Read-only file system'), so no PoolNotReady there either. VM (3)'s shape, b's mode set to RO by a hook
 	# (a remount read-only fails while a file there is open for writing, so the mode is the trigger) right after the hand-over's tree rename
 	# ('tree': the second flush's look fails the attempt, skel-<V> kept in staging) or right after its skeleton's rename ('skeleton': the third
-	# flush's), then RW again: the next attempt's scan finishes the hand-over and its batch commits, 0 wrong lines
+	# flush's), then RW again: the next attempt's scan finishes the hand-over and its batch commits, 0 wrong lines.
+	# The flush is the daemon's own, put back here: conftest stands in for sync_vault_filesystems() in every test, and that stand-in never looks
+	# at the pool, so with it the PoolNotReady came from the guard's poll in pre_record(), after the skeleton's rename, and V0's name stood on one
+	# disk or both (the VM gate: 'tree' failed at the count of versions, 1 and not 0). The syncfs binding stays conftest's stand-in
+	monkeypatch.setattr(rv, 'sync_vault_filesystems', REAL_SYNC_VAULT_FILESYSTEMS)
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
 		expected, changed = read_only_shape(job, pool)
@@ -1473,8 +1479,11 @@ def parts_on_disks(pool, job, path):
 def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 	# FAILS: on 0.55.9 (68ffb80), which looks at nothing after a folder rename, the attempt goes on and commits (the test's assertion "the
 	# attempt committed"), silently: the version before short of the part the record's rename left in staging, which the next scan removes
-	# ('record'); the tree's part left under the move's old name ('move'); part of V0 left under its name with its change list removed
-	# ('prune'). Not run on 0.55.9 nor here: the VM gate's. VM (3)'s shape (pfrd over two f2fs images, 24 files over both disks in d0 to d2).
+	# ('record'); part of V0 left under its name with its change list removed ('prune'). Not 'move': there 0.55.9 fails the attempt by itself,
+	# a pin that passes on both (the VM gate's run of Task 24, step 3): the tree's part is left under the move's old name on the read-only disk,
+	# and the removal of that old name from the version meets EROFS, a JobFailure ('removing <V1>/d0 from the version failed: [Errno 30]
+	# Read-only file system'), which this test takes for the failed attempt it asks for. Not run on 0.55.9 nor here: the VM gate's. VM (3)'s shape
+	# (pfrd over two f2fs images, 24 files over both disks in d0 to d2).
 	# A hook sets the mode of a disk holding part of the folder to RO in the pool's list just before the rename the look follows, past the
 	# batch's checks of the pool (a remount read-only fails while a file there is open for writing, so the mode is the trigger, as in the
 	# test above): mergerfs renames the other disk's part alone and answers done.
@@ -1667,10 +1676,18 @@ def held_layout(job, kind, where):
 	return rel, {0: snapshot_tree(job.monitor)}
 
 
-def no_wrong_line(job, expected):
-	"""The vault scanned (staging's leftovers of failed attempts gone), and every version read as expected, every change list right."""
+def no_wrong_line(job, expected, stopped=False):
+	"""
+	The vault scanned (staging's leftovers of failed attempts gone), and every version read as expected, every change list right. stopped: the
+	attempts before it were stopped by the plain line, and a stop that came after the hand-over's tree rename left the cut batch's tree, a version
+	folder with no list one number past the newest, which the scan keeps for the next attempt's roll-forward (read_job_vault_r()): judged as that,
+	no version and no list of its own, current_version naming the newest listed (check_vault()'s unfinished_tree), not as a version missing its
+	list. The older version's list is still the one its own commit named, as the tree commits only at the roll-forward's end, so with a tree there
+	the lists are not counted (wrong_lists() counts the tree's files as the newest version's, and the skeleton's links as the older one's)
+	"""
 	rv.get_vault_info(job.job_vault)
-	assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+	tree = stopped and unfinished_tree_of(os.listdir(job.job_vault)) is not None
+	assert check_vault(job.job_vault, expected, set(), unfinished_tree=stopped) == [] and (tree or view_truth.wrong_lists(job.job_vault) == [])
 
 
 @pytest.mark.privileged
@@ -1685,7 +1702,11 @@ def test_n2s_held_names_stop_with_the_plain_line(tmp_path, capsys, driver, kind,
 	# A pool of an ext4 disk alone under ff: V0 holds the held name (a file caf\xe9, or a folder d\xff holding x) at the top or below p, beside
 	# a.txt and p/s. Then the NTFS disk joins the list first (VM N2's shape): a.txt's change (top) or p/s's (below) fails the attempt with the
 	# plain line naming the held entry (caf\xe9 or p/caf\xe9, d\xff or p/d\xff), in the driver's words, with no traceback and no version; the
-	# next attempt the same (the stop). Every version reads as it did (check_vault()), every change list right
+	# next attempt the same (the stop). Every version reads as it did (check_vault()), every change list right. What a stop leaves differs by
+	# where the name is (the VM gate's run of Task 24, step 8, 8 of 8): at the top the hand-over's forward link of it fails before the tree's
+	# rename, so nothing is left; below p the stop comes at unfold(p), after the hand-over, so V1 stands as the cut batch's tree, with no list
+	# and current_version still at V0, and the second attempt's scan finds it and makes it ready for its roll-forward, which stops at the same
+	# entry. The state is judged as that tree (no_wrong_line(stopped=True)), not as a version with no list
 	from tests.test_long_paths import stopped_with
 	with ext4_and_ntfs_pool(tmp_path, driver) as pool:
 		rel, expected = held_layout(pool.job, kind, where)
@@ -1693,7 +1714,8 @@ def test_n2s_held_names_stop_with_the_plain_line(tmp_path, capsys, driver, kind,
 		put_text(pool.job.monitor, 'a.txt' if where == 'top' else 'p/s', 'changed')
 		for _ in range(2):
 			stopped_with(pool.job, capsys, rel, HELD_STRERROR[driver])
-		no_wrong_line(pool.job, expected)
+		assert (unfinished_tree_of(os.listdir(pool.job.job_vault)) is not None) == (where == 'below')
+		no_wrong_line(pool.job, expected, stopped=True)
 
 
 @pytest.mark.privileged
@@ -1791,7 +1813,7 @@ def test_n4s_renames_land_on_the_disk_that_holds_them(tmp_path, capsys, disk, sh
 	# version, on the ext4 disk, and commits, the newest version holding plain/x and not d\xff; with the NTFS disk first the attempt stops with
 	# section 4's line naming d\xff (the hand-over's forward link of it). check_vault() and wrong_lists() give no line
 	from tests.test_long_paths import HELD_FILE, HELD_FOLDER, OTHER_FILE, an_attempt, not_backed_up_in, stopped_with, unstored_on_disk_line, version_names
-	from tests.test_privileged import E1_FILESYSTEMS, loop_filesystem
+	from tests.test_privileged import E1_FILESYSTEMS, loop_filesystem, q60_lacking
 	def moved(job, old, new):
 		# change() for an_attempt(): old renamed to new in the monitored tree, given as a move event (a folder's rels ending with /)
 		def change():
@@ -1809,6 +1831,11 @@ def test_n4s_renames_land_on_the_disk_that_holds_them(tmp_path, capsys, disk, sh
 		assert left_out(out) == {rv.shown(os.path.join(job.monitor, other)): [cause]}
 		expected[1] = {rel: view for rel, view in snapshot_tree(job.monitor).items() if rel != other}
 	if disk == 'minix':
+		# the ext4 disk is made by mkfs.ext4, which the case lacked a skip for (the VM gate's probe with it off the PATH: FileNotFoundError, an error
+		# and not a skip); the minix disk is made by mkfs.minix or by hand, and a kernel without minix is not asked for here (not run)
+		lacking = q60_lacking('ext4')
+		if lacking:
+			pytest.skip(f'needs {", ".join(lacking)}')
 		minix = ['mkfs.minix', '-3'] if shutil.which('mkfs.minix') else 'minix by hand'
 		root = str(tmp_path)
 		with loop_filesystem(root, 'e', *E1_FILESYSTEMS['ext4']) as ext4, loop_filesystem(root, 'm', minix, 'minix') as short:
