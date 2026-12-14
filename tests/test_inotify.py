@@ -1611,6 +1611,235 @@ def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log
 		assert not _published(to_process, lock)
 
 
+# ---- round 0.56, spec §14 (Task 13): a refused folder no longer hides the folders after it. A take goes through the tops of unwatched in sorted
+# order from where it starts to the end, wraps to the first, and ends at the first top it meets that stays unwatched after its walk (its own
+# watch failed, or its listing after its look); the next take starts at that top when its watch failed with ENOSPC or ENOMEM, after it
+# otherwise. A stand-in add_watch refuses folders by path, its tries counted
+
+def _refusing(monkeypatch, refusals, counted):
+	'''INotify.add_watch stood in: a folder whose path refusals holds (path -> errno; a test takes a path out to let its watch through) is
+	refused with that errno. Each try of a folder in counted, refused or not, is appended to the list returned, in order.'''
+	tries = []
+	real_add = rv.inotify_simple.INotify.add_watch
+	def add_watch(self, path, mask):
+		folder = os.path.abspath(path).rstrip('/')
+		if folder in counted:
+			tries.append(folder)
+		code = refusals.get(folder)
+		if code is not None:
+			raise OSError(code, os.strerror(code), path)
+		return real_add(self, path, mask)
+	monkeypatch.setattr(rv.inotify_simple.INotify, 'add_watch', add_watch)
+	return tries
+
+
+def _looks(monkeypatch):
+	'''The paths rv.quiet_look() looks at from now on (the retry's looks), normalized, and a dict whose 'at' is the path of the look running
+	now (None between looks).'''
+	looks, looking = [], {'at': None}
+	real = rv.quiet_look
+	def quiet_look(path, *args, **kwargs):
+		looks.append(path.rstrip('/') or '/')
+		looking['at'] = looks[-1]
+		try:
+			return real(path, *args, **kwargs)
+		finally:
+			looking['at'] = None
+	monkeypatch.setattr(rv, 'quiet_look', quiet_look)
+	return looks, looking
+
+
+def _scanned(to_process, lock):
+	'''The folders whose scans were queued since the last take.'''
+	return [e.path for e in _events(to_process, lock) if e.event == 'scan']
+
+
+def _one_take(job, to_process, lock, flag, tries):
+	'''One take the watcher meets ( _takes() ); returns the tries it added to tries meanwhile (its retry's add_watch calls).'''
+	mark = len(tries)
+	_takes(job, to_process, lock, flag, 1)
+	return tries[mark:]
+
+
+def test_a_folder_refused_for_good_does_not_hide_the_folders_after_it(job, poll_fast, monkeypatch):
+	# FAILS (probed): a refused for good EACCES, b only during the start's walk: take 1 tries a, ends; take 2 starts after a, b
+	# watched and scanned and out of the set, wraps to a, ends; take 3 tries a alone; one add_watch of a refused top a take. On the base
+	# take 2 tries a alone again, so b is never watched or scanned
+	seed_monitor(job, {'a.txt': 'a', 'a/x.txt': 'x', 'b/y.txt': 'y'})
+	a, b = os.path.join(job.monitor, 'a'), os.path.join(job.monitor, 'b')
+	refusals = {a: errno.EACCES, b: errno.EACCES}
+	tries = _refusing(monkeypatch, refusals, {a, b})
+	with _ready_watch(job) as (to_process, lock, flag):
+		# the start's walk tried each once; the ready wait's take (take 1) tried a and ended there
+		_wait_watch_ready(job, to_process, lock)
+		assert sorted(tries[:2]) == [a, b] and tries[2:] == [a], tries
+		del refusals[b]
+		assert _one_take(job, to_process, lock, flag, tries) == [b, a]
+		assert _scanned(to_process, lock) == [b]
+		assert _one_take(job, to_process, lock, flag, tries) == [a]
+		assert _scanned(to_process, lock) == []
+		late = os.path.join(b, 'late.txt')
+		with open(late, 'w') as f:
+			f.write('a later change')
+		wait_until(lambda: _has_create(to_process, lock, late), timeout=3, message='b is not watched')
+		# a is still unwatched
+		assert not _published(to_process, lock)
+
+
+def test_two_tops_refused_for_good_are_each_tried_every_second_take(job, poll_fast, monkeypatch):
+	# FAILS: a, c refused, b between: a and c refused for good (EACCES), b only during the start's walk. Take 1 ends at a; take 2 starts
+	# after a, watches b and ends at c; take 3 starts after c, wraps and ends at a; take 4 ends at c, take 5 at a: each tried every second
+	# take, one add_watch of a refused top a take. On the base every take tries a alone, and b is never watched
+	seed_monitor(job, {'a/x.txt': 'x', 'b/y.txt': 'y', 'c/z.txt': 'z'})
+	a, b, c = (os.path.join(job.monitor, name) for name in ('a', 'b', 'c'))
+	refusals = {a: errno.EACCES, b: errno.EACCES, c: errno.EACCES}
+	tries = _refusing(monkeypatch, refusals, {a, b, c})
+	with _ready_watch(job) as (to_process, lock, flag):
+		_wait_watch_ready(job, to_process, lock)
+		assert sorted(tries[:3]) == [a, b, c] and tries[3:] == [a], tries
+		del refusals[b]
+		assert _one_take(job, to_process, lock, flag, tries) == [b, c]
+		assert _scanned(to_process, lock) == [b]
+		for refused in (a, c, a):
+			assert _one_take(job, to_process, lock, flag, tries) == [refused]
+			assert _scanned(to_process, lock) == []
+
+
+def test_enospc_starts_the_next_take_at_the_same_top(job, poll_fast, monkeypatch):
+	# pin; wraps like any other once that top reads. a fails its look (its listing, a stand-in, EIO), b's watch fails with ENOSPC (the watch
+	# limit), c is refused only during the start's walk: take 1 passes a and ends at b; takes 2 and 3 start at b again and try it alone, so c
+	# is not tried while the limit holds (a take starting after b would watch c). Once b's watch works, the take watches b and c and wraps to
+	# a, one failing look; once a reads, the next take watches it. Passes on the base, where every take starts at the first top (and looks
+	# at a first: its looks are counted only in the take that wraps)
+	seed_monitor(job, {'a/w.txt': 'w', 'b/x.txt': 'x', 'c/y.txt': 'y'})
+	a, b, c = (os.path.join(job.monitor, name) for name in ('a', 'b', 'c'))
+	readable = _fail_open(monkeypatch, a)
+	refusals = {b: errno.ENOSPC, c: errno.EACCES}
+	tries = _refusing(monkeypatch, refusals, {a, b, c})
+	looks, _ = _looks(monkeypatch)
+	with _ready_watch(job) as (to_process, lock, flag):
+		# the start's walk tried each once (a's watch added, then given back as its listing failed); take 1 tried b alone
+		_wait_watch_ready(job, to_process, lock)
+		assert sorted(tries[:3]) == [a, b, c] and tries[3:] == [b], tries
+		assert looks.count(a) == 1, looks
+		del refusals[c]
+		for _ in range(2):
+			assert _one_take(job, to_process, lock, flag, tries) == [b]
+			assert _scanned(to_process, lock) == []
+		del refusals[b]
+		mark = len(looks)
+		assert _one_take(job, to_process, lock, flag, tries) == [b, c]
+		assert _scanned(to_process, lock) == [b, c]
+		assert looks[mark:].count(a) == 1, looks
+		readable()
+		assert _one_take(job, to_process, lock, flag, tries) == [a]
+		assert _scanned(to_process, lock) == [a]
+		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+
+
+def test_a_retried_folder_whose_listing_fails_after_its_look_ends_the_take_and_the_next_starts_after_it(job, poll_fast, monkeypatch):
+	# FAILS (reasoned): a's listing fails (a stand-in, EIO) at every open but its looks', so a take's look of a reads and its walk then cannot
+	# list it: the walk leaves a unwatched with no errno in failure, as its own watch worked. b is refused only during the start's walk. Take
+	# 1 ends at a; take 2 starts after it, watches b and queues its scan, wraps and ends at a; take 3 tries a alone. On the base take 2 starts
+	# at a again and ends there, so b is never watched
+	seed_monitor(job, {'a/x.txt': 'x', 'b/y.txt': 'y'})
+	a, b = os.path.join(job.monitor, 'a'), os.path.join(job.monitor, 'b')
+	looks, looking = _looks(monkeypatch)
+	failed = []
+	def fail():
+		if looking['at'] is None:
+			failed.append(a)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), a)
+	on_folder_open(monkeypatch, a, fail, by_path=False)
+	refusals = {b: errno.EACCES}
+	tries = _refusing(monkeypatch, refusals, {a, b})
+	with _ready_watch(job) as (to_process, lock, flag):
+		# the start's walk tried each once (a's watch worked, its listing did not); take 1 looked at a, which read, and walked it: its watch
+		# worked again and its listing failed
+		_wait_watch_ready(job, to_process, lock)
+		assert sorted(tries[:2]) == [a, b] and tries[2:] == [a], tries
+		assert looks == [a] and len(failed) == 2, (looks, failed)
+		del refusals[b]
+		assert _one_take(job, to_process, lock, flag, tries) == [b, a]
+		assert _scanned(to_process, lock) == [b]
+		assert _one_take(job, to_process, lock, flag, tries) == [a]
+		assert _scanned(to_process, lock) == []
+		late = os.path.join(b, 'late.txt')
+		with open(late, 'w') as f:
+			f.write('a later change')
+		wait_until(lambda: _has_create(to_process, lock, late), timeout=3, message='b is not watched')
+		# a still cannot be listed
+		assert not _published(to_process, lock)
+
+
+def test_a_top_failing_its_look_costs_one_look_a_take(job, poll_fast, monkeypatch):
+	# FAILS: also behind a refused one (counted). a and c fail their looks (their listings, a stand-in, EIO), b between them is refused for
+	# good (EACCES): take 1 looks at a, passes it, and ends at b; each take after starts after b, looks at c, wraps, looks at a and ends at
+	# b: one failing look of each a take and one add_watch of b. On the base every take ends at b first, and c is never looked at
+	seed_monitor(job, {'a/w.txt': 'w', 'b/x.txt': 'x', 'c/y.txt': 'y'})
+	a, b, c = (os.path.join(job.monitor, name) for name in ('a', 'b', 'c'))
+	_fail_open(monkeypatch, a)
+	_fail_open(monkeypatch, c)
+	tries = _refusing(monkeypatch, {b: errno.EACCES}, {a, b, c})
+	looks, _ = _looks(monkeypatch)
+	with _ready_watch(job) as (to_process, lock, flag):
+		# the start's walk tried each once (a's and c's watches added, then given back as their listings failed)
+		_wait_watch_ready(job, to_process, lock)
+		assert sorted(tries[:3]) == [a, b, c] and tries[3:] == [b], tries
+		assert looks == [a, b], looks
+		for _ in range(3):
+			mark = len(looks)
+			assert _one_take(job, to_process, lock, flag, tries) == [b]
+			assert looks[mark:] == [c, a, b], looks
+		assert _scanned(to_process, lock) == []
+
+
+def test_a_watch_refused_for_lack_of_kernel_memory_ends_the_take(job, poll_fast, monkeypatch):
+	# pin: ENOMEM, the next take at the same top. a and b, whose add_watch fails with ENOMEM (the kernel failing to allocate what a watch
+	# needs: no later watch can be had either), are left unwatched by the start's walk; each take tries a alone and ends there, the next
+	# starting at a again (a take starting after a would try b). Once a's watch works the take watches a, tries b and ends there; once b's
+	# does, the next take watches b. Passes on the base, where every take starts at the first top
+	seed_monitor(job, {'a/x.txt': 'x', 'b/y.txt': 'y'})
+	a, b = os.path.join(job.monitor, 'a'), os.path.join(job.monitor, 'b')
+	refusals = {a: errno.ENOMEM, b: errno.ENOMEM}
+	tries = _refusing(monkeypatch, refusals, {a, b})
+	with _ready_watch(job) as (to_process, lock, flag):
+		_wait_watch_ready(job, to_process, lock)
+		assert sorted(tries[:2]) == [a, b] and tries[2:] == [a], tries
+		for _ in range(2):
+			assert _one_take(job, to_process, lock, flag, tries) == [a]
+			assert _scanned(to_process, lock) == []
+		del refusals[a]
+		assert _one_take(job, to_process, lock, flag, tries) == [a, b]
+		assert _scanned(to_process, lock) == [a]
+		del refusals[b]
+		assert _one_take(job, to_process, lock, flag, tries) == [b]
+		assert _scanned(to_process, lock) == [b]
+		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+
+
+def test_the_next_take_starts_after_a_refused_top_that_went(job, poll_fast, monkeypatch):
+	# pin: Review Focus 5
+	# a and c refused for good, b only during the start's walk; after take 1 (ends at a), a is removed: take 2 watches b and ends at
+	# c, take 3 tries c alone. 0.55.9 reaches the same states (a gone top is forgotten by its look, and every take starts at the
+	# first top anyway); the test guards the new code's kept-top-gone case, which a closure keeping a gone top could break. Here a is
+	# forgotten by its delete event (its parent is watched), read before take 2, so the top take 1 kept is no top at take 2
+	seed_monitor(job, {'a/x.txt': 'x', 'b/y.txt': 'y', 'c/z.txt': 'z'})
+	a, b, c = (os.path.join(job.monitor, name) for name in ('a', 'b', 'c'))
+	refusals = {a: errno.EACCES, b: errno.EACCES, c: errno.EACCES}
+	tries = _refusing(monkeypatch, refusals, {a, b, c})
+	with _ready_watch(job) as (to_process, lock, flag):
+		_wait_watch_ready(job, to_process, lock)
+		assert sorted(tries[:3]) == [a, b, c] and tries[3:] == [a], tries
+		del refusals[b]
+		shutil.rmtree(a)
+		assert _one_take(job, to_process, lock, flag, tries) == [b, c]
+		assert _scanned(to_process, lock) == [b]
+		for _ in range(2):
+			assert _one_take(job, to_process, lock, flag, tries) == [c]
+			assert _scanned(to_process, lock) == []
+
+
 def test_a_walk_logs_no_line_for_a_folder_in_its_quiet_snapshot(tmp_path, monkeypatch):
 	# FAILS: rv.initializeFolderWatchers() takes no quiet on 3f5e755. A walk given quiet (what unwatched held under the folder at a retry's
 	# take) logs no 'Error scanning' or 'Not watching unreadable folder' line for u, whose listing fails (a stand-in, EIO), and no 'Failed to

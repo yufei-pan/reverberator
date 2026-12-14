@@ -357,15 +357,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   NOT BACKED UP line names the copy when the pool shows entries in it), until that copy is removed or given files of its
   own. Files written in an unwatched folder wait for the first backup after it reads and can be watched, and the scan that
   follows, or the next full comparison. The watcher tries unwatched folders in turn: the first one that reads but whose
-  watch fails (at the inotify watch limit while it holds, or for good, as an LSM's refusal does, reasoned from the code, not run:
-  the deferred entry "The watcher's retry ends its take at any failed watch" plans the stop for the limit alone) is listed whole at each backup and the ones after it are not
-  looked at, so their files wait for the next full comparison, the watcher reading no events meanwhile, so on a very large folder (hundreds of thousands of entries, or over NFS) the kernel's event queue can
+  watch fails at the limit (the inotify watch limit, or the kernel short of memory, while that holds) is listed whole at each
+  backup and the others are not looked at, so their files wait for the next full comparison; one whose watch is refused for
+  good (as an LSM's refusal does; run in the tests with the refusal stood in) is listed whole and tried at its backup, the next
+  backup going on after it, so each backup lists and tries one such folder at most. The watcher reads no events while it lists
+  one, so on a very large folder (hundreds of thousands of entries, or over NFS) the kernel's event queue can
   overflow, which brings a full comparison. Nothing is lost while the path can be read again; a path unreadable for good (a
   file under a folder a daemon not running as root cannot search, a folder on a FUSE or NFS mount that refuses root) holds
   the matched time for good, and what a backup could not read under it is not added to the versions (the vault keeps what it
   holds of it), each named by an UNREADABLE line (the file's, or that of the folder that could not be listed).
 - **Why:** the matched time claims the whole tree; a time per subtree would add parts for a cost-only case. An unwatched
-  folder is looked at again at each backup (up to the first one whose watch fails, as above), not on a timer of the watcher's own, which would cost 1,440 looks a day (at
+  folder is looked at again at each backup (up to the first one whose watch fails at the limit, as above), not on a timer of the watcher's own, which would cost 1,440 looks a day (at
   60 s) for each folder unreadable for good on a tree that changes nothing; the look at each backup costs nothing on an
   idle tree while no Full Comparison Interval is set (with one, each interval's full comparison looks too).
 - **Revisit when:** a mount stays away for long; files missing from versions are traced to a folder left unwatched.
@@ -2085,21 +2087,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   folder's own event when its record already holds the change, which makes versions that change nothing.
 - **Revisit when:** a top folder's `history` is found missing a change its versions hold.
 - **Approved:** chief's decision, 2026-12-01 (Q32 (a), "Known limitation (Recommended)").
-
-### The watcher's retry ends its take at any failed watch, not only at the watch limit
-
-- **Kind:** deferred.
-- **What the operator sees:** at each backup the watcher looks again at each folder it left unwatched, in turn
-  (`retry_unwatched()`), and ends the take at the first folder that reads but whose own watch fails, whatever the failure:
-  the inotify watch limit (ENOSPC) it was written for, or a refusal for good (an LSM's EACCES, say), as the entry "A paused
-  inner mount or an unwatched folder holds the matched time" and the README say. A readable folder whose `add_watch` is refused
-  for good costs a quiet look of it (a listing of the whole folder, an entry's type each) and one `add_watch` at every take,
-  and every unwatched folder that sorts after it gets no look and no scan at any take: files written there wait for the
-  next full comparison. 0.55.8 never looked again, so the wait is the same and the cost is new. Reasoned from the code, not run.
-- **Why:** the stop is the watch limit's guard (a take that meets the limit has nothing to gain from the folders after it);
-  telling the limit from a refusal for good means keeping the failed watch's errno, a change to `initializeFolderWatchers()`
-  and its callers that the final review found too late for this round.
-- **Revisit when:** the round after 0.55.9: the take ends only where the folder's own watch failed with ENOSPC.
 
 ### A daemon not run as root cannot search its own vault copy of a folder of mode 0644 or 000
 
