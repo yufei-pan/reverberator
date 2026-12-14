@@ -202,8 +202,8 @@ finding, a root-only test on the stand-in pool, fixed in b9469e8 and run as root
 cut tree renamed once through the pool, then removed on each disk, 35dad8c; its Step 0 run in the test VM: one rename through mergerfs
 2.42.0 moves both parts wherever its rename keeps no paths, a pool the job vault's wait already keeps the scan off) and 21 (the
 docs-only sections: two entries closed as not issues, a daemon not run as root a known limitation, Q68 (a), 10a1dd9; its review found
-the way out's order wrong and a step unrun, fixed in be579f4) done, each reviewed: approved. Task 22 (a mergerfs reproducer) runs in
-Task 24's VM window. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: approved, minor items deferred to the final review (Q81 below from its review). Task 24 (the VM session, 2026-12-13 23:00 to 12-14 00:20 PST) done: every step run on 0.55.9 and the branch, no skip; its tests' own premises (the oracle on NTFS-held entries above all) go to a fix round; Q73's limitation not needed (the cut with an outside look made no abort on 0.55.9 either); its findings Q82 and Q83 below. Task 25 (the version 0.56, b21faf4; Q75 (a)'s and Q77 (a)'s entries and the §10 repairs' entry closed, f80778e) done, reviewed: approved. All 25 tasks are built and reviewed (Task 22's mergerfs reproducer and upstream draft in the test VM now). Next: the final whole-branch review (prepared; it starts on the next account window, Mon 2026-12-14 21:00 PST, chief's seat), its one fix wave (which carries the rulings recorded in the ledger: Task 17's step 5 out, Task 20's cache forget out, the restore's two fixes), then the release gates in the test VM once on the final head. Q75, Q77 and Q80 decided by chief (2026-12-13:
+the way out's order wrong and a step unrun, fixed in be579f4) done, each reviewed: approved. Task 22 (a mergerfs reproducer) done in
+the test VM (2026-12-14): a script using mergerfs alone aborts 2.42.0; its upstream report drafted, Q84 below. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: approved, minor items deferred to the final review (Q81 below from its review). Task 24 (the VM session, 2026-12-13 23:00 to 12-14 00:20 PST) done: every step run on 0.55.9 and the branch, no skip; its tests' own premises (the oracle on NTFS-held entries above all) go to a fix round; Q73's limitation not needed (the cut with an outside look made no abort on 0.55.9 either); its findings Q82 and Q83 below. Task 25 (the version 0.56, b21faf4; Q75 (a)'s and Q77 (a)'s entries and the §10 repairs' entry closed, f80778e) done, reviewed: approved. All 25 tasks are built and reviewed; the VM re-run of Task 24's fixed tests leaves three red on purpose, for the final review (an NTFS link's text with a backslash; an older version's top-folder record missing on a pool disk's part after the way out; the cut window). Next: the final whole-branch review (prepared; it starts on the next account window, Mon 2026-12-14 21:00 PST, chief's seat), its one fix wave (which carries the rulings recorded in the ledger: Task 17's step 5 out, Task 20's cache forget out, the restore's two fixes), then the release gates in the test VM once on the final head. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 and Q79 with the user. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -465,6 +465,19 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   copy of a folder of mode 0644 or 000" (chief's decision on Q68 (a), 2026-12-09). (a) Recommended: one clause in that entry and its
   README line (the way out: one attempt as root), chief's decision. (b) A design round for a daemon not run as root (Q68's undo words).
   Holds only the final review's fix wave.
+- **Q84. Post a report of a mergerfs 2.42.0 abort upstream** (round 0.56's Task 22, run in the test VM, 2026-12-14). A script that uses
+  mergerfs alone (fill a folder through the pool and look at its entries, rename it away on each disk behind the pool, rename another
+  folder through the pool onto the name) aborts mergerfs within seconds when a few copies run side by side, and now and then with one:
+  173 of 177 runs aborted on one of three assertions in its node table (the 4 left were one-worker runs of 90 s). It is the abort
+  round 0.55.9's release gate met; 0.55.9 already avoids it (a name leaves the pool through the pool, renamed to a once-only name), so
+  nothing here waits on it. On the way it found a second bug: every file made through the pool by create() keeps a node in mergerfs's
+  table, about 100 bytes a file until the pool is mounted again. The draft names no project of ours and holds the script, the counts,
+  mergerfs's own trace and the cause as read from its source (outside the repo: the git-ignored
+  `.superpowers/sdd/2026-12-12-r0560/t22/mergerfs-upstream-report-draft.md`). (a) Recommended: the user posts it from their own account
+  when they like, the leak as its own section, as drafted; just before, the agent checks mergerfs's tracker and any release after
+  2.42.0 for the assertion texts, and runs the script once on 2.41.1 in the test VM, so the report can say whether 2.42.0 brought it
+  (the main session's call: a public release package, in the throwaway VM). (b) Two issues, the leak on its own. (c) Not now, the draft
+  kept. Posting anything outside is the user's word. Holds nothing.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
