@@ -6315,22 +6315,24 @@ def link_on_the_way(folder:str, monitor_path:str) -> 'str | None':
 			return None
 	return None
 
-def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
+def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> tuple:
 	'''
-	The folders a batch compares for what earlier batches could not read: unread, the backuper's set, maps a parent folder to the set of
-	its paths (unread_paths()); each path that reads or went is taken out of it, and a parent whose set empties. The parents go in sorted
-	order. A parent at or under a path of the set is passed over whole, its paths not topmost: that path's look answers for them, and its
-	comparison covers them once it reads. [Q59] A path whose place in monitor_path is at or under a folder of inner_rels (the inner mount
+	What a batch compares for what earlier batches could not read, as (folders, files), each a list of absolute paths: unread, the
+	backuper's set, maps a parent folder to the set of its paths (unread_paths()); each path that reads or went is taken out of it, and a
+	parent whose set empties. The parents go in sorted order. A parent at or under a path of the set is passed over whole, its paths not
+	topmost: that path's look answers for them, and its comparison covers them once it reads. [Q59] A path whose place in monitor_path is at or under a folder of inner_rels (the inner mount
 	points of the batch's table, inner_mount_rels()) is not looked at, by string work alone, and stays: a mount that stays mounted and
 	stops answering would hold every batch at its look; it waits for a full comparison or its mount's scan, as on 0.55.8. Then, once for
 	a parent with a path still to look at, link_on_the_way() (C-u): a level that is no folder answers for those paths as their own look
-	would, readable and no folder: they leave, and the level's folder, a real folder as every level above it is, joins, whose walk
-	compares the link as the link it is and follows nothing through it. Else each path's quiet_look(): 'refused' stays, and the parent
-	is asked once whether it can be searched (os.access()): when not, its other paths are skipped for the batch, so a folder the daemon
-	cannot search costs one failed lstat a batch and that question (C-k); when it can (a refusal of that name alone), the others are
-	looked at; 'folder' joins, 'other' its parent; 'gone' leaves; 'failing' stays. folder_gone()'s listing of a parent is read once for
-	its paths, and let go at the next parent. The monitored root is never in the set (C-v): a walk error at the root fails the attempt
-	before anything is fed. What the batch's scans then compare leaves the set too, but a path an lstat still cannot read (drop_compared()).
+	would, readable and no folder: they leave, and the level itself joins the folders, a scope of its own (spec §16), whose walk compares
+	the link (or file) as the entry it is, follows nothing through it and finds the rows of the folder it replaced gone. Else each path's
+	quiet_look(): 'refused' stays, and the parent is asked once whether it can be searched (os.access()): when not, its other paths are
+	skipped for the batch, so a folder the daemon cannot search costs one failed lstat a batch and that question (C-k); when it can (a
+	refusal of that name alone), the others are looked at; 'folder' joins the folders; 'other' (a file, a link) joins the files, the path
+	itself and never its parent, compared alone (compare_scanned_folders()); 'gone' leaves; 'failing' stays. folder_gone()'s listing of a
+	parent is read once for its paths, and let go at the next parent. The monitored root is never in the set (C-v): a walk error at the root
+	fails the attempt before anything is fed. What the batch then compares leaves the set too, but a path an lstat still cannot read
+	(drop_compared()).
 
 	Examples:
 		>>> root = tempfile.mkdtemp()
@@ -6340,8 +6342,8 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
 		>>> unread = {}
 		>>> for rel in ('d', 'gone', 'd/s/x', 'e/f', 'usb/x'):
 		...     unread.setdefault(os.path.dirname(os.path.join(root, rel)), set()).add(os.path.join(root, rel))
-		>>> [os.path.relpath(folder, root) for folder in unread_to_scan(unread, root, {'usb/'})]
-		['d', 'e']
+		>>> [[os.path.relpath(path, root) for path in paths] for paths in unread_to_scan(unread, root, {'usb/'})]
+		[['d'], ['e/f']]
 		>>> sorted(os.path.relpath(path, root) for paths in unread.values() for path in paths)
 		['d/s/x', 'usb/x']
 		>>> shutil.rmtree(root)
@@ -6356,7 +6358,9 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
 				return False
 			parent = above
 		return True
+	# a dict, as two parents can share C-u's level
 	folders = {}
+	files = []
 	for parent in sorted(unread):
 		paths = unread[parent]
 		if under_a_held_path(parent):
@@ -6368,7 +6372,7 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
 		level = link_on_the_way(parent, monitor_path)
 		if level is not None:
 			paths.difference_update(to_look)
-			folders[os.path.dirname(level)] = None
+			folders[level] = None
 		else:
 			# this parent's listing alone ( folder_gone() ): no other parent's paths ask it, so it goes at the next parent
 			listings = {}
@@ -6385,17 +6389,20 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> list:
 					continue
 				if answer != 'failing':
 					paths.discard(path)
-				if answer in ('folder', 'other'):
-					folders[path if answer == 'folder' else parent] = None
+				if answer == 'folder':
+					folders[path] = None
+				elif answer == 'other':
+					files.append(path)
 		if not paths:
 			del unread[parent]
-	return list(folders)
+	return list(folders), files
 
 def drop_compared(unread:dict, monitor_path:str, scopes:list):
 	'''
 	Take out of unread, the backuper's set by parent (unread_to_scan()), each path at or under a folder of scopes, the rels of the folders a
-	batch's scans compared whole (scan_scopes()), and a parent whose set empties (C-w): that comparison read it, and a path that failed again
-	there was fed again by its line, and joins the set at the batch's end. So a path no look reaches leaves once a comparison has read it:
+	batch's scans compared whole (scan_scopes()) and of the files it compared alone, each with a / (a file's own rel with / matches it, spec
+	§16), and a parent whose set empties (C-w): that comparison read it, and a path that failed again there was fed again by its line, and
+	joins the set at the batch's end. So a path no look reaches leaves once a comparison has read it:
 	one at or under an inner mount ([Q59]) at its mount's scan, one under another path of the set once that one is compared. But a path
 	whose lstat fails now stays, unless it went (quiet_look()'s rule for its lstat: an ENOENT or ENOTDIR, and folder_gone(): its parent no
 	longer lists the name). A name its parent still lists that answers ENOENT (a FUSE, CIFS or NTFS mount's name trouble) stays: the
@@ -6688,11 +6695,16 @@ FS_SIGNATURE_MONITOR = fs_signature_monitor()
 #%% ---- Backup ----
 def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,monitor_path:str,vault_path:str,vaultInfo:VaultInfo = None,
 			 manifest:'VaultManifest' = None,skip_list:'SkipList' = None,root_mount = None,reported:set = None,pool_guard:'PoolGuard' = None,job:JobControl = None,
-			 mount_table:list = None) -> tuple:
+			 mount_table:list = None, files:list = ()) -> tuple:
 	'''
-	Fold a batch's scan events (scan_folders, the folders they name) into its backup_entries: each scanned folder is
-	compared with the latest version, and what that finds replaces the batch's entries at or under it. A folder inside
-	another scanned one is compared with it, and one in a paused inner mount compares nothing.
+	Fold a batch's scan events (scan_folders, the folders they name) and the files its look found readable again (files, absolute paths,
+	unread_to_scan()) into its backup_entries: each scanned folder is compared with the latest version, and so is each file not at or
+	under one, alone (spec §16), the files in one more comparison after the folders', of touched_scopes()'s form for a file (its rel, and
+	its name as a subtree, whose walk finds it whatever it now is), so one file costs no walk of its folder or of the whole tree. What
+	they find replaces the batch's entries at or under each folder and at each file's path (drop_entries_under()): a modify event of such
+	a file is not replayed beside its compare, and a move from it becomes a create of its target. A folder inside another scanned one is
+	compared with it, and so is a file under one; one in a paused inner mount compares nothing. With neither a folder nor a file nothing
+	is compared. The line names the folders, and the files as a count.
 	Returns (vaultInfo, manifest, full_comparison): full_comparison asks for the whole tree instead, for a scan of the
 	monitored path itself, a vault with no version yet or a cut batch to roll forward. JobFailure is raised, before anything is compared, when the
 	monitored path no longer shows the filesystem root_mount fingerprints. reported holds the unreadable paths this batch
@@ -6704,7 +6716,7 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 	scopes = scan_scopes(monitor_path,scan_folders)
 	if scopes == ['']:
 		return vaultInfo, manifest, True
-	if not scopes:
+	if not scopes and not files:
 		return vaultInfo, manifest, False
 	if mount_table is None:
 		mount_table = current_mount_table()
@@ -6730,8 +6742,14 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 		# the batch's guard holds the pool of the monitored path, whose disks' mounts below its place are inner mounts too
 		paused = paused_inner_mounts(monitor_path,remembered_inner_mounts(manifest,latest_version_info.path),mount_table,None if skip_list is None else skip_list.skips,
 			pool=None if pool_guard is None else pool_guard.state_of(monitor_path))
-		backuperTeeLogToTl(job_name,f'Comparing {", ".join(scopes)} with the vault')
-		drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in scopes])
+		# the files a scope's walk does not compare
+		alone = [path for path in files if not at_or_under(os.path.relpath(path,monitor_path) + '/',scopes)]
+		rels = [os.path.relpath(path,monitor_path) for path in alone]
+		what = [', '.join(scopes)] if scopes else []
+		if rels:
+			what.append(f'{len(rels)} file{"" if len(rels) == 1 else "s"}')
+		backuperTeeLogToTl(job_name,f'Comparing {" and ".join(what)} with the vault')
+		drop_entries_under(backup_entries,[os.path.abspath(os.path.join(monitor_path,rel)) + '/' for rel in scopes] + [path + '/' for path in alone])
 		if reported is None:
 			reported = set()
 		# extended attributes from the time of the version before the newest, or from the matched time when that is earlier: the backuper
@@ -6743,7 +6761,8 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 		# after it could not read is read whole once it reads
 		vault_info_dict = vaultInfo.vault_info_dict
 		xattrs_since = min(full_comparison_since(vault_info_dict), full_comparison_since(vault_info_dict, manifest.matched))
-		for scope_rel in scopes:
+		# with reported, a file that fails again is fed again, as a folder is
+		for scope_rel in scopes + ([TouchedScopes([rel + '/' for rel in rels], rels, None, xattrs_since)] if rels else []):
 			if not GREEN_LIGHT.is_set():
 				break
 			found = OrderedDict()
@@ -6781,6 +6800,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 	backupEntries = OrderedDict()
 	# the folders its scan events name, compared with the vault before it is backed up
 	scan_folders = []
+	# the files the look before it found readable again, each compared alone with the vault beside those folders ( spec §16 )
+	scan_files = []
 	# what its raw events touched, verified after its replay; None for a full comparison or a batch of scans only
 	touched = None
 	full_comparison = False
@@ -6917,22 +6938,24 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			reported = set()
 			if unread and not full_comparison:
 				# what earlier batches could not read, looked at again after the waits and the pool guard (a look with a disk out would find
-				# its folders gone), so what reads is compared in this batch. [Q59] the inner mount points of the batch's own table, whose
-				# paths are not looked at
-				scan_folders += unread_to_scan(unread, monitor_path, inner_mount_rels(table[0].mount_table, monitor_path, pool=pool_guard.state_of(monitor_path)))
-			if scan_folders and not full_comparison:
+				# its folders gone), so what reads is compared in this batch: a file alone, never through its folder ( spec §16 ). [Q59] the
+				# inner mount points of the batch's own table, whose paths are not looked at
+				folders, scan_files = unread_to_scan(unread, monitor_path, inner_mount_rels(table[0].mount_table, monitor_path, pool=pool_guard.state_of(monitor_path)))
+				scan_folders += folders
+			if (scan_folders or scan_files) and not full_comparison:
 				vaultInfo,manifest,full_comparison = compare_scanned_folders(backupEntries,scan_folders,job_name,monitor_path,vault_path,
 					vaultInfo=vaultInfo,manifest=manifest,skip_list=skip_list,root_mount=root_mount,reported=reported,pool_guard=pool_guard,job=job,
-					mount_table=table[0].mount_table)
+					mount_table=table[0].mount_table,files=scan_files)
 				if not running():
 					break
 				walked = not full_comparison
 				if walked and unread:
-					# what these scans compared whole leaves the set (C-w), before the matched time is read: a path no look reaches too, one at
-					# or under an inner mount ([Q59]) or under another path of the set. one that failed again there was fed again, and joins
-					# the set at the batch's end; one whose lstat still fails stays unless its parent no longer lists it: a name the parent still
-					# lists that answers ENOENT is passed over by the comparison as gone, feeding nothing, but no comparison has read it
-					drop_compared(unread, monitor_path, scan_scopes(monitor_path, scan_folders))
+					# what these scans compared whole, and the files compared alone (each rel with /), leaves the set (C-w), before the matched
+					# time is read: a path no look reaches too, one at or under an inner mount ([Q59]) or under another path of the set. one that
+					# failed again there was fed again, and joins the set at the batch's end; one whose lstat still fails stays unless its parent
+					# no longer lists it: a name the parent still lists that answers ENOENT is passed over by the comparison as gone, feeding
+					# nothing, but no comparison has read it
+					drop_compared(unread, monitor_path, scan_scopes(monitor_path, scan_folders) + [os.path.relpath(path, monitor_path) + '/' for path in scan_files])
 				if full_comparison:
 					backupEntries.clear()
 				elif not backupEntries and touched is None:
@@ -6987,6 +7010,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				unread.setdefault(os.path.dirname(path), set()).add(path)
 			backupEntries.clear()
 			scan_folders = []
+			scan_files = []
 			touched = None
 			full_comparison = False
 			# a batch whose events collapsed to no entry is backed up too, as what they touched can differ from the vault

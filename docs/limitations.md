@@ -2135,17 +2135,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   on the process's end instead of a poll, and not in a workaround here.
 - **Revisit when:** the round after 0.55.9: the fix at the source in multiCMD, measured first on the daemon's own copy walks.
 
-### A failed look at a file directly under the monitored folder makes the next batch compare the whole tree
-
-- **Kind:** deferred.
-- **What the operator sees:** a file or a link directly in the monitored folder whose lstat fails once (EIO, ESTALE, say) and
-  then answers makes the next batch a comparison of the whole tree, once for each such failure, because a file's own scope
-  is its folder, which for these is the root. On a network mount where that file keeps failing, one whole-tree walk for each
-  failure. A file in a deeper folder only has its own folder compared. The full walk finds what the file did; no result is wrong.
-- **Why:** the scope a comparison walks (`iter_scope_entries()`'s `scope_rel`) is a folder, so a single file cannot be compared
-  alone; a scope of one file is a new part.
-- **Revisit when:** the round after 0.55.9, or a mount that fails on one file at the top is seen.
-
 ### An entry whose extended attributes the vault refuses is copied again at each full comparison
 
 - **Kind:** deferred.
