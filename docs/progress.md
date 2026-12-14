@@ -187,8 +187,14 @@ Q66 (d), ccb1d22) done, each reviewed: approved, minor items deferred to the fin
 line first). The round was held from 2026-12-13 12:33 to 15:34 PST on chief's order (a host emergency outside this project; the live
 service ran through it unrestarted, no error). Tasks 11 (the check's "Fixed N differences" after the replay, 9ab8ea8) and 12 (the left-out
 entry split in five by case, the held-name stop and a held name's move to another refused name known limitations, Q67 (b), 2fdcab2) done,
-each reviewed: approved, minor items (wording and test strength, no behaviour finding) deferred to the final review. Task 13 (the watcher's
-take goes on after a folder refused for good, 347e4c6) built, in review. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+each reviewed: approved, minor items (wording and test strength, no behaviour finding) deferred to the final review. Tasks 13 (the
+watcher's take goes on after a folder refused for good, 347e4c6), 14 (a file whose look failed is compared alone at the next batch, not
+the whole tree, e9e965d), 15 (a copy missing some metadata no longer holds the matched time; files, FIFOs, sockets and devices get the
+folder's mark and one retry, Q69 (a), fcaabd7; its Step 0 run in the test VM first: cp 9.7 on a vault without ACLs says "preserving
+permissions for", a phrase already listed) and 16 (a folder whose place in the version is a file or a link loses its rows and is made
+again, Q74 withdrawn, 31c9f7e) done, each reviewed: approved, minor items deferred to the final review (a few low behaviour ones among
+them: a second retry after a cut batch or a moved marked file; a kept watcher top not cleared while nothing is unwatched). Task 17 (the
+mode and times after a refused attribute, cp 9.7's two lines) building. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
