@@ -1,6 +1,8 @@
 import contextlib
 import errno
+import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -864,6 +866,87 @@ class FakePool:
 		if err is not None:
 			raise OSError(err, os.strerror(err), os.path.join(mount_point, '.mergerfs'))
 		return list(self.pools[pool])
+
+
+class ThroughThePool(AssertionError):
+	'''A rename through the fake pool's view, which recording_renames() refuses to pass on.'''
+
+
+def recording_renames(monkeypatch, pool, disks, through=False, noted=None) -> tuple:
+	"""
+	os.rename recorded from now on, wrapping the function current here: (the renames on disks, those through the fake pool mounted at
+	pool), each as (source, dest) under its folder's real path. FakePool has no union: what is written through the pool lands in the
+	folder at pool alone, the pool's view. So a rename on a disk runs and is carried to the view, as a pool shows a place while any disk
+	holds a part of it: the destination's place is made in the view, an empty folder, when it is missing there; and once no disk holds
+	the source's place, the view's is renamed onto the destination's where that is an empty folder, its times kept, or else removed. A
+	rename through the pool runs when through is true; otherwise it would move the view alone and no disk's part, so it is recorded, not
+	passed on, and raises ThroughThePool. Any other rename runs, unrecorded. noted, a file, also gets each record appended as a JSON line
+	(renames_noted() reads them back): a run in a forked child, a crash run's retry, fills lists its test cannot see.
+	"""
+	real, on_disks, through_pool = os.rename, [], []
+	pool = os.path.realpath(pool)
+	def place(path):
+		path = os.fsdecode(path)
+		return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+	def rel_on_a_disk(path):
+		return next((os.path.relpath(path, disk) for disk in disks if path.startswith(disk + '/')), None)
+	def record(kind, records, at, to):
+		records.append((at, to))
+		if noted is not None:
+			# one JSON line a record: a name may hold a newline or bytes that are no UTF-8 (the crash batches'), which json escapes
+			with open(noted, 'a', encoding='ascii') as f:
+				f.write(json.dumps([kind, at, to]) + '\n')
+	def rename(source, dest, *args, **kwargs):
+		at, to = place(source), place(dest)
+		if any(path == pool or path.startswith(pool + '/') for path in (at, to)):
+			record('pool', through_pool, at, to)
+			if not through:
+				raise ThroughThePool(f'a rename through the pool: {at} -> {to}')
+			return real(source, dest, *args, **kwargs)
+		gone, made = rel_on_a_disk(at), rel_on_a_disk(to)
+		real(source, dest, *args, **kwargs)
+		if gone is None and made is None:
+			return
+		record('disk', on_disks, at, to)
+		if made is not None and not os.path.lexists(os.path.join(pool, made)):
+			os.mkdir(os.path.join(pool, made))
+		if gone is not None and os.path.lexists(os.path.join(pool, gone)) and not any(os.path.lexists(os.path.join(disk, gone)) for disk in disks):
+			view, onto = os.path.join(pool, gone), None if made is None else os.path.join(pool, made)
+			if onto is not None and os.path.isdir(onto) and not os.path.islink(onto) and not os.listdir(onto):
+				st = os.lstat(view)
+				real(view, onto)
+				os.utime(onto, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
+			elif os.path.isdir(view) and not os.path.islink(view):
+				shutil.rmtree(view)
+			else:
+				os.unlink(view)
+	monkeypatch.setattr(os, 'rename', rename)
+	return on_disks, through_pool
+
+
+def renames_noted(noted) -> tuple:
+	'''(the renames on the disks, those through the pool) that recording_renames(noted=noted) wrote to the file noted, in order; empty lists where it wrote nothing.'''
+	on_disks, through_pool = [], []
+	if os.path.exists(noted):
+		with open(noted, encoding='ascii') as f:
+			for line in f:
+				kind, at, to = json.loads(line)
+				(on_disks if kind == 'disk' else through_pool).append((at, to))
+	return on_disks, through_pool
+
+
+def skeleton_on_the_disks(skeleton, pool, held) -> None:
+	'''
+	The skeleton the fake pool's view holds at skeleton (in staging, where a cut hand-over left it) put on the disks' own staging, as a
+	real pool keeps each part on the disk it was made on: held is {disk: the top-level names whose links that disk's part holds}, each
+	link with the view's text, and each part with the view's times.
+	'''
+	rel, st = os.path.relpath(skeleton, pool), os.lstat(skeleton)
+	for disk, names in held.items():
+		os.makedirs(os.path.join(disk, rel))
+		for name in names:
+			os.symlink(os.readlink(os.path.join(skeleton, name)), os.path.join(disk, rel, name))
+		os.utime(os.path.join(disk, rel), ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
 
 
 def scripted_watch(monkeypatch, monitor:str, reads:list, flag=None, queue=None, watches:dict = None, irm=None, **watch_kwargs) -> tuple:

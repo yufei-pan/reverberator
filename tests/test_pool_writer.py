@@ -27,7 +27,7 @@ from tests import version_view_ground_truth as view_truth
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_batches import after_retries, backup_events, batch3_of, OPTIONS, past_inline, prepare, put_text, restore
 from tests.crash_child import in_child, kill_run, KillPoints, retry, run_do_backup
-from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_for_committed_count, wait_until, write_fstab, write_rule
+from tests.harness import committed_versions, create_job, event_entry, recording_renames, renames_noted, run_backup, seed_monitor, skeleton_on_the_disks, wait_for_committed_count, wait_until, write_fstab, write_rule
 from tests.scratch_images import LoopImage, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
 from tests.test_tree_writer import a_vault, V1, V2
@@ -260,9 +260,15 @@ def test_a_hand_over_on_a_pool_refuses_a_taken_name_with_nothing_changed(tmp_pat
 
 @pytest.mark.unit
 @pytest.mark.parametrize('failing_flush', [1, 2, 3, 4])
-def test_a_failed_flush_in_the_hand_over_is_a_cut_the_scan_finishes(plain_vault, fake_pool, failing_flush):
+def test_a_failed_flush_in_the_hand_over_is_a_cut_the_scan_finishes(plain_vault, fake_pool, failing_flush, tmp_path, monkeypatch):
+	# The batch's flushes: the prune's (V0, as Keep is 3), then the hand-over's three (before the tree's rename, after it, after the skeleton's).
+	# The second of the hand-over's (failing_flush 3) is a cut past the tree's rename: the tree under the new version's name, no list, and the
+	# skeleton in staging, which the retry's scan renames in on each disk that holds a part of it (spec section 10), never through the pool.
+	# FakePool's writes land in the pool's view alone, so the parts go on the disks' own staging, as a real pool keeps each on the disk it was made
+	# on, and the retry's renames on the disks are carried to the view (recording_renames(); the retry is a fork, so it notes them in a file).
+	# Cut before the tree's rename the skeleton is only removed, as staging's leftover: nothing to rename
 	job = plain_vault.job
-	fake_pool.add(job.vault, ['a', 'b'])
+	branches = fake_pool.add(job.vault, ['a', 'b'])
 	flushes = []
 	def failing(module):
 		def flush(job_vault, job_name):
@@ -271,8 +277,26 @@ def test_a_failed_flush_in_the_hand_over_is_a_cut_the_scan_finishes(plain_vault,
 		module.flush_vault_disks = flush
 	failed = kill_run(job, fault=failing, options=plain_vault.options)
 	assert 'failed a sync' in failed.error
+	staging = rv.staging_path(job.job_vault)
+	left = [name for name in os.listdir(staging) if name.startswith(rv.SKELETON_PREFIX)] if os.path.isdir(staging) else []
+	assert len(left) <= 1
+	version = left[0].removeprefix(rv.SKELETON_PREFIX) if left else None
+	past_the_tree = version is not None and any(version_number(name) == version_number(version) + 1 for name in os.listdir(job.job_vault))
+	assert past_the_tree == (failing_flush == 3), 'the hand-over cut after its tree rename is the third flush of the batch'
+	noted = str(tmp_path / 'renames')
+	if past_the_tree:
+		skeleton = os.path.join(staging, left[0])
+		names = sorted(os.listdir(skeleton))
+		skeleton_on_the_disks(skeleton, job.vault, {branches[0]: names[:1], branches[1]: names[1:]})
+		recording_renames(monkeypatch, job.vault, branches, through=True, noted=noted)
 	assert retry(job, options=plain_vault.options).committed is True
 	assert wrong_after_retry(plain_vault) == []
+	if past_the_tree:
+		on_disks, through = renames_noted(noted)
+		part, in_version = os.path.relpath(skeleton, job.vault), os.path.relpath(os.path.join(job.job_vault, version), job.vault)
+		assert on_disks == [(os.path.join(disk, part), os.path.join(disk, in_version)) for disk in branches]
+		# a retry that finishes a cut makes no hand-over, so no skeleton is renamed through the pool: the repair renames each part on its own disk
+		assert not [source for source, _ in through if os.path.basename(source).startswith(rv.SKELETON_PREFIX)]
 
 
 @pytest.mark.unit

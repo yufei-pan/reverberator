@@ -23,7 +23,7 @@ import pytest
 import reverberator as rv
 from tests.crash_batches import backup_events, put_text
 from tests.errseq import open_folders
-from tests.harness import committed_versions, create_job, mark_unchecked_by_hand, on_folder_open, run_backup, vault_unit, wait_for_committed_count, wait_until, write_fstab, write_rule
+from tests.harness import committed_versions, create_job, mark_unchecked_by_hand, on_folder_open, recording_renames, renames_noted, run_backup, skeleton_on_the_disks, vault_unit, wait_for_committed_count, wait_until, write_fstab, write_rule
 from tests.scratch_images import needs_mount, ScratchTmpfs
 from tests.test_pool_guards import record_text
 from tests import version_view_ground_truth as view_truth
@@ -2148,9 +2148,11 @@ def test_a_pool_branch_gone_as_a_skeleton_in_staging_is_judged_fails_the_scan_an
 	# with both versions exact
 	texts = {name: os.readlink(os.path.join(skeleton, name)) for name in names}
 	fake_pool.mount(branches[2])
-	on_disks, _ = recording_renames(monkeypatch, r_job.vault, branches, through=True)
+	on_disks, through = recording_renames(monkeypatch, r_job.vault, branches, through=True)
 	roll_forward(r_job)
 	assert on_disks == [(os.path.join(disk, part), os.path.join(disk, in_version)) for disk in held]
+	# a roll-forward makes no hand-over, so no skeleton is renamed through the pool: the repair renames each part on its own disk
+	assert not [source for source, _ in through if os.path.basename(source).startswith(rv.SKELETON_PREFIX)]
 	for disk, links in held.items():
 		assert sorted(os.listdir(os.path.join(disk, in_version))) == links
 		assert [os.readlink(os.path.join(disk, in_version, name)) for name in links] == [texts[name] for name in links]
@@ -2204,69 +2206,6 @@ def a_skeleton_cut_at_the_tree_rename(tmp_path, fake_pool) -> tuple:
 		os.makedirs(os.path.join(disk, part))
 		os.symlink(rv.forward_text(name, new), os.path.join(disk, part, name))
 	return job_vault, a, b
-
-
-class ThroughThePool(AssertionError):
-	'''A rename through the fake pool's view, which recording_renames() refuses to pass on.'''
-
-
-def recording_renames(monkeypatch, pool, disks, through=False) -> tuple:
-	"""
-	os.rename recorded from now on, wrapping the function current here: (the renames on disks, those through the fake pool mounted at
-	pool), each as (source, dest) under its folder's real path. FakePool has no union: what is written through the pool lands in the
-	folder at pool alone, the pool's view. So a rename on a disk runs and is carried to the view, as a pool shows a place while any disk
-	holds a part of it: the destination's place is made in the view, an empty folder, when it is missing there; and once no disk holds
-	the source's place, the view's is renamed onto the destination's where that is an empty folder, its times kept, or else removed. A
-	rename through the pool runs when through is true; otherwise it would move the view alone and no disk's part, so it is recorded, not
-	passed on, and raises ThroughThePool. Any other rename runs, unrecorded.
-	"""
-	real, on_disks, through_pool = os.rename, [], []
-	pool = os.path.realpath(pool)
-	def place(path):
-		path = os.fsdecode(path)
-		return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
-	def rel_on_a_disk(path):
-		return next((os.path.relpath(path, disk) for disk in disks if path.startswith(disk + '/')), None)
-	def rename(source, dest, *args, **kwargs):
-		at, to = place(source), place(dest)
-		if any(path == pool or path.startswith(pool + '/') for path in (at, to)):
-			through_pool.append((at, to))
-			if not through:
-				raise ThroughThePool(f'a rename through the pool: {at} -> {to}')
-			return real(source, dest, *args, **kwargs)
-		gone, made = rel_on_a_disk(at), rel_on_a_disk(to)
-		real(source, dest, *args, **kwargs)
-		if gone is None and made is None:
-			return
-		on_disks.append((at, to))
-		if made is not None and not os.path.lexists(os.path.join(pool, made)):
-			os.mkdir(os.path.join(pool, made))
-		if gone is not None and os.path.lexists(os.path.join(pool, gone)) and not any(os.path.lexists(os.path.join(disk, gone)) for disk in disks):
-			view, onto = os.path.join(pool, gone), None if made is None else os.path.join(pool, made)
-			if onto is not None and os.path.isdir(onto) and not os.path.islink(onto) and not os.listdir(onto):
-				st = os.lstat(view)
-				real(view, onto)
-				os.utime(onto, ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
-			elif os.path.isdir(view) and not os.path.islink(view):
-				shutil.rmtree(view)
-			else:
-				os.unlink(view)
-	monkeypatch.setattr(os, 'rename', rename)
-	return on_disks, through_pool
-
-
-def skeleton_on_the_disks(skeleton, pool, held) -> None:
-	'''
-	The skeleton the fake pool's view holds at skeleton (in staging, where a cut hand-over left it) put on the disks' own staging, as a
-	real pool keeps each part on the disk it was made on: held is {disk: the top-level names whose links that disk's part holds}, each
-	link with the view's text, and each part with the view's times.
-	'''
-	rel, st = os.path.relpath(skeleton, pool), os.lstat(skeleton)
-	for disk, names in held.items():
-		os.makedirs(os.path.join(disk, rel))
-		for name in names:
-			os.symlink(os.readlink(os.path.join(skeleton, name)), os.path.join(disk, rel, name))
-		os.utime(os.path.join(disk, rel), ns=(st.st_atime_ns, st.st_mtime_ns), follow_symlinks=False)
 
 
 @pytest.mark.unit
@@ -2377,6 +2316,34 @@ def test_after_a_cut_at_the_tree_rename_the_skeleton_goes_in_per_disk(tmp_path, 
 	assert os.path.isfile(os.path.join(a, new, 'g')) and os.path.isfile(os.path.join(b, new, 'd', 'f'))
 	# the tree's rename flushed before the skeleton's, then the skeleton's
 	assert flushes == [1, 1]
+
+
+@pytest.mark.unit
+def test_the_renames_a_forked_child_made_are_read_back_from_the_file_noted(tmp_path, monkeypatch):
+	# a crash run's retry is a forked child, whose lists recording_renames() fills out of the parent's sight: with noted, each record is also a
+	# line in a file. Names as the crash batches have them, one with a newline and one that is no UTF-8
+	root = os.path.realpath(tmp_path)
+	pool, disk, noted = os.path.join(root, 'pool'), os.path.join(root, 'disk'), os.path.join(root, 'renames')
+	over_the_pool = (os.path.join(pool, 'new\nline'), os.path.join(pool, os.fsdecode(b'bad\xff')))
+	on_the_disk = (os.path.join(disk, 'x'), os.path.join(disk, 'y'))
+	for folder in (pool, disk):
+		os.mkdir(folder)
+	for path in (over_the_pool[0], on_the_disk[0]):
+		os.mkdir(path)
+	on_disks, through = recording_renames(monkeypatch, pool, (disk,), through=True, noted=noted)
+	pid = os.fork()
+	if pid == 0:
+		code = 1
+		try:
+			os.rename(*over_the_pool)
+			os.rename(*on_the_disk)
+			code = 0
+		finally:
+			os._exit(code)
+	assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+	assert (on_disks, through) == ([], [])
+	assert renames_noted(noted) == ([on_the_disk], [over_the_pool])
+	assert renames_noted(noted + '.none') == ([], [])
 
 
 @pytest.mark.unit
