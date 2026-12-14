@@ -9328,12 +9328,22 @@ def remove_shadowed_links(previous:str) -> None:
 def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 	'''
 	A name of the tree that is a folder on one disk and something else on another, as an apply phase cut half way leaves a change of its kind. Neither kind can
-	be worked on through the pool, which would give a folder's mode to the file, whose inode an older version shares. It goes on every disk, and the comparison
+	be worked on through the pool, which would give a folder's mode to the file, whose inode an older version shares. It goes from every disk, and the comparison
 	copies it again. The records of a phase were on every disk before it began, so the previous version holds what was there; the walk leaves out what
 	that version forwards, as nothing changed there. The link is read through the pool, where a branch that is gone hides the links it holds: the read answers
 	"no such name", as for a name the previous version never had, and a name that version forwards would count as not forwarded, its copies on the other disks
-	version n's only ones. So the names to remove are collected first, and guard.require() runs before the first removal: PoolNotReady, with every copy as it was.
-	Off a pool there is nothing to do. Raises OSError or PoolNotReady.
+	version n's only ones. So each such name is collected first, once, by its place in the tree, and guard.require() runs before the first rename: PoolNotReady,
+	with every copy as it was.
+	Each leaves the tree by one rename through the pool, from its pool path, to a once_only_name() in the job vault's staging folder, made first through the
+	pool (a staging folder removed by hand fails no scan): mergerfs renames each disk's part to that name on its disk, and a rename changes no mode or owner (it
+	moves the inode's ctime). Every name is renamed before any is removed. Then each is removed on each disk under that name (remove_staged()), as
+	empty_staging() removes a leftover: mergerfs keeps a node for a folder removed behind it, and a rename through the pool onto that name, which the
+	roll-forward can make at the tree's name, can abort it (2.42.0, docs/deps.md), where a name that leaves through the pool leaves no node behind. A rename
+	that fails raises its OSError, which fails the scan, nothing removed: the names renamed before it stay in staging for the next scan's empty_staging(), and
+	the one it failed on stays in the tree, where a failure logged and passed over would leave it for the put-back to work on through the pool. A rename that
+	moves only some disks' parts leaves a name of one kind, which the repair after it works on as any other. A removal that fails is logged, naming both
+	paths (Cannot remove <staged>, what is left of <the tree's path>, for now: <cause>), and the next scan's empty_staging() removes what is left. Off a pool
+	there is nothing to do. Raises OSError or PoolNotReady.
 	'''
 	pooled, disks = vault_disks(tree)
 	if not pooled:
@@ -9354,12 +9364,23 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 			if folders == len(found):
 				pending.append(rel)
 			elif folders:
-				mixed.extend(entry.path for entry in found)
-	if mixed:
-		guard.require()
-		for path in mixed:
-			remove_entry(path)
-		forget_pool_cache(tree)
+				mixed.append(rel)
+	if not mixed:
+		return
+	guard.require()
+	job_vault = os.path.dirname(os.path.normpath(previous))
+	staging = staging_path(job_vault)
+	os.makedirs(staging, exist_ok=True)
+	staged = []
+	for rel in mixed:
+		path, name = os.path.join(tree, rel), once_only_name(staging)
+		os.rename(path, name)
+		staged.append((name, path))
+	for name, path in staged:
+		cause = remove_staged(name)
+		if cause is not None:
+			backuperTeeLogToTl(job_vault, f'Cannot remove {name}, what is left of {path}, for now: {cause}', error=True)
+	forget_pool_cache(tree)
 
 def put_back_forward_links(previous:str, tree:str, manifest:'VaultManifest', guard:PoolGuard) -> bool:
 	'''
@@ -9473,8 +9494,8 @@ def prepare_roll_forward(info:VaultInfo, manifest:'VaultManifest', guard:PoolGua
 	Whichever wrote a link, the vault's disks are flushed before the attempt goes on (flush_or_fail()). A
 	link whose text a power cut lost (f2fs can keep one when a checkpoint falls inside symlink(2)) is written again by the next scan,
 	whichever put-back judges its place (textless_link()), with a rewrite flushed here the same way. A name of the
-	tree left of two kinds
-	goes (remove_mixed_names()). Each real folder of the previous version gets its times back (give_back_folder_times()), and the
+	tree left of two kinds leaves through the pool, renamed once to a once_only_name() in staging, then goes on each disk under that name
+	(remove_mixed_names()); a rename that fails raises. Each real folder of the previous version gets its times back (give_back_folder_times()), and the
 	tree is made version n's again (put_back_recorded()): each name the batch recorded holds version n's entry, and, with the
 	manifest describing the previous version or off a pool whatever the manifest (spec section 6, item 3), what the batch made is
 	gone, so the comparison finds every change since version n,
@@ -9484,7 +9505,7 @@ def prepare_roll_forward(info:VaultInfo, manifest:'VaultManifest', guard:PoolGua
 	copies again each regular file of the monitored tree (roll_forward_entries()). Idempotent: a cut here repeats it. On a pool a
 	disk gone since the scan's whole read hides what it holds from every listing through the pool, so each act that trusts a listing
 	is checked (guard.require()) before it: the links of the two put-backs are judged first and checked before the first is
-	written, the removals of remove_mixed_names() and of put_back_recorded()'s pass 2 wait for it (R46, R45), and pass 1 of the put-back
+	written, the renames of remove_mixed_names() (its first act) and the removals of put_back_recorded()'s pass 2 wait for it (R46, R45), and pass 1 of the put-back
 	is checked before its first act. The times given back by give_back_folder_times() and pass 3's folder metadata are acts on what
 	a walk saw, which the next scan does again; the end of the repair is the last act, so that no list of what the batch recorded, nor
 	any of these, reaches a batch that reuses the scan unless every disk was there all along. remove_shadowed_links() reads each disk

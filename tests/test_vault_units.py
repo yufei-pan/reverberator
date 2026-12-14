@@ -1872,8 +1872,8 @@ def test_a_pool_branch_gone_while_a_mixed_name_is_checked_fails_the_scan_and_rem
 	# a name of the tree that is a folder on one disk and a file on another goes on every disk (remove_mixed_names()), unless version n forwards to
 	# it, which it reads through the pool: a branch that is gone takes the forward link it holds away, and that read answers "no such name", which
 	# reads as "not forwarded" (R46). Here the third of three branches holds the link of an unchanged name, whose copies on the two others are
-	# version n's only ones, and it goes between the disks' listing and that read. The scan checks the pool before the first removal: PoolNotReady,
-	# every copy in place. Fails on fd4d4e2: the copies on both disks are removed and the scan goes on
+	# version n's only ones, and it goes between the disks' listing and that read. The scan checks the pool before the first rename (round 0.56; the
+	# first removal before): PoolNotReady, every copy in place. Fails on fd4d4e2: the copies on both disks are removed and the scan goes on
 	branches = fake_pool.add(r_job.vault, ['a', 'b', 'c'])
 	for branch in branches:
 		os.makedirs(os.path.join(branch, r_job.job_name), exist_ok=True)
@@ -2370,6 +2370,162 @@ def test_a_stale_skeleton_beside_a_committed_version_is_left_for_empty_staging(t
 		manifest.close()
 	assert os.path.isdir(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + old)) and not os.path.lexists(os.path.join(job_vault, old)), 'the skeleton was renamed into the vacated name'
 	assert (snapshot_tree(a), snapshot_tree(b)) == disks
+
+
+@pytest.fixture
+def mixed_names(tmp_path, fake_pool):
+	"""
+	A cut batch's tree (SKELETON_NEW) on a fake pool of two disks, as an apply phase cut half way leaves a change of kind: 'r' and
+	'same/deep' each a file on disk a and a folder holding a file on disk b, names of two kinds, beside 'same', a folder on both (x on a, y
+	on b), which stays. The version before (SKELETON_OLD) is a plain folder holding nothing at either name, so neither is forwarded. The
+	pool's view (the job vault; FakePool has no union) shows the tree as a pool does, a name of two kinds by its first disk's kind, and
+	holds no staging folder. No trusted.* attribute is set. Returns ((previous, tree, guard), disk a, disk b): what remove_mixed_names()
+	takes, with a guard as the scan's, and the disks.
+	"""
+	old, new = SKELETON_OLD, SKELETON_NEW
+	job_vault = str(tmp_path / 'vault')
+	os.makedirs(os.path.join(job_vault, old))
+	a, b = fake_pool.add(job_vault, ['a', 'b'])
+	for disk, rels in ((a, ('r', 'same/x', 'same/deep')), (b, ('r/in', 'same/y', 'same/deep/in'))):
+		for rel in rels:
+			put_text(os.path.join(disk, new), rel, rel)
+	for rel in ('r', 'same/x', 'same/y', 'same/deep'):
+		put_text(os.path.join(job_vault, new), rel, rel)
+	return (os.path.join(job_vault, old), os.path.join(job_vault, new), rv.PoolGuard([job_vault], vault=job_vault)), a, b
+
+
+@pytest.mark.unit
+def test_a_name_of_two_kinds_is_renamed_once_then_removed_on_each_disk(mixed_names, monkeypatch):
+	# FAILS (read: per-disk shutil.rmtree/os.remove, no rename): each name of two kinds of mixed_names() (r, same/deep) leaves the tree by one
+	# rename through the pool, from its pool path to .reverberator_staging/<32 hex>, guard.require() before the first rename and every rename
+	# before any removal, then goes by one rm per disk naming only that disk's part; same/, a folder on both, stays. 0.55.9 removed each
+	# disk's part under its own name behind the pool, where mergerfs may keep a node of a name the roll-forward writes again (spec section
+	# 10). Moved here from tests/test_pool_cut.py (root-only: its vault's record is a trusted.* attribute) and rewritten. FakePool has no
+	# union, so a rename of <tree>/<rel> would move the view's entry alone: the recording os.rename carries it to each disk as mergerfs does,
+	# moving each disk's part into that disk's staging folder under the hex name (recording_renames()'s through 'disks'), and each stand-in
+	# (the rename, multiCMD.run_command's rm, guard.require()) is shown reached
+	(previous, tree, guard), a, b = mixed_names
+	job_vault = os.path.dirname(tree)
+	staging = rv.staging_path(job_vault)
+	on_disks, through = recording_renames(monkeypatch, job_vault, (a, b), through='disks')
+	# the renames recorded by then, at each check and each rm
+	required, removals = [], []
+	real_require, real_run = guard.require, rv.multiCMD.run_command
+	monkeypatch.setattr(guard, 'require', lambda: required.append(len(through)) or real_require())
+	def run(command, *args, **kwargs):
+		if list(command[:2]) == ['rm', '-rf']:
+			removals.append((len(through), list(command[2:])))
+		return real_run(command, *args, **kwargs)
+	monkeypatch.setattr(rv.multiCMD, 'run_command', run)
+	rv.remove_mixed_names(previous, tree, guard)
+	assert sorted(at for at, _ in through) == [os.path.join(tree, 'r'), os.path.join(tree, 'same', 'deep')], through
+	assert len({to for _, to in through}) == 2 and all(os.path.dirname(to) == staging and re.fullmatch('[0-9a-f]{32}', os.path.basename(to)) for _, to in through), through
+	assert required == [0] and on_disks == []
+	staged = [os.path.relpath(to, job_vault) for _, to in through]
+	assert sorted(paths for _, paths in removals) == sorted([os.path.join(disk, rel)] for disk in (a, b) for rel in staged)
+	assert {count for count, _ in removals} == {2}
+	for disk in (a, b):
+		assert not os.path.lexists(os.path.join(disk, SKELETON_NEW, 'r')) and not os.path.lexists(os.path.join(disk, SKELETON_NEW, 'same', 'deep'))
+		assert os.listdir(os.path.join(disk, rv.STAGING_NAME)) == []
+	assert read_bytes(os.path.join(a, SKELETON_NEW, 'same', 'x')) == b'same/x' and read_bytes(os.path.join(b, SKELETON_NEW, 'same', 'y')) == b'same/y'
+	# the view as a pool shows it: both names gone from the tree, staging empty, same/ as it was
+	assert sorted(os.listdir(tree)) == ['same'] and sorted(os.listdir(os.path.join(tree, 'same'))) == ['x', 'y'] and os.listdir(staging) == []
+
+
+@pytest.mark.unit
+def test_a_failing_removal_of_a_mixed_name_is_its_line(mixed_names, monkeypatch, capsys):
+	# FAILS: 0.55.9 removed each part behind the pool, with no rm and no line. A name of two kinds renamed into staging whose rm fails on disk
+	# a (a stand-in for multiCMD.run_command: its first rm on a answers an I/O error) is one line, as empty_staging() and prune_version() log
+	# theirs on a pool, naming both paths: Cannot remove <staged>, what is left of <the tree's path>, for now: <rm's words>. The repair goes
+	# on: the other name goes on both disks, the failed one's part on b too, and a's part stays in staging for the next scan's empty_staging()
+	(previous, tree, guard), a, b = mixed_names
+	job_vault = os.path.dirname(tree)
+	_, through = recording_renames(monkeypatch, job_vault, (a, b), through='disks')
+	class Failed:
+		returncode = 1
+		stderr = ['rm: cannot remove: I/O error']
+		stdout = []
+	failed = []
+	real_run = rv.multiCMD.run_command
+	def run(command, *args, **kwargs):
+		if list(command[:2]) == ['rm', '-rf'] and command[2].startswith(a + os.sep) and not failed:
+			failed.append(command[2])
+			return Failed()
+		return real_run(command, *args, **kwargs)
+	monkeypatch.setattr(rv.multiCMD, 'run_command', run)
+	capsys.readouterr()
+	rv.remove_mixed_names(previous, tree, guard)
+	lines = [line for line in capsys.readouterr().out.splitlines() if 'Cannot remove' in line]
+	assert len(lines) == 1 and len(failed) == 1, lines
+	[(at, staged)] = [(at, to) for at, to in through if os.path.join(a, os.path.relpath(to, job_vault)) == failed[0]]
+	assert lines[0].endswith(f'Cannot remove {staged}, what is left of {at}, for now: rm: cannot remove: I/O error'), lines
+	assert os.path.isfile(failed[0]) and os.listdir(os.path.join(a, rv.STAGING_NAME)) == [os.path.basename(staged)]
+	assert os.listdir(os.path.join(b, rv.STAGING_NAME)) == []
+	for disk in (a, b):
+		assert not os.path.lexists(os.path.join(disk, SKELETON_NEW, 'r')) and not os.path.lexists(os.path.join(disk, SKELETON_NEW, 'same', 'deep'))
+
+
+@pytest.mark.unit
+def test_a_failing_rename_of_a_mixed_name_fails_the_scan(r_job, fake_pool, monkeypatch, capsys):
+	# FAILS: 0.55.9 made no rename: it removed each disk's part and the scan went on (DID NOT RAISE). A cut R vault on a fake pool of two
+	# disks, scanned through get_vault_info() as test_a_pool_branch_gone_while_a_mixed_name_is_checked_fails_the_scan_and_removes_no_copy
+	# scans it, its tree holding two names of two kinds on the disks (d/m1, d/m2: a file on a, a folder on b). The first rename through the
+	# pool is done (carried to each disk), the second answers EXDEV (as a pool set to keep paths can, spec section 10's VM step). The rename
+	# raises: read_job_vault_r()'s wrapper around prepare_roll_forward() fails the scan with its line (cannot make the tree ... ready for its
+	# roll-forward), nothing is removed after it (the first's parts stay in each disk's staging for the next scan's empty_staging(), the
+	# second's in the tree), and no 'Cannot remove' line: a log-and-go-on would leave a name of two kinds in the tree for the put-back to
+	# work on through the pool
+	branches = pool_vault(r_job, fake_pool)
+	base(r_job)
+	put_text(r_job.monitor, 'd/inner.txt', 'i1')
+	cut_before_the_commit(r_job, [(False, 'modify', 'd/inner.txt', None)], monkeypatch)
+	tree = tree_of(r_job)
+	a, b = (os.path.join(branch, r_job.job_name) for branch in branches)
+	for rel in ('d/m1', 'd/m2'):
+		put_text(os.path.join(a, os.path.basename(tree)), rel, rel)
+		put_text(os.path.join(b, os.path.basename(tree)), f'{rel}/in', 'in')
+	_, through = recording_renames(monkeypatch, r_job.vault, branches, through='disks')
+	real_rename, tried = os.rename, []
+	def rename(source, dest, *args, **kwargs):
+		if os.fsdecode(source).startswith(tree + os.sep):
+			tried.append(os.fsdecode(source))
+			if len(tried) == 2:
+				raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), source, None, dest)
+		return real_rename(source, dest, *args, **kwargs)
+	monkeypatch.setattr(os, 'rename', rename)
+	capsys.readouterr()
+	with pytest.raises(rv.VaultScanError) as failed:
+		rv.get_vault_info(r_job.job_vault)
+	assert failed.value.reason.startswith(f'cannot make the tree {tree} ready for its roll-forward: [Errno {errno.EXDEV}]'), failed.value.reason
+	# the scan's other renames through the pool (a leftover in staging, which empty_staging() renames first) are not the repair's
+	mixed = [(at, to) for at, to in through if at.startswith(tree + os.sep)]
+	assert sorted(tried) == [os.path.join(tree, 'd', 'm1'), os.path.join(tree, 'd', 'm2')] and [at for at, _ in mixed] == tried[:1]
+	moved, kept = os.path.relpath(tried[0], tree), os.path.relpath(tried[1], tree)
+	staged = os.path.relpath(mixed[0][1], r_job.job_vault)
+	assert read_bytes(os.path.join(a, staged)) == moved.encode() and read_bytes(os.path.join(b, staged, 'in')) == b'in'
+	assert read_bytes(os.path.join(a, os.path.basename(tree), kept)) == kept.encode() and read_bytes(os.path.join(b, os.path.basename(tree), kept, 'in')) == b'in'
+	assert [line for line in capsys.readouterr().out.splitlines() if 'Cannot remove' in line] == []
+
+
+@pytest.mark.unit
+def test_a_staging_folder_removed_by_hand_is_made_again_first(mixed_names, monkeypatch):
+	# FAILS: 0.55.9 renamed nothing (and read no staging folder), so no rename is recorded. With the job vault's staging folder not there,
+	# through the pool or on a disk (removed by hand: mixed_names() makes none), the repair makes it through the pool before its first rename
+	# (os.makedirs(), as prune_version() does), so the rename into it fails no scan: a recording os.rename, over recording_renames()'s, looks
+	# whether the staging folder stands at each call
+	(previous, tree, guard), a, b = mixed_names
+	job_vault = os.path.dirname(tree)
+	staging = rv.staging_path(job_vault)
+	assert not any(os.path.lexists(os.path.join(place, rv.STAGING_NAME)) for place in (job_vault, a, b))
+	_, through = recording_renames(monkeypatch, job_vault, (a, b), through='disks')
+	real_rename, standing = os.rename, []
+	def rename(source, dest, *args, **kwargs):
+		standing.append(os.path.isdir(staging))
+		return real_rename(source, dest, *args, **kwargs)
+	monkeypatch.setattr(os, 'rename', rename)
+	rv.remove_mixed_names(previous, tree, guard)
+	assert standing == [True, True] and len(through) == 2
+	assert os.listdir(staging) == []
 
 
 @pytest.mark.unit

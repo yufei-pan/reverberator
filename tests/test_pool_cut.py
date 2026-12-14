@@ -351,23 +351,6 @@ def test_a_missing_row_under_a_real_folder_gets_its_link_back(tmp_path, fake_poo
 
 
 @pytest.mark.unit
-def test_a_name_of_two_kinds_in_the_tree_goes_on_every_disk(split_vault):
-	job_vault, newest, a, b = split_vault
-	tree = os.path.join(job_vault, V2)
-	on_disk(a, f'{V2}/r')
-	on_disk(b, f'{V2}/r/in')
-	# one kind on each disk stands, and so does a folder on both
-	on_disk(a, f'{V2}/same/x')
-	on_disk(b, f'{V2}/same/y')
-	on_disk(a, f'{V2}/same/deep')
-	on_disk(b, f'{V2}/same/deep/in')
-	rv.remove_mixed_names(newest, tree, rv.PoolGuard([job_vault]))
-	assert not os.path.lexists(os.path.join(a, V2, 'r')) and not os.path.lexists(os.path.join(b, V2, 'r'))
-	assert os.path.isfile(os.path.join(a, V2, 'same/x')) and os.path.isfile(os.path.join(b, V2, 'same/y'))
-	assert not os.path.lexists(os.path.join(a, V2, 'same/deep')) and not os.path.lexists(os.path.join(b, V2, 'same/deep'))
-
-
-@pytest.mark.unit
 def test_a_name_the_previous_version_forwards_to_is_left_alone(tmp_path, fake_pool):
 	# it never changed in this batch, so what it holds is the only copy of it: whatever a disk shows, nothing goes on inference
 	job_vault, newest = a_vault(str(tmp_path), {'d/f': 'x'})

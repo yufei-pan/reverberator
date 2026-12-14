@@ -114,7 +114,21 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   (`finish_skeleton_rename()`), as the part of the tree a cut left under the old name gets the new one on its disk
   (`finish_tree_rename()`): 0.55.9 renamed the skeleton through the pool where the name showed free, which after the tree's
   repair is a rename onto a name a disk's rename has just vacated, the abort's shape once the kernel had looked into the
-  version (spec §10; whether 2.42.0 aborts there is the test VM's to show, by a sweep of that cut with an outside look).
+  version (spec §10; whether 2.42.0 aborts there is the test VM's to show, by a sweep of that cut with an outside look). From
+  round 0.56 too, a name of the cut tree that is a folder on one disk and something else on another leaves the tree as a
+  leftover leaves staging (`remove_mixed_names()`): one rename through the pool to a name used once in staging, then the
+  removal on each disk, where 0.55.9 removed each disk's part under its own name behind the pool, a name the roll-forward
+  can write again through the pool. It rests on mergerfs's rename taking every disk's part from the name, as the prune's
+  rename does: each disk holding a part renames it, and on success a disk that failed to has its part removed (a rename's two
+  removals: the bullet above on read-only disks, which keep their part, as the scan's guard checks before the rename). Run on
+  2.42.0 over two f2fs disks in the test VM (2026-12-13, round 0.56): a folder holding a file on one disk and a file on the
+  other, renamed through the pool to a 32-hex name in staging (made through the pool first, or there on both disks, or on
+  one), moved both parts and answered done under `category.create=pfrd` and `ff`, and under `epmfs` and `mfs` with
+  `ignorepponrename=true`. Under a rename that keeps paths (`epmfs` with `ignorepponrename` false, or `func.rename=epmfs`)
+  it did not always: mergerfs moved one kind
+  alone and answered done, or removed the other part, or answered EXDEV; the job vault's wait holds the job on such a pool
+  (`vault_pool_keeps_paths()`), so the repair meets it only where a pool is set so during a backup, after its wait. A
+  rename that fails fails the scan, which the next attempt makes again.
 - Without the forget command (a mergerfs before it), a power cut can leave a wrong folder time (docs/limitations.md, "A mergerfs
   with no forget command"); during an `rm -rf` through it, an lstat in that folder can answer EBADF ("mergerfs answers EBADF to a
   lstat during an rm").

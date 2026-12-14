@@ -880,8 +880,9 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None) -> tu
 	holds a part of it: the destination's place is made in the view, an empty folder, when it is missing there; and once no disk holds
 	the source's place, the view's is renamed onto the destination's where that is an empty folder, its times kept, or else removed. A
 	rename through the pool runs when through is true; otherwise it would move the view alone and no disk's part, so it is recorded, not
-	passed on, and raises ThroughThePool. Any other rename runs, unrecorded. noted, a file, also gets each record appended as a JSON line
-	(renames_noted() reads them back): a run in a forked child, a crash run's retry, fills lists its test cannot see.
+	passed on, and raises ThroughThePool. With through 'disks' it is carried as mergerfs makes a rename that keeps no path (each disk
+	holding a part of the source renames it, carried()). Any other rename runs, unrecorded. noted, a file, also gets each record appended
+	as a JSON line (renames_noted() reads them back): a run in a forked child, a crash run's retry, fills lists its test cannot see.
 	"""
 	real, on_disks, through_pool = os.rename, [], []
 	pool = os.path.realpath(pool)
@@ -890,6 +891,23 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None) -> tu
 		return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
 	def rel_on_a_disk(path):
 		return next((os.path.relpath(path, disk) for disk in disks if path.startswith(disk + '/')), None)
+	def carried(at, to):
+		'''
+		The rename through the pool of at onto to, as mergerfs makes one that keeps no path (its rename on every disk holding the source,
+		the destination's folder made on a disk that lacks it): each disk's part of at is renamed to the destination's place on that disk,
+		and the view's entry at at, what was written through the pool, onto to; with neither, ENOENT. The moves on the disks are the pool's,
+		not recorded.
+		'''
+		gone, made = os.path.relpath(at, pool), os.path.relpath(to, pool)
+		parts = [disk for disk in disks if os.path.lexists(os.path.join(disk, gone))]
+		if not parts and not os.path.lexists(at):
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), at)
+		for disk in parts:
+			os.makedirs(os.path.dirname(os.path.join(disk, made)), exist_ok=True)
+			real(os.path.join(disk, gone), os.path.join(disk, made))
+		if os.path.lexists(at):
+			os.makedirs(os.path.dirname(to), exist_ok=True)
+			real(at, to)
 	def record(kind, records, at, to):
 		records.append((at, to))
 		if noted is not None:
@@ -900,6 +918,8 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None) -> tu
 		at, to = place(source), place(dest)
 		if any(path == pool or path.startswith(pool + '/') for path in (at, to)):
 			record('pool', through_pool, at, to)
+			if through == 'disks':
+				return carried(at, to)
 			if not through:
 				raise ThroughThePool(f'a rename through the pool: {at} -> {to}')
 			return real(source, dest, *args, **kwargs)

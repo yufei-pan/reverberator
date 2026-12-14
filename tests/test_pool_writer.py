@@ -2510,6 +2510,73 @@ def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_ren
 		assert staging_left_on_disks(staging, pool.vault, pool.branches) == {} and forgets == []
 
 
+# version names the rules of a link go by (vault_version_number() reads their numbers), for remove_mixed_names()'s own calls
+MIXED_PREVIOUS, MIXED_TREE = 'V1--2026-01-01_00-00-00_-0800', 'V2--2026-01-02_00-00-00_-0800'
+
+
+def part_on_disk(path):
+	'''What a disk holds at path: a folder's files with their texts ({name: text}), or a file's text.'''
+	if os.path.isdir(path) and not os.path.islink(path):
+		return {name: part_on_disk(os.path.join(path, name)) for name in os.listdir(path)}
+	with open(path) as f:
+		return f.read()
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_real_mixed_name_is_renamed_through_the_pool_then_removed(monkeypatch):
+	# FAILS: 0.55.9 makes no rename (it removed each disk's part under its own name, behind the pool). On a real mergerfs pool of two f2fs
+	# disks under the pool tests' options (category.create=pfrd), a cut batch's tree holds sub/X, a folder holding a file on disk a and a file
+	# on disk b, made on the disks, beside same/, a folder on both; the version before holds nothing there, and there is no staging folder.
+	# sub/X is looked at through the pool first, as an outside look (ls) makes one. remove_mixed_names() makes one os.rename through the pool
+	# (recorded, passed on), from sub/X's pool path to .reverberator_staging/<32 hex>; at its first rm both parts are under that name, each on
+	# its own disk (a's the folder with its file, b's the file), and each disk's rm names its own part alone; then both are gone, from each
+	# disk and through the pool, sub/, same/ and the version before as they were, staging empty through the pool and on each disk, no
+	# 'Cannot remove' line, and the pool still answers (mergerfs did not abort). Task 20's Step 0 ran the rename alone on 2.42.0 (pfrd, ff,
+	# and epmfs and mfs with ignorepponrename true): both parts moved, the call done. Root and mergerfs only: the VM gate runs it
+	with exdev_pool() as pool:
+		disks = [os.path.realpath(branch) for branch in pool.branches]
+		a, b = (os.path.join(disk, 'job') for disk in disks)
+		job_vault = os.path.join(pool.vault, 'job')
+		previous, tree = os.path.join(job_vault, MIXED_PREVIOUS), os.path.join(job_vault, MIXED_TREE)
+		os.makedirs(os.path.join(a, MIXED_PREVIOUS))
+		for disk, rel, text in ((a, 'sub/X/f', 'in-a'), (b, 'sub/X', 'file-b'), (a, 'same/x', 'x'), (b, 'same/y', 'y')):
+			put_text(os.path.join(disk, MIXED_TREE), rel, text)
+		kept = [snapshot_tree(os.path.join(a, MIXED_PREVIOUS))] + [snapshot_tree(os.path.join(disk, MIXED_TREE, 'same')) for disk in (a, b)]
+		for rel in ('sub', 'sub/X', 'sub/X/f'):
+			with contextlib.suppress(OSError):
+				os.lstat(os.path.join(tree, rel))
+		on_disks, through = recording_renames(monkeypatch, pool.vault, disks, through=True)
+		lines = logged(monkeypatch)
+		rms, at_first_rm, lock = [], [], threading.Lock()
+		real_run = rv.multiCMD.run_command
+		def run(command, *args, **kwargs):
+			if list(command[:2]) == ['rm', '-rf']:
+				# the disks' rms run side by side: the first looks at both parts before either goes
+				with lock:
+					if not at_first_rm and through:
+						staged = os.path.relpath(through[0][1], os.path.realpath(job_vault))
+						at_first_rm.append((part_on_disk(os.path.join(a, staged)), part_on_disk(os.path.join(b, staged))))
+					rms.append([os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path)) for path in command[2:]])
+			return real_run(command, *args, **kwargs)
+		monkeypatch.setattr(rv.multiCMD, 'run_command', run)
+		# a guard 0.55.9's PoolGuard takes too (it has no vault=), as the VM gate runs this there first
+		rv.remove_mixed_names(previous, tree, rv.PoolGuard([job_vault]))
+		assert [at for at, _ in through] == [os.path.join(os.path.realpath(tree), 'sub', 'X')], through
+		[(_, to)] = through
+		assert os.path.dirname(to) == os.path.realpath(rv.staging_path(job_vault)) and re.fullmatch('[0-9a-f]{32}', os.path.basename(to)), through
+		assert on_disks == [] and at_first_rm == [({'f': 'in-a'}, 'file-b')], at_first_rm
+		staged = os.path.relpath(to, os.path.realpath(job_vault))
+		assert sorted(rms) == sorted([os.path.join(disk, staged)] for disk in (a, b)), rms
+		assert not os.path.lexists(os.path.join(tree, 'sub', 'X')) and not any(os.path.lexists(os.path.join(disk, MIXED_TREE, 'sub', 'X')) for disk in (a, b))
+		assert os.listdir(os.path.join(tree, 'sub')) == [] and sorted(os.listdir(os.path.join(tree, 'same'))) == ['x', 'y']
+		assert [snapshot_tree(os.path.join(a, MIXED_PREVIOUS))] + [snapshot_tree(os.path.join(disk, MIXED_TREE, 'same')) for disk in (a, b)] == kept
+		staging = rv.staging_path(job_vault)
+		assert os.listdir(staging) == [] and staging_left_on_disks(staging, pool.vault, pool.branches) == {}
+		assert all(set(os.listdir(disk)) <= {MIXED_PREVIOUS, MIXED_TREE, rv.STAGING_NAME} for disk in (a, b))
+		assert [line for line in lines if 'Cannot remove' in line] == []
+
+
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_batch_deleting_a_deep_folder_of_the_newest_version_just_looked_at_commits_on_a_pool(monkeypatch):
