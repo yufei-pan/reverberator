@@ -203,7 +203,7 @@ cut tree renamed once through the pool, then removed on each disk, 35dad8c; its 
 2.42.0 moves both parts wherever its rename keeps no paths, a pool the job vault's wait already keeps the scan off) and 21 (the
 docs-only sections: two entries closed as not issues, a daemon not run as root a known limitation, Q68 (a), 10a1dd9; its review found
 the way out's order wrong and a step unrun, fixed in be579f4) done, each reviewed: approved. Task 22 (a mergerfs reproducer) runs in
-Task 24's VM window. Task 23 (multiCMD 1.80, Q80 (a)) building; Task 24's runbook written. Q75, Q77 and Q80 decided by chief (2026-12-13:
+Task 24's VM window. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: approved, minor items deferred to the final review (Q81 below from its review). Task 24 (the VM session) running. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 and Q79 with the user. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
@@ -442,6 +442,15 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   code. Narrows nothing the user asked for ("Support pools with a limitation", 2026-11-04). Holds only that finding; no vault of the
   user's is on a pool. Chief, 2026-12-13: put to the user (the options change what gets built), not decided by chief; no further
   code round on its part until their answer.
+- **Q81. multiCMD 1.80 starts every command through an extra Python interpreter before Python 3.11** (round 0.56's Task 23 review,
+  2026-12-13, read from multiCMD 1.80's source, not run): to put a command in its own process group on a Python without Popen's
+  `process_group` (3.11+), 1.80 runs `[sys.executable, '-I', '-S', '-c', <join a group, then exec>, ...]`, so on Python 3.9 or 3.10
+  every `cp`, `rm` or `df` the daemon runs pays an interpreter start (several milliseconds; not measured), the slowdown the user ruled
+  out for short commands ("2ms to 100ms for short commands is not acceptable", 2026-12-09). The live service and the tests run Python
+  3.13, where nothing changes; pyproject.toml says `requires-python = ">=3.9"`. (a) Recommended: raise `requires-python` to ">=3.11"
+  (an API change, with its lessons entry; no supported setup is slowed). (b) A known limitation and a README line for Python 3.9 and
+  3.10. Either way docs/deps.md gains the quirk. Narrows nothing the user asked for on 3.11+; on 3.9/3.10 (b) would go against their
+  condition. Holds only the final review's fix wave.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
