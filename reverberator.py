@@ -877,11 +877,14 @@ class LockedLogger:
 	waiting it writes without it), so one call's record in the log file and its line on the output are made together, with
 	no other thread's log call between them.
 
-	tee-logger 6.44 (pyproject's least) makes each line whole by itself, as its source reads (no kept run tests it
-	without the lock): printWithColor() prints the line with its break in one write, and the log file's handler appends each record
-	whole under its own lock. So the lock no longer serves the whole line; it still gives the pairing above (and is
-	re-entrant, so the SIGTERM handler's log call does not wait on it: no service the lock gives, only how it avoids blocking its own
-	handler).
+	tee-logger 6.44 (pyproject's least) prints the line with its break in one write (printWithColor()), and the log file's handler
+	appends each record whole under its own lock, as its source reads. The lock stays all the same (weighed in round 0.56, reasoned,
+	not run): the output can be a pipe, and a write of more than PIPE_BUF (4,096 bytes) into a full pipe is not atomic, while a line
+	of the daemon's reaches LOG_LINE_LIMIT (16,384 bytes), so without the lock another thread's marker (FAILED, NOT BACKED UP) could
+	land inside such a line, where the log alerts never see it. An output that stops reading (a stuck journal) then stalls every log
+	call behind the one blocked on it, which is no issue of the lock's: it stalls every program that logs there. Revisit when the
+	daemon runs on a free-threaded Python, as this was weighed on the standard build. The lock is re-entrant, so the SIGTERM
+	handler's log call does not wait on it: no service the lock gives, only how it avoids blocking its own handler.
 	A missing method raises AttributeError, so getattr(tl, name, fallback) still falls back.
 	This wrapper is one more stack frame, so a caller depth of 0 or more is passed on one deeper.
 	'''
@@ -6135,8 +6138,13 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 	deletes alone off a pool, has none to cover the rename, and a power cut could keep the old file, which counts with the vault database lost too. Raises JobFailure, naming the
 	file and the error, when it cannot be written, or its folder cannot be synced after the rename (said so: "cannot sync the folder
 	of ..."): the commit does not go on past a file that says another set. The folder's flush asks the pool's own check, whose PoolNotReady passes as it is, with the pool's text. Either way the rename
-	stands, and the next attempt finds the file holding the set and does not flush it again (docs/limitations.md, "A flush not
-	redone").
+	stands, and the next attempt finds the file holding the set and does not flush it again, which is no issue (round 0.56), for four
+	reasons: (1) a later step writes the folder out anyway (on a pool every hand-over syncs each disk three times; off a pool the next
+	commit that placed a copy), and the old file counts only with the vault database lost too; (2) a flush that failed on the pool's
+	problem still synced each disk fsync_vault_folder() reached, and one it could not reach was unmounted, or lazily unmounted while in
+	use; (3) after an I/O error a flush again proves nothing, as Linux reports a writeback error once; (4) a write a power cut lost is
+	redone with no mark: the next commit finds the old set and writes the file again. A mark of a flush owed would be state kept for
+	this alone, and a flush at every commit would cost an f2fs checkpoint per backup.
 	'''
 	try:
 		if read_inner_mounts_file(job_vault) == rels:

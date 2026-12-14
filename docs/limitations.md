@@ -1609,27 +1609,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** restores into an NFS folder are run side by side.
 - **Approved:** 2026-11-15, "Known limitation (Recommended)", the user's pick (through chief).
 
-### A flush not redone
-
-- **Kind:** deferred.
-- **What the operator sees:** two flushes of the job vault's folder are not done again by the next attempt when they
-  fail, as the write they were to make durable stands and the next attempt finds it done: the one after the job vault's
-  file of inner mount points is written (the next commit finds the file holding the set and leaves it), and the one after
-  a version's change list is placed (a warning: the version is committed, and the next attempt, finding it so, does not
-  flush it again). Round 0.56 removed the other two with the 0.54 code: the 0.54 scan's after it undid a commit cut off
-  before its list was placed, and the one after the 0.54 prune's secret was made. Such a flush fails on an I/O error, or on a vault on
-  a mergerfs pool when the pool's own check, which the flush asks first, finds any problem (a disk out of its list, mounted
-  or not, a listed disk not mounted or failed, the pool mounted again during the step), but for the second, which raises
-  that problem only for a disk it could not flush. The first fails its attempt with the error or the pool's text, and the
-  second warns, so each is said; but a power cut soon after, within a disk's writeback or checkpoint interval, can bring
-  back the old set of inner mount points (which counts only with the vault database lost too), or hide the new version
-  until the next start ("A power cut right after a backup hides its version until the next start"). Reasoned from the code, not run.
-- **Why:** none is a line to fix: each needs the flush redone where the next attempt finds the write standing, by state
-  kept or a flush at every pass. The same as 0.55.8, which did not redo them either; round 0.55.9 made the flush ask the
-  pool's own check (spec section 3), which names a disk out where 0.55.8 passed over it.
-- **Revisit when:** the round after 0.55.9: each of the two writes keeps its flush owed until one succeeds, or the
-  step that finds the write standing flushes the folder once more.
-
 ### A disk that joins a pool or is mounted under one, and goes again during a restore, is not seen
 
 - **Kind:** known limitation.
@@ -2091,29 +2070,34 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 ### A daemon not run as root cannot search its own vault copy of a folder of mode 0644 or 000
 
-- **Kind:** deferred.
-- **What the operator sees:** where a vault's rows have no record yet (a database listed again from the tree after it was
-  lost), `tree_totals()` looks at each such file in the newest version to count its bytes, and catches only a missing name
-  (`FileNotFoundError`, `NotADirectoryError`). The version keeps a monitored folder's mode, so a copy of a folder of mode 0644
-  or 000 cannot be searched by a daemon that is not root: its lstat answers EACCES, which is not caught, and the attempt
-  fails with that error while such a row has no record. The live service runs as root, which searches any folder. Read from
-  the code, not run as another user.
-- **Why:** older than 0.55.9 and outside what the round changes; the guard is one more errno in a tuple, but a size count that
-  leaves a file out silently would be a wrong size, so the error needs a decision (fail with the folder named, or count the
-  rows' own sizes).
-- **Revisit when:** the round after 0.55.9, or a daemon is run as another user.
-
-### A folder's history lists a moved-in file's attribute change as a raw row
-
-- **Kind:** deferred.
-- **What the operator sees:** `history --files` of a folder that a file was moved into in the same batch as its chmod (`mv e d;
-  chmod d/f`) lists the file's row as `attributes changed`, with its count in the version's line (`1 attributes changed`),
-  while the file's own `history` reads that row as the move from `e/f` (round 0.55.9's rule in `held_event()`, for a file's
-  own history and a folder's own row). A folder's listing is the version's change list read as it is.
-- **Why:** extending the rule to each row below a folder asks the move's source of every such row, a look in the listing
-  that costs for each row of a large folder's version; the rows are true, as the attributes did change.
-- **Revisit when:** the round after 0.55.9, with a cheap way to ask a row's move, or someone reads a folder's listing of such a
-  version.
+- **Kind:** known limitation.
+- **What the operator sees:** run reverberator as root, as its service unit does; run as another user, it warns at its
+  start (`reverberator is not run as root, ... file permissions can cause errors`). A version keeps a monitored folder's
+  mode, so such a daemon cannot search its own copy of a folder made 0644 or 000, and the job's backups then stop, failing
+  at every attempt, even after the folder is opened again; no lost vault database is needed (run in the test container as
+  a user other than root, 2026-12-09, and pinned by two tests run so):
+  - A folder made 0644 while the daemon was down (`chmod 644 d`; made while it runs, the backup of that event went on in
+    the probe): the start's full comparison cannot look at d's files and keeps their copies (an UNREADABLE line each),
+    gives the version's copy of d mode 0644, and fails the attempt with a traceback (`FAILED: PermissionError: [Errno 13]
+    Permission denied: '<version folder>/d/<file>'`: the version's size count looks at those copies). Every attempt after
+    it fails with `FAILED: cannot make the tree <version folder> ready for its roll-forward: [Errno 13] Permission denied:
+    ...`, d opened again (`chmod 755 d`) or not.
+  - A folder made 000 while the daemon runs: the backup of that change makes a version holding d at 000. Once d is opened
+    again, every attempt fails with `FAILED: cannot look at <version folder>/d in the version: [Errno 13] Permission
+    denied: ...; the next attempt goes on with it`. A prune of such a version fails alike (reasoned from the code, not run).
+  - **Way out**, run in the test VM from the 0644 state (2026-12-09): one attempt run as root commits (that version's copy
+    of d keeps mode 0644). A daemon that stays another user goes on once the monitored d is opened again and its copy in
+    the version folder the FAILED line names is searchable by its owner (`chmod u+x <version folder>/d`); either step
+    alone does not. From the 000 state the same is reasoned from the code, not run (root reads the copy; as another user
+    it needs `chmod u+rx`). A daemon run as another user again can meet it again.
+- **Why:** a daemon that is not root working inside copies that shut out their owner would touch every look and write
+  inside a version (the size count, record reads, the roll-forward's preparation, unfolds, links, copies and prunes), each
+  opening the copy's mode and putting it back, with the scan repairing a mode a cut left open: a design round for a mode the
+  service does not run in. The fix planned before (the size count failing with the folder named, or counting the rows' own
+  sizes) unsticks nothing: the next attempt fails at the roll-forward's preparation or at an unfold whatever the size count
+  does.
+- **Revisit when:** reverberator is to run as a user other than root.
+- **Approved:** chief's decision, 2026-12-09 (Q68 (a)), reversed by "a design round for a daemon not run as root".
 
 ### multiCMD polls a running command about 600 times a second
 

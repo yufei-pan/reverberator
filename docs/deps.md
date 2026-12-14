@@ -217,10 +217,14 @@ until `main()` makes the daemon's, writes no file.
   the kernel had not written yet).
 - `info()` and `error()` write to the log file only; the `tee` methods also print, unless `--quiet`. A line the journal,
   and an alert reading it, must see goes through a `tee` method.
-- It prints a line with its line break in one write (6.44's `printWithColor()`), so lines from two threads do not meet
-  mid-line, and its log file's handler appends each record whole under the handler's own lock (both read from 6.44's
-  source; no run tests the output without the lock); `LockedLogger` holds one lock around every call all the same, which
-  keeps one call's file record and its line together.
+- It prints a line with its line break in one write (6.44's `printWithColor()`), and its log file's handler appends each
+  record whole under the handler's own lock (both read from 6.44's source). One write is not always one whole line: into a
+  full pipe a write of more than 4,096 bytes (`PIPE_BUF`) is not atomic, and the daemon's lines reach 16,384 bytes, so
+  without a lock another thread's marker (FAILED, NOT BACKED UP) could land inside such a line, where the log alerts never
+  see it. So `LockedLogger` holds one lock around every call (weighed and kept in round 0.56; reasoned, not run), which also
+  keeps one call's file record and its line together. An output that stops reading (a stuck journal) then stalls every
+  call behind the one blocked on it, as it stalls every program that logs there. Revisit when the daemon runs on a
+  free-threaded Python, as this was weighed on the standard build.
 - Day folders older than `deleteLogAfterYears` are deleted at the start and after each midnight, by a thread of its own
   that is not a daemon thread (the interpreter's exit waits for it); compressing old ones is off (0).
 - A log folder it cannot make falls back to a private folder under the system's temp folder, then to stderr.

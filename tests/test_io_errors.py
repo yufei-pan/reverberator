@@ -6198,3 +6198,79 @@ def test_an_unread_top_file_moved_by_the_batch_lands_at_its_target(job, poll_fas
 	assert [message for message, error in lines if error and path in message] == []
 	out = capsys.readouterr()
 	assert f'UNREADABLE: {path}' not in out.out + out.err
+
+
+# ---- a daemon not run as root (spec section 15, Q68 (a), a known limitation in docs/limitations.md): a version keeps a monitored
+# folder's mode, so its copy of a folder of mode 0644 or 000 shuts out the daemon that wrote it. As root it reads, so these skip there
+
+
+def _version_tree(job, number):
+	'''The folder of version number in the job vault, committed or cut.'''
+	[tree] = [os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault)
+		if rv.vault_version_number(name) == number and os.path.isdir(os.path.join(job.job_vault, name))]
+	return tree
+
+
+def _unlock_everywhere(job, rel):
+	'''_unlock() of rel in the monitored tree and in each folder of the job vault, for the basetemp's removal.'''
+	_unlock(*[os.path.join(top, rel) for top in [job.monitor] + [os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault)]])
+
+
+@needs_unreadable
+def test_a_non_root_daemon_meets_a_0644_folder_as_the_limitation_says(job, poll_fast, capsys):
+	# pin: the design check's e2 (spec section 15): d made 0644 while a daemon not run as root was down. The start's full comparison
+	# cannot look at d's files and keeps their copies (an UNREADABLE line each), gives the version's copy of d mode 0644, and its size
+	# count, tree_totals(), fails the attempt with a PermissionError that is no JobFailure (the daemon logs its traceback); every attempt
+	# after it fails at the vault's scan with the same FAILED reason, the roll-forward's preparation of that version, d opened again or not
+	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f', 'd/g.txt': 'g'})
+	before = _settled(job)
+	d = os.path.join(job.monitor, 'd')
+	os.chmod(d, 0o644)
+	try:
+		capsys.readouterr()
+		with pytest.raises(PermissionError) as raised:
+			_backup(job)
+		assert not isinstance(raised.value, rv.JobFailure) and raised.traceback[-1].name == 'tree_totals'
+		tree = _version_tree(job, len(before))
+		assert os.path.dirname(raised.value.filename) == os.path.join(tree, 'd')
+		assert stat.S_IMODE(os.lstat(os.path.join(tree, 'd')).st_mode) == 0o644
+		out = capsys.readouterr()
+		for name in ('f.txt', 'g.txt'):
+			assert (out.out + out.err).count(f'UNREADABLE: {os.path.join(d, name)}: ') == 1
+		for opened in (False, True):
+			if opened:
+				os.chmod(d, 0o755)
+			with pytest.raises(rv.VaultScanError) as raised:
+				_backup(job)
+			assert raised.value.reason.startswith(f'cannot make the tree {tree} ready for its roll-forward: [Errno 13] Permission denied')
+		assert committed_versions(job) == before
+	finally:
+		_unlock_everywhere(job, 'd')
+
+
+@needs_unreadable
+def test_a_non_root_daemon_meets_a_000_folder_version_as_the_limitation_says(job, poll_fast, monkeypatch):
+	# pin: the design check's e2b (spec section 15): through events, chmod 000 d makes a version holding d at mode 000, which a daemon not
+	# run as root cannot search. Once d is opened again (chmod 755 d), every attempt, its attrib batch and the full comparison after it
+	# alike, fails with a VersionLookError naming the new version's d, met where the batch unfolds it (unfold())
+	from tests.crash_batches import attempt_events
+	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f', 'd/g.txt': 'g'})
+	before = _settled(job)
+	_as_root_finds_the_vault(monkeypatch)
+	d = os.path.join(job.monitor, 'd')
+	os.chmod(d, 0)
+	try:
+		_events(job, [(True, 'attrib', 'd', None)])
+		versions = committed_versions(job)
+		assert len(versions) == len(before) + 1
+		assert stat.S_IMODE(os.lstat(os.path.join(versions[-1], 'd')).st_mode) == 0
+		os.chmod(d, 0o755)
+		for attempt in (lambda: attempt_events(job, [(True, 'attrib', 'd', None)], **KEPT), lambda: _backup(job)):
+			with pytest.raises(rv.VersionLookError) as raised:
+				attempt()
+			tree = _version_tree(job, len(versions))
+			assert raised.value.reason.startswith(f'cannot look at {os.path.join(tree, "d")} in the version: [Errno 13] Permission denied')
+			assert 'unfold' in [entry.name for entry in raised.traceback]
+		assert committed_versions(job) == versions
+	finally:
+		_unlock_everywhere(job, 'd')

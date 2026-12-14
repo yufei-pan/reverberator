@@ -182,6 +182,27 @@ def test_an_append_after_a_move_stays_a_modify(job):
 	assert moves(hist(job, 'd/f')) == [(1, 'modify', None)]
 
 
+def test_a_moved_in_files_attrib_is_listed_as_its_row(job, tmp_path, capsys):
+	# pin: the design check's e5 (spec section 18, Not an issue): mv e d; chmod d/f as raw events through the real backup. history --files
+	# of the folder d lists f's row as the change list holds it, its attrib, which is true (f's attributes changed after it arrived), under
+	# the folder's line, which says d moved from e and counts that one change; f's own history reads the move
+	e_moved_to_d(job, {'e/f': 'f', 'keep': 'k'})
+	os.chmod(os.path.join(job.monitor, 'd', 'f'), 0o600)
+	backup_events(job, [(True, 'move', 'd', 'e'), (False, 'attrib', 'd/f', None)])
+	assert listed_rows(job) == [('move', f'{job.monitor}/d/'), ('attrib', f'{job.monitor}/d/f')]
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/d', '--files')
+	assert (code, err) == (0, '')
+	assert out.split('\n')[1:] == [
+		f'V1  {at(job, 1)}  moved from {job.monitor}/e; 0 created, 0 modified, 0 deleted, 1 attributes changed',
+		'    attrib f',
+		'',
+	]
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/d/f')
+	assert (code, err) == (0, '')
+	assert out.split('\n')[1:] == [f'V1  {at(job, 1)}  moved from {job.monitor}/e/f  {rv.show_size(1)}', '']
+
+
 def test_oldest_kept_copy(job):
 	seed_monitor(job, {'a.txt': 'a', 'keep.txt': 'k'})
 	run_backup(job)
