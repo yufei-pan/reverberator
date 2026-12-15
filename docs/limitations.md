@@ -328,10 +328,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** 2026-11-09, the user's choice "Known limitation (Recommended)", then "Widen the entry (Recommended)"
   for the second way; 2026-11-13, "Widen the entry (Recommended)"; 2026-11-24, chief's decision, widening it to moves
   between the disks of a path-preserving pool, on the user's words "Support pools with a limitation" (2026-11-04). Those
-  pool clauses went with the wait of Q64 (a), the user's answer, 2026-12-09 (through chief), "The job waits (recommended)":
-  the job waits on such a pool unless `ignorepponrename` is true (README line 62), and one set so during a backup is "A vault's
-  pool set to keep paths during a backup can fail the attempt or break the pool". Taking the clauses out of this entry is round
-  0.56's call, pending chief's decision, and chief's decision once given.
+  pool clauses are taken out of this entry in round 0.56 (part B's own reading of the wait of Q64 (a), the user's answer,
+  2026-12-09 (through chief), "The job waits (recommended)": the job waits on such a pool unless `ignorepponrename` is true
+  (README line 62), and one set so during a backup is "A vault's pool set to keep paths during a backup can fail the attempt or
+  break the pool"): their removal is pending chief's decision (Q86), 2026-12-15.
 
 ### A clock set back after a read was stamped
 
@@ -981,8 +981,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** an entry with a name in its path that the vault's filesystem cannot hold, as below, is left out
   of the version written (a version that held it keeps it). Each backup that meets one logs its NOT BACKED UP line once,
-  which alerts, and the rest of the batch is backed up, but in the three cases of the second bullet below, where a write
-  fails the attempt with no such line; a batch or full comparison that meets only such entries makes no version.
+  which alerts, and the rest of the batch is backed up, but in the three cases of the third bullet below, where a write
+  fails the attempt with no NOT BACKED UP line; a batch or full comparison that meets only such entries makes no version.
   - Any entry with a name in its path, its own or a folder's above it, that the vault's filesystem does not take (too long,
     or holding bytes that are not UTF-8, which it cannot store), or that on a mergerfs pool is past the limit the pool
     reports, a folder with all under it. A monitored tree on a filesystem that lists longer names holds such entries: ntfs3
@@ -1008,7 +1008,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     name whose bytes are not UTF-8, which NTFS keeps in UTF-16 and refused at 8 and at 300 bytes in the test VM
     (2026-12-08), is created once a backup in a folder of its own in the job vault's `.reverberator_staging` and removed at
     once (a cut's leftover is emptied by the job's next scan); a name of valid UTF-8 within that threshold is not asked, but
-    on a vault the mount table types ntfs3 or fuseblk (NTFS; ntfs-3g on a block device shows as fuseblk, as does any FUSE block mount that sets no subtype, which is asked too), a name of a class NTFS refuses when mounted with
+    on a vault the mount table types ntfs3 or fuseblk (NTFS; ntfs-3g on a block device shows as fuseblk, run in the test VM; any FUSE block mount that sets no subtype does too, and is asked too: reasoned, not run), a name of a class NTFS refuses when mounted with
     `windows_names` (a reserved character, `" * : < > ? \ |`; a control character, 0x01 to 0x1F; a last space or dot; a
     device name, CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9, alone or with an extension, in any case) is judged by one
     probe a backup for its class, of a fixed name of the class (`a:b`, `a` and 0x01, `a.`, `CON`), each name asked of each
@@ -1054,7 +1054,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     next attempt that writes it anew once the option is back (the move's two cases run in the container). Its move to a
     name the vault takes, while the option is on, records the target and keeps the source, its delete refused as above, so
     the newest version holds both names until a backup made with the option off records the source's delete (reasoned
-    from the code, not run).
+    from the code, not run), as the delete of a held name stays in it until the option is off. Pending chief's decision (Q86).
   - A restore onto a target that cannot store a name (NTFS, for a name whose bytes are not UTF-8) is in "A symlink the vault
     can't hold is left out".
 - **Why:** a version holds an entry by its own name, browsable with plain tools, so a name the vault's filesystem refuses
@@ -1084,6 +1084,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   UP line (the vault's filesystem cannot store the name) and the job goes on".
   Q65's three cases, a name of a class NTFS refuses with windows_names whose write fails the attempt where the class rule
   does not reach: chief's decision, 2026-12-09 (Q65 (a)), reversed by "read ntfs3's windows_names option on a pool".
+  The state of a held reserved name's move to a name the vault takes, with the option on, keeping both names in the newest
+  version: pending chief's decision (Q86), 2026-12-15.
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation
   entries").
 
@@ -1230,7 +1232,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     off a pool, whose renames onto such names the test VM's N1 run refused, reasoned from the code, not run; the undo onto a
     name that is not UTF-8 on an NTFS disk was not refused, in the test VM, the night of 2026-12-13 to 12-14) leaves the link
     in staging for the next scan's put-back, which meets the same refusal, so the version before reads without that folder
-    until the name can be written.
+    until the name can be written. Pending chief's decision (Q86): written only if the probe of the release gates in the test
+    VM shows it (the first rename, out of the held name into staging, may be refused before anything moves).
     Every attempt whose writes meet the name fails so: under ff with the NTFS disk first, every attempt that makes a
     version, for a name at the top level, and every one whose change meets its folder, for a name below; under pfrd
     (the default since mergerfs 2.41.0) those whose write lands on the NTFS disk, at random, weighted by free space. So Q60's answer, that
@@ -1243,8 +1246,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     or control character, a last space or dot, a device name) that a version holds from before the option fails alike, at
     the hand-over's link and at a hard link of it. The way out: put a disk that stores the name first in the pool's list
     (`user.mergerfs.branches`) for one backup that records the name's delete, or its rename to a name the vault takes, in
-    the monitored tree, then put the order back; under a create policy other than ff the order does not decide where a write
-    lands (ff alone takes the first disk in the list with room; under epff and the like the order may not decide), so for that one backup also set `category.create=ff` with
+    the monitored tree, then put the order back; under a create policy other than ff the order may not decide where a write
+    lands (ff takes the first disk in the list with room; epff and epall the first one that holds the path, so the order decides
+    there among the disks that hold it; the others pick by free space or at random), so for that one backup also set `category.create=ff` with
     that disk first, then set both back. The held name's move to another name the rules refuse is recorded by that backup as
     its delete and the new name left out, so the newest version holds neither (the known limitation "A held name moved to a
     name the rules refuse is in the newest version under neither name"). A sibling's change alone with that disk first does
@@ -1291,6 +1295,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the body above).
   The main session's calls in the body above, and the rest of round 0.55.9's clauses but C-ah's (above): chief's decision,
   2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  The undo of a folder's rename refused too, leaving the version before without that folder: pending chief's decision (Q86),
+  2026-12-15.
 
 ### A held name moved to a name the rules refuse is in the newest version under neither name
 
@@ -1324,9 +1330,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   call through the pool, not the daemon's replay; under pfrd, the default since mergerfs 2.41.0, reasoned, not run). Off a pool, a held name of a
   class NTFS reserves on a vault mounted with windows_names is another case: its move to another such name is not recorded
   while the option is on, its move to a name the vault takes records the target and keeps the source, so the newest version
-  holds both names until a backup with the option off records the source's delete (reasoned from the code, not run), and
-  a move to another such name recorded with the option off gives the newest version the new name, held again (Q65's case
-  (iii) in "A name the vault's filesystem can't hold is left out").
+  holds both names until a backup with the option off records the source's delete (reasoned from the code, not run; Q65's
+  case (iii) keeps a held name's delete in the newest version the same way, but names no move to a name the vault takes:
+  pending chief's decision (Q86)), and a move to another such name recorded with the option off gives the newest version the
+  new name, held again (Q65's case (iii) in "A name the vault's filesystem can't hold is left out").
 - **Why:** C-ah took the held name out of the name rule for a delete and a move's source, and left the target to the rules
   as for any new name, so `renamed_in_place()` still takes a refused target out of the rename (the check's pass 1 counts
   such a move a change at its tracked source, looking at no target). A rename in the version works on the disk that holds
@@ -1344,7 +1351,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   would stop the next backup anyway. The deferred fix then does not come." It ends the deferral the user's answer of
   2026-12-09 (through chief, a dialog pick), "As built (Recommended)" (Q63 (a)), had left, whose text read: "One case stays
   deferred to the next round: a held name moved to another refused name is in the newest version under neither name (the
-  version before keeps it)."
+  version before keeps it)." The off-pool windows_names case's move to a name the vault takes, keeping both names: pending
+  chief's decision (Q86), 2026-12-15.
 
 ### A vault that reports a longer name limit than it takes stops the job at a longer name
 
@@ -1818,8 +1826,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   monitored pool, the watcher sees it in the pool's list at its next look (a minute at most) and the job's next batch
   compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). From 0.56 a
   mergerfs pool mounted inside the monitored folder (or under a disk of the monitored folder's pool, which shows it inside the
-  folder) makes the job wait for such a disk, from its next backup on (the monitored folder's own pool's wait shows at once; an inner
-  pool's at the job's next batch), from the job's first backup that sees the pool mounted, and this limit holds for it the same way: a disk already out of its list at that first look is not waited for,
+  folder) makes the job wait for such a disk, from the first batch that sees the pool mounted there (the monitored folder's own pool is
+  waited for between batches too; an inner pool's wait is made at each batch's start), and this limit holds for it the same way: a disk already out of its list at that first look is not waited for,
   nor, with the kernel's unique mount ids (6.8 or later), is one still out when the pool is mounted again, which ends a wait for
   it, so the job's next comparison of the pool's folder takes that disk's files for deleted. The
   monitored pool's case, and this inner pool's outcome (a disk out at the first look, or still out at the remount, not
@@ -1868,10 +1876,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     out while a change list shows on a listed disk, every attempt is refused from round 0.56 before anything is opened, staging shown
     or not, with `change lists with no version folder on a pool: <job vault> is on a mergerfs pool and holds change lists but no
     version folder and no vault database, which a disk out of the pool's list can hide`, nothing written and no second database (its
-    own opening, as the status line cuts a reason at 40 characters and the sixth text's `no version folder on a pool:` would read
-    alike; round 0.56 first refused it only at the scan, after the open had made an empty database); the line's way out, if it is
-    still refused once every disk is listed, is to move the change lists out of the job vault, keeping them (and a file at the
-    database's path that is no database, keeping it), which starts the job at V0, with a restart of reverberator too where it has
+    own opening, as a status card cuts a reason at 40 characters and the sixth text's `no version folder on a pool:` would read
+    alike there; round 0.56 first refused it only at the scan, after the open had made an empty database); the line's way out, if it is
+    still refused once every disk is listed, is to move the change lists, and a file at the database's path that is no database
+    (the open would remove it), out of the job vault, keeping them, which starts the job at V0, with a restart of reverberator too where it has
     made or listed versions in this vault since it started (run in the container on the
     tests' fake pool: refused twice at both doors, staging hidden and shown; the disk listed again, the job backs up on the vault as it
     was, one database; the versions gone for good, the lists moved out, a new V0).
@@ -1884,8 +1892,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     change list whose folder is out and whose number is not below the oldest version that shows is refused by the scan with `<list>
     names no folder there, and is not below the oldest committed version`, nothing written; on a pool the line goes on with the cause
     and the way out: `. A disk out of the pool's list can hide its folder: list every disk of the pool; if it is still refused with
-    every disk listed, move that list out of the job vault, keeping it`. So the kept list is only one below the oldest version that
-    shows: a version's folder hidden between shown versions is refused by the gap line, below, as on 0.55.9, until the disk is listed.
+    every disk listed, move that list out of the job vault, keeping it`. So a kept list is one below the oldest version that
+    shows (one such list for each cut prune): a version's folder hidden between shown versions is refused by the gap line, below, as
+    on 0.55.9, until the disk is listed.
   - What stays from round 0.56, three states of a disk out at the daemon's first look (the first is the one Q79 (a) names; the
     other two are marked below):
     - Every version folder, every change list and the database on the disk out (the run's job vault had its staging folder and the
@@ -1903,8 +1912,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       (run in the container on the tests' fake pool, on both sides of the pool: the versions below the gap moved out, the scan reads
       the rest). What that version shared with the pruned one is gone with it, as the prune would have taken the older version
       first. Meanwhile `history` can list that version, whose list shows, with no row for a file it shared with the pruned one (its
-      links lead nowhere), and show that file as created in the version after, with no warning (read from the code, not run).
-      Pending chief's decision (Q85).
+      links lead nowhere), and show that file as created in the version after, with no warning (the disk is one the daemon never saw
+      listed, so `history` has no record of it; read from the code, not run). Pending chief's decision (Q85).
     - Only the `current_version` link, or the staging folder, or the file of inner mount points, showing on a listed disk while
       every version folder, change list and the database are on the disk out: the daemon's first look reads the job vault as new,
       as in the first state, since nothing a refusal can key on shows; the first backup makes a V0 and a second database on a listed
@@ -1967,7 +1976,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** chief's decision, 2026-12-07 (Q51 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
   The sentence on a pool mounted inside the monitored folder (its wait, and this limit for it): round 0.56's call under Q72 (a), the
-  user's answer, 2026-12-09 (through chief), "The whole job waits (recommended)", pending chief's decision until chief gives it.
+  user's answer, 2026-12-09 (through chief), "The whole job waits (recommended)", pending chief's decision (Q86), 2026-12-15.
   Q79 (a): the user's answer, 2026-12-14, "Two more conditions (Recommended)" (the change list kept on a pool, the refusal of change
   lists with no version folder and no database, and the states that stay). The second and third states under What stays (a prune
   while an older version's folder is hidden, and only the link, staging or the inner mounts' file showing): pending chief's
@@ -2037,7 +2046,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   meets (from "A copy made where the vault refused a hard link" and the deferred entry "A record across a pool's disks
   under a create policy that keeps paths fails every attempt", closed by the wait): the wait is Q64 (a), the user's answer,
   2026-12-09 (through chief), "The job waits (recommended)"; the narrowing of the text is round 0.56's call, pending chief's
-  decision, and chief's decision once given.
+  decision (Q86), 2026-12-15.
 
 ### A folder deleted and made again beside a run of failed opens is taken as there
 
@@ -2179,16 +2188,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   - A folder made 000 while the daemon runs: the backup of that change makes a version holding d at 000. Once d is opened
     again, every attempt fails with `FAILED: cannot look at <version folder>/d in the version: [Errno 13] Permission
     denied: ...; the next attempt goes on with it`. A prune of such a version fails no attempt: prune_version() renames the
-    version to the staging folder, as the top folder is the daemon's, and its removal there logs `Cannot remove <staged>,
-    what is left of <the version's path>, for now: <cause>` at every scan, with the space not given back (reasoned from the
-    code, not run).
+    version to the staging folder, as the version's own folder is the daemon's, and its removal there logs `Cannot remove
+    <staged>, what is left of <the version's path>, for now: <cause>` once, at the prune, and each scan after it logs `Cannot
+    remove <staging folder>/<name> for now: <cause>` (on a pool, `Cannot remove <staging folder>/<new name>, what is left of
+    <staging folder>/<name>, for now: <cause>`), with the space not given back (reasoned from the code, not run).
   - **Way out**, run in the test VM from the 0644 state (2026-12-09) and from the 000 state (Task 24 of round 0.56,
     2026-12-14), starts with the monitored d opened again (`chmod 755 d`); from that stuck state, opening d alone changes
     nothing. Then one attempt run as root commits and leaves that version's copy of d at the mode it had (0644, or 000: the
-    older version's copy stays shut, so a later prune of it by a daemon run as another user logs the `Cannot remove` line
-    above at every scan); or a daemon that stays another user goes on once its copy in the version folder the FAILED line
+    older version's copy stays shut, so a later prune of it by a daemon run as another user logs the `Cannot remove` lines
+    above, at the prune and at every scan after it); or a daemon that stays another user goes on once its copy in the version folder the FAILED line
     names is searchable and writable by its owner: `chmod u+rwx <version folder>/d` commits and leaves the older version's copy at
-    0700 (from 0644 the run was `chmod u+x`, which gives the same mode, 0744), its real mode 000 gone with it; `chmod u+rx` for
+    0700 (from 0644 the run was `chmod u+x`, which gives the same mode, 0744, as `u+rwx` there), its real mode 000 gone with it; `chmod u+rx` for
     a copy of 000 does not commit (the unfold gives the folder it builds the copy's mode and moves it into the previous
     version, which the kernel refuses an owner who cannot write it: `FAILED: recording d in <version folder> failed: [Errno
     13] Permission denied: ...` at every attempt). Neither works with d still shut: one attempt as root then commits but leaves
@@ -2204,7 +2214,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   - Under such a daemon a refused attribute's retry on a copy without owner write (its source has none, and the copy's mode is set
     right after the refused attribute) sets nothing and clears the mark, with no line: the extended-attribute writes of the retry
     fail EACCES, which the copy of attributes passes over, so the attribute stays missing from the version (reasoned from the code,
-    not run; as root, the service's way, mode bits do not stop such a write). Pending chief's decision (Q83).
+    not run; as root, the service's way, mode bits do not stop such a write). Pending chief's decision (Q86).
 - **Why:** a daemon that is not root working inside copies that shut out their owner would touch every look and write
   inside a version (the size count, record reads, the roll-forward's preparation, unfolds, links, copies and prunes), each
   opening the copy's mode and putting it back, with the scan repairing a mode a cut left open: a design round for a mode the
@@ -2214,17 +2224,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the unreadable files out of the size count silently.
 - **Revisit when:** reverberator is to run as a user other than root.
 - **Approved:** chief's decision, 2026-12-09 (Q68 (a)), reversed by "a design round for a daemon not run as root".
-  The 0555 folder and the retry without owner write: pending chief's decision (Q83), 2026-12-14.
+  The 0555 folder: pending chief's decision (Q83), 2026-12-14. The retry without owner write: pending chief's decision (Q86), 2026-12-15.
 
 ### multiCMD looks at a running command about 600 times a second in its first seconds
 
 - **Kind:** known limitation.
 - **What the operator sees:** while a command the daemon runs (a cp or an rm) is under a second old, the multiCMD library
   (1.80) wakes the thread that watches it about every 1.6 ms, as 1.51 did for a command's whole life: about 590 wakeups a
-  second, and about 1.25 times 1.51's CPU for that second (multiCMD's own measurement, against 1.79, which wakes as 1.51 does, as it reports;
-  run here, about 1.4 times: 4.1 against 2.9 ms, medians of runs of the first second), where 1.51 costs about 5 ms of CPU a second of
-  a command's life (measured for round 0.56's spec; run here on 1.51, 126.1 ms over 50 s, about 2.5 ms a second, and 2.95 ms in the
-  first second). Past that second it waits a 600th of the command's age between its looks, at most 0.1 s: about 138
+  second, and about 1.25 times 1.79's CPU for that second (multiCMD's own measurement; 1.79 wakes as 1.51 does, as it reports) and
+  about 1.4 times 1.51's (run here: 4.1 against 2.9 ms, medians of runs of the first second), where 1.51 costs about 5 ms of CPU a
+  second of a command's life by the measurement made for round 0.56's spec, and about 2.5 ms by the run here (126.1 ms over 50 s;
+  2.95 ms in the first second). Past that second it waits a 600th of the command's age between its looks, at most 0.1 s: about 138
   wakeups a second at 3 to 6 s, 27 at 20 s, about 10 once it has run a minute (multiCMD's measurements). So a long copy costs
   a fraction of what it did: over the first 50 s of a `sleep 55`, 2,940 wakeups and 26 ms of CPU on 1.80 against 29,552 and 126 ms on
   1.51 (run here, one run each; the counts are the watching thread's: 1.80's `AsyncExecutor.wait()` also wakes the thread that waits
@@ -2270,7 +2280,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** an extended attribute the vault does not take is left out of the version, by the two routes
   below, with no line and no retry, and a restore gives the entry back without it; every release so far does this. Other
-  refusals are loud (the last sentence). Two routes drop it so. A file copied
+  refusals are loud (the sentence below that begins "Loud, today and after"). Two routes drop it so. A file copied
   whole (a create or a modify, and every changed file with Only Sync Attributes off) loses it for any error: the copies run
   `cp -af` (its `-a` rule), which by its manual tries to keep extended attributes but ignores any failure to do that and prints no diagnostic
   (coreutils 9.7's manual, read, not run). A folder, or a file whose attributes alone are synced, loses it when the monitored
@@ -2362,8 +2372,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   over folders on mounted disks (`/mnt/disk1/media:/mnt/disk2/media`, a common layout) holds the job: one whose vault or
   monitored path is on such a pool waits for good, as in earlier releases, and, from round 0.56, so does one with such a pool
   mounted inside its monitored tree, which round 0.55.9 backed up (read from the code, not run). And a mount at exactly the
-  job's place on a pool's disk, below the disk's root, is not judged, so its disk leaving can record deletes (also for plain
-  disks: `pool_inner_mounts()` leaves a mount at the place itself to the fstab wait). No vault of the user's is on a pool.
+  job's place on a pool's disk, below the disk's root, and that /etc/fstab does not name, is not judged, so its disk leaving can
+  record deletes (also for plain disks: `pool_inner_mounts()` leaves a mount at the place itself to the fstab wait, which waits for
+  one fstab names). No vault of the user's is on a pool, and no job of the user's monitors a tree holding a mergerfs pool (checked
+  2026-12-15, before go-live).
 - **Why:** the fix is at source, in the pool check: judge a folder branch by the mount holding it (and its fstab rule), for
   every pool. It touches every pool's wait, so it is planned for the round after 0.56 (the Task 8 review's F1).
 - **Revisit when:** the round after 0.56 starts, or a pool of folders on mounted disks is met.
@@ -2376,7 +2388,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   say) is not held, though a rename there moves one kind of an entry's parts alone or answers EXDEV (the probes of round 0.56's
   Task 20, in the test VM). The same exposure is in round 0.55.9's prune and `empty_staging()` renames through the pool. The prune
   then fails with `a disk of the pool left part of <path> behind when it was renamed into staging; its change list stays, and the
-  next prune removes it again`, at every prune, loudly (read from the code, not run). The scan's repair of mixed names and the
+  next prune removes it again`, at every prune, loudly (read from the code, not run; for such a policy the text's promise of
+  the next prune does not hold, as the entry says: it fails again). The scan's repair of mixed names and the
   hand-over rest on mergerfs's all-disk default for a rename in the same way.
 - **Why:** the fix: the wait also reads the rename policy and holds where it is not an all-branch policy (`epall`, `all`). It
   adds a read to the wait of every pool, so it is planned for the round after 0.56 (the Task 20 review's C1).
