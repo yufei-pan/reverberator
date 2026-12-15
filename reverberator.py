@@ -8482,8 +8482,9 @@ def recorded_layout(job_vault:str, pool:bool = False) -> tuple:
 # out, 0.55.9's conversion, which this release no longer has. The second text ends with its own, LAYOUT_LOST_DATABASE_WAY_OUT: where the
 # vault database is lost, which a conversion cut in the staging folder is read without, the database comes first, as 0.55.9 converts from
 # what the database records, and with none it removes what staging holds, and the version's changed files with it (traced in the code, as
-# T2's oldest-of-several case on 0.55.9 fails). The fourth and fifth texts write their own, which is no run of 0.55.9: they say what the
-# vault's own records leave untold (no change list showing; on a pool, no vault database), which a disk out of a pool's list or a loss can
+# T2's oldest-of-several case on 0.55.9 fails). The fourth and fifth texts write their own, which is no run of 0.55.9, and so does step 4's
+# on a pool: they say what the vault's own records leave untold (no change list showing; on a pool, no vault database, or no version
+# folder and no vault database beside the change lists), which a disk out of a pool's list or a loss can
 # leave of any vault, a 0.54 one whose lists are hidden among them, and once every disk is listed a 0.54 vault gets the third text
 LAYOUT_REFUSAL_WAY_OUT = ('Nothing in the vault is changed. Run reverberator 0.55.9 (with every disk of the pool listed, on a mergerfs pool) until '
 	'the job backs up, then this release')
@@ -8574,7 +8575,9 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	   database was made again (by the open, off a pool; as an empty file, the fifth text's way out, on one), until its next commit
 	   records the layout (do_backup()).
 	4. no version folder (by name, a link or a leftover with no list counted, as one listing of the job vault shows them): read, V0's
-	   start making staging.
+	   start making staging; but on a pool with no database, for the daemon, where that listing shows a change list's name (of any version
+	   folder's name, by name alone): refused, nothing written (Q79 (a)), as a disk out of the pool's list can hide every version folder
+	   with the database, and the open would make a second one before the scan refused the lists.
 	4a. no change list named for any version folder, in that same listing, for the daemon: refused, whatever the versions link. With the
 	   database or staging not there, nothing a first backup makes before V0's folder vouches for a cut, so what shows (version folders,
 	   no list, no layout) is a disk that hides the lists with the database or staging (a 0.54 vault's lists among them), or a vault whose
@@ -8593,8 +8596,8 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	it. A failed look raises VaultScanError (layout_look_failed()), with command too, but a listing of the job vault that finds it gone
 	(ENOENT, ENOTDIR), which a command reads as no version folder, and an entry gone during the walk (first_version_link()).
 	Each refusal says what is wrong, that nothing is changed and the way out: the first and third end with LAYOUT_REFUSAL_WAY_OUT, the
-	second with LAYOUT_LOST_DATABASE_WAY_OUT, and the fourth and fifth write their own (what the vault's own records leave untold, which a
-	0.54 vault whose lists are hidden can meet too: no run of 0.55.9).
+	second with LAYOUT_LOST_DATABASE_WAY_OUT, and the fourth, the fifth and step 4's write their own (what the vault's own records leave
+	untold, which a 0.54 vault whose lists are hidden can meet too: no run of 0.55.9).
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
@@ -8608,6 +8611,11 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 		...     os.mkdir(staging_path(job_vault))
 		...     answers + [layout_refusal(job_vault, None, False, pool=True)[0][:28], layout_refusal(job_vault, None, False, database=True, pool=True)]
 		[(None, False), (None, False), 'no change list:', (None, True), (None, True), 'no vault database on a pool:', (None, True), 'no vault database on a pool:', (None, False)]
+		>>> with tempfile.TemporaryDirectory() as job_vault:
+		...     open(change_list_path(os.path.join(job_vault, 'V0--2021-01-01_00-00-00_-0800'), 0, 1), 'w').close()
+		...     [layout_refusal(job_vault, None, False, pool=True)[0][:28], layout_refusal(job_vault, None, False, database=True, pool=True),
+		...         layout_refusal(job_vault, None, False), layout_refusal(job_vault, None, False, pool=True, command=True)]
+		['no version folder on a pool:', (None, False), (None, False), (None, False)]
 	'''
 	if layout == 'r':
 		return None, False
@@ -8639,16 +8647,23 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 			return None, False
 		raise layout_look_failed(job_vault, job_vault, e)
 	versions = [name for name in names if is_version_folder_name(name)]
-	if not versions:
-		return None, False
 	# a change list's name starts with its version folder's name (V<n>--<timestamp>, which holds one --): the folder a name would belong to is
-	# its first two parts, and change_list_names() tells the rest
-	folders = set(versions)
-	def names_a_change_list(name:str) -> bool:
+	# its first two parts, one of folders (None: any version folder's name), and change_list_names() tells the rest
+	def names_a_change_list(name:str, folders:'set | None') -> bool:
 		first, _, rest = name.partition('--')
 		folder = f'{first}--{rest.partition("--")[0]}'
-		return folder in folders and change_list_names(name, folder)
-	if not command and not any(names_a_change_list(name) for name in names):
+		return (is_version_folder_name(folder) if folders is None else folder in folders) and change_list_names(name, folder)
+	if not versions:
+		if pool and not database and not command and any(names_a_change_list(name, None) for name in names):
+			# Q79 (a), the user's answer, 2026-12-14: were it read, the open would make a second database on a listed disk before the scan
+			# refused the lists. Both ways out were run in the container on the tests' fake pool (round 0.56): every disk listed, the job backs up on the
+			# vault as it was; the versions gone for good, the lists moved out, a new V0
+			return (f"no version folder on a pool: {job_vault} is on a mergerfs pool and holds change lists but no version folder and no vault "
+				"database, which a disk out of the pool's list can hide. Nothing in the vault is changed. List every disk of the pool; if it is still "
+				'refused with every disk listed, move its change lists out of the job vault, keeping them, which lets the job start at V0'), False
+		return None, False
+	folders = set(versions)
+	if not command and not any(names_a_change_list(name, folders) for name in names):
 		return (f'no change list: {job_vault} holds version folders but no change list, and its vault database is not there or gives no layout, '
 			'so which versions were committed cannot be told. Nothing in the vault is changed. If it is still refused once every disk of the vault '
 			'is there, move its version folders out of the job vault, keeping them, and restart reverberator if it has been running since it last '
@@ -8761,10 +8776,10 @@ def change_list_record(rest:str):
 # what read_job_vault() found in a job vault: versions, {number: VaultEntry} with the size and inodes its change list
 # records; change_lists, {number: that list's path}; orphans, the paths of the version folders without a change list that
 # may go; stale, the paths of the change lists whose version folder is not there and whose number no folder there
-# carries; kept, the names of the entries kept as they are, though they name no folder there (whose name cannot be read,
-# or of a number a folder there carries); unfinished, the private folders of change lists a crash cut off before
-# place_change_list() renamed them into place, and the temps of the inner mount points' file one cut off before
-# keep_inner_mounts_file() renamed it
+# carries, off a mergerfs pool (on one such a list is kept, listed nowhere: read_job_vault()); kept, the names of the
+# entries kept as they are, though they name no folder there (whose name cannot be read, or of a number a folder there
+# carries); unfinished, the private folders of change lists a crash cut off before place_change_list() renamed them into
+# place, and the temps of the inner mount points' file one cut off before keep_inner_mounts_file() renamed it
 VaultListing = namedtuple('VaultListing', ['versions', 'change_lists', 'orphans', 'stale', 'kept', 'unfinished'])
 
 def no_link_error(link:str) -> VaultScanError:
@@ -8782,10 +8797,11 @@ def unplaced_change_list(unfinished:list, name:str) -> 'str | None':
 			continue
 	return None
 
-def read_job_vault(job_vault_path:str) -> VaultListing:
+def read_job_vault(job_vault_path:str, pool:bool = False) -> VaultListing:
 	'''
 	What job_vault_path holds, read whole before anything in it is deleted; None when there is no job vault (it is not
-	there: FileNotFoundError alone says so).
+	there: FileNotFoundError alone says so). pool: the job vault is on a mergerfs pool (the caller's guard covers it; no look
+	is made here).
 
 	A version folder is a folder (not a link to one) named V<n>--<timestamp>, n in ASCII digits and the timestamp
 	VAULT_TIMESTAMP_FORMAT's (is_version_folder_name()); any other folder is no version, and is left alone. An entry of
@@ -8798,7 +8814,10 @@ def read_job_vault(job_vault_path:str) -> VaultListing:
 	(read_job_vault_r()), as a listing can leave a list out with no error. A change list that names no folder there is
 	stale, to be deleted, only when it is a regular file, its folder's name is well formed, that folder is not there, no
 	folder there carries its number, and its number is below the oldest committed version (what a removal cut short
-	leaves, as the prune removes the folder first). Any other entry that names no folder there is kept, and holds back the
+	leaves, as the prune removes the folder first), and only off a pool: on one such a list is kept, listed nowhere, and the scan goes
+	on (Q79 (a), the user's answer, 2026-12-14), as a disk out of the pool's list can hide an older version's folder while its list
+	shows, and that version would read as lost once the disk is back; what a cut prune leaves there stays for good, a small file nothing
+	reads. Any other entry that names no folder there is kept, and holds back the
 	orphans of its number (every orphan when its number cannot be read), but a folder that claims nothing and has no change
 	list's name is left alone.
 
@@ -8933,7 +8952,9 @@ def read_job_vault(job_vault_path:str) -> VaultListing:
 			try:
 				os.lstat(os.path.join(job_vault_path, folder))
 			except (FileNotFoundError, NotADirectoryError):
-				stale.append(path)
+				# on a pool a disk out of its list can hide the folder while the list shows (Q79 (a)): kept there
+				if not pool:
+					stale.append(path)
 				continue
 			except OSError as e:
 				raise VaultScanError(f'cannot tell whether {folder}, which {os.path.basename(path)} records, is gone: {e}')
@@ -9220,7 +9241,7 @@ def put_back_recorded(previous:str, tree:str, recorded:list, remove_made:bool, g
 	   same cut as a split on a pool"), so what the batch made stays, which the roll-forward copies again (new_in_tree()). It rests
 	   on every disk of a pool being there as well: a branch that is gone hides the forward links on it, and the tree's entry that one
 	   names is the only copy. So each folder's listing of previous is followed by guard.require() before that folder's removals, as
-	   remove_stale_change_lists() does before its own: PoolNotReady, with version n's entries as they were.
+	   the scan's removal of a skeleton is preceded by one (read_job_vault_r()): PoolNotReady, with version n's entries as they were.
 	3. Each recorded folder of the tree, innermost first, gets its folder's metadata in previous (copy_file_meta()), as the links
 	   made in it moved its times and the batch may have changed its mode or owner. One that fails raises JobFailure.
 	On a pool the pool's cache is dropped once anything changed (forget_pool_cache()). A cut anywhere in it leaves previous as it was,
@@ -9903,8 +9924,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	repaired, those links aside) is garbage whatever the pool shows, and goes unchecked. A lone V0 orphan goes. Any other
 	orphan is an error, before anything is removed. A lost manifest names nothing: its private list goes, and the orphan is judged the same
 	way, so a cut tree stays.
-	Then a stale list below the oldest version goes and current_version moves forward. A vault with no version and no orphan
-	is one started over: the manifest's version is forgotten, and the next batch is V0; on a
+	Then a stale list below the oldest version goes (off a pool; on one it is kept, read_job_vault()) and current_version moves
+	forward. A vault with no version and no orphan is one started over: the manifest's version is forgotten, and the next batch is V0; on a
 	mergerfs pool that is refused instead, nothing written by the refusal (the sixth text, after the manifest's open and the staging
 	repair that precede it), as a disk out of the pool's list can hide every version folder and list at the daemon's first look.
 	A cut between two renames is finished first (repair_pool_vault()).
@@ -9982,7 +10003,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		guard.require()
 		if why is not None:
 			raise VaultScanError(f'cannot remove the incomplete version {skeleton} ({why}), and a backup would make a version of its number beside it')
-	remove_stale_change_lists(job_vault, listing, guard)
+	remove_stale_change_lists(job_vault, listing)
 	move_current_version_forward(job_vault, listing)
 	vault_info_dict = OrderedDict(sorted(listing.versions.items()))
 	info = VaultInfo(vault_info_dict, sum(entry.size for entry in vault_info_dict.values()), sum(entry.inode for entry in vault_info_dict.values()), tree)
@@ -9999,7 +10020,7 @@ def read_vault_whole(job_vault_path:str, guard:PoolGuard) -> 'VaultListing | Non
 	daemon. Raises VaultScanError or PoolNotReady, with an error line, having deleted nothing.
 	'''
 	try:
-		listing = read_job_vault(job_vault_path)
+		listing = read_job_vault(job_vault_path, guard.covers(job_vault_path))
 	except VaultScanError as e:
 		# what the read found wrong, as a change list missing, can be a disk's that dropped meanwhile
 		problem = guard.problem()
@@ -10029,23 +10050,12 @@ def read_vault_whole(job_vault_path:str, guard:PoolGuard) -> 'VaultListing | Non
 		raise VaultScanError(reason)
 	return listing
 
-def remove_stale_change_lists(job_vault_path:str, listing:VaultListing, guard:PoolGuard) -> None:
+def remove_stale_change_lists(job_vault_path:str, listing:VaultListing) -> None:
 	'''
-	Remove listing.stale, the lists whose folders are gone. Raises PoolNotReady, having removed none, with a disk missing once
-	they are flushed, and JobFailure, having removed none, when the flush fails.
+	Remove listing.stale, the lists whose folders are gone, which only a vault off a mergerfs pool has (read_job_vault(): on a pool
+	such a list is kept, so no disk that comes back from a cut with a part of the folder can show it with no list), one error line each.
 	'''
-	stale = listing.stale
-	if stale and guard.covers(job_vault_path):
-		# on a pool the folder's removal may not be on every disk yet: one that comes back from a cut with a part of it
-		# would hold a version folder no list names, which no scan takes. every disk is flushed first, and a flush that fails
-		# fails the attempt with the lists kept, as nothing goes on past a failed sync
-		flush_or_fail(job_vault_path, os.path.basename(job_vault_path), f'{", ".join(os.path.basename(path) for path in stale)}, whose folders are gone, stay for now; the next scan removes them')
-		try:
-			guard.require()
-		except PoolNotReady as e:
-			backuperTeeLogToTl(job_vault_path, f'Cannot finish the vault scan, no list or folder in it is removed: {e.reason}', error=True)
-			raise
-	for path in stale:
+	for path in listing.stale:
 		backuperTeeLogToTl(job_vault_path, f'Vault path {path.rpartition("--")[0]} for content {os.path.basename(path)} does not exist, deleting content file...', error=True)
 		try:
 			os.remove(path)
@@ -10063,7 +10073,8 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	manifest is opened and anything in it is repaired or made: one this release does not read (0.54's, one whose conversion from it has
 	not ended, one of version folders with no change list and no layout whose database or staging folder is not there, or, on a
 	mergerfs pool, one of version folders with no vault database (a file that is no database counts as none there) and, with no staging
-	folder, no chain link) fails with VaultScanError, having changed nothing. Every other is read by design R's rules
+	folder, no chain link, or one of change lists with no version folder and no vault database) fails with VaultScanError, having
+	changed nothing. Every other is read by design R's rules
 	(read_job_vault_r(), which refuses on a pool, after the manifest's open, one whose database records a committed version where no
 	version folder shows), with its manifest, opened here unless the caller has one open: the scan deletes only what it is certain of,
 	once the whole vault was read (read_job_vault()), and raises VaultScanError, having deleted nothing, when the vault cannot be read
@@ -14842,7 +14853,8 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 	there while mergerfs answers done, so a part left behind is a JobFailure before any removal, the change list kept: the version is
 	still the oldest, pruned again by the next prune, and what reached staging is the next scan's to remove (a look that fails otherwise
 	than as an absence is a VersionLookError, the list kept alike). Past that look, the version is gone whatever else fails: an error line
-	says what is left, which the scan removes (staging, and a list whose folder is gone).
+	says what is left, which the scan removes (staging, and off a pool a list whose folder is gone: on one that list stays, a small file
+	nothing reads, read_job_vault()).
 
 	guard holds the pools as the step began, by default the vault's now: PoolNotReady, with the list kept, when a disk is missing, was
 	mounted again, is out of the pool's list, or is read-only and holds part of the job vault, before the rename or by the end of the

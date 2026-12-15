@@ -346,22 +346,25 @@ def test_a_prunes_flush_on_a_pool_hears_it(r_job, fake_pool, heard_at_the_first_
 
 
 @pytest.mark.unit
-def test_the_scans_removal_of_a_stale_list_on_a_pool_hears_it_and_keeps_the_list(r_job, fake_pool, heard_at_the_first_sync, capsys):
+def test_on_a_pool_the_scan_keeps_a_list_a_cut_prune_left_and_flushes_nothing_for_it(r_job, fake_pool, heard_at_the_first_sync, capsys):
+	# FAILS: on ad102d6 the scan on a pool flushes every disk to remove the list of a version whose folder is gone, below the oldest, and
+	# fails the attempt on a sync error heard there ('... whose folders are gone, stay for now; the next scan removes them'). Q79 (a), the
+	# user's answer, 2026-12-14: on a mergerfs pool such a list is kept (a disk out of the pool's list can hide the folder while its list
+	# shows), so the scan of what a prune cut after its folder went leaves syncs nothing for it and reads the other versions, and the list
+	# stays, the cost the user accepted: a small file nothing reads
 	base(r_job)
 	put_text(r_job.monitor, 'small.txt', 's1')
 	run_backup(r_job, **KEPT)
 	pool_vault(r_job, fake_pool)
-	oldest = committed_versions(r_job)[0]
-	stale = [name for name in lists_of(r_job) if name.startswith(os.path.basename(oldest) + '--')]
+	versions = committed_versions(r_job)
+	stale = [name for name in lists_of(r_job) if name.startswith(os.path.basename(versions[0]) + '--')]
 	# a prune cut after its folder went, before its list did
-	shutil.rmtree(oldest)
+	shutil.rmtree(versions[0])
 	capsys.readouterr()
 	heard_at_the_first_sync.arm()
-	with pytest.raises(rv.JobFailure) as failed:
-		rv.get_vault_info(r_job.job_vault)
-	assert heard_at_the_first_sync == [r_job.job_vault]
-	assert 'whose folders are gone, stay for now' in failed.value.reason
-	assert len(vault_write_errors(capsys.readouterr().out)) == 1
+	info = rv.get_vault_info(r_job.job_vault)
+	assert heard_at_the_first_sync == [] and vault_write_errors(capsys.readouterr().out) == []
+	assert [entry.path for entry in info.vault_info_dict.values()] == versions[1:]
 	assert all(os.path.lexists(os.path.join(r_job.job_vault, name)) for name in stale) and stale
 
 
@@ -452,8 +455,9 @@ def test_a_branch_out_at_the_commits_flush_and_back_by_its_check_fails_the_step(
 def test_the_same_for_a_prunes_flush(r_job, fake_pool, errseq, monkeypatch):
 	# fails on 8310b8d (prunes, and the batch commits): the same disk out at a prune's flush, after the oldest version's rename into
 	# staging, and listed again before the prune's check after its removal. PoolNotReady with the record's text: the oldest version is
-	# no version (its rename is done), its list stays, nothing is committed; the next attempt's scan removes what is left of it, and the
-	# batch commits
+	# no version (its rename is done), its list stays, nothing is committed; the next attempt's scan removes what is left of it in staging,
+	# and the batch commits. Its list stays (Q79 (a), 2026-12-14: on a pool a list whose folder does not show is kept, as a disk out of the
+	# pool's list could hide the folder), a small file nothing reads
 	base(r_job)
 	put_text(r_job.monitor, 'small.txt', 's1')
 	run_backup(r_job, **KEPT)
@@ -471,7 +475,7 @@ def test_the_same_for_a_prunes_flush(r_job, fake_pool, errseq, monkeypatch):
 	roll_forward(r_job)
 	versions = committed_versions(r_job)
 	assert versions[:-1] == before[1:] and read_bytes(os.path.join(versions[-1], 'big.txt')) == big_text('b1').encode()
-	assert oldest() == [] and os.listdir(rv.staging_path(r_job.job_vault)) == []
+	assert oldest() == listed and os.listdir(rv.staging_path(r_job.job_vault)) == []
 
 
 @pytest.mark.unit
@@ -1839,7 +1843,7 @@ def test_a_pool_branch_gone_while_the_put_back_lists_a_folder_fails_the_scan_and
 	# on a pool a branch that goes after the scan read the vault and before the put-back lists a recorded folder of version n hides what that
 	# branch holds: here the forward link of an unchanged name, whose entry in the tree is the only copy (R45). The listing then lacks the
 	# name and pass 2 takes it for one the batch made. The put-back checks the pool after each folder's listing and before its removals, as
-	# the removal of a stale list does: PoolNotReady, with every entry of the tree as it was. Fails on 850ecf5: the entry is deleted
+	# the scan's removal of a skeleton does: PoolNotReady, with every entry of the tree as it was. Fails on 850ecf5: the entry is deleted
 	branches = pool_vault(r_job, fake_pool)
 	put_text(r_job.monitor, 'd/other.txt', 'o0')
 	base(r_job)

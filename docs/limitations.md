@@ -1811,7 +1811,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     line's way out, if it is still refused once every disk is listed, is to move the version folders out of the job vault,
     keeping them, and to restart reverberator if it has been running since it last listed them (it refuses a vault that shows
     no committed version once it has listed versions in it, `... not starting it again`; run in the container: the same daemon
-    refused, restarted backs up); where a version's list shows, every attempt is refused with `no vault database on a pool: <job
+    refused, restarted backs up); where a version's list shows with a version folder, every attempt is refused with `no vault database on a pool: <job
     vault> is on a mergerfs pool and holds versions but no vault database, which a disk out of the pool's list can hide with the
     newest version's change list`, nothing is written, no second database either, and the line's way out, if it is still refused
     once every disk is listed, is an empty file made at the database's path, with a file that is no database there (it counts as
@@ -1827,15 +1827,35 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     names no folder there, and is not below the oldest committed version`, before the `no version folder on a pool` line) the way out is the database moved
     aside, keeping it, and an empty file in its place, which starts the job at V0, after a restart of reverberator where it has
     listed the versions since (then `... shows no committed version, though this daemon found versions in it: not starting it again`
-    until it restarts; run in the container on the tests' fake pool). A vault whose every version folder is on the disk out together with
-    its database and the job vault's own files, its staging folder and the link, as mergerfs's default policy usually places them,
-    cannot be told from a new one at the daemon's first look: nothing the daemon keeps across boots says the disk was ever listed, so
-    that look reads the job vault as a new one, the first backup makes a V0 and a second database beside the hidden ones, and once the
-    disk is listed again there are two databases and two V0 folders, and every attempt fails with the scan's own refusal of two version
-    folders of one number until a person moves one (run in the container on the tests' fake pool, a second apart so the names differ).
-    Where a version's change list shows on a listed disk while its folder is out, the scan refuses the vault instead, with the line
-    `<list> names no folder there, and is not below the oldest committed version`, after the open of the database, which has made an
-    empty one where none showed (run in the container on the tests' fake pool).
+    until it restarts; run in the container on the tests' fake pool). Where every version folder and the database are on the disk
+    out while a change list shows on a listed disk, every attempt is refused from round 0.56 before anything is opened, staging shown
+    or not, with `no version folder on a pool: <job vault> is on a mergerfs pool and holds change lists but no version folder and no
+    vault database, which a disk out of the pool's list can hide`, nothing written and no second database (round 0.56 first refused it
+    only at the scan, after the open had made an empty database); the line's way out, if it is still refused once every disk is
+    listed, is to move the change lists out of the job vault, keeping them, which starts the job at V0 (run in the container on the
+    tests' fake pool: refused twice at both doors, staging hidden and shown; the disk listed again, the job backs up on the vault as it
+    was, one database; the versions gone for good, the lists moved out, a new V0).
+  - An older version's folder on it while its change list shows on a listed disk, with the database and a newer version showing:
+    from round 0.56 the scan keeps that list and the backups go on, and once the disk is listed again that version reads whole (run in
+    the container on the tests' fake pool); before, the scan deleted the list as what a prune cut after its folder went leaves, so the
+    folder came back with no list and every attempt failed until a person moved it out. So on a pool a prune cut or stopped after its
+    folder went (a kill, a power cut, a disk out at its flush) leaves its change list for good, a small file nothing reads, with no line
+    (run in the container on the tests' fake pool; off a pool the scan deletes it with an error line, as before). A
+    change list whose folder is out and whose number is not below the oldest version that shows is refused by the scan with `<list>
+    names no folder there, and is not below the oldest committed version`, nothing written.
+  - What stays from round 0.56, two states of a disk out at the daemon's first look:
+    - Every version folder, every change list and the database on the disk out (the run's job vault had its staging folder and the
+      link there too; a create policy that keeps paths, epmfs say, can place a job vault so): nothing the daemon keeps across boots
+      says the disk was ever listed, so that look cannot tell the vault from a new one. It reads the job vault as new, the first backup
+      makes a V0 and a second database beside the hidden ones, and once the disk is listed again there are two databases and two V0
+      folders, and every attempt fails with the scan's own refusal of two version folders of one number until a person moves one (run
+      in the container on the tests' fake pool, a second apart so the names differ).
+    - An older version's folder on the disk out with its change list kept, and a prune meanwhile (Keep N Versions or a size limit),
+      which removes the oldest version that shows, the one the hidden version's links lead into: once the disk is listed again the
+      scan refuses the vault for the gap, `versions are missing in <job vault> between the committed versions <n> and <m>, of which
+      <k> are there`, nothing written, until a person moves the older version's folder and its change list out of the job vault,
+      keeping them, and the job goes on (run in the container on the tests' fake pool). What that version shared with the pruned one
+      is gone with it, as the prune would have taken the older version first.
   - The vault database on it and the newest version's change list on a listed disk: from the release after 0.55.9 on, every
     attempt is refused with the `no vault database on a pool` line above, nothing is written and no second database is made,
     until the disk is listed again (run in the container on the tests' fake pool: the database and its journal moved away,
@@ -1890,6 +1910,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a disk out of a pool's list at boot goes unnoticed.
 - **Approved:** chief's decision, 2026-12-07 (Q51 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Q79 (a): the user's answer, 2026-12-14, "Two more conditions (Recommended)" (the change list kept on a pool, the refusal of change
+  lists with no version folder and no database, and the states that stay).
 
 ### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
 
@@ -2158,3 +2180,25 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** such a pool is met.
 - **Approved:** chief's decision, 2026-12-13 (Q75 (a)), reversed by "make a job wait on any pool whose disks' modes cannot
   be read".
+
+### An extended attribute the vault does not take is left out without a line
+
+- **Kind:** known limitation.
+- **What the operator sees:** an extended attribute the vault does not take is left out of the version with no line and no
+  retry, and a restore gives the entry back without it; every release so far does this. Two routes drop it so. A file copied
+  whole (a create or a modify, and every changed file with Only Sync Attributes off) loses it for any error: the copies run
+  `cp -a`, which by its manual tries to keep extended attributes but ignores any failure to do that and prints no diagnostic
+  (coreutils 9.7's manual, read, not run). A folder, or a file whose attributes alone are synced, loses it when the monitored
+  entry answers its get, or the vault its set or a removal, with EPERM, ENOTSUP, ENODATA, EINVAL or EACCES (CPython's
+  `shutil.copystat()` passes over those of a get and a set, and `drop_xattrs_missing_from()` those of a removal). Loud, today
+  and after: a listing refused with an errno its caller does not pass over (EPERM and EACCES among them, on every listing) and
+  any other error of a set (ENOSPC, EDQUOT, EIO) log an ERROR line and mark the entry for one retry ("A folder whose extended
+  attributes alone fail to copy keeps the wrong ones"); an owner, a mode, an ACL or a time that cannot be kept is reported
+  too (cp's WARNING, or the ERROR).
+- **Why:** telling it would need both sides' attributes read after every copy, against "as light and as fast as possible"
+  (2026-11-03); a probe at a job's start would tell only of a vault that takes no attribute at all.
+- **Revisit when:** a restore is found missing attributes.
+- **Approved:** the user's answer, 2026-12-14 (Q76 (a)), "Known limitation (Recommended)", whose text was "One README line:
+  such an attribute is dropped silently. Telling it would need both sides' attributes read after every copy."; it narrows
+  their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", said of an entry the vault cannot hold, to leaving such
+  an attribute out without the warning.

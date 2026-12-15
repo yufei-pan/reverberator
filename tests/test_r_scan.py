@@ -504,9 +504,12 @@ def test_an_older_releases_leftover_version_is_removed_by_its_own_name_off_a_poo
 	# node under a name a rename through the pool can meet again (2.42.0). Here on a pool the scan renames it through the pool to a name
 	# used once (32 hex, once_only_name()) and runs its rm on each disk under that name (remove_staged()), none through the pool. [off_a_pool]
 	# pin, as on 0.55.8 and 886f027: the one rm of its own name, with no rename. Staging ends empty with no line. Its deepest entry is within
-	# 10 bytes of the 4,095-byte limit by its path in V0 and past it in staging, under either name, which rm reaches through folder handles
+	# 10 bytes of the 4,095-byte limit by its path in V0 and past it in staging, under either name, which rm reaches through folder handles.
+	# V0's list, which the cut prune left, is deleted off a pool and kept on one (Q79 (a), 2026-12-14: a disk out of the pool's list could
+	# hide its folder), a small file the oracle would call a list with no version folder, so the test removes it before the oracle reads
 	expected = three_versions(r_job)
 	v0 = folder_of(r_job, 0)
+	v0_list = list_of(r_job, 0)
 	leftover = left_by_an_older_prune(r_job)
 	os.mkdir(os.path.join(leftover, 'deep'))
 	deepest = 'deep/' + tree_to_length(os.path.join(leftover, 'deep'), 4095 - 5 + len(leftover) - len(v0))
@@ -534,6 +537,9 @@ def test_an_older_releases_leftover_version_is_removed_by_its_own_name_off_a_poo
 	assert [line for line in lines if staging in line] == []
 	del expected[0]
 	assert list(info.vault_info_dict) == [1, 2] and os.listdir(staging) == []
+	assert os.path.lexists(os.path.join(r_job.job_vault, v0_list)) == pooled
+	if pooled:
+		os.remove(os.path.join(r_job.job_vault, v0_list))
 	assert check_vault(r_job.job_vault, expected, set()) == []
 
 
@@ -640,7 +646,9 @@ def test_a_pools_list_unreadable_at_the_prunes_removal_is_its_line_and_no_oserro
 	# FAILS: round 0.55.9 before the per-disk removal reads no list for its rm, which goes through the pool: the staged folder goes, and no
 	# line comes. Here the list, unreadable from the flush on (the flush's stand-in), is the removal's cause: the prune's line gives it,
 	# nothing is removed, and the step fails on the pool's problem at the guard's second look (PoolNotReady), no OSError, with V0's list
-	# kept; once the list reads again, the next scan removes the staged folder and the list
+	# kept; once the list reads again, the next scan removes the staged folder and keeps the list (Q79 (a), 2026-12-14: on a pool a list
+	# whose folder does not show is kept, as a disk out of the pool's list could hide the folder), which the test then removes, a small file
+	# the oracle would call a list with no version folder
 	expected, info, v0, staged = pruned_on_a_fake_pool(r_job, fake_pool, monkeypatch)
 	stale = list_of(r_job, 0)
 	vault = os.path.realpath(r_job.vault)
@@ -657,7 +665,8 @@ def test_a_pools_list_unreadable_at_the_prunes_removal_is_its_line_and_no_oserro
 	info = rv.get_vault_info(r_job.job_vault)
 	del expected[0]
 	assert list(info.vault_info_dict) == [1, 2] and os.listdir(rv.staging_path(r_job.job_vault)) == []
-	assert not os.path.lexists(os.path.join(r_job.job_vault, stale))
+	assert os.path.lexists(os.path.join(r_job.job_vault, stale))
+	os.remove(os.path.join(r_job.job_vault, stale))
 	assert check_vault(r_job.job_vault, expected, set()) == []
 
 
@@ -1759,6 +1768,117 @@ def test_a_pool_vault_whose_database_records_a_version_that_no_folder_shows_is_r
 		rv.VAULTS_WITH_VERSIONS.clear()
 	run_backup(job)
 	assert os.path.isdir(folder_of(job, 0)) and check_vault(vault, {0: want}, set()) == [] and os.path.isfile(aside)
+
+
+OLDER_FOLDER_CASES = ('on a pool', 'on a pool, a prune meanwhile', 'off a pool')
+
+
+@pytest.mark.parametrize('case', OLDER_FOLDER_CASES)
+def test_on_a_pool_the_scan_keeps_a_list_below_the_oldest_whose_folder_does_not_show(job, request, root_records, case):
+	# FAILS: on ad102d6 [on a pool] the scan deletes V0's change list, whose number is below the oldest committed version that shows, as what
+	# a cut prune leaves, while a disk out of the pool's list hides V0's folder (a folder wholly on one disk, as a create policy that keeps
+	# paths places it), so once the disk is listed again V0's folder has no list and every attempt is refused ('... have no change list, and
+	# only one, at the number after the newest version, can be a backup cut off') until a person moves it out. Q79 (a), the user's answer,
+	# 2026-12-14: on a mergerfs pool the scan keeps such a list, listed as nothing, and the attempt goes on (V3 committed meanwhile); with the
+	# folder shown again the scan lists V0 to V3 and every version reads whole (the oracle)
+	# pin: [on a pool, a prune meanwhile] passes on ad102d6 and here, the state the first-look entry says stays: a prune meanwhile (Keep N
+	# Versions at 2) removes V1, the oldest version that shows, into which V0's links lead, so with V0's folder shown again the scan refuses
+	# the vault (here for the gap between V0 and V2, on ad102d6 for V0's deleted list), nothing in it removed, until a person moves V0's folder
+	# and its list out of the job vault, keeping them; the job then goes on
+	# pin: [off a pool] passes on ad102d6 and here: nothing hides entries off a pool, so such a list is what a cut prune leaves, and the scan
+	# deletes it, as before
+	vault = job.job_vault
+	pooled = case != 'off a pool'
+	if pooled:
+		request.getfixturevalue('fake_pool').add(job.vault, ['a', 'b'])
+	expected = two_versions(job)
+	a_change_backed_up(job, expected, 2)
+	v0 = os.path.basename(folder_of(job, 0))
+	listed = list_of(job, 0)
+	hidden = move_out(job, lambda name: name == v0)
+	assert rv.PoolGuard([vault]).covers(vault) == pooled and os.path.isfile(os.path.join(vault, listed))
+	assert list(rv.get_vault_info(vault).vault_info_dict) == [1, 2]
+	if case != 'on a pool, a prune meanwhile':
+		assert os.path.isfile(os.path.join(vault, listed)) == pooled
+	put_text(job.monitor, 'c.txt', 'changed in 3')
+	expected[3] = snapshot_tree(job.monitor)
+	committed = run_backup(job, OrderedDict([event_entry(job, 'c.txt', 'modify')]), keep_n_versions=2 if case == 'on a pool, a prune meanwhile' else 0)
+	assert [version_number(os.path.basename(path)) for path in committed] == ([2, 3] if case == 'on a pool, a prune meanwhile' else [1, 2, 3])
+	if case == 'off a pool':
+		assert list(rv.get_vault_info(vault).vault_info_dict) == [1, 2, 3]
+		assert check_vault(vault, {number: expected[number] for number in (1, 2, 3)}, set()) == []
+		return
+	move_back(job, hidden)
+	if case == 'on a pool':
+		assert list(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2, 3]
+		assert check_vault(vault, expected, set()) == []
+		return
+	before = sorted(os.listdir(vault))
+	kept_v0 = untouched(folder_of(job, 0))
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.get_vault_info(vault)
+	assert not refused.value.permanent
+	assert sorted(os.listdir(vault)) == before and untouched(folder_of(job, 0)) == kept_v0
+	# the way out: V0's folder and, where it shows, its list moved out of the job vault, keeping them
+	kept = os.path.join(job.root, 'kept')
+	os.makedirs(kept)
+	for name in os.listdir(vault):
+		if name == v0 or name == listed:
+			shutil.move(os.path.join(vault, name), os.path.join(kept, name))
+	a_change_backed_up(job, expected, 4)
+	assert os.path.isdir(os.path.join(kept, v0)) and check_vault(vault, {number: expected[number] for number in (2, 3, 4)}, set()) == []
+
+
+def no_version_folder_with_lists_on_a_pool(job_vault):
+	"""The refusal, on a mergerfs pool, of a vault whose listing shows change lists and no version folder, with no vault database."""
+	return (f"no version folder on a pool: {job_vault} is on a mergerfs pool and holds change lists but no version folder and no vault "
+		"database, which a disk out of the pool's list can hide. Nothing in the vault is changed. List every disk of the pool; if it is still "
+		'refused with every disk listed, move its change lists out of the job vault, keeping them, which lets the job start at V0')
+
+
+LISTS_ONLY_CASES = ('staging hidden', 'staging showing', 'the versions gone for good')
+
+
+@pytest.mark.parametrize('case', LISTS_ONLY_CASES)
+def test_a_pool_vault_showing_change_lists_and_no_version_folder_or_database_is_refused_before_any_open(job, fake_pool, root_records, case):
+	# FAILS: on ad102d6 the layout check reads such a vault (no version folder), so the open of the vault database makes an empty one on a
+	# listed disk where none showed, and only then does the scan refuse the lists ('<list> in <job vault> names no folder there, and is not
+	# below the oldest committed version'), at both doors: two databases once the disk that hid the version folders and the database is listed
+	# again (Task 1's last round, run in the container). Q79 (a), the user's answer, 2026-12-14: on a mergerfs pool with no vault database, a
+	# vault whose listing shows a change list and no version folder is refused before any open with a line of its own, twice at both doors,
+	# nothing written (no database or journal made on any disk, no staging made: untouched()), with staging hidden (every version folder,
+	# the database, staging and the link on the disk out, the lists showing) or showing. The way out, run before the line was written: every
+	# disk listed again, the job backs up on the vault as it was, with one database; [the versions gone for good] still refused with every
+	# disk listed, the change lists moved out of the job vault, keeping them, and the job starts at V0
+	vault = job.job_vault
+	fake_pool.add(job.vault, ['a', 'b'])
+	expected = two_versions(job)
+	staging_out = case != 'staging showing'
+	hidden = move_out(job, lambda name: rv.is_version_folder_name(name) or name.startswith(MANIFEST) or name == 'current_version'
+		or (name == rv.STAGING_NAME and staging_out))
+	lists = sorted(name for name in os.listdir(vault) if name.startswith('V'))
+	assert len(lists) == 2 and rv.PoolGuard([vault]).covers(vault)
+	assert os.path.lexists(rv.staging_path(vault)) != staging_out
+	if case == 'the versions gone for good':
+		shutil.rmtree(hidden)
+	refused_at_both_doors(job, no_version_folder_with_lists_on_a_pool(vault))
+	assert not [name for name in os.listdir(vault) if name.startswith(MANIFEST)]
+	if case != 'the versions gone for good':
+		assert sorted(name for name in os.listdir(hidden) if name.startswith(MANIFEST)) == [MANIFEST, MANIFEST + '-journal']
+		move_back(job, hidden)
+		a_change_backed_up(job, expected, 2)
+		assert check_vault(vault, expected, set()) == []
+		assert sorted(name for name in os.listdir(vault) if name.startswith(MANIFEST)) == [MANIFEST, MANIFEST + '-journal']
+		return
+	# the way out the line gives, every disk listed and the versions gone for good: the change lists moved out, keeping them
+	kept = os.path.join(job.root, 'kept')
+	os.makedirs(kept)
+	for name in lists:
+		shutil.move(os.path.join(vault, name), os.path.join(kept, name))
+	put_text(job.monitor, 'c.txt', 'changed')
+	want = snapshot_tree(job.monitor)
+	run_backup(job)
+	assert os.path.isdir(folder_of(job, 0)) and check_vault(vault, {0: want}, set()) == [] and sorted(os.listdir(kept)) == lists
 
 
 @pytest.mark.parametrize('pooled', [True, False], ids=['on a pool', 'off a pool'])

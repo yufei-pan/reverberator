@@ -310,6 +310,18 @@ def mount_of(path: str, table: list) -> tuple:
 	return best
 
 
+def on_mergerfs(job_vault: str) -> bool:
+	'''
+	Whether job_vault is on a mergerfs pool, by the type the mount table (/proc/self/mountinfo) gives the mount that holds it; False when the
+	table cannot be read. A test's fake pool is in a table of its own, which this does not read.
+	'''
+	try:
+		with open('/proc/self/mountinfo', errors='surrogateescape') as f:
+			return mount_of(os.path.realpath(job_vault), mounts(f.read()))[1] == 'fuse.mergerfs'
+	except OSError:
+		return False
+
+
 def ntfs_holder(job_vault: str):
 	'''
 	The NtfsHolder of job_vault when a disk that holds its entries is NTFS (NTFS_TYPES, by the type the mount table gives the disk's mount): the
@@ -476,7 +488,8 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	(kept_staging_link()). That is accepted whatever the state: the folder is a cut tree until its commit, which the scan keeps the
 	link for, and the newest version after it, where the scan after the commit removes the link, which this check cannot say it did.
 	A version's link whose text cannot be read is read as a user's link holding the error (link_text()), which no expected view
-	equals: a line names its path.
+	equals: a line names its path. A change list with no version folder is wrong, but on a mergerfs pool (on_mergerfs(), the real mount
+	table, so not a test's fake pool) one numbered below the oldest version folder, which the daemon keeps there.
 
 	Examples:
 		>>> import tempfile
@@ -519,6 +532,11 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 		problems.append(f'left in staging: {sorted(staged)}')
 	for folder_name, names in lists.items():
 		if version_number(folder_name) not in folders or folders[version_number(folder_name)] != folder_name:
+			# on a mergerfs pool the daemon keeps a list below the oldest version whose folder is not there, as a disk out of the pool's list
+			# can hide the folder, so what a cut prune leaves there stays for good (Q79 (a), the user's answer, 2026-12-14)
+			below = folders and version_number(folder_name) is not None and version_number(folder_name) < min(folders)
+			if below and on_mergerfs(job_vault):
+				continue
 			problems.append(f'a list with no version folder: {names}')
 	tree = unfinished_tree_of(os.listdir(job_vault)) if unfinished_tree else None
 	for number, name in folders.items():
