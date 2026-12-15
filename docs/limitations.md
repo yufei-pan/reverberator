@@ -2394,3 +2394,24 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the fix: the wait also reads the rename policy and holds where it is not an all-branch policy (`epall`, `all`). It
   adds a read to the wait of every pool, so it is planned for the round after 0.56 (the Task 20 review's C1).
 - **Revisit when:** the round after 0.56 starts, or such a pool is met.
+
+### The refusal for a cut commit's missing change list does not look in the private folders unless the named version is the one after the newest, and its way out can remove the list
+
+- **Kind:** deferred.
+- **What the operator sees:** a commit cut off after the manifest named a version N and before N's change list was placed leaves that list
+  in a private `.reverberator-change-list-*` folder of the job vault. The scan looks in the private folders for it only where N is the
+  version after the newest committed one and its folder shows. Where versions are gone between (off a pool by hand, or a disk that is
+  out for good), N is not that one, and the refusal says "the manifest of <job vault> records N as committed, but its change list is not
+  there, nor in a private folder", which is false: the list is there. The refusal's way out (the folders with no list moved out of the
+  job vault, keeping them, the database aside and an empty file in its place) lets the next scan remove that private folder
+  (`remove_unfinished_change_lists()`), the only copy of N's list; the tree kept is the one moved out (read from the code at the
+  re-review of pass A3, not run). Needs a cut commit and versions gone between: rare. On a pool the text lists every
+  disk first, which shows a disk that is out.
+- **Why:** the refusal part (`layout_refusal()`, `read_job_vault_r()`, `finish_r_commit()`: the pool's refusal and way-out texts) had defects
+  found after each of three fix passes (the fix wave, its residual pass A2/B2, and pass A3), so the step back's rule sends the next change
+  there to a design check first, not to a fourth patch. The question that check starts from: can one rule give both a refusal and
+  its way out, computed from `read_job_vault()`'s own verdicts (the advice naming every entry the next scan would refuse or remove, the
+  private folders among them), so that no hand-written advice can lead into a second refusal or a removal? A record of the pool's
+  disks kept across boots would also take away the state "a disk out at the daemon's first look" that most of these refusals exist for.
+- **Revisit when:** the round after 0.56 starts (the design check first), or a refusal of this text is met with a private change-list
+  folder in the job vault.
