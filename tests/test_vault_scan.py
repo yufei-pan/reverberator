@@ -772,7 +772,7 @@ def test_a_vault_gone_after_the_daemon_listed_its_versions_is_refused_with_its_w
 	with pytest.raises(rv.VaultScanError) as refused:
 		rv.get_vault_info(job.job_vault)
 	assert refused.value.reason == (f'the vault {job.job_vault} is not there, though this daemon found versions in it: not starting it again. '
-		'Mount its disk again, or, if it was removed on purpose, restart reverberator')
+		'Mount its disk again, or, if it was removed on purpose with its disk mounted, restart reverberator')
 	os.rename(aside, job.job_vault)
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
 	shutil.rmtree(job.job_vault)

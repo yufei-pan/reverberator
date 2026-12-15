@@ -8647,8 +8647,8 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	4. no version folder (by name, a link or a leftover with no list counted, as one listing of the job vault shows them): read, V0's
 	   start making staging; but on a pool with no database, for the daemon, where that listing shows a change list's name (of any version
 	   folder's name, by name alone; a folder only where the record after its stamp parses, as read_job_vault() leaves a folder alone whose
-	   does not, but for one named after another folder there plus --, which its owner rule refuses by name whatever its record: the scan's
-	   refusal, with no wrong result, where this check reads the vault): refused, nothing written (Q79 (a)), as a disk out of the pool's list can hide every version folder
+	   does not, but for one named after another folder there plus --, which the scan refuses by its owner rule whatever its record):
+	   refused, nothing written (Q79 (a)), as a disk out of the pool's list can hide every version folder
 	   with the database, and the open would make a second one before the scan refused the lists.
 	4a. no change list named for any version folder, in that same listing, for the daemon: refused, whatever the versions link. With the
 	   database or staging not there, nothing a first backup makes before V0's folder vouches for a cut, so what shows (version folders,
@@ -8729,7 +8729,7 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 			# any version folder's name, by the name's start alone, as read_job_vault() owns a list before it reads the rest of its name: a list whose
 			# name does not parse is a list the scan keeps and holds orphans back for, so it counts here too; but a folder (is_dir) only where the
 			# record reads, as the scan leaves a folder alone whose does not (a user's folder named V...--..., which claims nothing; one named after
-			# another folder there plus --, which the scan refuses by its owner rule whatever its record, is left to that refusal)
+			# another folder there plus --, which the scan refuses by its owner rule whatever its record)
 			return is_version_folder_name(folder) and name.startswith(folder + '--') and (not is_dir or change_list_record(name[len(folder) + 2:]) is not None)
 		return folder in folders and change_list_names(name, folder)
 	if not versions:
@@ -10151,7 +10151,7 @@ def read_vault_whole(job_vault_path:str, guard:PoolGuard) -> 'VaultListing | Non
 		raise
 	if listing is None:
 		if os.path.abspath(job_vault_path) in VAULTS_WITH_VERSIONS:
-			reason = f'the vault {job_vault_path} is not there, though this daemon found versions in it: not starting it again. Mount its disk again, or, if it was removed on purpose, restart reverberator'
+			reason = f'the vault {job_vault_path} is not there, though this daemon found versions in it: not starting it again. Mount its disk again, or, if it was removed on purpose with its disk mounted, restart reverberator'
 			backuperTeeLogToTl(job_vault_path, f'Cannot read the vault: {reason}', error=True)
 			raise VaultScanError(reason)
 		backuperTeeLogToTl(job_vault_path, f'Job vault path {job_vault_path} does not exist', error=True)
@@ -10198,7 +10198,7 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	those and before the stale lists, and one that fails, or a disk that leaves right after it, raises after it), and, off a pool, the stale change
 	lists; and where a cut batch's tree shows (the one orphan at the number after the newest version, if it is no skeleton: with no version
 	committed a lone V0 is taken for a skeleton, and goes with the others), that tree is rolled forward, in part (prepare_roll_forward(): links put back or removed, mixed names removed, and what the batch
-	made in the tree replaced by version n's entries), before a flush or a guard check of the roll-forward, or an OSError or a sqlite3 error of one of
+	made in the tree replaced by version n's entries), before a flush or a guard check of the roll-forward, or an OSError, a sqlite3 error or a VersionLookError of one of
 	its steps (read_job_vault_r() wraps them: 'cannot make the tree ... ready for its roll-forward'), can raise: its own steps, which the next scan goes on with. The caller's job then fails its attempt, with its FAILED marker: no backup prunes or writes on a partial view. A disk of the vault's mergerfs pool missing or read-only
 	(holding part of the job vault) once the vault was read, or mounted again since the read began, raises PoolNotReady the same way, with the same
 	deletions behind it. Any scan that can reach such a vault changes it: its caller holds the job's locks (BackupLocks).
