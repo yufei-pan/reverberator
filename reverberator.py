@@ -7922,8 +7922,8 @@ def do_backup(backup_entries:dict,
 		# acquire permits from the same semaphore per command, and holding a permit while
 		# waiting for them deadlocks when permits are exhausted (e.g. --threads 1).
 		# The no-copy move's compare ( same_file() ) takes one of its own on the replay's thread, which holds none when it calls
-		# it, and no wait closes a circle (read in multiCMD 1.51): multiCMD takes a copy's permit on its dispatcher's thread and
-		# gives it back when the copy's command ends ( _HeldPermit.__exit__ ), not when a wait reaps it, and the replay's thread
+		# it, and no wait closes a circle (read in multiCMD 1.80): multiCMD takes a copy's permit on its dispatcher's thread and
+		# gives it back when the copy's command ends ( _Call.__exit__ ), not when a wait reaps it, and the replay's thread
 		# holds one only inside same_file(), which waits for nothing but its two files.
 		# do the actual backup
 		# get the latest current version path
@@ -7956,11 +7956,12 @@ def do_backup(backup_entries:dict,
 		if not vault_info_dict:
 			# the locks are held since the scan above. the line is an error only where the staging folder is there, read before the makedirs
 			# below: V0's start makes it and nothing removes it, so versions were there (removed by hand) or a first backup was begun (and cut
-			# or failed). a new job, or a job vault removed whole, has none, and its line is at the default level (the log file only), as
-			# nothing failed there: one lstat a first version (spec section 20). the same is true where a disk out of a pool's list hides every
+			# or failed). a new job, or a job vault removed whole, has none, and its line is at the default level (the log file only, with DEBUG
+			# off: with it every default line is printed too), as nothing failed there: one lstat a first version (spec section 20). the same is true where a disk out of a pool's list hides every
 			# version, the database and staging at the daemon's first look: nothing the daemon sees tells that from a new job (the approved
 			# first-look entry), and 0.55.9 logged an error there. a vault with no recorded version says nothing more off a pool, as the scan
-			# forgets a version the vault no longer holds ( read_job_vault_r() ); on a pool it refuses a database that records one (the sixth text)
+			# forgets a version the vault no longer holds ( read_job_vault_r(): across a restart, as a running daemon refuses such a vault,
+			# VAULTS_WITH_VERSIONS, and where no version and no orphan show); on a pool it refuses a database that records one (the sixth text)
 			backuperTeeLogToTl(job_name,f'Failed to get any version for {job_vault}, treating the vault as new.',error=os.path.lexists(staging_path(job_vault)))
 			this_version_number = 0
 			this_timestamp = datetime.datetime.now().astimezone().strftime(VAULT_TIMESTAMP_FORMAT)
@@ -9178,8 +9179,9 @@ def remove_staged(path:str, pooled:bool = True) -> 'str | None':
 	the pool first. On a disk rm also reaches what lies past the pool's path limit. A disk out of the pool's list
 	is not reached, which the caller's guard says, and the next scan with it listed removes its part. A pool's list that cannot be
 	read is the cause, with nothing removed. Off a pool, or with pooled False (a caller that knows the vault is on none), it is the one
-	rm of path. Never raises: an rm that cannot run (multiCMD's run_command raising, as remove_orphan() meets it) is the cause of its
-	disk, naming what it was to remove, with the error's text.
+	rm of path. Never raises: an rm that cannot run (multiCMD 1.80 gives a task with return code 127, 126 or -1, as remove_orphan() meets it, which
+	rm_cause() names; its run_command raises only for an internal error) is the cause of its disk, naming what it was to remove, with the
+	error's text.
 	'''
 	staging, name = os.path.split(path)
 	disks = [(None, staging)]
@@ -11725,6 +11727,12 @@ def held_name_line(error:BaseException, job_vault:str) -> 'str | None':
 		>>> len(entry(OSError(errno.ENAMETOOLONG, 'x', os.path.join(vault, v1, 'd', 'n' * 300)), vault)), entry(OSError(errno.ENAMETOOLONG, 'x',
 		...     os.path.join(vault, v1, *['d' * 40] * 110)), vault)
 		(302, None)
+		>>> # the limit is in bytes, not characters: a name of one character more than half of it, of two-byte characters, is over it
+		>>> limit = os.pathconf(vault, 'PC_NAME_MAX')
+		>>> over, within = chr(233) * (limit // 2 + 1), chr(233) * (limit // 2)
+		>>> entry(OSError(errno.ENAMETOOLONG, 'x', os.path.join(vault, v1, over)), vault) == over, entry(OSError(errno.ENAMETOOLONG, 'x',
+		...     os.path.join(vault, v1, within)), vault)
+		(True, None)
 		>>> # a name past the limit in a path that is past PATH_LIMIT as a whole: the path's error
 		>>> entry(OSError(errno.ENAMETOOLONG, 'x', os.path.join(vault, v1, *['d' * 40] * 100, 'n' * 300)), vault)
 		>>> # an error raised while a held name's handler ran: its own, whatever it was handling
@@ -13128,8 +13136,8 @@ class VaultManifest:
 	# version holds it ( full_comparison_since() ). written only by do_backup()'s commits, in their transaction, and by the
 	# backuper's batch after a lost root, which stores 0, the void (the folder now at the path may not be the one the time was recorded
 	# for: every full comparison's and scan's cutoff is 0 until a full comparison with nothing held commits, spec 14, C-n), never by the commit
-	# delta_generate_backup_entries() makes of what it read; the vault scan deletes it when it names a version folder the scan
-	# removes ( get_vault_info() )
+	# delta_generate_backup_entries() makes of what it read; the vault scan does not delete it when it names a version folder the scan
+	# removes ( get_vault_info() ): full_comparison_since() ignores a key that does not name the newest version
 	@property
 	def matched(self) -> tuple:
 		'''(version folder name, wall clock ns) the matched key records, or None when it is absent or does not parse.'''
@@ -13539,8 +13547,8 @@ def parse_chain_text(job_vault:str, link_text:str, link_path:str):
 	link; else None. The form is (../)+<name>/<rel>: <name> the whole name of the version folder numbered one below the
 	one in job_vault holding link_path, and <rel> one or more parts, none of them '', '.' or '..', which could lead out
 	of that version. Any count of ../ has the form, as daemons before 0.39 kept the text when a move took the link to
-	another folder depth. Nothing on disk is looked at: the layout check's walk (first_version_link()) reads a vault's links
-	by it, to refuse a vault 0.54 linked back.
+	another folder depth. Nothing on disk is looked at: the layout check's walk (first_version_link(), made with no staging folder
+	only) reads a vault's links by it, to refuse a vault 0.54 linked back.
 
 	Examples:
 		>>> link_path = '/v/job/V4--2021-01-02_00-00-00_-0800/deep/x'
@@ -16554,7 +16562,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	with PoolNotReady, so nothing more is written into the version.
 	Each entry whose metadata could not be copied, which may lack its extended attributes, is appended to unsynced
 	( copy_file_meta()'s failed ). One whose attributes the replay does not copy as the version holds no real folder at its place ( a
-	folder whose place holds a file or a link ) or above it never is, as no copy was tried: its rows go, and those of the topmost entry
+	folder whose place holds an entry that is no folder: a file, a link, a FIFO, a socket or a device ) or above it never is, as no copy was tried: its rows go, and those of the topmost entry
 	above it that is no folder ( not_through_link() ), so the next comparison makes that folder again, all under it copied (round 0.56,
 	spec section 17, step 3). unmarked, when given, gets the rel of each folder, file or 'o' row ( a folder's ending
 	with /; [Q69]: a file's or an 'o' row's, with no / ) whose attrib the replay takes while its row holds META_RETRY_MODE, the mark of a
@@ -16640,8 +16648,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 				manifest.add(as_folder_entry(folder),dirty=True)
 		return real
 	def not_through_link(rel,isDir,doing):
-		# a folder above rel in the new version is a link (or a file): what is done there would reach through it, out of
-		# the version. the version cannot hold rel there, so its rows go
+		# a folder above rel in the new version is a link (or a file, a FIFO, a socket or a device): what is done there would reach
+		# through it, out of the version. the version cannot hold rel there, so its rows go
 		backuperTeeLogToTl(path=monitor_path,error=True,message=f'Not {doing} {os.path.join(backup_folder,rel)}: a folder above it in the version is not a real folder; not tracking it')
 		if isDir:
 			manifest.remove_tree(as_folder_entry(rel))
