@@ -2109,7 +2109,7 @@ def test_a_pool_branch_gone_while_a_skeleton_is_walked_keeps_the_folder_times_ve
 
 @pytest.mark.unit
 def test_a_pool_branch_gone_as_a_skeleton_in_staging_is_judged_fails_the_scan_and_renames_nothing(r_job, fake_pool, monkeypatch):
-	# a hand-over cut between its second and third renames leaves the tree under the new name and the skeleton in staging, each disk's part of it
+	# a hand-over cut between the tree's rename and the skeleton's (on a pool it makes those two) leaves the tree under the new name and the skeleton in staging, each disk's part of it
 	# in that disk's own staging, which the scan renames into the version's place on that disk while the new version stands with no change list:
 	# an absence through the pool, and each rename an act on it. A disk that goes as the scan looks hides what it holds (the new version's list,
 	# were it on that disk), and the scan has made its guard by then. The guard is checked before each part's rename: PoolNotReady, the skeleton

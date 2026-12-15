@@ -10,7 +10,9 @@ It bounds the growth of each later batch only coarsely (more than about 280 kB a
 the lowest: 5.5 to 8.4 MB over its 20), and cannot tell a trim lost only after the later commits: the burst's batches (100 files) free about 2 MB each, and what one freed the next reuses, so a
 daemon that keeps its trim after V0 and loses it after every later commit ends inside the trimmed runs' spread (11 MB over the runs of round 0.55.9's final wave). A unit pin
 counts the calls instead: test_every_commit_of_a_job_gives_back_what_it_freed. Another unit pin bounds what a command the daemon runs
-costs while it runs: the wakeups of the thread multiCMD watches it from (round 0.56's spec section 21).
+costs while it runs: the wakeups of the thread multiCMD watches it from, counted from WAKE_FROM_SECONDS of the command's age (45 s) and so
+bounding the thread only from that age (multiCMD 1.80 steps faster in a command's first seconds), not at every age (round 0.56's spec
+section 21; the final review, t23 O5).
 '''
 import json
 import os
@@ -154,6 +156,7 @@ def test_the_trim_is_there():
 
 @pytest.mark.unit
 def test_the_multicmd_it_runs_on_wakes_a_running_commands_thread_at_most_15_times_a_second():
+	# (from WAKE_FROM_SECONDS of the command's age: the name and docs/deps.md's mention say it for every age, and the first seconds are not counted)
 	# pin: passes on multiCMD 1.80 with or without round 0.56's Task 23 (no code of reverberator's is in it); fails on 1.51 (about 590
 	# a second). Runs about 48 s: one `sleep` under an AsyncExecutor, as the daemon runs its copies, the wakeups of the thread that
 	# watches it (its voluntary context switches, as spec section 21's measurement counted them) counted from WAKE_FROM_SECONDS of

@@ -160,9 +160,15 @@ def put_long(root: str, rel: str, text: str) -> None:
 		below = os.open(part, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
 		os.close(fd)
 		fd = below
-	file_fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd)
-	os.write(file_fd, text.encode())
-	os.close(file_fd)
+	try:
+		file_fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT, 0o644, dir_fd=fd)
+		try:
+			os.write(file_fd, text.encode())
+		finally:
+			os.close(file_fd)
+	finally:
+		# the last folder's descriptor too (it was never closed: final review, t2-minors)
+		os.close(fd)
 
 
 def on_folder_open(monkeypatch, path: str, action, *, by_path: bool = True) -> None:

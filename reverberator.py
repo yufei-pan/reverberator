@@ -9431,7 +9431,8 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 	roll-forward can make at the tree's name, can abort it (2.42.0, docs/deps.md), where a name that leaves through the pool leaves no node behind. A rename
 	that fails raises its OSError, which fails the scan, nothing removed: the names renamed before it stay in staging for the next scan's empty_staging(), and
 	the one it failed on stays in the tree, where a failure logged and passed over would leave it for the put-back to work on through the pool. A rename that
-	moves only some disks' parts leaves a name of one kind, which the repair after it works on as any other. A removal that fails is logged, naming both
+	moves only some disks' parts leaves a name of one kind on two branches (with three or more, the parts it left can still be of two
+	kinds, which nothing here looks at: prune_version() looks after its own renames), which the repair after it works on as any other. A removal that fails is logged, naming both
 	paths (Cannot remove <staged>, what is left of <the tree's path>, for now: <cause>), and the next scan's empty_staging() removes what is left. Off a pool
 	there is nothing to do. Raises OSError or PoolNotReady.
 	'''

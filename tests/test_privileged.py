@@ -678,12 +678,14 @@ def test_n1s_names_are_left_out_on_ntfs_with_windows_names(tmp_path, capsys, mon
 
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_without_windows_names_every_name_is_backed_up(tmp_path, capsys, monkeypatch, driver):
-	# pin: N1 found both drivers taking every name without the option (Step 0 ran ntfs3 so again); 0.55.9 asks nothing of these names and the
-	# branch asks each class once, taken, so both back every name up. The same image and driver as above, mounted with no option: a first
+	# FAILS on 0.55.9 and on Task 18's base 0fc82a6 (round 0.56's VM run, Task 24): at step (a), on the first-version line alone ('Failed to get
+	# any version for ..., treating the vault as new.', at error level there); its names all pass. N1 found both drivers taking every name
+	# without the option (Step 0 ran ntfs3 so again); 0.55.9 asks nothing of these names and the branch asks each class once, taken, so both
+	# back every name up (the final review, t18 and t30-2: this was labelled a pin, which passes on both). The same image and driver as above, mounted with no option: a first
 	# version of N1_REFUSED, N1_TAKEN and ok holds them all, with no line; a batch changing ok, a:b and con.txt holds the three changes, with no
 	# line. The probes asked are printed, not asserted (0.55.9 asks none). Every [ERROR] line of a step is a NOT BACKED UP line, the first
 	# version's too since round 0.56's spec section 20 (a fresh vault's first-version line at the default level): on 0.55.9 and on Task 18's
-	# base 0fc82a6, which log that line at error level, step (a) fails on it alone (reasoned, not run: the VM gate's)
+	# base 0fc82a6, which log that line at error level, step (a) fails on it alone (run in Task 24's VM session, 2026-12-14)
 	mkfs, fstype, size_mib, options = E1_PROBE_FILESYSTEMS[driver]
 	lacking = q60_lacking(driver)
 	if lacking:
@@ -1120,9 +1122,9 @@ def test_a_noacl_vaults_cp_line(tmp_path, poll_fast, monkeypatch, capsys):
 	# good. Margin 0; Only Sync Attributes off (the cp route of the tests file's item 8, whose container test prints this line). The vault on
 	# f2fs mounted noacl; a file created with an ACL (setfacl -m u:nobody:rwx) and backed up by its create's batch: the daemon's cp copies it
 	# whole and prints Step 0's line verbatim, naming its partial file; a WARNING with that line alone, the copy in place with the file's mode
-	# and mtime and no ACL, the row marked, the batch's time recorded. The line's fault is the ACL's alone (expected, not yet run: cp sets the
-	# mode bits itself when the ACL is refused; the assert on the copy's mode fails otherwise, and the expectation is then the caveat's, a copy
-	# at each comparison), which leaves nothing the row compares, so the mark's retry is the last: the first full comparison makes one version
+	# and mtime and no ACL, the row marked, the batch's time recorded. The line's fault is the ACL's alone (run in Task 24's VM session,
+	# 2026-12-14: PASS on the branch, so cp leaves the copy at the source's mode when the ACL is refused, as expected; FAIL on 0.55.9 at the mark
+	# assert), which leaves nothing the row compares, so the mark's retry is the last: the first full comparison makes one version
 	# (a whole copy by cp, the same line), the second none
 	from tests.test_io_errors import _marked_rows, _matched, _row
 	skip_lacking('mkfs.ext4', 'mkfs.f2fs', 'setfacl')

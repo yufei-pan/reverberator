@@ -1716,7 +1716,8 @@ def test_n2s_held_names_stop_with_the_plain_line(tmp_path, capsys, driver, kind,
 	# A pool of an ext4 disk alone under ff: V0 holds the held name (a file caf\xe9, or a folder d\xff holding x) at the top or below p, beside
 	# a.txt and p/s. Then the NTFS disk joins the list first (VM N2's shape): a.txt's change (top) or p/s's (below) fails the attempt with the
 	# plain line naming the held entry (caf\xe9 or p/caf\xe9, d\xff or p/d\xff), in the driver's words, with no traceback and no version; the
-	# next attempt the same (the stop). Every version reads as it did (check_vault()), every change list right. What a stop leaves differs by
+	# next attempt the same (the stop). Every version reads as it did (check_vault()), every change list right where the stop leaves no tree
+	# (no_wrong_line(): with a cut tree left, no list is checked). What a stop leaves differs by
 	# where the name is (the VM gate's run of Task 24, step 8, 8 of 8): at the top the hand-over's forward link of it fails before the tree's
 	# rename, so nothing is left; below p the stop comes at unfold(p), after the hand-over, so V1 stands as the cut batch's tree, with no list
 	# and current_version still at V0, and the second attempt's scan finds it and makes it ready for its roll-forward, which stops at the same
@@ -1911,7 +1912,7 @@ def test_a_move_between_a_pools_disks_is_one_warning(monkeypatch):
 	# passthrough, the split layout; kept.bin and a folder s, both in V0 on the old copy's disk, moved into d, a folder V1 made on the other disk
 	# alone, so mergerfs answers each move's rename with EXDEV: one WARNING each, the copy's tail, no ERROR and no traceback, the moves copied onto
 	# the other disk, check_vault() right. From round 0.56 the job vault's wait holds the job on such a pool while ignorepponrename is not true
-	# (spec §8), so the daemon meets this EXDEV only where the setting is changed during a backup, after that wait; the batches here are run
+	# (spec §8), so the daemon meets this EXDEV only where the setting or the create policy is changed during a backup, after that wait; the batches here are run
 	# directly, with no wait, as such a backup's are past it
 	with exdev_pool(EPMFS_OPTIONS) as pool:
 		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)

@@ -1,7 +1,7 @@
 '''
 pytest plugin: around every do_backup() in the suite on a design R vault, each version committed before the batch reads the
-same after it, whatever the batch did and however it ended. Reading is the oracle's (tests/vault_oracle.py), which imports
-nothing of the daemon.
+same after it, whatever the batch did and however it ended. Reading is the oracle's (tests/vault_oracle.py), whose reading imports
+nothing of the daemon (its row oracle, rows_match_vault(), uses the daemon's name rules).
 
 Only file metadata under Only Sync Attributes may differ, as spec section 2.4 has an attribute change reach every version
 sharing the file. A link that led nowhere before may be gone after: the version read as holding nothing there both ways. A
@@ -13,7 +13,9 @@ traces, so a memory test measures the daemon alone. REVERB_VIEW_GROUND_TRUTH=0 t
 An entry that an NTFS disk holds before or after the batch (a pool with one in its list, or a vault on one) is compared as that disk stores it:
 a time to 100 ns, ntfs3's own attributes, ntfs-3g's mode and owner (vault_oracle.ntfs_judged(), by the disk's type in the mount table). The
 pool shows an entry's part on the first disk of its list that has it, so a folder can read as the NTFS disk's part after a batch and as the
-other disk's before. An entry on any other disk is compared whole.
+other disk's before. An entry on any other disk is compared whole. A blind spot of that: an entry a batch moves between an ntfs-3g part
+and a non-NTFS part of one pool is judged as ntfs-3g stores it in both reads, so a change of its owner, group or mode, or of its time under
+100 ns, on the non-NTFS side gives no line (only real NTFS pools, the VM, can show it).
 
 After a batch that committed, each kept version's change list must also name what the oracle counts it as holding (spec section 6).
 

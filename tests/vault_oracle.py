@@ -1,6 +1,7 @@
 '''
 The independent oracle of the crash runs: what a vault's kept versions hold, read with plain os calls and rules of its
-own. It imports nothing from reverberator, so a wrong rule there cannot hide here.
+own. Its reading imports nothing from reverberator, so a wrong rule there cannot hide here (the row oracle, rows_match_vault(), uses the
+daemon's name rules, which it imports where it is called).
 
 A version is read through the daemon link of design R, by its exact text and nothing looser: the forward link
 ('../'*(depth) + next version's folder name + '/' + its own path). Any other link is a user's link and is read as a link,
@@ -40,7 +41,8 @@ KEPT_NAMES = {'current_version', '.reverberator_manifest.sqlite', '.reverberator
 # fuseblk, which is how ntfs-3g's mount shows and which counts whatever it holds. What each driver does to an entry it holds, as the VM gate's runs
 # found it (Task 24, step 8, both drivers, mergerfs 2.42.0): both keep a time to 100 ns; ntfs3 stores an entry's mode and owner in extended
 # attributes of its own (LX_ATTRIBUTES, which the view lists, while lstat shows the mode and owner as stored); ntfs-3g, with no `permissions`
-# option, keeps no mode and no owner, and shows every entry with the mount's own. An entry that one of these disks holds is judged as that
+# option, keeps no mode and no owner, and shows every entry with the mount's own (taken from the disk's root, exact as the mount's umask gives
+# files and folders alike: no test sets fmask or dmask apart). An entry that one of these disks holds is judged as that
 # (ntfs_judged()); an entry any other disk holds is judged whole, as before
 NTFS_TYPES = ('ntfs3', 'fuseblk')
 LX_ATTRIBUTES = ('$LXUID', '$LXGID', '$LXMOD', '$LXDEV')

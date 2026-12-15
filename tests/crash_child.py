@@ -136,6 +136,14 @@ def reset_module_state() -> None:
 	rv.RESTORE_STOP.clear()
 	for remembered in (rv.VAULTS_WITH_VERSIONS, rv.JOB_LOCK_UNCHECKED, rv.ROOT_META_TROUBLE, rv.VAULT_UNITS):
 		remembered.clear()
+	# what 0.55.9's reverberator.py also remembers (the suite runs on it for the VM gate, as tests/conftest.py's isolated_runtime() says): the
+	# parent's copy would stay in a forked child, and its two locks could be held at the fork (final review, t1-1)
+	for name in ('VERSION_MOVES', 'VERSION_MOVES_WARNED', 'PRUNE_ABORTED', 'PRUNE_SALT_MISSING', 'REAL_VAULT_FOLDERS'):
+		if hasattr(rv, name):
+			getattr(rv, name).clear()
+	for name in ('REAL_VAULT_FOLDERS_LOCK', 'VERSION_MOVES_LOCK'):
+		if hasattr(rv, name):
+			setattr(rv, name, threading.Lock())
 	rv.is_version_folder_name.cache_clear()
 	rv.FS_SIGNATURE_MONITOR = rv.fs_signature_monitor()
 	rv.STATUS_BOARD = None

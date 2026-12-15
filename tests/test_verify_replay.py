@@ -1634,7 +1634,7 @@ def test_a_sweep_removal_that_fails_fails_the_batch_and_the_retry_commits(job, m
 
 
 def test_a_batch_whose_events_miss_a_change_logs_fixed_after_the_replay(job, monkeypatch):
-	# FAILS: 'Fixed 1 differences', after the replay's lines; no 'Fixing'
+	# FAILS: 0.55.9 logs 'Fixing 1 differences' before the fix's replay; here 'Fixed 1 differences' comes after the replay's lines, with no 'Fixing'
 	# round 0.56 (spec section 5): a folder moved, then a file in it changed with its event lost (a race). The check of the move's places finds
 	# the change and copies it; its one line comes once the fix is in place, counting the rows applied, after every Processing line (the
 	# batch's and the fix's), where 0.55.9 logged "Fixing 1 differences" before the fix's replay

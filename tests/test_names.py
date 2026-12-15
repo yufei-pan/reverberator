@@ -163,6 +163,12 @@ def test_unknown_schema_is_started_over(job, value):
 	schema_1_job(job)
 	conn = database(job)
 	conn.execute("UPDATE meta SET value = ? WHERE key = 'schema'", (value,))
+	if value == '2':
+		# 0.54's table holds its copy_version column, which the start over must not keep (final review, t17-2: schema_1_job's table has none,
+		# so the assert below held whether or not the table was made again; tests/test_r_scan.py's hand_made_054() writes one so)
+		conn.execute('ALTER TABLE entries ADD COLUMN copy_version INTEGER')
+		conn.commit()
+		assert 'copy_version' in [row[1] for row in conn.execute('PRAGMA table_info(entries)')]
 	conn.close()
 	manifest = rv.VaultManifest(job.job_vault)
 	assert manifest.files == [] and manifest.skip_fingerprint is None and manifest.inner_mounts is None

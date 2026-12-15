@@ -4461,7 +4461,7 @@ def test_exchange_ins_rename_onto_a_held_name_gives_the_line(job, fake_pool, nam
 	stopped_with(job, capsys, HELD_FOLDER)
 	assert len(handed) == 1 and name_limited_vault.rename_onto == []
 	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'rename')] == [HELD_FOLDER] * 3
-	# the cut's state: the version before lacks d\xff until a put-back writes its link, which the ground truth saw after the batch
+	# the cut's state: the version before lacks d\xff until the way out (a put-back's write of its link is refused too, the same line each time), which the ground truth saw after the batch
 	wrong = [line for line in view_truth.WRONG if repr(HELD_FOLDER) in line]
 	assert wrong and len(wrong) == len(view_truth.WRONG), [rv.shown(line) for line in view_truth.WRONG]
 	view_truth.WRONG.clear()
