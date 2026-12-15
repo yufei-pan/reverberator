@@ -507,7 +507,7 @@ Kept so they are not lost; none is planned until the user picks it.
     known limitation for a command's first seconds; on the user's words of 2026-12-09, "yes as long it is a pure improvement, or within
     the ball park to the previous timing then I am good for multiCMD". Task 23 is free. Undo words: "keep reverberator's multiCMD floor
     at 1.51 and the polling entry deferred".
-- Q78, a live job's tree over its size limit kept one version (read 2026-12-12 after the host's reboot; details in the private notes):
+- Q78, a live job's tree over its size limit kept one version (read 2026-12-12; details in the private notes):
   answered by the user, 2026-12-12 about 22:05 and 22:07 PST (through chief): first "1. maybe use % instead of actual raw size?" on
   "Raise to 160G" (their own edit and restart), then "you can use 20% for both size and inode? 25 even works if want to leave some
   room" (chief's edit at their word): the rule reads `20%,i20%` of the vault's disk (190.77 GiB, 1.96 M inodes), restart 22:08:38;
