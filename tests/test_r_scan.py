@@ -1972,7 +1972,7 @@ def test_a_pool_vault_showing_only_a_change_list_whose_name_does_not_parse_is_re
 
 
 @pytest.mark.parametrize('kind, refused', [('a file', True), ('a folder whose record parses', True), ('a folder whose record does not parse', False)])
-def test_a_pool_vault_with_a_folder_named_like_a_change_list_is_refused_only_where_the_scan_would_refuse_it(tmp_path, kind, refused):
+def test_a_pool_vault_with_an_entry_named_like_a_change_list_is_refused_unless_it_is_a_folder_the_scan_leaves_alone(tmp_path, kind, refused):
 	# FAILS [a folder whose record does not parse] (the wave's re-review, c3 F2): layout_refusal() took any entry named V<n>--<stamp>--... for a
 	# change list by its name's start, a folder included, while read_job_vault() leaves a folder alone where the record after the stamp does not
 	# read (a user's folder named V...--..., which claims nothing: 'elif is_dir: continue'), so a job vault on a pool holding only such a folder
@@ -2126,11 +2126,15 @@ def test_a_commit_whose_change_list_is_gone_for_good_is_refused_with_the_advice_
 	assert committed is True and check_vault(vault, expected, set()) == []
 
 
+V0_FOLDER, V1_FOLDER, V3_FOLDER, V5_FOLDER = ('V0--2021-01-01_00-00-00_-0800', 'V1--2021-01-02_00-00-00_-0800', 'V3--2021-01-03_00-00-00_-0800',
+	'V5--2021-01-05_00-00-00_-0800')
+
+
 @pytest.mark.parametrize('pooled', [False, True], ids=['off a pool', 'on a pool'])
-@pytest.mark.parametrize('orphans', [['V0--2021-01-01_00-00-00_-0800'], ['V0--2021-01-01_00-00-00_-0800', 'V1--2021-01-02_00-00-00_-0800'], [],
-	['V0--2021-01-01_00-00-00_-0800', 'V3--2021-01-03_00-00-00_-0800'], ['V3--2021-01-03_00-00-00_-0800']],
-	ids=['a lone V0', 'two folders', 'none', 'V0 and the named V3', 'the named V3'])
-def test_the_advice_where_the_named_version_does_not_show_gives_every_folder_the_next_scan_would_refuse_out(tmp_path, pooled, orphans):
+@pytest.mark.parametrize('named, orphans', [(V3_FOLDER, [V0_FOLDER]), (V3_FOLDER, [V0_FOLDER, V1_FOLDER]), (V3_FOLDER, []), (V3_FOLDER, [V0_FOLDER, V3_FOLDER]),
+	(V3_FOLDER, [V3_FOLDER]), (V5_FOLDER, [V5_FOLDER]), (V5_FOLDER, [V0_FOLDER, V5_FOLDER])],
+	ids=['a lone V0', 'two folders', 'none', 'V0 and the named V3', 'the named V3', 'the named V5', 'V0 and the named V5'])
+def test_the_advice_where_the_named_version_does_not_show_gives_every_folder_the_next_scan_would_refuse_out(tmp_path, pooled, named, orphans):
 	# FAILS (final review, t1-parked 1 and C1): the database names V3, whose folder does not show and has no list; no committed version shows,
 	# and a folder with no list does (a lone V0 with staging, say). The old advice, the database moved aside and an empty file in its place,
 	# which "lets the next attempt read the tree and finish it", leads the next scan to remove that V0 as a first backup's cut
@@ -2138,13 +2142,17 @@ def test_the_advice_where_the_named_version_does_not_show_gives_every_folder_the
 	# keeping it (on a pool, the database aside too, with an empty file in its place), and the next attempt starts the job at V0; with none
 	# showing, the empty file alone, which lets the next attempt start the job at V0.
 	# FAILS (the wave's re-review, t16 F1) where V2 shows with its list: a folder with no list that is not the one after the newest version
-	# (V0, V1, or V3 beside V5 named, here V0 beside V3) is refused by the next scan, so the advice, the database aside and an empty file,
+	# (V0 or V1, here V0 beside the named V3 or V5) is refused by the next scan, so the advice, the database aside and an empty file,
 	# which "lets the next attempt read the versions that show", sent the operator into a second refusal; now such folders are named and moved
 	# out, keeping them, first. One at the number after the newest, the named V3 itself, is the tree the next scan reads: no such advice, and
-	# 'read the tree and finish it'. A stand-in manifest and a listing: the text is all this checks
+	# 'read the tree and finish it'.
+	# FAILS [the named V5] and [V0 and the named V5] (the last small pass, a3 c2 F2 = t5 F1): with V2 shown, the named V5 shows but is not the
+	# one after the newest version, so it is among the folders moved out, and the next attempt has no tree to finish; the advice said so all
+	# the same, 'read the tree and finish it'; now it reads the versions that show.
+	# A stand-in manifest and a listing: the text is all this checks
 	class Manifest:
 		def recorded_version(self):
-			return 'V3--2021-01-03_00-00-00_-0800'
+			return named
 	vault = str(tmp_path)
 	shown = rv.VaultListing([], {}, [os.path.join(vault, name) for name in orphans], [], [], [])
 	with pytest.raises(rv.VaultScanError) as refused:
@@ -2162,8 +2170,9 @@ def test_the_advice_where_the_named_version_does_not_show_gives_every_folder_the
 	with_versions = rv.VaultListing([2], {}, [os.path.join(vault, name) for name in orphans], [], [], [])
 	with pytest.raises(rv.VaultScanError) as refused:
 		rv.finish_r_commit(vault, Manifest(), with_versions, pooled)
-	strays = [name for name in orphans if not name.startswith('V3--')]
-	finish = 'read the tree and finish it' if len(strays) < len(orphans) else 'read the versions that show'
+	strays = [name for name in orphans if name != V3_FOLDER]
+	# the tree the next attempt finishes is the named folder only where it shows and is the one after the newest
+	finish = 'read the tree and finish it' if named == V3_FOLDER and named in orphans else 'read the versions that show'
 	way = f'move {MANIFEST} in the job vault aside, keeping it, and make an empty file in its place, which lets the next attempt {finish}'
 	if strays:
 		way = (f'move {", ".join(strays)} (no change list, and not the version after the newest one) out of the job vault, keeping {"it" if len(strays) == 1 else "them"}, '

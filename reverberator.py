@@ -4219,7 +4219,9 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	A walk of either that cannot start (its folder's stat fails with EIO or EACCES, which root_difference() lets pass at the root, or its
 	own watch fails) leaves that folder unwatched, with what was unwatched under it, so that retry_unwatched() walks it again at a
 	take, unless the folder is gone (its stat or its watch fails with ENOENT, and its parent no longer lists it: root_difference(), or
-	the inner mounts' look, meets that at the next table, and nothing is added); the comparison is queued all the same.
+	the inner mounts' look, meets that at the next table, and nothing is added), or is a file or a link now (an inner mount
+	unmounted whose mount point a file or a link took: its watch fails with ENOTDIR, quiet_look() says 'other', as retry_unwatched()'s look
+	does, nothing is added to unwatched, and no line says it could not be walked); the comparison is queued all the same.
 	'''
 	before = pool_seen[0]
 	pool_seen[0] = watched_pool(monitor_path, mount_table, before)
@@ -4265,7 +4267,8 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 		watcherTeeLogToTl(monitor_path,f'Inner mount {mount_point} {change}, watching what is there now and comparing it with the vault')
 		remove_watches_under(inotify_obj,wdDic,irm,mount_point,forget)
 		# not into newDirWDs: the scan compares what is there already, and later events in it are recorded as they come. A walk that cannot start
-		# (-1: its stat fails with EIO or EACCES, or its own watch) leaves the folder unwatched for retry_unwatched(), as the relist's does
+		# (-1: its stat fails with EIO or EACCES, or its own watch) leaves the folder unwatched for retry_unwatched(), as the relist's does,
+		# unless the path is gone or a file or a link now (walk_again())
 		walk_again(mount_point, follow_root=False)
 		if fingerprint is None:
 			del inner_mounts[mount_point]
@@ -8471,8 +8474,8 @@ def flush_copies(job_vault:str, job_name:str, version_path:str) -> None:
 	'''
 	The copies of the version at version_path written out before its commit (flush_vault_disks()). On f2fs a checkpoint keeps a
 	new file's size and not its data, and a folder's fsync in the commit is a checkpoint: a power cut within the writeback window
-	would leave those copies all NUL in a committed version. Raises JobFailure, the disk first as a status card cuts a reason short,
-	when a sync failed: the caller commits nothing.
+	would leave those copies all NUL in a committed version. Raises JobFailure, the disk first as a status card (one reading
+	`status --json`, outside this repo) cuts a reason short, when a sync failed: the caller commits nothing.
 	'''
 	flush_or_fail(job_vault,job_name,f'{version_path} is not committed, and no version of this job is until a sync of the disk works; look at the disk')
 
@@ -8642,7 +8645,8 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	   records the layout (do_backup()).
 	4. no version folder (by name, a link or a leftover with no list counted, as one listing of the job vault shows them): read, V0's
 	   start making staging; but on a pool with no database, for the daemon, where that listing shows a change list's name (of any version
-	   folder's name, by name alone): refused, nothing written (Q79 (a)), as a disk out of the pool's list can hide every version folder
+	   folder's name, by name alone; a folder only where the record after its stamp parses, as read_job_vault() leaves a folder alone whose
+	   does not): refused, nothing written (Q79 (a)), as a disk out of the pool's list can hide every version folder
 	   with the database, and the open would make a second one before the scan refused the lists.
 	4a. no change list named for any version folder, in that same listing, for the daemon: refused, whatever the versions link. With the
 	   database or staging not there, nothing a first backup makes before V0's folder vouches for a cut, so what shows (version folders,
@@ -9168,10 +9172,11 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 				missing = 'If a disk is missing, it comes back at the next attempt; if the list is gone for good,'
 			orphans = sorted(os.path.basename(path) for path in listing.orphans)
 			if listing.versions or not orphans:
-				# the tree the database names is there to finish where it shows; where it does not, the next attempt reads the versions that show.
+				# the tree the database names is there to finish where it shows and is the one after the newest version; where it does not show, or is
+				# another number, it is among the strays below, and the next attempt reads the versions that show.
 				# A folder with no list that is not the one after the newest version is refused by that scan (read_job_vault_r()), which would meet the
 				# operator with a second refusal: with a version showing they are moved out too, keeping them, first
-				finish = 'read the tree and finish it' if shown else 'read the versions that show' if listing.versions else 'start the job at V0'
+				finish = 'read the tree and finish it' if shown and number == newest + 1 else 'read the versions that show' if listing.versions else 'start the job at V0'
 				strays = [name for name in orphans if vault_version_number(name) != newest + 1]
 				way = (f'move {", ".join(strays)} (no change list, and not the version after the newest one) out of the job vault, keeping {"it" if len(strays) == 1 else "them"}, and ' if strays else 'move ')
 				way += f'{MANIFEST_FILE_NAME} {"aside" if strays else "in the job vault aside"}, keeping it, and make an empty file in its place, which lets the next attempt {finish}'
@@ -10185,9 +10190,11 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	version folder shows), with its manifest, opened here unless the caller has one open: the scan deletes only what it is certain of,
 	once the whole vault was read (read_job_vault()), and raises VaultScanError when the vault cannot be read whole or for certain. A raise
 	before the scan's removals has deleted nothing; a later one (read_job_vault_r()) has deleted at most what goes by its name alone (the unfinished
-	change-list folders and inner mount points' temps, and staging's garbage), the one incomplete version it found (a skeleton: its removal comes
-	first, and one that fails, or a disk that leaves right after it, raises after it), and, off a pool, the stale change lists. The caller's job then
-	fails its attempt, with its FAILED marker: no backup prunes or writes on a partial view. A disk of the vault's mergerfs pool missing or read-only
+	change-list folders and inner mount points' temps, and staging's garbage), the one incomplete version it found (a skeleton: it goes after
+	those and before the stale lists, and one that fails, or a disk that leaves right after it, raises after it), and, off a pool, the stale change
+	lists; and where a cut batch's tree shows, that tree is rolled forward, in part (prepare_roll_forward(): links put back or removed, mixed names
+	removed, and what the batch made in the tree replaced by version n's entries), before a flush or a guard check of the roll-forward can raise: its own steps,
+	which the next scan goes on with. The caller's job then fails its attempt, with its FAILED marker: no backup prunes or writes on a partial view. A disk of the vault's mergerfs pool missing or read-only
 	(holding part of the job vault) once the vault was read, or mounted again since the read began, raises PoolNotReady the same way, with the same
 	deletions behind it. Any scan that can reach such a vault changes it: its caller holds the job's locks (BackupLocks).
 	'''
@@ -12013,6 +12020,8 @@ class VaultNames:
 			>>> names.refused('CON.txt/f'), len(names.answers)
 			("the vault's filesystem cannot store a name in its path (Invalid argument)", 4)
 			>>> names.answers[b'CON'] = None
+			>>> names.refused('CON.txt/f') is None
+			True
 			>>> # a last newline ends the name, not the dot or the device name before it: of the control class alone, taken where that class is
 			>>> names.answers[b'a\\x01'] = None
 			>>> names.refused('a.\\n'), names.refused('CON\\n')
@@ -17592,21 +17601,22 @@ def parse_change_list_name(name:str):
 def list_versions(job_vault:str) -> list:
 	'''
 	The versions job_vault keeps, oldest first, as KeptVersion. A version is kept when its folder and its change list are
-	both there; one without the other, such as an unfinished backup, is left out and left alone.
+	both there, the list a regular file as read_job_vault() and version_change_list() take it (a folder or a link named like one
+	is no list); one without the other, such as an unfinished backup, is left out and left alone.
 	'''
+	versions = []
 	try:
-		names = os.listdir(job_vault)
+		with os.scandir(job_vault) as entries:
+			for entry in entries:
+				parsed = parse_change_list_name(entry.name)
+				if parsed is None or not entry.is_file(follow_symlinks=False):
+					continue
+				number, folder_name, timestamp, size, inodes = parsed
+				path = os.path.join(job_vault, folder_name)
+				if os.path.isdir(path):
+					versions.append(KeptVersion(number, path, folder_name, timestamp, size, inodes, os.path.join(job_vault, entry.name)))
 	except (FileNotFoundError, NotADirectoryError):
 		return []
-	versions = []
-	for name in names:
-		parsed = parse_change_list_name(name)
-		if parsed is None:
-			continue
-		number, folder_name, timestamp, size, inodes = parsed
-		path = os.path.join(job_vault, folder_name)
-		if os.path.isdir(path):
-			versions.append(KeptVersion(number, path, folder_name, timestamp, size, inodes, os.path.join(job_vault, name)))
 	return sorted(versions, key=lambda version: version.number)
 
 ResolvedEntry = namedtuple('ResolvedEntry', ['kind', 'path', 'detail'])
@@ -20245,7 +20255,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 
 	def finish_batch():
 		while mcae.runningThreads:
-			# multiCMD 1.80's wait() waits at most that long in total, whatever the number of copies running (it returns earlier when a copy ends; 1.51 gave
+			# multiCMD 1.80's wait() waits at most that long in total, whatever the number of copies running (it returns earlier once every copy has ended; 1.51 gave
 			# the time to each thread)
 			mcae.wait(timeout=RESTORE_WAIT_SECONDS)
 			check_stop()

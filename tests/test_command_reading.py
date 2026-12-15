@@ -95,6 +95,19 @@ def test_list_versions_is_read_only(job):
 	assert sorted(os.listdir(job.job_vault)) == before
 
 
+def test_list_versions_takes_a_change_list_that_is_a_regular_file_only(job):
+	# FAILS on the head before the last small pass (a3 c4 note 2): list_versions() took any entry named like a change list, so a folder or a
+	# link a person made in the job vault under that name showed a version that has no list in status and history, where version_change_list()
+	# and read_job_vault() take a regular file only
+	write_committed_version(job, 0, {'a': 'a'}, timestamp='2021-01-01_00-00-00_-0800')
+	record = '--1.00_KiB-1_ino' + rv.CONTENT_FILE_EXTENSION_NAME
+	for number, make in ((1, os.makedirs), (2, lambda path: os.symlink('V0--2021-01-01_00-00-00_-0800', path))):
+		folder = os.path.join(job.job_vault, f'V{number}--2021-01-0{number + 1}_00-00-00_-0800')
+		os.makedirs(folder)
+		make(folder + record)
+	assert [v.number for v in rv.list_versions(job.job_vault)] == [0]
+
+
 def test_list_versions_missing_vault(tmp_path):
 	assert rv.list_versions(str(tmp_path / 'nothing')) == []
 
