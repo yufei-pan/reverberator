@@ -2581,8 +2581,8 @@ def scans(monkeypatch):
 def test_every_scan_that_can_write_holds_the_locks(r_job, scans, monkeypatch):
 	found = scans(r_job)
 	build_base(r_job, **KEPT)
-	# do_backup's own, which the two batches of the base after V0 ran: V0 starts with no staging
-	assert len(found) == 2 and set(found) == {(False, False)}
+	# do_backup's own: one for each of the base's three versions, V0's first backup's too since the 0.54 rules went
+	assert len(found) == 3 and set(found) == {(False, False)}
 	assert lock_free(r_job, 'backup') and lock_free(r_job, 'restore')
 	# compare_scanned_folders' own
 	found.clear()

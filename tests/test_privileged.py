@@ -1019,7 +1019,9 @@ def test_a_mergerfs_root_keeps_its_device_and_inode_across_tables(tmp_path, poll
 				_passes(seen, 1)
 				root = os.stat(disk.point)
 				q41('pool root: device and inode', root.st_dev, root.st_ino)
-			assert seen.count('table') >= 3 and seen == ['stat', 'table'] * seen.count('table'), seen
+			# a table already past its stat when the stand-in went in may come first with no stat of its own (under load); each after it has one
+			looks = seen[1:] if seen[:1] == ['table'] else seen
+			assert seen.count('table') >= 3 and looks == ['stat', 'table'] * looks.count('table'), seen
 			assert run.watcher_said('The monitored folder ') == [] and len(run.watcher_said('Adding watch for ')) == 1
 			assert run.full_comparisons() == 0 and run.attempts == [1]
 	finally:
