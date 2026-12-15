@@ -2517,8 +2517,8 @@ def _read_in(job, version:str, rel:str, case:str):
 @pytest.mark.parametrize('place, timing', PLACE_TIMINGS)
 def test_a_folder_metadata_copy_that_failed_once(umask_022, job, poll_fast, monkeypatch, capsys, case, place, timing):
 	# fails on main for all seven cells of LEFT_WRONG_ON_MAIN, which main 0.55.5 left wrong (None) and step 2's mark heals at the full
-	# comparison, but the one that HEALS expects 'failing', ('default_acl', 'attrib', 'after_another_batch'), one of the nine below: round 0.56
-	# heals it in the failing version itself, so on 0.55.9 it fails at the HEALS assert instead; every other cell pins main's answer to the healing check (spec section 16, step 1), but nine that round 0.56 heals in
+	# comparison; for the one of them that HEALS expects 'failing', ('default_acl', 'attrib', 'after_another_batch'), one of the nine below,
+	# round 0.56 heals it in the failing version itself, so on 0.55.9 it fails at the HEALS assert instead; every other cell pins main's answer to the healing check (spec section 16, step 1), but nine that round 0.56 heals in
 	# the failing version itself (setgid at settle and attrib, default_acl at attrib: spec section 17, step 4, see CASES), which fail on
 	# 0.55.9 at the HEALS assert, healing there only at the full comparison. The failing version, then (by
 	# timing) a batch that does not touch C (a file elsewhere) and a batch that touches C (a file in it), and a full comparison (with a
@@ -2635,7 +2635,8 @@ def test_a_folder_copy_that_fails_every_time_is_tried_once_more_and_then_left_at
 	# version is V0, made by _full(), which records no time: passing a time from the first full comparison on is what keeps the second off C.
 	# The failure on the base rests on that whole-second fallback: where C's last change and the version's folder name share a second, the
 	# fallback bound reaches C (compare_entry() reads C's attributes from a ctime at or past the bound), as it does here, C changing
-	# milliseconds before the version is named, so the cell fails nearly every run; it passes only where C's last change is before that
+	# milliseconds before the version is named, so the cell fails on the base wherever the two share a second (it did in the one base run
+	# kept); it passes only where C's last change is before that
 	# second (a pin, as the tests file's item 3 calls such a cell), and at first_version the base's retry may come from the
 	# fallback and not from the mark. The code under test is deterministic: it records the time, and the mark carries the one retry
 	parent, folder, failed_at, failing = _failing_version(job, monkeypatch, 'own_xattr', place, every=True)

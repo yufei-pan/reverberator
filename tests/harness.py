@@ -372,7 +372,7 @@ def write_pending(job: JobPaths, events: list) -> str:
 
 
 def a_mode_other_than(path: str) -> int:
-	'''A mode for the folder at path, that the owner can use and that differs from its own now: what the umask made it varies, so a fixed one may be it.'''
+	'''A mode for the folder or file at path, that the owner can use and that differs from its own now: what the umask made it varies, so a fixed one may be it.'''
 	current = os.lstat(path).st_mode & 0o7777
 	return next(mode for mode in (0o750, 0o700) if mode != current)
 

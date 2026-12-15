@@ -7,8 +7,9 @@ Only file metadata under Only Sync Attributes may differ, as spec section 2.4 ha
 sharing the file. A link that led nowhere before may be gone after: the version read as holding nothing there both ways. A
 version pruned by the batch is not compared. A vault with no staging folder is not read (one lexists), so the suite's cost
 stays flat: a new vault's first batch, a 0.54 vault the layout check refuses, or one that lost its staging folder (which the check
-makes again where versions show and the database records no layout, V0's start where no version folder shows, and hand_over() before the next
-version's skeleton where the vault has versions and the database records 'r'). A tree of more than MAX_ENTRIES is not read either, and nothing is checked while tracemalloc
+makes again where versions show and the database records no layout, V0's start where no version folder shows, hand_over() before the next
+version's skeleton where the vault has versions and the database records 'r', and prune_version()'s makedirs where a batch over its size or
+inode limit prunes first). A tree of more than MAX_ENTRIES is not read either, and nothing is checked while tracemalloc
 traces, so a memory test measures the daemon alone. REVERB_VIEW_GROUND_TRUTH=0 turns the plugin off.
 
 An entry that an NTFS disk holds before or after the batch (a pool with one in its list, or a vault on one) is compared as that disk stores it:

@@ -14,7 +14,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
 from tests.crash_child import failing_copy_command
-from tests.harness import create_job, event_entry, long_rel, put_long, run_backup
+from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup
 from tests.test_r_scan import hand_made_054, not_on_r
 from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, version_number
 
@@ -835,7 +835,9 @@ def commit_steps(monkeypatch):
 
 
 def chmod_file(m):
-	os.chmod(at(m, 'top.txt'), 0o640)
+	# a mode that differs from the file's own now, whatever the umask made it: a fixed 0o640 is what a new file has under umask 027, and the
+	# chmod then changes nothing (the last small pass, a3 t4's outside note)
+	os.chmod(at(m, 'top.txt'), a_mode_other_than(at(m, 'top.txt')))
 	return [(False, 'attrib', 'top.txt', None)]
 
 def move_file(m):

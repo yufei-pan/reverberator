@@ -133,8 +133,9 @@ def enospc_at(number: int, job_vault: str) -> None:
 def reset_module_state() -> None:
 	'''
 	The module as a process started just now has it: no thread of the parent runs here, and what the module remembers is forgotten, but for
-	two names the parent's copy stays: POOL_BRANCHES (the daemon keeps its record across a restart within a boot, through the status board,
-	which is None here; tests/conftest.py gives each test a fresh one) and F2FS_UNTOLD (the f2fs disks the daemon told of once; only the
+	two names the parent's copy stays: POOL_BRANCHES (the daemon keeps its record across a restart within a boot through the status board,
+	where the kernel gives unique mount ids and a boot id is read (start_pool_record()), and the board is None here; tests/conftest.py gives
+	each test a fresh one) and F2FS_UNTOLD (the f2fs disks the daemon told of once; only the
 	fake_pool fixture resets it), so a line a fresh start would log once may not be logged again here.
 	'''
 	rv.GREEN_LIGHT.set()

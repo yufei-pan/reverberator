@@ -2125,7 +2125,8 @@ class _AnInnerPoolsJob:
 	on_b.txt, which stand in for what each disk holds. out() takes b out of the pool's list, then on_b.txt out of the folder, as the pool hides
 	it; back() puts it back, then lists b again: in that order a batch that looks between the two steps waits, as with b out. The backuper runs
 	in attempts ( start(), stop() ) of one JobControl, queue and flag ( change() writes a file and queues its modify), with the waits' grace at
-	0.1 s, so the FAILED: waiting marker shows ( marker() ). waiting() is whether the job shows its wait for the inner pool with b out. Used
+	0.1 s, so the FAILED: waiting marker shows ( marker() ). waiting() is whether the job shows its wait for the inner pool with b out;
+	alerted() waits until a wait has logged that marker (a spy on job_log(), which calls through), past its grace whatever the load. Used
 	where tests/conftest.py's fake_pool and poll_fast are.
 	'''
 	def __init__(self, job, fake_pool, monkeypatch, inner=None):
@@ -2136,6 +2137,14 @@ class _AnInnerPoolsJob:
 		_, self.b = fake_pool.add(self.inner, ['a', 'b'])
 		self.held = os.path.join(job.root, 'held_on_b.txt')
 		monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+		self.marked = threading.Event()
+		real_job_log = rv.job_log
+		def job_log(job_name, text):
+			line = real_job_log(job_name, text)
+			if text.startswith('FAILED: waiting'):
+				self.marked.set()
+			return line
+		monkeypatch.setattr(rv, 'job_log', job_log)
 		self.control = rv.JobControl(job.job_name)
 		self.queue, self.lock, self.flag = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event()
 		self.thread = None
@@ -2185,6 +2194,10 @@ class _AnInnerPoolsJob:
 	def waiting(self) -> bool:
 		with self.control._lock:
 			return any(path == self.inner and what == self.reason() for _, path, what, _ in self.control._waits)
+
+	def alerted(self):
+		'''Until a wait has logged its FAILED: waiting marker, so that the wait is past its grace and says it goes on: 10 s at most.'''
+		assert self.marked.wait(10), 'the wait did not alert'
 
 	def held_or_committed(self, count):
 		'''Until the job waits for the inner pool with b out, or holds more than count versions (a batch that went on): 10 s at most.'''
@@ -2460,7 +2473,7 @@ def test_an_unmounted_inner_pool_ends_the_hold_and_is_paused(job, fake_pool, pol
 		assert len(committed_versions(job)) == 1, "the batch went on with b out of the inner pool's list"
 		assert setup.waiting()
 		# past the wait's grace (0.1 s here), so that it has alerted and says it goes on
-		time.sleep(0.5)
+		setup.alerted()
 		os.rename(os.path.join(setup.folder, 'on_a.txt'), os.path.join(job.root, 'held_on_a.txt'))
 		fake_pool.drop(setup.inner)
 		v1 = setup.committed(2)[1]
@@ -2508,8 +2521,8 @@ def test_a_remount_with_the_disk_still_out_ends_the_wait(job, fake_pool, poll_fa
 @pytest.mark.parametrize('left', ['nothing', 'a file'])
 def test_an_inner_pools_mount_point_removed_during_its_wait_ends_it(job, fake_pool, poll_fast, monkeypatch, capsys, left):
 	# pin: passes on 6ce61e5, where no batch waits for an inner pool. b out holds a batch (a change of top.txt); the pool then unmounted and its
-	# folder removed between two of the wait's polls, as a pool retired with umount and rmdir [a file made at its path then, in [a file]]: the wait
-	# ends with nothing at the path (a file there), and the batch goes on (V1 with top.txt's change). A wait that also needs its path to be a folder, as the monitored path's does, would hold the job
+	# folder removed between two of the wait's polls, as a pool retired with umount and rmdir (in [a file], a file is made at its path then): the
+	# wait ends with nothing at the path, or a file there, and the batch goes on (V1 with top.txt's change). A wait that also needs its path to be a folder, as the monitored path's does, would hold the job
 	# for good here (run in the build against that call: V0 alone after 10 s). Both steps land between two polls: the backuper's thread is
 	# held at its next read of the mount table, at a poll's start, while the test makes them (the fake's folder gone with its pool still in
 	# the table is a state no kernel shows, in which a look at the pool gets no mount id). The goes-on line says the pool is gone and not
@@ -2537,7 +2550,7 @@ def test_an_inner_pools_mount_point_removed_during_its_wait_ends_it(job, fake_po
 		else:
 			assert len(committed_versions(job)) == 1 and setup.waiting()
 			# past the wait's grace (0.1 s here), so that it has alerted and says it goes on
-			time.sleep(0.5)
+			setup.alerted()
 			with gate:
 				assert at_gate.wait(10), 'the wait did not poll again'
 				fake_pool.drop(setup.inner)

@@ -295,11 +295,13 @@ def eio(path):
 	return OSError(errno.EIO, os.strerror(errno.EIO), path)
 
 
-def test_the_scan_reads_a_listed_version_folder_from_its_listing_and_never_looks_at_it_by_path(tmp_path, monkeypatch, capsys):
+def test_the_scan_reads_a_listed_version_folder_from_its_listing_and_never_stats_it_by_path(tmp_path, monkeypatch, capsys):
 	# review8, also 0.43: os.path.exists() is False on any error, so one EIO looking at V0 when the vault was read
 	# deleted its change list, and its folder went as an orphan, with every copy V1's links name. The scan has read V0 from its listing alone
-	# since Task 2b, so no EIO of a look at its path reaches it: this pins that it asks for no such look (a reintroduced os.path.exists() of
-	# V0 would be reached by the stand-ins below), and the EIO of the listing itself, which fails the scan, is tests/test_vault_scan.py's
+	# since Task 2b, so no EIO of a look at its path reaches it: this pins that it makes no stat or lstat of V0's path (a reintroduced
+	# os.path.exists() of V0 would be reached by the stand-ins below, which fail os.stat and os.lstat called through the os module; a look by
+	# os.scandir, os.listdir, os.access or open of V0, or a DirEntry's own lstat, is not caught). The EIO of the listing itself, which fails the
+	# scan, is pinned by test_a_job_vault_that_cannot_be_listed_never_makes_a_new_vault in tests/test_vault_scan.py
 	job = fresh_job(tmp_path)
 	bump(job, 1)
 	v0, v1 = rv.list_versions(job.job_vault)

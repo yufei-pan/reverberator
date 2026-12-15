@@ -593,8 +593,9 @@ N1_REFUSED = ([f'a{c}b' for c in '"*:<>?\\|'] + [f'a{chr(c)}' for c in range(1, 
 	+ ['CON', 'PRN', 'AUX', 'NUL', *(f'COM{n}' for n in range(1, 10)), *(f'LPT{n}' for n in range(1, 10)), 'con.txt', 'com1.txt', 'LPT9.txt'])
 # and the names both took with it (the same runs): names like a device name that are none, the superscript forms, the console names, a first
 # space or dot, DEL. 'CON .txt' and 'a\x7f' rest on N1's record in the spec, Step 0's log has no row for them. CONIN$ and conin$ are both here:
-# the VM created both in one folder, on both drivers, and listdir showed both (Task 24's probe P7: "CONIN$ and conin$ do not collide"), so a
-# folding of case in a name does not make them one (the wave's re-review, t14 F1: a theory that they would had taken conin$ out)
+# the VM created both in one folder, on both drivers, and listdir showed both (Task 24's probe P7: "CONIN$ and conin$ do not collide"; the
+# pairs CONOUT$ and conout$, CLOCK$ and clock$ were measured the same way, and no other names), so a folding of case does not make those pairs
+# one (the wave's re-review, t14 F1: a theory that they would had taken conin$ out)
 N1_TAKEN = ['COM0', 'LPT0', 'COM0.txt', 'CONx', 'CON1', 'COM10', 'LPT10', 'CON .txt', 'a.con', 'x-CON', ' a', '.a', 'a.b', 'a\x7f',
 	'COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³', 'COM¹.txt', 'CONIN$', 'CONOUT$', 'conin$', 'CLOCK$']
 # what each class's probe asks (spec section 3), as a batch meeting all four asks them, sorted
@@ -1094,7 +1095,9 @@ def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path,
 	# FAILS: on 0.55.9 a version per full comparison: the batch whose copy was refused holds the matched time back (the first assert to fail
 	# there was the time's, before this test gave the entry a mode of its own; with it, the mode-and-time assert, which comes before the
 	# mark's and the time's, may fail first, on a copy left at its creation mode where the refused attribute ended copystat() before its mode:
-	# reasoned, not run; for the file the mark's comes before the time's, as 0.55.9 marks no file row), so each full comparison reads the entry's
+	# reasoned, not run. The one run on 0.55.9 passed that assert, with a fixed mode (0o750, or 0o640 for the file): that fits this reasoning
+	# only under umask 027, where that mode is the one a new entry has, and the VM's umask was not recorded. For the file the mark's comes
+	# before the time's, as 0.55.9 marks no file row), so each full comparison reads the entry's
 	# extended attributes again, finds user.big missing from its copy and copies it again, refused again, for good. Margin 0. On a vault on
 	# ext4 without ea_inode, user.big (6,000 bytes) refused with ENOSPC through copy_file_meta()'s copystat(): (folder) a batch creating d
 	# with it; (file) setfattr on a.txt and the batch of its attrib, Only Sync Attributes on. An ERROR line; the version's entry with the

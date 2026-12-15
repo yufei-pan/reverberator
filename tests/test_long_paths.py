@@ -4090,7 +4090,8 @@ def test_an_xfs_typed_vault_probes_no_reserved_name(job, name_limited_vault, mon
 	# A vault whose mount the table types xfs, which takes every name: the four names and ok backed up in the first version and in a batch
 	# changing each, with no line, no probe and no search of the classes' pattern; each batch reads the mount table as many times as 0.55.9 does.
 	# Typed fuse too, which is how an ntfs-3g mounted straight on an image file shows (Step 0, not fuseblk): no class is asked of it, as README
-	# line 23 says, so its writes fail as on 0.55.9 (the stand-in's windows off here, as it takes every name). The [fuse] assertion pins that
+	# line 23 says, so on a real one a name NTFS refuses fails its write as on 0.55.9 (the stand-in's windows are off here, so it takes every
+	# name, and the [fuse] case asserts what [xfs] does: every name backed up, nothing asked of the classes). The [fuse] case pins that
 	# documented limit, not a wanted behaviour: a later change that asks the classes of such a vault would change it, rightly
 	table = rv.read_mount_table() + [(os.path.realpath(job.vault), (b'9001', b'0:91', b'/', b'/dev/fake', fstype))]
 	reads, searches = [], []

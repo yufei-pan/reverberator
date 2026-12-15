@@ -1871,8 +1871,7 @@ def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_rever
 					if proc.poll() is None:
 						stopped(proc)
 			finally:
-				# no check: a failed unmount must not end the cleanup before the rmtree below, which then fails on a mount still there, and is the
-				# error shown where the body raised nothing (a check would raise at once, and only the body's error would show where it raised)
+				# no check: a failed unmount must not replace the test's own error (the rmtree below fails on a mount still there)
 				subprocess.run(['fusermount3', '-u', '-z', inner])
 	finally:
 		shutil.rmtree(root)
