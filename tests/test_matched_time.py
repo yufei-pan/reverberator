@@ -8,7 +8,7 @@ from collections import OrderedDict
 import pytest
 import reverberator as rv
 from collections import deque
-from tests.harness import (reads_the_file_before, scripted_watch, seed_monitor, run_backup, event_entry, latest_version, wait_until,
+from tests.harness import (a_mode_other_than, reads_the_file_before, scripted_watch, seed_monitor, run_backup, event_entry, latest_version, wait_until,
 	wait_for_committed_count, header_counter, committed_versions, on_folder_open, matched_ahead, change_list_of)
 from tests.test_inner_mounts import _fake_mounts
 from tests.test_io_errors import _marked_rows
@@ -494,13 +494,15 @@ def test_a_failed_chown_logs_and_marks_nothing(job, monkeypatch, kind):
 	seed_monitor(job, {'a.txt': 'a', 'd/x.txt': 'x'})
 	run_backup(job, matched_since=time.time_ns())
 	entry = os.path.join(job.monitor, rel)
-	os.chmod(entry, 0o640 if kind == 'file' else 0o750)
+	# a mode other than the one the umask made, so that the assert below pins the copy's mode (a fixed one may be what a new entry already has)
+	mode = a_mode_other_than(entry)
+	os.chmod(entry, mode)
 	refused = refuse_at(monkeypatch, job, rel, 'chown', errno.EPERM)
 	errors = capture_errors(monkeypatch)
 	v1 = run_backup(job, entry_event(job, rel if kind == 'file' else rel + '/'), matched_since=time.time_ns())[-1]
 	assert refused and [line for line in errors if line.startswith('Failed to copy the owner of ')] != []
 	assert _marked_rows(job) == []
-	assert stat.S_IMODE(os.lstat(os.path.join(v1, rel)).st_mode) == (0o640 if kind == 'file' else 0o750)
+	assert stat.S_IMODE(os.lstat(os.path.join(v1, rel)).st_mode) == mode
 	assert run_backup(job, matched_since=time.time_ns())[-1] == v1
 
 

@@ -99,9 +99,10 @@ def test_the_helper_refuses_all_but_a_loop_image_of_this_test(tmp_path, monkeypa
 	monkeypatch.setenv('REVERB_SCRATCH', str(scratch))
 	# nothing of the kernel is reached: the shutdown ioctl, and the open of a path it would be issued on (the planted ones, and the scratch
 	# folder), fail the test if called, so that an open of a planted path made before the checks of our_mount_point() would show (a sweep
-	# of the tests that could reach a live disk, 2026-12-13). Each check alone is pinned: the root check by the stand-in findmnt, which
-	# answers nothing here, so that its removal shows as a findmnt that ran (ran == [] below), and the loop-device check by the answers
-	# the stand-in gives for a path under the scratch folder, below. Other opens go to the real function
+	# of the tests that could reach a live disk, 2026-12-13). The root check is pinned alone, by the stand-in findmnt, which answers nothing
+	# here, so that its removal shows as a findmnt that ran (ran == [] below). The two loop-device checks (the /dev/loopN pattern and the
+	# attached-image check) overlap: either alone refuses the answers the stand-in gives for a path under the scratch folder, below, so only
+	# both removed shows. Other opens go to the real function
 	planted = {'/', '/mnt/disk1', '/mnt/fast2', str(tmp_path), str(scratch)}
 	reached = []
 	real_open = os.open

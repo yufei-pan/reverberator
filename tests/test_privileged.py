@@ -1095,8 +1095,9 @@ def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path,
 	# FAILS: on 0.55.9 a version per full comparison: the batch whose copy was refused holds the matched time back (the first assert to fail
 	# there was the time's, before this test gave the entry a mode of its own; with it, the mode-and-time assert, which comes before the
 	# mark's and the time's, may fail first, on a copy left at its creation mode where the refused attribute ended copystat() before its mode:
-	# reasoned, not run. The one run on 0.55.9 passed that assert, with a fixed mode (0o750, or 0o640 for the file): that fits this reasoning
-	# only under umask 027, where that mode is the one a new entry has, and the VM's umask was not recorded. For the file the mark's comes
+	# reasoned, not run. The one run on 0.55.9 was of an earlier version of this test, which gave the entry a fixed mode (0o750, or 0o640 for
+	# the file), and passed that assert: that fits this reasoning only under umask 027, where that mode is the one a new entry has, and the
+	# VM's umask was not recorded. For the file the mark's comes
 	# before the time's, as 0.55.9 marks no file row), so each full comparison reads the entry's
 	# extended attributes again, finds user.big missing from its copy and copies it again, refused again, for good. Margin 0. On a vault on
 	# ext4 without ea_inode, user.big (6,000 bytes) refused with ENOSPC through copy_file_meta()'s copystat(): (folder) a batch creating d

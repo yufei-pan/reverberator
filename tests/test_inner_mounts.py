@@ -2231,9 +2231,9 @@ def test_a_disk_out_of_an_inner_pool_holds_the_batch(job, fake_pool, capsys, pol
 	try:
 		wait_until(lambda: setup.waiting() or len(committed_versions(job)) > 1, timeout=10, message='the batch neither waited nor committed')
 		assert committed_versions(job) == [v0], "a batch compared the tree with b out of the inner pool's list and committed"
-		# the wait shows its marker once it has lasted over its 0.1 s grace: hold past it. The output is read once, after the batch has returned
-		# (a read while the backuper prints may lose a line)
-		time.sleep(1)
+		# the wait shows its marker once it has lasted over its 0.1 s grace: until it has logged it, whatever the load (a fixed sleep raced it, as
+		# in the sibling tests). The output is read once, after the batch has returned (a read while the backuper prints may lose a line)
+		setup.alerted()
 		assert setup.waiting() and comparisons == []
 		setup.back()
 		assert setup.control.committed.wait(10), 'the comparison after the wait did not finish'
