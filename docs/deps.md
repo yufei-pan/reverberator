@@ -198,7 +198,7 @@ name says (1.80 steps faster in a command's first seconds). No runtime check: th
 Python 3.11 1.80 puts a command in its own process group with `Popen(process_group=0)`; before 3.11 it runs every command through an
 extra interpreter (`[sys.executable, '-I', '-S', '-c', <join a group, then exec>, ...]`, read in its source, not run or timed here),
 several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 (`requires-python` in pyproject.toml; the user's
-"2ms to 100ms for short commands is not acceptable", 2026-12-09; Q81 (a), pending the user's answer).
+"2ms to 100ms for short commands is not acceptable", 2026-12-09; Q81 (a), the user's answer of 2026-12-15, "3.11 and newer (Recommended)").
 
 **What we use.**
 - `run_command()`: one command, waited for, giving its exit code or its task: `rm -rf` of a folder in staging or of a
