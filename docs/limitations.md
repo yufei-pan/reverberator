@@ -648,7 +648,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   retry, then the file is left with whatever attributes the vault did take, and the mark advances. One caveat you already
   accepted for folders: if the failed copy also left the mode or owner wrong, the file is still copied again at each
   comparison." (reversed by "no retry for files"); a FIFO, a socket or a device node as a file: the main session's reading of
-  "the same for files" (round 0.56's design, Calls to confirm 18). The retry within 10 s after the change, two more
+  "the same for files" (round 0.56's design, Calls to confirm 18), pending chief's decision (Q86). The retry within 10 s after the change, two more
   versions once: chief's decision, 2026-12-13 (Q77 (a)), reversed by "add a retried-and-refused row value so a refused
   attribute is tried only once".
 

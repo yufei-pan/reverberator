@@ -433,7 +433,7 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   173 of 177 runs aborted on one of three assertions in its node table (the 4 left were one-worker runs of 90 s). It is the abort
   round 0.55.9's release gate met; 0.55.9 already avoids it (a name leaves the pool through the pool, renamed to a once-only name), so
   nothing here waits on it. On the way it found a second bug: every file made through the pool by create() keeps a node in mergerfs's
-  table, about 100 bytes a file until the pool is mounted again. The draft names no project of ours and holds the script, the counts,
+  table, about 100 bytes a file (its life past the files' removal not measured). The draft names no project of ours and holds the script, the counts,
   mergerfs's own trace and the cause as read from its source (outside the repo: the git-ignored
   `.superpowers/sdd/2026-12-12-r0560/t22/mergerfs-upstream-report-draft.md`). (a) Recommended: the user posts it from their own account
   when they like, the leak as its own section, as drafted; just before, the agent checks mergerfs's tracker and any release after
