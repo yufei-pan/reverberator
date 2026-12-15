@@ -1796,8 +1796,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   pool's at the job's next batch), from the job's first backup that sees the pool mounted, and this limit holds for it the same way: a disk already out of its list at that first look is not waited for,
   nor, with the kernel's unique mount ids (6.8 or later), is one still out when the pool is mounted again, which ends a wait for
   it, so the job's next comparison of the pool's folder takes that disk's files for deleted. The
-  monitored pool's case is reasoned from the code; the comparison when the disk is listed again is run in the tests on a
-  stand-in pool and in the test VM on a real one. On a vault on a pool, what the backups do while such a disk is out
+  monitored pool's case, and this inner pool's outcome (a disk out at the first look, or still out at the remount, not
+  waited for, its files taken for deleted), are reasoned from the code; what is run is the comparison when the disk is
+  listed again, for an inner pool too, in the tests on a stand-in pool and in the test VM on a real one. On a vault on a pool, what the backups do while such a disk is out
   depends on which of the vault's own files it holds (run in the test VM, 2026-12-08, on a pfrd pool of two disks, two
   runs for each case, the vault's files where pfrd put them or put by hand on the disks; the first and third cases on
   round 0.55.9's branch at 4d8af4b, the second at 0fe5baf):
@@ -1960,10 +1961,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   subtree) are stored twice until the version before is pruned; keeping an entry in the version before across the
   disks fails the attempt (`Job failed: recording <path> in <version before> failed: [Errno 18] Invalid cross-device
   link: ...`), and so does a folder rename that leaves a part behind (`a disk of the pool left part of <folder> behind
-  ...`), every committed version right, and the next attempt waits. Run in the test VM on a pool kept under epmfs from
+  ...`); no committed version is wrong: the new one stays cut, with no change list, and what is left in staging, a link or a
+  folder, is removed by the next attempt's scan; and the next attempt waits. Run in the test VM on a pool kept under epmfs from
   its start (round 0.55.9's code, before round 0.56's wait existed, mergerfs 2.42.0) for the copy, the WARNING and the record's failure; a setting
   changed during a backup is reasoned from the code. With `link-exdev` or `rename-exdev` at anything but `passthrough`
-  as well, such a setting breaks the pool on mergerfs 2.42.0: the
+  as well, a pool so set during a backup breaks on mergerfs 2.42.0: the
   backup's first link (`link-exdev`) or rename (`rename-exdev`) across the pool's disks after it aborts mergerfs inside
   the call (a rename did so on the split layout the backup's moves make, with `ignorepponrename` false; the same rename on a
   flat layout answered EXDEV with no abort: run; the run's evidence added to the decided text, chief's decision, 2026-12-09), the attempt fails (`Job failed: ...: Transport endpoint is not connected`, under `rename-exdev` after an
@@ -2001,7 +2003,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a symlink mode aborts the pool inside mergerfs's call, never making a symlink, where no check of ours runs; a symlink
   needs a future mergerfs that fixes the abort.
 - **Revisit when:** a mergerfs release fixes the abort (then each link a record makes is compared with its source's
-  inode, as `link_kept()` does, in `link_or_copy()`, the one place every record link goes through), or a vault's pool is
+  inode, as `link_kept()` does for its own link, in `link_or_copy()`, which `keep_entry()` calls for every record link), or a vault's pool is
   seen set to keep paths during a backup.
 - **Approved:** chief's decision, 2026-12-07 (Q50 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").

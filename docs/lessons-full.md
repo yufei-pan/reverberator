@@ -384,7 +384,7 @@ entries go last, in the same commit as the change:
   disk of it not mounted or failed, holds the whole job, nothing of its tree backed up meanwhile, `FAILED: waiting N min for <mount
   point>: disk <d> left pool <mount point>: waiting for it to be listed again (mount the pool again if it was taken out for good)`.
   The wait ends when the disk is listed again; when the pool is mounted again without it (a new mount id, from kernel 6.8: the record
-  starts from the new list, and the batch records that disk's files deleted); when the pool is unmounted (its folder paused as
+  starts from the new list, and the batch records that disk's files deleted: reasoned from the code, not run); when the pool is unmounted (its folder paused as
   before), unless /etc/fstab names it, whose rule (`<point> is not mounted (/etc/fstab names it)`) keeps the wait; or when its folder is
   gone or replaced (`inner`: unlike the monitored path's, this wait needs no folder at its path, or a pool retired with umount and rmdir
   would hold the job for good). Its goes-on line says `<path> is gone, and is not waited for after N min` when nothing is at the path, and
