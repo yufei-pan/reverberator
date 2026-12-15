@@ -17,8 +17,9 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   job vault's wait, `read_pool_option()` and `vault_pool_keeps_paths()`; from round 0.56 `user.mergerfs.link-exdev` and
   `user.mergerfs.rename-exdev` are no longer read);
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
-  by the scan's repairs (`forget_pool_cache()`: the put-backs, the shadowed links' removal and the tree's and the skeleton's renames), whose old
-  entries the pool and the kernel would otherwise answer for about a second; the mixed-name repair (`remove_mixed_names()`) writes
+  by the scan's repairs (`forget_pool_cache()`: the shadowed links' removal, `remove_shadowed_links()`, and the tree's and the skeleton's renames), and
+  after the put-backs once anything changed (they write through the pool, not on a disk), whose old entries the pool and the kernel would otherwise answer for
+  about a second; the mixed-name repair (`remove_mixed_names()`) writes
   none, as its rename goes through the pool to a name used once and its removals leave a name nothing names again;
 - written by the operator, never by the daemon: `ignorepponrename` set at runtime to `true`, the way out the job vault's wait names
   (run on 2.42.0 under epmfs and pfrd, VM (4));

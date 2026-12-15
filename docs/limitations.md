@@ -613,10 +613,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   fails (an ERROR line with a traceback), or cp copies it and says in its own line that it could not keep some of its metadata (an
   owner, a mode or an ACL, times), which makes reverberator's WARNING `Copied <file> to <copy> without all of its metadata: <cp's
   line>`. Its retry is a sync of its metadata, or a whole copy by cp (with Only Sync Attributes
-  off, and always for a FIFO, a socket or a device node). A link's row is not marked, and a link has no retry: where the vault refuses its owner
-  (ntfs-3g's, or a non-root daemon's link of another owner) the ERROR line `Failed to copy the owner of <link> onto <copy>: <error>`
+  off, and always for a FIFO, a socket or a device node). A link's row is not marked, and a link has no retry: where a non-root daemon's chown of a link of another
+  owner is refused (EPERM) the ERROR line `Failed to copy the owner of <link> onto <copy>: <error>`
   is logged, the link gets its times all the same, and, its owner staying unlike, it is copied again at each comparison that meets it,
-  as the last sentences say of every entry. A failure that hits every time is tried that once more by the mark, which makes one version that changes nothing, and is
+  as the last sentences say of every entry. ntfs-3g keeps no owner for a link and logs nothing (the test VM's run of 2026-12-14, as "On a
+  vault on NTFS, every full comparison makes a version for every file" says), and its link is copied again the same way. A failure that hits every time is tried that once more by the mark, which makes one version that changes nothing, and is
   then left by it: where only the entry's extended attributes fail (an inherited default ACL not removed, or the source's
   own attributes not copied), the versions keep its xattrs as they were, so a restore gives them back that way, and the
   traceback or the WARNING is logged at each copy. Where the vault refuses such an attribute every time and that one
@@ -1247,8 +1248,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     the hand-over's link and at a hard link of it. The way out: put a disk that stores the name first in the pool's list
     (`user.mergerfs.branches`) for one backup that records the name's delete, or its rename to a name the vault takes, in
     the monitored tree, then put the order back; under a create policy other than ff the order may not decide where a write
-    lands (ff takes the first disk in the list with room; epff and epall the first one that holds the path, so the order decides
-    there among the disks that hold it; the others pick by free space or at random), so for that one backup also set `category.create=ff` with
+    lands (ff takes the first disk in the list with room; epff the first one that holds the path, so the order decides
+    there among the disks that hold it; `all` and `epall` create like ff and epff, but their mkdir, mknod and symlink apply to
+    all the disks (all found, for epall), so the order decides nothing for a forward link or a folder; `newest` picks by mtime; the
+    rest by free or used space, or at random: mergerfs's policy table), so for that one backup also set `category.create=ff` with
     that disk first, then set both back. The held name's move to another name the rules refuse is recorded by that backup as
     its delete and the new name left out, so the newest version holds neither (the known limitation "A held name moved to a
     name the rules refuse is in the newest version under neither name"). A sibling's change alone with that disk first does
@@ -1330,7 +1333,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   call through the pool, not the daemon's replay; under pfrd, the default since mergerfs 2.41.0, reasoned, not run). Off a pool, a held name of a
   class NTFS reserves on a vault mounted with windows_names is another case: its move to another such name is not recorded
   while the option is on, its move to a name the vault takes records the target and keeps the source, so the newest version
-  holds both names until a backup with the option off records the source's delete (reasoned from the code, not run; Q65's
+  holds both names until a backup with the option off records the source's delete (pending chief's decision (Q86); reasoned from the code, not run; Q65's
   case (iii) keeps a held name's delete in the newest version the same way, but names no move to a name the vault takes:
   pending chief's decision (Q86)), and a move to another such name recorded with the option off gives the newest version the
   new name, held again (Q65's case (iii) in "A name the vault's filesystem can't hold is left out").
@@ -1868,7 +1871,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     scan refuses the vault too, with `no version folder on a pool: the vault database of <job vault> records <version> as
     committed, but no version folder shows, which a disk out of the pool's list can hide`, nothing written and the version not forgotten:
     once every disk is listed the job goes on over the vault as it was, and with every disk there and the versions really
-    removed by hand (their change lists too: a list left showing with its folder removed is refused by the scan's listing, `<list>
+    removed by hand (their change lists too: a list left showing with its folder removed is refused by the scan's listing, `<list> in <job vault>
     names no folder there, and is not below the oldest committed version`, with its way out on a pool, below, before the `no version folder on a pool` line) the way out is the database moved
     aside, keeping it, and an empty file in its place, which starts the job at V0, after a restart of reverberator where it has
     listed the versions since (then `... shows no committed version, though this daemon found versions in it: not starting it again`
@@ -1889,7 +1892,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     folder came back with no list and every attempt failed until a person moved it out. So on a pool a prune cut or stopped after its
     folder went (a kill, a power cut, a disk out at its flush), or the oldest version's folder removed by hand, leaves its change list for good, a change list (its version's rows) whose contents nothing reads, with no line
     (run in the container on the tests' fake pool; off a pool the scan deletes it with an error line, as before). A
-    change list whose folder is out and whose number is not below the oldest version that shows is refused by the scan with `<list>
+    change list whose folder is out and whose number is not below the oldest version that shows is refused by the scan with `<list> in <job vault>
     names no folder there, and is not below the oldest committed version`, nothing written; on a pool the line goes on with the cause
     and the way out: `. A disk out of the pool's list can hide its folder: list every disk of the pool; if it is still refused with
     every disk listed, move that list out of the job vault, keeping it`. So a kept list is one below the oldest version that
@@ -2373,8 +2376,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   monitored path is on such a pool waits for good, as in earlier releases, and, from round 0.56, so does one with such a pool
   mounted inside its monitored tree, which round 0.55.9 backed up (read from the code, not run). And a mount at exactly the
   job's place on a pool's disk, below the disk's root, and that /etc/fstab does not name, is not judged, so its disk leaving can
-  record deletes (also for plain disks: `pool_inner_mounts()` leaves a mount at the place itself to the fstab wait, which waits for
-  one fstab names). No vault of the user's is on a pool, and no job of the user's monitors a tree holding a mergerfs pool (checked
+  record deletes (also for plain disks, where the fstab rule of `vault_disk_problem()` waits only for a mount point
+  /etc/fstab names). No vault of the user's is on a pool, and no job of the user's monitors a tree holding a mergerfs pool (checked
   2026-12-15, before go-live).
 - **Why:** the fix is at source, in the pool check: judge a folder branch by the mount holding it (and its fstab rule), for
   every pool. It touches every pool's wait, so it is planned for the round after 0.56 (the Task 8 review's F1).
@@ -2395,17 +2398,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   adds a read to the wait of every pool, so it is planned for the round after 0.56 (the Task 20 review's C1).
 - **Revisit when:** the round after 0.56 starts, or such a pool is met.
 
-### The refusal for a cut commit's missing change list does not look in the private folders unless the named version is the one after the newest, and its way out can remove the list
+### The refusal for a cut commit's missing change list does not look in the private folders unless the named version is the one after the newest and its folder shows, and its way out can remove the list
 
 - **Kind:** deferred.
 - **What the operator sees:** a commit cut off after the manifest named a version N and before N's change list was placed leaves that list
   in a private `.reverberator-change-list-*` folder of the job vault. The scan looks in the private folders for it only where N is the
-  version after the newest committed one and its folder shows. Where versions are gone between (off a pool by hand, or a disk that is
-  out for good), N is not that one, and the refusal says "the manifest of <job vault> records N as committed, but its change list is not
+  version after the newest committed one and N's own folder shows. Where N's folder does not show (a disk that is out for good hides it,
+  or it was removed by hand), or versions are gone between (off a pool by hand, or a disk that is out for good), so that N is not the one
+  after the newest, it does not look, and the refusal says "the manifest of <job vault> records N as committed, but its change list is not
   there, nor in a private folder", which is false: the list is there. The refusal's way out (the folders with no list moved out of the
   job vault, keeping them, the database aside and an empty file in its place) lets the next scan remove that private folder
   (`remove_unfinished_change_lists()`), the only copy of N's list; the tree kept is the one moved out (read from the code at the
-  re-review of pass A3, not run). Needs a cut commit and versions gone between: rare. On a pool the text lists every
+  re-review of pass A3, not run). Needs a cut commit and N's folder not showing, or versions gone between: rare. On a pool the text lists every
   disk first, which shows a disk that is out.
 - **Why:** the refusal part (`layout_refusal()`, `read_job_vault_r()`, `finish_r_commit()`: the pool's refusal and way-out texts) had defects
   found after each of three fix passes (the fix wave, its residual pass A2/B2, and pass A3), so the step back's rule sends the next change
