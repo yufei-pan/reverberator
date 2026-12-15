@@ -963,7 +963,7 @@ def test_a_failed_flush_commits_nothing(r_job, monkeypatch, failure, named):
 		patched.setattr(rv, 'sync_vault_filesystems', failing_flush(failure))
 		with pytest.raises(rv.JobFailure) as failed:
 			backup_events(r_job, events, **KEPT)
-	# the disk first, as status cuts a reason short, then what it means for the job and what to do
+	# the disk first, as a status card cuts a reason short, then what it means for the job and what to do
 	reason = failed.value.reason
 	assert 0 <= reason.index(named) < reason.index('no version of this job') < reason.index('look at')
 	# nothing names the new version: no record, no link, no list, placed or private

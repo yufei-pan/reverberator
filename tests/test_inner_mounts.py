@@ -2058,6 +2058,38 @@ def test_an_inner_mount_whose_walk_cannot_start_as_it_appears_is_left_unwatched_
 	assert rv.quiet_look(usb, listings={}) == 'folder'
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize('replaced_by', ['a file', 'a link'])
+def test_an_unmounted_inner_mount_whose_path_now_holds_a_file_or_a_link_is_not_left_unwatched(tmp_path, fake_pool, monkeypatch, replaced_by):
+	# FAILS (the wave's re-review, c1 F1): a disk mounted inside the monitored folder is unmounted and its mount point is replaced by a file or a
+	# link (the folder removed and a file made there, say): the walk follow_inner_mounts() makes of the path adds no watch (ENOTDIR, which
+	# tests/test_inotify.py's test_a_folder_whose_watch_fails_is_left_unwatched_unless_it_is_gone pins as gone for the watcher: a stand-in
+	# add_watch answers it) and returns -1, and the path, which its parent still lists, was taken for a folder left unwatched: an ERROR 'Could not
+	# walk' line, and the path in unwatched, which holds the batch's matched time back until a take's retry_unwatched() finds it is no folder.
+	# Now nothing is logged at error level and unwatched stays empty, the scan queued all the same
+	monitor = os.path.realpath(tmp_path / 'm')
+	os.makedirs(monitor)
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	usb = fake_pool.add_mount(os.path.join(monitor, 'usb'))
+	assert watcher.follow() == 1 and usb in watcher.inner
+	watcher.queue.take()
+	del watcher.lines[:]
+	fake_pool.drop(usb)
+	os.rmdir(usb)
+	if replaced_by == 'a file':
+		open(usb, 'x').close()
+	else:
+		os.symlink(str(tmp_path), usb)
+	inotify = _InnerWatches(watcher.queue, {usb: errno.ENOTDIR})
+	assert watcher.follow(inotify) == 1
+	assert watcher.queued() == [('scan', usb)] and usb not in watcher.inner
+	# the walk was made, and the kernel's answer for a path that is no folder was ENOTDIR
+	assert [path for path, _ in inotify.asked] == [usb]
+	assert watcher.unwatched == set()
+	assert [line for line in watcher.lines if line[1] == 'error'] == [], watcher.lines
+	assert rv.quiet_look(usb, listings={}) == 'other'
+
+
 # ---- round 0.56, spec §13 (Task 8): a mergerfs pool mounted inside the monitored tree joins the batch's waits and guard (Q72 (a), the user's
 # answer: "The whole job waits"). A disk taken out of such a pool's list hides what it holds with no event, and a batch that compares the pool's
 # folder would record it deleted: each batch lists the inner pools it follows ( batch_inner_pools() ), waits for each at its real mount point as
@@ -2406,11 +2438,13 @@ def test_a_skipped_inner_pool_with_a_disk_out_holds_nothing(job, fake_pool, caps
 
 
 @pytest.mark.unit
-def test_an_unmounted_inner_pool_ends_the_hold_and_is_paused(job, fake_pool, poll_fast, monkeypatch):
+def test_an_unmounted_inner_pool_ends_the_hold_and_is_paused(job, fake_pool, poll_fast, monkeypatch, capsys):
 	# FAILS by the hold: b out of the inner pool's list holds the next attempt's first batch; then the pool is unmounted (fake_pool.drop()), its
 	# folder left empty first, as an unmounted pool leaves its mount point: the hold ends, and the batch's whole-tree comparison pauses the
 	# folder (V0 remembered it as an inner mount), keeping what the vault holds of it, as 0.55.9 does: V1, made for top.txt's change (no event:
-	# the comparison finds it), holds inner/on_a.txt and on_b.txt. On 6ce61e5 the batch goes on with b out, recording on_b.txt deleted
+	# the comparison finds it), holds inner/on_a.txt and on_b.txt. On 6ce61e5 the batch goes on with b out, recording on_b.txt deleted. The wait's
+	# goes-on line says the path has no pool mounted, and is not waited for: its folder is there, so not that it is ready again (the wave's
+	# re-review, c1 F2 and t3 F1: the line said 'ready again' for a bare folder)
 	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
 	setup.start()
 	try:
@@ -2425,6 +2459,8 @@ def test_an_unmounted_inner_pool_ends_the_hold_and_is_paused(job, fake_pool, pol
 		setup.held_or_committed(1)
 		assert len(committed_versions(job)) == 1, "the batch went on with b out of the inner pool's list"
 		assert setup.waiting()
+		# past the wait's grace (0.1 s here), so that it has alerted and says it goes on
+		time.sleep(0.5)
 		os.rename(os.path.join(setup.folder, 'on_a.txt'), os.path.join(job.root, 'held_on_a.txt'))
 		fake_pool.drop(setup.inner)
 		v1 = setup.committed(2)[1]
@@ -2432,6 +2468,9 @@ def test_an_unmounted_inner_pool_ends_the_hold_and_is_paused(job, fake_pool, pol
 		setup.stop()
 	assert _read(os.path.join(v1, 'top.txt')) == 'changed'
 	assert _read(os.path.join(v1, 'inner', 'on_a.txt')) == 'a' and _read(os.path.join(v1, 'inner', 'on_b.txt')) == 'b'
+	out = capsys.readouterr()
+	assert f'reverberator job job goes on: {setup.inner} has no pool mounted, and is not waited for after 0 min' in out.out + out.err
+	assert 'is ready again' not in out.out + out.err
 
 
 @pytest.mark.unit
@@ -2466,14 +2505,16 @@ def test_a_remount_with_the_disk_still_out_ends_the_wait(job, fake_pool, poll_fa
 
 
 @pytest.mark.unit
-def test_an_inner_pools_mount_point_removed_during_its_wait_ends_it(job, fake_pool, poll_fast, monkeypatch, capsys):
+@pytest.mark.parametrize('left', ['nothing', 'a file'])
+def test_an_inner_pools_mount_point_removed_during_its_wait_ends_it(job, fake_pool, poll_fast, monkeypatch, capsys, left):
 	# pin: passes on 6ce61e5, where no batch waits for an inner pool. b out holds a batch (a change of top.txt); the pool then unmounted and its
-	# folder removed between two of the wait's polls, as a pool retired with umount and rmdir: the wait ends with nothing at the path, and the
-	# batch goes on (V1 with top.txt's change). A wait that also needs its path to be a folder, as the monitored path's does, would hold the job
+	# folder removed between two of the wait's polls, as a pool retired with umount and rmdir [a file made at its path then, in [a file]]: the wait
+	# ends with nothing at the path (a file there), and the batch goes on (V1 with top.txt's change). A wait that also needs its path to be a folder, as the monitored path's does, would hold the job
 	# for good here (run in the build against that call: V0 alone after 10 s). Both steps land between two polls: the backuper's thread is
 	# held at its next read of the mount table, at a poll's start, while the test makes them (the fake's folder gone with its pool still in
 	# the table is a state no kernel shows, in which a look at the pool gets no mount id). The goes-on line says the pool is gone and not
-	# waited for, not that it is ready again (final review, t8's docs-a 7: the line said 'ready again' for a pool nothing of which was there)
+	# waited for, not that it is ready again (final review, t8's docs-a 7: the line said 'ready again' for a pool nothing of which was there);
+	# for a file at the path it says the path is no folder, not that it is gone (the wave's re-review, c1 F2: the line said 'gone' for it)
 	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
 	gate, at_gate = threading.Lock(), threading.Event()
 	real = rv.read_mount_table
@@ -2501,13 +2542,16 @@ def test_an_inner_pools_mount_point_removed_during_its_wait_ends_it(job, fake_po
 				assert at_gate.wait(10), 'the wait did not poll again'
 				fake_pool.drop(setup.inner)
 				shutil.rmtree(setup.folder)
+				if left == 'a file':
+					open(setup.folder, 'x').close()
 		v1 = setup.committed(2)[1]
 	finally:
 		setup.stop()
 	assert _read(os.path.join(v1, 'top.txt')) == 'changed'
 	out = capsys.readouterr()
 	if getattr(rv, 'batch_inner_pools', None) is not None:
-		assert f'reverberator job job goes on: {setup.inner} is gone, and is not waited for after 0 min' in out.out + out.err
+		said = 'is gone, and is not waited for' if left == 'nothing' else 'is not a folder, and is not waited for'
+		assert f'reverberator job job goes on: {setup.inner} {said} after 0 min' in out.out + out.err
 		assert 'is ready again' not in out.out + out.err
 
 

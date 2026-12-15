@@ -625,7 +625,7 @@ def strays_beside(job, kept):
 
 def test_the_prune_removes_only_the_versions_own_folder_and_list(tmp_path):
 	# haiku10 O9, O10: the prune's glob of V0's path and * took V0--<ts>.stray and V0--<ts>-extra/ with it. On design R since round 0.56
-	# (prune_version(): the folder renamed into staging by its own name, its list found by change_list_names()); 0.54's cut-short case went with its prune
+	# (prune_version(): the folder renamed into staging, from its own path, to a name drawn once (once_only_name()); its list found by change_list_names()); 0.54's cut-short case went with its prune
 	job = three_versions(tmp_path)
 	v0 = version(job, 0)
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
@@ -951,11 +951,12 @@ def test_the_daemons_own_commits_remember_the_vault(tmp_path, monkeypatch):
 
 
 def test_the_prune_keeps_an_entry_named_like_a_list_that_is_no_file(tmp_path, capsys):
-	# review11 p3: a folder named V0--<ts>--<record>.nsv went with V0. On design R since round 0.56 (prune_version()). Pinned as it is, with
-	# its quirk: the folder sorts before V0's real list (its record begins with 0, and a real one with a larger digit), so version_change_list()
-	# returns it, the removal of it fails (a folder), and the prune logs "Cannot remove the change list of ..., which is gone" for the folder,
-	# leaving V0's real list stale. Nothing is lost: the scan refuses such a folder (it has a change list's name and is no regular file) until a
-	# person moves it, and then removes the stale list below the oldest version
+	# review11 p3: a folder named V0--<ts>--<record>.nsv went with V0. On design R since round 0.56 (prune_version()). The folder sorts before
+	# V0's real list (its record begins with 0, and a real one with a larger digit). FAILS (the wave's re-review, t19 F1): version_change_list()
+	# returned the folder, the removal of it failed (a folder), and the prune logged "Cannot remove the change list of ..., which is gone" for it,
+	# leaving V0's real list stale, which the test had pinned as the quirk. Now version_change_list() takes regular files only, as read_job_vault()
+	# does: V0's real list is removed with V0, the folder is kept, and nothing is logged. The scan refuses such a folder (it has a change list's
+	# name and is no regular file) until a person moves it
 	job = three_versions(tmp_path)
 	v0 = version(job, 0)
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
@@ -963,12 +964,15 @@ def test_the_prune_keeps_an_entry_named_like_a_list_that_is_no_file(tmp_path, ca
 	os.makedirs(os.path.join(odd, 'inside'))
 	real = [name for name in os.listdir(job.job_vault) if name.startswith(v0.name + '--') and os.path.isfile(os.path.join(job.job_vault, name))]
 	assert len(real) == 1 and real[0] > os.path.basename(odd), 'the folder must sort before the real list for this pin'
+	assert rv.version_change_list(job.job_vault, info[0]) == os.path.join(job.job_vault, real[0])
 	capsys.readouterr()
 	rv.prune_oldest(info, job.job_name)
 	out = capsys.readouterr()
 	assert list(info) == [1, 2] and not os.path.exists(v0.path) and os.path.isdir(os.path.join(odd, 'inside'))
-	assert (out.out + out.err).count(f'Cannot remove the change list of {v0.path}, which is gone: ') == 1
-	assert os.path.isfile(os.path.join(job.job_vault, real[0]))
+	assert 'Cannot remove the change list' not in out.out + out.err
+	assert not os.path.lexists(os.path.join(job.job_vault, real[0]))
+	with pytest.raises(rv.VaultScanError, match='has a change list.s name but is no regular file'):
+		rv.read_job_vault(job.job_vault, False)
 
 
 # --- Task 2b fix round 3: the records never lag a committed change list ---
@@ -1243,7 +1247,7 @@ def test_a_scan_never_moves_the_link_back(tmp_path):
 	# alone), which the scan refuses before anything moves
 	lag_link(job, 1)
 	write_incomplete_version(job, 4, {'x': 'y'})
-	with pytest.raises(rv.VaultScanError):
+	with pytest.raises(rv.VaultScanError, match='have no change list'):
 		rv.get_vault_info(job.job_vault)
 	assert os.readlink(link) == version(job, 1).name
 
