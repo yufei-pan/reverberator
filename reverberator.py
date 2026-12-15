@@ -1306,7 +1306,8 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	inner: path is the mount point of a mergerfs pool inside the monitored tree (backuper()'s batch_inner_pools(), spec §13): the wait ends once
 	the disk check passes and flag is set, whatever is at path. A pool unmounted whose folder was then removed, or a file put in its place, is
 	retired, and the batch backs up what is there now, as for an inner disk (paused_inner_mounts()); a wait for a folder there would hold
-	the job for good.
+	the job for good. A pool /etc/fstab names that is unmounted keeps the wait all the same (vault_disk_problem()'s fstab rule, its reason
+	<point> is not mounted (/etc/fstab names it)): it ends once the pool is mounted again, or fstab no longer names it.
 	'''
 	running = GREEN_LIGHT.is_set if job is None else job.should_run
 	started = clock()
@@ -1348,7 +1349,9 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 			if reason is None:
 				if (flag is None or flag.is_set()) and (inner or os.path.isdir(path)):
 					if alerted:
-						tl.teeok(cut_line(shown(f'reverberator job {job.job_name} goes on: {path} is ready again after {int((clock() - started) // 60)} min')))
+						# an inner pool's wait also ends with its mount point gone (retired with umount and rmdir): nothing is ready then
+						ended = 'is ready again' if not inner or os.path.isdir(path) else 'is gone, and is not waited for'
+						tl.teeok(cut_line(shown(f'reverberator job {job.job_name} goes on: {path} {ended} after {int((clock() - started) // 60)} min')))
 					return True
 				# a file (anything not a folder) at path is not waited out by the flag: say what it is
 				reason = f'{path} is not a folder' if not inner and os.path.lexists(path) and not os.path.isdir(path) else what
@@ -3518,7 +3521,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		holds, so such a take is that top's look, its one listing, and one add_watch), and after it otherwise (a refusal for good, as an
 		LSM's EACCES, or a listing that failed after its look): the folders after one refused for good are reached at the next take, and
 		k such folders are each tried every k-th take, one a take. A top kept so that is no top now (gone, or under another) starts the
-		take at the first top past its place. A take that meets no refused top forgets the one kept. So a take lists and tries one
+		take at the first top past its place. A take that meets no refused top forgets the one kept, and so does one with nothing unwatched,
+		which does not call this (watchFolder()). So a take lists and tries one
 		refused folder at most, besides the tops it walks and the failing looks it passes.
 		Returns how many scans it queued.
 		'''
@@ -3594,7 +3598,8 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 	# busy new folder (a test run's traces) wrote hundreds of thousands of lines
 	discardLoggedWDs = set()
 	# the folders that exist and that this watcher should watch but does not (unreadable, or their watch failed): no event
-	# reports a change in them, so while it holds one it publishes no read time. each take tries them again ( retry_unwatched() )
+	# reports a change in them, so while it holds one it publishes no read time. each take tries them again in turn ( retry_unwatched() ),
+	# from where it starts to the first refused one
 	unwatched = set()
 	# (top, at): the top of unwatched the last take ended at, refused, and whether the next take starts at it (at the watch limit, or
 	# with the kernel short of memory) or after it; None once a take meets none ( retry_unwatched() )
@@ -3703,6 +3708,10 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 				if follow_inner_mounts(inotify_obj,monitor_path,mount_table,inner_mounts,pool_seen,wdDic,irm,watch_flags,to_process,to_process_lock,skip_list,job_name,unwatched,found=notes.found,forget=notes.forget,inner_pools=inner_pools):
 					# like an event, so the backuper waits for the tree to settle before comparing the folders
 					lastReadTime = time.monotonic()
+			if taken and not unwatched:
+				# retry_unwatched() meets no refused top at a take with none to try, and does not run: the top it kept goes too, or the next
+				# take that has some would start after the place of one that is gone
+				refused_top = None
 			if taken and unwatched and retry_unwatched():
 				# its scans too, as the inner mounts' above: the backuper waits for the tree to settle before comparing them
 				lastReadTime = time.monotonic()
@@ -4196,9 +4205,9 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	as after a failed first read: pool_lists_new()), what that disk holds shows in the pool with no event, its folders too, which
 	have no watch unless the disk showed them before it left:
 	one line says so, monitor_path's tree is walked for watches as at the start, and then a full comparison of it is queued,
-	after the inner mounts' walks, and counted; it absorbs the scans they queued (spec 4, C-h). Nothing is queued off a pool, nor
-	when a pool at or above the path is mounted, unmounted or another (the folder at the path changes with it, which the watcher's
-	root_difference() meets first).
+	after the inner mounts' walks, and counted; it absorbs the scans they queued (spec 4, C-h). Of the monitored path's own pool nothing
+	is queued off a pool, nor when a pool at or above the path is mounted, unmounted or another (the folder at the path changes with it,
+	which the watcher's root_difference() meets first); an inner pool's relist, below, queues its scan off a pool too.
 	inner_pools, given by the watcher, holds the list of each followed inner mount that is a mergerfs pool, by the path it is followed
 	at, read at each table at its real mount point (watched_inner_pools()), stored for every such mount, one newly mounted or replaced
 	too, and dropped when it is unmounted (spec 9). An inner pool's mount does not change with its list, so at a table where its
@@ -4228,7 +4237,7 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 			# retry_unwatched() walks it at a take, as it does a root the first walk could not list
 			normalized = folder.rstrip('/') or '/'
 			if normalized not in unwatched:
-				watcherTeeLogToTl(monitor_path,f'Could not walk {folder} for watches: its folders stay unwatched, and are tried again at each backup',error=True)
+				watcherTeeLogToTl(monitor_path,f'Could not walk {folder} for watches: its folders stay unwatched, and are tried again at the backups that reach them',error=True)
 			unwatched.update(quiet)
 			unwatched.add(normalized)
 	queued = 0
@@ -5617,7 +5626,7 @@ def vault_pool_keeps_paths(path:str, mount_table:list) -> 'str | None':
 	held on two disks and renamed into one only one disk holds moves only that disk's part, answering done; with ignorepponrename true, or
 	under a policy that keeps no path, mergerfs makes what such a link or rename needs on the source's disk. So the job waits before it
 	writes until one of the two holds. None off a pool (mergerfs_mount() of mount_table). On one the create policy (category.create) is
-	read (read_pool_option()) and judged by our own rule: one of MERGERFS_POLICIES_WITHOUT_PATHS is None, with nothing more read; any other
+	read (read_pool_option()) and judged by our own rule: a policy in MERGERFS_POLICIES_WITHOUT_PATHS gives None, with nothing more read; any other
 	(an ep or msp policy, a list, a name the rule does not know, or none given: a mergerfs too old for it) may keep paths, so
 	ignorepponrename is read, and exactly true is None. Else kept_paths_reason(). A read that fails is the reason, as nothing is known then.
 	link-exdev and rename-exdev are not read: mergerfs applies them only where paths are kept, which this wait already holds the job for.
@@ -5646,8 +5655,8 @@ def kept_paths_reason(pool:str, policy:'str | None', setting:'str | None') -> st
 	mergerfs too old for it). The setting first, then the way out: ignorepponrename set at runtime and in the pool's mount options, as a
 	value set at runtime is lost when the pool is mounted again, or a create policy that keeps no path. A policy mergerfs does not give
 	cannot be set, so that reason offers ignorepponrename alone; an ignorepponrename it does not give, a policy alone; neither, no way out
-	but a newer mergerfs. keeps for one name starting ep or msp, may keep for any other value (a list included, where the category's
-	functions were set apart). The policy is mergerfs's, so shown().
+	but a newer mergerfs. The verb is "keeps" for one name starting ep or msp, "may keep" for any other value (a list included, where the
+	category's functions were set apart). The policy is mergerfs's, so shown().
 
 	Examples:
 		>>> print(kept_paths_reason('/mnt/pool', 'epmfs', 'false'))
@@ -5816,8 +5825,9 @@ def watched_pool(monitor_path:str, mount_table:list, last:'PoolState | None') ->
 def pool_lists_new(before:'PoolState | None', now:'PoolState | None') -> list:
 	'''
 	The disks now lists that before lacked, in now's order (watched_pool()'s lists of one pool at two tables): a disk listed again,
-	or added, which the watcher cannot tell apart. [] when either is None or they are different pools (a pool mounted, unmounted or
-	another at that place, which a fingerprint or the root's look meets); a before with no disks (a failed first read) gives all of now's.
+	or added, which the watcher cannot tell apart. [] when either is None or they are different pools by their mount point (a pool mounted or
+	unmounted, which a fingerprint or the root's look meets; another at that place is the fingerprint's case too, reached here only where a
+	reused mount id keeps the fingerprint, and then costs one extra walk and scan); a before with no disks (a failed first read) gives all of now's.
 
 	Examples:
 		>>> a = PoolState('/srv/pool', (('/mnt/disk1', None),), None, None)
@@ -6362,8 +6372,8 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> tuple:
 	topmost: that path's look answers for them, and its comparison covers them once it reads. [Q59] A path whose place in monitor_path is at or under a folder of inner_rels (the inner mount
 	points of the batch's table, inner_mount_rels()) is not looked at, by string work alone, and stays: a mount that stays mounted and
 	stops answering would hold every batch at its look; it waits for a full comparison or its mount's scan, as on 0.55.8. Then, once for
-	a parent with a path still to look at, link_on_the_way() (C-u): a level that is no folder answers for those paths as their own look
-	would, readable and no folder: they leave, and the level itself joins the folders, a scope of its own (spec §16), whose walk compares
+	a parent with a path still to look at, link_on_the_way() (C-u): a level that is no folder (a link or a file) is where those paths cannot be:
+	they leave, nothing followed through it, and the level itself joins the folders, a scope of its own (spec §16), whose walk compares
 	the link (or file) as the entry it is, follows nothing through it and finds the rows of the folder it replaced gone. Else each path's
 	quiet_look(): 'refused' stays, and the parent is asked once whether it can be searched (os.access()): when not, its other paths are
 	skipped for the batch, so a folder the daemon cannot search costs one failed lstat a batch and that question (C-k); when it can (a
@@ -6439,8 +6449,8 @@ def unread_to_scan(unread:dict, monitor_path:str, inner_rels:set) -> tuple:
 def drop_compared(unread:dict, monitor_path:str, scopes:list):
 	'''
 	Take out of unread, the backuper's set by parent (unread_to_scan()), each path at or under a folder of scopes, the rels of the folders a
-	batch's scans compared whole (scan_scopes()) and of the files it compared alone, each with a / (a file's own rel with / matches it, spec
-	§16), and a parent whose set empties (C-w): that comparison read it, and a path that failed again there was fed again by its line, and
+	batch's scans compared whole (scan_scopes()), each with a /, and a parent whose set empties (C-w). A file compared alone is not a scope
+	here: unread_to_scan() took its path out of the set when its look read it, and one that failed again was fed again after this ran: that comparison read it, and a path that failed again there was fed again by its line, and
 	joins the set at the batch's end. So a path no look reaches leaves once a comparison has read it:
 	one at or under an inner mount ([Q59]) at its mount's scan, one under another path of the set once that one is compared. But a path
 	whose lstat fails now stays, unless it went (quiet_look()'s rule for its lstat: an ENOENT or ENOTDIR, and folder_gone(): its parent no
@@ -6989,12 +6999,12 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					break
 				walked = not full_comparison
 				if walked and unread:
-					# what these scans compared whole, and the files compared alone (each rel with /), leaves the set (C-w), before the matched
-					# time is read: a path no look reaches too, one at or under an inner mount ([Q59]) or under another path of the set. one that
-					# failed again there was fed again, and joins the set at the batch's end; one whose lstat still fails stays unless its parent
-					# no longer lists it: a name the parent still lists that answers ENOENT is passed over by the comparison as gone, feeding
-					# nothing, but no comparison has read it
-					drop_compared(unread, monitor_path, scan_scopes(monitor_path, scan_folders) + [os.path.relpath(path, monitor_path) + '/' for path in scan_files])
+					# what these scans compared whole leaves the set (C-w), before the matched time is read: a path no look reaches too, one at or
+					# under an inner mount ([Q59]) or under another path of the set. one that failed again there was fed again, and joins the set
+					# at the batch's end; one whose lstat still fails stays unless its parent no longer lists it: a name the parent still lists
+					# that answers ENOENT is passed over by the comparison as gone, feeding nothing, but no comparison has read it. the files
+					# compared alone are not handed over: the look that found them (unread_to_scan()) took each out of the set as it read
+					drop_compared(unread, monitor_path, scan_scopes(monitor_path, scan_folders))
 				if full_comparison:
 					backupEntries.clear()
 				elif not backupEntries and touched is None:
@@ -7017,7 +7027,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				# where a batch's kind is known (record_matched() is told only a time); a batch that is no full comparison comes after a
 				# committed one, which left the manifest open (none only where a test stands in for do_backup()). a full comparison's time is
 				# held back by what do_backup() holds back alone: a paused inner mount, an unreadable path (a copy without all of its metadata
-				# holds nothing back: its row is marked for one retry, spec 17)
+				# holds nothing back: a file's, folder's or 'o' row is marked for one retry, spec 17; a link's never is)
 				voided = not full_comparison and manifest is not None and (manifest.matched or (None, None))[1] == 0
 				matched_since = time.time_ns() if full_comparison else (None if unread or voided else to_process_temp.read_wall_ns)
 				# read again after a walk of scanned folders: an inner disk unmounted while it ran is paused by do_backup(), which
@@ -7774,15 +7784,16 @@ def do_backup(backup_entries:dict,
 	# reads the root at its commit, and names nothing. A change of the root made after the reading is the next batch's, which its own
 	# event brings
 	# move events sync attrs from source where the vault entry is a real file/dir ( see do_reverb_backup )
-	# pool_guard: the mergerfs pools holding the job's own folder and monitor_path as they were when the batch began ( the
+	# pool_guard: the mergerfs pools holding the job's own folder and monitor_path, and the inner pools of the monitored tree
+	# ( spec section 13 ), as they were when the batch began ( the
 	# backuper builds it per batch, and it is taken here when None ). its poll stops the copies once a disk of one drops or
 	# a pool is gone, and nothing is committed unless they are whole and never mounted again since: PoolNotReady fails the
 	# attempt. it does not see a pool that appears after the batch began: a path it found on no pool stays one for this batch
 	# matched_since: the wall clock time, in ns, from which this attempt sees the whole tree ( a full comparison, or a fresh
 	# batch's read time ), None when it does not. the commit records it as the vault's matched time ( VaultManifest.matched )
 	# only when no inner mount was paused and nothing was logged unreadable; else it carries the old time forward. A metadata copy
-	# that failed holds nothing back: the commit marks the entry's row instead ( mark_meta_retry() ), and the next comparison that
-	# meets it copies it once more (spec section 17)
+	# that failed holds nothing back: the commit marks the entry's row instead ( mark_meta_retry(): a file's, folder's or 'o' row, never a
+	# link's ), and the next comparison that meets it copies it once more (spec section 17)
 	# job: the job's JobControl, None outside the daemon: the wait for the locks shows in its status and ends when it stops running
 	# mount_table: the mount table the batch takes ( backuper(): its waits' last read, or one read after its scans walk ), read
 	# here when None, and read again here after the locks: those a vault with no version takes first, and those a later version
@@ -7819,7 +7830,7 @@ def do_backup(backup_entries:dict,
 	if reported is None:
 		reported = set()
 	# the entries whose metadata could not be copied, which may lack their extended attributes in the new version: the commit marks
-	# their rows for one retry ( META_RETRY_MODE )
+	# their rows for one retry ( META_RETRY_MODE ), a file's, folder's or 'o' row, never a link's
 	unsynced = []
 	# the rels of unsynced the commit does not mark: those the replay copied the metadata of again for their rows' mark (a folder's rel
 	# ending with /, a file's or an 'o' row's [Q69])
@@ -7830,7 +7841,7 @@ def do_backup(backup_entries:dict,
 	unit = VaultUnit(job_vault, pool_guard)
 	try:
 		if opened_manifest:
-			# a vault this release does not read is refused before the open makes or upgrades a database in it
+			# a vault this release does not read is refused before the open makes or starts over a database in it
 			check_vault_layout(job_vault, None, pool_guard)
 			manifest = VaultManifest(job_vault)
 	except BaseException:
@@ -9189,7 +9200,8 @@ def remove_staged(path:str, pooled:bool = True) -> 'str | None':
 def empty_staging(job_vault:str, keep_for:'str | None' = None, pooled:bool = True) -> None:
 	'''
 	Remove what staging holds: what a prune cut short left of a version that stopped being one at its rename, a record cut
-	before it reached the previous version, whose tree entry stands, and links swapped out. Nothing else leads there. A
+	before it reached the previous version, whose tree entry stands, and links swapped out; also the names a failed remove_mixed_names() left
+	(the names renamed before a failed rename, and a name whose rm failed). A
 	link a cut between two renames moved there is the version before's: the scan gives it back when no manifest row can
 	(put_back_staged_links()), and the rows do it otherwise (put_back_forward_links()). Over a lost manifest it is the entry's only
 	record, so with keep_for, the name of the orphan the scan found (the cut batch's tree, or what read as a skeleton), a link whose
@@ -10014,7 +10026,13 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	except OSError as e:
 		raise VaultScanError(f'cannot finish the last commit of {job_vault}: {e}')
 	for name in listing.kept:
-		backuperTeeLogToTl(job_name, f'Keeping {name}: it names no folder there, and its name does not say it is the change list of a version gone', error=True)
+		# kept for one of two reasons (read_job_vault()): a name that does not read as a list of a version gone, or one that does while another
+		# folder carries its number (two folders of one number)
+		first, _, rest = name.partition('--')
+		stamp, _, record = rest.partition('--')
+		reads = is_version_folder_name(f'{first}--{stamp}') and change_list_record(record) is not None
+		because = 'another folder carries its number' if reads else 'its name does not say it is the change list of a version gone'
+		backuperTeeLogToTl(job_name, f'Keeping {name}: it names no folder there, and {because}', error=True)
 	newest = max(listing.versions) if listing.versions else None
 	tree = skeleton = None
 	if listing.orphans:
@@ -10118,15 +10136,16 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	A vault that is there is checked first (check_vault_layout(), which makes nothing but a lost staging folder again), before its
 	manifest is opened and anything in it is repaired or made: one this release does not read (0.54's, one whose conversion from it has
 	not ended, one of version folders with no change list and no layout whose database or staging folder is not there, or, on a
-	mergerfs pool, one of version folders with no vault database (a file that is no database counts as none there) and, with no staging
-	folder, no chain link, or one of change lists with no version folder and no vault database) fails with VaultScanError, having
-	changed nothing. Every other is read by design R's rules
+	mergerfs pool, one of version folders with no vault database, staging folder or not (a file that is no database counts as none there; the
+	third text where, with no staging folder, a chain link shows), or one of change lists with no version folder and no vault database)
+	fails with VaultScanError, having changed nothing. Every other is read by design R's rules
 	(read_job_vault_r(), which refuses on a pool, after the manifest's open, one whose database records a committed version where no
 	version folder shows), with its manifest, opened here unless the caller has one open: the scan deletes only what it is certain of,
-	once the whole vault was read (read_job_vault()), and raises VaultScanError, having deleted nothing, when the vault cannot be read
+	once the whole vault was read (read_job_vault()), and raises VaultScanError, having deleted nothing but what goes by its name alone
+	(read_job_vault_r(): the unfinished change-list folders and staging's garbage, before its later checks), when the vault cannot be read
 	whole or for certain. The caller's job then fails its attempt, with its FAILED marker: no backup prunes or writes on a partial
 	view. A disk of the vault's mergerfs pool missing or read-only (holding part of the job vault) once the vault was read, or mounted
-	again since the read began, raises PoolNotReady the same way, having deleted nothing. Any scan that can reach such a vault changes
+	again since the read began, raises PoolNotReady the same way, having deleted nothing but what goes by its name alone. Any scan that can reach such a vault changes
 	it: its caller holds the job's locks (BackupLocks).
 	'''
 	# job vault subfolder should follow: V{version}--{ISO8601ish time}
@@ -11590,7 +11609,7 @@ NAME_UNSTORED_ERRORS = (errno.EINVAL, errno.EILSEQ)
 # [Q60] the filesystem types, as the mount table names them, of a disk that cannot store a name whose bytes are not UTF-8, as it keeps names in
 # UTF-16: on a mergerfs pool with a disk of one of these at the job vault's place, such a name is left out ( VaultNames.unstoring() ), with no
 # write on any disk to ask. ntfs3 answered EINVAL and ntfs-3g EILSEQ to the create of one (the test VM, 2026-12-08: for a name of 8 bytes, the
-# Q60 test's step (a), and of 300, E1's probe); an ntfs-3g mount shows as fuseblk, with no subtype (run in the test VM on 2026-12-09: the pool's
+# Q60 test's step (a), and of 300, E1's probe); an ntfs-3g mount on a block device shows as fuseblk, with no subtype (run in the test VM on 2026-12-09: the pool's
 # Q60 test asserts it, and passed), and fuseblk is the type a FUSE mount from a block device shows when it sets no subtype (reasoned, not
 # run; one that sets a subtype may show as fuseblk.<subtype>, which is not in the list: from memory of the kernel's show_type(), not
 # checked), so a fuseblk disk counts, whatever it holds. Not listed: vfat and exFAT, which hold no symlinks, so no vault's disk is
@@ -11607,8 +11626,10 @@ NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
 # VM: N1 (2026-12-09), on ntfs3 with the option and ntfs-3g with it, which refused a reserved character, 0x01 and 0x1F, a last space or dot
 # and a device name, alone or with an extension, at create, mkdir, a symlink's name, link and rename, with EINVAL on both, and took every name
 # without it; and round 0.56's Step 0 (2026-12-13), a create and a mkdir on both drivers with the option: each of the 31 control characters,
-# the 8 reserved characters, a last dot or space, and CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9, with or without an extension, in any
-# case, refused with EINVAL on both; COM0, LPT0, COM¹ to COM³ and LPT¹ to LPT³ (with an extension too), CONIN$, CONOUT$, CLOCK$, a first dot
+# the 8 reserved characters, a last dot or space, and CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9, with an extension in the cases Step 0
+# ran (CON, nul, com1, LPT9, AUX; the lower case for con, com1, lpt1 only), and in every form (upper, lower, capitalised, .txt, lower .txt, .TXT,
+# .a.b, a trailing space) on both drivers in Task 24's run (2026-12-14: all 22 device names refused with EINVAL, create and mkdir alike), refused
+# with EINVAL on both; COM0, LPT0, COM¹ to COM³ and LPT¹ to LPT³ (with an extension too), CONIN$, CONOUT$, CLOCK$, a first dot
 # or space, a.con, x-CON, CON1, COM10, LPT10 and CONx taken by both; and ntfs3 without the option took every name. No mount took one name of
 # a class and refused another, so one probe answers for its class. ntfs-3g's option is not in the mount table, so the vault's type decides
 # where the classes are asked (VaultNames)
@@ -11862,9 +11883,9 @@ class VaultNames:
 		'''
 		None when the vault takes every name in rel, else the cause clause of the NOT BACKED UP line of the rule that refused it
 		( report_path_too_long()'s name ): the line's own words, computed here, where the rule is, so each door that logs says the same. Only
-		a name past threshold is looked at (vault_name_too_long(), one comparison for nearly every rel), and one whose bytes are not UTF-8
-		[Q60] (UNDECODED_BYTE; an ASCII rel, nearly every one, holds none, which str.isascii() reads from a flag), in rel's order, the first
-		refused answering. Off a pool each is asked of the vault on its own (probe()): refused by the limit where it was refused as too long
+		a name past threshold is looked at (vault_name_too_long(), one comparison for nearly every rel), one whose bytes are not UTF-8
+		[Q60] (UNDECODED_BYTE; an ASCII rel, nearly every one, holds none, which str.isascii() reads from a flag) and, where reserved, one of a
+		class of WINDOWS_RESERVED (below), in rel's order, the first refused answering. Off a pool each is asked of the vault on its own (probe()): refused by the limit where it was refused as too long
 		and passes it, else by the vault's own refusal, too long [Q48] [Q55], or a name it cannot store, with the error's words [Q60]. On a pool
 		a name whose bytes are not UTF-8 is refused as one the vault cannot store where a disk of the pool is of a type that cannot store it
 		(unstoring(), naming the disk and its type) [Q60], and any other is refused by the limit past it, as before. held: for a name the batch
@@ -11877,7 +11898,8 @@ class VaultNames:
 		held is.
 		Where reserved (round 0.56, spec 3: off a pool, on an NTFS-typed vault), a name of a class NTFS refuses with windows_names
 		(WINDOWS_RESERVED) is looked at too, whatever its length (WINDOWS_RESERVED_ANY, one search of rel): a name past threshold or not UTF-8
-		keeps its own probe's answer, which is of its own bytes and so already says whether its class is refused; any other is asked of its
+		keeps its own probe's answer, which is of its own bytes: taken, it is taken whatever its class, and refused, for its class or for its
+		length (ENAMETOOLONG), it is refused with that answer's words; any other is asked of its
 		class, each class it is of, by one probe a batch of the class's own name (answers keeps it), and is refused, with the error's words, as a
 		name the vault cannot store [Q60] where one of them is refused. A class's answer only ever adds a refusal.
 
@@ -11928,8 +11950,9 @@ class VaultNames:
 			>>> [''.join('x' if pattern.search(name) else '-' for pattern, _ in WINDOWS_RESERVED) for name in ('a:b', 'Icon\\r', 'a. ', 'lpt9.x', 'CON.a:b',
 			...     'COM0', 'CONx', 'x-CON', 'a.con', ' a', '.a', 'COM¹', 'CONIN$')]
 			['x---', '-x--', '--x-', '---x', 'x--x', '----', '----', '----', '----', '----', '----', '----', '----']
-			>>> # there, each name of a path of a class is asked of each class it is of, the whole name (the answers given here, as each class's
-			>>> # probe would have it: a reserved character, a last dot and a control character refused, a device name taken)
+			>>> # there, each name of a path of a class is asked of each class it is of, by the class's probe name (the answers are given here to show
+			>>> # that a class's answer decides, so hypothetical: a reserved character, a last dot and a control character refused, a device name
+			>>> # taken, a mix no driver gives, as with windows_names every device name is refused on both)
 			>>> names = VaultNames(tempfile.gettempdir(), False)
 			>>> names.reserved, names.answers = True, {b'a:b': errno.EINVAL, b'a.': errno.EINVAL, b'a\\x01': errno.EINVAL, b'CON': None}
 			>>> names.refused('d/x:y'), names.refused('x./f'), names.refused('CON.txt/f'), names.refused('CON.a:b') == names.refused('d/x:y')
@@ -12358,7 +12381,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	whose lstat fails too (one lstat, on that path alone) also puts ('unread', its path) in reported, for the backuper to look at it again
 	before each batch, as feed_unread() says (never for ENAMETOOLONG). A destination holding nothing then stops being tracked in
 	manifest, whose paths are relative to version_path. The source of a copy put in place without all of its metadata is appended to unsynced,
-	when given, as copy_file_meta() appends to failed: the commit marks its row for one retry ( do_backup(), VaultManifest.mark_meta_retry(),
+	when given, as copy_file_meta() appends to failed: the commit marks its row for one retry, a file's, folder's or 'o' row ( do_backup(), VaultManifest.mark_meta_retry(),
 	[Q69] ). Each copy put in place is recorded in manifest as held by version_path, in the
 	transaction committing that version, and returned (as its path relative to version_path). When writing into the
 	vault is what failed, JobFailure is raised once every copy is dealt with, except for a symlink whose text or path the
@@ -12622,8 +12645,9 @@ def copy_file_meta(source_file:str,backup_file_path:str,failed:list = None):
 	has no room for it, EIO) still lets the rest be copied: copystat() runs after a failed removal, and the mode and times
 	are set after a failed copystat(), so the copy reads as source_file does but for what was refused; the first error is
 	the one reported. source_file is appended to failed, when given, when an error may have left backup_file_path without
-	its extended attributes: the commit marks its row, so the next comparison that meets the entry copies its metadata
-	once more ( do_backup(), VaultManifest.mark_meta_retry() ).
+	its extended attributes: the commit marks its row (a file's, folder's or 'o' row; a link's is never marked), so the next comparison that
+	meets the entry copies its metadata once more ( do_backup(), VaultManifest.mark_meta_retry() ); a failure on that retry itself is
+	recorded but not marked again ( unmarked ).
 	'''
 	try:
 		# a trailing / makes the kernel follow a link to a folder
@@ -12953,7 +12977,7 @@ class VaultManifest:
 	Paths and link targets are stored through storable_name() and read back through stored_name(), so a name that is
 	not UTF-8 is tracked like any other; rows sort by stored path, in which a folder still comes right before the paths
 	under it. A database made before round 0.56 also holds 0.54's copy_version column, which nothing reads or writes: every
-	statement names its columns, so both shapes are read and written alike, by 0.55.9 too.
+	statement on entries names its columns, so both shapes are read and written alike, by 0.55.9 too.
 
 	Examples:
 		>>> import tempfile
@@ -13003,8 +13027,9 @@ class VaultManifest:
 				self._open()
 		except (OSError, sqlite3.Error) as e:
 			# an error of either open (a lock held past the timeout, a failing disk, no file handle left, the journal's name a pool still shows
-			# from a disk out of its list), or of the start over's removes, says nothing of the file, and it stays as it is: after a cut batch it
-			# holds the only copy of version n's folder times. the attempt fails with its line and the next one opens it again. a path too
+			# from a disk out of its list) says nothing of the file, and it stays as it is: after a cut batch it holds the only copy of
+			# version n's folder times. An error of the start over's removes leaves what the removes had done (the database's own removal can
+			# succeed and the journal's then fail, the database gone). the attempt fails with its line and the next one opens it again. a path too
 			# long for SQLite has its own way out, which removes nothing. JobFailure (PoolNotReady, a flush's pool problem) passes as it is
 			reason = sqlite_path_too_long(self.path, e) if isinstance(e, sqlite3.Error) else None
 			raise JobFailure(reason or f'{e}: cannot open the vault database {self.path}; the next attempt opens it again') from e
@@ -13112,7 +13137,8 @@ class VaultManifest:
 
 	def record_matched(self, version_path:str, since:int = None, base_path:str = None):
 		'''
-		Record that the vault matches the whole tree from since (wall clock ns) on, as version_path holds it (0: it matches nothing,
+		Record that the vault matches the whole tree from since (wall clock ns) on, as version_path holds it, but for an entry whose metadata
+		copy failed, which its row's mark retries (spec section 17), the time passing it (0: it matches nothing,
 		the folder now at the path may not be the one the time was recorded for, the backuper's void). With no
 		since, the time recorded for base_path, the version version_path builds on, is carried over to version_path;
 		nothing is written when no base_path is given, the key names another version than base_path, or there is none, or when the key
@@ -14191,7 +14217,8 @@ def full_comparison_since(vault_info_dict:OrderedDict, matched:tuple = None) -> 
 	The wall clock time, in ns, from which a full comparison with the newest of the committed versions vault_info_dict
 	lists also compares an entry's extended attributes (by its ctime, VERIFY_CTIME_MARGIN_SECONDS to spare): an xattr-only
 	change made while nothing watched (the daemon down or starting, events lost in an overflow) is then backed up. That
-	is the time of matched (VaultManifest.matched: from when the vault matched the whole tree; 0 after a lost root, so every
+	is the time of matched (VaultManifest.matched: from when the vault matched the whole tree, but for an entry whose metadata copy failed,
+	which its row's mark retries; 0 after a lost root, so every
 	entry's attributes are compared) when it names the newest version's folder. Else (no key, one from before 0.46, or one naming a version the scan rolled back) it is the time the
 	version before the newest was made, when one is kept, as the newest one's batch was taken after that version was
 	committed, and its folder is named only after its comparison and pruning; else the newest one's own. Entries whose
@@ -15899,7 +15926,8 @@ class TreeWriter:
 		the previous version would lack those entries, silently. So holder is looked at after it, one lstat. Gone: the swap goes on. Still
 		there: what reached rel is renamed through the pool to a once_only_name() in staging, then the link back to rel, both onto names
 		that are not there, the folder holding the link gets its times back, and JobFailure; what is left in staging is the next scan's to remove
-		(empty_staging()). Any other error of the look, or of either rename back, is raised as it is, leaving the cut for the put-backs.
+		(empty_staging()). Any other error is raised as it is: one of the look, or of the first rename back (what reached rel to staging), leaves what moved
+		at rel, as 0.55.9 did; only a failing rename back of the link leaves the cut the put-backs mend.
 		'''
 		link = holder
 		kept = self.kept_path(rel)
@@ -17208,23 +17236,28 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		fix_time = datetime.datetime.now().isoformat()
 		missing_entries = OrderedDict((os.path.join(monitor_path, rel), BackupEntryValues(fix_time, 'create', None)) for rel in missing)
 		copied = {}
+		copy_fixes = []
 		if missing_entries:
-			backuperTeeLogToTl(path=monitor_path,message=f'Copying {len(missing_entries)} tracked entries missing from {backup_folder}')
 			prepared = prepare_backup_entries_for_replay(missing_entries)
 			queued.update(pruned_entries(missing_entries,prepared))
 			copied = replay(prepared)
 			wait_for_async_commands(mcae)
+			# its line after the wait, counting what was copied, as 'Fixed N differences' counts the rows applied: an entry whose copy a rule
+			# refuses is none, and 'Copying 1' with nothing copied would be said before it. read once (applied_fixes() pops bound_left)
+			copy_fixes = list(applied_fixes(missing_entries, copied))
+			if copy_fixes:
+				backuperTeeLogToTl(path=monitor_path,message=f'Copying {len(copy_fixes)} tracked entries missing from {backup_folder}')
 		# the fixes applied, judged once no copy of theirs is left in flight ( the waits above ), as the change list takes them: one the replay
 		# left out ( a name or a path a rule refuses, which the comparison does not ask ) or could not apply is none. its line, after the
-		# replay, counts the rows applied ( a folder's move's bound adds its deletes ), never what the comparison found to do. read once, as
-		# applied_fixes() pops bound_left
+		# replay, counts the rows applied, never what the comparison found to do: the comparison yields no moves, so each row is one fix. read
+		# once, as applied_fixes() pops bound_left
 		fixed = list(applied_fixes(fixes, applied))
 		if fixed:
 			backuperTeeLogToTl(path=monitor_path,message=f'Fixed {len(fixed)} differences between {backup_folder} and the touched places of the monitored tree')
 		if verified is not None:
 			verified.extend(fixed)
 			verified.extend((os.path.join(monitor_path, rel), BackupEntryValues(fix_time, 'delete', None)) for rel in removed)
-			verified.extend(applied_fixes(missing_entries, copied))
+			verified.extend(copy_fixes)
 	def applied_fixes(entries, results):
 		# the entries the version holds, the batch's for the change list or the verification's fixes, from replay()'s results: an entry is
 		# applied when the replay applied it ( not when its source is gone, its place behind a link or past the length rule, a delete's row
@@ -17552,8 +17585,9 @@ def forward_name(text:str, rel:str, number:int) -> 'str | None':
 def walk_folder(job_vault:str, folder_name:str, rel:str) -> Walked:
 	'''
 	Where rel of the version in folder_name is (walk_version()). Each hop moves one version on, forward only, so it ends by itself at
-	any number of versions. A link of 0.54's chain form is a user's: a vault whose versions link back is refused before any walk
-	(vault_reading()).
+	any number of versions. A link of 0.54's chain form is a user's: a vault whose database records no 'r', with no staging folder, and
+	whose versions link back is refused before any walk (vault_reading()); where the database records 'r' such a link is a user's, and
+	the walk meets it as one.
 	'''
 	vault = os.path.abspath(job_vault)
 	rel = os.path.normpath(rel) if rel else '.'

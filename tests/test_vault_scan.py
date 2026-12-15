@@ -690,6 +690,25 @@ def test_a_gap_in_the_committed_versions_fails_the_scan(tmp_path):
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [3]
 
 
+def test_a_kept_entry_says_why_it_is_kept(tmp_path, capsys):
+	# FAILS (final review, c11-3): the line for a list named for a folder that is gone, which another folder (V0--junk, no version's) carries
+	# the number of, said that its name does not say it is the change list of a version gone, though it does; now it says another folder
+	# carries its number. An entry whose name does not read as such a list says the old words
+	job = three_versions(tmp_path)
+	v0 = version(job, 0)
+	shutil.rmtree(v0.path)
+	os.mkdir(os.path.join(job.job_vault, 'V0--junk'))
+	odd = 'V5--2020-01-01_00-00-00_-0800--junk'
+	open(os.path.join(job.job_vault, odd), 'w').close()
+	capsys.readouterr()
+	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [1, 2]
+	out = capsys.readouterr()
+	lines = [line for line in (out.out + out.err).split('\n') if 'Keeping ' in line]
+	assert any(line.endswith(f'Keeping {os.path.basename(v0.change_list)}: it names no folder there, and another folder carries its number') for line in lines), lines
+	assert any(line.endswith(f'Keeping {odd}: it names no folder there, and its name does not say it is the change list of a version gone') for line in lines), lines
+	assert len(lines) == 2
+
+
 def test_versions_made_and_pruned_stay_contiguous(tmp_path, monkeypatch):
 	# a failed attempt's number is taken again once its folder goes, and a prune takes only the oldest. On design R since round 0.56: the
 	# failed attempt's folder is a hand-over's empty skeleton (a tree holding entries is rolled forward instead)

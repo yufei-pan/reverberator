@@ -1840,6 +1840,31 @@ def test_the_next_take_starts_after_a_refused_top_that_went(job, poll_fast, monk
 			assert _scanned(to_process, lock) == []
 
 
+def test_a_refused_top_that_went_with_no_take_to_retry_does_not_start_the_next_take_after_it(job, poll_fast, monkeypatch):
+	# FAILS (final review, t13 B1): m is refused for good, and take 1 ends at it, keeping it. m is removed (its delete event forgets it), and
+	# the next take has nothing unwatched, so retry_unwatched() does not run and the kept top stayed: k, which sorts before m, and p, after
+	# it, are then made and refused (their watches fail at their creates), and the next take started after m's place, tried p first and ended
+	# there, so k waited a take. Now a take with nothing unwatched forgets the kept top, and the next one starts at the first top, k
+	seed_monitor(job, {'a.txt': 'a', 'm/x.txt': 'x'})
+	k, m, p = (os.path.join(job.monitor, name) for name in ('k', 'm', 'p'))
+	refusals = {m: errno.EACCES}
+	tries = _refusing(monkeypatch, refusals, {k, m, p})
+	with _ready_watch(job) as (to_process, lock, flag):
+		_wait_watch_ready(job, to_process, lock)
+		assert tries == [m, m], tries
+		shutil.rmtree(m)
+		assert _one_take(job, to_process, lock, flag, tries) == []
+		refusals.update({k: errno.EACCES, p: errno.EACCES})
+		mark = len(tries)
+		os.mkdir(k)
+		os.mkdir(p)
+		# the creates' own tries come first, and the take's retry then: k first now, p first when the kept top of m stays. The retry's try is
+		# waited for, as the take's batch can be consumed before it
+		_one_take(job, to_process, lock, flag, tries)
+		wait_until(lambda: len(tries) - mark >= 3, message='no retry after the creates')
+		assert sorted(tries[mark:mark + 2]) == [k, p] and tries[mark + 2] == k, tries[mark:]
+
+
 def test_a_walk_logs_no_line_for_a_folder_in_its_quiet_snapshot(tmp_path, monkeypatch):
 	# FAILS: rv.initializeFolderWatchers() takes no quiet on 3f5e755. A walk given quiet (what unwatched held under the folder at a retry's
 	# take) logs no 'Error scanning' or 'Not watching unreadable folder' line for u, whose listing fails (a stand-in, EIO), and no 'Failed to

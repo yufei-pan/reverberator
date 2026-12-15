@@ -202,6 +202,36 @@ def check_sequence(tmp_path, name):
 	return job, version
 
 
+@pytest.mark.parametrize('present', [True, False], ids=['copied', 'source gone'])
+def test_the_line_for_the_tracked_entries_missing_counts_what_was_copied(job, monkeypatch, present):
+	# FAILS [source gone] (final review, t11 C2): 'Copying 1 tracked entries missing from <version>' was logged before the replay with the count
+	# the sweep found, so an entry it then could not copy (its source gone: 'Not tracking ...') left a line that said a copy was made. Now the
+	# line comes after the replay and counts what was copied, as 'Fixed N differences' counts the rows applied. The sweep is a stand-in that finds
+	# c.txt missing from the version, which the monitored tree holds [copied] or does not [source gone]
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	seed_monitor(job, {'a.txt': 'a2', **({'c.txt': 'c'} if present else {})})
+	real_sweep, real_log = rv.sweep_version_folder, rv.backuperTeeLogToTl
+	found, lines = [], []
+	def sweep(*args, **kwargs):
+		removed, missing = real_sweep(*args, **kwargs)
+		found.append(missing)
+		return removed, [*missing, 'c.txt']
+	def spy(path, message, **kwargs):
+		lines.append(message)
+		return real_log(path, message, **kwargs)
+	monkeypatch.setattr(rv, 'sweep_version_folder', sweep)
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', spy)
+	backup_events(job, [(False, 'modify', 'a.txt', None)])
+	missing = [line for line in lines if 'tracked entries missing' in line]
+	assert found
+	if present:
+		assert len(missing) == 1 and missing[0].startswith('Copying 1 tracked entries missing from ')
+		assert 'c.txt' in read_view(job.job_vault, os.path.basename(latest_version(job).path))
+	else:
+		assert missing == []
+
+
 def test_sequence_a(tmp_path):
 	check_sequence(tmp_path, 'a')
 
