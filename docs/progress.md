@@ -452,6 +452,19 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   marked "pending chief's decision (Q85)". (b) A third condition in code for (2) (it reopens the part the step back closed; the root,
   a record of the pool's disks across boots, is the user's option (b) of Q79, not picked). Narrows nothing the user asked for. Holds only
   the marks.
+- **Q86. Clauses the fix wave wrote into approved limitation entries, marked "pending chief's decision" beyond Q83 and Q85** (round
+  0.56's fix wave and its re-review, 2026-12-15; each read from the code, not run unless said). (1) In the Q68 entry: under a daemon not
+  run as root, a refused attribute's retry on a copy without owner write sets nothing and clears the mark, with no line (the final
+  review's t17 K2; written beside Q83's clause, marked Q83 though Q83 does not ask it). (2) In the Q65 (a) and Q67 (b) entries, off a
+  pool with ntfs3's windows_names on: a held reserved name moved to an accepted name leaves the newest version holding both names until
+  a backup with the option off records the source's delete. (3) In the same entries: an undo that is refused too leaves the version
+  before without that folder until the name can be written (the re-review doubts it can happen: the first rename may be refused
+  before anything moves; a VM probe at the release gates decides). (4) Two narrowings part B marked on its own reading: the hard-link
+  entry's and the Q50 entry's pool clauses taken out, as the wait of Q64 (a) (the user's answer) replaced them (the re-review: no OK
+  needed to drop a limit the code no longer has). (5) The first-look entry's sentence on an inner pool (Q72 (a)'s wait, the user's
+  answer, and what a first look misses). (a) Recommended: (1), (2) and (5) stand as written, chief's decision, each a narrow state of
+  an approved limit; (3) is written only if the VM probe shows it, else dropped; (4) needs no mark (the marks come out). (b) Any of them
+  becomes its own question for the user. Narrows nothing the user asked for. Holds only the marks.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
