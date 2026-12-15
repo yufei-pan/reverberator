@@ -154,7 +154,7 @@ built, and files get the same mark and one retry (Q69 (a), the user's answer, ma
 recommended no file retry as cheaper); a folder whose place in the version is not a real folder loses its rows and is made again
 (Q74 (a), chief's decision, carried one step further); the mode and times are set after a refused attribute; cp -a reports no
 attribute failure (its manual), so a new question, Q76. Q64 to Q70 and Q72 to Q74 are answered or decided (2026-12-09: Closed);
-Q75 and Q76 are below (neither holds the build). Fix round 7 (e615374, 2026-12-12) wrote the check's design, the file mark of Q69
+Q75 and Q76 were asked then (neither held the build; both now Closed). Fix round 7 (e615374, 2026-12-12) wrote the check's design, the file mark of Q69
 (a) and the answers into the spec (its questions now a short Answers list); a container probe ran the heal on 0.55.9 and on a
 throwaway patch first (0.55.9 repeats a version at each full comparison for both refusals under a folder that is not real; the patch
 heals each in one or two versions, then none; the file mark mends a one-time failed attribute sync that nothing else mends). Next: a
@@ -173,7 +173,7 @@ fresh design check (the agent rules' step back, 2026-12-13) gave the design buil
 file, the record the commit point writes, not on the staging folder (on a mergerfs pool a vault of versions with no database is
 refused with nothing written, its way out an empty database file once every disk is listed; off a pool a lost database is still read
 by its links); its last review's leftovers are parked for the final review (the ledger's t1-parked.md), and one more state at the
-approved first-look limitation's root is Q79 below. Task 2 (the 0.54 code removed, P2) done (59231e2, reviewed: approved, minor
+approved first-look limitation's root was Q79 (answered (a), Closed). Task 2 (the 0.54 code removed, P2) done (59231e2, reviewed: approved, minor
 items deferred to the final review). Task 3 (an error opening the vault database fails the attempt with one line, 86274b6) and Task 4
 (a read-only disk of a vault's pool that holds part of the job vault makes the job wait, 8039e4b..1b67a47, fixed once) done, each
 reviewed: approved, minor items deferred to the final review, Task 4's VM probe items to Task 24. Tasks 5 to 8 done (2026-12-13), each
@@ -204,7 +204,8 @@ cut tree renamed once through the pool, then removed on each disk, 35dad8c; its 
 docs-only sections: two entries closed as not issues, a daemon not run as root a known limitation, Q68 (a), 10a1dd9; its review found
 the way out's order wrong and a step unrun, fixed in be579f4) done, each reviewed: approved. Task 22 (a mergerfs reproducer) done in
 the test VM (2026-12-14): a script using mergerfs alone aborts 2.42.0; its upstream report drafted, Q84 below. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: approved, minor items deferred to the final review (Q81 below from its review). Task 24 (the VM session, 2026-12-13 23:00 to 12-14 00:20 PST) done: every step run on 0.55.9 and the branch, no skip; its tests' own premises (the oracle on NTFS-held entries above all) go to a fix round; Q73's limitation not needed (the cut with an outside look made no abort on 0.55.9 either); its findings Q82 and Q83 below. Task 25 (the version 0.56, b21faf4; Q75 (a)'s and Q77 (a)'s entries and the §10 repairs' entry closed, f80778e) done, reviewed: approved. All 25 tasks are built and reviewed; the VM re-run of Task 24's fixed tests leaves three red on purpose, for the final review (an NTFS link's text with a backslash; an older version's top-folder record missing on a pool disk's part after the way out; the cut window). Next: the final whole-branch review (prepared; it starts on the next account window, Mon 2026-12-14 21:00 PST, chief's seat), its one fix wave (which carries the rulings recorded in the ledger: Task 17's step 5 out, Task 20's cache forget out, the restore's two fixes), then the release gates in the test VM once on the final head. Q75, Q77 and Q80 decided by chief (2026-12-13:
-Closed); Q76 and Q79 with the user. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
+approved entry's states, Q76's entry and README line) beside the final review, which reads a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -409,39 +410,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 - Round 0.55.9's questions (Q41 to Q63) are all answered or decided (Closed).
 - The round after 0.55.9 (P1, P2): its spec's questions, written out at length in its "Questions for the user". Q64 to Q70 and Q72
-  to Q74 are answered or decided (2026-12-09: Closed); Q75 and Q77 decided by chief (2026-12-13: Closed); Q76 is open, with the user,
-  holding nothing (the plan builds its recommended option; it holds the release of what it marks). No vault of the user's is on a pool
-  or NTFS.
-  - **Q76. An extended attribute the vault does not take is left out without a line** (a file copied whole: cp -a ignores any
-    attribute failure and prints nothing, by its manual; a folder or an attribute-synced file: the five refusals CPython's copystat
-    swallows; a restore gives the entry back without it; every release so far does this): (a) Recommended: a known limitation, one
-    README line (telling needs both sides' attributes read after every copy). (b) Deferred: a probe of `user.*` on the vault's staging
-    folder, one line per job and run. Narrows "Accept: leave it out, warn (Recommended)" (2026-11-09), said of an entry. From §17's
-    design check (2026-12-09, after the text chief put to the user); the spec gains it in fix round 7. Chief, 2026-12-09 21:55 PST:
-    the user was told the point (such an attribute is dropped silently, today and after, with no option offered to log it) and asked
-    for nothing more; the known limitation's OK is still to be given. Chief, 2026-12-13: left with the user (it drops the "warn" of
-    their pick of 2026-11-09), not decided by chief.
-- **Q79. At the daemon's first look after a boot, a disk out of a vault pool's list can make the daemon act on what that disk
-  hides** (round 0.56's Task 1, its fourth review, 2026-12-13; reasoned from the code, not run). The build refuses, with nothing
-  written, every such state its reviews found that could cost a committed version (a hidden database, a hidden newest change list, a
-  recorded version with no folder showing, a damaged database file). Two more remain: an older version's folder hidden while its
-  change list shows is taken for a cut prune's leftover and its list deleted; once the disk is listed again that version reads as
-  lost, and every attempt fails until a person moves its folder out (a folder wholly on one disk is likely only under a create policy
-  that keeps paths, such as epmfs: under mergerfs's default, pfrd, a folder of more than a few entries spreads over the disks); and,
-  run in the container in the last round, with every version folder, the database, staging and the link out and the change lists
-  showing, the scan refuses only after its open has made an empty second database on a listed disk (two databases once the disk is
-  back). Every fix so far was one condition, and the reviews keep reaching
-  the same root: nothing the daemon keeps across boots says a disk was ever in the pool (the approved entry "A disk already out of a
-  pool's list when the daemon first looks is not seen", chief's decision on Q51, 2026-12-07). By the agent rules' step back no further
-  code round starts on that part without a decision. (a) Recommended: two more conditions (on a pool the scan keeps a change list whose
-  folder does not show, a small file a cut prune can leave behind; on a pool with no database the check refuses where a change list
-  shows and no version folder does) and the approved entry names the states that stay (everything on the
-  disk out: the vault reads as new, a new first version, then a stop once the disk is back). (b) A design round for a record of each
-  vault pool's disks kept across boots (Q51's undo words, "keep the pool's disk list across boots"): it closes the root, but a disk
-  taken out on purpose while the machine was off then needs a command to let it go. (c) The entry widened to the deleted list, no
-  code. Narrows nothing the user asked for ("Support pools with a limitation", 2026-11-04). Holds only that finding; no vault of the
-  user's is on a pool. Chief, 2026-12-13: put to the user (the options change what gets built), not decided by chief; no further
-  code round on its part until their answer.
+  to Q74 are answered or decided (2026-12-09: Closed); Q75 and Q77 decided by chief (2026-12-13: Closed); Q76 and Q79 answered by the
+  user (2026-12-14: Closed). No vault of the user's is on a pool or NTFS.
 - **Q81. multiCMD 1.80 starts every command through an extra Python interpreter before Python 3.11** (round 0.56's Task 23 review,
   2026-12-13, read from multiCMD 1.80's source, not run): to put a command in its own process group on a Python without Popen's
   `process_group` (3.11+), 1.80 runs `[sys.executable, '-I', '-S', '-c', <join a group, then exec>, ...]`, so on Python 3.9 or 3.10
@@ -509,6 +479,16 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- Q76 and Q79 (round 0.56), the user's answers, Mon 2026-12-14 between 14:01 and 14:08 PST (their picks in chief's dialog, each the
+  recommended option; the questions' full text is in this file at 6e4df19), each option's text as they saw it:
+  - Q76 (a), an extended attribute the vault does not take is left out without a log line: "Known limitation (Recommended)" = "One
+    README line: such an attribute is dropped silently. Telling it would need both sides' attributes read after every copy." They were
+    told it narrows their pick of 2026-11-09, "Accept: leave it out, warn". Its entry and README line are written in round 0.56's
+    Task 26.
+  - Q79 (a), a vault on a disk pool at the daemon's first look after a boot: "Two more conditions (Recommended)" = "reverberator's
+    recommendation: the scan keeps a change list whose folder does not show; on a pool with no database the check refuses where a
+    change list shows and no version folder does. The approved entry names the states that stay." The options beside it: "Remember the
+    pool's disks" and "Widen the entry, no code". Built in round 0.56's Task 26.
 - Q75, Q77 and Q80 (round 0.56), chief's decisions, Sun 2026-12-13 21:22 PST, each its recommended option (not the user's words; the
   user may reverse each; a known limitation's Approved field says "chief's decision, 2026-12-13"; the questions' full text is in this
   file at 94ffd05):
