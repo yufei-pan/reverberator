@@ -205,7 +205,7 @@ docs-only sections: two entries closed as not issues, a daemon not run as root a
 the way out's order wrong and a step unrun, fixed in be579f4) done, each reviewed: approved. Task 22 (a mergerfs reproducer) done in
 the test VM (2026-12-14): a script using mergerfs alone aborts 2.42.0; its upstream report drafted, Q84 below. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: approved, minor items deferred to the final review (Q81 below from its review). Task 24 (the VM session, 2026-12-13 23:00 to 12-14 00:20 PST) done: every step run on 0.55.9 and the branch, no skip; its tests' own premises (the oracle on NTFS-held entries above all) go to a fix round; Q73's limitation not needed (the cut with an outside look made no abort on 0.55.9 either); its findings Q82 and Q83 below. Task 25 (the version 0.56, b21faf4; Q75 (a)'s and Q77 (a)'s entries and the §10 repairs' entry closed, f80778e) done, reviewed: approved. All 25 tasks are built and reviewed; the VM re-run of Task 24's fixed tests leaves three red on purpose, for the final review (an NTFS link's text with a backslash; an older version's top-folder record missing on a pool disk's part after the way out; the cut window). The final whole-branch review is done (2026-12-14, on a frozen copy at 8361724, with 68 second opinions (the code and the tests, sliced) and one more; another stopped at its plan's limit): ready to merge with fixes, no Critical finding; one Important, every batch looks at each mount inside the monitored tree before the skip list once the host has any mergerfs mount, so a hung inner mount would hold the job with no line (verified by reading); the rest minor, and a triage of every earlier minor item; the three tests the VM left red (R1 to R3) deferred to the round after 0.56, with entries. Next: the second opinions merged and verified, then the one fix wave on top of Task 26 (it carries the rulings recorded in the ledger: Task 17's step 5 out, Task 20's cache forget out, the restore's two fixes), its re-review, then the release gates in the test VM once on the final head. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
-approved entry's states, Q76's entry and README line) beside the final review, which reads a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85 below for chief) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -440,6 +440,18 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   2.42.0 for the assertion texts, and runs the script once on 2.41.1 in the test VM, so the report can say whether 2.42.0 brought it
   (the main session's call: a public release package, in the throwaway VM). (b) Two issues, the leak on its own. (c) Not now, the draft
   kept. Posting anything outside is the user's word. Holds nothing.
+- **Q85. Two more states that stay under Q79 (a), for the approved first-look entry** (round 0.56's Task 26 and its review, 2026-12-14;
+  read from the code, not run). The user's Q79 (a) said "The approved entry names the states that stay" and named one: everything on the
+  disk out (the vault reads as new, a new first version, then a stop once the disk is back). The build's review found two more: (1) an
+  older version's folder hidden while a prune runs (Keep N or a size limit reached meanwhile): once the disk is back every attempt stops on
+  the gap line (the fix wave gives it a way out: move the versions below the gap out, keeping them), and meanwhile `history` shows that
+  version without the files it shared with the pruned one; (2) only the `current_version` link (or the staging folder, or the
+  inner-mounts file) showing on a listed disk: the vault reads as new, a second database is made on a listed disk, and two V0 folders stop
+  every attempt once the disk is back until a person moves one. No version is lost in either (the hidden versions are on the disk that is
+  out). (a) Recommended: name both in the entry's "What stays", under the user's Q79 (a), chief's decision; the fix wave writes them
+  marked "pending chief's decision (Q85)". (b) A third condition in code for (2) (it reopens the part the step back closed; the root,
+  a record of the pool's disks across boots, is the user's option (b) of Q79, not picked). Narrows nothing the user asked for. Holds only
+  the marks.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
