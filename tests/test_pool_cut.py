@@ -16,6 +16,7 @@ seed and every run go in a JSONL under REVERB_SCRATCH; a failed run keeps its im
 import contextlib
 import errno
 import functools
+import gc
 import json
 import os
 import pickle
@@ -30,6 +31,7 @@ import sys
 import threading
 import time
 import traceback
+from collections import OrderedDict
 
 import pytest
 
@@ -38,11 +40,11 @@ from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_child import in_child, kill_own_group, KillPoints, MUTATING_EVENTS, retry, run_do_backup
-from tests.harness import committed_versions, create_job, run_backup, seed_monitor, wait_until, write_rule
+from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_until, write_rule
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
 from tests.test_pool_writer import EPMFS_OPTIONS, MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
-from tests.test_r_scan import no_database_on_a_pool
+from tests.test_r_scan import cut_third_batch, no_database_on_a_pool, not_at_its_name
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, version_number
 
@@ -2241,3 +2243,77 @@ def test_the_first_attempt_after_the_list_disk_went_out_logs_the_opens_line(run_
 		output = ''.join(proc._out_buf + proc._err_buf)
 		assert 'Traceback' not in output, output
 		assert check_vault(job.job_vault, expected, set()) == []
+
+
+# --- T-A's empty file made while the disk holding the real list is out (round 0.56.1, spec 1, VM test 3) ---
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_t_as_empty_file_made_while_the_lists_disk_is_out_shadows_it_once_listed(tmp_path, monkeypatch, capsys):
+	# FAILS: 0.56 refuses with its own text (the database moved aside, P1), so the first assertion, T-A's text with the pool's clause, fails
+	# there; what follows (the empty file, one list showing, every version exact, no line) is a pin of Q90's residue, met when "List every
+	# disk" is not done first. Spec 1, VM test 3: a real mergerfs pool (real_pool()'s, pfrd), two disks; V0 to V2 written, and V3's commit
+	# cut before its placement, with b out of the pool's list, so every entry of the job vault is on a; V3's list then put where the commit's
+	# own placement leaves it when its private folder is on b (mergerfs renames on the disk holding the source): at its name in the job vault
+	# on b, its private folder gone; the pool mounted again over both disks, so nothing it cached shows, and b taken out of its list (a
+	# daemon's first look: no record holds b). The scan refuses with T-A and the pool's clause, nothing written; the empty file made at the
+	# path the text gives, through the pool, lands on a. b listed again: one entry of that name shows (mergerfs lists one per name), the
+	# copy its search policy reads (ff: a's, the empty one, a being first in the list), b's kept whole behind it; the scan reads versions 0
+	# to 3; history of a/x.txt, which V3 changed, shows of V3 only what its folders tell ('changed', not its row's 'modified'), with no line
+	# and exit 0; every version exact, and a later backup's too
+	with real_pool() as root:
+		job = create_job(root)
+		vault = job.job_vault
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		a, b = rv.read_pool_branches(job.vault)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		expected, name = cut_third_batch(job)
+		on_a, on_b = os.path.join(a, job.job_name), os.path.join(b, job.job_name)
+		[private] = [entry for entry in os.listdir(on_a) if entry.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
+		[named] = [entry for entry in os.listdir(on_a) if entry.startswith('V3--') and os.path.isdir(os.path.join(on_a, entry))]
+		assert not os.path.lexists(on_b)
+		os.mkdir(on_b)
+		shutil.copystat(on_a, on_b)
+		st = os.lstat(on_a)
+		os.chown(on_b, st.st_uid, st.st_gid)
+		shutil.copy2(os.path.join(on_a, private, name), os.path.join(on_b, name))
+		shutil.rmtree(os.path.join(on_a, private))
+		real_size = os.path.getsize(os.path.join(on_b, name))
+		assert real_size > 0
+		# the cut attempt's handles closed, so the pool unmounts
+		gc.collect()
+		subprocess.run(['fusermount3', '-u', job.vault], check=True)
+		subprocess.run(['mergerfs', f'{a}:{b}', job.vault, '-o', MERGERFS_OPTIONS], check=True)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
+		assert rv.read_pool_branches(job.vault) == [a]
+		assert name not in os.listdir(vault) and not [entry for entry in os.listdir(vault) if entry.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
+		rv.VAULTS_WITH_VERSIONS.clear()
+		names = sorted(os.listdir(on_a))
+		with pytest.raises(rv.VaultScanError) as refused:
+			rv.get_vault_info(vault)
+		assert refused.value.reason == not_at_its_name(vault, named, name, True) and not refused.value.permanent
+		assert sorted(os.listdir(on_a)) == names
+		open(os.path.join(vault, name), 'x').close()
+		assert os.path.getsize(os.path.join(on_a, name)) == 0 and os.path.getsize(os.path.join(on_b, name)) == real_size
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
+		assert rv.read_pool_branches(job.vault) == [a, b]
+		assert [entry for entry in os.listdir(vault) if entry == name] == [name]
+		assert os.path.getsize(os.path.join(vault, name)) == 0
+		info = rv.get_vault_info(vault)
+		assert list(info.vault_info_dict) == [0, 1, 2, 3] and info.tree is None
+		assert os.path.getsize(os.path.join(on_b, name)) == real_size
+		# as a command's process has it: only the daemon sets the record
+		with monkeypatch.context() as patched:
+			patched.setattr(rv, 'POOL_BRANCHES', None)
+			write_rule(job)
+			capsys.readouterr()
+			code = rv.run_command(['history', os.path.join(job.monitor, 'a/x.txt'), '--rule', job.rule_path, '--state_dir', str(tmp_path / 'state')])
+			out = capsys.readouterr()
+		assert (code, out.err) == (0, ''), out.out
+		assert [re.sub(r'  [^ ].*?  ', '  <time>  ', line, count=1) for line in out.out.split('\n')[1:]] == [f'V3  <time>  changed  {rv.show_size(12)}',
+			f'V1  <time>  modified  {rv.show_size(12)}', f'V0  <time>  oldest kept copy  {rv.show_size(2)}', ''], out.out
+		assert check_vault(vault, expected, set()) == []
+		put_text(job.monitor, 'c.txt', 'changed in 4')
+		expected[4] = snapshot_tree(job.monitor)
+		run_backup(job, OrderedDict([event_entry(job, 'c.txt', 'modify')]))
+		assert check_vault(vault, expected, set()) == []

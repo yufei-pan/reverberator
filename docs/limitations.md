@@ -1850,9 +1850,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     listed disk it logged the open's FAILED line naming the journal. The VM test took the disk out of the
     list before it started the daemon (the interval was not logged), so the names of the pool that the kernel still cached
     (mergerfs's `cache.entry` and `cache.attr`, a second by default) are a likely cause (reasoned): a start with the disk
-    already out may take the later attempts' path at once, `V0 ... has no change list, and the
+    already out may take the later attempts' path at once (0.55.9's runs logged `V0 ... has no change list, and the
     latest committed version cannot be told` or `the manifest ... records V0 ... as committed, but its change list is
-    not there`. With the database on the disk out, from the release after 0.55.9 on, wherever the staging folder
+    not there`). From round 0.56.1, with the database on a listed disk, those attempts are refused with `the manifest of
+    <job vault> records <version> as committed, but its change list is not at its name, <list name>, in the job vault or in
+    a private folder. A disk out of the pool's list can hide it: list every disk of the pool; ...`, or, with that version's
+    folder on the disk out too, `the manifest of <job vault> records <version> as committed, but its folder does not show,
+    which a disk out of the pool's list can hide. List every disk of the pool; ...`, nothing written, and once the disk is
+    listed again the job goes on (read from the code; the texts run in the container on the tests' fake pool). With the database on the disk out, from the release after 0.55.9 on, wherever the staging folder
     is (reasoned from the code, and the refusals and their way outs run in the container: on a real V0 backed up by the
     harness, its list, link, database and journal then moved away, staging moved away or left, and on the tests' fake pool
     for a vault of two versions whose newer list, database and journal were moved away, staging moved away or left): where
@@ -2403,34 +2408,3 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the fix: the wait also reads the rename policy and holds where it is not an all-branch policy (`epall`, `all`). It
   adds a read to the wait of every pool, so it is planned for the round after 0.56 (the Task 20 review's C1).
 - **Revisit when:** the round after 0.56 starts, or such a pool is met.
-
-### The refusal for a cut commit's missing change list does not look in the private folders unless the named version is the one after the newest and its folder shows, and its way out can remove the list
-
-- **Kind:** deferred.
-- **What the operator sees:** a commit cut off after the manifest named a version N and before N's change list was placed leaves that list
-  in a private `.reverberator-change-list-*` folder of the job vault. The scan looks in the private folders for it only where N is the
-  version after the newest committed one and N's own folder shows. Where N's folder does not show (a disk that is out for good hides it,
-  or it was removed by hand), or versions are gone between (off a pool by hand, or a disk that is out for good), so that N is not the one
-  after the newest, it does not look, and the refusal says "the manifest of <job vault> records N as committed, but its change list is not
-  there, nor in a private folder", which is false: the list is there. The refusal's way out (the folders with no list moved out of the
-  job vault, keeping them, the database aside and an empty file in its place) lets the next scan remove that private folder
-  (`remove_unfinished_change_lists()`), the only copy of N's list; the tree kept is the one moved out (read from the code at the
-  re-review of pass A3, not run). Needs a cut commit and N's folder not showing, or versions gone between: rare. On a pool the text lists every
-  disk first, which shows a disk that is out. Where N's list is gone for good, the way out the text gives (the database aside, an
-  empty file in its place) has the next attempt read N's folder as a cut batch's tree and roll it forward from the monitored tree as it
-  is then, so N holds the tree's later state, not what it committed (run on 0.56's code in the container at the design check,
-  2026-12-15; 0.55.9's text, which removes the database, gives the same route). The way out that keeps N as committed, run there off a
-  pool and on a stand-in pool: an empty file at N's list's own name, `<N's folder>--0_B-0_ino.modified_contents.nsv` in the job vault
-  (on a pool, with every disk listed); the README says so. The version's size then reads 0 (the scan takes a version's size and
-  inodes from its list's name), so a size limit counts it as empty until it is pruned.
-- **Why:** the refusal part (`layout_refusal()`, `read_job_vault_r()`, `finish_r_commit()`: the pool's refusal and way-out texts) had defects
-  found after each of three fix passes (the fix wave, its residual pass A2/B2, and pass A3), so the step back's rule sends the next change
-  there to a design check first, not to a fourth patch. The question that check starts from: can one rule give both a refusal and
-  its way out, computed from `read_job_vault()`'s own verdicts (the advice naming every entry the next scan would refuse or remove, the
-  private folders among them), so that no hand-written advice can lead into a second refusal or a removal? It also asks for one rule
-  for what is a change list: `version_without_folder()` and `handed_over_to()` still tell one by name alone, so a hand-made folder
-  named like version n+1's list makes the repair skip a hand-over (no data effect traced: `read_job_vault()` refuses that entry right
-  after). A record of the pool's disks kept across boots would also take away the state "a disk out at the daemon's first look"
-  that most of these refusals exist for.
-- **Revisit when:** the round after 0.56 starts (the design check first), or a refusal of this text is met with a private change-list
-  folder in the job vault.
