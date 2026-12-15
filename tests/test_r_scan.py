@@ -715,6 +715,49 @@ def test_a_scan_off_a_pool_removes_a_leftover_by_one_rm_and_reads_no_mount_table
 	assert check_vault(r_job.job_vault, expected, set()) == []
 
 
+def test_a_prune_whose_rename_fails_is_the_oldest_versions_line_and_counts_nothing(r_job, root_records, monkeypatch):
+	# pin: the rename of V0's folder into staging failing (EIO): prune_tree_version() logs the one line naming V0 and returns (0, 0), as for a
+	# version it could not remove; nothing is changed: the version is still in the dictionary, its folder and its list stay, every version reads
+	expected = three_versions(r_job)
+	info = rv.get_vault_info(r_job.job_vault).vault_info_dict
+	v0, stale = info[0], list_of(r_job, 0)
+	real_rename, refused = os.rename, []
+	def rename(source, target, *args, **kwargs):
+		if os.path.abspath(os.fsdecode(source)) == os.path.abspath(v0.path):
+			refused.append(source)
+			raise OSError(errno.EIO, 'disk says no')
+		return real_rename(source, target, *args, **kwargs)
+	with monkeypatch.context() as m:
+		m.setattr(os, 'rename', rename)
+		lines = logged_lines(m)
+		assert rv.prune_tree_version(info, r_job.job_name) == (0, 0)
+	assert refused and lines == [f'Cannot remove the oldest version {v0.path}: [Errno {errno.EIO}] disk says no']
+	assert list(info) == [0, 1, 2] and os.path.isdir(v0.path) and os.path.lexists(os.path.join(r_job.job_vault, stale))
+	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+def test_a_prune_whose_change_list_cannot_be_removed_has_pruned_the_version(r_job, root_records, monkeypatch):
+	# pin: past the rename the version is gone whatever else fails (prune_version()): the removal of its change list failing (EIO) is one error
+	# line, the version counts as pruned (its bytes and inodes freed, out of the dictionary, its folder and staging empty), and its list stays,
+	# which no version folder shows any more, for the next scan
+	three_versions(r_job)
+	info = rv.get_vault_info(r_job.job_vault).vault_info_dict
+	v0, stale = info[0], os.path.join(r_job.job_vault, list_of(r_job, 0))
+	real_remove, refused = os.remove, []
+	def remove(path, *args, **kwargs):
+		if os.path.abspath(os.fsdecode(path)) == stale:
+			refused.append(path)
+			raise OSError(errno.EIO, 'disk says no')
+		return real_remove(path, *args, **kwargs)
+	with monkeypatch.context() as m:
+		m.setattr(os, 'remove', remove)
+		lines = logged_lines(m)
+		assert rv.prune_tree_version(info, r_job.job_name) == (v0.size, v0.inode)
+	assert refused and lines == [f'Cannot remove the change list of {v0.path}, which is gone: [Errno {errno.EIO}] disk says no']
+	assert list(info) == [1, 2] and not os.path.lexists(v0.path) and os.path.lexists(stale)
+	assert os.listdir(rv.staging_path(r_job.job_vault)) == []
+
+
 def test_a_removal_whose_rm_cannot_run_is_the_prunes_line_on_that_disk_and_no_exception(r_job, root_records, fake_pool, monkeypatch):
 	# FAILS on 7f0fcca (the stand-in's OSError reaches prune_tree_version()'s own handler: it counts (0, 0), as a failed rename, with the line
 	# Cannot remove the oldest version, though V0's folder was renamed into staging already; any other exception fails the attempt): run_command
@@ -1271,8 +1314,11 @@ def test_a_lost_database_on_r_gets_its_layout_at_the_next_commit(job, capsys, po
 	capsys.readouterr()
 	control = _control(job)
 	thread = _run_backuper(job, control)
-	wait_for_committed_count(job, 3)
-	_stop(control, thread)
+	try:
+		wait_for_committed_count(job, 3)
+	finally:
+		# a regression must not leave a backuper thread running behind the failed test
+		_stop(control, thread)
 	out = capsys.readouterr()
 	assert 'Converting' not in out.out + out.err
 	assert rv.recorded_layout(job.job_vault) == ('r', False, True)
@@ -1466,7 +1512,7 @@ def test_a_link_that_is_no_link_any_more_is_passed_over_by_a_command_and_fails_t
 	path = os.path.join(vault, version_name(1), 'd/x')
 	failing_at(monkeypatch, 'readlink', path, errno.EINVAL)
 	assert rv.layout_refusal(vault, None, False, command=True) == (None, True)
-	assert rv.vault_reading(vault) == rv.VaultReading(None, None)
+	rv.vault_reading(vault)
 	with pytest.raises(rv.VaultScanError) as failed:
 		rv.layout_refusal(vault, None, False)
 	assert failed.value.reason == f'cannot read {path} to tell the layout of {vault}: {os.strerror(errno.EINVAL)}'
@@ -1531,7 +1577,7 @@ def test_version_folders_with_no_change_list_showing_are_refused_and_nothing_is_
 		assert refused.value.message == f'The vault {vault} is not read by this release: {not_on_r(vault, "a/x.txt", version_name(1))}'
 	else:
 		assert rv.layout_refusal(vault, None, False, command=True) == (None, not staged)
-		assert rv.vault_reading(vault) == rv.VaultReading(None, None)
+		rv.vault_reading(vault)
 	assert untouched(vault) == before
 
 
@@ -1617,7 +1663,7 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 		assert refused.value.message == f'The vault {vault} is not read by this release: {wanted}'
 		return
 	assert rv.layout_refusal(vault, None, False, command=True) == (None, not staged)
-	assert rv.vault_reading(vault) == rv.VaultReading(None, None)
+	rv.vault_reading(vault)
 	assert untouched(vault) == before
 	if case.startswith('cut tree'):
 		# the way out where every disk is listed and it is still refused (nothing here is hidden): an empty file at the database's path, which
@@ -1713,7 +1759,8 @@ def test_a_pool_vault_whose_database_records_a_version_that_no_folder_shows_is_r
 	# with the versions really removed and every disk there, the database moved aside and an empty file in its place (the job starts at V0;
 	# the text said "an empty file in place of the database" before this round's wording). Off a pool the version is forgotten as before
 	# (test_a_vault_started_over_by_hand_goes_on_as_new).
-	# [the versions removed by hand after they showed again] also FAILS on f1e2200 at read_vault_whole()'s line, which gave no way out: in a
+	# [the versions removed by hand after they showed again] also FAILS on f1e2200, first at the sixth-text comparison (f1e2200's sixth text
+	# lacked the restart clause this round's wording has) and at read_vault_whole()'s line, which gave no way out: in a
 	# daemon that has listed the versions since (VAULTS_WITH_VERSIONS, per process), a vault emptied by hand, its database moved aside and
 	# an empty file made in its place, is refused with that line (which says to restart reverberator) until reverberator restarts, and
 	# then a new V0 is backed up. The sixth text has no restart clause (final review, t1-parked 4): it shows only to a daemon that has
@@ -1975,7 +2022,8 @@ def test_a_commit_whose_change_list_is_gone_for_good_is_refused_with_the_advice_
 	# on a mergerfs pool the text names the pool's list first, the empty file only once the list is gone for good with every disk listed.
 	# The text also says to move the database aside, keeping it, and make the empty file in its place, so that a wrong guess can be undone
 	# (it said "an empty file in place of" the database before this round's wording, on a pool and off one). The way out runs here with the
-	# 0-byte TRUNCATE journal a commit leaves beside the database: the next attempt reads the tree and finishes it. A hot journal left beside
+	# 0-byte TRUNCATE journal a commit leaves beside the database: for the two-version cases the next attempt reads the tree and finishes it
+	# (the one-version cases, below, start the job at V0). A hot journal left beside
 	# it was run once in the container, in a probe that is not kept as a test: SQLite deletes it at the next read of a database of no pages
 	# and rolls nothing back, so it does not change the answer.
 	# pin: [off a pool] the text starts as 93dd30f's did ('If a disk is missing, it comes back at the next attempt; if the list is gone for
@@ -2088,6 +2136,7 @@ def test_an_empty_database_over_the_only_version_removes_it(job, root_records, m
 	named = os.path.basename(folder_of(job, 0))
 	os.remove(os.path.join(vault, MANIFEST))
 	open(os.path.join(vault, MANIFEST), 'x').close()
+	# staging stays: without it the layout check refuses first, with the fourth text (step 4a), and the scan never reaches the removal pinned here
 	assert os.path.isdir(rv.staging_path(vault))
 	assert rv.get_vault_info(vault).vault_info_dict == {}
 	assert not [name for name in os.listdir(vault) if name.startswith(named)]
@@ -2261,14 +2310,26 @@ def test_a_database_read_that_fails_on_a_pool_is_the_pools_problem_when_a_disk_l
 # V0's start made it, as versions were there (removed by hand) or a first backup was begun (and cut); a new job, and a vault removed whole,
 # log it at the default level (the log file only), as nothing failed. Its text is unchanged
 
+class Levels(list):
+	'''first_version_levels()'s answer: the levels, and, from info(), the first-version lines the logger's info() got (kept in .logger).'''
+	logger = None
+
+	def info(self) -> list:
+		return [line for line in self.logger.lines if 'Failed to get any version for ' in line]
+
+
 def first_version_levels(monkeypatch, job) -> list:
 	'''
 	The level of each first-version line of job's vault the backuper logs from now on, its text as spec 20 keeps it: 'error', or 'default' for
 	a line logged with no level flag (the log file only), or the flag given. Through a stand-in of backuperTeeLogToTl(), which passes every
-	line on to the function current here.
+	line on to the function current here. The list returned also gives info(): each first-version line the logger's info() got, which is where
+	the default level goes (the flag alone is no proof the line was logged there; test_pool_pause.py's _InfoLines keeps every call and passes it on).
 	'''
+	from tests.test_pool_pause import _InfoLines
 	text = f'Failed to get any version for {job.job_vault}, treating the vault as new.'
-	levels, real = [], rv.backuperTeeLogToTl
+	levels, real = Levels(), rv.backuperTeeLogToTl
+	levels.logger = _InfoLines(rv.tl)
+	monkeypatch.setattr(rv, 'tl', levels.logger)
 	def logged(path, message, *args, **flags):
 		if message == text:
 			levels.append(next((flag for flag in ('error', 'ok', 'warning', 'debug') if flags.get(flag)), 'default'))
@@ -2301,6 +2362,8 @@ def test_a_new_jobs_first_version_line_is_at_the_default_level(job, capsys, monk
 	capsys.readouterr()
 	versions = run_backup(job)
 	assert levels == ['default'] and printed_first_version_lines(capsys) == []
+	# the default branch got it: the logger's info(), the log file, and not its error or tee branches
+	assert len(levels.info()) == 1
 	assert len(versions) == 1 and os.path.isdir(rv.staging_path(job.job_vault))
 
 
@@ -2333,7 +2396,7 @@ def test_versions_removed_by_hand_or_a_cut_first_backup_log_error(job, capsys, m
 	capsys.readouterr()
 	versions = run_backup(job)
 	printed = printed_first_version_lines(capsys)
-	assert levels == ['error'] and len(printed) == 1 and '[ERROR]' in printed[0]
+	assert levels == ['error'] and len(printed) == 1 and '[ERROR]' in printed[0] and levels.info() == []
 	assert len(versions) == 1 and list_of(job, 0) is not None
 
 

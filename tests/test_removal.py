@@ -18,13 +18,27 @@ REMOVED = {
 	'command_monitor_paths', 'read_copy_threads', 'learn_copy_version', 'recopy_hops', 'recopy_threshold', 'sysfs_device_rotational', 'recopy_size',
 	'effective_copy_version', 'block_device_rotational', 'manifest_monitor_paths', 'copied_hop', 'CopyInterrupted', 'NEW_VAULT_LAYOUT',
 }
-# spec section 8's kept list, which round 0.56 removed with the 0.54 reader (spec section 1.2): every name whose definition carried its marker
+# spec section 8's kept list, which round 0.56 removed with the 0.54 reader (spec section 1.2): the names whose definition carried its marker
 REMOVED |= {
 	'decrement_stepper', 'VersionMoves', 'vault_chain_hop', 'VaultMoves', 'rows_dropping', 'in_row_order', 'is_real_folder_under', 'PathHashes',
 	'read_change_list_moves', 'write_prune_marker', 'undo_cut_off_commit', 'read_prune_marker', 'CommittedMoves', 'prune_link_path',
 	'read_recorded_monitor_paths', 'read_version_moves', 'remember_version_moves', 'written_under', 'forget_real_vault_folders', 'change_list_rows_ended',
 	'UnexplainedChainLink', 'forget_version_moves', 'recorded_monitor_paths', 'UnreadablePruneMarker', 'vault_prune_salt', 'is_prune_temp',
 	'is_previous_version_name',
+}
+# the rest of what 59231e2 (Task 2) took out: the conversion, its markers and the 0.54 prune's files and constants
+REMOVED |= {
+	'convert_at_start', 'materialize_version', 'migrate_job_vault', 'remove_054_files', 'version_being_converted', 'finish_conversion_renames',
+	'finish_cut_prune', 'forget_manifest_meta', 'recorded_latest_version', 'LatestRecord', 'UncheckedVaultLink', 'is_chain_link', 'needs_plain_tree',
+	'plain_tree_entry', 'sizes_pass', 'layout_known', 'vault_layout', 'BY_THE_TEXT', 'CONVERTED_NAME', 'READY_NAME', 'REPLACED_NAME', 'VERSION_MOVES',
+	'VERSION_MOVES_KEPT', 'VERSION_MOVES_LOCK', 'VERSION_MOVES_ROWS_KEPT', 'VERSION_MOVES_WARNED', 'REAL_VAULT_FOLDERS', 'REAL_VAULT_FOLDERS_KEPT',
+	'REAL_VAULT_FOLDERS_LOCK', 'PRUNE_ABORTED', 'PRUNE_MARKER_FILE_NAME', 'PRUNE_SALT_BYTES', 'PRUNE_SALT_FILE_NAME', 'PRUNE_SALT_MISSING',
+	'PRUNE_SALT_TEMP_INFIX', 'REFERENCED_COPY_CHUNK', 'REFERENCED_COPY_THREADS', 'REFERENCED_COPY_WINDOW',
+}
+# the methods of VaultManifest that went with the conversion and the 0.54 reader
+REMOVED_MANIFEST_METHODS = {
+	'migrated', 'add_migrated', 'begin_migration', 'version_times', 'monitor_paths', 'note_monitor_path', '_upgrade', '_upgrade_from_schema_1',
+	'conversion_unfinished',
 }
 # what stays of it: design R's prune and the scan's removal of an orphan, same_inode() (same_landing(), which path_history() calls), and
 # parse_chain_text(), which the layout check's walk reads the chain form by (spec section 1.1)
@@ -47,6 +61,16 @@ def module_names() -> set:
 @pytest.mark.unit
 def test_the_removed_names_are_gone():
 	assert sorted(REMOVED & module_names()) == []
+
+
+@pytest.mark.unit
+def test_the_removed_manifest_methods_are_gone():
+	with open(rv.__file__, encoding='utf-8') as f:
+		tree = ast.parse(f.read())
+	manifest = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'VaultManifest')
+	methods = {node.name for node in manifest.body if isinstance(node, ast.FunctionDef)}
+	assert methods, 'VaultManifest has no methods'
+	assert sorted(REMOVED_MANIFEST_METHODS & methods) == []
 
 
 @pytest.mark.unit

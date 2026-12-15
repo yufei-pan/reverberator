@@ -39,7 +39,8 @@ def versions_of(job):
 def far_ends(paths):
 	'''
 	The version a reader starts its longest walk at, and the one that holds the real copy: on design R a version leads forward. A vault
-	0.54 linked backward is refused since round 0.56 (layout_refusal()), and the readers walk forward alone.
+	0.54 linked backward is refused since round 0.56 (layout_refusal(), by the walk it makes with no staging folder), and the readers walk
+	forward alone.
 	'''
 	return paths[0], paths[-1]
 

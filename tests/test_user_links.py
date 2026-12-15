@@ -62,7 +62,8 @@ def chain_text(version_name, rel):
 
 
 def holds_user_link(job, version, rel, text):
-	'''Whether version holds the user's link rel -> text: the link itself, or the daemon's chain links down to it.'''
+	'''Whether version holds the user's link rel -> text: the link itself. The loop below follows 0.54's backward chain links down to it, which a
+	design R vault never holds (the daemon's links point forward), so its second step never matches.'''
 	below = {kept.number: kept for kept in rv.list_versions(job.job_vault)}
 	while True:
 		path = os.path.join(version.path, rel)
@@ -78,7 +79,7 @@ def holds_user_link(job, version, rel, text):
 
 def snapshot(job, versions, links):
 	'''
-	What each of versions holds, as the kernel reads it through the chain links: every rel, each file's bytes, mode,
+	What each of versions holds, as the kernel reads it through the daemon's forward links: every rel, each file's bytes, mode,
 	owner and mtime, each folder's mode and owner; a rel of links (rel -> the user's text) as whether it is that link.
 	'''
 	seen = {}
@@ -430,7 +431,7 @@ def test_a_users_link_a_move_carries_keeps_its_text(tmp_path):
 	run_backup(job, OrderedDict([event_entry(job, 'a/U', 'create'), event_entry(job, 'p/q/', 'move', 'a/')]))
 	v1 = latest(job)
 	assert os.readlink(os.path.join(v1.path, 'p/q/U')) == text
-	# the chain link the move carried is re-targeted all the same
+	# the files the move carried read as before: the daemon's links point forward, and nothing is re-targeted
 	assert open(os.path.join(v1.path, 'p/q/old')).read() == 'o'
 
 

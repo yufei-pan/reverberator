@@ -1876,7 +1876,8 @@ def test_a_pool_branch_gone_while_the_put_back_lists_a_folder_fails_the_scan_and
 
 @pytest.mark.unit
 def test_a_pool_branch_gone_while_a_mixed_name_is_checked_fails_the_scan_and_removes_no_copy(r_job, fake_pool, monkeypatch):
-	# a name of the tree that is a folder on one disk and a file on another goes on every disk (remove_mixed_names()), unless version n forwards to
+	# a name of the tree that is a folder on one disk and a file on another is renamed to staging through the pool and removed there on every disk
+	# (remove_mixed_names(), with a check of the pool before the rename), unless version n forwards to
 	# it, which it reads through the pool: a branch that is gone takes the forward link it holds away, and that read answers "no such name", which
 	# reads as "not forwarded" (R46). Here the third of three branches holds the link of an unchanged name, whose copies on the two others are
 	# version n's only ones, and it goes between the disks' listing and that read. The scan checks the pool before the first rename (round 0.56; the
@@ -2156,7 +2157,9 @@ def test_a_pool_branch_gone_as_a_skeleton_in_staging_is_judged_fails_the_scan_an
 	texts = {name: os.readlink(os.path.join(skeleton, name)) for name in names}
 	fake_pool.mount(branches[2])
 	on_disks, through = recording_renames(monkeypatch, r_job.vault, branches, through=True)
-	roll_forward(r_job)
+	# the scan alone first (FakePool keeps a batch's writes in its view, so the disks are read before the roll-forward writes anything: what a
+	# real pool would show of a correct repair)
+	rv.get_vault_info(r_job.job_vault)
 	assert on_disks == [(os.path.join(disk, part), os.path.join(disk, in_version)) for disk in held]
 	# a roll-forward makes no hand-over, so no skeleton is renamed through the pool: the repair renames each part on its own disk
 	assert not [source for source, _ in through if os.path.basename(source).startswith(rv.SKELETON_PREFIX)]
@@ -2164,6 +2167,8 @@ def test_a_pool_branch_gone_as_a_skeleton_in_staging_is_judged_fails_the_scan_an
 		assert sorted(os.listdir(os.path.join(disk, in_version))) == links
 		assert [os.readlink(os.path.join(disk, in_version, name)) for name in links] == [texts[name] for name in links]
 	assert not any(os.path.lexists(os.path.join(disk, part)) for disk in branches) and not os.path.lexists(os.path.join(branches[1], in_version))
+	roll_forward(r_job)
+	assert not [source for source, _ in through if os.path.basename(source).startswith(rv.SKELETON_PREFIX)]
 	versions = committed_versions(r_job)
 	assert read_bytes(os.path.join(versions[0], 'd', 'inner.txt')) == b'i0'
 	assert read_bytes(os.path.join(versions[-1], 'd', 'inner.txt')) == b'i1'
@@ -2309,7 +2314,8 @@ def test_after_a_cut_at_the_tree_rename_the_skeleton_goes_in_per_disk(tmp_path, 
 	job_vault, a, b = a_skeleton_cut_at_the_tree_rename(tmp_path, fake_pool)
 	part = os.path.join(rv.STAGING_NAME, rv.SKELETON_PREFIX + old)
 	flushes = []
-	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: flushes.append(1) or [])
+	# each flush notes how many renames on the disks came before it
+	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: flushes.append(len(on_disks)) or [])
 	on_disks, through = recording_renames(monkeypatch, job_vault, (a, b))
 	manifest = rv.VaultManifest(job_vault)
 	try:
@@ -2321,8 +2327,8 @@ def test_after_a_cut_at_the_tree_rename_the_skeleton_goes_in_per_disk(tmp_path, 
 	assert [os.readlink(os.path.join(disk, old, name)) for disk, name in ((a, 'g'), (b, 'd'))] == [rv.forward_text('g', new), rv.forward_text('d', new)]
 	assert not os.path.lexists(os.path.join(a, part)) and not os.path.lexists(os.path.join(b, part))
 	assert os.path.isfile(os.path.join(a, new, 'g')) and os.path.isfile(os.path.join(b, new, 'd', 'f'))
-	# the tree's rename flushed before the skeleton's, then the skeleton's
-	assert flushes == [1, 1]
+	# the tree's rename flushed before the skeleton's, then the skeleton's: after the first rename, and after all three
+	assert flushes == [1, 3]
 
 
 @pytest.mark.unit
@@ -2465,7 +2471,8 @@ def test_a_failing_removal_of_a_mixed_name_is_its_line(mixed_names, monkeypatch,
 	lines = [line for line in capsys.readouterr().out.splitlines() if 'Cannot remove' in line]
 	assert len(lines) == 1 and len(failed) == 1, lines
 	[(at, staged)] = [(at, to) for at, to in through if os.path.join(a, os.path.relpath(to, job_vault)) == failed[0]]
-	assert lines[0].endswith(f'Cannot remove {staged}, what is left of {at}, for now: rm: cannot remove: I/O error'), lines
+	# a raw captured line may end with a colour reset: the words are looked for in it, not at its end
+	assert f'Cannot remove {staged}, what is left of {at}, for now: rm: cannot remove: I/O error' in lines[0], lines
 	assert os.path.isfile(failed[0]) and os.listdir(os.path.join(a, rv.STAGING_NAME)) == [os.path.basename(staged)]
 	assert os.listdir(os.path.join(b, rv.STAGING_NAME)) == []
 	for disk in (a, b):
@@ -2477,7 +2484,7 @@ def test_a_failing_rename_of_a_mixed_name_fails_the_scan(r_job, fake_pool, monke
 	# FAILS: 0.55.9 made no rename: it removed each disk's part and the scan went on (DID NOT RAISE). A cut R vault on a fake pool of two
 	# disks, scanned through get_vault_info() as test_a_pool_branch_gone_while_a_mixed_name_is_checked_fails_the_scan_and_removes_no_copy
 	# scans it, its tree holding two names of two kinds on the disks (d/m1, d/m2: a file on a, a folder on b). The first rename through the
-	# pool is done (carried to each disk), the second answers EXDEV (as a pool set to keep paths can, spec section 10's VM step). The rename
+	# pool is done (carried to each disk), the second answers EXDEV (as a pool set to keep paths can: docs/deps.md's Step 0 lines on a rename that keeps paths). The rename
 	# raises: read_job_vault_r()'s wrapper around prepare_roll_forward() fails the scan with its line (cannot make the tree ... ready for its
 	# roll-forward), nothing is removed after it (the first's parts stay in each disk's staging for the next scan's empty_staging(), the
 	# second's in the tree), and no 'Cannot remove' line: a log-and-go-on would leave a name of two kinds in the tree for the put-back to

@@ -160,8 +160,10 @@ def test_the_multicmd_it_runs_on_wakes_a_running_commands_thread_at_most_15_time
 	# pin: passes on multiCMD 1.80 with or without round 0.56's Task 23 (no code of reverberator's is in it); fails on 1.51 (about 590
 	# a second). Runs about 48 s: one `sleep` under an AsyncExecutor, as the daemon runs its copies, the wakeups of the thread that
 	# watches it (its voluntary context switches, as spec section 21's measurement counted them) counted from WAKE_FROM_SECONDS of
-	# its age for WAKE_WINDOW_SECONDS, then the command stopped
+	# its age for WAKE_WINDOW_SECONDS, then the command stopped. Every voluntary switch of the thread counts, so a GIL wait that another busy
+	# thread of the same xdist worker causes would add some (not observed: the bound, 45 in the window, stands over the 39 or so measured)
 	executor = rv.multiCMD.AsyncExecutor(semaphore=threading.Semaphore(1), quiet=True)
+	# the command lives a minute past the window, so it is still running at the assert below whatever the machine's delays
 	task = executor.run_command(['sleep', str(WAKE_FROM_SECONDS + WAKE_WINDOW_SECONDS + 60)])
 	try:
 		wait_until(lambda: task.thread is not None and task.thread.native_id is not None, message='the command never got its thread')

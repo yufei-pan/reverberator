@@ -5,7 +5,8 @@ daemon's name rules, which it imports where it is called).
 
 A version is read through the daemon link of design R, by its exact text and nothing looser: the forward link
 ('../'*(depth) + next version's folder name + '/' + its own path). Any other link is a user's link and is read as a link,
-one of 0.54's backward form among them: round 0.56 reads design R alone, and refuses a vault 0.54 linked back.
+one of 0.54's backward form among them: round 0.56 reads design R alone, and refuses a vault 0.54 linked back (the daemon's layout check,
+with no staging folder: with staging there, a command reads it as R).
 
 rows_match_vault(), the row oracle, reads the rows' names and tail hashes with the daemon's own functions, as those are in
 its formats; nothing else here does.
@@ -35,7 +36,7 @@ PARTIAL_SUFFIX = '.reverberator-partial'
 STAGING = '.reverberator_staging'
 # what a job vault holds besides its versions, their lists and staging, whatever a batch was doing when it was cut
 KEPT_NAMES = {'current_version', '.reverberator_manifest.sqlite', '.reverberator_manifest.sqlite-journal',
-	'.reverberator_manifest.sqlite-wal', '.reverberator_manifest.sqlite-shm', '.reverberator_prune_salt',
+	'.reverberator_manifest.sqlite-wal', '.reverberator_manifest.sqlite-shm',
 	'.reverberator_pending_transactions.nsv', 'journal.tsv', '.reverberator_inner_mounts'}
 # The filesystem types of an NTFS disk, as the mount table gives them and the daemon reads them (NAMES_AS_UTF16 in reverberator.py): ntfs3, and
 # fuseblk, which is how ntfs-3g's mount shows and which counts whatever it holds. What each driver does to an entry it holds, as the VM gate's runs

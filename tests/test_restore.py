@@ -507,6 +507,32 @@ def test_restore_reports_a_copy_gone_and_continues(job, tmp_path, capsys):
 	assert partial_files(out) == []
 
 
+def test_a_copy_gone_on_a_vault_missing_a_disk_holds_the_restore(job, tmp_path, capsys, monkeypatch):
+	# pin: the forward link of V0's b.txt leads to a copy that is not there (V1's, which sits on the disk out of the pool: the walk answers
+	# 'missing', not in RESTORE_FINAL_KINDS, so a failure a run again may fix) while vault_pool_warning() names the problem: the restore
+	# reports the entry, and is held as the vault may be incomplete, its marker kept, its target private, no run offered to accept it as it is
+	# with the walk stopped; without the warning (test_restore_reports_a_copy_gone_and_continues) the same entry gives the plain count
+	problem = 'disk /mnt/disk2 of pool /mnt/pool is not mounted'
+	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b', 'proj/c.txt': 'c'})
+	run_backup(job)
+	write(job, 'proj/c.txt', 'c1')
+	backup(job, ('proj/c.txt', 'modify'))
+	write_rule(job)
+	os.remove(os.path.join(version_path(job, 1), 'proj/b.txt'))
+	out = destination(tmp_path)
+	monkeypatch.setattr(rv, 'vault_pool_warning', lambda job_vault, state_dir=None: problem)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED and 'Traceback' not in err
+	lines = stdout.rstrip('\n').split('\n')
+	assert lines[0].startswith('Restored 3 entries') and lines[1].startswith('FAILED proj/b.txt: not in V0: proj/b.txt is not in V1--')
+	target = os.path.join(out, 'proj')
+	assert lines[2:] == [f'1 failed. The vault may be incomplete: {problem}. So entries this run did not meet may be missing: run the same restore '
+		f'again once that is fixed, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}. '
+		f'{rv.held_way_out(target, True, 0)}']
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+	assert marked_tree(target) == {'a.txt': 'a', 'c.txt': 'c'}
+
+
 def test_restore_reports_referenced_links(job, tmp_path, capsys):
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/r.txt': 'live'})
 	run_backup(job)

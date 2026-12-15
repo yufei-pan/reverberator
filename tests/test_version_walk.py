@@ -213,7 +213,7 @@ def test_a_chain_form_link_to_a_folder_or_through_a_link_is_a_users_link(vault):
 		assert (walked.kind, walked.path, walked.followed) == ('symlink', at(vault, 2, rel), [])
 
 
-def test_a_chain_link_above_the_last_component_is_a_missing_path(vault):
+def test_a_users_link_of_chain_form_above_the_last_component_is_a_missing_path(vault):
 	write_version(vault, 1, {'folder/inside': 'in'})
 	write_version(vault, 2, {'l': Link(f'../{version_name(1)}/folder')})
 	assert rv.walk_version(vault, 2, 'l/inside').kind == 'missing'
@@ -221,7 +221,8 @@ def test_a_chain_link_above_the_last_component_is_a_missing_path(vault):
 
 def test_any_chain_form_text_leading_nowhere_is_a_users_link(vault):
 	# what 0.55.9's conversion made of it too: a dangling chain became the link itself. Refusing its restore would lose it. Since round 0.56
-	# a chain-form text naming its own path is a user's link as well (its 'dangling' kind went with the backward walk)
+	# a chain-form text is a user's link whatever it names (another path: a/x; the same rel in the version before: a/y and a/z), its 'dangling'
+	# kind having gone with the backward walk
 	write_version(vault, 1, {'other': 'x'})
 	write_version(vault, 2, {'a/x': Link(f'../../{version_name(1)}/b/y'), 'a/y': Link(f'../{version_name(1)}/a/y'), 'a/z': Link(f'../../{version_name(1)}/a/z')})
 	for rel in ('a/x', 'a/y', 'a/z'):
@@ -229,8 +230,8 @@ def test_any_chain_form_text_leading_nowhere_is_a_users_link(vault):
 		assert (walked.kind, walked.path, walked.followed) == ('symlink', at(vault, 2, rel), [])
 
 
-def test_links_each_way_never_walk_for_ever(vault):
-	# a user's link of chain form, in a vault whose manifest was lost: V1 forwards to it, and it names V1
+def test_a_forward_link_to_a_users_link_naming_its_own_version_ends_the_walk_there(vault):
+	# a user's link of chain form that names V1 (the version whose forward link leads to it): the walk of either ends at it
 	write_version(vault, 1, {'a': FORWARD})
 	write_version(vault, 2, {'a': Link(f'../{version_name(1)}/a')})
 	assert rv.walk_version(vault, 1, 'a')[:2] == ('symlink', at(vault, 2, 'a'))
@@ -253,12 +254,15 @@ def test_the_layout_is_read_once_a_pass(vault):
 	record_layout(vault, 'r')
 	assert rv.read_command_layout(vault)[0] == 'r'
 	path = os.path.join(vault, rv.MANIFEST_FILE_NAME)
+	# vault_reading() raises CommandError for a vault this release does not read, and holds only the job and the state folder: the judgement
+	# is layout_refusal()'s, asked here as the call asks it
 	reading = rv.vault_reading(vault)
-	assert reading == rv.VaultReading(None, None)
+	assert rv.layout_refusal(vault, *rv.read_command_layout(vault), command=True)[0] is None
 	os.remove(path)
 	assert rv.read_walked(vault, 1, 'a/x', reading).kind == 'file'
 	# a vault that lost its database (and has no staging folder) reads as design R by its forward links since round 0.56
-	assert rv.vault_reading(vault) == rv.VaultReading(None, None)
+	rv.vault_reading(vault)
+	assert rv.layout_refusal(vault, *rv.read_command_layout(vault), command=True)[0] is None
 
 
 def test_resolve_keeps_its_kinds_on_design_r(vault):
@@ -642,9 +646,10 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 		reading = rv.vault_reading(vault)
 		err = capsys.readouterr().err
 		assert 'Note:' not in err and 'Waiting' not in err, err
-		assert reading == rv.VaultReading(None, None)
+		assert rv.layout_refusal(vault, *rv.read_command_layout(vault), command=True)[0] is None
 		os.rmdir(staging)
-		assert rv.vault_reading(vault) == rv.VaultReading(None, None)
+		rv.vault_reading(vault)
+		assert rv.layout_refusal(vault, *rv.read_command_layout(vault), command=True)[0] is None
 		with pytest.raises(rv.CommandError) as refused:
 			rv.vault_reading(chained)
 		# the commands' one read, which never waits or prints: no layout and no conversion begun

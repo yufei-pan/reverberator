@@ -445,6 +445,27 @@ def test_an_empty_journal_is_no_hot_one(tmp_path):
 	assert os.path.getsize(journal_of(job_vault)) == 0
 	assert rv.recorded_layout(job_vault) == (None, False, True)
 	assert rv.read_command_layout(job_vault) == (None, False)
+	# the commit survived the empty journal (an empty or wiped database gives the same layout answers)
+	conn = sqlite3.connect(f'file:{os.path.join(job_vault, rv.MANIFEST_FILE_NAME)}?mode=ro', uri=True)
+	try:
+		assert conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()[0] == 'V0--2021-01-01_00-00-00_-0800'
+	finally:
+		conn.close()
+
+
+def test_the_layout_is_read_from_a_vault_path_that_is_not_utf8(tmp_path):
+	# pin: both reads (the daemon's, which rolls a hot journal back, and a command's, read-only) quote the database's path as bytes, so a job
+	# vault whose path holds a byte that is not UTF-8 is opened as it is, and gives the layout recorded there, not the answer for no database
+	job_vault = os.path.join(str(tmp_path), os.fsdecode(b'job\xff'))
+	assert os.fsencode(job_vault).endswith(b'job\xff')
+	os.makedirs(job_vault)
+	manifest = rv.VaultManifest(job_vault)
+	manifest.begin()
+	manifest.set_layout('r')
+	manifest.commit(os.path.join(job_vault, 'V0--2021-01-01_00-00-00_-0800'))
+	manifest.close()
+	assert rv.recorded_layout(job_vault) == ('r', False, True)
+	assert rv.read_command_layout(job_vault) == ('r', False)
 
 
 def test_the_scan_and_a_restart_leave_the_journal_alone(tmp_path):

@@ -625,7 +625,7 @@ def strays_beside(job, kept):
 
 def test_the_prune_removes_only_the_versions_own_folder_and_list(tmp_path):
 	# haiku10 O9, O10: the prune's glob of V0's path and * took V0--<ts>.stray and V0--<ts>-extra/ with it. On design R since round 0.56
-	# (prune_version(): the folder renamed by its own name, its list found by change_list_names()); 0.54's cut-short case went with its prune
+	# (prune_version(): the folder renamed into staging by its own name, its list found by change_list_names()); 0.54's cut-short case went with its prune
 	job = three_versions(tmp_path)
 	v0 = version(job, 0)
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
@@ -950,15 +950,25 @@ def test_the_daemons_own_commits_remember_the_vault(tmp_path, monkeypatch):
 	assert vault_names(job) == before
 
 
-def test_the_prune_keeps_an_entry_named_like_a_list_that_is_no_file(tmp_path):
-	# review11 p3: a folder named V0--<ts>--<record>.nsv went with V0. On design R since round 0.56 (prune_version())
+def test_the_prune_keeps_an_entry_named_like_a_list_that_is_no_file(tmp_path, capsys):
+	# review11 p3: a folder named V0--<ts>--<record>.nsv went with V0. On design R since round 0.56 (prune_version()). Pinned as it is, with
+	# its quirk: the folder sorts before V0's real list (its record begins with 0, and a real one with a larger digit), so version_change_list()
+	# returns it, the removal of it fails (a folder), and the prune logs "Cannot remove the change list of ..., which is gone" for the folder,
+	# leaving V0's real list stale. Nothing is lost: the scan refuses such a folder (it has a change list's name and is no regular file) until a
+	# person moves it, and then removes the stale list below the oldest version
 	job = three_versions(tmp_path)
 	v0 = version(job, 0)
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	odd = os.path.join(job.job_vault, v0.name + '--1_B-1_ino' + rv.CONTENT_FILE_EXTENSION_NAME)
+	odd = os.path.join(job.job_vault, v0.name + '--0_B-0_ino' + rv.CONTENT_FILE_EXTENSION_NAME)
 	os.makedirs(os.path.join(odd, 'inside'))
+	real = [name for name in os.listdir(job.job_vault) if name.startswith(v0.name + '--') and os.path.isfile(os.path.join(job.job_vault, name))]
+	assert len(real) == 1 and real[0] > os.path.basename(odd), 'the folder must sort before the real list for this pin'
+	capsys.readouterr()
 	rv.prune_oldest(info, job.job_name)
+	out = capsys.readouterr()
 	assert list(info) == [1, 2] and not os.path.exists(v0.path) and os.path.isdir(os.path.join(odd, 'inside'))
+	assert (out.out + out.err).count(f'Cannot remove the change list of {v0.path}, which is gone: ') == 1
+	assert os.path.isfile(os.path.join(job.job_vault, real[0]))
 
 
 # --- Task 2b fix round 3: the records never lag a committed change list ---

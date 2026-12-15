@@ -688,6 +688,27 @@ def test_the_new_keys_roll_back_with_the_transaction(job):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('schema', [rv.VaultManifest.SCHEMA, '2'], ids=['schema 3 cut before its table', 'another schema with no table'])
+def test_a_database_with_no_entries_table_gets_it_at_the_next_open(job, schema):
+	# pin: the open's start-over runs statement by statement with no transaction (DROP TABLE, the schema's INSERT, then CREATE TABLE), so a
+	# kill after the INSERT leaves the current schema and no entries table, and only the CREATE after the mismatch branch repairs it at the
+	# next open. A database holding only its meta table, with the current schema or another: the open makes the table, with the columns of
+	# SCHEMA_1_COLUMNS and no row, records the current schema, and the manifest counts nothing
+	os.makedirs(job.job_vault)
+	conn = database(job)
+	conn.execute('CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID')
+	conn.execute("INSERT INTO meta VALUES ('schema', ?)", (schema,))
+	conn.close()
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		assert manifest.counts() == (0, 0)
+	finally:
+		manifest.close()
+	assert columns(job) == [column.split()[0] for column in rv.VaultManifest.SCHEMA_1_COLUMNS.split(', ')]
+	assert dict(contents(job)[1]) == {'schema': rv.VaultManifest.SCHEMA}
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('copy_version', [True, False], ids=['with copy_version', 'without copy_version'])
 def test_databases_with_and_without_copy_version_both_back_up_and_read(job, tmp_path, capsys, copy_version):
 	# pin: the column is unread and unwritten on 68ffb80 too. T8: a database 0.55.9 made has 0.54's copy_version column and one round 0.56
