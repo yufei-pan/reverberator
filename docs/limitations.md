@@ -1230,10 +1230,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     below its version (a folder made in staging for an entry of the version before is named by that entry too, as its mkdir carries the entry's path; the staged path below the job vault only where no entry's path is known). No version is made, and the
     version before stays whole: the hand-over's links come before its first rename, and a folder's rename refused is undone
     by renaming its link back from staging; an undo refused too (that rename is a write of the held name: for a reserved name
-    off a pool, whose renames onto such names the test VM refuses while it lets a rename out of them go, reasoned from the code
-    for a held name whose parent the version before already holds real, not run: the release gates' probe ran held top-level
-    folders, where the hand-over's first write of the name fails first; the undo onto a name that is not UTF-8 on an NTFS disk
-    was not refused, in the test VM, the night of 2026-12-13 to 12-14) leaves the link in staging for the next scan's put-back,
+    off a pool, whose renames onto such names the test VM refuses while it lets a rename out of them go; reasoned from the code
+    for one route, not run: a cut attempt left the held name's parent real in the version before while the name could still be
+    written (windows_names off), and the option was turned on before the next attempt, which carries the cut tree on, where a
+    fresh attempt's own unfold writes the name first and is refused there, as the release gates' probe of held top-level folders
+    found; the undo onto a name that is not UTF-8 on an NTFS disk was not refused, in the test VM, the night of 2026-12-13 to
+    12-14) leaves the link in staging for the next scan's put-back,
     which meets the same refusal, so the version before reads without that folder until the name can be written. Pending
     chief's decision (Q86).
     Every attempt whose writes meet the name fails so: under ff with the NTFS disk first, every attempt that makes a
@@ -2417,7 +2419,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   found after each of three fix passes (the fix wave, its residual pass A2/B2, and pass A3), so the step back's rule sends the next change
   there to a design check first, not to a fourth patch. The question that check starts from: can one rule give both a refusal and
   its way out, computed from `read_job_vault()`'s own verdicts (the advice naming every entry the next scan would refuse or remove, the
-  private folders among them), so that no hand-written advice can lead into a second refusal or a removal? A record of the pool's
-  disks kept across boots would also take away the state "a disk out at the daemon's first look" that most of these refusals exist for.
+  private folders among them), so that no hand-written advice can lead into a second refusal or a removal? It also asks for one rule
+  for what is a change list: `version_without_folder()` and `handed_over_to()` still tell one by name alone, so a hand-made folder
+  named like version n+1's list makes the repair skip a hand-over (no data effect traced: `read_job_vault()` refuses that entry right
+  after). A record of the pool's disks kept across boots would also take away the state "a disk out at the daemon's first look"
+  that most of these refusals exist for.
 - **Revisit when:** the round after 0.56 starts (the design check first), or a refusal of this text is met with a private change-list
   folder in the job vault.
