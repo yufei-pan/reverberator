@@ -2171,7 +2171,8 @@ def fail_folder_copy_once(monkeypatch, vault_rel:str, step:str, every:bool = Fal
 	'''
 	rv.copy_new_folder_meta() and rv.copy_file_meta() replaced so that the first copy onto any version's folder at vault_rel
 	(<job vault>/V<n>--<time>/<vault_rel>; never one into staging, on its way into the previous version) runs the real
-	copy_file_meta() with its steps after the owner done for real up to step, one of FOLDER_COPY_STEPS, where an EIO skips the steps after it:
+	copy_file_meta() with its steps after the owner done for real up to step, one of FOLDER_COPY_STEPS, where an EIO skips this stand-in's own
+	steps after it (copy_file_meta() itself still runs copystat() after a failed removal, and sets the mode and times after a failed copystat()):
 	copy_file_meta()'s own except then writes its ERROR line and traceback, appends the source to failed and returns False.
 	Every later call is the real one; with every, each such copy fails so, a failure that hits every time. Both are replaced, as
 	copy_new_folder_meta()'s fast path falls back to copy_file_meta(), which would mend a single failed request at once. Returns
@@ -2515,9 +2516,9 @@ def _read_in(job, version:str, rel:str, case:str):
 @pytest.mark.parametrize('case', CASES)
 @pytest.mark.parametrize('place, timing', PLACE_TIMINGS)
 def test_a_folder_metadata_copy_that_failed_once(umask_022, job, poll_fast, monkeypatch, capsys, case, place, timing):
-	# fails on main for the seven cells of LEFT_WRONG_ON_MAIN but one, which main 0.55.5 left wrong and step 2's mark heals at the full
-	# comparison (the one, ('default_acl', 'attrib', 'after_another_batch'), is of the nine below: round 0.56 heals it in the failing
-	# version itself, so on 0.55.9 it fails at the HEALS assert instead); every other cell pins main's answer to the healing check (spec section 16, step 1), but nine that round 0.56 heals in
+	# fails on main for all seven cells of LEFT_WRONG_ON_MAIN, which main 0.55.5 left wrong (None) and step 2's mark heals at the full
+	# comparison, but the one that HEALS expects 'failing', ('default_acl', 'attrib', 'after_another_batch'), one of the nine below: round 0.56
+	# heals it in the failing version itself, so on 0.55.9 it fails at the HEALS assert instead; every other cell pins main's answer to the healing check (spec section 16, step 1), but nine that round 0.56 heals in
 	# the failing version itself (setgid at settle and attrib, default_acl at attrib: spec section 17, step 4, see CASES), which fail on
 	# 0.55.9 at the HEALS assert, healing there only at the full comparison. The failing version, then (by
 	# timing) a batch that does not touch C (a file elsewhere) and a batch that touches C (a file in it), and a full comparison (with a
@@ -2633,7 +2634,9 @@ def test_a_folder_copy_that_fails_every_time_is_tried_once_more_and_then_left_at
 	# mark and tries once more, one version; the second, whose bound is the first one's time, makes none. At first_version the failing
 	# version is V0, made by _full(), which records no time: passing a time from the first full comparison on is what keeps the second off C.
 	# The failure on the base rests on that whole-second fallback: where C's last change and the version's folder name share a second, the
-	# base's cell passes (a pin, as the tests file's item 3 calls such a cell), and at first_version the base's retry may come from the
+	# fallback bound reaches C (compare_entry() reads C's attributes from a ctime at or past the bound), as it does here, C changing
+	# milliseconds before the version is named, so the cell fails nearly every run; it passes only where C's last change is before that
+	# second (a pin, as the tests file's item 3 calls such a cell), and at first_version the base's retry may come from the
 	# fallback and not from the mark. The code under test is deterministic: it records the time, and the mark carries the one retry
 	parent, folder, failed_at, failing = _failing_version(job, monkeypatch, 'own_xattr', place, every=True)
 	assert _marked_rows(job) == ['P/C/']
@@ -2868,7 +2871,8 @@ def test_a_file_or_link_in_place_of_a_folder_heals_by_a_full_comparison(job, pol
 	# C's children's extended attributes are read too (where the version holds a file or a link), and their entries, replayed
 	# after D, find P/C/ untracked and make it whole in the same version: one version, then none. No child changes in this case (the tests
 	# file's item 9 says "a child changed within the margin"; its item 10's test below changes one): the heal runs through xattrs_differ()'s
-	# ENOTDIR and compare_entry()'s "Error comparing ..., treating as modify" path
+	# ENOTDIR (place 'file'; the dangling link of place 'link' fails the listing with ENOENT) and compare_entry()'s "Error comparing ...,
+	# treating as modify" path
 	if case.startswith('margin_0'):
 		monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	from tests.harness import matched_ahead
@@ -5994,7 +5998,7 @@ def test_a_subfolder_file_whose_look_failed_is_compared_alone(job, poll_fast, mo
 
 
 def test_a_modify_event_of_a_compared_file_is_replaced_by_its_compare(job, poll_fast, monkeypatch):
-	# FAILS at the "no full comparison" assert on the base (E3: the look adds top.txt's parent, the monitored folder). top.txt, unchanged, is
+	# FAILS at the assert _whole_tree(scopes) == [] (no full comparison) on the base (E3: the look adds top.txt's parent, the monitored folder). top.txt, unchanged, is
 	# fed by the batch of its attrib, whose lstat fails (a stand-in, EIO); the next batch holds a modify event of top.txt and a.txt's change.
 	# The file's own compare finds top.txt as the vault holds it, and the batch's entry at its path is dropped before that compare, so no
 	# copy of top.txt is made: the version's top.txt is the very file the version before reads. A build that compares the file without
@@ -6065,7 +6069,7 @@ def test_unread_to_scan_returns_folders_and_files(tmp_path):
 
 
 def test_a_link_in_place_of_a_folder_at_the_top_is_its_own_scope(job, tmp_path, poll_fast, monkeypatch, capsys):
-	# FAILS at the "no full comparison" assert: on the base C-u's level, d (directly under the monitored folder, put aside and replaced by a
+	# FAILS at the assert _whole_tree(scopes) == [] (no full comparison): on the base C-u's level, d (directly under the monitored folder, put aside and replaced by a
 	# link to a folder outside the tree), adds its parent, the monitored folder, so the batch is a full comparison (a compare_scopes() stand-in
 	# sees ''); its result is right. Here d/ is a scope of its own, "Comparing d/ with the vault": no walk of the root, d in the version as the
 	# link, nothing of its target in any version. d/f is in the set (its listing failed at the start's full comparison, a stand-in)
@@ -6197,7 +6201,7 @@ def test_a_gone_file_leaves_the_set(job, poll_fast, monkeypatch, capsys):
 
 
 def test_a_top_file_renamed_away_and_written_again_before_the_look_is_compared_alone(job, poll_fast, monkeypatch, capsys):
-	# FAILS at the "no full comparison" assert on the base (E3: the look adds top.txt's parent, the monitored folder, for the file now at its
+	# FAILS at the assert _whole_tree(scopes) == [] (no full comparison) on the base (E3: the look adds top.txt's parent, the monitored folder, for the file now at its
 	# name, which it answers 'other'; run on 984b831). top.txt is fed (its lstat failed at its modify's batch); then an editor's save by rename: top.txt moved
 	# to top.txt~ and a new top.txt written, before the next batch, whose events are the move and the create (no stand-in around the look: the
 	# ordinary timing). The look finds the new top.txt readable and the file's own compare replaces the batch's entry at its name; the move
@@ -6224,10 +6228,10 @@ def test_a_top_file_renamed_away_and_written_again_before_the_look_is_compared_a
 
 
 def test_a_scan_and_two_files_the_look_found_are_one_line_in_the_combined_form(job, poll_fast, monkeypatch):
-	# FAILS at the "no full comparison" assert on 984b831 (0.55.9, run: the look adds the files' parents, so the batch is a full comparison, a
+	# FAILS at the assert _whole_tree(scopes) == [] (no full comparison) on 984b831 (0.55.9, run: the look adds the files' parents, so the batch is a full comparison, a
 	# scope ''); it pins the combined and plural forms of the batch's comparison line. top.txt and e/y.txt are fed (their lstats failed at their modifies'
-	# batch); then they lstat, and a batch holding d's scan looks at both: d/ is a scope, the two files, not under it, are compared beside it,
-	# once each: one line, "Comparing d/ and 2 files with the vault" (the combined and the plural forms), and each file's new contents in the
+	# batch); then they lstat, and a batch holding d's scan looks at both: d/ is a scope, the two files, not under it, are compared beside it:
+	# one line, "Comparing d/ and 2 files with the vault" (the combined and the plural forms), and each file's new contents in the
 	# version
 	seed_monitor(job, {'a.txt': 'a', 'top.txt': 't', 'd/x.txt': 'x', 'e/y.txt': 'y'})
 	_settled(job)
@@ -6254,7 +6258,7 @@ def test_a_scan_and_two_files_the_look_found_are_one_line_in_the_combined_form(j
 
 
 def test_an_unread_top_file_moved_by_the_batch_lands_at_its_target(job, poll_fast, monkeypatch, capsys):
-	# FAILS: Review Focus 4, at the "no full comparison" assert (E3 on the base). top.txt is fed (its lstat failed at its modify's batch); it
+	# FAILS: Review Focus 4, at the assert _whole_tree(scopes) == [] (no full comparison) (E3 on the base). top.txt is fed (its lstat failed at its modify's batch); it
 	# lstats at the look of the next batch and is moved into d right after it (a stand-in wraps rv.unread_to_scan()), the move's event in that
 	# batch (a stand-in for a look made before the move, whose rename comes after the batch's events were queued: no real ordering, which
 	# test_a_top_file_renamed_away_and_written_again_before_the_look_is_compared_alone has). Its own compare drops the batch's entries at its

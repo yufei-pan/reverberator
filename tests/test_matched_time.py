@@ -249,8 +249,10 @@ def refuse_listing_in_copies(monkeypatch, job, rel, err) -> list:
 	os.listxattr stood in inside a copy_file_meta() onto the vault's entry at rel alone: there a listing of that entry raises err, as a vault
 	that refuses it with EPERM or EACCES does (drop_xattrs_missing_from()'s xattr_names() of it raises: it swallows ENOTSUP and ENOSYS
 	alone), while the comparisons' own listings (xattrs_differ(), matches_row()) and a copy whose destination is elsewhere, the entry its
-	source (a folder's record into the version before, TreeWriter.copy_folder_meta_onto(); a roll-forward's copy_file_meta(previous/rel,
-	tree/rel): the flag is set by the destination's rel alone) see no refusal. One flag a thread. Returns the paths it refused.
+	source (a folder's record into the version before, TreeWriter.copy_folder_meta_onto(): its destination is a staged folder, no version's)
+	see no refusal. A copy whose destination is the entry in a version folder is refused: the flag is set by the destination's rel alone,
+	a roll-forward's copy_file_meta(previous/rel, tree/rel) onto the cut batch's tree, a version folder, included (the wave's re-review, t9 F1).
+	One flag a thread. Returns the paths it refused.
 	'''
 	real_list, real_copy = os.listxattr, rv.copy_file_meta
 	inside, refused = threading.local(), []
@@ -542,7 +544,9 @@ def test_a_link_whose_owner_copy_fails_is_not_marked(job, monkeypatch, capsys):
 	# margin 0. A link's metadata is an owner and times (copy_file_meta()'s link branch): os.lchown raising EPERM on the vault's link
 	# logs its ERROR line, 'Failed to copy the owner of ...', as the file branch's chown does, and the link still gets its times (final review,
 	# t16-1: the refusal skipped the utime in the same try, so the version's link kept its old mtime, which a link's comparison, by text and
-	# owner alone, never repairs, and a restore gave the stale one; FAILS before at the mtime assert), and the commit marks no link row
+	# owner alone, never repairs, and a restore gave the stale one; on the base it fails first at the count of 'Failed to copy the owner of'
+	# lines, as the base's link branch calls os.lchown with no try of its own: the generic 'Failed to copy metadata' line comes instead and
+	# the times are skipped as well; the mtime assert is the pin for the times after a refused owner), and the commit marks no link row
 	# (mark_meta_retry() marks d, f and o rows): tried once and not marked. As uid 65534 both sides are 65534's, so its row matches and no
 	# version follows. It passes with the hold restored too (the hold is caught by the tests above it)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)

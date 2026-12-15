@@ -2471,8 +2471,8 @@ def test_a_failing_removal_of_a_mixed_name_is_its_line(mixed_names, monkeypatch,
 	lines = [line for line in capsys.readouterr().out.splitlines() if 'Cannot remove' in line]
 	assert len(lines) == 1 and len(failed) == 1, lines
 	[(at, staged)] = [(at, to) for at, to in through if os.path.join(a, os.path.relpath(to, job_vault)) == failed[0]]
-	# a raw captured line may end with a colour reset: the words are looked for in it, not at its end
-	assert f'Cannot remove {staged}, what is left of {at}, for now: rm: cannot remove: I/O error' in lines[0], lines
+	# a raw captured line may end with a colour reset: the colour codes are taken out before the words are looked for at its end
+	assert re.sub(r'\x1b\[[0-9;]*m', '', lines[0]).endswith(f'Cannot remove {staged}, what is left of {at}, for now: rm: cannot remove: I/O error'), lines
 	assert os.path.isfile(failed[0]) and os.listdir(os.path.join(a, rv.STAGING_NAME)) == [os.path.basename(staged)]
 	assert os.listdir(os.path.join(b, rv.STAGING_NAME)) == []
 	for disk in (a, b):
@@ -2484,7 +2484,7 @@ def test_a_failing_rename_of_a_mixed_name_fails_the_scan(r_job, fake_pool, monke
 	# FAILS: 0.55.9 made no rename: it removed each disk's part and the scan went on (DID NOT RAISE). A cut R vault on a fake pool of two
 	# disks, scanned through get_vault_info() as test_a_pool_branch_gone_while_a_mixed_name_is_checked_fails_the_scan_and_removes_no_copy
 	# scans it, its tree holding two names of two kinds on the disks (d/m1, d/m2: a file on a, a folder on b). The first rename through the
-	# pool is done (carried to each disk), the second answers EXDEV (as a pool set to keep paths can: docs/deps.md's Step 0 lines on a rename that keeps paths). The rename
+	# pool is done (carried to each disk), the second answers EXDEV (as a pool set to keep paths can: docs/deps.md's mergerfs section, on a rename or link that keeps paths). The rename
 	# raises: read_job_vault_r()'s wrapper around prepare_roll_forward() fails the scan with its line (cannot make the tree ... ready for its
 	# roll-forward), nothing is removed after it (the first's parts stay in each disk's staging for the next scan's empty_staging(), the
 	# second's in the tree), and no 'Cannot remove' line: a log-and-go-on would leave a name of two kinds in the tree for the put-back to

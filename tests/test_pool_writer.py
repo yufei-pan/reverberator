@@ -28,7 +28,7 @@ from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_batches import after_retries, backup_events, batch3_of, OPTIONS, past_inline, prepare, put_text, restore
 from tests.crash_child import in_child, kill_run, KillPoints, retry, run_do_backup
 from tests.harness import committed_versions, create_job, event_entry, recording_renames, renames_noted, run_backup, seed_monitor, skeleton_on_the_disks, wait_for_committed_count, wait_until, write_fstab, write_rule
-from tests.scratch_images import LoopImage, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
+from tests.scratch_images import LoopImage, missing, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
 from tests.test_tree_writer import a_vault, V1, V2
 from tests.vault_oracle import check_vault, read_view, snapshot_tree, unfinished_tree_of, version_number
@@ -42,9 +42,11 @@ MERGERFS_OPTIONS = ('allow_other,fsname=reverb_pool_writer_test,read-thread-coun
 needs_mergerfs = pytest.mark.skipif(not SCRATCH or os.geteuid() != 0 or not shutil.which('mergerfs') or not shutil.which('mkfs.f2fs') or not os.path.exists('/dev/fuse'),
 	reason='needs REVERB_SCRATCH, root, /dev/fuse, mergerfs and mkfs.f2fs')
 # the held-name pool tests (ext4_and_ntfs_pool()) make their disks with loop_filesystem() in tmp_path, from mkfs.ext4 and mkfs.ntfs (which the pool
-# skips on, by name), so they need neither REVERB_SCRATCH nor mkfs.f2fs
-needs_a_mergerfs_pool = pytest.mark.skipif(os.geteuid() != 0 or not shutil.which('mergerfs') or not os.path.exists('/dev/fuse'),
-	reason='needs root, /dev/fuse and mergerfs')
+# skips on, by name), so they need no mkfs.f2fs; but they mount loop images and a pool, as root, so they stay in the test VM (REVERB_SCRATCH, the
+# user's rule for root, loop and mount tests), and name what they run: mount, umount (loop_filesystem()) and fusermount3 (the pool's teardown),
+# root and CAP_SYS_ADMIN, as skip_lacking() does (the wave's re-review, t13 F2, t12 F1 and F3)
+POOL_MISSING = missing('mergerfs', 'mount', 'umount', 'fusermount3') + ([] if os.path.exists('/dev/fuse') else ['/dev/fuse'])
+needs_a_mergerfs_pool = pytest.mark.skipif(bool(POOL_MISSING), reason=f'needs {", ".join(POOL_MISSING)}')
 PREPARED = {}
 ROOTS = []
 
@@ -649,16 +651,15 @@ def test_a_disk_dropping_during_the_removal_keeps_the_oldest_versions_lists_on_r
 	assert len(staged) == 1 and lists_of(job, v0) and list(info) == [0, 1]
 	# back with the disk, in staging, where the scan removes it. The list of the folder gone stays on a pool (Q79 (a), the user's answer,
 	# 2026-12-14: a disk out of the pool's list could hide the folder, so the scan keeps the list), a change list whose contents nothing reads,
-	# which the oracle would call a list with no version folder: the test asserts it is kept, then removes it before the oracle reads (the final
-	# review, Task 26's item 1: this test is root-only, so the container could not see it turn red)
+	# which the oracle would call a list with no version folder: the test asserts it is kept (the final review, Task 26's item 1: this test is
+	# root-only, so the container could not see it turn red). Nothing reads the vault after that, as the test makes no backup (the version view's
+	# oracle wraps do_backup()), so the list needs no removal here
 	os.makedirs(staged[0])
 	os.rename(os.path.join(hidden, 'D'), os.path.join(staged[0], 'D'))
 	fake_pool.mount(a)
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [1]
 	assert os.listdir(os.path.join(job.job_vault, rv.STAGING_NAME)) == []
-	kept = lists_of(job, v0)
-	assert len(kept) == 1
-	os.remove(os.path.join(job.job_vault, kept[0]))
+	assert len(lists_of(job, v0)) == 1
 
 
 # --- readers in the hand-over's window ---
@@ -1502,11 +1503,12 @@ def parts_on_disks(pool, job, path):
 def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 	# FAILS: on 0.55.9 (68ffb80), which looks at nothing after a folder rename, the attempt goes on and commits (the test's assertion "the
 	# attempt committed"), silently: the version before short of the part the record's rename left in staging, which the next scan removes
-	# ('record'); part of V0 left under its name with its change list removed ('prune'). Not 'move': there 0.55.9 fails the attempt by itself,
-	# a pin that passes on both (the VM gate's run of Task 24, step 3): the tree's part is left under the move's old name on the read-only disk,
-	# and the removal of that old name from the version meets EROFS, a JobFailure ('removing <V1>/d0 from the version failed: [Errno 30]
-	# Read-only file system'), which this test takes for the failed attempt it asks for. Not run on 0.55.9 nor here: the VM gate's. VM (3)'s shape
-	# (pfrd over two f2fs images, 24 files over both disks in d0 to d2).
+	# ('record'); part of V0 left under its name with its change list removed ('prune'). Not 'move' as far as "the attempt committed": there
+	# 0.55.9 fails the attempt by itself, so it passed on both in the VM gate's run of Task 24, step 3, before the text check below was added:
+	# the tree's part is left under the move's old name on the read-only disk, and the removal of that old name from the version meets EROFS,
+	# a JobFailure ('removing <V1>/d0 from the version failed: [Errno 30] Read-only file system'), which is a failed attempt; but its text is not
+	# the look's, so with the check below 'move' fails on 0.55.9 there (reasoned from that text, not run). Not run on 0.55.9 nor here: the VM
+	# gate's. VM (3)'s shape (pfrd over two f2fs images, 24 files over both disks in d0 to d2).
 	# A hook sets the mode of a disk holding part of the folder to RO in the pool's list just before the rename the look follows, past the
 	# batch's checks of the pool (a remount read-only fails while a file there is open for writing, so the mode is the trigger, as in the
 	# test above): mergerfs renames the other disk's part alone and answers done.
@@ -1515,8 +1517,8 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 	# - 'prune': V0's folder renamed into staging (Keep N Versions 2, V0 and V1 kept, then a change of a file).
 	# The attempt fails with a JobFailure (the look's; or the error of the link's rename back, raised in its place, where the link sat on the
 	# disk set RO: the put-backs give it back at the next scan). The mode back to RW, the next attempt commits, and check_vault() and
-	# wrong_lists() give no line. pfrd places each part: where the folder had a part on one disk only (about 1 in 128 for 8 entries) the
-	# test says so and fails; run it again
+	# wrong_lists() give no line. pfrd places each part: where the folder had a part on one disk only (about 1 in 128 for 8 entries, were each
+	# placed by a coin: 2 x (1/2)^8, not measured) the test says so and fails; run it again
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
 		expected, changed = read_only_shape(job, pool)
@@ -1531,7 +1533,7 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 		staging = os.path.abspath(rv.staging_path(job.job_vault))
 		if at == 'move':
 			# the folder moved is one with a part on each disk, as the look needs (pfrd places each file: one of d0 to d2 may sit on one disk
-			# alone, about 1 run in 85 with the folder of the changed file)
+			# alone)
 			on_both = [name for name in ('d0', 'd1', 'd2') if len(parts_on_disks(pool, job, os.path.join(previous, name))) == 2]
 			assert on_both, 'no folder of V0 has a part on each disk (pfrd placed them so): run again'
 			folder = on_both[0]
@@ -1579,6 +1581,9 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 		# places the link on either disk)
 		reasons = ('a disk of the pool left part of', 'recording ') if at == 'record' else ('a disk of the pool left part of',)
 		assert failure.reason.startswith(reasons), failure.reason
+		if failure.reason.startswith('recording '):
+			# record()'s wrapper names any error of the rename back: this one is the read-only disk's
+			assert 'Read-only file system' in failure.reason, failure.reason
 		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
 			matched_since=time.time_ns(), **options)
 		manifest.close()
@@ -2367,7 +2372,8 @@ def forgets_written(monkeypatch):
 	'''
 	Each write of the forget command (forget_pool_cache()'s os.setxattr of MERGERFS_FORGET_XATTR on a pool's control file), a list of the files
 	written, filled as they come: none is expected of the prune's and the leftover's removals, which go on each disk behind the pool, so a forget
-	coming back at either door shows. (Until round 0.56's final wave each also ran with the command refused, ENODATA, as a mergerfs before
+	coming back at either door shows (that this recorder sees a forget written is pinned in the container, tests/test_r_scan.py's
+	test_the_recorder_of_the_pool_writer_tests_sees_a_forget_when_one_is_written). (Until round 0.56's final wave each also ran with the command refused, ENODATA, as a mergerfs before
 	2.41.0 is said to answer; no door writes it, so that run was the same code twice.) Every other os.setxattr goes to the function current here.
 	'''
 	written = []

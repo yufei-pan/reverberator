@@ -631,8 +631,9 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 		if case == 'locked':
 			for job_vault in (vault, chained):
 				holders.append(sqlite3.connect(os.path.join(job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None, check_same_thread=False))
-				timers.append(threading.Timer(30.0, holders[-1].close))
 				holders[-1].execute('BEGIN EXCLUSIVE')
+				# made and started once the lock is held: a timer never started cannot be joined below, which a BEGIN that raised would leave
+				timers.append(threading.Timer(30.0, holders[-1].close))
 				timers[-1].start()
 			# the commands' reads wait for no lock: each opens the database with a timeout of 0 (final review, t43-3: the absence of the word
 			# 'Waiting' was all that was checked, which a silent busy wait shorter than the holders' 30 s passes)

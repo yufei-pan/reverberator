@@ -12,7 +12,6 @@ REVERB_CRASH_FULL=1 runs every step; by default a stride.
 import os
 import random
 import re
-import signal
 import sqlite3
 import subprocess
 import sys
@@ -99,8 +98,10 @@ def test_the_helper_refuses_all_but_a_loop_image_of_this_test(tmp_path, monkeypa
 	scratch.mkdir()
 	monkeypatch.setenv('REVERB_SCRATCH', str(scratch))
 	# nothing of the kernel is reached: the shutdown ioctl, and the open of a path it would be issued on (the planted ones, and the scratch
-	# folder), fail the test if called; were both checks of our_mount_point() broken, a planted path would be shut down (a sweep
-	# of the tests that could reach a live disk, 2026-12-13). Other opens go to the real function
+	# folder), fail the test if called, so that an open of a planted path made before the checks of our_mount_point() would show (a sweep
+	# of the tests that could reach a live disk, 2026-12-13). Each check alone is pinned by the stand-in findmnt, which answers nothing
+	# here: the loop-device check refuses first, and the root check's removal shows as a findmnt that ran (ran == [] below). Other opens go
+	# to the real function
 	planted = {'/', '/mnt/disk1', '/mnt/fast2', str(tmp_path), str(scratch)}
 	reached = []
 	real_open = os.open

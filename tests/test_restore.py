@@ -531,6 +531,7 @@ def test_a_copy_gone_on_a_vault_missing_a_disk_holds_the_restore(job, tmp_path, 
 		f'{rv.held_way_out(target, True, 0)}']
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
 	assert marked_tree(target) == {'a.txt': 'a', 'c.txt': 'c'}
+	assert partial_files(out) == []
 
 
 def test_restore_reports_referenced_links(job, tmp_path, capsys):
@@ -1181,9 +1182,11 @@ def test_a_stop_check_waits_for_all_copies_no_longer_than_one_period(job, tmp_pa
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--threads', '4')
 	assert code == 0, err
 	assert any(running > 1 for _, running in waits)
-	# multiCMD 1.80 waits that long in total, whatever the number of copies running (final review, t23 O1: 1.51 gave it to each thread, so the
-	# loop ran every 25 ms at four copies, and every 1.6 ms at --threads 64). FAILS where the timeout is split by the threads running
-	assert waits and all(timeout == rv.RESTORE_WAIT_SECONDS for timeout, running in waits if timeout is not None and timeout > 0.001)
+	# multiCMD 1.80 waits at most that long in total, whatever the number of copies running (final review, t23 O1: the code divided the timeout
+	# by the copies running, which was right where 1.51 gave it to each thread, and on 1.80 made the loop run every 25 ms at four copies, and
+	# every 1.6 ms at --threads 64). FAILS where the timeout is split by the threads running
+	timed = [timeout for timeout, running in waits if timeout is not None and timeout > 0.001]
+	assert timed and all(timeout == rv.RESTORE_WAIT_SECONDS for timeout in timed)
 
 
 def test_restore_picker_and_prompt_go_to_stderr(job, tmp_path, capsys, monkeypatch):

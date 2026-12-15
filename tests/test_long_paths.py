@@ -2570,7 +2570,8 @@ WINDOWS_DEVICES = {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{n}' for n in range(1, 10)
 # round 0.56 (spec section 3): the classes of name ntfs3 mounted with windows_names and ntfs-3g with -o windows_names refuse at a create, a mkdir,
 # a symlink's name, a rename's target and a link's (EINVAL), as name_limited_vault()'s windows refuses them: {class: whether a name, a str, is of
 # it}. The stand-in's own rules, written from the names the test VM measured (N1, 2026-12-09, and round 0.56's Step 0, 2026-12-13: each of the
-# 31 control characters refused, measured at a name's end, and five of them at its start, none in the middle; COM0, LPT0, COM¹, CONIN$, CLOCK$,
+# 31 control characters refused, measured at a name's end, and five of them at its start; none in the middle, which the 'control' rule below takes as
+# refused too, as rv.WINDOWS_RESERVED's control class does, anywhere in the name; COM0, LPT0, COM¹, CONIN$, CLOCK$,
 # a first dot or space, a.con, x-CON, CON1, COM10 and CONx taken), never from rv.WINDOWS_RESERVED, which the tests would then check against
 # itself
 WINDOWS_CLASSES = {
@@ -2615,8 +2616,9 @@ def name_limited_vault(job, monkeypatch):
 	windows, False at the start and settable (round 0.56, spec section 3): True refuses, with EINVAL, a name of any class of WINDOWS_CLASSES, as
 	ntfs3 mounted with windows_names and ntfs-3g with -o windows_names do; a set of those classes' names ({'character'}, {'device'}, ...)
 	refuses a name of those alone. Only a call that makes the name refuses it, as NTFS does (N1 and Step 0 measured a create, a mkdir, a
-	symlink, a link and a rename onto the name): a create (os.open() with O_CREAT, builtins.open() writing; the stand-in decides from the
-	flags alone, so a write open of an existing reserved name is refused too, which nothing measured), a mkdir, a symlink's own name, and the
+	symlink, a link and a rename onto the name): a create (os.open() with O_CREAT, and builtins.open() in a write mode, 'w', 'a' or 'x': a
+	builtins.open() write of an existing reserved name is refused too, which nothing measured, while os.open() with a write flag and no
+	O_CREAT on one passes), a mkdir, a symlink's own name, and the
 	target of a rename, a replace or a link; the name made is the path's last, asked after not_utf8 and the length, as a longer name is
 	refused for its length first. No lookup (lstat, stat, readlink, listdir, os.open without O_CREAT) is refused, so an absent reserved name
 	reads as ENOENT, which no step measured before the VM gate's (Task 24 item: ntfs3 and ntfs-3g with windows_names answer ENOENT there, not
@@ -4041,7 +4043,7 @@ def in_monitor(job, *rels) -> list:
 def test_reserved_names_on_an_ntfs_vault_are_left_out_after_one_probe_a_class(job, fake_pool, name_limited_vault, capsys, fstype):
 	# FAILS on 4f13afe (Task 9's base, as on 0.55.9): it asks nothing of a name of valid UTF-8 within the threshold, so the first version fails,
 	# on both types, with a raw OSError: [Errno 22] Invalid argument: '<V0>/a:b' out of finish_copies() (TreeWriter.place()'s replace_entry(),
-	# the rename of the copy into place).
+	# the rename of the copy into place; which refused copy fails first follows the listing order, so the path quoted may be another's).
 	# On a vault typed ntfs3, or fuseblk (ntfs-3g's), that refuses every class: a first version of a:b, x., CON.txt, c and 0x01, and ok holds ok
 	# alone, four lines, four probes, one a class; a later batch making a folder d:e holding f and changing ok commits ok's change and leaves the
 	# folder out whole, with one line, its class asked once
@@ -4088,7 +4090,8 @@ def test_an_xfs_typed_vault_probes_no_reserved_name(job, name_limited_vault, mon
 	# A vault whose mount the table types xfs, which takes every name: the four names and ok backed up in the first version and in a batch
 	# changing each, with no line, no probe and no search of the classes' pattern; each batch reads the mount table as many times as 0.55.9 does.
 	# Typed fuse too, which is how an ntfs-3g mounted straight on an image file shows (Step 0, not fuseblk): no class is asked of it, as README
-	# line 23 says, so its writes fail as on 0.55.9 (the stand-in's windows off here, as it takes every name)
+	# line 23 says, so its writes fail as on 0.55.9 (the stand-in's windows off here, as it takes every name). The [fuse] assertion pins that
+	# documented limit, not a wanted behaviour: a later change that asks the classes of such a vault would change it, rightly
 	table = rv.read_mount_table() + [(os.path.realpath(job.vault), (b'9001', b'0:91', b'/', b'/dev/fake', fstype))]
 	reads, searches = [], []
 	def current_mount_table():
@@ -4668,25 +4671,27 @@ def test_every_wrapper_reaches_the_entry_through_its_context(job, monkeypatch, c
 	the_line(failed_with(job, monkeypatch, capsys, failure), f'p/{HELD_FILE}')
 
 
-def test_a_move_onto_a_name_the_disk_refuses_gives_the_line_and_no_delete_and_copy(job, monkeypatch, capsys):
+def test_a_move_onto_a_name_the_disk_refuses_gives_the_line_and_no_copy(job, monkeypatch, capsys):
 	# FAILS (final review, t10 B3): the replay's generic handler for a move logged a traceback and went on with delete & copy, whose copy no name
-	# could take; the held-name line was never given. V0 holds a.txt and b.txt; b.txt moves to c.txt, a batch of one move event, and the
-	# version's rename (TreeWriter.rename(), stood in) is refused with an EINVAL at <version>/caf\xe9, as an NTFS disk refuses a name written
-	# anew: the attempt fails with the plain line naming caf\xe9, no traceback, no copy tried in its place, no version made
+	# could take; the held-name line was never given. V0 holds a.txt and b.txt; b.txt moves to caf\xe9, a batch of one move event, and the
+	# version's rename (TreeWriter.rename(), stood in) is refused with an EINVAL, as an NTFS disk refuses a name written anew, naming the
+	# target in filename2 as os.rename() does (the wave's re-review, t8 F1: the stand-in named it in filename, a path the batch never
+	# touches, so a handler that ignored filename2 passed): the attempt fails with the plain line naming caf\xe9, no traceback, no copy tried
+	# in its place, no version made
 	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
 	shown_failure(run_backup, job)
 	reached, copies = [], []
 	def refused(self, source, target):
 		reached.append((source, target))
-		raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), self.path(HELD_FILE))
+		raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), self.path(source), None, self.path(target))
 	monkeypatch.setattr(rv.TreeWriter, 'rename', refused)
 	real_copy = rv.TreeWriter.copy
 	monkeypatch.setattr(rv.TreeWriter, 'copy', lambda self, *args: (copies.append(args[1]), real_copy(self, *args))[1])
 	def move():
-		os.rename(os.path.join(job.monitor, 'b.txt'), os.path.join(job.monitor, 'c.txt'))
-		return [('move', 'c.txt', 'b.txt')]
+		os.rename(os.path.join(job.monitor, 'b.txt'), os.path.join(job.monitor, HELD_FILE))
+		return [('move', HELD_FILE, 'b.txt')]
 	attempt = an_attempt(job, capsys, move)
-	assert reached == [('b.txt', 'c.txt')]
+	assert reached == [('b.txt', HELD_FILE)]
 	the_line(attempt, HELD_FILE)
 	assert copies == [] and len(committed_versions(job)) == 1
 
@@ -4948,6 +4953,7 @@ def test_a_held_name_moved_to_another_refused_name_stops_and_the_way_out_leaves_
 	assert {path: [rest.partition('; ')[0] for rest in rests] for path, rests in not_backed_up_in(out).items()} == {
 		rv.shown(os.path.join(job.monitor, OTHER_FILE)): [unstored_on_disk_line('ntfs3', name_limited_vault.disks[0])]}
 	# the fourth shape of spec section 5: a held name moved to a refused one logs no 'Fixing' or 'Fixed' line beside its NOT BACKED UP line
+	assert lines, 'the spy on the backuper\'s lines was never reached'
 	assert [line for line in lines if line.startswith(('Fixing ', 'Fixed '))] == []
 	assert history_of(job, os.path.join(job.monitor, HELD_FILE))[0] == (1, 'delete') and not tracked(job, OTHER_FILE)
 	name_limited_vault.writes_only, name_limited_vault.not_utf8 = True, errno.EINVAL

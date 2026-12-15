@@ -295,9 +295,11 @@ def eio(path):
 	return OSError(errno.EIO, os.strerror(errno.EIO), path)
 
 
-def test_a_version_folder_that_cannot_be_looked_at_is_kept_by_the_scan(tmp_path, monkeypatch, capsys):
+def test_the_scan_reads_a_listed_version_folder_from_its_listing_and_never_looks_at_it_by_path(tmp_path, monkeypatch, capsys):
 	# review8, also 0.43: os.path.exists() is False on any error, so one EIO looking at V0 when the vault was read
-	# deleted its change list, and its folder went as an orphan, with every copy V1's links name
+	# deleted its change list, and its folder went as an orphan, with every copy V1's links name. The scan has read V0 from its listing alone
+	# since Task 2b, so no EIO of a look at its path reaches it: this pins that it asks for no such look (a reintroduced os.path.exists() of
+	# V0 would be reached by the stand-ins below), and the EIO of the listing itself, which fails the scan, is tests/test_vault_scan.py's
 	job = fresh_job(tmp_path)
 	bump(job, 1)
 	v0, v1 = rv.list_versions(job.job_vault)

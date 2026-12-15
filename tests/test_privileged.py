@@ -13,7 +13,7 @@ from collections import OrderedDict
 from types import SimpleNamespace
 import pytest
 import reverberator as rv
-from tests.harness import JobPaths, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry
+from tests.harness import JobPaths, a_mode_other_than, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry
 from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS
 from tests.test_long_paths import cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
@@ -592,10 +592,11 @@ def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsy
 N1_REFUSED = ([f'a{c}b' for c in '"*:<>?\\|'] + [f'a{chr(c)}' for c in range(1, 32)] + ['a.', 'a ', 'a..', 'a. ']
 	+ ['CON', 'PRN', 'AUX', 'NUL', *(f'COM{n}' for n in range(1, 10)), *(f'LPT{n}' for n in range(1, 10)), 'con.txt', 'com1.txt', 'LPT9.txt'])
 # and the names both took with it (the same runs): names like a device name that are none, the superscript forms, the console names, a first
-# space or dot, DEL. 'CON .txt' and 'a\x7f' rest on N1's record in the spec, Step 0's log has no row for them. One console name in one case
-# only: NTFS folds case in a name, so CONIN$ and conin$ in one folder would be one name
+# space or dot, DEL. 'CON .txt' and 'a\x7f' rest on N1's record in the spec, Step 0's log has no row for them. CONIN$ and conin$ are both here:
+# the VM created both in one folder, on both drivers, and listdir showed both (Task 24's probe P7: "CONIN$ and conin$ do not collide"), so a
+# folding of case in a name does not make them one (the wave's re-review, t14 F1: a theory that they would had taken conin$ out)
 N1_TAKEN = ['COM0', 'LPT0', 'COM0.txt', 'CONx', 'CON1', 'COM10', 'LPT10', 'CON .txt', 'a.con', 'x-CON', ' a', '.a', 'a.b', 'a\x7f',
-	'COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³', 'COM¹.txt', 'CONIN$', 'CONOUT$', 'CLOCK$']
+	'COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³', 'COM¹.txt', 'CONIN$', 'CONOUT$', 'conin$', 'CLOCK$']
 # what each class's probe asks (spec section 3), as a batch meeting all four asks them, sorted
 N1_CLASS_PROBES = sorted(['a:b', 'a\x01', 'a.', 'CON'])
 
@@ -681,14 +682,15 @@ def test_n1s_names_are_left_out_on_ntfs_with_windows_names(tmp_path, capsys, mon
 
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_without_windows_names_every_name_is_backed_up(tmp_path, capsys, monkeypatch, driver):
-	# FAILS on 0.55.9 and on Task 18's base 0fc82a6 (round 0.56's VM run, Task 24): at step (a), on the first-version line alone ('Failed to get
-	# any version for ..., treating the vault as new.', at error level there); its names all pass. N1 found both drivers taking every name
+	# FAILS on 0.55.9 (round 0.56's VM run, Task 24) and, by the code, on Task 18's base 0fc82a6, which was not run: at step (a), on the
+	# first-version line alone ('Failed to get any version for ..., treating the vault as new.', at error level there); its names all pass. N1 found both drivers taking every name
 	# without the option (Step 0 ran ntfs3 so again); 0.55.9 asks nothing of these names and the branch asks each class once, taken, so both
 	# back every name up (the final review, t18 and t30-2: this was labelled a pin, which passes on both). The same image and driver as above, mounted with no option: a first
 	# version of N1_REFUSED, N1_TAKEN and ok holds them all, with no line; a batch changing ok, a:b and con.txt holds the three changes, with no
 	# line. The probes asked are printed, not asserted (0.55.9 asks none). Every [ERROR] line of a step is a NOT BACKED UP line, the first
-	# version's too since round 0.56's spec section 20 (a fresh vault's first-version line at the default level): on 0.55.9 and on Task 18's
-	# base 0fc82a6, which log that line at error level, step (a) fails on it alone (run in Task 24's VM session, 2026-12-14)
+	# version's too since round 0.56's spec section 20 (a fresh vault's first-version line at the default level): on 0.55.9 (run in Task 24's
+	# VM session, 2026-12-14) and on Task 18's base 0fc82a6 (read from its code, line 7916: not run), which log that line at error level,
+	# step (a) fails on it alone
 	mkfs, fstype, size_mib, options = E1_PROBE_FILESYSTEMS[driver]
 	lacking = q60_lacking(driver)
 	if lacking:
@@ -1090,7 +1092,9 @@ def test_a_created_file_with_a_big_xattr_is_left_quietly(tmp_path, poll_fast, mo
 @pytest.mark.parametrize('kind', ['folder', 'file'])
 def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path, poll_fast, monkeypatch, capsys, kind):
 	# FAILS: on 0.55.9 a version per full comparison: the batch whose copy was refused holds the matched time back (the first assert to fail
-	# there is the time's; for the file, the mark's before it, as 0.55.9 marks no file row), so each full comparison reads the entry's
+	# there was the time's, before this test gave the entry a mode of its own; with it, the mode-and-time assert, which comes before the
+	# mark's and the time's, may fail first, on a copy left at its creation mode where the refused attribute ended copystat() before its mode:
+	# reasoned, not run; for the file the mark's comes before the time's, as 0.55.9 marks no file row), so each full comparison reads the entry's
 	# extended attributes again, finds user.big missing from its copy and copies it again, refused again, for good. Margin 0. On a vault on
 	# ext4 without ea_inode, user.big (6,000 bytes) refused with ENOSPC through copy_file_meta()'s copystat(): (folder) a batch creating d
 	# with it; (file) setfattr on a.txt and the batch of its attrib, Only Sync Attributes on. An ERROR line; the version's entry with the
@@ -1109,8 +1113,9 @@ def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path,
 			os.mkdir(entry)
 		os.setxattr(entry, 'user.big', BIG_XATTR)
 		# a mode of its own, which the copy must keep (a copy left at its creation mode would pass the mode assert below otherwise), as the
-		# container's test of the same does
-		os.chmod(entry, 0o750 if kind == 'folder' else 0o640)
+		# container's test of the same does: one that differs from what the process's umask made it, whatever the umask (a fixed one is the
+		# umask's own under 027, and the chmod then changes nothing: the wave's re-review, t14 F2)
+		os.chmod(entry, a_mode_other_than(entry))
 		capsys.readouterr()
 		since = time.time_ns()
 		v1 = run_backup(job, OrderedDict([event_entry(job, row, event)]), matched_since=since)[-1]

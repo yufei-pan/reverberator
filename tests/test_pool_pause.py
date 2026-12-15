@@ -2,6 +2,7 @@ import errno
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -2835,7 +2836,9 @@ def test_no_look_after_a_rename_off_a_pool(job, monkeypatch):
 	def rename(source, target, *args, **kwargs):
 		real_rename(source, target, *args, **kwargs)
 		frame = caller(sys._getframe(1))
-		if frame is not None and os.path.isdir(target) and not os.path.islink(target):
+		# by the real lstat: os.path.islink() would go through the counting one, with the function that renamed still on the stack, and fill asked
+		# from this probe alone (the wave's re-review, t12 F2)
+		if frame is not None and stat.S_ISDIR(real_lstat(target).st_mode):
 			renamed.setdefault(frame, set()).add(os.fsdecode(source))
 	def lstat(path, *args, **kwargs):
 		frame = caller(sys._getframe(1))
@@ -2850,7 +2853,9 @@ def test_no_look_after_a_rename_off_a_pool(job, monkeypatch):
 		backup_events(job, [(False, 'modify', 'd/a.txt', None), (True, 'move', 'g', 'f')], keep_n_versions=2)
 	assert {functions[frame.f_code] for frame in renamed} == {'exchange_in', 'prune_version', 'rename'}, renamed
 	renamed.clear()
-	# the counting lstat was reached from inside these functions, so its silence about a renamed folder's old name means something
+	# the counting lstat was reached from inside these functions (by code of theirs, not by this test's probe), so its silence about a renamed
+	# folder's old name means something. Not every one of the three makes an lstat off a pool (run: exchange_in() and rename() do, prune_version() makes none), so
+	# only that something was asked is pinned
 	assert asked, 'no lstat was made inside the three functions'
 	assert looked == []
 	assert len(committed_versions(job)) == 2
