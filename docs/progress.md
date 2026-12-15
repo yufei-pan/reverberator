@@ -360,54 +360,6 @@ the memory and correct the line. A reading at 45 hours (2026-11-15 23:01 PST, 20
 on 2026-11-26 01:24 PST after 12 days; a minute after its first backups it was resident 104 MB, none in swap, peak 178 MB. Behind it: the
 user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13).
 
-**P19. Check how design R's hard-link records behave on a mergerfs pool set to answer a cross-disk link with a
-symlink.** Source: the review of P3's spec (2026-11-23). mergerfs's `link-exdev` option can make a link across its disks
-succeed by writing a symlink in its place. A record that hard-links an entry into the version before (`keep_entry()`
-through `link_or_copy()`, on a pool) would then leave a symlink to the tree's file there, and a later change of the tree's
-file would show in the older version. State: checked 2026-11-23 in the test VM, on mergerfs 2.42.0 (the host's
-version), with each `link-exdev` and `rename-exdev` mode (the probe and its logs are in the git-ignored `.superpowers/p19/`
-of the worktree). No mode leaves a symlink where a hard link was asked. Under the create policy the pool tests use (pfrd,
-not path-preserving), a link or a rename across disks is made on the source's disk: real hard links, which keep the old
-bytes when the tree's file is replaced or removed. Under a path-preserving policy (epmfs) with `link-exdev=passthrough`, a
-link answers EXDEV and `link_or_copy()` copies (the entry "A copy made where the vault refused a hard link" says so).
-With any symlink mode of either option, mergerfs aborts on the call (an assertion of its own), and the pool is gone until
-it is mounted again. Under `rename-exdev`, it has first moved the source into `.mergerfs_rename_exdev/` on the source's
-disk, so after a remount the file is at neither name. That is an upstream bug; its report is drafted (Q26). So on this
-version the record never takes a symlink. Then 49 real backups on a pool of two f2fs disks (epmfs, pfrd as the
-control; a throwaway module in the same folder) gave three results. (1) Under epmfs at passthrough, a tree move between
-disks gets EXDEV from `TreeWriter.rename()`; the replay's catch-all logs an ERROR with its traceback and deletes and
-copies, and the same attempt commits with every version right. The moved bytes are stored twice until the old version
-is pruned, and records across disks are silent copies (the refused-link entry). Every pfrd case passed with no ERROR and
-no extra copy. (2) Under `rename-exdev` set to a symlink mode, the attempt fails on the abort. After a remount, the next
-one rolls the cut tree forward and commits, every version right, but the file left in `.mergerfs_rename_exdev/` holds
-its space for good once the version before is pruned. (3) Under `link-exdev` set to a symlink mode, every attempt needs
-the same record's link and kills the mount again: stuck. Buckets: (2) and (3), and the symlink a fixed mergerfs would
-make, are deferred to the round after 0.55.7 (the pool check reads both options through the control file and waits,
-naming the option: the limitations entry "A vault pool that answers a cross-disk link or rename with a symlink breaks
-the pool", and a README line). (1) widened an approved entry, so it was Q27, decided (a) (Closed): the entry "A copy
-made where the vault refused a hard link" is widened, with a README clause, and the ERROR becomes a WARNING in the round
-after 0.55.7 (the deferred entry "A move between a pool's disks logs an ERROR with a traceback"). An attempt already running when mergerfs dies
-fails on the manifest's open error, whose text says to remove the manifest if the error stays. The next attempt does not
-reach it: `wait_for_path()` checks the vault path with `os.path.isdir()`, which a dead mount answers False, so the job
-waits (read from the code, not run; the run called `do_backup()` directly, so it met the error again). State: checked.
-Q26 is answered (the user posts the report: Closed); its fixes ride the round after 0.55.7: built in round 0.55.9 (P1's row)
-as its Tasks 19 (the job vault's wait for a symlink mode, 063f89d) and 20 (one WARNING for a move between the disks, 303f36a), their
-VM tests in Task 21. The candidate fixes: read the pool's `link-exdev` through its control file, or compare the link's inode with
-the source's. No vault is on a pool today. Behind it: the main session's call, on the goal (a version must hold the bytes
-it backed up).
-
-**P21. A monitored folder that is itself a mount point goes blind after its disk is mounted again.** Source: Q41 (round
-0.55.7's limitation texts, 2026-12-05; the test VM showed it on a mergerfs pool and on a plain ext4 disk; the full question in
-this file at cd85a04). The fix: the monitor's minute pass compares each job's monitored folder (its device and inode, one
-lstat a minute per job) with the one its root watch was set on, and a difference fails the attempt, so the next attempt
-compares the tree, copies back what it missed and watches the folder now mounted; Q38's entry keeps only the empty version a
-long unmount records. As specified (5567013, after the spec's fourth re-read; the main session's call, for chief): the
-watcher compares at each read that takes the monitor's table (on the watcher's own thread, no new wake-up), and a difference
-takes the lost root's way: a job whose disk is checked waits as it does today; one whose disk is not checked watches the folder
-now there and compares its tree whole, the batch's own mount check failing the attempt where the mount changed. State: in round
-0.55.9 (P1's row): its spec's §14, built as the round's Task 9 (50c7baa..1ef4a0b, reviewed and fixed; its VM tests run in Task 21). Behind it: chief's decision 2026-12-07 on Q41 (a); a backup that
-stops without a word goes against the goal.
-
 ## Questions waiting for the user
 
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
@@ -492,6 +444,14 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- P19, design R's hard-link records on a mergerfs pool that answers a cross-disk link with a symlink (checked in the test VM
+  on mergerfs 2.42.0, 2026-11-23; its upstream report, Q26, dropped at the user's word 2026-12-08): released in 0.55.9 (2026-12-09,
+  main 0a4281d) as that round's Tasks 19 (the job vault's wait for a symlink mode, 063f89d) and 20 (one WARNING for a move between
+  a pool's disks, 303f36a); what it leaves is the known limitation "A symlink mode set on a vault's pool during a backup breaks the
+  pool" (Q50 (a)). Its full row is in this file at d7ab3a8. Closed late (2026-12-15): the row was not moved at the release.
+- P21, a monitored folder that is itself a mount point goes blind after its disk is mounted again (Q41 (a), chief's decision
+  2026-12-07): released in 0.55.9 (2026-12-09, main 0a4281d) as that round's Task 9 (50c7baa..1ef4a0b, its VM tests run in Task
+  21). Its full row is in this file at d7ab3a8. Closed late (2026-12-15), as P19.
 - Q89, Q90, Q94, Q96, Q99, Q100, Q101, Q103, Q104, Q105 and Q106 (the round after 0.56), chief's decisions, Tue 2026-12-15 (after
   09:42 PST), each its recommended option (not the user's words; the user may reverse each; a limitation's Approved field says
   "chief's decision, 2026-12-15"; each question and its undo words are in `specs/2026-12-15-r0561-design.md`): Q89 (a), T-A refuses
