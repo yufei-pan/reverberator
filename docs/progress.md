@@ -203,9 +203,9 @@ cut tree renamed once through the pool, then removed on each disk, 35dad8c; its 
 2.42.0 moves both parts wherever its rename keeps no paths, a pool the job vault's wait already keeps the scan off) and 21 (the
 docs-only sections: two entries closed as not issues, a daemon not run as root a known limitation, Q68 (a), 10a1dd9; its review found
 the way out's order wrong and a step unrun, fixed in be579f4) done, each reviewed: approved. Task 22 (a mergerfs reproducer) done in
-the test VM (2026-12-14): a script using mergerfs alone aborts 2.42.0; its upstream report drafted, Q84 below. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: minor fixes only, its items deferred to the final review (Q81 below from its review). Task 24 (the VM session, 2026-12-13 23:00 to 12-14 00:20 PST) done: every step run on 0.55.9 and the branch, no skip; its tests' own premises (the oracle on NTFS-held entries above all) go to a fix round; Q73's limitation not needed (the cut with an outside look made no abort on 0.55.9 either); its findings Q82 and Q83 below. Task 25 (the version 0.56, b21faf4; Q75 (a)'s and Q77 (a)'s entries and the §10 repairs' entry closed, f80778e) done, reviewed: approved. All 25 tasks are built and reviewed (Tasks 22 and 24 run and triaged); the VM re-run of Task 24's fixed tests leaves three red on purpose, for the final review (an NTFS link's text with a backslash; an older version's top-folder record missing on a pool disk's part after the way out; the cut window). The final whole-branch review is done (2026-12-14, on a frozen copy at 8361724, with 68 second opinions (the code and the tests, sliced) and one more; another stopped at its plan's limit): ready to merge with fixes, no Critical finding; one Important, every batch looks at each mount inside the monitored tree before the skip list once the host has any mergerfs mount, so a hung inner mount would hold the job with no line (verified by reading); the rest minor, and a triage of every earlier minor item; the three tests the VM left red (R1 to R3) deferred to the round after 0.56, with entries. The second opinions were merged and verified, and the one fix wave on top of Task 26 is done (2026-12-14 to 12-15, 21b8085..f724819: code and tests in two parts, docs in two; it carries the rulings recorded in the ledger: Task 17's step 5 out, Task 20's cache forget out, the restore's two fixes, F1's skip list before any look). Its re-review, with 43 second opinions: ready for the release gates in the test VM, docs fixes before the merge; no design check due before the gates (one is due before any further code round on the first-look part, whose root is Q79's option (b)); its clauses in approved entries are Q86 below. Before go-live it asked one check, done read-only (2026-12-15): no job's monitored tree holds a mergerfs pool, and each live vault reads on 0.56 with no refusal. Then (2026-12-15): residual passes on what each re-review found (A3 with B3, A4, a wording pass, a micro-pass that said less, and a last pass), each re-read with second opinions, the findings by then wording only bar one more state of the first-look part (written under Q85, no code round: the step back's rule); the release gates in the test VM on 2c0343b (the whole suite as root, the pool-cut sweep 0 wrong in every shape, the XFS, crash and power-loss runs; one test's premise stale since the 0.54 reader went, fixed; the eleven reds R1 to R3 deferred with entries; a probe of held top-level folders did not reach Q86 (3)'s state, whose clause stays, narrowed to the one route that reaches it, and marked) and the whole suite again on the final head 048efef: PASSED. The round is BUILT AND GATED; its record: `docs/progress/r0560.md`. Then a final scoped check of the last pass, the record and these rows (docs fixes only). Next: chief's decisions on Q81, Q83, Q85 and Q86 (they hold only the marks in the docs), then the roll-out, Q87 below, the user's. Q75, Q77 and Q80 decided by chief (2026-12-13:
+the test VM (2026-12-14): a script using mergerfs alone aborts 2.42.0; its upstream report drafted, Q84 below. Task 23 (multiCMD 1.80, Q80 (a), f377074) done, reviewed: minor fixes only, its items deferred to the final review (Q81 below from its review). Task 24 (the VM session, 2026-12-13 23:00 to 12-14 00:20 PST) done: every step run on 0.55.9 and the branch, no skip; its tests' own premises (the oracle on NTFS-held entries above all) go to a fix round; Q73's limitation not needed (the cut with an outside look made no abort on 0.55.9 either); its findings Q82 and Q83 (both Closed). Task 25 (the version 0.56, b21faf4; Q75 (a)'s and Q77 (a)'s entries and the §10 repairs' entry closed, f80778e) done, reviewed: approved. All 25 tasks are built and reviewed (Tasks 22 and 24 run and triaged); the VM re-run of Task 24's fixed tests leaves three red on purpose, for the final review (an NTFS link's text with a backslash; an older version's top-folder record missing on a pool disk's part after the way out; the cut window). The final whole-branch review is done (2026-12-14, on a frozen copy at 8361724, with 68 second opinions (the code and the tests, sliced) and one more; another stopped at its plan's limit): ready to merge with fixes, no Critical finding; one Important, every batch looks at each mount inside the monitored tree before the skip list once the host has any mergerfs mount, so a hung inner mount would hold the job with no line (verified by reading); the rest minor, and a triage of every earlier minor item; the three tests the VM left red (R1 to R3) deferred to the round after 0.56, with entries. The second opinions were merged and verified, and the one fix wave on top of Task 26 is done (2026-12-14 to 12-15, 21b8085..f724819: code and tests in two parts, docs in two; it carries the rulings recorded in the ledger: Task 17's step 5 out, Task 20's cache forget out, the restore's two fixes, F1's skip list before any look). Its re-review, with 43 second opinions: ready for the release gates in the test VM, docs fixes before the merge; no design check due before the gates (one is due before any further code round on the first-look part, whose root is Q79's option (b)); its clauses in approved entries are Q86 (Closed). Before go-live it asked one check, done read-only (2026-12-15): no job's monitored tree holds a mergerfs pool, and each live vault reads on 0.56 with no refusal. Then (2026-12-15): residual passes on what each re-review found (A3 with B3, A4, a wording pass, a micro-pass that said less, and a last pass), each re-read with second opinions, the findings by then wording only bar one more state of the first-look part (written under Q85, no code round: the step back's rule); the release gates in the test VM on 2c0343b (the whole suite as root, the pool-cut sweep 0 wrong in every shape, the XFS, crash and power-loss runs; one test's premise stale since the 0.54 reader went, fixed; the eleven reds R1 to R3 deferred with entries; a probe of held top-level folders did not reach Q86 (3)'s state, whose clause stays, narrowed to the one route that reaches it, and marked) and the whole suite again on the final head 048efef: PASSED. The round is BUILT AND GATED; its record: `docs/progress/r0560.md`. Then a final scoped check of the last pass, the record and these rows (docs fixes only). Q83, Q85, Q86 and Q88 are decided by chief (2026-12-15: Closed; their marks written); Q81 is the user's. Next, by chief's order of work (2026-12-15): the release gates once more in the test VM on the final code (bd36835; no .py file changed after 048efef) with multiCMD 1.83, the newest release, which the roll-out then installs, their first step a return from 0.56 to 0.55.9 on one vault; beside them, the design of the round after 0.56 (its spec, a design check of the refusal part, the spec check; no build before 0.56 is live), which also takes the probe of Q86 (3)'s cut route; then the roll-out, Q87 below, the user's. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
-approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85 below for chief) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
+approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
 
 **P2. Remove the 0.54 reader, prune and conversion code.** Source: `specs/2026-11-04-round19-vault-r-design.md` sections
@@ -411,22 +411,17 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 - Round 0.55.9's questions (Q41 to Q63) are all answered or decided (Closed).
 - The round after 0.55.9 (P1, P2): its spec's questions, written out at length in its "Questions for the user". Q64 to Q70 and Q72
   to Q74 are answered or decided (2026-12-09: Closed); Q75 and Q77 decided by chief (2026-12-13: Closed); Q76 and Q79 answered by the
-  user (2026-12-14: Closed). No vault of the user's is on a pool or NTFS.
+  user (2026-12-14: Closed); Q83, Q85, Q86 and Q88 decided by chief (2026-12-15: Closed). No vault of the user's is on a pool or NTFS.
 - **Q81. multiCMD 1.80 starts every command through an extra Python interpreter before Python 3.11** (round 0.56's Task 23 review,
   2026-12-13, read from multiCMD 1.80's source, not run): to put a command in its own process group on a Python without Popen's
   `process_group` (3.11+), 1.80 runs `[sys.executable, '-I', '-S', '-c', <join a group, then exec>, ...]`, so on Python 3.9 or 3.10
   every `cp`, `rm` or `df` the daemon runs pays an interpreter start (several milliseconds; not measured), the slowdown the user ruled
   out for short commands ("2ms to 100ms for short commands is not acceptable", 2026-12-09). The live service and the tests run Python
-  3.13, where nothing changes; pyproject.toml said `requires-python = ">=3.9"`; the fix wave built (a), `">=3.11"`, marked pending chief's decision in docs/deps.md and the lessons. (a) Recommended: raise `requires-python` to ">=3.11"
+  3.13, where nothing changes; pyproject.toml said `requires-python = ">=3.9"`; the fix wave built (a), `">=3.11"`, marked pending the user's answer in docs/deps.md and the lessons (with the user since
+  2026-12-15: it drops 3.9 and 3.10 from a public tool; chief recommends (a) too). (a) Recommended: raise `requires-python` to ">=3.11"
   (an API change, with its lessons entry; no supported setup is slowed). (b) A known limitation and a README line for Python 3.9 and
   3.10. (c) The final review's third route: multiCMD, our own tool, joins the group with `start_new_session` before 3.11 in place of the interpreter (a change in its own repo, not checked against its source). Narrows nothing the user asked for on 3.11+; on 3.9/3.10 (b) would go against their
   condition. Holds only its marks.
-- **Q83. A daemon not run as root also sticks on a monitored folder without owner write (0555)** (round 0.56's VM session,
-  2026-12-14, run on 0.55.9 and the branch alike): its first batches commit, then every change under that folder fails (a rename into the
-  older version refused) until one attempt as root. It widens the known limitation "A daemon not run as root cannot search its own vault
-  copy of a folder of mode 0644 or 000" (chief's decision on Q68 (a), 2026-12-09). (a) Recommended: one clause in that entry and its
-  README line (the way out: one attempt as root), chief's decision. (b) A design round for a daemon not run as root (Q68's undo words).
-  Holds only its marks (README line 73 and the Q68 entry).
 - **Q84. Post a report of a mergerfs 2.42.0 abort upstream** (round 0.56's Task 22, run in the test VM, 2026-12-14). A script that uses
   mergerfs alone (fill a folder through the pool and look at its entries, rename it away on each disk behind the pool, rename another
   folder through the pool onto the name) aborts mergerfs within seconds when a few copies run side by side, and now and then with one:
@@ -438,52 +433,21 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   `.superpowers/sdd/2026-12-12-r0560/t22/mergerfs-upstream-report-draft.md`). (a) Recommended: the user posts it from their own account
   when they like, the leak as its own section, as drafted; just before, the agent checks mergerfs's tracker and any release after
   2.42.0 for the assertion texts, and runs the script once on 2.41.1 in the test VM, so the report can say whether 2.42.0 brought it
-  (the auto-mode check refused unpacking that package in the test VM on 2026-12-14, so it runs only on the user's word: a pick of (a) is that OK). (b) Two issues, the leak on its own. (c) Not now, the draft
+  (the auto-mode check refused unpacking that package in the test VM on 2026-12-14, so it runs only on the user's word: a pick of (a) is that OK). Chief
+  checked upstream on 2026-12-15 (bug words only): 2.42.0 is still the newest release, master of 2026-12-08 still holds the three
+  assertions, four tracker searches found nothing; the bug template asks for a reproduction with standard tools and one branch where
+  possible, so the agent weighs a shorter script before the user posts. (b) Two issues, the leak on its own. (c) Not now, the draft
   kept. Posting anything outside is the user's word. Holds nothing.
-- **Q85. Two more states that stay under Q79 (a), for the approved first-look entry** (round 0.56's Task 26 and its review, 2026-12-14;
-  read from the code, not run). The user's Q79 (a) said "The approved entry names the states that stay" and named one: everything on the
-  disk out (the vault reads as new, a new first version, then a stop once the disk is back). The build's review found two more: (1) an
-  older version's folder hidden while a prune runs (Keep N or a size limit reached meanwhile): once the disk is back every attempt stops on
-  the gap line (the fix wave gives it a way out: move the versions below the gap out, keeping them), and meanwhile `history` shows that
-  version without the files it shared with the pruned one; (2) only the `current_version` link (or the staging folder, or the
-  inner-mounts file, or entries a person put in the job vault that are no version folder or change list, found at the wording pass's
-  re-read) showing on a listed disk: the vault reads as new, a second database is made on a listed disk, and two V0 folders stop
-  every attempt once the disk is back until a person moves one. No version is lost in either (the hidden versions are on the disk that is
-  out). (a) Recommended: name both in the entry's "What stays", under the user's Q79 (a), chief's decision; the fix wave writes them
-  marked "pending chief's decision (Q85)". (b) A third condition in code for (2) (it reopens the part the step back closed; the root,
-  a record of the pool's disks across boots, is the user's option (b) of Q79, not picked). Narrows nothing the user asked for. Holds only
-  the marks.
-- **Q86. Clauses the round wrote into approved limitation entries, marked "pending chief's decision" beyond Q83 and Q85** (round
-  0.56's fix wave and its re-review, 2026-12-15; each read from the code, not run unless said). (1) In the Q68 entry: under a daemon not
-  run as root, a refused attribute's retry on a copy without owner write sets nothing and clears the mark, with no line (the final
-  review's t17 K2; written beside Q83's clause, marked Q83 though Q83 does not ask it). (2) In the Q65 (a) and Q67 (b) entries, off a
-  pool with ntfs3's windows_names on: a held reserved name moved to an accepted name leaves the newest version holding both names until
-  a backup with the option off records the source's delete. (3) In the entry "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to
-  a name the rules accept" (its off-a-pool clause): an undo that is refused too leaves the version
-  before without that folder until the name can be written: reasoned from the code for one route (the final check, 2026-12-15): a cut
-  attempt left the held name's parent real in the version before while the name could still be written (windows_names off), and the
-  option was turned on before the next attempt, which carries the cut tree on; a fresh attempt writes the name first and is refused
-  there (the release gates' probe, of held top-level folders, saw that at the hand-over's link; raw ntfs3 lets a rename out of the
-  name go and refuses one onto it). The clause stays, narrowed to that route and marked. (4) Two narrowings part B marked on its own reading: the hard-link
-  entry's and the Q50 entry's pool clauses taken out, as the wait of Q64 (a) (the user's answer) replaced them (the re-review: no OK
-  needed to drop a limit the code no longer has). (5) The first-look entry's sentence on an inner pool (Q72 (a)'s wait, the user's
-  answer, and what a first look misses). (6) In the extended-attributes entry, written at the round's design ("the main session's reading"):
-  a FIFO, a socket and a device node get the files' mark and one retry, and the files' limit with it; the user's Q69 (a) named files. (a) Recommended: (1), (2), (5) and (6) stand as written, chief's decision, each a narrow state of
-  an approved limit; (3) stands as reasoned, a probe of its cut route in the round after 0.56; (4) needs no mark (the marks come out). (b) Any of them
-  becomes its own question for the user. Narrows nothing the user asked for. Holds only the marks.
 - **Q87. Roll out 0.56** (P1 and P2; branch `r0560`, built and gated, 2026-12-15; its record `docs/progress/r0560.md`). (a) Recommended,
-  once chief has decided Q81, Q83, Q85 and Q86 and their marks are written: merge `r0560` into main (a fast-forward), back up the rule
-  file, install multiCMD 1.80 in the live service's environment (the new floor; it holds 1.51), restart the live backup service by the
+  once the gates are green on the final code (chief's order of work, 2026-12-15; chief offers the user "now, on the first gate run"
+  too): merge `r0560` into main (a fast-forward), back up the rule file, install multiCMD 1.83 in the live service's environment (the
+  release the gates run with; the floor is 1.80; it holds 1.51), restart the live backup service by the
   runbook and check its health, then the push on chief's OK after the scrub. Checked read-only before it: no job's monitored tree holds
   a mergerfs pool, and each live vault reads on 0.56 with no refusal; none of the user's vaults is on a pool or NTFS, where most of the
-  round's new behaviour lives. (b) Not yet. Restarting the live service is the user's word (their allow rule covers a roll-out they
+  round's new behaviour lives. The way back (read from the code; the gates' first step runs it): check out 0a4281d in the live
+  checkout, put multiCMD 1.51 back in its environment, restart by the runbook; 0.55.9 reads the versions 0.56 committed (the same
+  database schema; 0.56 writes no key, state file or staging name it does not know) and copies once more a file 0.56 marked. (b) Not yet. Restarting the live service is the user's word (their allow rule covers a roll-out they
   answered). Holds the roll-out only.
-- **Q88. The question behind your Q79 (a) pick called a kept change list small** (round 0.56's Task 26 review, 2026-12-14; read from the code). The question called a
-  change list the scan keeps when its folder does not show "a small file a cut prune can leave behind" (the main session's words, not in
-  the option you picked). It is that version's whole change list, one row per entry the version changed (V0's: one per entry of the
-  tree), kept for good; only on a mergerfs pool, one per prune cut between its folder's removal and its list's. No vault of yours is on
-  a pool. (a) Recommended: keep it as built; the approved entry calls it that version's change list. (b) A design check of the
-  first-look part (its root is Q79's option (b), a record of the pool's disks across boots), before any code. Holds nothing.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -515,6 +479,23 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- Q83, Q85, Q86 and Q88 (round 0.56), chief's decisions, Tue 2026-12-15 04:17 PST, each its recommended option (not the user's words;
+  the user may reverse each; a limitation's Approved field says "chief's decision, 2026-12-15"; the questions' full text is in this
+  file at bd36835):
+  - Q83 (a): the 0555 clause in the Q68 entry and its README line stand. Undo words: "make a daemon not run as root handle a folder
+    without owner write".
+  - Q85 (a): both states stand under the first-look entry's "What stays", under the user's Q79 (a). Undo words: "add a third
+    condition for a pool vault that shows only its link or a hand-made entry".
+  - Q86: (1) the retry without owner write stands ("write a line when a refused attribute's retry sets nothing under a daemon not
+    run as root"); (2) a held reserved name's move to a name the vault takes, both names kept, stands ("drop the old name when a held
+    reserved name moves to a name the vault takes"); (3) the refused undo's clause stands, narrowed to its cut route, the probe of
+    that route a part of the round after 0.56 ("probe and fix the refused undo's cut route before 0.56 rolls out"); (4) and (5) the
+    marks came out, no limitation added ("show me the removed pool clauses and the inner-pool sentence"); (6) the FIFO, socket and
+    device clause stands, and as it extends the user's Q69 (a) its Approved field says chief's decision ("treat a FIFO, a socket and a
+    device node's refused attributes apart from files'"). The quoted words undo each.
+  - Q88 (a): the kept change list as built. Chief read the dialog the user answered on 2026-12-14: it did not hold the words "small
+    file" (its option said "the scan keeps a change list whose folder does not show"), so their pick did not rest on them; chief
+    tells them the list's real size. Undo words: "run a design check of the first-look part before any more code there".
 - Q82, on a vault on NTFS every full comparison makes a version for every file (round 0.56's VM session, 2026-12-14; the full question in
   this file at ad102d6): (a), deferred to the round after 0.56, the main session's call, 2026-12-14: a deferral needs no asking (RULES,
   "Deferrals don't need asking"), and the fix is planned for the next round; its deferred entry and README line are written in round

@@ -331,7 +331,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   pool clauses are taken out of this entry in round 0.56 (part B's own reading of the wait of Q64 (a), the user's answer,
   2026-12-09 (through chief), "The job waits (recommended)": the job waits on such a pool unless `ignorepponrename` is true
   (README line 62), and one set so during a backup is "A vault's pool set to keep paths during a backup can fail the attempt or
-  break the pool"): their removal is pending chief's decision (Q86), 2026-12-15.
+  break the pool").
 
 ### A clock set back after a read was stamped
 
@@ -648,7 +648,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   retry, then the file is left with whatever attributes the vault did take, and the mark advances. One caveat you already
   accepted for folders: if the failed copy also left the mode or owner wrong, the file is still copied again at each
   comparison." (reversed by "no retry for files"); a FIFO, a socket or a device node as a file: the main session's reading of
-  "the same for files" (round 0.56's design, Calls to confirm 18), pending chief's decision (Q86). The retry within 10 s after the change, two more
+  "the same for files" (round 0.56's design, Calls to confirm 18): chief's decision, 2026-12-15 (Q86 (6)), as it extends the
+  user's answer, reversed by "treat a FIFO, a socket and a device node's refused attributes apart from files'". The retry within 10 s after the change, two more
   versions once: chief's decision, 2026-12-13 (Q77 (a)), reversed by "add a retried-and-refused row value so a refused
   attribute is tried only once".
 
@@ -1086,7 +1087,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Q65's three cases, a name of a class NTFS refuses with windows_names whose write fails the attempt where the class rule
   does not reach: chief's decision, 2026-12-09 (Q65 (a)), reversed by "read ntfs3's windows_names option on a pool".
   The state of a held reserved name's move to a name the vault takes, with the option on, keeping both names in the newest
-  version: pending chief's decision (Q86), 2026-12-15.
+  version: chief's decision, 2026-12-15 (Q86 (2)), reversed by "drop the old name when a held reserved name moves to a name the vault
+  takes".
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation
   entries").
 
@@ -1299,8 +1301,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the body above).
   The main session's calls in the body above, and the rest of round 0.55.9's clauses but C-ah's (above): chief's decision,
   2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
-  The undo of a folder's rename refused too, leaving the version before without that folder: pending chief's decision (Q86),
-  2026-12-15.
+  The undo of a folder's rename refused too, leaving the version before without that folder, on the one
+  route its body names: chief's decision, 2026-12-15 (Q86 (3)); the round after 0.56 probes that route; reversed by "probe and fix
+  the refused undo's cut route before 0.56 rolls out".
 
 ### A held name moved to a name the rules refuse is in the newest version under neither name
 
@@ -1334,9 +1337,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   call through the pool, not the daemon's replay; under pfrd, the default since mergerfs 2.41.0, reasoned, not run). Off a pool, a held name of a
   class NTFS reserves on a vault mounted with windows_names is another case: its move to another such name is not recorded
   while the option is on, its move to a name the vault takes records the target and keeps the source, so the newest version
-  holds both names until a backup with the option off records the source's delete (pending chief's decision (Q86); reasoned from the code, not run; Q65's
+  holds both names until a backup with the option off records the source's delete (chief's decision, 2026-12-15 (Q86 (2)); reasoned from the code, not run; Q65's
   case (iii) keeps a held name's delete in the newest version the same way, but names no move to a name the vault takes:
-  pending chief's decision (Q86)), and a move to another such name recorded with the option off gives the newest version the
+  chief's decision, 2026-12-15 (Q86 (2))), and a move to another such name recorded with the option off gives the newest version the
   new name, held again (Q65's case (iii) in "A name the vault's filesystem can't hold is left out").
 - **Why:** C-ah took the held name out of the name rule for a delete and a move's source, and left the target to the rules
   as for any new name, so `renamed_in_place()` still takes a refused target out of the rename (the check's pass 1 counts
@@ -1981,11 +1984,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** chief's decision, 2026-12-07 (Q51 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
   The sentence on a pool mounted inside the monitored folder (its wait, and this limit for it): round 0.56's call under Q72 (a), the
-  user's answer, 2026-12-09 (through chief), "The whole job waits (recommended)", pending chief's decision (Q86), 2026-12-15.
+  user's answer, 2026-12-09 (through chief), "The whole job waits (recommended)".
   Q79 (a): the user's answer, 2026-12-14, "Two more conditions (Recommended)" (the change list kept on a pool, the refusal of change
   lists with no version folder and no database, and the states that stay). The second and third states under What stays (a prune
-  while an older version's folder is hidden, and only the link, staging or the inner mounts' file showing): pending chief's
-  decision (Q85), 2026-12-14.
+  while an older version's folder is hidden, and only the link, staging or the inner mounts' file showing): chief's decision,
+  2026-12-15 (Q85 (a)), reversed by "add a third condition for a pool vault that shows only its link or a hand-made entry".
 
 ### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
 
@@ -2050,8 +2053,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Narrowed to a pool set to keep paths during a backup, with the copies, the WARNING and the record's failure it then
   meets (from "A copy made where the vault refused a hard link" and the deferred entry "A record across a pool's disks
   under a create policy that keeps paths fails every attempt", closed by the wait): the wait is Q64 (a), the user's answer,
-  2026-12-09 (through chief), "The job waits (recommended)"; the narrowing of the text is round 0.56's call, pending chief's
-  decision (Q86), 2026-12-15.
+  2026-12-09 (through chief), "The job waits (recommended)"; the narrowing of the text is round 0.56's call.
 
 ### A folder deleted and made again beside a run of failed opens is taken as there
 
@@ -2229,7 +2231,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the unreadable files out of the size count silently.
 - **Revisit when:** reverberator is to run as a user other than root.
 - **Approved:** chief's decision, 2026-12-09 (Q68 (a)), reversed by "a design round for a daemon not run as root".
-  The 0555 folder: pending chief's decision (Q83), 2026-12-14. The retry without owner write: pending chief's decision (Q86), 2026-12-15.
+  The 0555 folder: chief's decision, 2026-12-15 (Q83 (a)), reversed by "make a daemon not run as root handle a folder without owner
+  write". The retry without owner write: chief's decision, 2026-12-15 (Q86 (1)), reversed by "write a line when a refused attribute's
+  retry sets nothing under a daemon not run as root".
 
 ### multiCMD looks at a running command about 600 times a second in its first seconds
 
