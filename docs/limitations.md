@@ -2244,13 +2244,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   below, with no line and no retry, and a restore gives the entry back without it; every release so far does this. Other
   refusals are loud (the last sentence). Two routes drop it so. A file copied
   whole (a create or a modify, and every changed file with Only Sync Attributes off) loses it for any error: the copies run
-  `cp -a`, which by its manual tries to keep extended attributes but ignores any failure to do that and prints no diagnostic
+  `cp -af` (its `-a` rule), which by its manual tries to keep extended attributes but ignores any failure to do that and prints no diagnostic
   (coreutils 9.7's manual, read, not run). A folder, or a file whose attributes alone are synced, loses it when the monitored
   entry answers its get, or the vault its set or a removal, with EPERM, ENOTSUP, ENODATA, EINVAL or EACCES (CPython's
   `shutil.copystat()` passes over those of a get and a set, and `drop_xattrs_missing_from()` those of a removal). Loud, today
   and after: a listing refused with an errno its caller does not pass over (EPERM and EACCES among them, on every listing) and
   any other error of a set (ENOSPC, EDQUOT, EIO) log an ERROR line and mark the entry for one retry ("A folder whose extended
-  attributes alone fail to copy keeps the wrong ones"); an owner, a mode or a time that cannot be kept is reported too, and so is
+  attributes alone fail to copy keeps the wrong ones"), except that where a folder is recorded into the version before
+  (`TreeWriter.copy_folder_meta_onto()`) a vault that refuses the listing fails the attempt instead, loudly, as on 0.55.9; an owner, a mode or a time that cannot be kept is reported too, and so is
   an ACL that cp itself cannot keep (the WARNING `Copied <file> to <copy> without all of its metadata: <cp's line>`, or the ERROR
   line), but an ACL is an extended attribute, and one that an attribute sync meets with one of the five errnos above is left out
   silently like any other.
