@@ -261,7 +261,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the estimate looked (then the estimate misses its whole size, where for a file it charged it misses only the growth),
   when that delete removes nothing there (one the length rule keeps, or one whose place holds another kind), when it is
   the second of two new files that match one removed file, or when its link, a look or the read of it fails: on a vault
-  that refuses hard links, or a pool that answers EXDEV between its disks, every such file. The forward links (symlinks)
+  that refuses hard links, or a pool that answers EXDEV between its disks (from round 0.56 only one set to keep paths during a backup, after
+  the job vault's wait), every such file. The forward links (symlinks)
   a batch makes are in no size record, so neither `status` nor the limit sees their bytes: about 4 KiB each on f2fs, so
   one file changed in a folder of 5,000 entries took 20.6 MB of disk while the records rose 4 KiB, until that version is
   pruned. A hard link of the no-copy move adds a name, no inode or data block. With an inode limit, the estimate leaves
@@ -277,7 +278,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   never made, the harm that move removes; an estimate too low only exceeds the limit until the next prune.
 - **Revisit when:** a job sits at its limit and its batches touch thousands of folders, or a vault's disk fills ahead of
   its limit. Also when such files are copied after all often: a vault that refuses hard links, or a pool that answers
-  EXDEV.
+  EXDEV (one set to keep paths during a backup).
 - **Approved:** 2026-10-26, "Known limitation (Recommended)"; 2026-11-05, "Extend the entry (Recommended)"; 2026-11-06,
   "Change the text (Recommended)", for the measured overshoot of the folders; 2026-11-06, "Correct the text
   (Recommended)", for the links' bytes; 2026-11-13, "Widen the entry (Recommended)", for the moved files the replay
@@ -327,9 +328,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** 2026-11-09, the user's choice "Known limitation (Recommended)", then "Widen the entry (Recommended)"
   for the second way; 2026-11-13, "Widen the entry (Recommended)"; 2026-11-24, chief's decision, widening it to moves
   between the disks of a path-preserving pool, on the user's words "Support pools with a limitation" (2026-11-04). Those
-  pool clauses went with Q64 (a), the user's answer, 2026-12-09 (through chief), "The job waits (recommended)": the job
-  waits on such a pool unless `ignorepponrename` is true (README line 63), and one set so during a backup is "A vault's
-  pool set to keep paths during a backup can fail the attempt or break the pool".
+  pool clauses went with the wait of Q64 (a), the user's answer, 2026-12-09 (through chief), "The job waits (recommended)":
+  the job waits on such a pool unless `ignorepponrename` is true (README line 62), and one set so during a backup is "A vault's
+  pool set to keep paths during a backup can fail the attempt or break the pool". Taking the clauses out of this entry is round
+  0.56's call, pending chief's decision, and chief's decision once given.
 
 ### A clock set back after a read was stamped
 
@@ -360,14 +362,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   watch fails at the limit (the inotify watch limit, or the kernel short of memory, while that holds) is listed whole at each
   backup and the others are not looked at, so their files wait for the next full comparison; one whose watch is refused for
   good (as an LSM's refusal does; run in the tests with the refusal stood in) is listed whole and tried at its backup, the next
-  backup going on after it, so each backup lists and tries one such folder at most. The watcher reads no events while it lists
-  one, so on a very large folder (hundreds of thousands of entries, or over NFS) the kernel's event queue can
+  backup going on after it, so each backup lists and tries one such folder at most (so a folder refused for good ahead of an
+  unwatched one can delay its walk by up to as many backups as folders are refused). The watcher reads no events while a take runs
+  (every readable top before the refused one is listed and walked in one call), so on a very large folder (hundreds of thousands of entries, or over NFS) the kernel's event queue can
   overflow, which brings a full comparison. Nothing is lost while the path can be read again; a path unreadable for good (a
   file under a folder a daemon not running as root cannot search, a folder on a FUSE or NFS mount that refuses root) holds
   the matched time for good, and what a backup could not read under it is not added to the versions (the vault keeps what it
   holds of it), each named by an UNREADABLE line (the file's, or that of the folder that could not be listed).
 - **Why:** the matched time claims the whole tree; a time per subtree would add parts for a cost-only case. An unwatched
-  folder is looked at again at each backup (up to the first one whose watch fails at the limit, as above), not on a timer of the watcher's own, which would cost 1,440 looks a day (at
+  folder is looked at again at each backup (up to the first one whose watch fails, at the limit or for good, as above), not on a timer of the watcher's own, which would cost 1,440 looks a day (at
   60 s) for each folder unreadable for good on a tree that changes nothing; the look at each backup costs nothing on an
   idle tree while no Full Comparison Interval is set (with one, each interval's full comparison looks too).
 - **Revisit when:** a mount stays away for long; files missing from versions are traced to a folder left unwatched.
@@ -618,7 +621,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   own attributes not copied), the versions keep its xattrs as they were, so a restore gives them back that way, and the
   traceback or the WARNING is logged at each copy. Where the vault refuses such an attribute every time and that one
   retry comes within 10 s after the entry's last change (a restart's or a job retry's full comparison, an overflow's
-  scan, a scans escalation, or a batch whose scope covers the entry), the next full comparison, however much later it
+  scan, a scans escalation, or a batch whose scope covers the entry), the next comparison that reads the entry's attributes (a
+  full comparison, or a scan of a folder holding the entry), however much later it
   comes, reads the entry again by its attributes (unless another version commits in between), marks it again, and the
   one after retries it: two more versions that change nothing but their lines, once (under Keep N Versions each pushes
   an old version out). A failed copy that also leaves the entry's mode, owner or mtime unlike
@@ -823,8 +827,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A symlink the vault can't hold is left out
 
 - **Kind:** known limitation.
-- **What the operator sees:** a symlink in the monitored tree whose text the vault cannot hold, as below, is in no version.
-  Each backup that meets one logs its NOT BACKED UP line once, which alerts, and the rest of the batch is backed up; a batch
+- **What the operator sees:** a symlink in the monitored tree whose text the vault cannot hold, as below, is left out of the version written (a version
+  that held such a link keeps it). Each backup that meets one logs its NOT BACKED UP line once, which alerts, and the rest of the batch is backed up; a batch
   or full comparison that meets only such entries makes no version.
   - A symlink whose text is longer than the vault's filesystem takes: on an XFS vault, a link text of 1,024 bytes and up
     (ext4 and f2fs take up to 4,095), with `reverberator job <name> NOT BACKED UP: <path>: a symlink whose text or path
@@ -849,7 +853,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
     run; the failure's own text names the entry). While the vault may be incomplete (a disk of its pool missing, failed or
     out of its list), a folder restore with any of these failures keeps its marker and a private target instead, whatever
-    it failed, and offers a run again (README line 126). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
+    it failed, and offers a run again (README line 130). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
     user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
     stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
     below, not a restore onto them).
@@ -868,7 +872,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### A path the vault can't hold is left out
 
 - **Kind:** known limitation.
-- **What the operator sees:** an entry whose path in the vault Linux would refuse, as below, is in no version. Each backup
+- **What the operator sees:** an entry whose path in the vault Linux would refuse, as below, is left out of the version written (a version that held it
+  keeps it). Each backup
   that meets one logs its NOT BACKED UP line once, which alerts, and the rest of the batch is backed up; a batch or full
   comparison that meets only such entries makes no version.
   - Any entry whose path in the vault would pass Linux's 4,095 bytes (4,096 with its terminating NUL), whatever the
@@ -1091,7 +1096,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     the pool's limit like any name, backed up within it and left out by it past it. ntfs3 and ntfs-3g refused such a name in
     the test VM (2026-12-08), and the mount table names an ntfs-3g mount of a block device (a loop device for an image)
     fuseblk (run in the test VM, 2026-12-09); one mounted straight on an image file it names `fuse` (run in the test VM,
-    2026-12-13), which the rule does not count, so such a disk is one of another type, below; fuseblk is the type a FUSE
+    2026-12-13), which the rule does not count, so such a disk is one of another type, below (this one is measured, as none of the others below is); fuseblk is the type a FUSE
     mount from a block device shows when it sets no subtype, not only ntfs-3g's, so a fuseblk disk of another filesystem
     counts too, whatever it holds (reasoned from the kernel's naming of such mounts, not run; a FUSE block mount that sets a
     subtype may show as `fuseblk.<subtype>`, which the rule does not count: from memory of the kernel's `show_type()`, not
@@ -1182,7 +1187,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     unchecked, `Vault copy at <path> does not match its record, copying again`, at error level, before its NOT BACKED UP
     line. Its own changes fail nothing, but a write that makes such a name anew where mergerfs puts it on the shorter disk
     (its folder made real in a version for a sibling's change, its entries made again there; under a create policy that
-    keeps paths, set so during a backup (else the job waits first: "A vault's pool set to keep paths during a backup can
+    keeps paths with `ignorepponrename` not true, set so during a backup (else the job waits first: "A vault's pool set to keep paths during a backup can
     fail the attempt or break the pool"), also a link or rename of it into a folder that disk lacks, which answers EXDEV and
     is copied) fails the attempt, as before 0.55.9, and as every attempt's start comparison meets that change again, each
     attempt fails where the create policy puts the name on that disk again (pfrd, the default since mergerfs 2.41.0, picks a disk at random,
@@ -1193,7 +1198,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     of 60-byte names, which reports 60, a look, a link, a rename and an unlink of that name within its folder all reached
     the ext4 disk and worked, under pfrd and epmfs.
   - On a vault on a mergerfs pool that has, or gains, a disk of a type that cannot store a name whose bytes are not UTF-8
-    (ntfs3, or ntfs-3g), a monitored name of such bytes that a version already holds (backed up before 0.55.9, or while the
+    (ntfs3, or fuseblk: ntfs-3g on a block device; one on an image file shows `fuse` and is not counted), a monitored name of such bytes that a version already holds (backed up before 0.55.9, or while the
     pool had no such disk, onto a disk that keeps a name's bytes as they are) stays in the vault as it is: the rule leaves
     its changes out (above), with its line at each backup that meets it. But the vault writes that name anew where the
     create policy puts it: the forward link each backup's hand-over makes in the version it hands over, for every top-level
@@ -1206,7 +1211,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     pool, on a pool) cannot store that name or a link's text holding it; for a name a version holds from before,
     docs/limitations.md, "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its
     delete and its move to a name the rules accept", gives the way out` (this entry), where `<entry>` is the name's path
-    below its version (the staged path below the job vault for a folder made in staging). No version is made, and the
+    below its version (a folder made in staging for an entry of the version before is named by that entry too, as its mkdir carries the entry's path; the staged path below the job vault only where no entry's path is known). No version is made, and the
     version before stays whole: the hand-over's links come before its first rename, and a folder's rename refused is undone.
     Every attempt whose writes meet the name fails so: under ff with the NTFS disk first, every attempt that makes a
     version, for a name at the top level, and every one whose change meets its folder, for a name below; under pfrd
@@ -1220,7 +1225,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     the hand-over's link and at a hard link of it. The way out: put a disk that stores the name first in the pool's list
     (`user.mergerfs.branches`) for one backup that records the name's delete, or its rename to a name the vault takes, in
     the monitored tree, then put the order back; under a create policy other than ff the order does not decide where a write
-    lands (ff alone takes the first disk in the list with room), so for that one backup also set `category.create=ff` with
+    lands (ff alone takes the first disk in the list with room; under epff and the like the order may not decide), so for that one backup also set `category.create=ff` with
     that disk first, then set both back. The held name's move to another name the rules refuse is recorded by that backup as
     its delete and the new name left out, so the newest version holds neither (the known limitation "A held name moved to a
     name the rules refuse is in the newest version under neither name"). A sibling's change alone with that disk first does
@@ -1276,7 +1281,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   renamed to another name past it, `mv d\xff/a d\xff/b` inside a held folder of such a name on an NTFS pool, a held long
   name renamed to another long name, a held folder renamed to another name that is not UTF-8. Where a disk of the pool
   refuses the write of the held name anew (the NTFS or shorter disk first under ff; under pfrd where the write lands there),
-  the attempt stops first, as for any held name, with the line `cannot write <entry> anew: ...`, until the way out of "On a
+  the attempt stops first, as for any held name that is written anew (a held long-named file or link below the top level is part (5)'s own exception: `unfold()` keeps it by a hard link on the disk that holds it), with the line `cannot write <entry> anew: ...`, until the way out of "On a
   mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to a name
   the rules accept"; the one backup of that way out, or any backup where nothing refuses that write, records the move as
   follows. The source's delete is backed up (a held name's delete is: the main session's calls C-ag, chief's decision,
@@ -1304,8 +1309,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the entry (the probe above), so a held source's move to a target only the name rule refuses could stay a rename; but the
   renamed name would be a held name again, which stops the next backup that writes it anew where a disk refuses it, as every
   held name does ("On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete
-  and its move to a name the rules accept"), so renaming it in place would not help. The change to `renamed_in_place()` and
-  the check's two doors it would take is not made; its design, for files and links under another answer on the stop (round
+  and its move to a name the rules accept"), so renaming it in place would not help. The change to `renamed_in_place()`
+  it would take is not made; its design, for files and links under another answer on the stop (round
   0.56's Q66 (c) or (a)), is in round 0.56's spec at 86c82ef.
 - **Revisit when:** the stop of a held name is lifted (a held file kept going by a hard link in the version before, round
   0.56's Q66 (c) or (a)), as renaming in place then helps (Q67 (a), the design at 86c82ef); or an operator meets such a
@@ -1772,7 +1777,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** on kernel 6.8 or later the daemon waits for a disk taken out of a mergerfs pool's list
   (through mergerfs's control file, still mounted) once it has seen the pool's mount list that disk in this boot, and
-  `history` and `restore` warn of such a disk as the daemon's pool-disks.json holds it. A disk already out of the list at
+  `history` and `restore` warn of such a disk of the job vault's pool (not of a monitored or an inner pool's) as the daemon's pool-disks.json holds it. A disk already out of the list at
   the daemon's first look after a reboot, or at its first start after the upgrade to 0.55.7, is in no record: the daemon
   does not wait for it, and the commands do not warn of it: `history` exits 0 with nothing said of the disk, as does `restore` of a
   folder from the newest version, and both read what the pool shows, so a file whose copies are on it is "never backed up":
@@ -1787,8 +1792,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   monitored pool, the watcher sees it in the pool's list at its next look (a minute at most) and the job's next batch
   compares the whole tree, which copies them back (from 0.55.9; before it, nothing started that comparison). From 0.56 a
   mergerfs pool mounted inside the monitored folder (or under a disk of the monitored folder's pool, which shows it inside the
-  folder) makes the job wait for such a disk as the monitored folder's own pool does, from the job's first backup that sees the
-  pool mounted, and this limit holds for it the same way: a disk already out of its list at that first look is not waited for,
+  folder) makes the job wait for such a disk, from its next backup on (the monitored folder's own pool's wait shows at once; an inner
+  pool's at the job's next batch), from the job's first backup that sees the pool mounted, and this limit holds for it the same way: a disk already out of its list at that first look is not waited for,
   nor, with the kernel's unique mount ids (6.8 or later), is one still out when the pool is mounted again, which ends a wait for
   it, so the job's next comparison of the pool's folder takes that disk's files for deleted. The
   monitored pool's case is reasoned from the code; the comparison when the disk is listed again is run in the tests on a
@@ -1934,6 +1939,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a disk out of a pool's list at boot goes unnoticed.
 - **Approved:** chief's decision, 2026-12-07 (Q51 (a)).
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  The sentence on a pool mounted inside the monitored folder (its wait, and this limit for it): round 0.56's call under Q72 (a), the
+  user's answer, 2026-12-09 (through chief), "The whole job waits (recommended)", pending chief's decision until chief gives it.
   Q79 (a): the user's answer, 2026-12-14, "Two more conditions (Recommended)" (the change list kept on a pool, the refusal of change
   lists with no version folder and no database, and the states that stay). The second and third states under What stays (a prune
   while an older version's folder is hidden, and only the link, staging or the inner mounts' file showing): pending chief's
@@ -1944,7 +1951,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** from 0.56 the job waits before it writes while its vault's mergerfs pool has a create
   policy that keeps paths, or may (a list, one reverberator does not know, or none given), with `ignorepponrename` not
-  true, and while the policy or `ignorepponrename` cannot be read (README line 63). A pool set so during a backup, after
+  true, and while the policy or `ignorepponrename` cannot be read (README line 62). A pool set so during a backup, after
   the job vault's wait that comes before the backup's writes (while the backup then waits for its monitored folder or for
   a restore's lock, or writes), `ignorepponrename` set false or such a policy set, is not seen until the job vault's next
   wait, before the next batch or attempt. Until then a link of a kept file into a folder that the source's disk lacks
@@ -2000,8 +2007,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
   Narrowed to a pool set to keep paths during a backup, with the copies, the WARNING and the record's failure it then
   meets (from "A copy made where the vault refused a hard link" and the deferred entry "A record across a pool's disks
-  under a create policy that keeps paths fails every attempt", closed by the wait): Q64 (a), the user's answer, 2026-12-09
-  (through chief), "The job waits (recommended)".
+  under a create policy that keeps paths fails every attempt", closed by the wait): the wait is Q64 (a), the user's answer,
+  2026-12-09 (through chief), "The job waits (recommended)"; the narrowing of the text is round 0.56's call, pending chief's
+  decision, and chief's decision once given.
 
 ### A folder deleted and made again beside a run of failed opens is taken as there
 
@@ -2185,18 +2193,23 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** while a command the daemon runs (a cp or an rm) is under a second old, the multiCMD library
   (1.80) wakes the thread that watches it about every 1.6 ms, as 1.51 did for a command's whole life: about 590 wakeups a
-  second, and about 1.25 times 1.51's CPU for that second (multiCMD's own measurement, against 1.79, whose steps are 1.51's;
-  run here, about 1.4 times: 4.1 against 2.9 ms), where 1.51 costs about 5 ms of CPU a second of a command's life (measured
-  for round 0.56's spec). Past that second it waits a 600th of the command's age between its looks, at most 0.1 s: about 138
+  second, and about 1.25 times 1.51's CPU for that second (multiCMD's own measurement, against 1.79, which wakes as 1.51 does, as it reports;
+  run here, about 1.4 times: 4.1 against 2.9 ms, medians of runs of the first second), where 1.51 costs about 5 ms of CPU a second of
+  a command's life (measured for round 0.56's spec; run here on 1.51, 126.1 ms over 50 s, about 2.5 ms a second, and 2.95 ms in the
+  first second). Past that second it waits a 600th of the command's age between its looks, at most 0.1 s: about 138
   wakeups a second at 3 to 6 s, 27 at 20 s, about 10 once it has run a minute (multiCMD's measurements). So a long copy costs
-  a fraction of what it did: over a `sleep` of 50 s, 2,940 wakeups and 26 ms of CPU on 1.80 against 29,552 and 126 ms on
-  1.51 (run here). Nothing is wrong with a result; it is a cost the user asked to keep small ("as light and as fast as
+  a fraction of what it did: over the first 50 s of a `sleep 55`, 2,940 wakeups and 26 ms of CPU on 1.80 against 29,552 and 126 ms on
+  1.51 (run here, one run each; the counts are the watching thread's: 1.80's `AsyncExecutor.wait()` also wakes the thread that waits
+  10 times a second while copies run, so a copy past a minute costs about 20 wakeups a second, not 10, and a wait that sleeps its
+  full length off the main thread is multiCMD's to give: a fix at source). Nothing is wrong with a result; it is a cost the user asked to keep small ("as light and as fast as
   possible").
 - **Why:** 1.80 keeps the old steps for a command's first second so that a short command returns as fast as before, the
   user's condition for the change (2026-12-09: "2ms to 100ms for short commands is not acceptable. but 60s to 60.1s is
   fine."). A wait on the process's end (a pidfd), which would wake nothing there, is not in 1.80, and nothing in it can be
   set: the fix belongs at the source, in multiCMD, not in a workaround here.
-- **Revisit when:** a multiCMD release wakes less in a command's first seconds; the floor then moves to it.
+- **Revisit when:** a multiCMD release wakes less in a command's first seconds; the floor then moves to it. `cp` and `rm` close
+  their output when they exit, so the watch of a command of theirs is woken at once (read from 1.80's source, not run), and a multiCMD
+  option that skips the first second's steps for such commands would remove most of the 590 wakeups a second: multiCMD's to give.
 - **Approved:** chief's decision, 2026-12-13 (Q80 (a)), reversed by "keep reverberator's multiCMD floor at 1.51 and the
   polling entry deferred".
 
