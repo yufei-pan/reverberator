@@ -1555,8 +1555,8 @@ def test_folders_whose_watch_fails_at_the_limit_cost_one_add_watch_a_take(job, p
 
 def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log_nothing_again(job, poll_fast, monkeypatch):
 	# FAILS: t and t/b, whose add_watch a stand-in fails with ENOSPC (the watch limit), and t/u and t.x, whose listings fail (a stand-in, EIO),
-	# are left unwatched by the start's walk, each with its lines. A take looks at t.x, still failing, then tries t, refused, quietly. Once the
-	# stand-in lets t alone (the limit lifted in part), the next take watches t and walks it: t/b, still refused, and t/u, still failing, stay
+	# are left unwatched by the start's walk, each with its lines. A take starts at the kept top t and tries it, refused, quietly (t.x, still
+	# failing, comes after the wrap). Once the stand-in lets t alone (the limit lifted in part), the next take watches t and walks it: t/b, still refused, and t/u, still failing, stay
 	# unwatched with no line again, and the read time stays unpublished; once it lets t/b, a later take watches t/b. On 8296162 t's refused
 	# try forgot t/b and t/u from unwatched before its own watch failed, so t's walk logs t/b's 'Failed to add watch' and t/u's 'Error
 	# scanning' and 'Not watching unreadable folder' again. t.x sorts between t and t/b in a plain sort: a grouping by sorted() alone, not
@@ -1735,6 +1735,29 @@ def test_enospc_starts_the_next_take_at_the_same_top(job, poll_fast, monkeypatch
 		assert _one_take(job, to_process, lock, flag, tries) == [a]
 		assert _scanned(to_process, lock) == [a]
 		wait_until(lambda: _published(to_process, lock), timeout=3, message='no read time though nothing is unwatched')
+
+
+@pytest.mark.parametrize('code', [errno.ENOSPC, errno.ENOMEM], ids=['ENOSPC', 'ENOMEM'])
+def test_the_next_take_starts_after_a_top_refused_by_a_limit_that_went_not_at_the_first_top(job, poll_fast, monkeypatch, code):
+	# pin (final review, t13 T1 and T2: the kept-top-gone path of the limit's errnos, and a shape where "the first top past its place" is not
+	# "the first top"). a fails its listing (a take passes it), b's watch fails with code (the watch limit, or the kernel's memory: a take
+	# ends there and keeps it), c is refused for good (EACCES). The start's walk tried each once; take 1 passed a and ended at b. b is
+	# removed (its delete event forgets it, read before the next take): the next take starts after b's place, at c, tries c alone and ends
+	# there, and does not look at a again. A take that started at the first top whenever the kept top is gone would look at a first
+	seed_monitor(job, {'a/w.txt': 'w', 'b/x.txt': 'x', 'c/y.txt': 'y'})
+	a, b, c = (os.path.join(job.monitor, name) for name in ('a', 'b', 'c'))
+	_fail_open(monkeypatch, a)
+	refusals = {b: code, c: errno.EACCES}
+	tries = _refusing(monkeypatch, refusals, {a, b, c})
+	looks, _ = _looks(monkeypatch)
+	with _ready_watch(job) as (to_process, lock, flag):
+		_wait_watch_ready(job, to_process, lock)
+		assert sorted(tries[:3]) == [a, b, c] and tries[3:] == [b], tries
+		shutil.rmtree(b)
+		mark = len(looks)
+		assert _one_take(job, to_process, lock, flag, tries) == [c]
+		assert a not in looks[mark:], looks
+		assert _scanned(to_process, lock) == []
 
 
 def test_a_retried_folder_whose_listing_fails_after_its_look_ends_the_take_and_the_next_starts_after_it(job, poll_fast, monkeypatch):

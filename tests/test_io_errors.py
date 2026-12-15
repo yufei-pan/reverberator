@@ -556,7 +556,7 @@ def test_failed_removal_shows_the_first_line_and_counts_the_rest():
 # with none, and commits nothing when that finds nothing else. As uid 65534 a mode-000 file is unreadable; as root it reads,
 # so these skip there (needs_unreadable)
 
-needs_unreadable = pytest.mark.skipif(os.geteuid() == 0, reason='as root a mode-000 file reads: Docker runs this as uid 65534')
+needs_unreadable = pytest.mark.skipif(os.geteuid() == 0, reason='as root a mode-000 file or folder reads: Docker runs this as uid 65534')
 KEPT = dict(only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0')
 
 
@@ -2171,7 +2171,7 @@ def fail_folder_copy_once(monkeypatch, vault_rel:str, step:str, every:bool = Fal
 	'''
 	rv.copy_new_folder_meta() and rv.copy_file_meta() replaced so that the first copy onto any version's folder at vault_rel
 	(<job vault>/V<n>--<time>/<vault_rel>; never one into staging, on its way into the previous version) runs the real
-	copy_file_meta() with its steps after the owner done for real up to step, one of FOLDER_COPY_STEPS, where an EIO stops it:
+	copy_file_meta() with its steps after the owner done for real up to step, one of FOLDER_COPY_STEPS, where an EIO skips the steps after it:
 	copy_file_meta()'s own except then writes its ERROR line and traceback, appends the source to failed and returns False.
 	Every later call is the real one; with every, each such copy fails so, a failure that hits every time. Both are replaced, as
 	copy_new_folder_meta()'s fast path falls back to copy_file_meta(), which would mend a single failed request at once. Returns
@@ -2631,7 +2631,10 @@ def test_a_folder_copy_that_fails_every_time_is_tried_once_more_and_then_left_at
 	# again. The twin of the test above at margin 0, with fail_folder_copy_once()'s EIO stand-in failing every copy onto C, and each
 	# full comparison passing its own start as its matched time, as the backuper does (_full_now()): the first full comparison finds C by its
 	# mark and tries once more, one version; the second, whose bound is the first one's time, makes none. At first_version the failing
-	# version is V0, made by _full(), which records no time: passing a time from the first full comparison on is what keeps the second off C
+	# version is V0, made by _full(), which records no time: passing a time from the first full comparison on is what keeps the second off C.
+	# The failure on the base rests on that whole-second fallback: where C's last change and the version's folder name share a second, the
+	# base's cell passes (a pin, as the tests file's item 3 calls such a cell), and at first_version the base's retry may come from the
+	# fallback and not from the mark. The code under test is deterministic: it records the time, and the mark carries the one retry
 	parent, folder, failed_at, failing = _failing_version(job, monkeypatch, 'own_xattr', place, every=True)
 	assert _marked_rows(job) == ['P/C/']
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
@@ -2857,12 +2860,15 @@ def test_a_file_or_link_in_place_of_a_folder_heals_by_a_full_comparison(job, pol
 	# FAILS at the ERROR line: 0.55.9 makes a version at each full comparison, with the ERROR, the folder still a file or a link. The
 	# monitored C's mtime moved (put 5 s on, never back), no batch: the full comparison finds C's attrib by its folder times and branch D
 	# refuses it. Aged (margin 0, or the default margin with each recorded matched time put 11 s ahead before the next full comparison,
-	# matched_ahead()): C's children are not compared, so the first full comparison makes a version holding the ERROR only (D drops C's rows,
+	# matched_ahead()): C's children are compared as usual (size, mtime, tail hash), but their extended attributes are not (below the bound),
+	# so none differs and the first full comparison makes a version holding the ERROR only (D drops C's rows,
 	# P/C still a file or a link), the second finds P/C/ untracked and heals it (create P/C/, its children copied), then none. The row pin
 	# (a_row_beside) goes in after the ERROR-only version, not before: a file or link row P/C there at the first full comparison is deleted
 	# first, and the folder's attrib then finds nothing in its place (D is not met). Within the margin (the default margin, nothing aged):
-	# C's children are compared too (their extended attributes, read where the version holds a file or a link), and their entries, replayed
-	# after D, find P/C/ untracked and make it whole in the same version: one version, then none
+	# C's children's extended attributes are read too (where the version holds a file or a link), and their entries, replayed
+	# after D, find P/C/ untracked and make it whole in the same version: one version, then none. No child changes in this case (the tests
+	# file's item 9 says "a child changed within the margin"; its item 10's test below changes one): the heal runs through xattrs_differ()'s
+	# ENOTDIR and compare_entry()'s "Error comparing ..., treating as modify" path
 	if case.startswith('margin_0'):
 		monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	from tests.harness import matched_ahead
@@ -2944,13 +2950,14 @@ def test_a_child_under_a_folder_that_is_not_a_folder_in_the_version_heals(job, p
 
 @pytest.mark.parametrize('above', ['file', 'link'])
 @pytest.mark.parametrize('case', ['margin_0', 'aged_11_s', 'within_the_margin', 'a_second_create', 'a_second_modify', 'a_second_attrib', 'a_delete_under_it'])
-def test_a_child_reached_only_by_a_full_comparison_heals_in_two_versions(job, poll_fast, monkeypatch, capsys, above, case):
+def test_a_child_reached_only_by_a_full_comparison_heals_in_two_versions(umask_022, job, poll_fast, monkeypatch, capsys, above, case):
 	# FAILS: 0.55.9 refuses the copy of each child a full comparison meets, P/C/ still tracked, a version each, for good (aged: at the
-	# second full comparison, whose version lists no create of P/C/; within the margin, with a second entry or with a delete: at the count
-	# of refusal lines, one for each child met). f.txt's contents changed, no batch, the version holding a file or a link at P/C: the
+	# second full comparison, whose version lists no create of P/C/; within the margin, and at margin 0 with a second entry or with a delete:
+	# at the count of refusal lines, one for each child met). The umask 022 makes the files 0644, so a_second_attrib's chmod 0600 changes one.
+	# f.txt's contents changed, no batch, the version holding a file or a link at P/C: the
 	# full comparison's modify of f.txt reaches copy_path(), whose make_folders_to() answers False, and not_through_link() drops f.txt's row
 	# and P/C/ with all under it. Aged (margin 0, or the default margin with each recorded matched time put 11 s ahead, matched_ahead()): no
-	# other entry under P/C is compared, so that version holds the ERROR only, and the next full comparison finds P/C/ untracked and makes it
+	# other entry under P/C differs (their extended attributes are not read below the bound), so that version holds the ERROR only, and the next full comparison finds P/C/ untracked and makes it
 	# whole: two versions, then none. One version, then none, where the same full comparison holds a second entry under P/C, replayed after
 	# the drop: the default margin with nothing aged (within_the_margin: the children's extended attributes are compared), or, aged at margin
 	# 0, a file created, modified, or chmod-ed beside it. A delete under it (a_delete_under_it, margin 0) moves its folder's mtime, which the
@@ -3129,7 +3136,9 @@ def test_cps_owner_line_marks_a_file_once(job, poll_fast, monkeypatch, capsys, c
 	# row, so nothing brings the file back: no retry. Margin 0, Only Sync Attributes off (as the cp route's test below). A new file copied by
 	# cp -af, then cp's owner line printed: a WARNING, the copy in place, the batch's own time recorded and the row marked; the next full
 	# comparison copies it once more (the same stand-in, the same line, no new mark), one version; the one after none, the owner being
-	# 65534's on both sides
+	# 65534's on both sides. The tests file's item 11 names item 8's stand-in with an owner line (cp -f --preserve=mode,timestamps on a file
+	# with a user.* attribute, which loses the attribute): this one is cp -af on a plain file, so an owner line together with a lost
+	# attribute is not covered (the next test has that stand-in with the noacl line): a change from the tests file, named in the fix wave's calls to confirm
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job, matched_since=time.time_ns(), only_sync_attributes=False)
@@ -3195,10 +3204,13 @@ def test_an_o_row_whose_copy_reports_a_metadata_line_is_marked_and_retried_once(
 	os.mkfifo(fifo)
 	calls = cp_saying(CP_OWNER_LINE, ['cp', '-af'])
 	capsys.readouterr()
-	v1 = run_backup(job, OrderedDict([event_entry(job, 'p', 'create')]), matched_since=time.time_ns())[-1]
+	since = time.time_ns()
+	v1 = run_backup(job, OrderedDict([event_entry(job, 'p', 'create')]), matched_since=since)[-1]
 	assert len(calls) == 1 and _copies_without_all_metadata(capsys) == 1
 	assert stat.S_ISFIFO(os.lstat(os.path.join(v1, 'p')).st_mode)
 	assert _marked_rows(job) == ['p']
+	# the batch's own time is recorded beside the mark (a hold would record none, and the retry would come from the bound alone)
+	assert _matched(job) == (os.path.basename(v1), since)
 	v2 = run_backup(job, matched_since=time.time_ns())[-1]
 	assert v2 != v1 and len(calls) == 2 and _copies_without_all_metadata(capsys) == 1
 	assert _row(job, 'p').mode == os.lstat(fifo).st_mode
@@ -5945,10 +5957,15 @@ def test_a_top_file_whose_look_failed_is_compared_alone(job, poll_fast, monkeypa
 		_write(job, 'a.txt', 'a1')
 		capsys.readouterr()
 		backuper.batch((False, 'modify', 'a.txt'))
+		# a file compared alone leaves the set: the batch after it makes no look (a build that kept it would look at it, and compare it, at every batch)
+		looks = _counting_looks(monkeypatch)
+		backuper.batch((False, 'attrib', 'a.txt'))
 	finally:
 		backuper.stop()
+	assert looks == [], 'the file stayed in the set'
 	assert scopes, 'the stand-in was never reached'
 	assert _whole_tree(scopes) == []
+	assert scopes.count((['top.txt/'], ['top.txt'])) == 1
 	assert [message for message, _ in lines if message.startswith('Comparing ')] == ['Comparing 1 file with the vault']
 	newest = committed_versions(job)[-1]
 	assert _read(newest, 'top.txt') == 't, changed' and _read(newest, 'a.txt') == 'a1'
@@ -5972,7 +5989,7 @@ def test_a_subfolder_file_whose_look_failed_is_compared_alone(job, poll_fast, mo
 		backuper.stop()
 	assert scopes, 'the stand-in was never reached'
 	assert [subtrees for subtrees, _ in scopes if '' in subtrees or 'd/' in subtrees] == []
-	assert (['d/x.txt/'], ['d/x.txt']) in scopes
+	assert scopes.count((['d/x.txt/'], ['d/x.txt'])) == 1
 	assert _read(committed_versions(job)[-1], 'd/x.txt') == 'x, changed'
 
 
@@ -5998,7 +6015,7 @@ def test_a_modify_event_of_a_compared_file_is_replaced_by_its_compare(job, poll_
 		backuper.stop()
 	assert scopes, 'the stand-in was never reached'
 	assert _whole_tree(scopes) == []
-	assert (['top.txt/'], ['top.txt']) in scopes
+	assert scopes.count((['top.txt/'], ['top.txt'])) == 1
 	newest = committed_versions(job)[-1]
 	assert _read(newest, 'a.txt') == 'a1' and _read(newest, 'top.txt') == 't'
 	assert reads_the_file_before(newest, 'top.txt')
@@ -6069,8 +6086,12 @@ def test_a_link_in_place_of_a_folder_at_the_top_is_its_own_scope(job, tmp_path, 
 		lines = _backuper_lines(monkeypatch)
 		capsys.readouterr()
 		backuper.batch((True, 'move', 'd.old', 'd'), (False, 'create', 'd'))
+		# d/f left the set with d/'s comparison: the batch after it makes no look
+		looks = _counting_looks(monkeypatch)
+		backuper.batch((False, 'attrib', 'a.txt'))
 	finally:
 		backuper.stop()
+	assert looks == [], 'd/f stayed in the set'
 	assert scopes, 'the stand-in was never reached'
 	assert _whole_tree(scopes) == []
 	assert [message for message, _ in lines if message.startswith('Comparing ')] == ['Comparing d/ with the vault']
@@ -6088,7 +6109,7 @@ def test_a_file_failing_again_stays_in_the_set(job, poll_fast, monkeypatch):
 	# (quiet_look()'s and drop_compared()'s calls let through by the stand-in) and fails at every other (EIO): its compare fails again and
 	# feeds it again, so it stays in the set and each batch after looks at it again; once it lstats, its contents reach the version. Passes on
 	# the base, whose full comparison fails at it and feeds it; fails on a build whose file compare is not given the batch's reported (no feed:
-	# drop_compared() takes it out, as its lstat answers)
+	# the look took it out of the set, so the next batch makes no look at it, which the 'no look at top.txt at batch' assert catches)
 	seed_monitor(job, {'a.txt': 'a', 'top.txt': 't'})
 	_settled(job)
 	path = os.path.join(job.monitor, 'top.txt')
@@ -6143,7 +6164,7 @@ def test_a_file_under_a_scanned_folder_is_compared_once(job, poll_fast, monkeypa
 	assert _read(committed_versions(job)[-1], 'd/x.txt') == 'x, changed'
 
 
-def test_a_gone_file_leaves_the_set(job, poll_fast, monkeypatch):
+def test_a_gone_file_leaves_the_set(job, poll_fast, monkeypatch, capsys):
 	# pin: top.txt is fed (its lstat failed at its modify's batch), then removed: the batch of its delete looks at it, finds it gone (its folder
 	# lists it no more) and takes it out of the set, comparing nothing (no scan compared: a compare_scanned_folders() stand-in is not called);
 	# the batch after makes no look (a counting stand-in for rv.unread_to_scan()), and the version holds no top.txt. Passes on the base
@@ -6160,6 +6181,7 @@ def test_a_gone_file_leaves_the_set(job, poll_fast, monkeypatch):
 		monkeypatch.setattr(rv, 'compare_scanned_folders', compare_scanned_folders)
 		looks = _counting_looks(monkeypatch)
 		os.remove(os.path.join(job.monitor, 'top.txt'))
+		capsys.readouterr()
 		backuper.batch((False, 'delete', 'top.txt'))
 		assert len(looks) == 1
 		_write(job, 'a.txt', 'a1')
@@ -6169,13 +6191,74 @@ def test_a_gone_file_leaves_the_set(job, poll_fast, monkeypatch):
 	assert len(looks) == 1 and scanned == []
 	newest = committed_versions(job)[-1]
 	assert _read(newest, 'a.txt') == 'a1' and not os.path.lexists(os.path.join(newest, 'top.txt'))
+	# a file gone is no error: no UNREADABLE and no error line for it
+	out = capsys.readouterr()
+	assert 'UNREADABLE' not in out.out + out.err and 'top.txt' not in ''.join(line for line in (out.out + out.err).splitlines(True) if 'rror' in line)
+
+
+def test_a_top_file_renamed_away_and_written_again_before_the_look_is_compared_alone(job, poll_fast, monkeypatch, capsys):
+	# FAILS at the "no full comparison" assert on the base (E3: the look adds top.txt's parent, the monitored folder, for the file now at its
+	# name, which it answers 'other'; run on 984b831). top.txt is fed (its lstat failed at its modify's batch); then an editor's save by rename: top.txt moved
+	# to top.txt~ and a new top.txt written, before the next batch, whose events are the move and the create (no stand-in around the look: the
+	# ordinary timing). The look finds the new top.txt readable and the file's own compare replaces the batch's entry at its name; the move
+	# is a create of top.txt~: the version holds top.txt~ with the contents top.txt had, and top.txt with the new ones, with no walk of the root
+	seed_monitor(job, {'a.txt': 'a', 'top.txt': 't'})
+	_settled(job)
+	path = os.path.join(job.monitor, 'top.txt')
+	backuper = _Batches(job)
+	try:
+		_fed_while_failing(job, backuper, monkeypatch, 'top.txt', 't, changed')
+		scopes = _compared_scopes(monkeypatch)
+		capsys.readouterr()
+		os.rename(path, path + '~')
+		_write(job, 'top.txt', 't, saved')
+		backuper.batch((False, 'move', 'top.txt~', 'top.txt'), (False, 'create', 'top.txt'))
+	finally:
+		backuper.stop()
+	assert scopes, 'the stand-in was never reached'
+	assert _whole_tree(scopes) == []
+	newest = committed_versions(job)[-1]
+	assert _read(newest, 'top.txt') == 't, saved' and _read(newest, 'top.txt~') == 't, changed'
+	out = capsys.readouterr()
+	assert 'UNREADABLE' not in out.out + out.err
+
+
+def test_a_scan_and_two_files_the_look_found_are_one_line_in_the_combined_form(job, poll_fast, monkeypatch):
+	# FAILS at the "no full comparison" assert on 984b831 (0.55.9, run: the look adds the files' parents, so the batch is a full comparison, a
+	# scope ''); it pins the combined and plural forms of the batch's comparison line. top.txt and e/y.txt are fed (their lstats failed at their modifies'
+	# batch); then they lstat, and a batch holding d's scan looks at both: d/ is a scope, the two files, not under it, are compared beside it,
+	# once each: one line, "Comparing d/ and 2 files with the vault" (the combined and the plural forms), and each file's new contents in the
+	# version
+	seed_monitor(job, {'a.txt': 'a', 'top.txt': 't', 'd/x.txt': 'x', 'e/y.txt': 'y'})
+	_settled(job)
+	backuper = _Batches(job)
+	try:
+		# both fed by one batch (a batch looks at what the set holds: a second feeding batch would compare the first file)
+		failing = [_lstat_fails(monkeypatch, os.path.join(job.monitor, rel), errno.EIO) for rel in ('top.txt', 'e/y.txt')]
+		_write(job, 'top.txt', 't, changed')
+		_write(job, 'e/y.txt', 'y, changed')
+		backuper.batch((False, 'modify', 'top.txt'), (False, 'modify', 'e/y.txt'))
+		assert all(state['count'] > 0 for state in failing), 'a stand-in was never reached'
+		for state in failing:
+			state['on'] = False
+		scopes = _compared_scopes(monkeypatch)
+		lines = _backuper_lines(monkeypatch)
+		backuper.batch((True, 'scan', 'd'))
+	finally:
+		backuper.stop()
+	assert scopes, 'the stand-in was never reached'
+	assert _whole_tree(scopes) == []
+	assert [message for message, _ in lines if message.startswith('Comparing ')] == ['Comparing d/ and 2 files with the vault']
+	newest = committed_versions(job)[-1]
+	assert _read(newest, 'top.txt') == 't, changed' and _read(newest, 'e/y.txt') == 'y, changed'
 
 
 def test_an_unread_top_file_moved_by_the_batch_lands_at_its_target(job, poll_fast, monkeypatch, capsys):
 	# FAILS: Review Focus 4, at the "no full comparison" assert (E3 on the base). top.txt is fed (its lstat failed at its modify's batch); it
 	# lstats at the look of the next batch and is moved into d right after it (a stand-in wraps rv.unread_to_scan()), the move's event in that
-	# batch. Its own compare drops the batch's entries at its path first, which turns the move into a create of d/top.txt
-	# (drop_entries_under()), and finds it gone (compare_scopes()'s "Deleted file/folder" line): the version holds d/top.txt with the new
+	# batch (a stand-in for a look made before the move, whose rename comes after the batch's events were queued: no real ordering, which
+	# test_a_top_file_renamed_away_and_written_again_before_the_look_is_compared_alone has). Its own compare drops the batch's entries at its
+	# path first, which turns the move into a create of d/top.txt (drop_entries_under()), and finds it gone (compare_scopes()'s "Deleted file/folder" line): the version holds d/top.txt with the new
 	# contents and no top.txt, with no walk of the root and no UNREADABLE or error line for the gone path; the check after the replay has
 	# nothing to fix, where the move replayed as a move would take the vault's old top.txt to d/top.txt, for that check to copy again
 	seed_monitor(job, {'a.txt': 'a', 'top.txt': 't', 'd/keep.txt': 'k'})
@@ -6216,9 +6299,10 @@ def test_an_unread_top_file_moved_by_the_batch_lands_at_its_target(job, poll_fas
 
 def _version_tree(job, number):
 	'''The folder of version number in the job vault, committed or cut.'''
-	[tree] = [os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault)
+	trees = [os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault)
 		if rv.vault_version_number(name) == number and os.path.isdir(os.path.join(job.job_vault, name))]
-	return tree
+	assert len(trees) == 1, f'the job vault holds {len(trees)} folders of version {number}: {trees}'
+	return trees[0]
 
 
 def _unlock_everywhere(job, rel):

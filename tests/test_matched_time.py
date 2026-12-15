@@ -316,8 +316,9 @@ def test_a_failed_metadata_copy_records_the_batchs_time_and_marks_the_file(job, 
 @pytest.mark.unit
 @pytest.mark.parametrize('aged', [False, True], ids=['margin 0', 'aged 11 s'])
 def test_a_file_copy_that_fails_every_time_is_tried_once_more_and_then_left(job, monkeypatch, capsys, aged):
-	# FAILS: 0.55.9 holds the matched time at each batch whose copy was refused and marks no file row, so each full comparison reads a's
-	# extended attributes again, finds user.x missing from its copy, syncs it, is refused again and makes a version, for good. At margin 0,
+	# FAILS: 0.55.9 holds the matched time at each batch whose copy was refused and marks no file row, so, at margin 0, each full comparison
+	# reads a's extended attributes again, finds user.x missing from its copy, syncs it, is refused again and makes a version, for good (the
+	# aged cell, on the base, is reasoned to pass there: a pin; the mark's counts below still decide it). At margin 0,
 	# or at the default margin with each recorded matched time put 11 s ahead before the next full comparison (matched_ahead(): aged). ENOSPC
 	# at each set of an attribute on the vault's a under the real copystat(), Only Sync Attributes on: the attrib's batch makes its version
 	# and records its own time, a's row marked; the first full comparison makes one version and one try (its ERROR line), and the row then
@@ -403,8 +404,10 @@ def test_a_roll_forward_keeps_a_files_and_an_o_rows_mark(job, monkeypatch):
 	v0 = run_backup(job, matched_since=time.time_ns())[-1]
 	manifest = rv.VaultManifest(job.job_vault)
 	try:
+		# by SQL, as a commit marks them: mark_meta_retry() of 0.55.9 marks a folder's row alone, so a build without this round's marking would
+		# stop at its own setup here and never reach the roll-forward's read below
 		manifest.begin()
-		manifest.mark_meta_retry(['a.txt', 'p'])
+		manifest.conn.executemany('UPDATE entries SET mode = ? WHERE path = ?', ((rv.META_RETRY_MODE, rv.storable_name(rel)) for rel in ('a.txt', 'p')))
 		manifest.commit()
 	finally:
 		manifest.close()
@@ -434,7 +437,8 @@ def test_a_roll_forward_keeps_a_files_and_an_o_rows_mark(job, monkeypatch):
 def test_a_failure_that_happens_once_is_mended_by_the_mark(job, monkeypatch, kind):
 	# pin: margin 0. The entry's user.x refused once (ENOSPC under the real copystat()), in its attrib's batch: the next full comparison
 	# makes one version holding user.x, the one after none. 0.55.9 mends it by its hold (the attribute check reaches the entry); here the
-	# mark does, which for a file at margin 0 is the one way it is mended (the heal probe of 2026-12-12)
+	# mark does, which for a file at margin 0 is the one way it is mended (the heal probe of 2026-12-12). It passes with the hold restored too:
+	# the hold is caught by the tests above it, which assert the mark and the recorded time
 	user_xattrs_or_skip(job.monitor)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	rel = 'a.txt' if kind == 'file' else 'd'
@@ -463,12 +467,17 @@ def test_the_five_swallowed_errors_leave_the_attribute_out_silently(job, monkeyp
 	os.setxattr(a, 'user.x', b'1')
 	refused = refuse_at(monkeypatch, job, 'a.txt', 'setxattr', getattr(errno, error))
 	errors = capture_errors(monkeypatch)
+	capsys.readouterr()
 	v1 = run_backup(job, entry_event(job, 'a.txt'), matched_since=time.time_ns())[-1]
 	assert len(refused) == 1 and errors == []
 	assert _marked_rows(job) == []
 	assert run_backup(job, matched_since=time.time_ns())[-1] == v1
 	assert len(refused) == 1 and errors == []
 	assert 'user.x' not in os.listxattr(os.path.join(v1, 'a.txt'))
+	# no line at any level, not an ERROR line alone (capture_errors() keeps those): neither the copy's failure nor a warning of a copy without
+	# all its metadata
+	out = capsys.readouterr()
+	assert 'Failed to copy metadata' not in out.out + out.err and 'without all of its metadata' not in out.out + out.err
 
 
 @pytest.mark.unit
@@ -535,7 +544,7 @@ def test_a_link_whose_owner_copy_fails_is_not_marked(job, monkeypatch, capsys):
 	# t16-1: the refusal skipped the utime in the same try, so the version's link kept its old mtime, which a link's comparison, by text and
 	# owner alone, never repairs, and a restore gave the stale one; FAILS before at the mtime assert), and the commit marks no link row
 	# (mark_meta_retry() marks d, f and o rows): tried once and not marked. As uid 65534 both sides are 65534's, so its row matches and no
-	# version follows
+	# version follows. It passes with the hold restored too (the hold is caught by the tests above it)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'a.txt': 'a'})
 	link = os.path.join(job.monitor, 'lnk')
