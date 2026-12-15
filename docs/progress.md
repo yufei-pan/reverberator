@@ -446,7 +446,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   older version's folder hidden while a prune runs (Keep N or a size limit reached meanwhile): once the disk is back every attempt stops on
   the gap line (the fix wave gives it a way out: move the versions below the gap out, keeping them), and meanwhile `history` shows that
   version without the files it shared with the pruned one; (2) only the `current_version` link (or the staging folder, or the
-  inner-mounts file) showing on a listed disk: the vault reads as new, a second database is made on a listed disk, and two V0 folders stop
+  inner-mounts file, or entries a person put in the job vault that are no version folder or change list, found at the wording pass's
+  re-read) showing on a listed disk: the vault reads as new, a second database is made on a listed disk, and two V0 folders stop
   every attempt once the disk is back until a person moves one. No version is lost in either (the hidden versions are on the disk that is
   out). (a) Recommended: name both in the entry's "What stays", under the user's Q79 (a), chief's decision; the fix wave writes them
   marked "pending chief's decision (Q85)". (b) A third condition in code for (2) (it reopens the part the step back closed; the root,
