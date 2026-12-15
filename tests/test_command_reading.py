@@ -108,6 +108,18 @@ def test_list_versions_takes_a_change_list_that_is_a_regular_file_only(job):
 	assert [v.number for v in rv.list_versions(job.job_vault)] == [0]
 
 
+def test_list_versions_takes_a_version_folder_that_is_no_link_only(job):
+	# FAILS on the head before the wording pass (b3a4 c2 F4): list_versions() took a link named like a version folder, with a regular change list
+	# beside it, for a version, where read_job_vault() refuses that entry (a version folder's name, but a link)
+	write_committed_version(job, 0, {'a': 'a'}, timestamp='2021-01-01_00-00-00_-0800')
+	folder = os.path.join(job.job_vault, 'V1--2021-01-02_00-00-00_-0800')
+	os.symlink(f'V0--{T}', folder)
+	open(folder + '--1.00_KiB-1_ino' + rv.CONTENT_FILE_EXTENSION_NAME, 'w').close()
+	assert [v.number for v in rv.list_versions(job.job_vault)] == [0]
+	with pytest.raises(rv.VaultScanError, match='has a version folder.s name but is a link'):
+		rv.read_job_vault(job.job_vault, False)
+
+
 def test_list_versions_missing_vault(tmp_path):
 	assert rv.list_versions(str(tmp_path / 'nothing')) == []
 

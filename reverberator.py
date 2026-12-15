@@ -608,8 +608,9 @@ class PoolNotReady(JobFailure):
 	A disk of a mergerfs pool a step works on is missing, was mounted again during the step, is one the pool's mount
 	listed and lists no more, or, for a job vault's step, is read-only and holds part of the job vault (PoolGuard,
 	pool_problem()): its reason is pool_problem()'s text. Never permanent: the next
-	attempt waits until the pool is whole again (vault_disk_problem(), which asks the same pool_state(), and so the same
-	POOL_BRANCHES), and begins with the pool as it is then.
+	attempt waits until the pool is whole again where its waits ask about it (vault_disk_problem(), which asks the same pool_state(), and so the same
+	POOL_BRANCHES, for the job vault's pool and the monitored path's, and the batch's inner wait for the inner pools its own look lists: an inner pool
+	that dropped during a batch is not listed at the retry's look, and is not waited for), and begins with the pool as it is then.
 	'''
 	def __init__(self, reason:str):
 		super().__init__(reason, permanent=False)
@@ -4221,7 +4222,7 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	take, unless the folder is gone (its stat or its watch fails with ENOENT, and its parent no longer lists it: root_difference(), or
 	the inner mounts' look, meets that at the next table, and nothing is added), or is a file or a link now (an inner mount
 	unmounted whose mount point a file or a link took: its watch fails with ENOTDIR, quiet_look() says 'other', as retry_unwatched()'s look
-	does, nothing is added to unwatched, and no line says it could not be walked); the comparison is queued all the same.
+	does, nothing is added to unwatched, and no error line says it could not be walked); the comparison is queued all the same.
 	'''
 	before = pool_seen[0]
 	pool_seen[0] = watched_pool(monitor_path, mount_table, before)
@@ -4241,7 +4242,7 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 			# have no watch, and the batch's matched time must not pass them: the folder is unwatched and what was dropped is put back, so that
 			# retry_unwatched() walks it at a take, as it does a root the first walk could not list. Not for a path that is a file or a link now (an inner
 			# mount unmounted whose mount point a file or a link took: its watch fails with ENOTDIR, which is gone as a folder, and the look the retry makes
-			# says 'other', quiet_look()): nothing is there to watch, and no line says it could not be walked
+			# says 'other', quiet_look()): nothing is there to watch, and no error line says it could not be walked
 			normalized = folder.rstrip('/') or '/'
 			if normalized not in unwatched:
 				watcherTeeLogToTl(monitor_path,f'Could not walk {folder} for watches: its folders stay unwatched, and are tried again at the backups that reach them',error=True)
@@ -8646,7 +8647,8 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	4. no version folder (by name, a link or a leftover with no list counted, as one listing of the job vault shows them): read, V0's
 	   start making staging; but on a pool with no database, for the daemon, where that listing shows a change list's name (of any version
 	   folder's name, by name alone; a folder only where the record after its stamp parses, as read_job_vault() leaves a folder alone whose
-	   does not): refused, nothing written (Q79 (a)), as a disk out of the pool's list can hide every version folder
+	   does not, but for one named after another folder there plus --, which its owner rule refuses by name whatever its record: the scan's
+	   refusal, with no wrong result, where this check reads the vault): refused, nothing written (Q79 (a)), as a disk out of the pool's list can hide every version folder
 	   with the database, and the open would make a second one before the scan refused the lists.
 	4a. no change list named for any version folder, in that same listing, for the daemon: refused, whatever the versions link. With the
 	   database or staging not there, nothing a first backup makes before V0's folder vouches for a cut, so what shows (version folders,
@@ -8726,7 +8728,8 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 		if folders is None:
 			# any version folder's name, by the name's start alone, as read_job_vault() owns a list before it reads the rest of its name: a list whose
 			# name does not parse is a list the scan keeps and holds orphans back for, so it counts here too; but a folder (is_dir) only where the
-			# record reads, as the scan leaves a folder alone whose does not (a user's folder named V...--..., which claims nothing)
+			# record reads, as the scan leaves a folder alone whose does not (a user's folder named V...--..., which claims nothing; one named after
+			# another folder there plus --, which the scan refuses by its owner rule whatever its record, is left to that refusal)
 			return is_version_folder_name(folder) and name.startswith(folder + '--') and (not is_dir or change_list_record(name[len(folder) + 2:]) is not None)
 		return folder in folders and change_list_names(name, folder)
 	if not versions:
@@ -9172,8 +9175,9 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 				missing = 'If a disk is missing, it comes back at the next attempt; if the list is gone for good,'
 			orphans = sorted(os.path.basename(path) for path in listing.orphans)
 			if listing.versions or not orphans:
-				# the tree the database names is there to finish where it shows and is the one after the newest version; where it does not show, or is
-				# another number, it is among the strays below, and the next attempt reads the versions that show.
+				# the tree the database names is there to finish where it shows and is the one after the newest version; where it shows at another
+				# number it is among the strays below, and where it does not show it is in no orphans list; either way the next attempt reads the
+				# versions that show (or starts the job at V0, where none does).
 				# A folder with no list that is not the one after the newest version is refused by that scan (read_job_vault_r()), which would meet the
 				# operator with a second refusal: with a version showing they are moved out too, keeping them, first
 				finish = 'read the tree and finish it' if shown and number == newest + 1 else 'read the versions that show' if listing.versions else 'start the job at V0'
@@ -10147,7 +10151,7 @@ def read_vault_whole(job_vault_path:str, guard:PoolGuard) -> 'VaultListing | Non
 		raise
 	if listing is None:
 		if os.path.abspath(job_vault_path) in VAULTS_WITH_VERSIONS:
-			reason = f'the vault {job_vault_path} is not there, though this daemon found versions in it: not starting it again'
+			reason = f'the vault {job_vault_path} is not there, though this daemon found versions in it: not starting it again. Mount its disk again, or, if it was removed on purpose, restart reverberator'
 			backuperTeeLogToTl(job_vault_path, f'Cannot read the vault: {reason}', error=True)
 			raise VaultScanError(reason)
 		backuperTeeLogToTl(job_vault_path, f'Job vault path {job_vault_path} does not exist', error=True)
@@ -10192,9 +10196,10 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	before the scan's removals has deleted nothing; a later one (read_job_vault_r()) has deleted at most what goes by its name alone (the unfinished
 	change-list folders and inner mount points' temps, and staging's garbage), the one incomplete version it found (a skeleton: it goes after
 	those and before the stale lists, and one that fails, or a disk that leaves right after it, raises after it), and, off a pool, the stale change
-	lists; and where a cut batch's tree shows, that tree is rolled forward, in part (prepare_roll_forward(): links put back or removed, mixed names
-	removed, and what the batch made in the tree replaced by version n's entries), before a flush or a guard check of the roll-forward can raise: its own steps,
-	which the next scan goes on with. The caller's job then fails its attempt, with its FAILED marker: no backup prunes or writes on a partial view. A disk of the vault's mergerfs pool missing or read-only
+	lists; and where a cut batch's tree shows (the one orphan at the number after the newest version, if it is no skeleton: with no version
+	committed a lone V0 is taken for a skeleton, and goes with the others), that tree is rolled forward, in part (prepare_roll_forward(): links put back or removed, mixed names removed, and what the batch
+	made in the tree replaced by version n's entries), before a flush or a guard check of the roll-forward, or an OSError or a sqlite3 error of one of
+	its steps (read_job_vault_r() wraps them: 'cannot make the tree ... ready for its roll-forward'), can raise: its own steps, which the next scan goes on with. The caller's job then fails its attempt, with its FAILED marker: no backup prunes or writes on a partial view. A disk of the vault's mergerfs pool missing or read-only
 	(holding part of the job vault) once the vault was read, or mounted again since the read began, raises PoolNotReady the same way, with the same
 	deletions behind it. Any scan that can reach such a vault changes it: its caller holds the job's locks (BackupLocks).
 	'''
@@ -12722,8 +12727,9 @@ def copy_file_meta(source_file:str,backup_file_path:str,failed:list = None):
 			st = os.lstat(source)
 			owned = True
 			if os.name == 'posix':
-				# a vault that refuses the owner (ntfs-3g's, a non-root daemon's link of another owner) still gets the link's times: a link is
-				# compared by its text and owner alone, so a time left stale would be repaired by nothing. The refusal is the file branch's line
+				# a vault that refuses the owner (a non-root daemon's link of another owner, EPERM; ntfs-3g keeps none and raises nothing here) still
+				# gets the link's times: a link is compared by its text and owner alone, so a time left stale would be repaired by nothing. The
+				# refusal is the file branch's line
 				try:
 					os.lchown(entry, st.st_uid, st.st_gid)
 				except OSError as e:
@@ -17601,8 +17607,9 @@ def parse_change_list_name(name:str):
 def list_versions(job_vault:str) -> list:
 	'''
 	The versions job_vault keeps, oldest first, as KeptVersion. A version is kept when its folder and its change list are
-	both there, the list a regular file as read_job_vault() and version_change_list() take it (a folder or a link named like one
-	is no list); one without the other, such as an unfinished backup, is left out and left alone.
+	both there, the folder a folder and not a link, and the list a regular file, as read_job_vault() and version_change_list() take
+	them (a link named like a version folder is refused there, and a folder or a link named like a list is no list); one without the
+	other, such as an unfinished backup, is left out and left alone.
 	'''
 	versions = []
 	try:
@@ -17613,7 +17620,7 @@ def list_versions(job_vault:str) -> list:
 					continue
 				number, folder_name, timestamp, size, inodes = parsed
 				path = os.path.join(job_vault, folder_name)
-				if os.path.isdir(path):
+				if os.path.isdir(path) and not os.path.islink(path):
 					versions.append(KeptVersion(number, path, folder_name, timestamp, size, inodes, os.path.join(job_vault, entry.name)))
 	except (FileNotFoundError, NotADirectoryError):
 		return []

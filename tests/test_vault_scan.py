@@ -761,6 +761,27 @@ def test_a_fresh_daemon_starts_an_empty_vault_at_v0(tmp_path):
 	assert [kept.number for kept in rv.list_versions(job.job_vault)] == [0]
 
 
+def test_a_vault_gone_after_the_daemon_listed_its_versions_is_refused_with_its_way_out(tmp_path):
+	# FAILS on the head before the wording pass (b3a4 d9 F2): the refusal said 'not starting it again' and gave no way out, where its sibling for a
+	# vault shown empty gives a restart. Both ways out are run: the disk mounted again (the vault is back where it was, and the next scan reads
+	# it), and a restart after a removal on purpose (nothing kept in memory: the job starts anew)
+	job = three_versions(tmp_path)
+	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
+	aside = job.job_vault + '.aside'
+	os.rename(job.job_vault, aside)
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.get_vault_info(job.job_vault)
+	assert refused.value.reason == (f'the vault {job.job_vault} is not there, though this daemon found versions in it: not starting it again. '
+		'Mount its disk again, or, if it was removed on purpose, restart reverberator')
+	os.rename(aside, job.job_vault)
+	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
+	shutil.rmtree(job.job_vault)
+	with pytest.raises(rv.VaultScanError):
+		rv.get_vault_info(job.job_vault)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	assert dict(rv.get_vault_info(job.job_vault).vault_info_dict) == {}
+
+
 # --- Task 2b fix round 2: an orphan goes only on positive evidence ---
 
 def hide(monkeypatch, job, hidden):
