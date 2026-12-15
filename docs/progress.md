@@ -422,7 +422,9 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (2026-12-15: Closed; each with its undo words in the spec's "Decided" line). With the user, through chief: Q95 (the 0.54
   refusal kept past "Keep it one release"), Q97 (ntfs-3g without `permissions`; Q101's wording follows it), Q98 (a held backslash
   name, against Q66 (d)) and Q102 (new backslash names left out on ntfs3). The plan covers the parts that do not wait on these
-  four. For chief, not answered yet: Call 13's part beyond Q100 and Q101 (the first-look entry's quotes and "roll it forward"
+  four. Back with chief (2026-12-15): Q105, whose condition failed at the plan's check (a kill during the change list's write
+  leaves a partial list at its name, which (a) would place; the spec's Q105 gives the options); its task is held. For chief, not
+  answered yet: Call 13's part beyond Q100 and Q101 (the first-look entry's quotes and "roll it forward"
   clauses, "A manifest lost after a cut, on a pool" off a pool, Q75's entry); it holds only the merge of the spec's step 1. None
   holds 0.56's roll-out.
 - **Q81. multiCMD 1.80 starts every command through an extra Python interpreter before Python 3.11** (round 0.56's Task 23 review,
