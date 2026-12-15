@@ -1056,7 +1056,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     next attempt that writes it anew once the option is back (the move's two cases run in the container). Its move to a
     name the vault takes, while the option is on, records the target and keeps the source, its delete refused as above, so
     the newest version holds both names until a backup made with the option off records the source's delete (reasoned
-    from the code, not run), as the delete of a held name stays in it until the option is off. Pending chief's decision (Q86).
+    from the code, not run), as the delete of a held name stays in it until the option is off. Chief's decision, 2026-12-15 (Q86).
   - A restore onto a target that cannot store a name (NTFS, for a name whose bytes are not UTF-8) is in "A symlink the vault
     can't hold is left out".
 - **Why:** a version holds an entry by its own name, browsable with plain tools, so a name the vault's filesystem refuses
@@ -1237,7 +1237,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     off), then the option turned on before the next attempt, which carries the cut tree on; a fresh attempt writes the name
     first and is refused there (reasoned from the code, not run; on ntfs3 with windows_names, a rename out of such a name goes
     and one onto it is refused, in the test VM). The undo onto a name that is not UTF-8 on an NTFS disk was not refused (the
-    test VM, the night of 2026-12-13 to 12-14). Pending chief's decision (Q86).
+    test VM, the night of 2026-12-13 to 12-14). Chief's decision, 2026-12-15 (Q86).
     Every attempt whose writes meet the name fails so: under ff with the NTFS disk first, every attempt that makes a
     version, for a name at the top level, and every one whose change meets its folder, for a name below; under pfrd
     (the default since mergerfs 2.41.0) those whose write lands on the NTFS disk, at random, weighted by free space. So Q60's answer, that
@@ -1920,7 +1920,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       the rest). What that version shared with the pruned one is gone with it, as the prune would have taken the older version
       first. Meanwhile `history` can list that version, whose list shows, with no row for a file it shared with the pruned one (its
       links lead nowhere), and show that file as created in the version after, with no warning (the disk is one the daemon never saw
-      listed, so `history` has no record of it; read from the code, not run). Pending chief's decision (Q85).
+      listed, so `history` has no record of it; read from the code, not run). Chief's decision, 2026-12-15 (Q85).
     - Only the `current_version` link, or the staging folder, or the file of inner mount points, or entries a person put in the job
       vault that are no version folder or change list, showing on a listed disk while
       every version folder, change list and the database are on the disk out: the daemon's first look reads the job vault as new,
@@ -1928,7 +1928,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       disk, and once the disk is listed again there are two V0 folders, and every attempt fails with the scan's refusal of two version
       folders of one number until a person moves one of them out of the job vault, keeping it; which one, and what then becomes of the
       second database (the pool shows one of the two, by the order of its disks), was not run. No version is lost: the hidden ones are
-      on the disk that was out (read from the code, not run). Pending chief's decision (Q85).
+      on the disk that was out (read from the code, not run). Chief's decision, 2026-12-15 (Q85).
   - The vault database on it and the newest version's change list on a listed disk: from the release after 0.55.9 on, every
     attempt is refused with the `no vault database on a pool` line above, nothing is written and no second database is made,
     until the disk is listed again (run in the container on the tests' fake pool: the database and its journal moved away,
@@ -2217,11 +2217,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     mode, the first batches commit, and then every change under the folder, and every full comparison, fails at the rename
     into the version before (`FAILED: recording d in <version folder> failed: [Errno 13] Permission denied: ...`) until one
     attempt run as root commits (run in the test VM, Task 24 of round 0.56, 2026-12-14, on 0.55.9 and on the branch alike).
-    The same clause is in the README. Pending chief's decision (Q83).
+    The same clause is in the README. Chief's decision, 2026-12-15 (Q83).
   - Under such a daemon a refused attribute's retry on a copy without owner write (its source has none, and the copy's mode is set
     right after the refused attribute) sets nothing and clears the mark, with no line: the extended-attribute writes of the retry
     fail EACCES, which the copy of attributes passes over, so the attribute stays missing from the version (reasoned from the code,
-    not run; as root, the service's way, mode bits do not stop such a write). Pending chief's decision (Q86).
+    not run; as root, the service's way, mode bits do not stop such a write). Chief's decision, 2026-12-15 (Q86).
 - **Why:** a daemon that is not root working inside copies that shut out their owner would touch every look and write
   inside a version (the size count, record reads, the roll-forward's preparation, unfolds, links, copies and prunes), each
   opening the copy's mode and putting it back, with the scan repairing a mode a cut left open: a design round for a mode the
