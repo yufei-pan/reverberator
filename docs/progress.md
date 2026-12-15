@@ -460,14 +460,14 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   pool with ntfs3's windows_names on: a held reserved name moved to an accepted name leaves the newest version holding both names until
   a backup with the option off records the source's delete. (3) In the entry "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to
   a name the rules accept" (its off-a-pool clause): an undo that is refused too leaves the version
-  before without that folder until the name can be written: settled by the VM probe at the release gates (2026-12-15): the daemon
-  never reaches that state (the attempt stops first with the plain line, the version before keeps the held folder, staging empty;
-  raw ntfs3 lets a rename out of the name and refuses one onto it), so the clause and its mark are taken out and the approved "the
-  version before stays whole" stands; nothing is left to decide here. (4) Two narrowings part B marked on its own reading: the hard-link
+  before without that folder until the name can be written: reasoned from the code for a held name whose parent the version before
+  already holds real (a rename out of the name goes, the renames onto it are refused: the release gates' probe, 2026-12-15, on raw
+  ntfs3); the probe's daemon runs, of held top-level folders, never reached it (the hand-over's first write of the name fails
+  first), and the shape below a real folder was not run; the clause stays, marked, with that said. (4) Two narrowings part B marked on its own reading: the hard-link
   entry's and the Q50 entry's pool clauses taken out, as the wait of Q64 (a) (the user's answer) replaced them (the re-review: no OK
   needed to drop a limit the code no longer has). (5) The first-look entry's sentence on an inner pool (Q72 (a)'s wait, the user's
   answer, and what a first look misses). (a) Recommended: (1), (2) and (5) stand as written, chief's decision, each a narrow state of
-  an approved limit; (3) is dropped, as the probe did not show it; (4) needs no mark (the marks come out). (b) Any of them
+  an approved limit; (3) stands as reasoned, its probe of a held name below a real folder in the round after 0.56; (4) needs no mark (the marks come out). (b) Any of them
   becomes its own question for the user. Narrows nothing the user asked for. Holds only the marks.
 - **Q87. Roll out 0.56** (P1 and P2; branch `r0560`, built and gated, 2026-12-15; its record `docs/progress/r0560.md`). (a) Recommended,
   once chief has decided Q81, Q83, Q85 and Q86 and their marks are written: merge `r0560` into main (a fast-forward), back up the rule
