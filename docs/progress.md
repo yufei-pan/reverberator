@@ -460,12 +460,14 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   pool with ntfs3's windows_names on: a held reserved name moved to an accepted name leaves the newest version holding both names until
   a backup with the option off records the source's delete. (3) In the entry "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to
   a name the rules accept" (its off-a-pool clause): an undo that is refused too leaves the version
-  before without that folder until the name can be written (the re-review doubts it can happen: the first rename may be refused
-  before anything moves; a VM probe at the release gates decides). (4) Two narrowings part B marked on its own reading: the hard-link
+  before without that folder until the name can be written: settled by the VM probe at the release gates (2026-12-15): the daemon
+  never reaches that state (the attempt stops first with the plain line, the version before keeps the held folder, staging empty;
+  raw ntfs3 lets a rename out of the name and refuses one onto it), so the clause and its mark are taken out and the approved "the
+  version before stays whole" stands; nothing is left to decide here. (4) Two narrowings part B marked on its own reading: the hard-link
   entry's and the Q50 entry's pool clauses taken out, as the wait of Q64 (a) (the user's answer) replaced them (the re-review: no OK
   needed to drop a limit the code no longer has). (5) The first-look entry's sentence on an inner pool (Q72 (a)'s wait, the user's
   answer, and what a first look misses). (a) Recommended: (1), (2) and (5) stand as written, chief's decision, each a narrow state of
-  an approved limit; (3) is written only if the VM probe shows it, else dropped; (4) needs no mark (the marks come out). (b) Any of them
+  an approved limit; (3) is dropped, as the probe did not show it; (4) needs no mark (the marks come out). (b) Any of them
   becomes its own question for the user. Narrows nothing the user asked for. Holds only the marks.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
