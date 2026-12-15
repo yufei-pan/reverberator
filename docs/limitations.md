@@ -2421,7 +2421,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   is then, so N holds the tree's later state, not what it committed (run on 0.56's code in the container at the design check,
   2026-12-15; 0.55.9's text, which removes the database, gives the same route). The way out that keeps N as committed, run there off a
   pool and on a stand-in pool: an empty file at N's list's own name, `<N's folder>--0_B-0_ino.modified_contents.nsv` in the job vault
-  (on a pool, with every disk listed); the README says so.
+  (on a pool, with every disk listed); the README says so. The version's size then reads 0 (the scan takes a version's size and
+  inodes from its list's name), so a size limit counts it as empty until it is pruned.
 - **Why:** the refusal part (`layout_refusal()`, `read_job_vault_r()`, `finish_r_commit()`: the pool's refusal and way-out texts) had defects
   found after each of three fix passes (the fix wave, its residual pass A2/B2, and pass A3), so the step back's rule sends the next change
   there to a design check first, not to a fourth patch. The question that check starts from: can one rule give both a refusal and
