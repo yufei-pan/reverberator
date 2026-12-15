@@ -2416,7 +2416,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   job vault, keeping them, the database aside and an empty file in its place) lets the next scan remove that private folder
   (`remove_unfinished_change_lists()`), the only copy of N's list; the tree kept is the one moved out (read from the code at the
   re-review of pass A3, not run). Needs a cut commit and N's folder not showing, or versions gone between: rare. On a pool the text lists every
-  disk first, which shows a disk that is out.
+  disk first, which shows a disk that is out. Where N's list is gone for good, the way out the text gives (the database aside, an
+  empty file in its place) has the next attempt read N's folder as a cut batch's tree and roll it forward from the monitored tree as it
+  is then, so N holds the tree's later state, not what it committed (run on 0.56's code in the container at the design check,
+  2026-12-15; 0.55.9's text, which removes the database, gives the same route). The way out that keeps N as committed, run there off a
+  pool and on a stand-in pool: an empty file at N's list's own name, `<N's folder>--0_B-0_ino.modified_contents.nsv` in the job vault
+  (on a pool, with every disk listed); the README says so.
 - **Why:** the refusal part (`layout_refusal()`, `read_job_vault_r()`, `finish_r_commit()`: the pool's refusal and way-out texts) had defects
   found after each of three fix passes (the fix wave, its residual pass A2/B2, and pass A3), so the step back's rule sends the next change
   there to a design check first, not to a fourth patch. The question that check starts from: can one rule give both a refusal and
