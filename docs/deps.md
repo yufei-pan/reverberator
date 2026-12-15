@@ -12,21 +12,25 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 **What we use.** The control file `.mergerfs` at the pool's root, through extended attributes:
 - read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`), and `user.mergerfs.branches` beside it at a look of a
   job vault (the same list with each branch's mode: its docs give `<path>=<mode>[,<minfreespace>]` colon-joined, the mode `RW`,
-  `RO` or `NC`; run on 2.42.0 (VM (2) of round 0.56), it gives `<path>=RW`: `read_only_branches()`, which takes the branches whose
+  `RO` or `NC`; run on 2.42.0 (VM (2), on 68ffb80, during round 0.56's design), it gives `<path>=RW`: `read_only_branches()`, which takes the branches whose
   mode is exactly `RO`); `user.mergerfs.category.create` and, where it may keep paths, `user.mergerfs.ignorepponrename` (the
   job vault's wait, `read_pool_option()` and `vault_pool_keeps_paths()`; from round 0.56 `user.mergerfs.link-exdev` and
   `user.mergerfs.rename-exdev` are no longer read);
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
-  by the scan's repairs alone (`forget_pool_cache()`), whose old entries the pool and the kernel would otherwise answer for about
-  a second;
+  by the scan's repairs (`forget_pool_cache()`: the put-backs, the shadowed links' removal and the skeleton's rename), whose old
+  entries the pool and the kernel would otherwise answer for about a second; the mixed-name repair (`remove_mixed_names()`) writes
+  none, as its rename goes through the pool to a name used once and its removals leave a name nothing names again;
+- written by the operator, never by the daemon: `ignorepponrename` set at runtime to `true`, the way out the job vault's wait names
+  (run on 2.42.0 under epmfs and pfrd, VM (4));
 - in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`, and the list
   set whole with a branch's mode `RO`, then `RW` again (its docs; run on 2.42.0 in round 0.56's test VM session, each mode read back as set); `user.mergerfs.minfreespace`; `link-exdev` and `rename-exdev` set at
-  runtime (a symlink mode, then `passthrough`); and `ignorepponrename` set at runtime to `true`, the way out the job vault's wait names.
+  runtime (a symlink mode, then `passthrough`).
 
 **Quirks and pitfalls.**
 - An option name it does not know answers ENODATA (pinned on 2.42.0), so a mergerfs older than an option reads it as absent:
   `read_pool_option()` gives None, which the job vault's wait reads as not knowing: a create policy not given may keep paths, and an
-  `ignorepponrename` not given is not true, so the job waits (with neither given, whatever the policy; 2.42.0 gives both).
+  `ignorepponrename` not given is not true, so the job waits where the policy may keep paths (with neither given, whatever the
+  policy; 2.42.0 gives both).
 - `link-exdev` and `rename-exdev` apply only "if using path preservation" (its docs): under a create policy that keeps paths, the
   `msp` ones counting, and not with `ignorepponrename` true (a mount option), under which rename and link always take the
   non-path-preserving way. At passthrough, with `ignorepponrename` false, under such a policy, a link or rename into a folder that the source's disk lacks answers EXDEV (its docs, and run under epmfs: below). A symlink mode is meant to make a
@@ -53,7 +57,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - Under a create policy that keeps paths, with `ignorepponrename` false, a link or rename into a folder that the source's disk
   lacks answers EXDEV (run on 2.42.0 under epmfs, and its docs). The writer copies over a refused link of a kept file and a
   move's own rename, a move between the disks then storing its bytes twice until the version before is pruned; a record's
-  staged rename into the version before it does not copy over, and every attempt failed so (VM (5) of round 0.56: a change, a
+  staged rename into the version before it does not copy over, and attempts 1 and 2 failed so (VM (5) on 68ffb80, during round 0.56's design: a change, a
   move onto an entry, a delete and a change in a folder); and a folder held on two disks, renamed into a folder only one disk
   holds, moved only that disk's part, answering done (VM (1)). So from round 0.56 the job vault's wait holds the job there
   (`vault_pool_keeps_paths()`); the copies, the record's failure and the split are met only where a pool is set so during a
@@ -76,8 +80,9 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   ST_RDONLY while `user.mergerfs.branches` still reads `=RW` for it (VM (2)): so a look of a job vault asks each listed disk with a
   mount id that holds part of the job vault its mode and the statvfs of its root and of the job vault's place on it, and a read-only
   one makes the job wait (`pool_state()`'s vault, spec §12). The root, because the policies' filter asks the statvfs of the branch's
-  root (`branch.path`, read in the policy code of mergerfs's source, not run: round 0.56's VM gate probes it); the place, because a disk nested
-  there answers for itself (not run either).
+  root (`branch.path`, read in 2.42.0's policy code at its tag, `policy_epall.cpp`, and run in round 0.56's VM gate: a read-only root over a
+  writable nested disk at the job's place, and a read-only nested disk under a writable root, each split the rename as predicted, 2026-12-14);
+  the place, because a disk nested there answers for itself (run in the same probes).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
 - The pool's name limit is that of the disk holding a name (a look, link, rename or unlink of a name on that disk, as run under
@@ -103,14 +108,19 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   pool cut sweep's conversion shapes, where each version is renamed onto `old` in staging right after the version before's
   `old` was removed on the disks: wrong runs 26, 23, 9 and 9, the gate keeping no mergerfs stderr); counted in the bisect of
   that sweep: 54 aborts in about 6,400 runs under 16 workers at 618b333 (44 and 10 of the two) and at 9b52814 (42 and 12),
-  none at 84a249b and 5913a03, nor in 19,000 iterations of a reproducer, one process on an idle VM; the cause read from
-  2.42.0's `vendored/libfuse/lib/fuse.cpp`, the threads' order not traced. The `unref_node_if_unused()` call in `unlock_path()` is new in 2.42.0 (2.33.5, 2.36.0, 2.40.2
+  none at 84a249b and 5913a03. A first reproducer, one process on an idle VM, did not abort in 19,000 iterations because it made its
+  entries with `create()`, whose nodes leak (below), so the folder's count never reaches zero; with entries made by `link()`,
+  `symlink()` or `mkdir()` a reproducer that uses mergerfs alone aborts it, even with one process (6 of 10 runs of 90 s; 177 runs in
+  all, round 0.56's Task 22: 101 on `delete_node ... treelock`, 51 on `unref_node ... refctr`, 21 on "unable to unhash node", 4 with
+  no abort, all one-worker runs). The cause read from 2.42.0's `vendored/libfuse/lib/fuse.cpp` holds, the threads' order not traced
+  (mergerfs's own trace shows the order the requests were read, not the order they were handled). The `unref_node_if_unused()` call in `unlock_path()` is new in 2.42.0 (2.33.5, 2.36.0, 2.40.2
   and 2.41.1 lack it); the `delete_node` abort may reach older releases too (their `delete_node` not read). An rmdir, unlink
   or rename through the pool unhashes the name at once, so what the daemon removes from staging behind the pool first leaves
   through the pool, renamed there to a name used once, which nothing names again (`once_only_name()`, a whole uuid:
   `empty_staging()` for each leftover, `prune_version()` for the version it prunes). The scan's repairs of a cut hand-over's
   tree and skeleton rename on each disk, behind the pool, and none then renames through the pool onto a name they vacated:
-  from round 0.56 the skeleton a cut hand-over left in staging is renamed in on each disk (`finish_skeleton_rename()`), as
+  from round 0.56 the skeleton a cut hand-over left in staging is renamed in on each disk where the new version stands with no change list (`finish_skeleton_rename()`; a skeleton beside a
+  version that has its list is stale, and stays in staging for `empty_staging()` to remove), as
   the part of the tree a cut left under the old name gets the new one on its disk (`finish_tree_rename()`), where 0.55.9
   renamed the skeleton through the pool where the name showed free, which after the tree's repair is a rename onto a name a
   disk's rename has just vacated, the abort's shape once the kernel had looked into the version (spec §10). The test VM's
@@ -120,16 +130,24 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   leftover leaves staging (`remove_mixed_names()`): one rename through the pool to a name used once in staging, then the
   removal on each disk, where 0.55.9 removed each disk's part under its own name behind the pool, a name the roll-forward
   can write again through the pool. It rests on mergerfs's rename taking every disk's part from the name, as the prune's
-  rename does: each disk holding a part renames it, and on success a disk that failed to has its part removed (a rename's two
-  removals: the bullet above on read-only disks, which keep their part, as the scan's guard checks before the rename). Run on
+  rename does: each disk holding a part renames it, and on success a disk that failed to has a file or link there removed, while a folder holding
+  entries stays (that removal fails silently), so what stays is of one kind (a rename's two removals: the bullet above on read-only
+  disks, which keep their part, as the scan's guard checks before the rename). Run on
   2.42.0 over two f2fs disks in the test VM (2026-12-13, round 0.56): a folder holding a file on one disk and a file on the
   other, renamed through the pool to a 32-hex name in staging (made through the pool first, or there on both disks, or on
   one), moved both parts and answered done under `category.create=pfrd` and `ff`, and under `epmfs` and `mfs` with
   `ignorepponrename=true`. Under a rename that keeps paths (`epmfs` with `ignorepponrename` false, or `func.rename=epmfs`)
   it did not always: mergerfs moved one kind
-  alone and answered done, or removed the other part, or answered EXDEV; the job vault's wait holds the job on such a pool
-  (`vault_pool_keeps_paths()`), so the repair meets it only where a pool is set so during a backup, after its wait. A
-  rename that fails fails the scan, which the next attempt makes again.
+  alone and answered done, or removed the other part, or answered EXDEV; the job vault's wait (`vault_pool_keeps_paths()`, which reads the
+  create policy and `ignorepponrename`) holds the job on a pool whose create policy keeps paths with `ignorepponrename` false, so the repair meets
+  it there only where a pool is set so during a backup, after its wait; a rename policy that picks one disk (`func.rename` or
+  `category.action`) is not read, and this rename, like the prune's and the hand-over's, rests on mergerfs's all-disk default
+  (docs/limitations.md, "A pool's rename policy that picks one disk is not read"). A rename that fails fails the scan, which the next
+  attempt makes again.
+- mergerfs 2.42.0 keeps a node in its table for every file created through the pool, about 100 bytes a file (RSS 12.3, 8.9 and
+  9.9 MB higher after three rounds of 100,000 creates and removals and a cache drop; the nodes of `mkdir`, `symlink` and `link`
+  are reused), until the pool is mounted again; the cause is read from its source (round 0.56's Task 22, 2026-12-14). On a vault pool
+  every file the daemon copies is created through the pool. No vault of the user's is on a pool.
 - Without the forget command (a mergerfs before it), a power cut can leave a wrong folder time (docs/limitations.md, "A mergerfs
   with no forget command"); during an `rm -rf` through it, an lstat in that folder can answer EBADF ("mergerfs answers EBADF to a
   lstat during an rm").
@@ -168,10 +186,15 @@ called by the watcher's own thread only; `fileno()`, for the daemon's own FIONRE
 ## multicmd
 
 Runs commands as subprocesses, one at a time or in parallel (`multiCMD.py`). `>=1.80`; run on 1.80. Why that floor: 1.80
-is the first release whose watch of a running command wakes less as the command runs (below), where 1.51 and 1.79 wake about
+is the first release whose watch of a running command wakes less as the command runs (below), where 1.51 (run here) and 1.79 (as multiCMD reports it, not run here) wake about
 590 times a second for its whole life; the pin
 `test_the_multicmd_it_runs_on_wakes_a_running_commands_thread_at_most_15_times_a_second` (tests/test_footprint.py) fails on
-1.51. No runtime check: the declared version is the minimum it needs.
+1.51; it counts the watching thread from 45 s of a command's age only, so it bounds that thread from that age, not at every age its
+name says (1.80 steps faster in a command's first seconds). No runtime check: the declared version is the minimum it needs. From
+Python 3.11 1.80 puts a command in its own process group with `Popen(process_group=0)`; before 3.11 it runs every command through an
+extra interpreter (`[sys.executable, '-I', '-S', '-c', <join a group, then exec>, ...]`, read in its source, not run or timed here),
+several milliseconds a `cp`, `rm` or `df`, so this release requires Python 3.11 (`requires-python` in pyproject.toml; the user's
+"2ms to 100ms for short commands is not acceptable", 2026-12-09; Q81 (a), chief's decision pending).
 
 **What we use.**
 - `run_command()`: one command, waited for, giving its exit code or its task: `rm -rf` of a folder in staging or of a
@@ -192,11 +215,14 @@ is the first release whose watch of a running command wakes less as the command 
   about 590 wakeups a second while a command is under 1 s old, as on 1.79, about 138 at 3 to 6 s, 27 at 20 s, about 10 once
   it has run a minute; about 1.25 times 1.79's CPU in a command's first second; a short command returns as fast as on 1.79.
   Run here, in the test container, against 1.51: about 600 wakeups a second in the first second on both (medians of 25
-  runs), on 1.80 then 15 a second at 40 s of age and 12 at 50 s (1.51 about 590 throughout); the first second's CPU 4.1 ms
+  runs); on 1.80 then 15 a second at 40 s of age and 12 at 50 s (one run of `sleep 55`, counting its first 50 s; 1.51 about 590 throughout); the first second's CPU 4.1 ms
   against 2.9 ms (medians, each run between about 2 and 6 ms); a `true` returns in 0.20 against 0.18 ms run alone and in
   0.33 against 0.30 ms under an `AsyncExecutor` (medians of 300). The first seconds' wakeups are a known limitation
   (docs/limitations.md). Two more threads read its stdout and stderr, up to 64 KiB at a time, into lists of lines (UTF-8,
-  backslashreplace), kept in memory with its task until the executor's `cleanup()`.
+  backslashreplace), kept in memory with its task until the executor's `cleanup()`. These counts are the watching thread's alone:
+  1.80's `AsyncExecutor.wait()` wakes the thread that waits 10 times a second while copies run (1.51 woke it at a copy's end or each
+  3 s), so a copy past a minute costs about 20 wakeups a second, not 10; a wait that sleeps its full length off the main thread is
+  multiCMD's to give, a fix at source (read from its source, not run).
 - `timeout` is an inactivity timeout (no output at all for that many seconds), not a bound on the run, and 0, the default,
   turns it off: `cp` and `rm` print nothing while they work, so they run with none, and `df`, `lsblk` and `sysctl` get one.
   A command timed out or stopped is signalled with everything it started (its process group): SIGINT, then SIGTERM and
@@ -267,6 +293,6 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
 - With `strict=False`, a file it cannot create is logged at error level and the append returns without writing or
   raising: the change list's flush that follows (`fsync_path()` in `prepare_change_list()`) then fails, so no version
   commits without its list, while a journal row is lost with that line.
-- It declares PyPI's `argparse` (1.4.0, a backport from 2015) as a dependency (multiCMD 1.51 did too; 1.80 declares
+- tsvz 3.39 declares PyPI's `argparse` (1.4.0, a backport from 2015) as a dependency (multiCMD 1.51 did too; 1.80 declares
   none): harmless while the standard library comes before site-packages on `sys.path`, as in a normal install; a
   `PYTHONPATH` that puts site-packages first loads the backport in place of the standard library's.
