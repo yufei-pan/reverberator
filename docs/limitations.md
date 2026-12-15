@@ -1917,7 +1917,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       first. Meanwhile `history` can list that version, whose list shows, with no row for a file it shared with the pruned one (its
       links lead nowhere), and show that file as created in the version after, with no warning (the disk is one the daemon never saw
       listed, so `history` has no record of it; read from the code, not run). Pending chief's decision (Q85).
-    - Only the `current_version` link, or the staging folder, or the file of inner mount points, showing on a listed disk while
+    - Only the `current_version` link, or the staging folder, or the file of inner mount points, or entries a person put in the job
+      vault that are no version folder or change list, showing on a listed disk while
       every version folder, change list and the database are on the disk out: the daemon's first look reads the job vault as new,
       as in the first state, since nothing a refusal can key on shows; the first backup makes a V0 and a second database on a listed
       disk, and once the disk is listed again there are two V0 folders, and every attempt fails with the scan's refusal of two version
