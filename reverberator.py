@@ -8647,8 +8647,7 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	4. no version folder (by name, a link or a leftover with no list counted, as one listing of the job vault shows them): read, V0's
 	   start making staging; but on a pool with no database, for the daemon, where that listing shows a change list's name (of any version
 	   folder's name, by name alone; a folder only where the record after its stamp parses, as read_job_vault() leaves a folder alone whose
-	   does not, but for one named after another folder there plus --, which the scan refuses by its owner rule whatever its record):
-	   refused, nothing written (Q79 (a)), as a disk out of the pool's list can hide every version folder
+	   does not): refused, nothing written (Q79 (a)), as a disk out of the pool's list can hide every version folder
 	   with the database, and the open would make a second one before the scan refused the lists.
 	4a. no change list named for any version folder, in that same listing, for the daemon: refused, whatever the versions link. With the
 	   database or staging not there, nothing a first backup makes before V0's folder vouches for a cut, so what shows (version folders,
@@ -8728,8 +8727,7 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 		if folders is None:
 			# any version folder's name, by the name's start alone, as read_job_vault() owns a list before it reads the rest of its name: a list whose
 			# name does not parse is a list the scan keeps and holds orphans back for, so it counts here too; but a folder (is_dir) only where the
-			# record reads, as the scan leaves a folder alone whose does not (a user's folder named V...--..., which claims nothing; one named after
-			# another folder there plus --, which the scan refuses by its owner rule whatever its record)
+			# record reads, as the scan leaves a folder alone whose does not (a user's folder named V...--..., which claims nothing)
 			return is_version_folder_name(folder) and name.startswith(folder + '--') and (not is_dir or change_list_record(name[len(folder) + 2:]) is not None)
 		return folder in folders and change_list_names(name, folder)
 	if not versions:
