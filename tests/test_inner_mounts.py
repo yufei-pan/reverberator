@@ -1839,31 +1839,24 @@ class _AnInnerPoolsWatcher:
 	'''
 	A watcher's state of monitor read from the mount table now, as watchFolder()'s setup reads it: the monitored folder's pool (pool_seen),
 	the inner mounts it follows, and the list of each inner mergerfs pool among them ( watched_inner_pools(), given each mount's real mount
-	point by watched_inner_mounts()'s points ). On a build that keeps no inner pool's list (watched_inner_pools() missing: before round
-	0.56) pools is None and follow() calls follow_inner_mounts() as that build's watcher does, so a pin runs there too. follow() hands it
-	the table now, with this queue and unwatched, and returns what it queued; lines holds the watcher's lines from the start, as
-	(message, 'error' or 'info').
+	point by watched_inner_mounts()'s points ). follow() hands it the table now, with this queue and unwatched, and returns what it queued;
+	lines holds the watcher's lines from the start, as (message, 'error' or 'info').
 	'''
 	def __init__(self, monitor, monkeypatch, unwatched=None):
 		table = rv.read_mount_table()
 		self.monitor = monitor
 		self.seen = [rv.watched_pool(monitor, table, None)]
-		lists = getattr(rv, 'watched_inner_pools', None)
-		if lists is None:
-			self.inner, self.pools = rv.watched_inner_mounts(table, monitor, pool=self.seen[0]), None
-		else:
-			points = {}
-			self.inner = rv.watched_inner_mounts(table, monitor, pool=self.seen[0], points=points)
-			self.pools = lists(table, self.inner, points, {})
+		points = {}
+		self.inner = rv.watched_inner_mounts(table, monitor, pool=self.seen[0], points=points)
+		self.pools = rv.watched_inner_pools(table, self.inner, points, {})
 		self.queue = rv.ChangeEventQueue(monitor)
 		self.unwatched = set() if unwatched is None else unwatched
 		self.lines = []
 		monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: self.lines.append((message, 'error' if kwargs.get('error') else 'info')))
 
 	def follow(self, inotify=None) -> int:
-		kept = {} if self.pools is None else {'inner_pools': self.pools}
 		return rv.follow_inner_mounts(_InnerWatches(self.queue) if inotify is None else inotify, self.monitor, rv.read_mount_table(), self.inner,
-			self.seen, {}, rv.inotify_resource_manager(), 0, self.queue, threading.Lock(), unwatched=self.unwatched, found={}, **kept)
+			self.seen, {}, rv.inotify_resource_manager(), 0, self.queue, threading.Lock(), unwatched=self.unwatched, found={}, inner_pools=self.pools)
 
 	def queued(self) -> list:
 		return [(event.event, event.path) for event in self.queue]
@@ -1906,13 +1899,15 @@ def test_a_disk_listed_again_in_an_inner_pool_queues_its_scan(tmp_path, fake_poo
 	assert watcher.lines[0] == (_INNER_POOL_LISTS.format(inner, 'disk', fake_pool.branch_path('b'), inner), 'info')
 	assert [message for message, _ in watcher.lines if message.startswith('Pool ')] == [watcher.lines[0][0]]
 	assert watcher.follow() == 0 and watcher.queued() == [('scan', inner)]
+	# the monitored folder's own pool state (none: it is on no pool) stays the root's: an inner pool's list is kept elsewhere (spec §9)
+	assert watcher.seen == [None]
 
 
 @pytest.mark.unit
 def test_an_inner_pools_disk_taken_out_queues_nothing(tmp_path, fake_pool, monkeypatch):
 	# pin: a and b listed at the watcher's state; b taken out of the inner pool's list (it stays mounted, the mount table unchanged): nothing is
-	# queued, watched or logged (the batch's wait, spec §13, holds a job meanwhile), and the list kept holds a alone (its read reached, on a
-	# build that keeps the lists). On 33a41db, which keeps no inner pool's list, the same
+	# queued, watched or logged (the batch's wait, spec §13, holds a job meanwhile), and the list kept holds a alone (its read reached). On
+	# 33a41db, which keeps no inner pool's list, the same
 	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
 	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
 	reads = fake_pool.reads
@@ -1920,8 +1915,7 @@ def test_an_inner_pools_disk_taken_out_queues_nothing(tmp_path, fake_pool, monke
 	inotify = _InnerWatches(watcher.queue)
 	assert watcher.follow(inotify) == 0
 	assert watcher.queued() == [] and inotify.asked == [] and watcher.lines == []
-	if watcher.pools is not None:
-		assert fake_pool.reads > reads and watcher.listed(inner) == [fake_pool.branch_path('a')]
+	assert fake_pool.reads > reads and watcher.listed(inner) == [fake_pool.branch_path('a')]
 
 
 @pytest.mark.unit
@@ -1940,22 +1934,20 @@ def test_a_replaced_inner_pool_gives_one_scan_and_no_pool_line(tmp_path, fake_po
 	assert [message for message, _ in watcher.lines if not message.startswith(('Adding watch for ', 'Watching '))] == [
 		f'Inner mount {inner} replaced, watching what is there now and comparing it with the vault']
 	assert watcher.follow() == 0 and watcher.queued() == [('scan', inner)]
-	if watcher.pools is not None:
-		assert watcher.listed(inner) == [fake_pool.branch_path('a'), fake_pool.branch_path('b')]
+	assert watcher.listed(inner) == [fake_pool.branch_path('a'), fake_pool.branch_path('b')]
 
 
 @pytest.mark.unit
 def test_an_unreadable_inner_pool_list_keeps_the_last(tmp_path, fake_pool, monkeypatch):
-	# pin: a and b listed at the watcher's state; at one table the inner pool's list cannot be read (EIO; the fake's read reached, on a build
-	# that keeps the lists), at the next it lists a and b again: nothing is queued or logged at either, the list before kept through the
+	# pin: a and b listed at the watcher's state; at one table the inner pool's list cannot be read (EIO; the fake's read reached), at the
+	# next it lists a and b again: nothing is queued or logged at either, the list before kept through the
 	# failed read (a list reset to none would count a and b as gained at the good read). 33a41db reads no inner pool's list: the same
 	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
 	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
 	fake_pool.unreadable(inner, errno.EIO)
 	reads = fake_pool.reads
 	assert watcher.follow() == 0
-	if watcher.pools is not None:
-		assert fake_pool.reads > reads and watcher.listed(inner) == [fake_pool.branch_path('a'), fake_pool.branch_path('b')]
+	assert fake_pool.reads > reads and watcher.listed(inner) == [fake_pool.branch_path('a'), fake_pool.branch_path('b')]
 	fake_pool.unreadable_pools.pop(os.path.realpath(inner))
 	assert watcher.follow() == 0
 	assert watcher.queued() == [] and watcher.lines == []
@@ -1983,7 +1975,7 @@ def test_an_inner_pool_whose_first_read_failed_is_scanned_at_its_first_good_read
 @pytest.mark.unit
 @pytest.mark.parametrize('failure', ['its own watch is refused', 'its stat answers EIO'])
 def test_an_inner_pools_walk_that_cannot_start_leaves_it_unwatched_and_is_scanned_anyway(tmp_path, fake_pool, monkeypatch, failure):
-	# FAILS (nothing handles the relist on 68ffb80): b out of the inner pool's list at the watcher's state, inner/refused unwatched already
+	# FAILS: nothing handles the relist on 68ffb80. b out of the inner pool's list at the watcher's state, inner/refused unwatched already
 	# (its watch refused at the start, as at the watch limit), inner/only_b standing in for b's folders; b listed again with the pool's
 	# folder failing as the walk begins: (1) its own watch refused (EACCES, a stand-in add_watch; the walk had forgotten refused first), its
 	# 'Failed to add watch' line the walk's, as for the monitored root, whose walk logs no second line then; (2) its stat answers EIO, which
@@ -2013,6 +2005,8 @@ def test_an_inner_pools_walk_that_cannot_start_leaves_it_unwatched_and_is_scanne
 	assert watcher.queued() == [('scan', inner)]
 	assert watcher.lines[0] == (_INNER_POOL_LISTS.format(inner, 'disk', fake_pool.branch_path('b'), inner), 'info')
 	assert watcher.unwatched == {refused, inner}
+	# the monitored folder's own pool state (none: it is on no pool) stays the root's: an inner pool's list is kept elsewhere (spec §9)
+	assert watcher.seen == [None]
 	assert [line for line in watcher.lines if refused in line[0]] == []
 	walk_says = [line for line in watcher.lines if line[0].startswith('Could not walk ')]
 	if failure == 'its own watch is refused':
@@ -2187,21 +2181,23 @@ def test_a_disk_out_of_an_inner_pool_holds_the_batch(job, fake_pool, capsys, pol
 		return real(*args, **kwargs)
 	monkeypatch.setattr(rv, 'delta_generate_backup_entries', counted)
 	setup.out()
-	said = []
-	def says(line):
-		out = capsys.readouterr()
-		said.append(out.out + out.err)
-		return line in ''.join(said)
+	setup.control.committed.clear()
 	setup.start()
 	try:
-		wait_until(lambda: says(setup.marker()) or len(committed_versions(job)) > 1, timeout=10, message='the batch neither waited nor committed')
+		wait_until(lambda: setup.waiting() or len(committed_versions(job)) > 1, timeout=10, message='the batch neither waited nor committed')
 		assert committed_versions(job) == [v0], "a batch compared the tree with b out of the inner pool's list and committed"
-		assert says(setup.marker()) and comparisons == []
+		# the wait shows its marker once it has lasted over its 0.1 s grace: hold past it. The output is read once, after the batch has returned
+		# (a read while the backuper prints may lose a line)
+		time.sleep(1)
+		assert setup.waiting() and comparisons == []
 		setup.back()
-		wait_until(lambda: says(f'reverberator job job goes on: {setup.inner} is ready again after 0 min'), timeout=10, message='no goes on line')
 		assert setup.control.committed.wait(10), 'the comparison after the wait did not finish'
 	finally:
 		setup.stop()
+	out = capsys.readouterr()
+	said = out.out + out.err
+	assert setup.marker() in said, said
+	assert f'reverberator job job goes on: {setup.inner} is ready again after 0 min' in said, said
 	rows = [(row.event, row.path) for version in committed_versions(job)[1:] for row in rv.iter_change_list(change_list_of(version))]
 	assert comparisons and [row for row in rows if row[0] == 'delete'] == [], rows
 	assert _read(os.path.join(committed_versions(job)[-1], 'inner', 'on_b.txt')) == 'b'
@@ -2212,7 +2208,7 @@ def test_a_disk_leaving_an_inner_pool_during_a_batch_fails_the_attempt(job, fake
 	# FAILS: PoolNotReady with the pool's text, nothing committed (6ce61e5 commits V1 with on_b.txt deleted: no guard holds the inner pool). V0
 	# backed up with a and b listed; top.txt changed with no event, so only a whole-tree comparison finds it; the next attempt's first batch
 	# passes its waits with b listed, then a stand-in on its comparison ( compare_scopes() ) takes b out as the comparison begins: the
-	# comparison meets on_b.txt gone, and the guard's check after it ( delta_generate_backup_entries()'s require(), or a poll() inside it)
+	# comparison meets on_b.txt gone, and the guard's check after it ( delta_generate_backup_entries()'s require(); compare_scopes() takes no guard)
 	# fails the attempt with the inner pool's problem. b listed again, the attempt after it compares the whole tree: V1 holds top.txt's change
 	# and on_b.txt, with no delete row
 	setup = _AnInnerPoolsJob(job, fake_pool, monkeypatch)
@@ -2275,7 +2271,8 @@ def _held_until_listed_again(setup):
 @pytest.mark.unit
 def test_an_inner_pools_disk_listed_again_ends_the_wait(job, fake_pool, poll_fast, monkeypatch):
 	# FAILS: asserts the hold while b is out (the job's wait for the inner pool, its reason naming b), which 6ce61e5 lacks: there the batch goes
-	# on with b out (one that compares the pool's folder then records b's files deleted, which §9's scan gives back once b is listed again).
+	# on with b out and commits a V1 (a batch of touched scopes, as this one's change of on_a.txt, compares those alone and records no delete; a
+	# comparison of the pool's folder would record b's files deleted, which §9's scan gives back once b is listed again).
 	# Then, b listed again: the wait ends, and the next version holds b's file and a's change ( _held_until_listed_again() )
 	_held_until_listed_again(_AnInnerPoolsJob(job, fake_pool, monkeypatch))
 
@@ -2328,6 +2325,8 @@ def test_a_job_with_no_other_mergerfs_mount_reads_no_branch_list(job, fake_pool,
 	assert _inner_pools(plain, job.monitor) == [] and fake_pool.reads == reads and asked == []
 	# the stand-in answers where it is asked
 	assert rv.watched_pool(job.monitor, rv.read_mount_table(), None).pool == os.path.realpath(job.monitor) and asked == [job.monitor]
+	# and the counter counts: the two silences above are not a counter that stopped moving
+	assert fake_pool.reads > reads
 
 
 @pytest.mark.unit
@@ -2375,6 +2374,7 @@ def test_an_inner_mount_of_another_type_is_not_asked(job, fake_pool, poll_fast, 
 	finally:
 		control.fail('test done')
 		thread.join(timeout=10)
+	assert not thread.is_alive(), 'the backuper did not stop'
 	assert os.path.realpath(job.vault) in asked and usb not in asked
 
 
@@ -2528,8 +2528,9 @@ def test_watched_pool_of_an_inner_pools_real_mount_point_is_its_own_list(tmp_pat
 @pytest.mark.unit
 def test_two_mounts_at_one_point_the_topmost_decides(tmp_path, fake_pool):
 	# FAILS: a plain (xfs) disk mounted at <m>/inner and the pool mounted over it: the topmost entry, the pool's, is what the batch follows
-	# there, so it is listed, and its wait's look holds while b is out of its list. With a plain mount on top, nothing is listed (that half
-	# passes on 6ce61e5 too, which lists no inner pool)
+	# there, so it is listed, and its wait's look holds while b is out of its list. On 6ce61e5, which lists no inner pool, it stops at the
+	# listing (the first assert: [] against [point]), never reaching the look. With a plain mount on top, nothing is listed (that half
+	# passes on 6ce61e5 too)
 	monitor = os.path.realpath(tmp_path / 'm')
 	point = os.path.join(monitor, 'inner')
 	fake_pool.add_mount(point)

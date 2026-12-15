@@ -1464,10 +1464,10 @@ TREE_RENAME_RUNS = 400
 def test_a_cut_at_the_tree_rename_with_an_outside_look_aborts_nothing(request):
 	# pin: passes on 0.55.9 too: the read (the abort, spec section 10) did not show in the test VM (round 0.56's Task 24 step 12: 400 runs
 	# on each, no abort, no wrong line), so Q73 is not needed and the section's deferred entry closed. The sweep's own run of the mixed
-	# batch on two disks (CutPoints), cut at the hand-over's rename of the tree with only disk b, the second, losing it: the kill right after that rename, before the flush after it, disk a put
-	# back after the rename and b at the flush before it, so b's part of the version before stays under its old name and a's is under the
-	# new one. Once the pool is mounted again, the version before is looked into through the pool (looked_into(), what ls -lR does), and
-	# then the retry's scan runs. Its repair renames b's part to the new name directly on b (finish_tree_rename()), which leaves mergerfs a
+	# batch on two disks (CutPoints), cut at the hand-over's rename of the tree with only disk b, the second, losing it: the kill right after
+	# that rename, before the flush after it, disk a put back after the rename and b at the flush before it, so b's part of the version before
+	# stays under its old name and a's is under the new one. Once the pool is mounted again, the version before is looked into through the
+	# pool (looked_into(), what ls -lR does), and then the retry's scan runs. Its repair renames b's part to the new name directly on b (finish_tree_rename()), which leaves mergerfs a
 	# node for the old name the kernel looked into; 0.55.9 then renamed the skeleton onto that name through the pool, which can abort 2.42.0
 	# (docs/deps.md), where round 0.56 renames each disk's part of the skeleton on its own disk. Any exit of mergerfs before its umount is a
 	# wrong run (Pool.broken()), and so is any line of the oracle or the commands, or a stray rm. Every retry must reach the state: the
@@ -1871,7 +1871,8 @@ def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_rever
 					if proc.poll() is None:
 						stopped(proc)
 			finally:
-				subprocess.run(['fusermount3', '-u', '-z', inner], check=True)
+				# no check: a failed unmount must not replace the test's own error (the rmtree below fails on a mount still there)
+				subprocess.run(['fusermount3', '-u', '-z', inner])
 	finally:
 		shutil.rmtree(root)
 
@@ -1909,7 +1910,8 @@ def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_rev
 			try:
 				pool = os.path.realpath(inner)
 				control = os.path.join(inner, rv.MERGERFS_CONTROL_FILE)
-				a, b = (os.path.realpath(branch) for branch in rv.read_pool_branches(inner))
+				# the names as mergerfs lists them, for its control file and the list check; the daemon's record and its reason hold real paths
+				a, b = rv.read_pool_branches(inner)
 				write_rule(job)
 				proc = run_reverberator(job.rule_path)
 				wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
@@ -1917,12 +1919,13 @@ def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_rev
 				assert os.path.isfile(os.path.join(v0, 'inner', 'x.txt')) and os.path.isfile(os.path.join(v0, 'inner', 'a.txt'))
 				# the record the restarted daemon reads, written by the daemon's own thread once a batch's wait looked at the inner pool
 				deadline = time.monotonic() + 30
-				while daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') != sorted([a, b]) and time.monotonic() < deadline:
+				recorded = sorted([os.path.realpath(a), os.path.realpath(b)])
+				while daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') != recorded and time.monotonic() < deadline:
 					time.sleep(0.5)
 				if getattr(rv, 'batch_inner_pools', None) is not None:
 					# silent for the 0.55.9 run, which records no inner pool; on the branch a record that never lists both disks would fail
 					# later as 'backed up with b out ... x.txt recorded deleted', the wrong reason (final review, t19-3)
-					assert daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') == sorted([a, b]), 'the daemon recorded no list of both disks of the inner pool in 30 s'
+					assert daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') == recorded, 'the daemon recorded no list of both disks of the inner pool in 30 s'
 				stopped(proc)
 				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
 				assert rv.read_pool_branches(inner) == [a]
@@ -1930,7 +1933,7 @@ def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_rev
 				wait_until(lambda: not os.path.lexists(os.path.join(inner, 'x.txt')), timeout=10, message='the pool still shows what b holds')
 				started = time.time()
 				proc = run_reverberator(job.rule_path)
-				reason = f'disk {b} left pool {pool}: waiting for it to be listed again (mount the pool again if it was taken out for good)'
+				reason = f'disk {os.path.realpath(b)} left pool {pool}: waiting for it to be listed again (mount the pool again if it was taken out for good)'
 				status = lambda: daemon_file(state, 'job-job.json')
 				waiting = lambda: status().get('state') == 'waiting' and status().get('detail') == f'{pool}: {reason}'
 				wait_until(lambda: waiting() or len(committed_versions(job)) > 1, timeout=60, message='the restarted daemon neither waited nor backed up')
@@ -1949,9 +1952,13 @@ def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_rev
 				out = capsys.readouterr().out
 				assert code == 0 and 'V0' in out and 'deleted' not in out, out
 			finally:
-				if proc is not None and proc.poll() is None:
-					stopped(proc)
-				subprocess.run(['fusermount3', '-u', '-z', inner], check=True)
+				# the unmount runs whatever stopped() does (a daemon stuck on a hung pool does not exit within its 30 s: the failure this test
+				# exists for); no check, as the test above
+				try:
+					if proc is not None and proc.poll() is None:
+						stopped(proc)
+				finally:
+					subprocess.run(['fusermount3', '-u', '-z', inner])
 	finally:
 		shutil.rmtree(root)
 

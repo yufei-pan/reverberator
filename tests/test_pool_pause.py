@@ -1850,7 +1850,8 @@ def test_a_monitored_folder_off_any_pool_queues_no_comparison(tmp_path, fake_poo
 # ignorepponrename is not true (mergerfs then answers EXDEV to a link or rename into a folder the source's disk lacks, which a record's rename
 # into the version before cannot copy over); the exdev options are no longer read. fake_pool's os.getxattr answers each pool's options
 # (FakePool.set_option(); otherwise mergerfs 2.42.0's defaults: category.create pfrd, ignorepponrename false, both exdev options
-# passthrough), so the real read_pool_option() reads them
+# passthrough), so the real read_pool_option() reads the two options of the wait from it, and the tests that set an exdev option show it is
+# not read
 
 
 def _kept_paths_reason(pool, said, other_policy=True):
@@ -2051,7 +2052,7 @@ def test_ignorepponrename_set_false_between_batches_holds_the_next_one(job, fake
 def test_a_symlink_mode_alone_holds_nothing_where_paths_are_not_kept(job, fake_pool, grace, output, case):
 	# pin: link-exdev and rename-exdev both at a symlink mode, under pfrd (a create policy that keeps no path) and under epmfs with
 	# ignorepponrename true: mergerfs applies them only where paths are kept, so the job does not wait and its batch commits, on 0.55.9 (which
-	# reads them, then the policy, then ignorepponrename, and gives no reason) and now (which never reads them). The wait a path-keeping
+	# reads them, then the policy, and under epmfs ignorepponrename, and gives no reason) and now (which never reads them). The wait a path-keeping
 	# policy with ignorepponrename false makes with no mode set is test_a_path_keeping_pool_without_ignorepponrename_waits_before_the_scan's
 	options = {'link-exdev': 'rel-symlink', 'rename-exdev': 'abs-symlink', 'category.create': 'pfrd'}
 	if case == 'epmfs_ignorepponrename':
@@ -2089,6 +2090,9 @@ def test_a_pool_whose_options_do_nothing_does_not_hold_the_job(job, fake_pool, g
 		wait_for_committed_count(job, 2)
 		assert not os.path.lexists(orphan)
 		assert 'FAILED: waiting' not in output()
+		# the stand-in was reached, but for the monitored pool's case, whose wait does not read the vault's options at all
+		if case != 'monitored_pool_only':
+			assert fake_pool.option_reads
 	finally:
 		_stop(control, thread)
 
@@ -2140,8 +2144,6 @@ def _reads_of_a_batch(job, fake_pool, options):
 	return {name for _, name in fake_pool.option_reads}
 
 
-
-
 @pytest.mark.unit
 def test_ignorepponrename_true_is_no_wait_and_two_reads(job, fake_pool, grace):
 	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here. epmfs with ignorepponrename true: the wait reads the create policy and
@@ -2190,6 +2192,11 @@ def _make_read_only(fake_pool, pool, branch, how, read_only=True):
 		fake_pool.set_read_only(branch, read_only)
 	else:
 		fake_pool.set_mode(pool, branch, 'RO' if read_only else 'RW')
+
+
+def _statvfs_reads_at(fake_pool, *roots):
+	'''The statvfs calls fake_pool recorded on one of roots or below it: the stand-in records every call on a branch or inside one, so a read of b's place counts for b.'''
+	return [path for path in fake_pool.statvfs_reads if any(path == root or path.startswith(root + '/') for root in roots)]
 
 
 def _vault_on_a_pool_holding(job, fake_pool):
@@ -2262,7 +2269,7 @@ def test_a_read_only_disk_holding_none_of_the_vault_holds_nothing(job, fake_pool
 		assert 'FAILED: waiting' not in output()
 	finally:
 		_stop(control, thread)
-	assert a in fake_pool.statvfs_reads and b not in fake_pool.statvfs_reads
+	assert a in fake_pool.statvfs_reads and not _statvfs_reads_at(fake_pool, b)
 
 
 @pytest.mark.unit
@@ -2289,12 +2296,12 @@ def test_a_read_only_disk_of_the_monitored_pool_holds_nothing(job, fake_pool, gr
 		assert 'FAILED: waiting' not in output()
 	finally:
 		_stop(control, thread)
-	assert not {m, n} & set(fake_pool.statvfs_reads)
+	assert not _statvfs_reads_at(fake_pool, m, n)
 
 
 @pytest.mark.unit
 def test_the_fake_pool_takes_the_branch_list_through_set_mode_alone(job, fake_pool):
-	# the stand-in's own pin: option_reader() answers user.mergerfs.branches from set_mode() and never reaches set_option()'s table, so a
+	# pin: the stand-in's own (it has no base to fail on): option_reader() answers user.mergerfs.branches from set_mode() and never reaches set_option()'s table, so a
 	# set_option(pool, 'branches', ...) would be ignored without a word: it raises instead
 	fake_pool.add(job.vault, ['a', 'b'])
 	with pytest.raises(ValueError, match='set_mode'):
@@ -2309,7 +2316,7 @@ def test_a_read_only_disk_nested_at_the_vaults_place_makes_the_job_wait(job, fak
 	# FAILS: on 8039e4b the look asks the statvfs of the branch's root alone, which is writable. Disk b holds part of the job vault, and a
 	# disk of its own is mounted at the job vault's place on b (a vault on its disk under a branch, as fstab names it), read-only: b's root is
 	# writable, so mergerfs does not pass over b, and the nested disk refuses the rename of its part with EROFS while the other disks'
-	# parts answer done, a split. The job waits before its scan with the nested disk's reason, and goes on once the nested disk is writable. The
+	# parts answer done, a split (read from mergerfs's source, not run). The job waits before its scan with the nested disk's reason, and goes on once the nested disk is writable. The
 	# look asked the statvfs of the place. FAILS (final review, t4's wrong way out): the reason named b and its remount (b's own mount is writable:
 	# the way out changed nothing), where the disk that is read-only is the nested one: it names the nested disk, its mount point, and its
 	# remount, and no mode of the branch's
@@ -2480,7 +2487,8 @@ def test_no_branch_modes_still_waits_for_a_read_only_mount(job, fake_pool, grace
 
 @pytest.mark.unit
 def test_a_read_only_ntfs_3g_disk_waits_like_any_other(job, fake_pool, grace, board, output, tmp_path, monkeypatch):
-	# FAILS: the base never asks whether a disk is read-only. Disk b an NTFS disk through ntfs-3g (a fuseblk line in the mount table), the kind
+	# pin: passes on 8039e4b, whose look already asked the branch root's statvfs; it fails on 68ffb80 (0.55.9), which never asks whether a
+	# disk is read-only. Disk b an NTFS disk through ntfs-3g (a fuseblk line in the mount table), the kind
 	# Windows can leave hibernated, which ntfs-3g mounts read-only, holding part of the job vault: it is a disk like any other to the look, and
 	# the job waits with the reason every read-only disk gets (its ways out, the hibernation's among them, are in the text the helper pins);
 	# writable, the job goes on
@@ -2578,7 +2586,7 @@ def test_a_guard_built_with_vault_asks_the_vaults_look_for_its_path_alone(fake_p
 	fake_pool.set_read_only(b)
 	assert guard.problem() == _read_only_reason(vault_root, b, job_vault)
 	assert asked[2:] == [(job_vault, True), (monitor, False)] * 2 + [(job_vault, True)]
-	assert b in fake_pool.statvfs_reads and n not in fake_pool.statvfs_reads
+	assert b in fake_pool.statvfs_reads and not _statvfs_reads_at(fake_pool, n)
 
 
 @pytest.mark.unit
@@ -2714,8 +2722,9 @@ def test_a_second_rename_that_raises_puts_the_link_back(job, fake_pool, monkeypa
 	# FAILS: on the base the forward link stays in staging, d missing from the version before until the next scan's put-back. On the pool a
 	# change in d records d by exchange_in()'s two renames; a stand-in takes the first (the forward link into staging) and refuses the second
 	# (the folder onto d) with EINVAL, as a disk refusing the name does (spec §4): the link is renamed back to d at once and the error
-	# re-raised, in unfold()'s line (the raw one; spec §4's plain line is a later change's), so the version before reads whole after the
-	# failed attempt (the suite's ground truth reads it); the next attempt commits
+	# re-raised, in unfold()'s line (the raw one; spec §4's plain line is a later change's), so the version before holds d again, as its forward
+	# link, right after the failed attempt (asserted there: its text and times); the whole read, the suite's ground truth, is after the roll-forward;
+	# the next attempt commits
 	# (final review, c18-1: the undo also gives the previous version's folder its times back at once, asserted right after the failure)
 	previous, expected = _folder_on_a_pool(job, fake_pool)
 	put_text(job.monitor, 'd/a.txt', 'a1')
@@ -2818,7 +2827,7 @@ def test_no_look_after_a_rename_off_a_pool(job, monkeypatch):
 	functions = {rv.TreeWriter.exchange_in.__code__: 'exchange_in', rv.TreeWriter.rename.__code__: 'rename', rv.prune_version.__code__: 'prune_version'}
 	real_rename, real_lstat = os.rename, os.lstat
 	# {the frame of a call of one of the functions: the old names of the folders it renamed so far}, and each lstat of one of them made after
-	renamed, looked = {}, []
+	renamed, looked, asked = {}, [], set()
 	def caller(frame):
 		while frame is not None and frame.f_code not in functions:
 			frame = frame.f_back
@@ -2830,6 +2839,8 @@ def test_no_look_after_a_rename_off_a_pool(job, monkeypatch):
 			renamed.setdefault(frame, set()).add(os.fsdecode(source))
 	def lstat(path, *args, **kwargs):
 		frame = caller(sys._getframe(1))
+		if frame is not None:
+			asked.add(functions[frame.f_code])
 		if frame is not None and not isinstance(path, int) and os.fsdecode(path) in renamed.get(frame, ()):
 			looked.append((functions[frame.f_code], os.fsdecode(path)))
 		return real_lstat(path, *args, **kwargs)
@@ -2839,5 +2850,7 @@ def test_no_look_after_a_rename_off_a_pool(job, monkeypatch):
 		backup_events(job, [(False, 'modify', 'd/a.txt', None), (True, 'move', 'g', 'f')], keep_n_versions=2)
 	assert {functions[frame.f_code] for frame in renamed} == {'exchange_in', 'prune_version', 'rename'}, renamed
 	renamed.clear()
+	# the counting lstat was reached from inside these functions, so its silence about a renamed folder's old name means something
+	assert asked, 'no lstat was made inside the three functions'
 	assert looked == []
 	assert len(committed_versions(job)) == 2

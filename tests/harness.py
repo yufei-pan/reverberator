@@ -537,8 +537,9 @@ class FakePool:
 	ROOT_LINE = '22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
 	# ckpt_flags as the live f2fs disks show them: CP_CRC_RECOVERY_FLAG (0x40) | CP_COMPACT_SUM_FLAG (0x4)
 	F2FS_WHOLE = 0x44
-	# what a pool's control file answers for the options the job vault's wait reads until set_option() changes them: mergerfs
-	# 2.42.0's defaults (both exdev options passthrough, the create policy pfrd, ignorepponrename false)
+	# what a pool's control file answers until set_option() changes it: mergerfs 2.42.0's defaults (both exdev options passthrough, the create
+	# policy pfrd, ignorepponrename false). The job vault's wait reads only category.create and ignorepponrename; the exdev options are answered
+	# for the tests that set a symlink mode, whose pins show the wait never reads them
 	OPTION_DEFAULTS = {'link-exdev': 'passthrough', 'rename-exdev': 'passthrough', 'category.create': 'pfrd', 'ignorepponrename': 'false'}
 	OPTION_PREFIX = 'user.mergerfs.'
 
@@ -752,8 +753,9 @@ class FakePool:
 		'''
 		The filesystem mounted at branch (a branch of a pool of this table, or a disk mounted below one, add_mount()) read-only, as a mount
 		-o ro or an error remount leaves it (os.statvfs's ST_RDONLY, for it and for every path on it that no deeper mount holds), or writable
-		again. A branch that is a folder of a mounted disk (join()) is the filesystem its path names, as a bare name is made a folder in
-		tmp_path/disks: the stand-in takes the deepest of the marked paths and mount points above a path.
+		again. The stand-in takes the deepest of the marked paths and mount points above a path. A branch that is a folder of a mounted disk
+		(join(), or a bare name, made a folder in tmp_path/disks) marks that folder's subtree alone, where a real read-only remount of its disk
+		would make the whole disk answer so, its siblings too: to model such a disk, mark its mount point (add_mount()).
 		'''
 		if read_only:
 			self.read_only.add(self.branch_path(branch))
@@ -902,7 +904,8 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None) -> tu
 		The rename through the pool of at onto to, as mergerfs makes one that keeps no path (its rename on every disk holding the source,
 		the destination's folder made on a disk that lacks it): each disk's part of at is renamed to the destination's place on that disk,
 		and the view's entry at at, what was written through the pool, onto to; with neither, ENOENT. The moves on the disks are the pool's,
-		not recorded.
+		not recorded. The view's destination is made only where the view held the source: a part that only a disk holds (made on it by hand)
+		is no entry of the view, which FakePool, with no union, does not show, so the destination shows in the view only for what was written through it.
 		'''
 		gone, made = os.path.relpath(at, pool), os.path.relpath(to, pool)
 		parts = [disk for disk in disks if os.path.lexists(os.path.join(disk, gone))]

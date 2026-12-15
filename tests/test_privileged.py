@@ -1,6 +1,7 @@
 import contextlib
 import errno
 import os
+import pwd
 import re
 import shutil
 import struct
@@ -591,9 +592,10 @@ def test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk(tmp_path, capsy
 N1_REFUSED = ([f'a{c}b' for c in '"*:<>?\\|'] + [f'a{chr(c)}' for c in range(1, 32)] + ['a.', 'a ', 'a..', 'a. ']
 	+ ['CON', 'PRN', 'AUX', 'NUL', *(f'COM{n}' for n in range(1, 10)), *(f'LPT{n}' for n in range(1, 10)), 'con.txt', 'com1.txt', 'LPT9.txt'])
 # and the names both took with it (the same runs): names like a device name that are none, the superscript forms, the console names, a first
-# space or dot, DEL
+# space or dot, DEL. 'CON .txt' and 'a\x7f' rest on N1's record in the spec, Step 0's log has no row for them. One console name in one case
+# only: NTFS folds case in a name, so CONIN$ and conin$ in one folder would be one name
 N1_TAKEN = ['COM0', 'LPT0', 'COM0.txt', 'CONx', 'CON1', 'COM10', 'LPT10', 'CON .txt', 'a.con', 'x-CON', ' a', '.a', 'a.b', 'a\x7f',
-	'COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³', 'COM¹.txt', 'CONIN$', 'CONOUT$', 'conin$', 'CLOCK$']
+	'COM¹', 'COM²', 'COM³', 'LPT¹', 'LPT²', 'LPT³', 'COM¹.txt', 'CONIN$', 'CONOUT$', 'CLOCK$']
 # what each class's probe asks (spec section 3), as a batch meeting all four asks them, sorted
 N1_CLASS_PROBES = sorted(['a:b', 'a\x01', 'a.', 'CON'])
 
@@ -621,7 +623,8 @@ def timed_probes(monkeypatch, label) -> list:
 def test_n1s_names_are_left_out_on_ntfs_with_windows_names(tmp_path, capsys, monkeypatch, driver):
 	# FAILS (reasoned, not run): on 0.55.9 (68ffb80), which asks nothing of a name of valid UTF-8 within the threshold, step (a) fails at the
 	# first version on both drivers with a raw OSError: [Errno 22] Invalid argument out of finish_copies() (the rename of a reserved name's copy
-	# into place, replace_entry()), as the container's stand-in made it fail on 4f13afe, Task 9's base. A 64 MiB NTFS image made by mkfs.ntfs,
+	# into place, replace_entry()), as the container's stand-in made it fail on 4f13afe (its code is Task 9's base, 8ad9d21, which differs by
+	# docs alone). A 64 MiB NTFS image made by mkfs.ntfs,
 	# mounted through driver with windows_names as the vault (ntfs-3g on a loop device, so the table names its mount fuseblk: the premise,
 	# printed and asserted), the monitored folder on the VM's own disk, which takes any name: (a) a first version of N1_REFUSED, N1_TAKEN and
 	# ok holds N1_TAKEN and ok, each of N1_REFUSED left out with the cannot-store line (EINVAL on both drivers, Step 0), each class asked once;
@@ -694,6 +697,10 @@ def test_without_windows_names_every_name_is_backed_up(tmp_path, capsys, monkeyp
 	label = f'{driver} without windows_names'
 	asked = timed_probes(monkeypatch, label)
 	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib, options) as vault_disk:
+		# the premise, as the test above asserts it: with another type the head would never run its NTFS branch, and the pin would pass untested
+		mounted = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]
+		n1(label, 'vault type', os.fsdecode(mounted))
+		assert mounted == Q60_TYPES[driver]
 		job = e1_job(str(tmp_path), vault_disk, 'n1')
 		at = lambda rel: os.path.join(job.monitor, rel)
 		every = N1_REFUSED + N1_TAKEN + ['ok']
@@ -748,7 +755,10 @@ def test_a_held_reserved_name_off_a_pool_and_its_way_out(tmp_path, capsys, drive
 		assert 'a:b' in version_names(job, 0)
 		expected = {0: snapshot_tree(job.monitor)}
 		mounted('windows_names')
-		n1(driver, 'held a:b', 'vault type', os.fsdecode(rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]))
+		vault_type = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]
+		n1(driver, 'held a:b', 'vault type', os.fsdecode(vault_type))
+		# the premise: the loop device is what types ntfs-3g's mount fuseblk, and with another type the line would not be tested on NTFS
+		assert vault_type == Q60_TYPES[driver]
 		write(os.path.join(job.monitor, 'ok'), 'ok2')
 		for _ in range(2):
 			stopped_with(job, capsys, 'a:b')
@@ -1039,8 +1049,8 @@ def refusing_vault(tmp_path, vault_mkfs, vault_type, vault_options=''):
 
 
 def skip_lacking(*tools):
-	"""A skip naming each of tools, root and CAP_SYS_ADMIN this machine lacks (a skip at the VM gate is a failure)."""
-	lacking = missing(*tools, scratch=False)
+	"""A skip naming each of tools, mount and umount (which loop_filesystem() runs), root and CAP_SYS_ADMIN this machine lacks (a skip at the VM gate is a failure)."""
+	lacking = missing('mount', 'umount', *tools, scratch=False)
 	if lacking:
 		pytest.skip(f'needs {", ".join(lacking)}')
 
@@ -1098,6 +1108,9 @@ def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path,
 		if kind == 'folder':
 			os.mkdir(entry)
 		os.setxattr(entry, 'user.big', BIG_XATTR)
+		# a mode of its own, which the copy must keep (a copy left at its creation mode would pass the mode assert below otherwise), as the
+		# container's test of the same does
+		os.chmod(entry, 0o750 if kind == 'folder' else 0o640)
 		capsys.readouterr()
 		since = time.time_ns()
 		v1 = run_backup(job, OrderedDict([event_entry(job, row, event)]), matched_since=since)[-1]
@@ -1128,13 +1141,17 @@ def test_a_noacl_vaults_cp_line(tmp_path, poll_fast, monkeypatch, capsys):
 	# (a whole copy by cp, the same line), the second none
 	from tests.test_io_errors import _marked_rows, _matched, _row
 	skip_lacking('mkfs.ext4', 'mkfs.f2fs', 'setfacl')
+	try:
+		pwd.getpwnam('nobody')
+	except KeyError:
+		pytest.skip('needs the user nobody (setfacl -m u:nobody)')
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 
 	def warned() -> int:
 		# each WARNING's cp lines are Step 0's line alone, naming a partial file in the job's vault
 		errors = re.findall(r' without all of its metadata: (.*)', logged(capsys))
 		for error in errors:
-			found = NOACL_LINE.match(error)
+			found = NOACL_LINE.fullmatch(error)
 			assert found and '; ' not in error, error
 			assert found.group(1).startswith(job.job_vault + os.sep) and found.group(1).endswith(rv.PARTIAL_COPY_SUFFIX), error
 		return len(errors)

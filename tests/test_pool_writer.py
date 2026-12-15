@@ -41,6 +41,10 @@ MERGERFS_OPTIONS = ('allow_other,fsname=reverb_pool_writer_test,read-thread-coun
 	'security_capability=false,category.create=pfrd,lazy-umount-mountpoint=true,minfreespace=1M')
 needs_mergerfs = pytest.mark.skipif(not SCRATCH or os.geteuid() != 0 or not shutil.which('mergerfs') or not shutil.which('mkfs.f2fs') or not os.path.exists('/dev/fuse'),
 	reason='needs REVERB_SCRATCH, root, /dev/fuse, mergerfs and mkfs.f2fs')
+# the held-name pool tests (ext4_and_ntfs_pool()) make their disks with loop_filesystem() in tmp_path, from mkfs.ext4 and mkfs.ntfs (which the pool
+# skips on, by name), so they need neither REVERB_SCRATCH nor mkfs.f2fs
+needs_a_mergerfs_pool = pytest.mark.skipif(os.geteuid() != 0 or not shutil.which('mergerfs') or not os.path.exists('/dev/fuse'),
+	reason='needs root, /dev/fuse and mergerfs')
 PREPARED = {}
 ROOTS = []
 
@@ -996,7 +1000,8 @@ def test_a_link_into_a_new_folder_on_a_pool_is_made_or_copied_as_mergerfs_answer
 
 # ---- spec §8 (round 0.56, Q64 (a)): a vault pool whose create policy keeps paths, with ignorepponrename false or true, on mergerfs 2.42.0
 # (the VM gate, Task 24 step 4); and round 0.55.9's pins of the exdev options' symlink modes, which mergerfs applies only where paths are kept.
-# Every runtime value set is rel-symlink, then passthrough again (Step 0's probe of round 0.55.9 ran both on 2.42.0)
+# Every runtime value set to the exdev options is rel-symlink, then passthrough again (Step 0's probe of round 0.55.9 ran both on 2.42.0); the
+# runtime value of ignorepponrename, set true, is test_epmfs_without_ignorepponrename_waits_until_it_is_set's
 
 EPMFS_OPTIONS = MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=epmfs')
 
@@ -1141,6 +1146,9 @@ def test_epmfs_without_ignorepponrename_waits_until_it_is_set(capsys, monkeypatc
 			wait_until(lambda: output().count(marker) >= 2, timeout=60, message='no second waiting marker')
 			assert len(committed_versions(job)) == 1
 			pool.unmount()
+			# the pool off, the job's wait is for the pool (fstab names it): some polls run, and nothing is made under the bare mount point
+			time.sleep(20 * poll_fast)
+			assert not os.path.lexists(job.job_vault)
 			pool.mount(f'{EPMFS_OPTIONS},ignorepponrename=true')
 			assert os.getxattr(control, 'user.mergerfs.ignorepponrename') == b'true'
 			wait_for_committed_count(job, 2, timeout=60)
@@ -1441,8 +1449,9 @@ def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_at
 @pytest.mark.privileged
 @needs_mergerfs
 def test_the_hibernated_disks_way_out(poll_fast):
-	# FAILS: on 0.55.9 (68ffb80) wait_for_path() takes no vault argument and the job vault's wait never asks whether a disk is read-only: the
-	# thread dies on a TypeError, and the test fails at its first wait_until ("the wait neither waited nor ended"). The way out the read-only reason
+	# FAILS: on 0.55.9 (68ffb80) the job vault's wait never asks whether a disk is read-only: with b read-only the path is there, the wait ends
+	# at once with True, the first wait_until passes on `results`, and the test fails at `assert not results` ("the wait ended with b
+	# read-only"). The way out the read-only reason
 	# names for a disk that cannot be made writable (an NTFS disk Windows left hibernated, which ntfs-3g mounts read-only; b remounted read-only
 	# stands in for it): b taken out of the pool's list through its control file, the wait goes on, now for b out of the list; the pool mounted
 	# again over a alone, the wait ends (spec §12: run before the reason's text is fixed). The pool is in fstab, as a vault's should be
@@ -1521,6 +1530,11 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 		oldest, previous = committed_versions(job)[0], committed_versions(job)[-1]
 		staging = os.path.abspath(rv.staging_path(job.job_vault))
 		if at == 'move':
+			# the folder moved is one with a part on each disk, as the look needs (pfrd places each file: one of d0 to d2 may sit on one disk
+			# alone, about 1 run in 85 with the folder of the changed file)
+			on_both = [name for name in ('d0', 'd1', 'd2') if len(parts_on_disks(pool, job, os.path.join(previous, name))) == 2]
+			assert on_both, 'no folder of V0 has a part on each disk (pfrd placed them so): run again'
+			folder = on_both[0]
 			os.rename(os.path.join(job.monitor, folder), os.path.join(job.monitor, 'e'))
 			events = [(True, 'move', 'e', folder)]
 		else:
@@ -1560,6 +1574,11 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 		assert hooked, 'the rename was never reached'
 		assert len(hooked[0][1]) == 2, f'{hooked[0][0]} had a part on {hooked[0][1]} alone (pfrd placed it so): run again'
 		assert failure is not None, 'the attempt committed'
+		# the look's text, so the test pins the look and not the commit's guard (PoolNotReady, whose text is a read-only disk's); for 'record', where
+		# the link sat on the disk set RO its rename back fails, and record()'s wrapper of that error is the failure (about half the runs: pfrd
+		# places the link on either disk)
+		reasons = ('a disk of the pool left part of', 'recording ') if at == 'record' else ('a disk of the pool left part of',)
+		assert failure.reason.startswith(reasons), failure.reason
 		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
 			matched_since=time.time_ns(), **options)
 		manifest.close()
@@ -1705,7 +1724,7 @@ def no_wrong_line(job, expected, stopped=False):
 
 
 @pytest.mark.privileged
-@needs_mergerfs
+@needs_a_mergerfs_pool
 @pytest.mark.parametrize('where', ['top', 'below'])
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
@@ -1734,7 +1753,7 @@ def test_n2s_held_names_stop_with_the_plain_line(tmp_path, capsys, driver, kind,
 
 
 @pytest.mark.privileged
-@needs_mergerfs
+@needs_a_mergerfs_pool
 @pytest.mark.parametrize('way', ['delete', 'rename'])
 @pytest.mark.parametrize('where', ['top', 'below'])
 @pytest.mark.parametrize('kind', ['file', 'folder'])
@@ -1742,17 +1761,20 @@ def test_n2s_held_names_stop_with_the_plain_line(tmp_path, capsys, driver, kind,
 def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
 	# pin: the way out docs/limitations.md's part on held names (rv.HELD_NAME_LIMITATION) names, which commits on 0.55.9 too (VM N2 ran the
 	# delete at the top, below and both; VM P2 the rename of a held folder to a name the vault takes, with ext4 first; the order back is
-	# reasoned, run here first). Not run here: the VM gate's. As above, the stop met once with the NTFS disk first; then the ext4 disk first
+	# reasoned, run here first). Not run here: the VM gate's. As above, the stop met once with the NTFS disk first (here only that the attempt
+	# fails and makes no version: its plain line is the test above's, which 0.55.9 fails); then the ext4 disk first
 	# for one backup that records the held name's delete, or its rename to plain (a name the vault takes): it commits, the newest version
 	# without the held name (with plain for the rename); then the NTFS disk first again: a.txt's change commits, then p/s's. check_vault() and
 	# wrong_lists() give no line
-	from tests.test_long_paths import an_attempt, remove, stopped_with, version_names
+	from tests.test_long_paths import an_attempt, remove, version_names
 	with ext4_and_ntfs_pool(tmp_path, driver) as pool:
 		job = pool.job
 		rel, expected = held_layout(job, kind, where)
 		ntfs_listed(pool, first=True)
 		put_text(job.monitor, 'a.txt' if where == 'top' else 'p/s', 'changed')
-		stopped_with(job, capsys, rel, HELD_STRERROR[driver])
+		before = committed_versions(job)
+		reason, _, _ = an_attempt(job, capsys)
+		assert reason is not None and committed_versions(job) == before, 'the attempt with the NTFS disk first did not stop'
 		ntfs_listed(pool, first=False)
 		held = os.path.join(job.monitor, rel)
 		if way == 'delete':
@@ -1773,7 +1795,7 @@ def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
 
 
 @pytest.mark.privileged
-@needs_mergerfs
+@needs_a_mergerfs_pool
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_the_held_names_way_out_from_pfrd(tmp_path, capsys, driver, kind):
@@ -1814,16 +1836,17 @@ N4_SHAPES = [('ntfs3', 'file not UTF-8'), ('ntfs-3g', 'file not UTF-8'), ('minix
 @needs_mergerfs
 @pytest.mark.parametrize('disk, shape', N4_SHAPES)
 def test_n4s_renames_land_on_the_disk_that_holds_them(tmp_path, capsys, disk, shape):
-	# pin: as built, and on 0.55.9 too but for the line 'folder, NTFS first' stops with (VM N4's and P2's runs on 68ffb80, 2026-12-09,
-	# mergerfs 2.42.0, with the pool's calls and the daemon; here as a test first). Not run here: the VM gate's. A pool under ff of an ext4 disk
-	# alone, V0 holding a held name beside a.txt; then the other disk joins the list: an NTFS disk of the driver disk names, or a minix v3 disk
-	# of 60-byte names, so the pool reports 60. Each move comes as an attempt's second batch, a move event (tests/test_long_paths.py's
-	# an_attempt()). 'file not UTF-8': with the NTFS disk first, a rename through the pool of a name that is not UTF-8, on the ext4 disk alone,
-	# to another such name lands on the ext4 disk (N4: the source's disk decides); with the ext4 disk first, the held caf\xe9 moved to th\xe9
-	# commits with the newest version holding neither name, the version before caf\xe9, one line for th\xe9 naming the NTFS disk
+	# pin: as built, and on 0.55.9 too, but for the line 'folder, NTFS first' stops with (on 0.55.9 a raw error, which Task 10 made the plain
+	# line); VM N4's and P2's runs on 68ffb80, 2026-12-09, mergerfs 2.42.0, with the pool's calls and the daemon; here as a test first. Not run
+	# here: the VM gate's. A pool under ff of an ext4 disk alone, V0 holding a held name beside a.txt; then the other disk joins the list: an
+	# NTFS disk of the driver the case names (ntfs3 or ntfs-3g), or a minix v3 disk of 60-byte names, so the pool reports 60. Each move comes
+	# as an attempt's second batch, a move event (tests/test_long_paths.py's an_attempt()). 'file not UTF-8': with the NTFS disk first, a
+	# rename through the pool of a name that is not UTF-8, on the ext4 disk alone, to another such name lands on the ext4 disk (N4: the source's disk decides); with the ext4 disk first, the held caf\xe9 moved to th\xe9
+	# commits with the newest version holding neither name (V0 holds caf\xe9), one line for th\xe9 naming the NTFS disk
 	# (docs/limitations.md, "A held name moved to a name the rules refuse is in the newest version under neither name"). 'file of 200 bytes':
 	# the same for a 200-byte name moved to another past the pool's 60, with the line of the pool's limit. In both, nothing of the job vault is
-	# on the other disk: the vault's own files stay on the ext4 disk, as minix could not hold its change lists' names of about 70 bytes.
+	# on the other disk: the vault's own files stay on the ext4 disk, which ff lists first and V0 was made on before the other disk joined (and
+	# minix could not hold the change lists' names of about 70 bytes besides).
 	# 'folder, ...': the held folder d\xff with x moved to plain, a name the vault takes (VM P2): with the ext4 disk first it is renamed in the
 	# version, on the ext4 disk, and commits, the newest version holding plain/x and not d\xff; with the NTFS disk first the attempt stops with
 	# section 4's line naming d\xff (the hand-over's forward link of it). check_vault() and wrong_lists() give no line
@@ -1839,7 +1862,7 @@ def test_n4s_renames_land_on_the_disk_that_holds_them(tmp_path, capsys, disk, sh
 		# {path as printed: [the cause of each of its NOT BACKED UP lines]} of what an attempt logged
 		return {path: [rest.partition('; ')[0] for rest in rests] for path, rests in not_backed_up_in(out).items()}
 	def neither(job, capsys, held, other, cause, expected):
-		# held moved to other, a name the rules refuse: it commits with the newest version holding neither, the version before held, one line
+		# held moved to other, a name the rules refuse: it commits with the newest version holding neither (V0 holds held), one line
 		reason, out, _ = an_attempt(job, capsys, moved(job, held, other))
 		assert reason is None, reason
 		assert version_names(job, 1) == ['a.txt'] and held in version_names(job, 0), out[-4000:]
