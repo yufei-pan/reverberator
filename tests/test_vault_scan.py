@@ -513,7 +513,7 @@ def test_a_removal_cut_short_between_folder_and_list_leaves_a_list_the_scan_dele
 		return real_remove(path, *args, **kwargs)
 	monkeypatch.setattr(rv.os, 'remove', remove)
 	with pytest.raises(Killed):
-		rv.prune_oldest(info, job.job_name, job.monitor, on_tree=True)
+		rv.prune_oldest(info, job.job_name)
 	monkeypatch.undo()
 	assert not os.path.exists(v0.path) and len(lists_of(job, v0)) == 1
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [1, 2] and lists_of(job, v0) == []
@@ -628,7 +628,7 @@ def test_the_prune_removes_only_the_versions_own_folder_and_list(tmp_path):
 	v0 = version(job, 0)
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
 	made = strays_beside(job, v0)
-	rv.prune_oldest(info, job.job_name, job.monitor, on_tree=True)
+	rv.prune_oldest(info, job.job_name)
 	assert list(info) == [1, 2] and not os.path.exists(v0.path) and lists_of(job, v0) == []
 	assert all(os.path.lexists(path) for path in made), made
 	assert os.path.isdir(os.path.join(made[1], 'inside'))
@@ -676,9 +676,18 @@ def test_a_gap_in_the_committed_versions_fails_the_scan(tmp_path):
 	before = vault_names(job)
 	with pytest.raises(rv.JobFailure) as failure:
 		rv.get_vault_info(job.job_vault)
-	assert 'missing' in failure.value.reason
+	# off a pool the text gives the way out at once (final review, Task 26's item 2): the versions below the gap, folders and lists, out of the
+	# job vault, keeping them. It is run here: the scan then reads the one version left
+	assert failure.value.reason == (f'versions are missing in {job.job_vault} between the committed versions 0 and 3, of which 3 are there. Move the '
+		'versions numbered below 2 (their folders and change lists) out of the job vault, keeping them, and the job goes on')
 	assert_nothing_done(job, before, backup_keeping_two(job))
 	assert os.path.isdir(v0.path) and os.path.isfile(v0.change_list)
+	kept = os.path.join(job.root, 'kept')
+	os.makedirs(kept)
+	for number in (0, 1):
+		for path in (version(job, number).path, version(job, number).change_list):
+			shutil.move(path, kept)
+	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [3]
 
 
 def test_versions_made_and_pruned_stay_contiguous(tmp_path, monkeypatch):
@@ -873,7 +882,7 @@ def test_the_newest_list_renamed_by_hand_keeps_its_version(tmp_path):
 def prune_keeping_v0_stale_list(job):
 	'''V0 removed by a prune, then a change list named for it put back: a stale list below the oldest.'''
 	v0 = version(job, 0)
-	rv.prune_oldest(rv.get_vault_info(job.job_vault).vault_info_dict, job.job_name, job.monitor, on_tree=True)
+	rv.prune_oldest(rv.get_vault_info(job.job_vault).vault_info_dict, job.job_name)
 	assert not os.path.exists(v0.path)
 	stale = rv.change_list_path(v0.path, 4096, 1)
 	open(stale, 'w').close()
@@ -927,7 +936,7 @@ def test_the_prune_keeps_an_entry_named_like_a_list_that_is_no_file(tmp_path):
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
 	odd = os.path.join(job.job_vault, v0.name + '--1_B-1_ino' + rv.CONTENT_FILE_EXTENSION_NAME)
 	os.makedirs(os.path.join(odd, 'inside'))
-	rv.prune_oldest(info, job.job_name, job.monitor, on_tree=True)
+	rv.prune_oldest(info, job.job_name)
 	assert list(info) == [1, 2] and not os.path.exists(v0.path) and os.path.isdir(os.path.join(odd, 'inside'))
 
 
@@ -1324,7 +1333,7 @@ def test_the_three_rules_telling_a_versions_change_list_agree(tmp_path):
 		path = os.path.join(vault, name)
 		write_change_list(path, '/m', [('x', 'modify', None)])
 		try:
-			by_scan = rv.read_job_vault(vault).change_lists.get(3) == path
+			by_scan = rv.read_job_vault(vault, False).change_lists.get(3) == path
 		except rv.VaultScanError:
 			by_scan = False
 		by_prune = rv.change_list_names(name, folder)

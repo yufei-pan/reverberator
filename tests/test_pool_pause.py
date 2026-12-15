@@ -1861,7 +1861,7 @@ def _kept_paths_reason(pool, said, other_policy=True):
 	'''
 	way_out = f"setfattr -n user.mergerfs.ignorepponrename -v true {pool}/.mergerfs, and ignorepponrename=true in the pool's mount options"
 	if other_policy:
-		way_out += "; or a create policy that keeps no path, pfrd, mergerfs's default"
+		way_out += "; or a create policy that keeps no path, pfrd, the default since mergerfs 2.41.0"
 	return f'ignorepponrename is not true on pool {pool}, whose create policy {said}: waiting for it ({way_out})'
 
 
@@ -1916,7 +1916,7 @@ def test_a_path_keeping_pool_without_ignorepponrename_waits_before_the_scan(job,
 		'an_unknown_name': _kept_paths_reason(pool, 'a-policy-it-does-not-know may keep paths'),
 		'no_policy': _kept_paths_reason(pool, 'mergerfs does not name may keep paths', other_policy=False),
 		'no_ignorepponrename': (f'pool {pool} does not answer ignorepponrename (a mergerfs too old for it), and its create policy epmfs keeps '
-			"paths: waiting for a create policy that keeps no path (pfrd, mergerfs's default)")}[policy]
+			"paths: waiting for a create policy that keeps no path (pfrd, the default since mergerfs 2.41.0)")}[policy]
 	release = ('category.create', 'pfrd') if policy == 'no_ignorepponrename' else ('ignorepponrename', 'true')
 	into = _links_and_renames_into(monkeypatch, job.job_vault)
 	control = _control(job)
@@ -2153,7 +2153,7 @@ def test_ignorepponrename_true_is_no_wait_and_two_reads(job, fake_pool, grace):
 @pytest.mark.unit
 @pytest.mark.parametrize('policy', ['pfrd', 'ff', 'lup'])
 def test_a_policy_without_paths_is_no_wait_and_one_option_read(job, fake_pool, grace, policy):
-	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here. A create policy that keeps no path (pfrd, mergerfs's default; ff; lup,
+	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here. A create policy that keeps no path (pfrd, the default since mergerfs 2.41.0; ff; lup,
 	# under which round 0.55.9's VM run saw a link and renames across the disks land on the source's disk): the wait reads the policy alone
 	# (spec §8's cost, one getxattr a poll), never ignorepponrename nor an exdev option, and the job goes on
 	assert _reads_of_a_batch(job, fake_pool, {'category.create': policy}) == {'category.create'}
@@ -2170,6 +2170,12 @@ def _read_only_reason(pool, branch, path):
 	return (f'disk {branch} of pool {os.path.realpath(pool)} is read-only and holds part of {path}: waiting for it to be writable (mount -o '
 		f'remount,rw {branch}, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is mounted '
 		"read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again)")
+
+
+def _read_only_nested_reason(pool, disk, path):
+	'''The vault's look's problem while disk, a disk nested at the job vault's place on a branch of the pool at pool, is read-only and holds part of path: it names the disk and its remount, not the branch's (a branch's own mount is writable then, so remounting it changes nothing).'''
+	return (f'disk {disk} of pool {os.path.realpath(pool)} is read-only and holds part of {path}: waiting for it to be writable (mount -o '
+		f'remount,rw {disk}; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation)')
 
 
 def _read_only_seen(pool, branch, path):
@@ -2303,16 +2309,19 @@ def test_a_read_only_disk_nested_at_the_vaults_place_makes_the_job_wait(job, fak
 	# FAILS: on 8039e4b the look asks the statvfs of the branch's root alone, which is writable. Disk b holds part of the job vault, and a
 	# disk of its own is mounted at the job vault's place on b (a vault on its disk under a branch, as fstab names it), read-only: b's root is
 	# writable, so mergerfs does not pass over b, and the nested disk refuses the rename of its part with EROFS while the other disks'
-	# parts answer done, a split. The job waits before its scan with b's reason, and goes on once the nested disk is writable. The look
-	# asked the statvfs of the place
+	# parts answer done, a split. The job waits before its scan with the nested disk's reason, and goes on once the nested disk is writable. The
+	# look asked the statvfs of the place. FAILS (final review, t4's wrong way out): the reason named b and its remount (b's own mount is writable:
+	# the way out changed nothing), where the disk that is read-only is the nested one: it names the nested disk, its mount point, and its
+	# remount, and no mode of the branch's
 	orphan, b, pool = _vault_on_a_pool_holding(job, fake_pool)
 	nested = fake_pool.add_mount(os.path.join(b, job.job_name))
 	fake_pool.set_read_only(nested)
 	# the stand-in answers: the nested disk read-only, b's root writable, asked here
 	assert os.statvfs(nested).f_flag & os.ST_RDONLY and not os.statvfs(b).f_flag & os.ST_RDONLY
 	fake_pool.statvfs_reads.clear()
-	_waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, _read_only_reason(pool, b, job.job_vault),
-		lambda: fake_pool.set_read_only(nested, False), orphan)
+	reason = _read_only_nested_reason(pool, nested, job.job_vault)
+	assert nested != b and rv.pool_state(job.job_vault, vault=True).read_only == (nested,)
+	_waits_with_the_reason_then_commits(job, output, tmp_path, monkeypatch, reason, lambda: fake_pool.set_read_only(nested, False), orphan)
 	assert nested in fake_pool.statvfs_reads
 
 
@@ -2674,11 +2683,14 @@ def test_a_record_whose_folder_rename_leaves_a_part_fails_and_puts_the_link_back
 	# (unfold()): its folder, built in staging, is renamed onto the version before's d, and the stand-in leaves part of it (a.txt) under the
 	# staged name. The look finds it: what moved goes to staging under a name of its own, the forward link is renamed back to d, and the
 	# attempt fails with the line naming both; the next attempt commits, and every version reads right
+	# (final review, c18-1: the renames of the link into staging and back bump the previous version's folder, which the undo now gives back
+	# at once, where it read the bumped time until the next attempt's scan did: asserted right after the failure)
 	previous, expected = _folder_on_a_pool(job, fake_pool)
 	put_text(job.monitor, 'd/a.txt', 'a1')
 	expected[1] = snapshot_tree(job.monitor)
 	staging = os.path.abspath(rv.staging_path(job.job_vault))
 	kept = os.path.abspath(os.path.join(previous, 'd'))
+	before = os.lstat(previous).st_mtime_ns
 	with monkeypatch.context() as stand_in:
 		# exchange_in()'s second rename, the folder from staging onto d: the first such, as the undo renames the link back onto d too
 		split = _splitting_rename(stand_in, lambda source, target: target == kept and os.path.dirname(source) == staging and not split)
@@ -2691,6 +2703,7 @@ def test_a_record_whose_folder_rename_leaves_a_part_fails_and_puts_the_link_back
 	# the forward link is back at d; the part left behind and what moved are in staging, the next scan's leftovers
 	assert os.readlink(kept) == rv.forward_text('d', os.path.basename(tree_of(job)))
 	assert os.listdir(holder) == ['a.txt'] and len(os.listdir(staging)) == 2
+	assert os.lstat(previous).st_mtime_ns == before
 	roll_forward(job)
 	assert len(committed_versions(job)) == 2
 	assert vault_wrong(job, expected) == []
@@ -2703,11 +2716,13 @@ def test_a_second_rename_that_raises_puts_the_link_back(job, fake_pool, monkeypa
 	# (the folder onto d) with EINVAL, as a disk refusing the name does (spec §4): the link is renamed back to d at once and the error
 	# re-raised, in unfold()'s line (the raw one; spec §4's plain line is a later change's), so the version before reads whole after the
 	# failed attempt (the suite's ground truth reads it); the next attempt commits
+	# (final review, c18-1: the undo also gives the previous version's folder its times back at once, asserted right after the failure)
 	previous, expected = _folder_on_a_pool(job, fake_pool)
 	put_text(job.monitor, 'd/a.txt', 'a1')
 	expected[1] = snapshot_tree(job.monitor)
 	staging = os.path.abspath(rv.staging_path(job.job_vault))
 	kept = os.path.abspath(os.path.join(previous, 'd'))
+	before = os.lstat(previous).st_mtime_ns
 	real = os.rename
 	refused = []
 	def rename(source, target, *args, **kwargs):
@@ -2722,6 +2737,7 @@ def test_a_second_rename_that_raises_puts_the_link_back(job, fake_pool, monkeypa
 	assert len(refused) == 1
 	assert failure.value.reason == f'recording d in {previous} failed: {refused[0]}'
 	assert os.readlink(kept) == rv.forward_text('d', os.path.basename(tree_of(job)))
+	assert os.lstat(previous).st_mtime_ns == before
 	roll_forward(job)
 	assert len(committed_versions(job)) == 2
 	assert vault_wrong(job, expected) == []

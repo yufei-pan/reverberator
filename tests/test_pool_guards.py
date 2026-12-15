@@ -68,7 +68,9 @@ def files(count):
 def test_the_scan_removes_nothing_when_a_disk_drops_during_it(job, fake_pool, monkeypatch, capsys):
 	# pin: passes on 4acb790. The vault has the database and the staging folder every vault of design R has: on a pool the check refuses
 	# a vault of versions with no database (round 0.56, spec 1.1 step 6) before the scan this test is about. V1 is the oldest committed
-	# version, so a list named for a V0 is a stale one, which off a pool the scan would delete (on one it keeps it, Q79 (a))
+	# version, so a list named for a V0 is a stale one, which off a pool the scan would delete (on one it keeps it, Q79 (a)). The drop comes in
+	# the first read, before any removal, so the stale list is never judged: this is a pin of the drop alone (nothing is removed), not of the
+	# keep, which test_r_scan.py's test_on_a_pool_the_scan_keeps_a_list_below_the_oldest_whose_folder_does_not_show covers
 	write_committed_version(job, 1, {'a.txt': 'a'})
 	rv.VaultManifest(job.job_vault).close()
 	os.makedirs(rv.staging_path(job.job_vault))

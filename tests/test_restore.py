@@ -555,47 +555,6 @@ def test_restore_reports_a_failed_copy(job, tmp_path, capsys, monkeypatch):
 	assert partial_files(out) == []
 
 
-@pytest.mark.parametrize('phrase', ['times', 'permissions'])
-def test_a_restore_whose_cp_cannot_keep_times_gives_the_entry_back_with_its_warning(job, tmp_path, monkeypatch, capsys, phrase):
-	# FAILS: 0.55.9 (and the base) list neither of cp 9.7's lines for metadata it could not keep in COPY_METADATA_FAILURES, so
-	# finish_restore_copies() takes the line for a failed copy: FAILED proj/meta.txt with cp's line, exit 1, and a run again asked for. A
-	# copy_command stand-in copies meta.txt whole, then prints "cp: failed to preserve <times|permissions> for '<partial>': Operation not
-	# permitted", naming its dest_path argument (the partial file, which copy_metadata_failure() needs: a line naming the restore's
-	# destination matches no phrase), and exits 1: the entry is restored, with its WARNING that it was copied without all of its metadata,
-	# and noted as such for the marker (RestoreReport.note_unset()); nothing failed, so the restore exits 0
-	seed_monitor(job, {'proj/a.txt': 'a', 'proj/meta.txt': 'm'})
-	run_backup(job)
-	write_rule(job)
-	copy_command = rv.copy_command
-	calls = []
-
-	def cannot_keep(source_path, dest_path):
-		if source_path.endswith('meta.txt'):
-			calls.append(dest_path)
-			# the contents arrived whole; cp 9.7's own words for the times or the mode it could not give the partial file
-			return ['sh', '-c', 'cp "$1" "$2" || exit 2; printf "%s\\n" "$3" >&2; exit 1', 'sh', source_path, dest_path,
-				f"cp: failed to preserve {phrase} for '{dest_path}': Operation not permitted"]
-		return copy_command(source_path, dest_path)
-	monkeypatch.setattr(rv, 'copy_command', cannot_keep)
-	unset = []
-	note_unset = rv.RestoreReport.note_unset
-
-	def noting(self, rel):
-		unset.append(rel)
-		return note_unset(self, rel)
-	monkeypatch.setattr(rv.RestoreReport, 'note_unset', noting)
-	out = destination(tmp_path)
-	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert len(calls) == 1
-	lines = stdout.rstrip('\n').split('\n')
-	assert lines[1].startswith(f'WARNING proj/meta.txt: copied without all of its metadata: cp: failed to preserve {phrase} for '), stdout
-	assert lines[0].startswith('Restored 3 entries')
-	assert unset == ['proj/meta.txt']
-	assert code == 0 and 'run the same restore again' not in stdout + err
-	assert tree(os.path.join(out, 'proj')) == {'a.txt': 'a', 'meta.txt': 'm'}
-	assert partial_files(out) == []
-
-
 def test_restore_never_writes_the_vault(job, tmp_path, capsys):
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/sub/b.txt': 'b', 'c.txt': 'c'})
 	os.symlink('a.txt', f'{job.monitor}/proj/link')
@@ -1078,6 +1037,35 @@ def test_restore_folder_meta_hands_the_folder_over_last(tmp_path, monkeypatch):
 	assert (after.st_mode, after.st_uid, after.st_mtime_ns) == (before.st_mode, before.st_uid, before.st_mtime_ns)
 
 
+@pytest.mark.parametrize('code', [errno.ENOSPC, errno.EIO])
+def test_restore_folder_meta_goes_on_after_an_attribute_it_could_not_write(tmp_path, monkeypatch, code):
+	# FAILS (final review, t17 K1): an attribute's write failing with ENOSPC or EIO ended restore_folder_meta() at once, so the restored folder
+	# kept the mode it was made with (wider than the source's, and the owner and times unset: with root the folder stays root's) and the
+	# warning was all. Now the first error is the warning's reason and the mode, the times and the owner are given all the same, the owner
+	# last. The attribute is a stand-in's (listxattr, getxattr and setxattr of the folder, so no filesystem's support is needed); an EACCES is
+	# one copystat() lets go, and says nothing
+	source, dest = tmp_path / 'source', tmp_path / 'dest'
+	source.mkdir()
+	dest.mkdir()
+	os.chmod(source, 0o2751)
+	os.chmod(dest, 0o755)
+	os.utime(source, ns=(1_600_000_000_123_456_789, 1_600_000_000_123_456_789))
+	calls = []
+	monkeypatch.setattr(os, 'listxattr', lambda path, *args, **kwargs: ['user.note'])
+	monkeypatch.setattr(os, 'getxattr', lambda path, name, *args, **kwargs: b'kept')
+	def setxattr(target, name, value, *args, **kwargs):
+		calls.append(('setxattr', name))
+		raise OSError(code, os.strerror(code))
+	monkeypatch.setattr(os, 'setxattr', setxattr)
+	reason = rv.restore_folder_meta(str(source), str(dest))
+	assert calls == [('setxattr', 'user.note')] and reason == str(OSError(code, os.strerror(code), str(dest)))
+	st, held = os.lstat(dest), os.lstat(source)
+	assert (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, st.st_mtime_ns) == (stat.S_IMODE(held.st_mode), held.st_uid, held.st_gid, held.st_mtime_ns)
+	# a write refused with EACCES is let go, as copystat() lets it go: nothing to report
+	monkeypatch.setattr(os, 'setxattr', lambda *args, **kwargs: (_ for _ in ()).throw(OSError(errno.EACCES, os.strerror(errno.EACCES))))
+	assert rv.restore_folder_meta(str(source), str(dest)) is None
+
+
 def test_failures_are_streamed_and_the_summary_repeats_the_first_twenty(capsys):
 	report = rv.RestoreReport()
 	report.target = '/out/proj'
@@ -1167,8 +1155,9 @@ def test_a_stop_check_waits_for_all_copies_no_longer_than_one_period(job, tmp_pa
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--threads', '4')
 	assert code == 0, err
 	assert any(running > 1 for _, running in waits)
-	# the executor may wait that long for each thread
-	assert all(timeout * max(1, running) <= rv.RESTORE_WAIT_SECONDS + 1e-9 for timeout, running in waits if timeout is not None and timeout > 0.001)
+	# multiCMD 1.80 waits that long in total, whatever the number of copies running (final review, t23 O1: 1.51 gave it to each thread, so the
+	# loop ran every 25 ms at four copies, and every 1.6 ms at --threads 64). FAILS where the timeout is split by the threads running
+	assert waits and all(timeout == rv.RESTORE_WAIT_SECONDS for timeout, running in waits if timeout is not None and timeout > 0.001)
 
 
 def test_restore_picker_and_prompt_go_to_stderr(job, tmp_path, capsys, monkeypatch):

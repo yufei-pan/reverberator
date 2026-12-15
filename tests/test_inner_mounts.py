@@ -2025,6 +2025,43 @@ def test_an_inner_pools_walk_that_cannot_start_leaves_it_unwatched_and_is_scanne
 	assert tops == [inner] and rv.quiet_look(inner, listings={}) == 'folder'
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize('failure', ['its own watch is refused', 'its stat answers EIO after the look'])
+def test_an_inner_mount_whose_walk_cannot_start_as_it_appears_is_left_unwatched_for_the_retry(tmp_path, fake_pool, monkeypatch, failure):
+	# FAILS [its stat answers EIO after the look] (final review, t7's -1 route): a disk mounted inside the monitored folder after the start, which
+	# answers the look that finds it a folder (os.path.isdir()) and then fails the walk's first stat (EIO, as a dying disk may; the same call
+	# twice, so a stand-in answers the first and fails the rest): follow_inner_mounts() ignored the walk's -1, so the folder was no watch and not in
+	# unwatched either: retry_unwatched() never tried it, and later changes under it went unseen while the batch's matched time passed them. Now
+	# the folder is in unwatched (a top that reads, which retry_unwatched() walks at a take), the walk's line is said once, and the scan is
+	# queued all the same, as for a pool's relist (test_an_inner_pools_walk_that_cannot_start_leaves_it_unwatched_and_is_scanned_anyway)
+	# pin: [its own watch is refused] passes without the fix: the watch's own failure puts the folder in unwatched, with its 'Failed to add watch' line
+	monitor = os.path.realpath(tmp_path / 'm')
+	os.makedirs(monitor)
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	usb = fake_pool.add_mount(os.path.join(monitor, 'usb'))
+	os.mkdir(os.path.join(usb, 'sub'))
+	inotify = _InnerWatches(watcher.queue, {usb: errno.EACCES} if failure == 'its own watch is refused' else None)
+	real_stat = os.stat
+	stats = []
+	def stat(path, *args, **kwargs):
+		if failure != 'its own watch is refused' and os.fspath(path).rstrip('/') == usb:
+			stats.append(path)
+			if len(stats) > 1:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_stat(path, *args, **kwargs)
+	with monkeypatch.context() as patch:
+		patch.setattr(os, 'stat', stat)
+		assert watcher.follow(inotify) == 1
+	assert watcher.queued() == [('scan', usb)] and watcher.unwatched == {usb} and usb in watcher.inner
+	says = [line for line in watcher.lines if line[0].startswith('Could not walk ')]
+	if failure == 'its own watch is refused':
+		assert says == [] and [line for line in watcher.lines if line[0].startswith(f'Failed to add watch for {usb}')]
+	else:
+		assert len(stats) == 2 and inotify.asked == []
+		assert says == [(f'Could not walk {usb} for watches: its folders stay unwatched, and are tried again at each backup', 'error')]
+	assert rv.quiet_look(usb, listings={}) == 'folder'
+
+
 # ---- round 0.56, spec §13 (Task 8): a mergerfs pool mounted inside the monitored tree joins the batch's waits and guard (Q72 (a), the user's
 # answer: "The whole job waits"). A disk taken out of such a pool's list hides what it holds with no event, and a batch that compares the pool's
 # folder would record it deleted: each batch lists the inner pools it follows ( batch_inner_pools() ), waits for each at its real mount point as
@@ -2289,6 +2326,29 @@ def test_a_job_with_no_other_mergerfs_mount_reads_no_branch_list(job, fake_pool,
 	assert _inner_pools(plain, job.monitor) == [] and fake_pool.reads == reads and asked == []
 	# the stand-in answers where it is asked
 	assert rv.watched_pool(job.monitor, rv.read_mount_table(), None).pool == os.path.realpath(job.monitor) and asked == [job.monitor]
+
+
+@pytest.mark.unit
+def test_a_batch_looks_at_no_inner_mount_that_is_no_pool_or_is_left_out(tmp_path, monkeypatch):
+	# FAILS (final review F1): the table holds a mergerfs pool elsewhere (so the helper goes on past its early return), a plain xfs mount at
+	# <m>/usb, a mergerfs pool at <m>/skipped that the skip list leaves out, one in a folder it leaves out, and a pool at <m>/inner that is
+	# followed. Only <m>/inner is looked at (an lstat of the mount point), by the skip list and the table's type first: a hung mount that is no
+	# pool or is left out must not hold every batch, and the helper gives <m>/inner alone. Before the fix every mount was lstat'ed first
+	monitor = os.path.realpath(tmp_path / 'm')
+	ext4, xfs = (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4'), (b'3', b'8:17', b'/', b'/dev/sdb1', b'xfs')
+	pool = (b'2', b'0:42', b'/', b'pool', rv.MERGERFS_FSTYPE)
+	places = [os.path.join(monitor, name) for name in ('usb', 'skipped', 'cache/deep', 'inner')]
+	table = [('/', ext4), ('/srv/elsewhere', pool), (places[0], xfs), (places[1], pool), (places[2], pool), (places[3], pool)]
+	looked = []
+	real = os.lstat
+	def spy(path, *args, **kwargs):
+		if os.fsdecode(path) in places:
+			looked.append(os.fsdecode(path))
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(rv.os, 'lstat', spy)
+	skip_list = rv.SkipList(monitor, ['skipped/', 'cache/'])
+	assert rv.batch_inner_pools(table, monitor, skip_list) == [places[3]]
+	assert looked == [places[3]], looked
 
 
 @pytest.mark.unit

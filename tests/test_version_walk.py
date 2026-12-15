@@ -240,18 +240,18 @@ def test_links_each_way_never_walk_for_ever(vault):
 def test_a_lost_manifest_reads_forward_links(vault):
 	forward_chain(vault, 1, 3, {'a/x': 'held'})
 	# no manifest at all, and one that is no database: forward links are read on any layout
-	assert rv.read_vault_layout_for_command(vault)[0] is None
+	assert rv.read_command_layout(vault)[0] is None
 	assert rv.resolve_version_entry(vault, at(vault, 1), 'a/x', '/monitored')[:2] == ('file', at(vault, 3, 'a/x'))
 	with open(os.path.join(vault, rv.MANIFEST_FILE_NAME), 'w') as f:
 		f.write('not a database, and long enough to be read as one' * 40)
-	assert rv.read_vault_layout_for_command(vault)[0] is None
+	assert rv.read_command_layout(vault)[0] is None
 	assert rv.resolve_version_entry(vault, at(vault, 1), 'a/x', '/monitored')[:2] == ('file', at(vault, 3, 'a/x'))
 
 
 def test_the_layout_is_read_once_a_pass(vault):
 	forward_chain(vault, 1, 3, {'a/x': 'held'})
 	record_layout(vault, 'r')
-	assert rv.read_vault_layout_for_command(vault)[0] == 'r'
+	assert rv.read_command_layout(vault)[0] == 'r'
 	path = os.path.join(vault, rv.MANIFEST_FILE_NAME)
 	reading = rv.vault_reading(vault)
 	assert reading == rv.VaultReading(None, None)
@@ -621,7 +621,7 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 		with pytest.raises(rv.CommandError) as refused:
 			rv.vault_reading(chained)
 		# the commands' one read, which never waits or prints: no layout and no conversion begun
-		layout = rv.read_vault_layout_for_command(vault)
+		layout = rv.read_command_layout(vault)
 	finally:
 		for timer in timers:
 			timer.cancel()

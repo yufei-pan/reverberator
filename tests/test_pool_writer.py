@@ -290,6 +290,13 @@ def test_a_failed_flush_in_the_hand_over_is_a_cut_the_scan_finishes(plain_vault,
 		skeleton_on_the_disks(skeleton, job.vault, {branches[0]: names[:1], branches[1]: names[1:]})
 		recording_renames(monkeypatch, job.vault, branches, through=True, noted=noted)
 	assert retry(job, options=plain_vault.options).committed is True
+	# [1] cut the prune after its folder's removal: V0's list, below the oldest version that shows, stays on a pool (Q79 (a), the user's answer,
+	# 2026-12-14: a disk out of the pool's list could hide the folder), which the oracle would call a list with no version folder: asserted kept,
+	# then removed before the oracle reads (the final review, Task 26's item 1: this test is root-only, so the container could not see it turn red)
+	old_lists = [name for name in os.listdir(job.job_vault) if name.startswith('V0--') and os.path.isfile(os.path.join(job.job_vault, name))]
+	assert len(old_lists) == (1 if failing_flush == 1 else 0), old_lists
+	for name in old_lists:
+		os.remove(os.path.join(job.job_vault, name))
 	assert wrong_after_retry(plain_vault) == []
 	if past_the_tree:
 		on_disks, through = renames_noted(noted)
@@ -549,7 +556,7 @@ def test_a_prune_flushes_after_its_rename(job, fake_pool, monkeypatch):
 		seen.append((os.path.lexists(v0.path), os.path.isdir(staged[0]), bool(lists_of(job, v0))))
 		return []
 	monkeypatch.setattr(rv, 'flush_vault_disks', flush)
-	assert rv.prune_oldest(info, 'job', job.monitor, on_tree=True) == (v0.size, v0.inode)
+	assert rv.prune_oldest(info, 'job') == (v0.size, v0.inode)
 	# gone from the versions, still whole in staging, its list there
 	assert seen == [(False, True, True)]
 	assert len(staged) == 1 and os.path.dirname(staged[0]) == rv.staging_path(job.job_vault)
@@ -560,7 +567,7 @@ def test_a_prune_flushes_after_its_rename(job, fake_pool, monkeypatch):
 def test_a_prune_off_a_pool_flushes_nothing(job, monkeypatch):
 	info = two_versions(job)
 	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: pytest.fail('a flush off a pool'))
-	assert rv.prune_oldest(info, 'job', job.monitor, on_tree=True) != (0, 0)
+	assert rv.prune_oldest(info, 'job') != (0, 0)
 
 
 @pytest.mark.unit
@@ -571,7 +578,7 @@ def test_a_prune_whose_flush_fails_removes_nothing_more(job, fake_pool, monkeypa
 	staged = staged_by_the_prune(monkeypatch, v0)
 	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: ['/dev/fake'])
 	with pytest.raises(rv.JobFailure):
-		rv.prune_oldest(info, 'job', job.monitor, on_tree=True)
+		rv.prune_oldest(info, 'job')
 	assert len(staged) == 1 and os.path.dirname(staged[0]) == rv.staging_path(job.job_vault)
 	assert os.path.isdir(staged[0]) and lists_of(job, v0)
 	assert list(info) == [0, 1]
@@ -636,12 +643,18 @@ def test_a_disk_dropping_during_the_removal_keeps_the_oldest_versions_lists_on_r
 		rv.prune_tree_version(info, 'job', rv.PoolGuard([job.job_vault]))
 	monkeypatch.setattr(rv.multiCMD, 'run_command', real)
 	assert len(staged) == 1 and lists_of(job, v0) and list(info) == [0, 1]
-	# back with the disk, in staging, where the scan removes it with the list of a folder gone
+	# back with the disk, in staging, where the scan removes it. The list of the folder gone stays on a pool (Q79 (a), the user's answer,
+	# 2026-12-14: a disk out of the pool's list could hide the folder, so the scan keeps the list), a change list whose contents nothing reads,
+	# which the oracle would call a list with no version folder: the test asserts it is kept, then removes it before the oracle reads (the final
+	# review, Task 26's item 1: this test is root-only, so the container could not see it turn red)
 	os.makedirs(staged[0])
 	os.rename(os.path.join(hidden, 'D'), os.path.join(staged[0], 'D'))
 	fake_pool.mount(a)
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [1]
-	assert not lists_of(job, v0) and os.listdir(os.path.join(job.job_vault, rv.STAGING_NAME)) == []
+	assert os.listdir(os.path.join(job.job_vault, rv.STAGING_NAME)) == []
+	kept = lists_of(job, v0)
+	assert len(kept) == 1
+	os.remove(os.path.join(job.job_vault, kept[0]))
 
 
 # --- readers in the hand-over's window ---
@@ -1002,7 +1015,7 @@ def kept_paths_marker(job):
 	pool = os.path.realpath(job.vault)
 	return (f'reverberator job {job.job_name} FAILED: waiting 0 min for {job.job_vault}: ignorepponrename is not true on pool {pool}, whose '
 		f'create policy epmfs keeps paths: waiting for it (setfattr -n user.mergerfs.ignorepponrename -v true {pool}/.mergerfs, and '
-		"ignorepponrename=true in the pool's mount options; or a create policy that keeps no path, pfrd, mergerfs's default)")
+		"ignorepponrename=true in the pool's mount options; or a create policy that keeps no path, pfrd, the default since mergerfs 2.41.0)")
 
 
 def goes_on_line(job):
@@ -1762,7 +1775,7 @@ def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_the_held_names_way_out_from_pfrd(tmp_path, capsys, driver, kind):
-	# pin: the way out under pfrd (mergerfs's default), where the order of the list decides nothing, reasoned, run here first; it commits on
+	# pin: the way out under pfrd (the default since mergerfs 2.41.0), where the order of the list decides nothing, reasoned, run here first; it commits on
 	# 0.55.9 too. Not run here: the VM gate's. A pool of the ext4 disk alone under pfrd: V0 holds the held name at the top beside a.txt; the
 	# NTFS disk joins the list first. The way out: category.create=ff with the ext4 disk first for the one backup that records the held name's
 	# delete, which commits, the newest version without it; then both back (pfrd, the NTFS disk first): a.txt's change commits. No attempt
@@ -2325,20 +2338,18 @@ def file_at_length(top, length, size):
 	return '/'.join(names + ['f' * left])
 
 
-def forgets_written(monkeypatch, refused=False):
+def forgets_written(monkeypatch):
 	'''
 	Each write of the forget command (forget_pool_cache()'s os.setxattr of MERGERFS_FORGET_XATTR on a pool's control file), a list of the files
-	written, filled as they come; with refused each answers ENODATA, as a mergerfs before 2.41.0 is said to (from mergerfs's documentation,
-	not run: the test VM's mergerfs is 2.42.0, so the refusal is modelled here: its control file takes config keys alone, and the forget is an
-	ioctl there). Every other os.setxattr goes to the function current here.
+	written, filled as they come: none is expected of the prune's and the leftover's removals, which go on each disk behind the pool, so a forget
+	coming back at either door shows. (Until round 0.56's final wave each also ran with the command refused, ENODATA, as a mergerfs before
+	2.41.0 is said to answer; no door writes it, so that run was the same code twice.) Every other os.setxattr goes to the function current here.
 	'''
 	written = []
 	real_setxattr = rv.os.setxattr
 	def setxattr(path, attribute, *args, **kwargs):
 		if os.fsdecode(attribute) == rv.MERGERFS_FORGET_XATTR:
 			written.append(os.fsdecode(path))
-			if refused:
-				raise OSError(errno.ENODATA, os.strerror(errno.ENODATA), path)
 		return real_setxattr(path, attribute, *args, **kwargs)
 	monkeypatch.setattr(rv.os, 'setxattr', setxattr)
 	return written
@@ -2350,7 +2361,7 @@ def staging_left_on_disks(staging, vault, disks):
 	return {disk: sorted(os.listdir(place)) for disk, place in places.items() if os.path.isdir(place) and os.listdir(place)}
 
 
-def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, forget_refused=False):
+def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch):
 	'''
 	E3 (spec 7), the vault at root/vault on disks (a pool's branches, or the one filesystem there): V0 holds a file of NEAR_LIMIT_BYTES whose
 	path on its disk is within 10 bytes of the 4,095-byte limit (its folder 4,040, so its copy's temporary name, 55 bytes more, is within it),
@@ -2358,14 +2369,14 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, forget_
 	left in staging, V0--<timestamp> holding such a file, made on a disk, which the scan removes: on a pool renamed through the pool to a
 	name used once (rv.once_only_name(), 32 hex), then removed on its disk under that name; off a pool by its own name, with no rename.
 	Each goes with no line, staging empty through the vault and on each disk, its space back on its disk, and no forget written
-	(forget_refused: each refused, as on a mergerfs before 2.41.0, modelled: forgets_written()).
+	(forgets_written()).
 	'''
 	job = create_job(root)
 	assert job.vault == os.path.join(root, 'vault') and len({len(os.fsencode(disk)) for disk in disks}) == 1
 	lines = []
 	real_log = rv.backuperTeeLogToTl
 	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (lines.append(message), real_log(path, message, **kwargs))[1])
-	forgets = forgets_written(monkeypatch, forget_refused)
+	forgets = forgets_written(monkeypatch)
 	def on_disks(path):
 		return [disk + path[len(job.vault):] for disk in disks]
 	# a version's folder: the job vault's path, a slash, and 29 bytes (V<n>-- and a 25-byte timestamp) up to V9
@@ -2434,8 +2445,7 @@ def a_pruned_version_near_the_limit_is_removed(root, disks, monkeypatch, forget_
 
 @pytest.mark.privileged
 @needs_mergerfs
-@pytest.mark.parametrize('forget_refused', [False, True], ids=['forget', 'no_forget_command'])
-def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch, forget_refused):
+def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch):
 	# FAILS: on 0.55.8 the prune renames V0 into staging under its own name, 22 bytes longer, and its rm runs through the pool, so its file's
 	# whole path on its disk passes the limit: rm's unlink of the file cannot reach it there, and rm says nothing of it, so its folder stays
 	# (Cannot remove <vault>/job/.reverberator_staging/V0--..., what is left of ..., for now: rm: cannot remove '<the file's folder>':
@@ -2443,14 +2453,15 @@ def test_a_pruned_version_near_the_path_limit_on_a_pool_is_removed(monkeypatch, 
 	# folder and the leftover are removed on each disk directly (remove_staged()), the leftover after a rename through the pool to a name used
 	# once (32 hex), so mergerfs keeps no node under a name a rename through the pool meets again: no line, staging empty through the pool and
 	# on each disk, the space back, no forget written (expected of the last pass's code, not yet run).
-	# On 5913a03 (round 0.55.9 before the per-disk removal; the test VM, 2026-12-08, 3 runs of 3 each) [no_forget_command] fails at the first look at the lines, the prune's: Cannot remove
+	# On 5913a03 (round 0.55.9 before the per-disk removal; the test VM, 2026-12-08, 3 runs of 3 each) it failed, with the pool's forget refused
+	# (a mergerfs before 2.41.0, modelled then; that run is gone, as no door writes the forget now), at the first look at the lines, the prune's: Cannot remove
 	# <vault>/job/.reverberator_staging/<6 hex>, what is left of ..., for now: rm: fts_read failed: No such file or directory (its rm through the
-	# pool stops on its way back out of V0's folders unless the pool's cache is dropped first, which a mergerfs before 2.41.0 refuses, modelled
-	# here); [forget] passes that and failed at the assertion on the leftover's rename then (no rename, as written then): the scan renamed the
+	# pool stops on its way back out of V0's folders unless the pool's cache is dropped first); with the forget allowed it passed that and failed
+	# at the assertion on the leftover's rename then (no rename, as written then): the scan renamed the
 	# leftover V0--<timestamp> in staging to a short name before its rm, which the assertion as it is now fails as a name not used once. On
-	# 886f027 both fail at that assertion (reasoned, not run): the leftover goes by its own name, with no rename
+	# 886f027 it fails at that assertion (reasoned, not run): the leftover goes by its own name, with no rename
 	with real_pool() as root:
-		a_pruned_version_near_the_limit_is_removed(root, rv.read_pool_branches(os.path.join(root, 'vault')), monkeypatch, forget_refused)
+		a_pruned_version_near_the_limit_is_removed(root, rv.read_pool_branches(os.path.join(root, 'vault')), monkeypatch)
 
 
 @pytest.mark.privileged
@@ -2499,16 +2510,15 @@ def logged(monkeypatch):
 
 @pytest.mark.privileged
 @needs_mergerfs
-@pytest.mark.parametrize('forget_refused', [False, True], ids=['forget', 'no_forget_command'])
 @pytest.mark.parametrize('door', ['prune', 'leftover'])
-def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_rename(monkeypatch, door, forget_refused):
+def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_rename(monkeypatch, door):
 	# FAILS: on 0.55.8 the prune, at the rm through the pool of what it renamed into staging (Cannot remove
 	# <vault>/job/.reverberator_staging/<the version's name>, what is left of ..., for now: rm: fts_read failed: No such file or directory),
 	# the folder left (and 0.54's conversion, whose door round 0.56 removed with it); the leftover passes there,
 	# as 0.55.8 removes it by its own name with no rename. In round 0.55.9 before the pool's cache was dropped (3281f15) all three fail so,
 	# the leftover renamed short first (3 runs of 3 a door in the VM, the conversion's with an extended attribute on each folder); after it
-	# (c587acc) all three fail so where mergerfs refuses the forget, as one before 2.41.0 does ([no_forget_command]), and [forget] fails on
-	# its write of the forget.
+	# (c587acc) all three fail so where mergerfs refuses the forget, as one before 2.41.0 does (modelled then), and fail on its write of the
+	# forget where it takes it.
 	# mergerfs numbers a folder by its path (inodecalc hybrid-hash, its default), so the rename gives each folder in the chain a new number,
 	# while the kernel keeps the old one of each folder the look below reached for the pool's cache time; rm through the pool records that
 	# one on its way down, '..' answers the new one on its way back up, and rm stops. The fix removes a staged name on each disk directly
@@ -2527,7 +2537,7 @@ def test_a_deep_folder_looked_at_through_a_pool_is_removed_at_once_after_its_ren
 		top = os.path.join(staging if door == 'leftover' else job_vault, name)
 		chain = chain_looked_at(top)
 		lines = logged(monkeypatch)
-		forgets = forgets_written(monkeypatch, forget_refused)
+		forgets = forgets_written(monkeypatch)
 		if door == 'prune':
 			rv.prune_version(job_vault, rv.VaultEntry(0, top, None, 0, 0))
 			assert not os.path.lexists(top)

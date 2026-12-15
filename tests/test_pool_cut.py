@@ -387,7 +387,7 @@ def test_a_skeleton_in_staging_is_finished(split_vault, flushes):
 	skeleton_part(b, 'd')
 	manifest = rv.VaultManifest(job_vault)
 	try:
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 		assert os.readlink(os.path.join(a, V1, 'g')) == rv.forward_text('g', V2)
 		assert os.readlink(os.path.join(b, V1, 'd')) == rv.forward_text('d', V2)
 		assert os.lstat(os.path.join(a, V1)).st_mtime_ns == os.lstat(os.path.join(b, V1)).st_mtime_ns == SKELETON_MTIME
@@ -397,7 +397,7 @@ def test_a_skeleton_in_staging_is_finished(split_vault, flushes):
 		assert flushes == [1]
 		# run again it changes nothing
 		disks = snapshot_tree(a), snapshot_tree(b)
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 		assert (snapshot_tree(a), snapshot_tree(b)) == disks
 		assert flushes == [1]
 	finally:
@@ -468,7 +468,7 @@ def test_a_skeleton_renamed_in_on_one_disk_only_goes_in_on_the_other(split_vault
 			manifest.begin()
 			manifest.set_layout(layout)
 			manifest.commit()
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 		assert os.readlink(os.path.join(a, V1, 'g')) == rv.forward_text('g', V2)
 		assert os.readlink(os.path.join(b, V1, 'd')) == rv.forward_text('d', V2)
 		assert list(map(os.path.realpath, moved)) == [os.path.join(b, V1)] and os.lstat(os.path.join(b, V1)).st_mtime_ns == SKELETON_MTIME
@@ -478,7 +478,7 @@ def test_a_skeleton_renamed_in_on_one_disk_only_goes_in_on_the_other(split_vault
 		assert flushes == [1]
 		# run again it changes nothing
 		disks = snapshot_tree(a), snapshot_tree(b)
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 		assert (snapshot_tree(a), snapshot_tree(b)) == disks
 		assert flushes == [1]
 	finally:
@@ -498,7 +498,7 @@ def test_a_disk_gone_before_a_skeletons_rename_fails_the_repair_and_renames_noth
 		guard = rv.PoolGuard([job_vault])
 		fake_pool.drop(a)
 		with pytest.raises(rv.PoolNotReady):
-			rv.repair_pool_vault(job_vault, manifest, guard)
+			rv.repair_pool_vault(job_vault, guard)
 	finally:
 		manifest.close()
 	assert os.path.islink(os.path.join(b, rv.STAGING_NAME, rv.SKELETON_PREFIX + V1, 'd')) and not os.path.lexists(os.path.join(b, V1))
@@ -537,7 +537,7 @@ def test_an_empty_part_of_the_tree_beside_a_part_of_the_skeleton_gives_way_to_it
 	moved = moving_a_skeletons_time(monkeypatch)
 	manifest = rv.VaultManifest(job_vault)
 	try:
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
 	assert os.readlink(os.path.join(a, V1, 'g')) == rv.forward_text('g', V2)
@@ -568,7 +568,7 @@ def test_a_disk_gone_between_two_skeleton_renames_stops_the_repair_before_the_se
 	manifest = rv.VaultManifest(job_vault)
 	try:
 		with pytest.raises(rv.PoolNotReady):
-			rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+			rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
 	assert dropped
@@ -595,7 +595,7 @@ def test_a_skeleton_with_no_uncommitted_new_version_is_left_to_go_with_staging(s
 			pass
 	manifest = rv.VaultManifest(job_vault)
 	try:
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
 	assert os.path.isfile(os.path.join(a, V1, 'g')) and not os.path.lexists(os.path.join(b, V1))
@@ -612,7 +612,7 @@ def test_a_tree_renamed_on_one_disk_only_gets_its_name_on_the_other(split_vault,
 	on_disk(b, f'{V1}/there/x')
 	manifest = rv.VaultManifest(job_vault)
 	try:
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
 	assert os.path.isfile(os.path.join(a, V2, 'here')) and os.path.isfile(os.path.join(b, V2, 'there/x'))
@@ -635,7 +635,7 @@ def test_a_disk_gone_before_a_tree_is_renamed_fails_the_repair_and_renames_nothi
 		guard = rv.PoolGuard([job_vault])
 		fake_pool.drop(a)
 		with pytest.raises(rv.PoolNotReady):
-			rv.repair_pool_vault(job_vault, manifest, guard)
+			rv.repair_pool_vault(job_vault, guard)
 	finally:
 		manifest.close()
 	assert os.path.isfile(os.path.join(b, V1, 'there/x')) and not os.path.lexists(os.path.join(b, V2))
@@ -680,7 +680,7 @@ def test_a_skeleton_left_beside_a_committed_version_is_no_tree_to_rename(tmp_pat
 		pass
 	manifest = rv.VaultManifest(job_vault)
 	try:
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
 	assert os.path.isfile(os.path.join(b, V1, 'old-record'))

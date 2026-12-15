@@ -207,7 +207,7 @@ def test_removing_the_oldest_frees_its_size(r_job, run):
 		oldest = next(iter(one.info.vault_info_dict))
 		truth = sizes_by_newest_holder(r_job.job_vault)[oldest]
 		named = one.info.vault_info_dict[oldest]
-		assert rv.prune_oldest(one.info.vault_info_dict, r_job.job_name, r_job.monitor, on_tree=True) == (named.size, named.inode) == truth
+		assert rv.prune_oldest(one.info.vault_info_dict, r_job.job_name) == (named.size, named.inode) == truth
 		after = really_held(r_job)
 		assert (before[0] - after[0], before[1] - after[1]) == truth, oldest
 
@@ -360,9 +360,9 @@ def test_a_later_drop_of_a_shared_inode_counts_in_the_batch_that_drops_it(r_job,
 	assert sizes_by_newest_holder(r_job.job_vault)[0][0] == 0
 	# so version 1 frees it only once version 0 has gone first
 	before = really_held(r_job)
-	rv.prune_oldest(one.info.vault_info_dict, r_job.job_name, r_job.monitor, on_tree=True)
+	rv.prune_oldest(one.info.vault_info_dict, r_job.job_name)
 	assert before[0] == really_held(r_job)[0]
-	rv.prune_oldest(one.info.vault_info_dict, r_job.job_name, r_job.monitor, on_tree=True)
+	rv.prune_oldest(one.info.vault_info_dict, r_job.job_name)
 	assert before[0] - 300 == really_held(r_job)[0]
 
 
@@ -709,12 +709,12 @@ def test_a_prune_stops_being_a_version_in_one_call(r_job, run, monkeypatch):
 		done = real_rename(src, dst, **kwargs)
 		if src == os.path.join(r_job.job_vault, folder):
 			# in that one call the version is gone from the vault, whole, into staging, and the listing no longer has it
-			listing = rv.read_job_vault(r_job.job_vault)
+			listing = rv.read_job_vault(r_job.job_vault, False)
 			seen.append((src, os.path.dirname(dst), os.path.isdir(dst), os.path.lexists(src), sorted(listing.versions)))
 		return done
 	monkeypatch.setattr(rv.os, 'rename', rename)
 	oldest = one.info.vault_info_dict[0]
-	removed = rv.prune_oldest(one.info.vault_info_dict, r_job.job_name, r_job.monitor, on_tree=True)
+	removed = rv.prune_oldest(one.info.vault_info_dict, r_job.job_name)
 	monkeypatch.undo()
 	assert seen == [(os.path.join(r_job.job_vault, folder), rv.staging_path(r_job.job_vault), True, False, [1, 2])]
 	assert sorted(folders_of(r_job)) == [1, 2]
@@ -740,7 +740,7 @@ def test_a_prune_whose_removal_fails_still_stops_being_a_version(r_job, run, mon
 			staged.append(dst)
 		return real_rename(src, dst, **kwargs)
 	monkeypatch.setattr(rv.os, 'rename', rename)
-	removed = rv.prune_oldest(one.info.vault_info_dict, r_job.job_name, r_job.monitor, on_tree=True)
+	removed = rv.prune_oldest(one.info.vault_info_dict, r_job.job_name)
 	monkeypatch.undo()
 	assert removed == (size.size, size.inode)
 	assert sorted(folders_of(r_job)) == [1, 2]
@@ -753,7 +753,7 @@ def test_a_prune_whose_rename_fails_keeps_the_version(r_job, run, monkeypatch):
 	def refused(src, dst, **kwargs):
 		raise OSError(errno.EIO, 'disk says no')
 	monkeypatch.setattr(rv.os, 'rename', refused)
-	removed = rv.prune_oldest(one.info.vault_info_dict, r_job.job_name, r_job.monitor, on_tree=True)
+	removed = rv.prune_oldest(one.info.vault_info_dict, r_job.job_name)
 	monkeypatch.undo()
 	assert removed == (0, 0)
 	assert sorted(one.info.vault_info_dict) == [0, 1, 2]
@@ -765,7 +765,7 @@ def test_the_last_version_is_never_pruned(r_job, run):
 	put_text(r_job.monitor, 'f', 'f')
 	one = run()
 	one.backup()
-	assert rv.prune_oldest(one.info.vault_info_dict, r_job.job_name, r_job.monitor, on_tree=True) == (0, 0)
+	assert rv.prune_oldest(one.info.vault_info_dict, r_job.job_name) == (0, 0)
 	assert sorted(folders_of(r_job)) == [0]
 	# nor does a batch's keep-N of one, or a limit no version can meet
 	put_text(r_job.monitor, 'f', 'g')
@@ -782,7 +782,7 @@ def test_a_prune_waits_for_a_history_command(r_job, run, monkeypatch, tmp_path):
 	fd = os.open(str(state / f'{r_job.job_name}.history.lock'), os.O_CREAT | os.O_RDWR)
 	fcntl.flock(fd, fcntl.LOCK_SH)
 	try:
-		assert rv.prune_oldest(one.info.vault_info_dict, r_job.job_name, r_job.monitor, on_tree=True) == (0, 0)
+		assert rv.prune_oldest(one.info.vault_info_dict, r_job.job_name) == (0, 0)
 	finally:
 		os.close(fd)
 	assert sorted(folders_of(r_job)) == [0, 1, 2]

@@ -258,7 +258,7 @@ def test_a_history_lock_that_cannot_be_checked_raises_an_hourly_marker_after_the
 	make_failing(monkeypatch, failing=failing)
 	def prune_at(now, job_name='job'):
 		capsys.readouterr()
-		assert rv.prune_oldest(OrderedDict(), job_name, '/monitor', clock=lambda: now) == (0, 0)
+		assert rv.prune_oldest(OrderedDict(), job_name, clock=lambda: now) == (0, 0)
 		return alerting_lines(capsys.readouterr().out)
 	assert prune_at(0) == [] and prune_at(899) == []
 	markers = prune_at(900)
@@ -305,7 +305,7 @@ def test_pruning_holds_the_history_lock_while_the_oldest_version_is_removed(job,
 		seen.append('free' if _free('history') else 'held')
 		return real(vault_info_dict, *args, **kwargs)
 	monkeypatch.setattr(rv, 'prune_tree_version', stepping)
-	assert rv.prune_oldest(info, 'job', job.monitor, on_tree=True) != (0, 0)
+	assert rv.prune_oldest(info, 'job') != (0, 0)
 	assert seen == ['held'] and _numbers(job) == [1, 2]
 	# and released afterwards
 	with rv.JobLock('job'):

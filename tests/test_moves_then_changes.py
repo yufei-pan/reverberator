@@ -911,10 +911,10 @@ def test_a_folder_left_without_a_row_is_copied_by_the_next_change_under_it(job, 
 	with open(f'{m}/n/a', 'w') as f:
 		f.write('a')
 	real = rv.make_real_folder
-	def failing(path):
+	def failing(path, errors=None):
 		if path.rstrip('/').endswith('/n'):
 			return False
-		return real(path)
+		return real(path, errors)
 	monkeypatch.setattr(rv, 'make_real_folder', failing)
 	with pytest.raises(rv.JobFailure, match='/n in the version failed'):
 		run_backup(job, batch(job, (True, 'create', 'n', None), (False, 'create', 'n/a', None)))

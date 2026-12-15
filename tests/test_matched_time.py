@@ -529,9 +529,12 @@ def test_a_refused_listing_of_the_vault_entry_marks_a_file(job, monkeypatch, cap
 
 @pytest.mark.unit
 def test_a_link_whose_owner_copy_fails_is_not_marked(job, monkeypatch, capsys):
-	# pin: margin 0. A link's metadata is an owner and times (copy_file_meta()'s link branch): os.lchown raising EPERM on the vault's link
-	# fails its copy with an ERROR line and appends it to failed, and the commit marks no link row (mark_meta_retry() marks d, f and o rows):
-	# tried once and not marked. As uid 65534 both sides are 65534's, so its row matches and no version follows
+	# margin 0. A link's metadata is an owner and times (copy_file_meta()'s link branch): os.lchown raising EPERM on the vault's link
+	# logs its ERROR line, 'Failed to copy the owner of ...', as the file branch's chown does, and the link still gets its times (final review,
+	# t16-1: the refusal skipped the utime in the same try, so the version's link kept its old mtime, which a link's comparison, by text and
+	# owner alone, never repairs, and a restore gave the stale one; FAILS before at the mtime assert), and the commit marks no link row
+	# (mark_meta_retry() marks d, f and o rows): tried once and not marked. As uid 65534 both sides are 65534's, so its row matches and no
+	# version follows
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	seed_monitor(job, {'a.txt': 'a'})
 	link = os.path.join(job.monitor, 'lnk')
@@ -542,7 +545,10 @@ def test_a_link_whose_owner_copy_fails_is_not_marked(job, monkeypatch, capsys):
 	refused = refuse_at(monkeypatch, job, 'lnk', 'lchown', errno.EPERM)
 	capsys.readouterr()
 	v1 = run_backup(job, entry_event(job, 'lnk'), matched_since=time.time_ns())[-1]
-	assert len(refused) == 1 and failed_copies(capsys) == 1
+	out = capsys.readouterr()
+	assert len(refused) == 1 and (out.out + out.err).count('Failed to copy the owner of ') == 1
+	# the version's link has the monitored link's own times, whatever the owner's refusal
+	assert os.lstat(os.path.join(v1, 'lnk')).st_mtime_ns == os.lstat(link).st_mtime_ns
 	assert _marked_rows(job) == [] and row_of(job, 'lnk').kind == 'l'
 	assert run_backup(job, matched_since=time.time_ns())[-1] == v1
 	assert len(refused) == 1

@@ -506,7 +506,8 @@ def test_an_older_releases_leftover_version_is_removed_by_its_own_name_off_a_poo
 	# pin, as on 0.55.8 and 886f027: the one rm of its own name, with no rename. Staging ends empty with no line. Its deepest entry is within
 	# 10 bytes of the 4,095-byte limit by its path in V0 and past it in staging, under either name, which rm reaches through folder handles.
 	# V0's list, which the cut prune left, is deleted off a pool and kept on one (Q79 (a), 2026-12-14: a disk out of the pool's list could
-	# hide its folder), a small file the oracle would call a list with no version folder, so the test removes it before the oracle reads
+	# hide its folder), a change list (its version's rows) the oracle would call a list with no version folder, so the test removes it before
+	# the oracle reads. FAILS [on_a_pool] on ad102d6 also at that assertion (V0's list kept): the scan there deleted it
 	expected = three_versions(r_job)
 	v0 = folder_of(r_job, 0)
 	v0_list = list_of(r_job, 0)
@@ -647,8 +648,9 @@ def test_a_pools_list_unreadable_at_the_prunes_removal_is_its_line_and_no_oserro
 	# line comes. Here the list, unreadable from the flush on (the flush's stand-in), is the removal's cause: the prune's line gives it,
 	# nothing is removed, and the step fails on the pool's problem at the guard's second look (PoolNotReady), no OSError, with V0's list
 	# kept; once the list reads again, the next scan removes the staged folder and keeps the list (Q79 (a), 2026-12-14: on a pool a list
-	# whose folder does not show is kept, as a disk out of the pool's list could hide the folder), which the test then removes, a small file
-	# the oracle would call a list with no version folder
+	# whose folder does not show is kept, as a disk out of the pool's list could hide the folder), which the test then removes, a change list (its
+	# version's rows) the oracle would call a list with no version folder. FAILS also on ad102d6 at the assertion that V0's list is still
+	# there: the scan then removed it
 	expected, info, v0, staged = pruned_on_a_fake_pool(r_job, fake_pool, monkeypatch)
 	stale = list_of(r_job, 0)
 	vault = os.path.realpath(r_job.vault)
@@ -1694,8 +1696,7 @@ def no_version_folder_on_a_pool(job_vault, named):
 	return (f"no version folder on a pool: the vault database of {job_vault} records {named} as committed, but no version folder shows, which a "
 		"disk out of the pool's list can hide. Nothing in the vault is changed. List every disk of the pool; if it is still refused with every "
 		f'disk listed and the versions and their change lists were removed by hand, move {MANIFEST} in the job vault aside, keeping it, and make '
-		'an empty file in its place, which lets the job start at V0 (restart reverberator too, if it has been running since it last listed the '
-		'versions)')
+		'an empty file in its place, which lets the job start at V0')
 
 
 SIXTH_CASES = ('the versions hidden', 'the versions removed by hand', 'the versions removed by hand after they showed again', 'the folders removed, their change lists left')
@@ -1714,8 +1715,9 @@ def test_a_pool_vault_whose_database_records_a_version_that_no_folder_shows_is_r
 	# (test_a_vault_started_over_by_hand_goes_on_as_new).
 	# [the versions removed by hand after they showed again] also FAILS on f1e2200 at read_vault_whole()'s line, which gave no way out: in a
 	# daemon that has listed the versions since (VAULTS_WITH_VERSIONS, per process), a vault emptied by hand, its database moved aside and
-	# an empty file made in its place, is refused with that line until reverberator restarts (the clause the sixth text now has), and
-	# then a new V0 is backed up
+	# an empty file made in its place, is refused with that line (which says to restart reverberator) until reverberator restarts, and
+	# then a new V0 is backed up. The sixth text has no restart clause (final review, t1-parked 4): it shows only to a daemon that has
+	# listed no version in the vault, as the refusal of that line comes first for one that has
 	# pin: [the folders removed, their change lists left] passes on f1e2200 and here, and is why the sixth text says 'and their change lists':
 	# a list whose folder is gone is refused by the scan's listing ('names no folder there'), before the sixth text can be reached
 	vault = job.job_vault
@@ -1734,7 +1736,9 @@ def test_a_pool_vault_whose_database_records_a_version_that_no_folder_shows_is_r
 		for door in (lambda: rv.get_vault_info(vault), lambda: run_backup(job)):
 			with pytest.raises(rv.VaultScanError) as refused:
 				door()
-			assert refused.value.reason == f'{listed[0]} in {vault} names no folder there, and is not below the oldest committed version'
+			assert refused.value.reason == (f'{listed[0]} in {vault} names no folder there, and is not below the oldest committed version. A disk out of '
+				"the pool's list can hide its folder: list every disk of the pool; if it is still refused with every disk listed, move that list out of "
+				'the job vault, keeping it')
 		assert untouched(vault) == before
 		return
 	if case == 'the versions removed by hand':
@@ -1781,6 +1785,8 @@ def test_on_a_pool_the_scan_keeps_a_list_below_the_oldest_whose_folder_does_not_
 	# only one, at the number after the newest version, can be a backup cut off') until a person moves it out. Q79 (a), the user's answer,
 	# 2026-12-14: on a mergerfs pool the scan keeps such a list, listed as nothing, and the attempt goes on (V3 committed meanwhile); with the
 	# folder shown again the scan lists V0 to V3 and every version reads whole (the oracle)
+	# the two other cases are pins (this test's FAILS is the first case's; the plan's rule asks them named): [on a pool, a prune meanwhile] and
+	# [off a pool] pass on ad102d6 as they do here
 	# pin: [on a pool, a prune meanwhile] passes on ad102d6 and here, the state the first-look entry says stays: a prune meanwhile (Keep N
 	# Versions at 2) removes V1, the oldest version that shows, into which V0's links lead, so with V0's folder shown again the scan refuses
 	# the vault (here for the gap between V0 and V2, on ad102d6 for V0's deleted list), nothing in it removed, until a person moves V0's folder
@@ -1818,6 +1824,10 @@ def test_on_a_pool_the_scan_keeps_a_list_below_the_oldest_whose_folder_does_not_
 	with pytest.raises(rv.VaultScanError) as refused:
 		rv.get_vault_info(vault)
 	assert not refused.value.permanent
+	# the text gives the way out the test takes below (final review, Task 26's item 2): the versions below the gap, kept
+	assert refused.value.reason == (f'versions are missing in {vault} between the committed versions 0 and 3, of which 3 are there. List every disk of '
+		'the pool first, as one out of its list can hide a version; if it is still refused, move the versions numbered below 1 (their folders and '
+		'change lists) out of the job vault, keeping them, and the job goes on')
 	assert sorted(os.listdir(vault)) == before and untouched(folder_of(job, 0)) == kept_v0
 	# the way out: V0's folder and, where it shows, its list moved out of the job vault, keeping them
 	kept = os.path.join(job.root, 'kept')
@@ -1831,9 +1841,11 @@ def test_on_a_pool_the_scan_keeps_a_list_below_the_oldest_whose_folder_does_not_
 
 def no_version_folder_with_lists_on_a_pool(job_vault):
 	"""The refusal, on a mergerfs pool, of a vault whose listing shows change lists and no version folder, with no vault database."""
-	return (f"no version folder on a pool: {job_vault} is on a mergerfs pool and holds change lists but no version folder and no vault "
-		"database, which a disk out of the pool's list can hide. Nothing in the vault is changed. List every disk of the pool; if it is still "
-		'refused with every disk listed, move its change lists out of the job vault, keeping them, which lets the job start at V0')
+	return (f"change lists with no version folder on a pool: {job_vault} is on a mergerfs pool and holds change lists but no version folder "
+		"and no vault database, which a disk out of the pool's list can hide. Nothing in the vault is changed. List every disk of the pool; if "
+		f'it is still refused with every disk listed, move its change lists out of the job vault, keeping them (and a file at '
+		f'{os.path.join(job_vault, MANIFEST)} that is no database, keeping it), which lets the job start at V0 (restart reverberator '
+		'too, if it has made or listed versions in this vault since it started)')
 
 
 LISTS_ONLY_CASES = ('staging hidden', 'staging showing', 'the versions gone for good')
@@ -1879,6 +1891,20 @@ def test_a_pool_vault_showing_change_lists_and_no_version_folder_or_database_is_
 	want = snapshot_tree(job.monitor)
 	run_backup(job)
 	assert os.path.isdir(folder_of(job, 0)) and check_vault(vault, {0: want}, set()) == [] and sorted(os.listdir(kept)) == lists
+
+
+def test_a_pool_vault_showing_only_a_change_list_whose_name_does_not_parse_is_refused_too(job, fake_pool, root_records):
+	# FAILS (Task 26's review, c1 F2): layout_refusal() judged a list by the whole of its name, which change_list_record() reads, while
+	# read_job_vault() owns a list by its start before it reads the rest (and keeps one it cannot read, holding orphans back): a list named
+	# V0--<stamp>--<not a record> escaped the refusal, so the open made a database on a listed disk beside the lists a disk out hides. Now the
+	# name's start decides, as the scan's does: the same refusal, nothing written
+	vault = job.job_vault
+	fake_pool.add(job.vault, ['a', 'b'])
+	os.makedirs(vault)
+	open(os.path.join(vault, 'V0--2021-01-01_00-00-00_-0800--not a record'), 'x').close()
+	assert rv.PoolGuard([vault]).covers(vault)
+	refused_at_both_doors(job, no_version_folder_with_lists_on_a_pool(vault))
+	assert not [name for name in os.listdir(vault) if name.startswith(MANIFEST)]
 
 
 @pytest.mark.parametrize('pooled', [True, False], ids=['on a pool', 'off a pool'])
@@ -2013,6 +2039,39 @@ def test_a_commit_whose_change_list_is_gone_for_good_is_refused_with_the_advice_
 		matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
 	manifest.close()
 	assert committed is True and check_vault(vault, expected, set()) == []
+
+
+@pytest.mark.parametrize('pooled', [False, True], ids=['off a pool', 'on a pool'])
+@pytest.mark.parametrize('orphans', [['V0--2021-01-01_00-00-00_-0800'], ['V0--2021-01-01_00-00-00_-0800', 'V1--2021-01-02_00-00-00_-0800'], []],
+	ids=['a lone V0', 'two folders', 'none'])
+def test_the_advice_where_the_named_version_does_not_show_never_leads_to_the_removal_of_a_folder_that_does(tmp_path, pooled, orphans):
+	# FAILS (final review, t1-parked 1 and C1): the database names V3, whose folder does not show and has no list; no committed version shows,
+	# and a folder with no list does (a lone V0 with staging, say). The old advice, the database moved aside and an empty file in its place,
+	# which "lets the next attempt read the tree and finish it", leads the next scan to remove that V0 as a first backup's cut
+	# (test_an_empty_database_over_the_only_version_removes_it), and there is no tree to finish. Now every folder that shows is moved out,
+	# keeping it (on a pool, the database aside too, with an empty file in its place), and the next attempt starts the job at V0; with none
+	# showing, the empty file alone, which lets the next attempt start the job at V0. Where a committed version shows, the advice is as it
+	# was but for "read the versions that show". A stand-in manifest and a listing: the text is all this checks
+	class Manifest:
+		def recorded_version(self):
+			return 'V3--2021-01-03_00-00-00_-0800'
+	vault = str(tmp_path)
+	shown = rv.VaultListing([], {}, [os.path.join(vault, name) for name in orphans], [], [], [])
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.finish_r_commit(vault, Manifest(), shown, pooled)
+	reason = refused.value.reason
+	if orphans:
+		folders = ', '.join(orphans)
+		only = 'the only version there' if len(orphans) == 1 else 'the only versions there'
+		way = f'move {folders}, {only}, out of the job vault, keeping {"it" if len(orphans) == 1 else "them"}'
+		way += f', and {MANIFEST} aside, keeping it, and make an empty file in its place, and the next attempt starts the job at V0' if pooled else ', and the next attempt starts the job at V0'
+		assert reason.endswith(f' {way}') and 'read the tree and finish it' not in reason, reason
+	else:
+		assert reason.endswith(f'move {MANIFEST} in the job vault aside, keeping it, and make an empty file in its place, which lets the next attempt start the job at V0'), reason
+	with_versions = rv.VaultListing([2], {}, [os.path.join(vault, name) for name in orphans], [], [], [])
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.finish_r_commit(vault, Manifest(), with_versions, pooled)
+	assert refused.value.reason.endswith(f'move {MANIFEST} in the job vault aside, keeping it, and make an empty file in its place, which lets the next attempt read the versions that show')
 
 
 def test_an_empty_database_over_the_only_version_removes_it(job, root_records, monkeypatch):

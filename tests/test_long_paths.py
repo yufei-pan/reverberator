@@ -4402,7 +4402,8 @@ def test_unfolds_link_names_the_held_entry(job, fake_pool, name_limited_vault, m
 def test_hard_link_trees_mkdir_and_keep_entrys_link_name_the_held_part(job, fake_pool, name_limited_vault, capsys, part):
 	# FAILS: 0.55.9 names e ('mkdir': recording e in <V0> failed: [Errno 22] ...), or p ('keep_entry').
 	# 'mkdir': on a pool whose first disk is then ntfs3 under ff, V0 holding e/d\xff/x: the delete of e records it by hard_link_tree(), whose
-	# mkdir of d\xff in staging is refused: the line's path is that staged one, ending in d\xff. 'keep_entry': off a pool, on a vault typed
+	# mkdir of d\xff in staging is refused: the line names e/d\xff, the entry the way out acts on (the error carries it, final review's t10 B5),
+	# not the staged path the refused mkdir was made at. 'keep_entry': off a pool, on a vault typed
 	# ntfs3 refusing reserved names (windows, on after V0) with no RENAME_EXCHANGE (no_exchange, as ntfs3 answers, so the writer takes two
 	# renames and record() keeps every entry, else it would exchange p in whole and the batch would commit) and refusing a hard link of a
 	# reserved name (link_reserved, N1), V0 holding p/a:b: the delete of p records it by keep_entry()'s link of a:b, refused: the line names
@@ -4415,7 +4416,7 @@ def test_hard_link_trees_mkdir_and_keep_entrys_link_name_the_held_part(job, fake
 		attempt = an_attempt(job, capsys, delete)
 		made = refused_at(name_limited_vault, 'mkdir')
 		assert len(made) == 1 and made[0].startswith(rv.STAGING_NAME + '/') and os.path.basename(made[0]) == HELD_FOLDER, (attempt[0], made)
-		the_line(attempt, made[0])
+		the_line(attempt, f'e/{HELD_FOLDER}')
 		assert len(committed_versions(job)) == 1
 		return
 	ntfs_typed(job, fake_pool, name_limited_vault, False)
@@ -4517,7 +4518,7 @@ def test_a_held_name_past_a_fallen_limit(job, fake_pool, name_limited_vault, cap
 	# names it. Its delete with the stand-in's refusal off (the writes landing off the shorter disk, its way out) commits. With the refusal on
 	# again: a change of p/s commits (# pin: unfold()'s forward link of the 120-byte file, refused by the name's length, falls back to a hard
 	# link, which lands on the source's disk, the stand-in taking it; on 0.55.9 too); a change of q/s fails at unfold()'s fallback for the
-	# 120-byte folder, its mkdir in staging refused: the line names that staged path
+	# 120-byte folder, its mkdir in staging refused: the line names q/ and the folder, the entry the way out acts on, not the staged path
 	disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'xfs')
 	name_limited_vault.reported = name_limited_vault.refuse_over = 200
 	top, file_below, folder_below = 't' * 120, 'f' * 120, 'g' * 120
@@ -4541,7 +4542,7 @@ def test_a_held_name_past_a_fallen_limit(job, fake_pool, name_limited_vault, cap
 	attempt = an_attempt(job, capsys)
 	made = refused_at(name_limited_vault, 'mkdir')
 	assert len(made) == 1 and made[0].startswith(rv.STAGING_NAME + '/') and os.path.basename(made[0]) == folder_below
-	the_line(attempt, made[0], 'File name too long')
+	the_line(attempt, f'q/{folder_below}', 'File name too long')
 	assert len(committed_versions(job)) == 3
 
 
@@ -4636,6 +4637,54 @@ def test_every_wrapper_reaches_the_entry_through_its_context(job, monkeypatch, c
 	the_line(failed_with(job, monkeypatch, capsys, failure), f'p/{HELD_FILE}')
 
 
+def test_a_move_onto_a_name_the_disk_refuses_gives_the_line_and_no_delete_and_copy(job, monkeypatch, capsys):
+	# FAILS (final review, t10 B3): the replay's generic handler for a move logged a traceback and went on with delete & copy, whose copy no name
+	# could take; the held-name line was never given. V0 holds a.txt and b.txt; b.txt moves to c.txt, a batch of one move event, and the
+	# version's rename (TreeWriter.rename(), stood in) is refused with an EINVAL at <version>/caf\xe9, as an NTFS disk refuses a name written
+	# anew: the attempt fails with the plain line naming caf\xe9, no traceback, no copy tried in its place, no version made
+	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b'})
+	shown_failure(run_backup, job)
+	reached, copies = [], []
+	def refused(self, source, target):
+		reached.append((source, target))
+		raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), self.path(HELD_FILE))
+	monkeypatch.setattr(rv.TreeWriter, 'rename', refused)
+	real_copy = rv.TreeWriter.copy
+	monkeypatch.setattr(rv.TreeWriter, 'copy', lambda self, *args: (copies.append(args[1]), real_copy(self, *args))[1])
+	def move():
+		os.rename(os.path.join(job.monitor, 'b.txt'), os.path.join(job.monitor, 'c.txt'))
+		return [('move', 'c.txt', 'b.txt')]
+	attempt = an_attempt(job, capsys, move)
+	assert reached == [('b.txt', 'c.txt')]
+	the_line(attempt, HELD_FILE)
+	assert copies == [] and len(committed_versions(job)) == 1
+
+
+def test_a_folder_the_disk_refuses_to_make_gives_the_line(job, monkeypatch, capsys):
+	# FAILS (final review, t10 B4): make_real_folder() logged the refused mkdir's OSError and returned False, and make_folder()'s JobFailure
+	# carried no cause, so the attempt's FAILED reason was the raw 'making the folder ... in the version failed' with no way out. The new
+	# folder p/caf\xe9 is made in the version by make_folder(), its mkdir refused with an EINVAL (as an NTFS disk refuses the name): the
+	# JobFailure is raised from the OSError, and backuper()'s handler gives the plain line naming p/caf\xe9, with no traceback
+	seed_monitor(job, {'p/x': 'x', 'a.txt': 'a'})
+	v0 = run_backup(job)[-1]
+	write(os.path.join(job.monitor, 'a.txt'), 'a2')
+	v1 = backup(job, ('a.txt', 'modify'))[-1]
+	writer = rv.TreeWriter(v1, previous=v0, job_vault=job.job_vault, pooled=False)
+	reached, real_mkdir = [], os.mkdir
+	def mkdir(path, *args, **kwargs):
+		if os.path.basename(os.fsdecode(path)) == HELD_FILE:
+			reached.append(path)
+			raise OSError(errno.EINVAL, os.strerror(errno.EINVAL), os.path.join(v0, 'p', HELD_FILE))
+		return real_mkdir(path, *args, **kwargs)
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(os, 'mkdir', mkdir)
+		stand_in.setattr(rv.TreeWriter, 'record', lambda *args: None)
+		stand_in.setattr(rv.TreeWriter, 'flush_if_needed', lambda *args: None)
+		failure = raised_by(writer.make_folder, f'p/{HELD_FILE}')
+	assert reached and isinstance(failure, rv.JobFailure) and isinstance(failure.__cause__, OSError), rv.shown(repr(failure))
+	the_line(failed_with(job, monkeypatch, capsys, failure), f'p/{HELD_FILE}')
+
+
 @pytest.mark.parametrize('case', ['no filename', 'a probe folder', 'pathconf raising', 'a pool not ready', 'the monitored mount changed', 'a:b on ext4'])
 def test_held_name_line_is_total(job, monkeypatch, capsys, case):
 	# pin, but 'a:b on ext4' (FAILS: 0.55.9 keeps the raw line, OSError: [Errno 22] Invalid argument: '<V1>/d/a:b'): passes on 0.55.9, and fails
@@ -4701,7 +4750,8 @@ def test_held_name_line_is_total(job, monkeypatch, capsys, case):
 
 
 @pytest.mark.parametrize('case', ['EINVAL, nothing refused', 'EILSEQ, nothing refused', 'a name the rules accept that the disk refuses',
-	'a path too long as a whole', 'ENOSPC on a held name', 'EIO on a held name', 'a copy cp refuses', 'off a pool, a name the vault takes'])
+	'a path too long as a whole', 'a long name in a path too long as a whole', 'an error raised while a long name\'s handler ran',
+	'ENOSPC on a held name', 'EIO on a held name', 'a copy cp refuses', 'off a pool, a name the vault takes'])
 def test_other_failures_keep_their_raw_line(job, fake_pool, name_limited_vault, monkeypatch, capsys, case):
 	# pin: passes on 0.55.9, which has no rule, and fails on a build whose rule gives its line for an error that says nothing of a refused name.
 	# Through backuper()'s handlers, each keeps its raw line (an OSError's traceback, a JobFailure's reason): an EINVAL or an EILSEQ whose path
@@ -4709,6 +4759,10 @@ def test_other_failures_keep_their_raw_line(job, fake_pool, name_limited_vault, 
 	# whose disk takes 50, the stand-in's writes_only: the hand-over's link answers ENAMETOOLONG for a name within the limit the vault
 	# reports, so it is no name the line can name); an ENAMETOOLONG of a path too long as a whole, every part short; an ENOSPC or an EIO
 	# whose path holds a held name; a copy cp refuses (link_or_copy()'s copy where the link answers EXDEV: its JobFailure's context is an EXDEV).
+	# FAILS (final review, t10 B1 and B2: each gets the held-name line of a name that is not the cause): an ENAMETOOLONG of a path past 4,095
+	# bytes whose last name is 300 bytes ('a long name in a path too long as a whole': the path's error, whatever its names); an EIO raised
+	# by a handler that ran for an ENAMETOOLONG of a 300-byte name (unfold()'s keep_entry() failing as it handles the long name): the EIO's own
+	# line, not 'File name too long' for the name its handler was handling.
 	# And off a pool, a name the vault takes (whose bytes are not UTF-8, and a:b) is backed up beside a change, nothing failing
 	version = os.path.join(job.job_vault, a_version_name(1))
 	if case == 'a name the rules accept that the disk refuses':
@@ -4728,7 +4782,17 @@ def test_other_failures_keep_their_raw_line(job, fake_pool, name_limited_vault, 
 		reason, out, _ = an_attempt(job, capsys)
 		assert reason is None and 'Job failed' not in out and version_names(job, 1) == sorted(['a.txt', 'a:b', HELD_FILE]), out[-4000:]
 		return
-	if case == 'a copy cp refuses':
+	if case == 'an error raised while a long name\'s handler ran':
+		# the vault must exist, or the limit cannot be read and nothing is named whatever the walk does
+		os.makedirs(job.job_vault, exist_ok=True)
+		try:
+			try:
+				raise OSError(errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG), os.path.join(version, 'p', 'n' * 300))
+			except OSError:
+				raise OSError(errno.EIO, os.strerror(errno.EIO), os.path.join(version, 'p', 'other'))
+		except OSError as e:
+			error = e
+	elif case == 'a copy cp refuses':
 		source, target = os.path.join(version, HELD_FILE), os.path.join(rv.staging_path(job.job_vault), 'abcdef')
 		linked, copied = [], []
 		def link(src, dst, *args, **kwargs):
@@ -4747,9 +4811,12 @@ def test_other_failures_keep_their_raw_line(job, fake_pool, name_limited_vault, 
 			'EINVAL, nothing refused': (errno.EINVAL, os.path.join(version, 'd', 'plain')),
 			'EILSEQ, nothing refused': (errno.EILSEQ, os.path.join(version, 'd', 'plain')),
 			'a path too long as a whole': (errno.ENAMETOOLONG, os.path.join(version, *['d' * 40] * 110)),
+			'a long name in a path too long as a whole': (errno.ENAMETOOLONG, os.path.join(version, *['d' * 40] * 100, 'n' * 300)),
 			'ENOSPC on a held name': (errno.ENOSPC, os.path.join(version, HELD_FILE)),
 			'EIO on a held name': (errno.EIO, os.path.join(version, HELD_FILE)),
 		}[case]
+		if case == 'a long name in a path too long as a whole':
+			os.makedirs(job.job_vault, exist_ok=True)
 		error = OSError(code, os.strerror(code), path)
 	reason, out, _ = failed_with(job, monkeypatch, capsys, error)
 	raw = error.reason if isinstance(error, rv.JobFailure) else f'{type(error).__name__}: {error}'

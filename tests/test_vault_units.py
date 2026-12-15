@@ -351,7 +351,8 @@ def test_on_a_pool_the_scan_keeps_a_list_a_cut_prune_left_and_flushes_nothing_fo
 	# fails the attempt on a sync error heard there ('... whose folders are gone, stay for now; the next scan removes them'). Q79 (a), the
 	# user's answer, 2026-12-14: on a mergerfs pool such a list is kept (a disk out of the pool's list can hide the folder while its list
 	# shows), so the scan of what a prune cut after its folder went leaves syncs nothing for it and reads the other versions, and the list
-	# stays, the cost the user accepted: a small file nothing reads
+	# stays, the cost the user accepted: a change list (its version's rows) whose contents nothing reads. The scan reached the pool (the fake's
+	# branch list was read), so it is the pool's rule that kept the list
 	base(r_job)
 	put_text(r_job.monitor, 'small.txt', 's1')
 	run_backup(r_job, **KEPT)
@@ -362,7 +363,9 @@ def test_on_a_pool_the_scan_keeps_a_list_a_cut_prune_left_and_flushes_nothing_fo
 	shutil.rmtree(versions[0])
 	capsys.readouterr()
 	heard_at_the_first_sync.arm()
+	reads = fake_pool.reads
 	info = rv.get_vault_info(r_job.job_vault)
+	assert fake_pool.reads > reads
 	assert heard_at_the_first_sync == [] and vault_write_errors(capsys.readouterr().out) == []
 	assert [entry.path for entry in info.vault_info_dict.values()] == versions[1:]
 	assert all(os.path.lexists(os.path.join(r_job.job_vault, name)) for name in stale) and stale
@@ -2223,7 +2226,7 @@ def test_a_skeleton_renamed_in_on_one_disk_only_is_renamed_in_on_the_other(tmp_p
 	monkeypatch.setattr(rv, 'flush_vault_disks', lambda job_vault, job_name: flushes.append(1) or [])
 	manifest = rv.VaultManifest(job_vault)
 	try:
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
 	assert [os.readlink(os.path.join(disk, old, name)) for disk, name in ((a, 'g'), (b, 'd'))] == [rv.forward_text('g', new), rv.forward_text('d', new)]
@@ -2253,7 +2256,7 @@ def test_a_failed_look_at_a_skeletons_part_fails_the_repair_and_renames_nothing(
 		with monkeypatch.context() as patched:
 			patched.setattr(rv.os, 'lstat', lstat)
 			with pytest.raises(OSError) as raised:
-				rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+				rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
 	assert looked and raised.value.errno == errno.EIO
@@ -2285,7 +2288,7 @@ def test_a_failed_look_at_the_version_through_the_pool_fails_the_repair_and_rena
 		with monkeypatch.context() as patched:
 			patched.setattr(rv.os, 'lstat', lstat)
 			with pytest.raises(OSError) as raised:
-				rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+				rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
 	assert len(looked) == failing and raised.value.errno == errno.EIO
@@ -2310,7 +2313,7 @@ def test_after_a_cut_at_the_tree_rename_the_skeleton_goes_in_per_disk(tmp_path, 
 	on_disks, through = recording_renames(monkeypatch, job_vault, (a, b))
 	manifest = rv.VaultManifest(job_vault)
 	try:
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
 	assert through == []
@@ -2369,7 +2372,7 @@ def test_a_stale_skeleton_beside_a_committed_version_is_left_for_empty_staging(t
 	disks = snapshot_tree(a), snapshot_tree(b)
 	manifest = rv.VaultManifest(job_vault)
 	try:
-		rv.repair_pool_vault(job_vault, manifest, rv.PoolGuard([job_vault]))
+		rv.repair_pool_vault(job_vault, rv.PoolGuard([job_vault]))
 	finally:
 		manifest.close()
 	assert os.path.isdir(os.path.join(job_vault, rv.STAGING_NAME, rv.SKELETON_PREFIX + old)) and not os.path.lexists(os.path.join(job_vault, old)), 'the skeleton was renamed into the vacated name'
