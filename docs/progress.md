@@ -275,7 +275,9 @@ move into a new folder costs about 0.1 MB of vault, where 0.55.7 copied 102.5 MB
 pruned for it; d32ee68), the 256-seed fuzz passed, the release VM gates on 84a249b pass (2026-12-06). The final whole-branch review (2026-12-06):
 ready to merge (its condition, those gates, met), no behaviour or test finding; its wordings applied (5ee2241, 437daee and after: the clauses of
 unapproved limits out until their questions are answered: Q43 open; Q45 decided and written). Released in 0.55.8 (Q46 (a): the user's restart 2026-12-06 22:05 PST, healthy; main pushed at 16310f3). Next: after the deploy, the cold figure from the live backups (the replay
-time of the first linked move against the same job's latest like copy before it, spec section 9), recorded in this row. Built as its own
+time of the first linked move against the same job's latest like copy before it, spec section 9), recorded in this row. Checked
+2026-12-15: no live job's batch has linked a move since the deploy (no `Reused` line in the daemon's log from 2026-12-06 22:05 to
+2026-12-15 09:13 PST), so the figure waits for the first one. Built as its own
 round, 0.55.8, with P20 and P22. The main session's calls: build it (the user's pick of 2026-11-12 gave it its own design round), and the
 proof is the full compare alone (no inode column: no format change, and an inode cannot show a write through a mapped
 page that a compare sees).
@@ -326,7 +328,8 @@ own share is under the target: about 0.46 GiB a batch beyond the bytes that chan
 tree's own changes, 3.5 to 5 GiB a batch now, which the spec's 24 to 36 MiB a cycle (hourly batches of a quieter tree)
 did not foresee. P7 has measured all it set out to: writes, the GC share, prunes, idle CPU, memory. Q17's answer (the
 user, 2026-11-17): background GC off on the four vault disks.
-Carrying it out (a host change, the user's to run): one root script outside the repo, run by the user. It shows the daemon's state, each vault disk's options,
+Carrying it out (a host change, the user's to run): one root script outside the repo, run by the user. Not run as of
+2026-12-15 (every vault disk still mounts with `background_gc=on,gc_merge`); the next reading waits on it. It shows the daemon's state, each vault disk's options,
 GC thread and counters; backs /etc/fstab up with a date; changes `background_gc=on,gc_merge` to
 `background_gc=off,nogc_merge` in the four vault disks' lines only (checked before it writes); remounts each with
 `mount -o remount,background_gc=off,nogc_merge <dir>`; then checks /proc/mounts shows both, the disk's `f2fs_gc-<dev>`
