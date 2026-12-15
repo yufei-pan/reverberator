@@ -321,8 +321,12 @@ own share is under the target: about 0.46 GiB a batch beyond the bytes that chan
 tree's own changes, 3.5 to 5 GiB a batch now, which the spec's 24 to 36 MiB a cycle (hourly batches of a quieter tree)
 did not foresee. P7 has measured all it set out to: writes, the GC share, prunes, idle CPU, memory. Q17's answer (the
 user, 2026-11-17): background GC off on the four vault disks.
-Carrying it out (a host change, the user's to run): one root script outside the repo, run by the user. Not run as of
-2026-12-15 (every vault disk still mounts with `background_gc=on,gc_merge`); the next reading waits on it. It shows the daemon's state, each vault disk's options,
+Carrying it out (a host change, the user's to run): one root script outside the repo, run by the user. Run by the user on
+2026-12-15, 13:34:21 to 13:35:39 PST (checked by chief: each of the four vault disks mounts with `background_gc=off,nogc_merge`,
+no GC thread for any of them; the counters before the change are in the private notes). One kernel line, stamped at the script's
+start before its first remount: a checkpoint on the busiest job's vault disk blocked for 24 s (13:34:22), while that job's first
+backup after 0.56's restart was committing (13:33:52 to 13:35:00); the only such line since 2026-12-12. The next reading: the 24
+hours from the change (to about 2026-12-16 13:35 PST), with the busiest job's next large batch in it. It shows the daemon's state, each vault disk's options,
 GC thread and counters; backs /etc/fstab up with a date; changes `background_gc=on,gc_merge` to
 `background_gc=off,nogc_merge` in the four vault disks' lines only (checked before it writes); remounts each with
 `mount -o remount,background_gc=off,nogc_merge <dir>`; then checks /proc/mounts shows both, the disk's `f2fs_gc-<dev>`
