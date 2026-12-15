@@ -35,6 +35,16 @@ DIR_FD_ARGUMENT = {'os.rename': 3, 'os.mkdir': 2, 'os.symlink': 2, 'os.link': 3,
 WRITING_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 
 
+def kill_own_group() -> None:
+	'''
+	SIGKILL to the process group of this forked child, as a power cut or a kill ends the batch (kill_run() made the child its group's leader with
+	os.setpgid(0, 0)). Run in the test runner's own process, killpg(0) would kill the runner's whole group and its shell (a sweep of the tests that could
+	reach it, 2026-12-13), so the child's being its group's leader is asserted first, at each place a fault kills.
+	'''
+	assert os.getpgrp() == os.getpid(), 'killpg(0) outside the forked child that is its own process group'
+	os.killpg(0, signal.SIGKILL)
+
+
 class KillPoints:
 	'''
 	Counts the mutating calls under job_vault, by kind; kills the process group before the kill_at-th, once before_kill()
@@ -58,7 +68,7 @@ class KillPoints:
 			if number == self.kill_at:
 				if self.before_kill is not None:
 					self.before_kill()
-				os.killpg(0, signal.SIGKILL)
+				kill_own_group()
 			self.counts[kind] += 1
 
 	def under_vault(self, path, dir_fd=None) -> bool:

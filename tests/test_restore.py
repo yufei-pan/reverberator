@@ -1298,16 +1298,22 @@ def history(job, tmp_path, capsys, path):
 	return code, captured.out, captured.err
 
 
-def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_path, capsys):
+def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_path, capsys, monkeypatch):
 	# FAILS: 68ffb80 prints "Note: the vault's layout cannot be read; links of either kind are followed by their text" for a database it cannot
 	# read: 2 notes for a file restore, 2 for a folder restore, 3 in place with the target moved aside, 1 for history, 2 for --accept
 	# (d60small-note). Section 19: the database a folder, so no read of it can answer; each form and history read the vault by its staging
-	# folder, exit 0 and restore right, with no note
+	# folder, exit 0 and restore right, with no note. Each command reads the layout once (a counting wrapper of read_command_layout(): final
+	# review, t35-2: the name said so and nothing counted)
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b'})
 	run_backup(job)
 	write(job, 'proj/a.txt', 'a1')
 	backup(job, ('proj/a.txt', 'modify'))
 	write_rule(job)
+	reads, real_read = [], rv.read_command_layout
+	monkeypatch.setattr(rv, 'read_command_layout', lambda vault: (reads.append(vault), real_read(vault))[1])
+	def read_once():
+		assert len(reads) == 1, reads
+		reads.clear()
 	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
 	os.remove(database)
 	os.remove(database + '-journal')
@@ -1316,24 +1322,30 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/a.txt', out, '--version', '0')
 	assert (code, err) == (0, '')
 	assert tree(out) == {'a.txt': 'a'}
+	read_once()
 	out = destination(tmp_path, 'folder')
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert (code, err) == (0, '')
 	assert tree(os.path.join(out, 'proj')) == {'a.txt': 'a', 'b.txt': 'b'}
+	read_once()
 	# in place, the live a.txt moved aside
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/a.txt', '--in-place', '--version', '0')
 	assert (code, err) == (0, '')
+	read_once()
 	held = tree(os.path.join(job.monitor, 'proj'))
 	assert held.pop('a.txt') == 'a' and held.pop('b.txt') == 'b' and list(held.values()) == ['a1']
 	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/proj/a.txt')
 	assert (code, err) == (0, '') and stdout
+	read_once()
 	# --accept keeps a restore that failed part way: V1's b.txt gone for good, which V0's forward link leads to
 	os.remove(os.path.join(version_path(job, 1), 'proj/b.txt'))
 	out = destination(tmp_path, 'accepted')
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	assert code == rv.EXIT_COMMAND_FAILED and 'Note:' not in err
+	read_once()
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
 	assert (code, err) == (0, '')
+	read_once()
 	assert tree(os.path.join(out, 'proj')) == {'a.txt': 'a'}
 
 

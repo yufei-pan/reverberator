@@ -137,8 +137,11 @@ def test_pruning_keeps_a_user_link_naming_a_missing_file(tmp_path, pruning_keeps
 	job = fresh_job(tmp_path)
 	text = f'../../{latest(job).name}/no/such/file'
 	add_user_link(job, 'a/U', text)
-	pruning_keeps(job, {'a/U': text})
+	removals = pruning_keeps(job, {'a/U': text})
 	bump(job, 3, keep_n_versions=2)
+	# a prune ran, and two versions are kept (final review, t36-2: the removals were never read, so a retention that never pruned passed)
+	assert any(removed != (0, 0) for removed in removals), removals
+	assert len(rv.list_versions(job.job_vault)) == 2
 	assert all(holds_user_link(job, version, 'a/U', text) for version in rv.list_versions(job.job_vault))
 
 
@@ -307,9 +310,11 @@ def test_a_version_folder_that_cannot_be_looked_at_is_kept_by_the_scan(tmp_path,
 			inside[0] = False
 	monkeypatch.setattr(rv, 'get_vault_info', scan)
 	real_stat, real_lstat = os.stat, os.lstat
+	looked = []
 	def failing(real):
 		def look(path, *args, **kwargs):
 			if inside[0] and os.path.abspath(os.fspath(path)) == v0.path:
+				looked.append(path)
 				raise eio(path)
 			return real(path, *args, **kwargs)
 		return look
@@ -319,7 +324,9 @@ def test_a_version_folder_that_cannot_be_looked_at_is_kept_by_the_scan(tmp_path,
 	info = rv.get_vault_info(job.job_vault)
 	monkeypatch.undo()
 	# Task 2b: a folder listed with its change list is the list's, and is not looked at again; an error looking at an
-	# entry of the listing fails the scan (tests/test_vault_scan.py)
+	# entry of the listing fails the scan (tests/test_vault_scan.py). So the stand-in above is a guard, not a fault the scan meets: it reads
+	# V0 from its listing (os.scandir()), never by path, and was not reached (final review, t36-1: the test passed whatever the handling)
+	assert looked == []
 	assert os.path.isdir(v0.path) and os.path.isfile(v0.change_list)
 	assert list(info.vault_info_dict) == [0, 1] and info.vault_info_dict[0].size == v0.size
 	assert open(os.path.join(v1.path, 'D/secret')).read() == 'secret'
@@ -445,6 +452,7 @@ def test_a_users_link_made_where_a_folder_moved_from_is_never_retargeted(tmp_pat
 	assert open(os.path.join(v1.path, 'p/q/old')).read() == 'o'
 
 
+@pytest.mark.skipif(os.geteuid() != 0, reason='needs root: a chown to another owner (the container runs as uid 65534: the final review, t36-5)')
 def test_a_setuid_file_keeps_its_bits_through_an_attribute_sync(tmp_path):
 	# chown after copystat cleared S_ISUID and S_ISGID, even for root: 0o6755 was stored as 0o755
 	job = create_job(str(tmp_path))

@@ -26,7 +26,7 @@ import reverberator as rv
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests import scratch_images, version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, build_base, prepare, raw_events, restore
-from tests.crash_child import in_child, kill_run, retry, run_do_backup
+from tests.crash_child import in_child, kill_own_group, kill_run, retry, run_do_backup
 from tests.harness import committed_versions, create_job
 from tests.scratch_images import flush_scratch, LoopImage, needs_ext4, needs_f2fs, needs_xfs, NotOurLoopImage, our_mount_point, SCRATCH, shut_down_scratch
 from tests.test_crash_harness import kill_points
@@ -98,18 +98,34 @@ def test_the_helper_refuses_all_but_a_loop_image_of_this_test(tmp_path, monkeypa
 	scratch = tmp_path / 'scratch'
 	scratch.mkdir()
 	monkeypatch.setenv('REVERB_SCRATCH', str(scratch))
+	# nothing of the kernel is reached: the shutdown ioctl, and the open of a path it would be issued on (the planted ones, and the scratch
+	# folder), fail the test if called; were both checks of our_mount_point() broken, a planted path would be shut down (a sweep
+	# of the tests that could reach a live disk, 2026-12-13). Other opens go to the real function
+	planted = {'/', '/mnt/disk1', '/mnt/fast2', str(tmp_path), str(scratch)}
+	reached = []
+	real_open = os.open
+	def kernel_ioctl(*args, **kwargs):
+		reached.append(('ioctl', args))
+		raise AssertionError(f'the helper issued an ioctl: {args}')
+	def guarded_open(path, *args, **kwargs):
+		if isinstance(path, (str, bytes, os.PathLike)) and os.fsdecode(path) in planted:
+			reached.append(('open', path))
+			raise AssertionError(f'the helper opened {path}')
+		return real_open(path, *args, **kwargs)
+	monkeypatch.setattr(scratch_images.fcntl, 'ioctl', kernel_ioctl)
+	monkeypatch.setattr(scratch_images.os, 'open', guarded_open)
 	for path in ('/', '/mnt/disk1', '/mnt/fast2', str(tmp_path)):
 		for call in (flush_scratch, shut_down_scratch):
 			with pytest.raises(NotOurLoopImage):
 				call(path)
-	assert ran == []
+	assert ran == [] and reached == []
 	# under it, on a filesystem that is no loop device (findmnt names none, or a disk): only findmnt runs
 	for answer in ('', f'/dev/nvme0n1 {scratch}\n'):
 		found[0] = answer
 		for call in (flush_scratch, shut_down_scratch):
 			with pytest.raises(NotOurLoopImage):
 				call(str(scratch))
-	assert ran == ['findmnt'] * 4
+	assert ran == ['findmnt'] * 4 and reached == []
 
 
 @pytest.mark.unit
@@ -324,7 +340,7 @@ def cut_between_the_renames(job_vault):
 			real_rename(source, dest, *args, **kwargs)
 			moved = os.path.normpath(os.fspath(dest))
 			if os.path.dirname(moved) == staging and os.path.islink(moved):
-				os.killpg(0, signal.SIGKILL)
+				kill_own_group()
 		module.os.rename = rename
 	return fault
 
@@ -344,7 +360,7 @@ def power_goes_after_the_put_back(mount, link, checkpoint):
 				if checkpoint:
 					flush_scratch(mount)
 				shut_down_scratch(mount)
-				os.killpg(0, signal.SIGKILL)
+				kill_own_group()
 			return real(*args, **kwargs)
 		module.flush_or_fail = flush
 	return fault
@@ -448,7 +464,7 @@ def test_a_cut_after_the_change_list_is_written_keeps_every_copy_right():
 			def prepare(*args, **kwargs):
 				prepared = real_prepare(*args, **kwargs)
 				shut_down_scratch(mount)
-				os.killpg(0, signal.SIGKILL)
+				kill_own_group()
 			module.prepare_change_list = prepare
 		return fault
 	with LoopImage(os.path.join(SCRATCH, 'power-loss-list'), 256) as image:
@@ -492,7 +508,7 @@ def power_goes_before_the_flush(job_vault, mount, rel):
 			finally:
 				os.close(fd)
 			shut_down_scratch(mount)
-			os.killpg(0, signal.SIGKILL)
+			kill_own_group()
 		module.flush_copies = flush
 	return fault
 

@@ -736,19 +736,19 @@ def test_a_tree_of_the_users_own_vault_is_backed_up_as_it_is(r_job, capsys):
 	assert os.readlink(os.path.join(rv.list_versions(r_job.job_vault)[-1].path, f'inner/job/V1--{stamp}/a/x')) == text
 
 
-def test_a_054_vault_gets_no_batch_and_the_plugin_reads_nothing_of_it(tmp_path, monkeypatch):
+def test_a_054_vault_gets_no_batch(tmp_path):
 	# one that showed only after the attempt's scan: since round 0.56 do_backup()'s own open of the database refuses it first, with the
-	# refusal's text (spec 1.1). Two versions of 0.54.1, made by hand (tests/test_r_scan.py), so V1 holds a chain link back to V0's a/x
+	# refusal's text (spec 1.1). Two versions of 0.54.1, made by hand (tests/test_r_scan.py), so V1 holds a chain link back to V0's a/x.
+	# (It also claimed the version-view plugin read nothing of it: that held by the staging gate of checking_do_backup() alone, which
+	# returns before any read when the vault has no staging folder, as a hand-made 0.54 vault has none, whatever the refusal: final review, t32-1)
 	job = create_job(str(tmp_path))
 	rel, v1 = hand_made_054(job)
-	read = []
-	monkeypatch.setattr(view_truth, 'read_view', lambda *args, **kwargs: read.append(args))
 	put_text(job.monitor, 'a', 'c')
 	before = sorted(os.listdir(job.job_vault))
 	with pytest.raises(rv.VaultScanError) as refused:
 		run_backup(job)
 	assert refused.value.reason == not_on_r(job.job_vault, rel, v1)
-	assert read == [] and sorted(os.listdir(job.job_vault)) == before
+	assert sorted(os.listdir(job.job_vault)) == before
 
 
 def test_the_plugin_reads_the_versions_of_an_r_vault(r_job, monkeypatch):

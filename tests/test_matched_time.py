@@ -248,8 +248,9 @@ def refuse_listing_in_copies(monkeypatch, job, rel, err) -> list:
 	'''
 	os.listxattr stood in inside a copy_file_meta() onto the vault's entry at rel alone: there a listing of that entry raises err, as a vault
 	that refuses it with EPERM or EACCES does (drop_xattrs_missing_from()'s xattr_names() of it raises: it swallows ENOTSUP and ENOSYS
-	alone), while the comparisons' own listings (xattrs_differ(), matches_row()) and a copy that reads the entry as its source (a folder's
-	record into the version before, TreeWriter.copy_folder_meta_onto()) see no refusal. One flag a thread. Returns the paths it refused.
+	alone), while the comparisons' own listings (xattrs_differ(), matches_row()) and a copy whose destination is elsewhere, the entry its
+	source (a folder's record into the version before, TreeWriter.copy_folder_meta_onto(); a roll-forward's copy_file_meta(previous/rel,
+	tree/rel): the flag is set by the destination's rel alone) see no refusal. One flag a thread. Returns the paths it refused.
 	'''
 	real_list, real_copy = os.listxattr, rv.copy_file_meta
 	inside, refused = threading.local(), []

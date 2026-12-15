@@ -2515,8 +2515,9 @@ def _read_in(job, version:str, rel:str, case:str):
 @pytest.mark.parametrize('case', CASES)
 @pytest.mark.parametrize('place, timing', PLACE_TIMINGS)
 def test_a_folder_metadata_copy_that_failed_once(umask_022, job, poll_fast, monkeypatch, capsys, case, place, timing):
-	# fails on main for the seven cells of LEFT_WRONG_ON_MAIN, which main 0.55.5 left wrong and step 2's mark heals at the full
-	# comparison; every other cell pins main's answer to the healing check (spec section 16, step 1), but nine that round 0.56 heals in
+	# fails on main for the seven cells of LEFT_WRONG_ON_MAIN but one, which main 0.55.5 left wrong and step 2's mark heals at the full
+	# comparison (the one, ('default_acl', 'attrib', 'after_another_batch'), is of the nine below: round 0.56 heals it in the failing
+	# version itself, so on 0.55.9 it fails at the HEALS assert instead); every other cell pins main's answer to the healing check (spec section 16, step 1), but nine that round 0.56 heals in
 	# the failing version itself (setgid at settle and attrib, default_acl at attrib: spec section 17, step 4, see CASES), which fail on
 	# 0.55.9 at the HEALS assert, healing there only at the full comparison. The failing version, then (by
 	# timing) a batch that does not touch C (a file elsewhere) and a batch that touches C (a file in it), and a full comparison (with a
@@ -2546,7 +2547,8 @@ def test_a_folder_metadata_copy_that_failed_once(umask_022, job, poll_fast, monk
 
 @pytest.mark.parametrize('case, place', sorted({(case, place) for case, place, timing in LEFT_WRONG_ON_MAIN if HEALS[(case, place, timing)] != 'failing'}))
 def test_a_folder_whose_copy_failed_heals_at_the_next_batch_comparing_it(umask_022, job, poll_fast, monkeypatch, capsys, case, place):
-	# fails on main, at the mark assert first (`assert [] == ['P/C/']`: main marks no row), and without it at the assert on Q/C's
+	# fails on main 0.55.5, at the mark assert first (`assert [] == ['P/C/']`: that main marks no row; 0.55.9 marks folder rows, so there
+	# the mark assert passes), and without it at the assert on Q/C's
 	# reading (the batch left C as the failing version held it): the batch that renames P to Q compares the tree under Q (its
 	# verification, compare_scopes()), C's record there matches the monitored C's, and the attribute check does not reach C, so the
 	# newest version keeps C as the failing one left it. Since step 2 C's row holds the mark (it moved with C:
@@ -2585,7 +2587,7 @@ def _marked_rows(job) -> list:
 
 @pytest.mark.parametrize('place', PLACES)
 def test_a_folder_copy_that_fails_every_time_is_tried_once_more_and_then_left(umask_022, job, poll_fast, monkeypatch, capsys, place):
-	# fails on main, at the mark assert first (`assert [] == ['P/C/']`: main marks no row), and would fail at the count of versions
+	# fails on main 0.55.5, at the mark assert first (`assert [] == ['P/C/']`: that main marks no row; 0.55.9 marks folder rows), and would fail at the count of versions
 	# without it: no comparison meets C again (its record matches the monitored C's, and the attribute check misses it), so its
 	# copy is never tried again: no version follows the failing one. Since step 2 the full comparison after the failing version finds
 	# C by its mark and tries the copy once more, which fails again: one more version, which changes nothing of C, its row recorded from
@@ -2795,7 +2797,9 @@ def _no_version_after(job, versions:list, full, times:int = 3):
 
 def _the_outside_changes_lines():
 	# the change lists name the sizes of what the rows hold, which the test's own change to a version took out of it: the version view
-	# oracle's lines on that (and only those) are this test's own, looked at and taken out
+	# oracle's lines on that (and only those) are this test's own, looked at and taken out. They name the newest version (V1, whose recorded
+	# counts the test's outside change to the one before leaves unlike what the oracle counts), so the lines cannot be pinned to the version
+	# the test changed (the final review's t9-1 asked for that; its premise, that they name the changed one, is wrong)
 	from tests import version_view_ground_truth as view_truth
 	assert all('its list should be' in line for line in view_truth.WRONG), view_truth.WRONG
 	view_truth.WRONG.clear()
@@ -2995,6 +2999,9 @@ def test_a_child_reached_only_by_a_full_comparison_heals_in_two_versions(job, po
 		assert len(versions) == 3, 'the second full comparison did not heal it'
 		assert ('create', os.path.join(job.monitor, 'P', 'C') + '/') in _changes(versions[-1])
 	assert _c_in(versions[-1]) == want
+	if case == 'a_second_attrib':
+		# the chmod of sub/g.txt is in the healed version: _c_in() reads contents alone, so a heal that dropped it passed (final review, t9-3)
+		assert stat.S_IMODE(os.lstat(os.path.join(versions[-1], 'P', 'C', 'sub', 'g.txt')).st_mode) == 0o600
 	assert _rows_of(job, UNDER_C | BESIDE_C) == (UNDER_C - ({'P/C/sub/g.txt'} if case == 'a_delete_under_it' else set())) | BESIDE_C
 	assert _marked_rows(job) == []
 	_no_version_after(job, versions, full, 2)
@@ -3073,13 +3080,16 @@ def test_the_mkdir_race_drops_only_what_its_answer_says(job, poll_fast, monkeypa
 	monkeypatch.setattr(os, 'mkdir', mkdir)
 	seen = _at_the_verification(monkeypatch, under_p | beside_p)
 	capsys.readouterr()
-	attempt_events(job, [(False, 'attrib', 'Q/P/C/f.txt', None)], **KEPT)
+	committed = attempt_events(job, [(False, 'attrib', 'Q/P/C/f.txt', None)], **KEPT)
 	assert len(raced) == 1, 'the mkdir stand-in was not reached'
+	# the batch committed (final review, t9-2: the answer was not asserted, nor the log read, so a race that left it uncommitted or logged a
+	# traceback passed); no traceback in what it logged
+	assert committed is True
 	if race == 'ENOENT':
 		assert seen['rows'] == [(under_p - {'Q/P/C/f.txt'}) | beside_p]
 	else:
 		assert seen['rows'] == [beside_p]
-	_text(capsys)
+	assert 'Traceback' not in _text(capsys)
 	_the_outside_changes_lines()
 
 

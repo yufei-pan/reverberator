@@ -499,7 +499,8 @@ def test_history_and_restore_refuse_a_054_vault_and_read_a_lost_staging_r_vault(
 	before = untouched(vault)
 	path = os.path.join(r_job.monitor, 'a/x.txt')
 	code, out, err = command(r_job, capsys, 'history', path)
-	assert (code, err) == (0, '') and out
+	# the rows of x.txt's history (final review, t43-1: only a non-empty output was asserted), newest first
+	assert (code, err) == (0, '') and history_rows(out) == [('V1', 'modified'), ('V0', 'oldest kept copy')], out
 	dest = tmp_path / 'r_out'
 	dest.mkdir()
 	code, out, err = command(r_job, capsys, 'restore', path, str(dest), '--version', '0')
@@ -521,7 +522,14 @@ def test_history_and_restore_refuse_a_054_vault_and_read_a_lost_staging_r_vault(
 		failing_at(patched, 'scandir', held, errno.ENOENT, calls=calls)
 		code, out, err = command(r_job, capsys, 'history', path)
 	assert calls and (code, err) == (0, '')
+	# a/ is passed over as missing and the next entry's forward link answers: the same rows
+	assert history_rows(out) == [('V1', 'modified'), ('V0', 'oldest kept copy')], out
 	assert untouched(vault) == before
+
+
+def history_rows(out) -> list:
+	'''(version, what) of each row of a history's output, after its header: 'V1  <date> <time>  modified  2 B' is ('V1', 'modified').'''
+	return [(row.split('  ')[0], row.split('  ')[2]) for row in out.splitlines()[1:]]
 
 
 @pytest.mark.parametrize('name', ['history', 'restore'])
@@ -536,6 +544,7 @@ def test_a_vault_this_release_does_not_read_is_refused_before_its_versions_are_l
 		listings.append(args)
 		raise OSError(errno.EIO, os.strerror(errno.EIO))
 	monkeypatch.setattr(rv, 'versions_of_a_batch', failing)
+	monkeypatch.setattr(rv, 'list_versions', failing)
 	dest = tmp_path / 'out'
 	dest.mkdir()
 	argv = [os.path.join(job.monitor, rel)] + ([str(dest), '--version', '1'] if name == 'restore' else [])
@@ -543,6 +552,16 @@ def test_a_vault_this_release_does_not_read_is_refused_before_its_versions_are_l
 	assert (code, err.splitlines()) == (rv.EXIT_COMMAND_FAILED,
 		[f'The vault {job.job_vault} is not read by this release: {not_on_r(job.job_vault, rel, version)}'])
 	assert listings == []
+	# the stand-ins are reached by a vault this release reads (final review, t43-2: `listings == []` held vacuously if the call were renamed,
+	# and a listing made by another call passed): the same command on an R vault meets the listing's failure
+	r_job = create_job(str(tmp_path / 'r'))
+	seed_monitor(r_job, {'a/x.txt': 'x1'})
+	run_backup(r_job)
+	write_rule(r_job)
+	dest = tmp_path / 'r_out'
+	dest.mkdir()
+	code, out, err = command(r_job, capsys, name, os.path.join(r_job.monitor, 'a/x.txt'), *([str(dest), '--version', '0'] if name == 'restore' else []))
+	assert code == rv.EXIT_COMMAND_FAILED and listings, (code, err)
 
 
 # a writer killed in its transaction once its cache spilled: SQLite synced the journal, its header's magic written, and wrote pages into the
@@ -594,14 +613,7 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 		with open(journal, 'rb') as f:
 			hot = f.read()
 		assert hot.startswith(JOURNAL_MAGIC), 'the killed writer left no hot journal'
-	# the lock's holders, after the setup: each lets go at the end of the test, or at 30 s on its own
-	holders, timers = [], []
-	if case == 'locked':
-		for job_vault in (vault, chained):
-			holders.append(sqlite3.connect(os.path.join(job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None, check_same_thread=False))
-			holders[-1].execute('BEGIN EXCLUSIVE')
-			timers.append(threading.Timer(30.0, holders[-1].close))
-			timers[-1].start()
+	holders, timers, connects = [], [], []
 	calls = []
 	if case == 'unread':
 		def refuse(*args, **kwargs):
@@ -610,6 +622,21 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 		monkeypatch.setattr(rv.sqlite3, 'connect', refuse)
 	staging = rv.staging_path(vault)
 	try:
+		# the lock's holders, after the setup, made inside the try (final review, t43-4: a second BEGIN that raised left the first lock and its
+		# timer up): each lets go at the end of the test, or at 30 s on its own
+		if case == 'locked':
+			for job_vault in (vault, chained):
+				holders.append(sqlite3.connect(os.path.join(job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None, check_same_thread=False))
+				timers.append(threading.Timer(30.0, holders[-1].close))
+				holders[-1].execute('BEGIN EXCLUSIVE')
+				timers[-1].start()
+			# the commands' reads wait for no lock: each opens the database with a timeout of 0 (final review, t43-3: the absence of the word
+			# 'Waiting' was all that was checked, which a silent busy wait shorter than the holders' 30 s passes)
+			real_connect = rv.sqlite3.connect
+			def recording(*args, **kwargs):
+				connects.append(kwargs.get('timeout'))
+				return real_connect(*args, **kwargs)
+			monkeypatch.setattr(rv.sqlite3, 'connect', recording)
 		os.mkdir(staging)
 		capsys.readouterr()
 		reading = rv.vault_reading(vault)
@@ -630,6 +657,8 @@ def test_a_database_that_cannot_be_read_is_judged_by_staging_and_links(vault, ca
 			holder.close()
 	assert refused.value.code == rv.EXIT_COMMAND_FAILED and 'gives no layout' in refused.value.message
 	assert layout == (None, False)
+	if case == 'locked':
+		assert connects and set(connects) == {0}, connects
 	assert capsys.readouterr().err == ''
 	# nothing made: no staging, and the journal as the killed writer left it
 	assert not os.path.lexists(staging) and not os.path.lexists(rv.staging_path(chained))

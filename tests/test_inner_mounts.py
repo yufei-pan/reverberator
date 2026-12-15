@@ -1997,7 +1997,9 @@ def test_an_inner_pools_walk_that_cannot_start_leaves_it_unwatched_and_is_scanne
 	os.mkdir(os.path.join(inner, 'only_b'))
 	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch, unwatched={refused})
 	fake_pool.come_back(inner, 'b')
-	inotify = _InnerWatches(watcher.queue, {inner: errno.EACCES, refused: errno.EACCES} if failure == 'its own watch is refused' else {refused: errno.EACCES})
+	# the pool's folder fails before the walk reaches refused, in both cases (its own watch refused, or its stat failing: the walk returns -1
+	# first), so only that failure is set up (final review, t5-2: a refusal of refused read as if the walk tried it)
+	inotify = _InnerWatches(watcher.queue, {inner: errno.EACCES} if failure == 'its own watch is refused' else None)
 	real_stat = os.stat
 	stats = []
 	def stat(path, *args, **kwargs):

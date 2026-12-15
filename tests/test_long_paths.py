@@ -2624,7 +2624,7 @@ def name_limited_vault(job, monkeypatch):
 	refused name in order, which raises it as os.rename() reports it, then none (so [EINVAL] refuses exchange_in()'s second rename and lets its
 	undo, a rename onto the same name, through; [EINVAL, EINVAL] refuses both). link_reserved, False at the start: a link onto a name windows
 	refuses answers EINVAL, as N1 measured. no_exchange, False at the start: rv.rename_exchange() answers EINVAL for a path at or under the job
-	vault, as ntfs3 does (exchanged() reads it as no such call, and the writer takes two renames).
+	vault or a disk of a fake pool (held() takes both), as ntfs3 does (exchanged() reads it as no such call, and the writer takes two renames).
 	'''
 	top = os.path.abspath(job.job_vault)
 	vault = SimpleNamespace(reported=100, refuse_over=100, not_utf8=None, windows=False, disks=[], on_disks=[], refused=[], creates=[], job_vault=top,
@@ -2759,8 +2759,10 @@ def name_limited_vault(job, monkeypatch):
 	monkeypatch.setattr(os, 'pathconf', pathconf)
 	real_run_commands = rv.multiCMD.AsyncExecutor.run_commands
 	def refused_command(command):
-		# a cp or an rm of a path the vault refuses fails as it would, with its own words on stderr; with writes_only every command runs
-		if isinstance(command, str) or vault.writes_only:
+		# a cp or an rm of a path the vault refuses fails as it would, with its own words on stderr; with writes_only refuse() raises for none
+		# of them (only a call that makes a name does), and still records one at or under a pool disk (final review, t13-1: an early return
+		# for writes_only lost that record)
+		if isinstance(command, str):
 			return command
 		for arg in command:
 			if not (isinstance(arg, str) and arg.startswith('/')):
@@ -4141,15 +4143,16 @@ def test_reserved_names_are_matched_per_part(job, fake_pool, name_limited_vault,
 def test_an_unreadable_mount_table_turns_the_reserved_rule_off(job, fake_pool, name_limited_vault, monkeypatch, capsys):
 	# pin: passes on 4f13afe, which reads no type.
 	# On an ntfs3-typed vault whose mount table the batch cannot read (current_mount_table() gives [], as it does for a table it cannot read): no
-	# TypeError, and no class is asked. With the stand-in's windows off, a:b and ok are backed up in the first version, with no probe; with it on,
-	# a batch making c:d beside a change of ok writes c:d, which the vault refuses, so the attempt fails with the raw error, as on 0.55.9, nothing
-	# committed
+	# TypeError, and no class is asked. With the stand-in's windows off, d/a:b and ok are backed up in the first version, with no probe; with it
+	# on, a batch making c:d beside a change of ok writes c:d, which the vault refuses, so the attempt fails with the raw error, as on 0.55.9,
+	# nothing committed. a:b is under a folder, so that V0's top holds no refused name: the hand-over's forward links of V0's top-level names
+	# are accepted, and the failure is the write of c:d (final review, t14-3: a:b at the top failed the attempt at its forward link)
 	ntfs_typed(job, fake_pool, name_limited_vault, False)
 	monkeypatch.setattr(rv, 'current_mount_table', lambda: [])
-	seed_monitor(job, {'a:b': 'a', 'ok': 'ok'})
+	seed_monitor(job, {'d/a:b': 'a', 'ok': 'ok'})
 	capsys.readouterr()
 	versions = shown_failure(run_backup, job)
-	assert version_names(job, 0) == ['a:b', 'ok'] and name_lines(capsys, name_limited_vault) == {} and probes(name_limited_vault) == []
+	assert version_names(job, 0) == ['d', 'd/a:b', 'ok'] and name_lines(capsys, name_limited_vault) == {} and probes(name_limited_vault) == []
 	name_limited_vault.windows = True
 	new, ok = in_monitor(job, 'c:d', 'ok')
 	write(new, 'c')

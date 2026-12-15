@@ -358,8 +358,10 @@ def test_the_skeleton_and_the_leftover_list_go_only_on_a_clean_listing(tmp_path,
 	skeleton = write_incomplete_version(job, 3, {})
 	hidden_from = change_list_name(job, 2)
 	listing(monkeypatch, job, fail={hidden_from: errno.EIO}, first=lambda listed: not listed.startswith('V2--'))
-	with pytest.raises(rv.JobFailure):
+	with pytest.raises(rv.JobFailure) as failure:
 		rv.get_vault_info(job.job_vault)
+	# for the listing's EIO (final review, t37-3: any other refusal passed this half)
+	assert os.strerror(errno.EIO) in failure.value.reason, failure.value.reason
 	assert os.path.isdir(skeleton) and os.path.isfile(gone)
 	monkeypatch.undo()
 	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [1, 2]
@@ -1226,6 +1228,14 @@ def test_a_scan_never_moves_the_link_back(tmp_path):
 		os.symlink(text, link)
 		assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [0, 1, 2]
 		assert os.readlink(link) == text
+	# the second half of 0.54's test (final review, t38-2: dropped as 0.54's, though design R keeps the rule): a scan that is refused leaves a
+	# lagging link where it was. The link on V1, an orphan holding entries two numbers past the newest (a cut batch's tree is the next number
+	# alone), which the scan refuses before anything moves
+	lag_link(job, 1)
+	write_incomplete_version(job, 4, {'x': 'y'})
+	with pytest.raises(rv.VaultScanError):
+		rv.get_vault_info(job.job_vault)
+	assert os.readlink(link) == version(job, 1).name
 
 
 @pytest.mark.parametrize('step', ['manifest', 'swap'])

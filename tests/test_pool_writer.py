@@ -1109,7 +1109,8 @@ def moves_across_the_disks(job, pool, split=True):
 def test_epmfs_without_ignorepponrename_waits_until_it_is_set(capsys, monkeypatch, poll_fast):
 	# FAILS: on 0.55.9, which reads both exdev options alone, at passthrough here, and nothing more, the job makes V0 at once. A pool under
 	# epmfs with ignorepponrename false (mergerfs 2.42.0's default): the job waits before its first write, the marker naming the setting, and
-	# makes no version. ignorepponrename set true at runtime, through the control file (the reason's way out): the job goes on within a poll
+	# makes no version. ignorepponrename set true at runtime, through the control file (the reason's way out): the job goes on (the asserts allow
+	# 60 s and 10 s, a VM's generous timeouts: the marker's goes-on line comes only after a FAILED marker, past the grace, final review t26-1)
 	# and V0 commits. The pool mounted again with its own options, which do not set it: the runtime value is gone (read back false), so the
 	# next batch waits again; mounted again with ignorepponrename=true among its options, that batch goes on, and the one after it commits
 	# with no wait. Every version right. The pool is in fstab, as one the job's vault is on should be, so that between an unmount and the

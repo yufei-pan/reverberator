@@ -2418,7 +2418,7 @@ def test_no_branch_modes_waits_for_nothing_by_mode(job, fake_pool, grace, output
 
 
 @pytest.mark.unit
-def test_no_branch_modes_says_so_once(job, fake_pool, grace, output, monkeypatch, capsys):
+def test_no_branch_modes_says_so_once(job, fake_pool, grace, monkeypatch, capsys):
 	# [Q75] FAILS: the base reads no modes and logs no such line. The pool's control file answers ENODATA for user.mergerfs.branches: the
 	# daemon says so in one INFO line for the pool over two batches (every look of the job vault meets it), and history and restore, which read
 	# the modes too (vault_pool_warning()) through a command's read-only record, print none and exit 0

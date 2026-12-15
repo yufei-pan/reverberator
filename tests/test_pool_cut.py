@@ -37,7 +37,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
-from tests.crash_child import in_child, KillPoints, MUTATING_EVENTS, retry, run_do_backup
+from tests.crash_child import in_child, kill_own_group, KillPoints, MUTATING_EVENTS, retry, run_do_backup
 from tests.harness import committed_versions, create_job, run_backup, seed_monitor, wait_until, write_rule
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
@@ -132,7 +132,7 @@ class CutPoints(KillPoints):
 			if done == self.kill:
 				for disk in self.disks:
 					shut_down_scratch(disk)
-				os.killpg(0, signal.SIGKILL)
+				kill_own_group()
 			self.counts[kind] += 1
 			args = getattr(self.call, 'args', ())
 			self.trace.append([kind] + [os.fsdecode(arg)[len(self.prefix):] for arg in args[:2] if isinstance(arg, (str, bytes)) and os.fsdecode(arg).startswith(self.prefix)])
@@ -1051,6 +1051,8 @@ def judged_rows(job) -> list:
 
 def looked_into(folder: str) -> None:
 	'''An outside look into folder through the pool, as ls -lR makes one: each folder below it listed and each entry's lstat, which makes the kernel look up every name. An entry that fails is passed over, as ls goes on past it.'''
+	# os.walk() yields nothing for a folder it cannot list, so a wrong path would make the look a silent no-op (final review, t17-1)
+	assert os.path.isdir(folder), folder
 	for root, folders, files in os.walk(folder):
 		for name in folders + files:
 			with contextlib.suppress(OSError):
@@ -1811,8 +1813,9 @@ def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_rever
 	# pool's list: x.txt is in no version after three minutes (the timeout, as the monitored pool's test above). The daemon runs with
 	# --verbose, as the watcher's INFO lines print at that level only: its log holds 'Pool <inner> lists disk <b> now, watching <inner>
 	# again and comparing it with the vault', and no 'Inner mount <inner> replaced' line. A list change at runtime leaves the inner mount's
-	# mountinfo fingerprint alone, or the replaced route would take it (still scanned, but with no pool line). The VM gate's run of
-	# Task 24, step 5, printed both
+	# mountinfo fingerprint alone, or the replaced route would take it (still scanned, but with no pool line). Task 24's step 5, run in the VM
+	# with the daemon's --verbose (its report, difference 7, probe p5-inner-log), found the 'Pool ... lists disk ... now' line in the daemon's
+	# log, 2.0 s after the list change, and no 'Inner mount ... replaced' line
 	import tempfile
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='inner-pool-', dir=SCRATCH)
@@ -1916,6 +1919,10 @@ def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_rev
 				deadline = time.monotonic() + 30
 				while daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') != sorted([a, b]) and time.monotonic() < deadline:
 					time.sleep(0.5)
+				if getattr(rv, 'batch_inner_pools', None) is not None:
+					# silent for the 0.55.9 run, which records no inner pool; on the branch a record that never lists both disks would fail
+					# later as 'backed up with b out ... x.txt recorded deleted', the wrong reason (final review, t19-3)
+					assert daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') == sorted([a, b]), 'the daemon recorded no list of both disks of the inner pool in 30 s'
 				stopped(proc)
 				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
 				assert rv.read_pool_branches(inner) == [a]
