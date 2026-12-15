@@ -422,11 +422,9 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (2026-12-15: Closed; each with its undo words in the spec's "Decided" line). With the user, through chief: Q95 (the 0.54
   refusal kept past "Keep it one release"), Q97 (ntfs-3g without `permissions`; Q101's wording follows it), Q98 (a held backslash
   name, against Q66 (d)) and Q102 (new backslash names left out on ntfs3). The plan covers the parts that do not wait on these
-  four. Back with chief (2026-12-15): Q105, whose condition failed at the plan's check (a kill during the change list's write
-  leaves a partial list at its name, which (a) would place; the spec's Q105 gives the options); its task is held. For chief, not
-  answered yet: Call 13's part beyond Q100 and Q101 (the first-look entry's quotes and "roll it forward"
-  clauses, "A manifest lost after a cut, on a pool" off a pool, Q75's entry); it holds only the merge of the spec's step 1. None
-  holds 0.56's roll-out.
+  four. Q105 came back to chief (2026-12-15: its condition failed at the plan's check, a kill during the change list's write
+  leaving a partial list at its name) and was decided again, (a2): the list written under a temporary name first, after a design
+  check of that write; Call 13's part for chief is decided (both Closed). None holds 0.56's roll-out.
 - **Q81. multiCMD 1.80 starts every command through an extra Python interpreter before Python 3.11** (round 0.56's Task 23 review,
   2026-12-13, read from multiCMD 1.80's source, not run): to put a command in its own process group on a Python without Popen's
   `process_group` (3.11+), 1.80 runs `[sys.executable, '-I', '-S', '-c', <join a group, then exec>, ...]`, so on Python 3.9 or 3.10
@@ -504,6 +502,12 @@ Kept so they are not lost; none is planned until the user picks it.
   build's VM session shows mergerfs's shipped settings do not wait; Q105 (a), the fix now, if the build's sweep reads right every
   state the rule read right; Q106 (a), `current_version` read on each listed disk, if VM test 1 holds, else (c). Each condition
   that fails goes back to chief.
+- Q105 again and spec Call 13's part for chief (the round after 0.56), chief's decisions, Tue 2026-12-15 (about 10:45 PST; not the
+  user's words): Q105 (a2) replaces (a), whose condition failed at the plan's check: the change list written under a temporary name in its
+  private folder and renamed after its fsync and the folder's, a design check of that write first, then (a) on it, with its conditions
+  (undo words: "defer the change list's write under a temporary name to the round after"); Call 13: the first-look entry's quotes and
+  "roll it forward" clauses, "A manifest lost after a cut, on a pool" off a pool and Q75's entry corrected to the round's code (undo
+  words: "show me the three corrected limitation entries before they merge").
 - Q83, Q85, Q86 and Q88 (round 0.56), chief's decisions, Tue 2026-12-15 04:17 PST, each its recommended option (not the user's words;
   the user may reverse each; a limitation's Approved field says "chief's decision, 2026-12-15"; the questions' full text is in this
   file at bd36835):
