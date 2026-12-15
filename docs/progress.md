@@ -387,7 +387,19 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   their parts before the build. Q105 came back to chief (2026-12-15: its condition failed at the plan's check, a kill during the change list's write
   leaving a partial list at its name) and was decided again, (a2): the list written under a temporary name first, after a design
   check of that write; Call 13's part for chief is decided (both Closed). None holds 0.56's roll-out.
-- **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
+- **Q107, for chief (round 0.56.1's Task 1 review, 2026-12-15).** On a vault's pool, the scan finds a commit cut after its database
+  named V, V's folder shows, and V's list waits in a private folder on a disk that is out of the pool's list. T-A then says: list every
+  disk first, and only if it is still refused, make an empty file at the list's name. An operator who makes the empty file before
+  listing that disk loses the real list when the disk is back: the scan removes the private folder as an unfinished attempt, and V
+  keeps the empty list (history then shows of V only what its folders tell). Where the real list was at its name on that disk, the
+  empty file shadows it, which the first-look entry's Q90 residue already says and Task 1's VM test pins. Nothing in the tree is
+  lost, only V's rows.
+  - **(a) recommended:** a clause in the first-look entry's Q90 residue saying this. It is a known limitation, so it needs chief's
+    decision. Approved: chief's decision, 2026-12-15; undo words: "keep a private folder whose list an empty list at its name could
+    stand for".
+  - **(b):** the scan keeps such a private folder. That adds a rule for a step the text already says to do last.
+  - Fixing it at its root needs a record of a pool's disks across boots, which Q90 (1) declined.
+  - Nothing waits on it; the clause is written in a docs commit after the answer. (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
 
