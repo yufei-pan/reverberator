@@ -209,7 +209,8 @@ all four jobs' first pass by 13:35:00, no ERROR, WARNING or traceback); pushed a
 6eca346); the user's answers to Q95, Q97, Q98 and Q102 (2026-12-15, each (a)) written into its spec (03ca1b3) and planned (7b15d8e: Tasks
 11a and 11b for §3, Q97 in Task 9, Q95 in Task 18), checked (one reviewer, six second opinions), fixed (a5248be), re-read (one reader,
 five second opinions) and fixed again (707d522); one link copy inside a pool with an ntfs3 disk deferred (Call 36), and the case of a held
-backslash name moved to another backslash name with chief (Call 35). READY TO BUILD; next: the build by subagent-driven development. Q75, Q77 and Q80 decided by chief (2026-12-13:
+backslash name moved to another backslash name decided by chief (Call 35 (a), 2026-12-15: Closed). BUILDING since 2026-12-15 by
+subagent-driven development in that worktree, its ledger the git-ignored `.superpowers/sdd/2026-12-15-r0561/progress.md` there. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
@@ -366,8 +367,9 @@ answer, 2026-12-15 (Closed): prepare it, then show them. Done (2026-12-15, in th
 (60 runs over six shapes) while 2.42.0 aborts in every run of the same session, so 2.42.0 brought it; the create() node leak is in
 2.41.1 too; a shorter reproduction in bash with standard tools aborts 2.42.0 with one branch; mergerfs's tracker has no release after
 2.42.0 and no report of the assertions. The draft is rewritten to mergerfs's bug template (one issue, the leak its own section;
-`t22/mergerfs-upstream-report-v2.md` beside the first), its inline script run once more in the test VM. Next: the draft's path to chief,
-who reads it whole before it goes to the user; posted only on their yes for that exact text, from their own account.
+`t22/mergerfs-upstream-report-v2.md` beside the first), its inline script run once more in the test VM. Chief read it whole and checked
+it first-hand (2026-12-15, 14:59 PST: no private detail; one last line added, that an AI assistant helped find and write it up) and put
+that exact text to the user. Next: their answer; posted only on their yes for that text, then its address recorded here.
 
 ## Questions waiting for the user
 
@@ -416,6 +418,12 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- The round after 0.56's Call 35, a held backslash name moved to another name holding a backslash (or renamed inside a held backslash
+  folder): (a), chief's decision, Tue 2026-12-15 14:59 PST (not the user's words; it reads their answers of that day on Q98 and Q102
+  together; the user is told and may reverse it): the newest version holds it under neither name (the source's removal backed up, the
+  target left out with its line); one sentence in Q98's entry, README line 76 and a pointer in the held-name entry, each Approved
+  "chief's decision, 2026-12-15", written with Task 11a. Undo words: "keep a held backslash name's source when its move's target is
+  left out". Calls 36 and 37 seen by chief, told to the user as the main session's calls.
 - P2, the 0.54 reader, prune and conversion code removed (the user's pick "Keep it one release", 2026-11-04): released in 0.56
   (2026-12-15), built as round 0.56's Task 2 (59231e2, 2026-12-13: reverberator.py 22,756 to 20,130 lines, 146 tests of 0.54
   removed); a 0.54 vault is refused before any write, its way out naming 0.55.9 (kept: Q95 (a), the user's answer of 2026-12-15).
@@ -443,6 +451,8 @@ Kept so they are not lost; none is planned until the user picks it.
     its NOT BACKED UP line (for a folder, everything below it). 0.56 backed these up. A version then always reads as it was backed up."
   - Q98 (a): "The job goes on (Recommended)" = "A known limitation: the name's changes are left out with the line; the README says to
     rename or remove such names." The question quoted their Q66 (d) pick of 2026-12-09 and said the recommendation goes against it.
+    Chief's note (2026-12-15, 14:59 PST): the dialog's text of this option was shortened and left out the question's "its delete or
+    rename out leaves the newest version without it"; chief tells the user so.
 - P19, design R's hard-link records on a mergerfs pool that answers a cross-disk link with a symlink (checked in the test VM
   on mergerfs 2.42.0, 2026-11-23; its upstream report, Q26, dropped at the user's word 2026-12-08): released in 0.55.9 (2026-12-09,
   main 0a4281d) as that round's Tasks 19 (the job vault's wait for a symlink mode, 063f89d) and 20 (one WARNING for a move between
