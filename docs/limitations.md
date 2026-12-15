@@ -1229,15 +1229,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     delete and its move to a name the rules accept", gives the way out` (this entry), where `<entry>` is the name's path
     below its version (a folder made in staging for an entry of the version before is named by that entry too, as its mkdir carries the entry's path; the staged path below the job vault only where no entry's path is known). No version is made, and the
     version before stays whole: the hand-over's links come before its first rename, and a folder's rename refused is undone
-    by renaming its link back from staging; an undo refused too (that rename is a write of the held name: for a reserved name
-    off a pool, whose renames onto such names the test VM refuses while it lets a rename out of them go; reasoned from the code
-    for one route, not run: a cut attempt left the held name's parent real in the version before while the name could still be
-    written (windows_names off), and the option was turned on before the next attempt, which carries the cut tree on, where a
-    fresh attempt's own unfold writes the name first and is refused there, as the release gates' probe of held top-level folders
-    found; the undo onto a name that is not UTF-8 on an NTFS disk was not refused, in the test VM, the night of 2026-12-13 to
-    12-14) leaves the link in staging for the next scan's put-back,
-    which meets the same refusal, so the version before reads without that folder until the name can be written. Pending
-    chief's decision (Q86).
+    by renaming its link back from staging; an undo refused too leaves the link in staging for the next scan's put-back,
+    which meets the same refusal, so the version before reads without that folder until the name can be written. That needs a
+    cut attempt that left the held name's parent real in the version before while the name could still be written (windows_names
+    off), then the option turned on before the next attempt, which carries the cut tree on; a fresh attempt writes the name
+    first and is refused there (reasoned from the code, not run; on ntfs3 with windows_names, a rename out of such a name goes
+    and one onto it is refused, in the test VM). The undo onto a name that is not UTF-8 on an NTFS disk was not refused (the
+    test VM, the night of 2026-12-13 to 12-14). Pending chief's decision (Q86).
     Every attempt whose writes meet the name fails so: under ff with the NTFS disk first, every attempt that makes a
     version, for a name at the top level, and every one whose change meets its folder, for a name below; under pfrd
     (the default since mergerfs 2.41.0) those whose write lands on the NTFS disk, at random, weighted by free space. So Q60's answer, that
