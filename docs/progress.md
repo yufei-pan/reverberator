@@ -457,7 +457,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   run as root, a refused attribute's retry on a copy without owner write sets nothing and clears the mark, with no line (the final
   review's t17 K2; written beside Q83's clause, marked Q83 though Q83 does not ask it). (2) In the Q65 (a) and Q67 (b) entries, off a
   pool with ntfs3's windows_names on: a held reserved name moved to an accepted name leaves the newest version holding both names until
-  a backup with the option off records the source's delete. (3) In the same entries: an undo that is refused too leaves the version
+  a backup with the option off records the source's delete. (3) In the entry "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to
+  a name the rules accept" (its off-a-pool clause): an undo that is refused too leaves the version
   before without that folder until the name can be written (the re-review doubts it can happen: the first rename may be refused
   before anything moves; a VM probe at the release gates decides). (4) Two narrowings part B marked on its own reading: the hard-link
   entry's and the Q50 entry's pool clauses taken out, as the wait of Q64 (a) (the user's answer) replaced them (the re-review: no OK
