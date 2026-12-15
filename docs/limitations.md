@@ -1229,12 +1229,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     delete and its move to a name the rules accept", gives the way out` (this entry), where `<entry>` is the name's path
     below its version (a folder made in staging for an entry of the version before is named by that entry too, as its mkdir carries the entry's path; the staged path below the job vault only where no entry's path is known). No version is made, and the
     version before stays whole: the hand-over's links come before its first rename, and a folder's rename refused is undone
-    by renaming its link back from staging; an undo refused too (that rename is a write of the held name: for a reserved name
-    off a pool, whose renames onto such names the test VM's N1 run refused, reasoned from the code, not run; the undo onto a
-    name that is not UTF-8 on an NTFS disk was not refused, in the test VM, the night of 2026-12-13 to 12-14) leaves the link
-    in staging for the next scan's put-back, which meets the same refusal, so the version before reads without that folder
-    until the name can be written. Pending chief's decision (Q86): written only if the probe of the release gates in the test
-    VM shows it (the first rename, out of the held name into staging, may be refused before anything moves).
+    by renaming its link back from staging.
     Every attempt whose writes meet the name fails so: under ff with the NTFS disk first, every attempt that makes a
     version, for a name at the top level, and every one whose change meets its folder, for a name below; under pfrd
     (the default since mergerfs 2.41.0) those whose write lands on the NTFS disk, at random, weighted by free space. So Q60's answer, that
@@ -1298,8 +1293,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the body above).
   The main session's calls in the body above, and the rest of round 0.55.9's clauses but C-ah's (above): chief's decision,
   2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
-  The undo of a folder's rename refused too, leaving the version before without that folder: pending chief's decision (Q86),
-  2026-12-15.
 
 ### A held name moved to a name the rules refuse is in the newest version under neither name
 
