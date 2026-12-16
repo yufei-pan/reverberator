@@ -243,8 +243,15 @@ scan state (an empty marked private folder reads as none). Task 4 done (079009b.
 two renames on a pool, so a rename that leaves part of a folder on a disk fails the attempt and the next scan finishes it) done
 (28fde1d..46dc9ae, 2026-12-16): reviewed (code approved; one test failed as root in the test VM), fixed once (the stand-in pool keeps a
 folder's record as mergerfs does), re-reviewed: approved; its five tests pass as root in the test VM; the approved Q75 entry corrected
-(no hand-over commits a version past such a split). Next: Task 5 (a lone private list placed over a database naming no version, Q105
-(a)), its VM step, then Task 7. Q75, Q77 and Q80 decided by chief (2026-12-13:
+(no hand-over commits a version past such a split). Task 5 (a lone change list of this release's mark placed where the vault database
+names no version or an older one, Q105 (a); a stop where a private folder holding a marked list of a tree cannot be removed) done
+(9d41a0d..ad18cd7, 2026-12-16): built (the sweep: ten states that were refused or read wrong now read right, none the other way),
+reviewed, fixed twice (the stop for marked folders only, as 0.56 for its own; the pool asked after the stop's look, after the
+placement's walk and before the stop refuses; a test of a database put back older), re-reviewed: approved, wording deferred to the
+final review. Its VM step (2026-12-16) held Q105 (a)'s condition: the pool-cut sweep's lost-manifest shape 0 wrong on the branch, the
+root-only tests and the crash and power-loss files (113) pass. "A manifest lost after a cut, on a pool" corrected for the placement
+(chief's decision on Call 13). For chief to see: the stop and the look's refusal are new texts where 0.56 logged and went on (the
+plan's Calls to confirm 26). Next: Task 7. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
