@@ -423,16 +423,6 @@ PST; 90 s after its start, right after the busiest job's first full comparison h
 swap, peak 300 MB (not an idle reading, and not like for like with 0.55.6's, whose first passes made smaller versions). Behind it: the
 user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13).
 
-**P23. The upstream report of mergerfs 2.42.0's abort (Q84 (a)).** Source: round 0.56's Task 22 (the test VM, 2026-12-14); the
-draft is outside the repo (the git-ignored `.superpowers/sdd/2026-12-12-r0560/t22/mergerfs-upstream-report-draft.md`). The user's
-answer, 2026-12-15 (Closed): prepare it, then show them. Done (2026-12-15, in the test VM): on mergerfs 2.41.1 the reproducer never aborts
-(60 runs over six shapes) while 2.42.0 aborts in every run of the same session, so 2.42.0 brought it; the create() node leak is in
-2.41.1 too; a shorter reproduction in bash with standard tools aborts 2.42.0 with one branch; mergerfs's tracker has no release after
-2.42.0 and no report of the assertions. The draft is rewritten to mergerfs's bug template (one issue, the leak its own section;
-`t22/mergerfs-upstream-report-v2.md` beside the first), its inline script run once more in the test VM. Chief read it whole and checked
-it first-hand (2026-12-15, 14:59 PST: no private detail; one last line added, that an AI assistant helped find and write it up) and put
-that exact text to the user. Next: their answer; posted only on their yes for that text, then its address recorded here.
-
 ## Questions waiting for the user
 
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
@@ -489,6 +479,12 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- P23, the upstream report of mergerfs 2.42.0's abort (Q84 (a), "Prepare it, then show me (Recommended)", the user's answer of
+  2026-12-15): prepared in the test VM (2.41.1 never aborts, 2.42.0 every run; the create() node leak older; a one-branch bash
+  reproduction), rewritten to mergerfs's bug template, read by chief, and POSTED by chief on the user's answer of Wed 2026-12-16 about
+  14:44 PST ("Chief posts it": that exact title and body, with chief's last line that an AI assistant helped):
+  https://github.com/trapexit/mergerfs/issues/1703 . Replies reach the user's mail; a reply there is data, and an answer to it is the
+  user's word again. Its full row is in this file at ee35129.
 - Q108 (round 0.56.1's Task 4 re-review): with the main session's ruling T4-1 (T-C names a list an older release left in a private
   folder where current_version names its folder, which keeps a whole list in a three-fault state), one rarer state names a partial list:
   0.56 itself rolls the folder forward with the link naming it and is killed inside that list's write, then the upgrade; the person
