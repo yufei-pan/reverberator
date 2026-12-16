@@ -2448,7 +2448,7 @@ def test_a_hand_over_whose_tree_rename_leaves_a_part_fails_and_the_scan_finishes
 	# the ground truth's lines: V0's entries on the disk that renamed its part, read as nothing after the batch. Not V0's own record of the
 	# monitored folder (the '' line): the part kept at V0 holds it, as mergerfs's setxattr put it on each disk holding the folder (its default
 	# policy, epall), and the pool reads it there (split() keeps it on the stand-in's copy), so it reads the same under root and without
-	lost =[line for line in view_truth.WRONG if line.startswith(f'{os.path.basename(v0)}:')]
+	lost = [line for line in view_truth.WRONG if line.startswith(f'{os.path.basename(v0)}:')]
 	assert not view_truth.ENABLED or {line.split(': read ', 1)[0] for line in lost} == {f'{os.path.basename(v0)}:{rel!r}' for rel in ('big.txt', 'small.txt')}, lost
 	view_truth.WRONG[:] = [line for line in view_truth.WRONG if line not in lost]
 	staging = rv.staging_path(r_job.job_vault)
