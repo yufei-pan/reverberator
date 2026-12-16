@@ -222,8 +222,18 @@ check after the per-disk read tested, the highest link whatever the disks' order
 the final review. Its VM step (2026-12-16) held Q106 (a)'s condition: VM test 1 fails on 0.56 and passes on the branch (each disk's
 readlink about 1 to 2.5 µs, in the orphan state alone); Task 2's VM test, the lost-manifest pool-cut shape (0 wrong) and the whole
 crash harness (75) pass. Two approved entries changed with it ("A manifest lost after a cut, on a pool" and the first-look entry's quote),
-on chief's decisions of Q106 (a) and Call 13. Next: Task 4 (the change list written under a temporary name, Q105 (a2)), then its cost
-measured in the test VM (chief's condition) before Task 5. Q75, Q77 and Q80 decided by chief (2026-12-13:
+on chief's decisions of Q106 (a) and Call 13. Task 4 (the change list written under a temporary name, Q105 (a2); the write's
+private folders marked) built, reviewed, fixed once (with the main session's ruling T4-1: T-C names a list an older release left in a
+private folder where current_version names its folder, which Q108 below follows up), re-reviewed: approved (079009b..611a7c4, a107c6b;
+2026-12-16), wording deferred to the final review. Its cost, chief's condition (2026-12-16, the test VM, an f2fs image made and mounted
+as the live vault disks, a tree of 12,000 files, 20 one-file batches a run, three runs each, alternating): per batch, Task 3's code
+against Task 4's against a variant that makes the private folder before the copies' flush (so that flush's checkpoint covers it):
+foreground checkpoints 3 / 4 / 3 (every batch of every run), KiB written 289.3 / 310.8 / 291.6, the list's own fsyncs 0.74 / 3.09 /
+1.39 ms a commit (the new folder fsync 1.46 ms in Task 4 and 0.86 ms in the variant at the median); on a two-disk mergerfs pool,
+checkpoints over both disks 15.0 / 16.5 / 15.8 (the variant saves the one where the private folder lands on one disk, 6 commits of 10),
+and the mount-table and branch-list reads add about 0.4 ms a commit. A batch that places no copy runs no copies' flush, so the variant
+costs there as Task 4 does (reasoned, not measured). Round 0.55.5's live figures for comparison: 455 KiB and 5 checkpoints a one-file
+batch (418 KiB and 3 after its change). Next: chief's decision on that cost (asked 2026-12-16), then Task 5. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
