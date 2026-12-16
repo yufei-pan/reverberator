@@ -214,8 +214,10 @@ subagent-driven development in that worktree, its ledger the git-ignored `.super
 ruling, the deferred minors for the final review, the Calls to confirm). Task 1 (a commit cut after its database named the version is
 finished by its list's exact name, else T-A or T-B with a step that keeps every copy) done (6e68a72..00a381d): reviewed, fixed once
 (the texts again name every folder the next scan would refuse, as 0.56 did), re-reviewed: approved; its review raised Q107 for chief. Task 2 (a folder with no list is a cut only where the records say so; T-C;
-the started-over vault's link) built (94d91c1, the whole suite as the base); its review waits for the session's move to another
-account (2026-12-16 03:03 PST, chief's order of work). Q75, Q77 and Q80 decided by chief (2026-12-13:
+the started-over vault's link) done (94d91c1..fb97c70, 2026-12-16): reviewed (spec met, no behaviour finding), fixed once (a root-only
+crash test ported to T-A's step, the sweep checked against each version as committed, T-C's texts and the docs corrected), re-reviewed:
+approved but wording, its minor items deferred to the final review. Next: Task 3 (current_version read on each listed disk of a pool,
+Q106 (a)), then its VM step, which also runs the two crash tests Task 2's fix ported. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
