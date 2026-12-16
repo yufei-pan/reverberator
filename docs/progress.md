@@ -238,8 +238,13 @@ batch (418 KiB and 3 after its change). Chief's decision on that cost (Wed 2026-
 variant is built into Task 4 in one small fix round, as one checkpoint more a batch is not small after 0.55.5 took two out; Task 19 step
 17 re-measures it on a batch with a copy and on one that places no copy (the latter measured, not reasoned, and listed in the Calls to
 confirm); back to chief if the variant needs a new scan state or a batch with a copy shows the fourth checkpoint. Undo words: "keep the
-private folder made inside prepare_change_list()". Meanwhile Task 6 (a look after each of the hand-over's renames on a pool) is
-building, as it does not wait on Q105. Next: Task 4's fix round for the variant once Task 6's build is committed, then Task 5. Q75, Q77 and Q80 decided by chief (2026-12-13:
+private folder made inside prepare_change_list()". The variant is built (9d3f5a2, its texts bbb179e), re-reviewed: approved, no new
+scan state (an empty marked private folder reads as none). Task 4 done (079009b..bbb179e). Task 6 (a look after each of the hand-over's
+two renames on a pool, so a rename that leaves part of a folder on a disk fails the attempt and the next scan finishes it) done
+(28fde1d..46dc9ae, 2026-12-16): reviewed (code approved; one test failed as root in the test VM), fixed once (the stand-in pool keeps a
+folder's record as mergerfs does), re-reviewed: approved; its five tests pass as root in the test VM; the approved Q75 entry corrected
+(no hand-over commits a version past such a split). Next: Task 5 (a lone private list placed over a database naming no version, Q105
+(a)), its VM step, then Task 7. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
