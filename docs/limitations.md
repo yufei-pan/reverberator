@@ -2306,22 +2306,33 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   in the vault makes that job wait (README, mergerfs pools): read-only by its mount (statvfs's `ST_RDONLY`) or by its mode
   in the pool's list (`=RO` in `user.mergerfs.branches`, read at each look of a job vault). On a mergerfs that gives no
   `user.mergerfs.branches` (it answers ENODATA; 2.42.0 gives it, as `<path>=RW`) the modes cannot be read, so a disk set
-  read-only by its mode alone, and not by its mount, is not seen: the job goes on there as on 0.55.9, mergerfs's renames
-  pass over that disk and answer done, and the hand-over's tree rename can move only the writable disks' part of the
-  version, so the version committed past it reads wrong (run on 0.55.9 with a disk remounted read-only, in the test VM for
-  round 0.56: 12 of 80 batches, pfrd, 24 files, wrong lines that stayed after the disk was writable again and a full
-  comparison ran; mergerfs's docs pass over a branch whose mode is RO as over one mounted read-only, so the mode case is
-  reasoned the same, its split not run). The look after each folder rename on a pool (a record's, a folder move's, the
-  prune's) still finds a part left behind and fails the attempt; it does not cover the hand-over's tree rename. History
-  and restore do not warn of such a disk. The daemon logs one INFO line, once per pool and run: `Pool <pool> gives no
-  user.mergerfs.branches, so a disk of it set read-only by mode is not seen`. A disk read-only by its mount still makes
-  the job wait there.
+  read-only by its mode alone, and not by its mount, is not seen: the job goes on there as on 0.55.9, and mergerfs's renames
+  pass over that disk and answer done, so a folder rename can move only the writable disks' part. The look after each folder
+  rename on a pool (a record's, a folder move's, the prune's, and from round 0.56.1 each of the hand-over's two renames, its
+  tree's and its skeleton's) finds a part left behind and fails the attempt, the hand-over's with `a disk of the pool left
+  part of <version> behind when it was renamed to <next version> (a disk read-only by its mode where the pool gives no
+  modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename` (for the skeleton, `a disk
+  of the pool left part of the skeleton of <version> in staging when it was renamed in`, then the same cause and end), and
+  that scan renames each disk's part on the disk itself, past mergerfs's modes. So no version is committed past such a
+  split, where 0.56 committed one that read wrong (run on 0.55.9 with a disk remounted read-only, in the test VM for round
+  0.56: 12 of 80 batches, pfrd, 24 files, wrong lines that stayed after the disk was writable again and a full comparison
+  ran; mergerfs's docs pass over a branch whose mode is RO as over one mounted read-only, so the mode case is reasoned the
+  same, its split not run; the look run on the tests' stand-in pool in round 0.56.1). While the mode stays RO, no hand-over
+  of a version with a part on that disk commits: each such attempt fails so, the next one after the retry delay (60 s after
+  a first failure, doubling to 1 h), and the versions read short from that failure until the next scan finishes the rename,
+  as after any cut between the hand-over's renames (README, mergerfs pools). The roll-forward that scan leaves makes no
+  hand-over, so it can commit the failed attempt's version where none of its own steps meets that disk (reasoned from the
+  code, not run). History and restore do not warn of such a disk. The daemon logs one INFO line, once per pool and run:
+  `Pool <pool> gives no user.mergerfs.branches, so a disk of it set read-only by mode is not seen`. A disk read-only by its
+  mount still makes the job wait there.
 - **Why:** such a mergerfs does not say a branch's mode, and a wait for it could never clear: it would stop every job on a
   pool that 0.55.9 runs. Which mergerfs release first gives `user.mergerfs.branches` with the modes is not known: mergerfs's
   docs do not say, and neither the README nor docs/deps.md names an oldest supported release.
 - **Revisit when:** such a pool is met.
 - **Approved:** chief's decision, 2026-12-13 (Q75 (a)), reversed by "make a job wait on any pool whose disks' modes cannot
-  be read".
+  be read". Round 0.56.1's correction to its code (the hand-over's looks: a split fails the attempt, which the next scan
+  finishes, in place of a committed version that reads wrong): chief's decision, 2026-12-15 (spec Call 13), reversed by "show
+  me the three corrected limitation entries before they merge".
 
 ### An extended attribute the vault does not take is left out without a line
 

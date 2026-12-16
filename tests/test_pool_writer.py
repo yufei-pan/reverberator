@@ -1593,6 +1593,59 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 
 @pytest.mark.privileged
 @needs_mergerfs
+def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over():
+	# FAILS: 0.56 has no look after the hand-over's renames, so under func.rename=epmfs the tree's rename moves one disk's part of V0 and answers
+	# done, and the attempt goes on past the part kept at V0: it commits a split V0 (pytest.raises(JobFailure): DID NOT RAISE), or, where the
+	# skeleton's part sits on the disk that kept its part, the skeleton's rename is refused beside it (ENOTEMPTY, an OSError); reasoned from
+	# pool-P1's split, not run on 0.56. VM (10) of round 0.56.1's spec, section 9: a pool over two f2fs disks, create policy pfrd, V0's folder
+	# with entries on both (read_only_shape()); func.rename=epmfs set at runtime right before the batch, where a hook right after the job
+	# vault's wait would set it (do_backup() runs no wait). The tree's rename moves the part of the disk with the most free space and leaves the
+	# other's at V0: the look fails the attempt with its text, nothing committed, the kept part listed at V0 through the pool, and V0 reading
+	# short until the next scan (the ground truth's lines, taken out once looked at). With epall again the next attempt's scan finishes the
+	# rename on the disks themselves (finish_tree_rename(), finish_skeleton_rename()), and its roll-forward commits, with no wrong line. An
+	# attempt between them with epmfs still set is the round's next part's to add (its wait on the action policies holds it)
+	with exdev_pool() as pool:
+		job = create_job(pool.root)
+		expected, changed = read_only_shape(job, pool)
+		put_text(job.monitor, changed, past_inline('changed'))
+		expected[1] = snapshot_tree(job.monitor)
+		v0 = committed_versions(job)[-1]
+		name = os.path.basename(v0)
+		before = read_view(job.job_vault, name)
+		set_pool_option(pool.vault, 'func.rename', 'epmfs')
+		try:
+			with pytest.raises(rv.JobFailure) as failure:
+				backup_events(job, [(False, 'modify', changed, None)])
+		finally:
+			set_pool_option(pool.vault, 'func.rename', 'epall')
+		[v1] = [os.path.join(job.job_vault, folder) for folder in os.listdir(job.job_vault) if version_number(folder) == 1]
+		assert failure.value.reason == (f'a disk of the pool left part of {v0} behind when it was renamed to {v1} (a disk read-only by its mode where '
+			"the pool gives no modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename")
+		# one disk's part renamed, the other's kept at V0, which the pool lists; nothing committed
+		kept = [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, name))]
+		assert len(kept) == 1 and os.listdir(v0) and committed_versions(job) == [v0], kept
+		# the ground truth's lines: V0's entries the pool no longer shows there, each on the disk that renamed its part, and maybe a folder on
+		# both disks that the pool now shows from the kept disk, with that disk's attributes
+		after = read_view(job.job_vault, name)
+		gone = sorted(rel for rel in before if rel not in after)
+		moved = [branch for branch in pool.branches if branch not in kept]
+		assert gone and all(there_on_disk(on_branch(job, moved[0], os.path.basename(v1), rel)) for rel in gone), gone
+		lost = [line for line in view_truth.WRONG if line.startswith(f'{name}:')]
+		named = {line.split(': read ', 1)[0] for line in lost}
+		assert not view_truth.ENABLED or {f'{name}:{rel!r}' for rel in gone} <= named <= {f'{name}:{rel!r}' for rel in before}, (lost, gone)
+		view_truth.WRONG[:] = [line for line in view_truth.WRONG if line not in lost]
+		# the next attempt: its scan, which leaves V0 the skeleton's links, then its first batch, the roll-forward
+		rv.get_vault_info(job.job_vault)
+		assert sorted(os.listdir(v0)) == sorted(os.listdir(v1)) and all(os.path.islink(os.path.join(v0, entry)) for entry in os.listdir(v0))
+		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
+			matched_since=time.time_ns(), **OPTIONS)
+		manifest.close()
+		assert committed is True and committed_versions(job) == [v0, v1]
+		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+
+
+@pytest.mark.privileged
+@needs_mergerfs
 @pytest.mark.parametrize('first', ['ext4', 'ntfs'], ids=['ext4_first', 'ntfs_first'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_a_rename_onto_a_name_one_disk_refuses_is_a_failed_attempt(tmp_path, monkeypatch, driver, first):

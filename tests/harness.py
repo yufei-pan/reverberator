@@ -880,7 +880,7 @@ class ThroughThePool(AssertionError):
 	'''A rename through the fake pool's view, which recording_renames() refuses to pass on.'''
 
 
-def recording_renames(monkeypatch, pool, disks, through=False, noted=None) -> tuple:
+def recording_renames(monkeypatch, pool, disks, through=False, noted=None, only=None) -> tuple:
 	"""
 	os.rename recorded from now on, wrapping the function current here: (the renames on disks, those through the fake pool mounted at
 	pool), each as (source, dest) under its folder's real path. FakePool has no union: what is written through the pool lands in the
@@ -889,7 +889,9 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None) -> tu
 	the source's place, the view's is renamed onto the destination's where that is an empty folder, its times kept, or else removed. A
 	rename through the pool runs when through is true; otherwise it would move the view alone and no disk's part, so it is recorded, not
 	passed on, and raises ThroughThePool. With through 'disks' it is carried as mergerfs makes a rename that keeps no path (each disk
-	holding a part of the source renames it, carried()). Any other rename runs, unrecorded. noted, a file, also gets each record appended
+	holding a part of the source renames it, carried()). With through 'one disk' it is split as mergerfs makes one under a rename policy
+	that picks one disk (split()); only, a function of (source, dest) as recorded, says which renames through the pool are split (None:
+	all), each other one carried as with 'disks'. Any other rename runs, unrecorded. noted, a file, also gets each record appended
 	as a JSON line (renames_noted() reads them back): a run in a forked child, a crash run's retry, fills lists its test cannot see.
 	"""
 	real, on_disks, through_pool = os.rename, [], []
@@ -917,6 +919,28 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None) -> tu
 		if os.path.lexists(at):
 			os.makedirs(os.path.dirname(to), exist_ok=True)
 			real(at, to)
+	def split(at, to):
+		'''
+		The rename through the pool of the folder at onto to as mergerfs makes one under a rename policy that picks one disk (pool-P1, on
+		2.42.0: epmfs and the like; or a disk read-only by its mode where the pool gives no modes): the first of disks holding a part of at
+		renames it to the destination's place on that disk, every other disk keeps its part under the old name, and it answers done. The
+		view's entry at at, what was written through the pool, goes onto to as carried() takes it; then, as a pool shows a place while any
+		disk holds a part of it, the view holds at again, a copy of each part kept (copytree(), links as links): FakePool has no union, so
+		that copy is what a listing of at through the pool finds of them, and it goes with the last of them (the carry of a rename on a
+		disk, rename() below: the destination holds the view's entries by then, so the copy is removed). With no disk holding a part it
+		is carried().
+		'''
+		gone, made = os.path.relpath(at, pool), os.path.relpath(to, pool)
+		parts = [disk for disk in disks if os.path.lexists(os.path.join(disk, gone))]
+		if not parts:
+			return carried(at, to)
+		os.makedirs(os.path.dirname(os.path.join(parts[0], made)), exist_ok=True)
+		real(os.path.join(parts[0], gone), os.path.join(parts[0], made))
+		if os.path.lexists(at):
+			os.makedirs(os.path.dirname(to), exist_ok=True)
+			real(at, to)
+		for disk in parts[1:]:
+			shutil.copytree(os.path.join(disk, gone), at, symlinks=True, dirs_exist_ok=True)
 	def record(kind, records, at, to):
 		records.append((at, to))
 		if noted is not None:
@@ -927,7 +951,9 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None) -> tu
 		at, to = place(source), place(dest)
 		if any(path == pool or path.startswith(pool + '/') for path in (at, to)):
 			record('pool', through_pool, at, to)
-			if through == 'disks':
+			if through == 'one disk' and (only is None or only(at, to)):
+				return split(at, to)
+			if through in ('disks', 'one disk'):
 				return carried(at, to)
 			if not through:
 				raise ThroughThePool(f'a rename through the pool: {at} -> {to}')

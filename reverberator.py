@@ -16790,6 +16790,29 @@ class TreeWriter:
 		'''
 		copy_file_meta(source, self.path(rel), failed)
 
+def part_left(path:str) -> bool:
+	'''
+	Whether the folder at path, just renamed away through a mergerfs pool, is still there in part: one listing through the pool, True where
+	it lists an entry. A part counts by its entries, not its kind: an empty folder left on a disk is no part (finish_tree_rename() leaves
+	one, finish_skeleton_rename() takes one), and nor is nothing there (ENOENT, the usual answer, or ENOTDIR). Any other OSError is raised:
+	past the hand-over's first rename it is a cut either way (hand_over()).
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     path = os.path.join(folder, 'V1--x')
+		...     gone = part_left(path)
+		...     os.mkdir(path)
+		...     empty = part_left(path)
+		...     open(os.path.join(path, 'f'), 'x').close()
+		...     (gone, empty, part_left(path), part_left(os.path.join(path, 'f')))
+		(False, False, True, False)
+	'''
+	try:
+		with os.scandir(path) as entries:
+			return next(entries, None) is not None
+	except (FileNotFoundError, NotADirectoryError):
+		return False
+
 def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManifest' = None, pooled:bool = None) -> TreeWriter:
 	'''
 	The tree in newest_path, the newest version, becomes new_path's, and newest_path becomes a folder of forward links,
@@ -16799,10 +16822,16 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	On a pool, or a filesystem with no such call, it is spec section 5's six steps: the skeleton built in staging (where a pool's links
 	go straight, and a filesystem that refused the exchange moves its folder), a flush, the tree renamed, a flush, the skeleton
 	renamed in, a flush. Between the two renames newest_path is not there: a reader waits (read_walked()), and a cut leaves the scan to
-	finish it (repair_pool_vault()). The rename from staging can move the folder's mtime, so its times are set again.
+	finish it (repair_pool_vault()). The rename from staging can move the folder's mtime, so its times are set again. On a pool each
+	rename's old name is looked at before the flush after it (part_left(), round 0.56.1, spec section 9), as a batch's other folder renames
+	there are (a record's, a folder move, the prune's): a disk read-only by its mode where the pool gives no modes, or a rename policy that
+	picks one disk, renames one disk's part and answers done, so a part still there holding entries raises JobFailure, a cut the next
+	attempt's scan finishes (finish_tree_rename(), finish_skeleton_rename()), where 0.56 could commit a version that reads wrong. Off a pool
+	nothing is looked at.
 
 	new_path must not be there: FileExistsError otherwise, with nothing changed. Any other OSError, or a VersionLookError for a look at new_path
-	that fails (spec 7), also leaves the versions as they were, up to the first rename; from there it is a cut, and so is a JobFailure from a flush. Staging is made first,
+	that fails (spec 7), also leaves the versions as they were, up to the first rename; from there it is a cut, and so is a JobFailure from a flush
+	or a look. Staging is made first,
 	the second witness: off a pool a vault whose database is lost reads as design R by it with a change list showing (layout_refusal()).
 	manifest, the tree's rows, is what the writer sums a removed folder's size from. pooled, when given, is whether the vault is on a pool, which the batch has asked already.
 	'''
@@ -16837,9 +16866,15 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 			os.rename(new_path, skeleton)
 		writer.flush()
 		os.rename(newest_path, new_path)
+		if pooled and part_left(newest_path):
+			raise JobFailure(f'a disk of the pool left part of {newest_path} behind when it was renamed to {new_path} (a disk read-only by its mode '
+				"where the pool gives no modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename")
 		writer.flush()
 		os.rename(skeleton, newest_path)
 		os.utime(newest_path, ns=times, follow_symlinks=False)
+		if pooled and part_left(skeleton):
+			raise JobFailure(f'a disk of the pool left part of the skeleton of {newest_path} in staging when it was renamed in (a disk read-only by its '
+				"mode where the pool gives no modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename")
 		writer.flush()
 	return writer
 
