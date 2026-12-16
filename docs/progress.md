@@ -231,8 +231,9 @@ against Task 4's against a variant that makes the private folder before the copi
 foreground checkpoints 3 / 4 / 3 (every batch of every run), KiB written 289.3 / 310.8 / 291.6, the list's own fsyncs 0.74 / 3.09 /
 1.39 ms a commit (the new folder fsync 1.46 ms in Task 4 and 0.86 ms in the variant at the median); on a two-disk mergerfs pool,
 checkpoints over both disks 15.0 / 16.5 / 15.8 (the variant saves the one where the private folder lands on one disk, 6 commits of 10),
-and the mount-table and branch-list reads add about 0.4 ms a commit. A batch that places no copy runs no copies' flush, so the variant
-costs there as Task 4 does (reasoned, not measured). Round 0.55.5's live figures for comparison: 455 KiB and 5 checkpoints a one-file
+and the mount-table and branch-list reads add about 0.4 ms a commit. Off a pool, a batch that places no copy and is no roll-forward
+runs no copies' flush (on a pool every handed-over batch flushes, as does a roll-forward), so there the variant is expected to cost as
+Task 4 as first built did, one checkpoint more (reasoned, not measured; Task 19 step 17 measures it). Round 0.55.5's live figures for comparison: 455 KiB and 5 checkpoints a one-file
 batch (418 KiB and 3 after its change). Chief's decision on that cost (Wed 2026-12-16 06:48 PST, not the user's words): the
 variant is built into Task 4 in one small fix round, as one checkpoint more a batch is not small after 0.55.5 took two out; Task 19 step
 17 re-measures it on a batch with a copy and on one that places no copy (the latter measured, not reasoned, and listed in the Calls to
