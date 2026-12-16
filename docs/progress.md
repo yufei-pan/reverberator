@@ -251,7 +251,12 @@ placement's walk and before the stop refuses; a test of a database put back olde
 final review. Its VM step (2026-12-16) held Q105 (a)'s condition: the pool-cut sweep's lost-manifest shape 0 wrong on the branch, the
 root-only tests and the crash and power-loss files (113) pass. "A manifest lost after a cut, on a pool" corrected for the placement
 (chief's decision on Call 13). For chief to see: the stop and the look's refusal are new texts where 0.56 logged and went on (the
-plan's Calls to confirm 26). Next: Task 7. Q75, Q77 and Q80 decided by chief (2026-12-13:
+plan's Calls to confirm 26). Task 7 (the job vault's wait on a pool reads the pool's action policies, Q104 (a): it holds unless every one
+is all or epall) done (20ab8fa..b0c6f47, 2026-12-16): reviewed, fixed once (a list mixing erofs with all or epall gets its own wait reason;
+a real-pool test step that could not fail), re-reviewed: approved, wording deferred to the final review. Its VM step (2026-12-16) held
+Q104 (a)'s condition: a pool mounted with mergerfs's own settings does not wait; the wait's VM tests pass; the policy read costs about 31
+µs (median) a wait poll, on a pool only. Q50's approved entry gained Q94 (a)'s sentence (chief's decision), corrected to the code; the
+deferred entry on a rename policy that picks one disk closed as fixed. Next: Task 8. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
