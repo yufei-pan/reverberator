@@ -256,7 +256,16 @@ is all or epall) done (20ab8fa..b0c6f47, 2026-12-16): reviewed, fixed once (a li
 a real-pool test step that could not fail), re-reviewed: approved, wording deferred to the final review. Its VM step (2026-12-16) held
 Q104 (a)'s condition: a pool mounted with mergerfs's own settings does not wait; the wait's VM tests pass; the policy read costs about 31
 µs (median) a wait poll, on a pool only. Q50's approved entry gained Q94 (a)'s sentence (chief's decision), corrected to the code; the
-deferred entry on a rename policy that picks one disk closed as fixed. Next: Task 8. Q75, Q77 and Q80 decided by chief (2026-12-13:
+deferred entry on a rename policy that picks one disk closed as fixed. Task 8 (history and restore warn, and exit 1, while a backup cut
+part way that the daemon's next scan finishes stands, spec §7) done (9c4e806..fe3ed0e, 2026-12-16): reviewed, fixed three times (a kept
+link whose tree is committed is no cut; a restore of a path the batch it waited for backed up restores it; a deadlock that fix brought,
+closed; the main session's ruling after the second round, the step back: the check reads staging and the vault database only beside a
+version folder with no change list, so a look that could not look is told only where a cut can stand, and the commands are silent as
+0.56 elsewhere; a batch lets go of the restore lock first, so a restore says it waits once), re-reviewed: approved, wording deferred to
+the final review. For chief to see: the approved entry "A disk already out of a pool's list when the daemon first looks is not seen"
+corrected (history and restore now warn and exit 1 in its first case); a database that cannot be read beside such a folder warns,
+exits 1 and holds a folder restore (0.56's commands were silent); a restore of a path no version shows waits for a running batch before
+it answers. Next: Task 9. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
@@ -391,6 +400,13 @@ stay flat; the busiest disk stops writing within minutes of a batch's commit (no
 batches' own bytes a day (reading D's 13.1 GiB less its 4.5 GiB of GC); the other three take 0.1 to 0.3 GiB a day; dirty
 segments grow and free segments shrink by what partly emptied sections hold, with no foreground GC until free sections
 run low (months on disks 6% to 31% full). The row closes with that reading.
+Reading E, 2026-12-16 13:39 PST, the 24 hours after the change: each of the four vault disks mounts with `background_gc=off,nogc_merge`
+and has no GC thread; no f2fs kernel line and no daemon ERROR since (two watcher WARNINGs of a source gone). Two disks' background GC
+counters moved a little from the reading taken at the change (2 and 1 calls, 29 and 14 MiB moved), not attributed (with no GC thread
+since, likely in the seconds before each disk's remount); the other two not at all. Writes: the busiest job's vault disk took 0.73 GiB
+from just after the restart's first batch to the reading, with one small batch of that job in it (13:37:54, committed in 7 s), and wrote
+nothing in the minutes after it (no tail); the other three took 0.12, 0.37 and 1.91 GiB. The day held no large batch of the busiest job,
+so the closing reading waits for one: that disk's writes in the hours after it and over the day after.
 Behind it: the goal (light), the spec's targets, and the user's words 2026-11-04, "ok, let me know the write numbers
 when it's done", with their pick 2026-11-06, "Accept them (Recommended)", on two rehearsal numbers over the plan's lines.
 
