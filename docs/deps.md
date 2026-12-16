@@ -281,7 +281,9 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
   `.zst` only on Python 3.14 and later (`compression.zstd`): before it tsvz logs that it cannot open the file with zstd
   and reads its compressed bytes as they are.
 - `appendLinesTabularFile()` for each version's change list (`.modified_contents.nsv`, `prepare_change_list()`) and the
-  journal (`--journal`), and `appendTabularFile()` for one journal row.
+  journal (`--journal`), and `appendTabularFile()` for one journal row. The change list is appended in its private folder under
+  `CHANGE_LIST_TEMP_NAME` (`writing.modified_contents.nsv`), which keeps the list's extension for the separator's sake, with
+  `strict=True`, then fsynced and renamed to its name (round 0.56.1); the journal's calls keep `strict=False`.
 
 **Quirks and pitfalls.**
 - The separator comes from the file's name: NUL for `.nsv`, comma for `.csv`, a pipe for `.psv`, else a tab. In a cell,
@@ -295,8 +297,11 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
   line with the same first cell replaces an earlier one, and a line with a name and no other cell drops that name (the
   daemon warns of a job name on more than one line, naming the line it uses, `repeated_job_names()`).
 - With `strict=False`, a file it cannot create is logged at error level and the append returns without writing or
-  raising: the change list's flush that follows (`fsync_path()` in `prepare_change_list()`) then fails, so no version
-  commits without its list, while a journal row is lost with that line.
+  raising, and so is a header whose write fails after the open (a full disk), which leaves a 0-byte file that a flush
+  (`fsync_path()`) passes: a flush that follows fails only where the open itself failed. The journal's calls keep
+  `strict=False`, and a journal row is lost with that line; the change list's `strict=True` raises `FileNotFoundError`
+  in both cases (verified in tsvz 3.39: its header check then reads the fresh file's own header, which matches), and
+  `prepare_change_list()` discards its private folder for it, so no version commits without its list or with a 0-byte one.
 - tsvz 3.39 declares PyPI's `argparse` (1.4.0, a backport from 2015) as a dependency (multiCMD 1.51 did too; 1.80 declares
   none): harmless while the standard library comes before site-packages on `sys.path`, as in a normal install; a
   `PYTHONPATH` that puts site-packages first loads the backport in place of the standard library's.

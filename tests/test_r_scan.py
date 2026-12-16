@@ -945,7 +945,7 @@ def test_a_current_version_that_is_no_link_fails_the_scan_and_is_left_as_it_is(r
 def test_the_private_list_of_an_uncommitted_attempt_goes(r_job):
 	build_base(r_job, **KEPT)
 	tree = cut_batch(r_job)
-	private = rv.prepare_change_list(rv.change_list_path(tree, 1, 1), [])
+	private = rv.prepare_change_list(rv.change_list_path(tree, 1, 1), [], pool=False)
 	assert rv.get_vault_info(r_job.job_vault).tree == tree
 	assert not os.path.lexists(os.path.dirname(private))
 
@@ -963,7 +963,7 @@ def test_the_sizes_are_the_lists(r_job):
 def test_an_r_vault_with_a_lost_manifest_keeps_its_tree(r_job, how):
 	expected = build_base(r_job, **KEPT)
 	tree = cut_batch(r_job)
-	private = rv.prepare_change_list(rv.change_list_path(tree, 1, 1), [])
+	private = rv.prepare_change_list(rv.change_list_path(tree, 1, 1), [], pool=False)
 	lose_manifest(r_job, how)
 	info = rv.get_vault_info(r_job.job_vault)
 	assert info.tree == tree
@@ -3376,6 +3376,106 @@ def test_t_cs_empty_file_under_0_56s_zero_name_keeps_the_version(r_job, root_rec
 	finally:
 		manifest.close()
 	assert list_of(r_job, 1) != old
+	assert check_vault(vault, expected, set()) == []
+
+
+@pytest.mark.parametrize('link', ['names_it', 'removed'])
+def test_a_list_in_a_private_folder_of_0_56s_prefix_counts_for_none_in_t_c(r_job, root_records, link):
+	# FAILS: [each] the base names that list in T-C (i) ('its change list is in a private folder: move ...'), as Task 2 counted the lists of
+	# every private folder. 0.56 wrote a list at its own name in its private folder, so a folder it left from a kill inside that write (0.56's
+	# prefix alone, with no mark) can hold part of a list there: from this task on such a list counts for none in T-C, the folder reading by
+	# (ii) to (iv) as if no list showed (spec 1.1, T-C (i), the main session's call of 2026-12-15). V3's commit cut at place_change_list(),
+	# its private folder renamed to a name 0.56's mkdtemp() could give, the database emptied: [names_it] current_version names V3: T-C (ii);
+	# [removed] T-C (iv) with its versions-before clause; nothing changed, the list left where it is
+	vault = r_job.job_vault
+	_, name = cut_third_batch(r_job)
+	[private] = privates(r_job)
+	old = rv.CHANGE_LIST_FOLDER_PREFIX + 'k2p_9x7q'
+	os.rename(os.path.join(vault, private), os.path.join(vault, old))
+	v3 = os.path.basename(folder_of(r_job, 3))
+	empty_manifest(r_job)
+	if link == 'removed':
+		os.remove(os.path.join(vault, 'current_version'))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	refused_once_over_its_open(r_job, not_vouched(vault, v3, False, link_names_it=link == 'names_it', tree=True))
+	assert os.listdir(os.path.join(vault, old)) == [name]
+
+
+def cut_in_its_lists_write(job, first=False):
+	"""
+	A backup killed inside its change list's write (commit_hooks(kill_at='writing'): a header and the first row written, under the name the
+	write gives; a first backup's list holds no row), with no clean up, as a SIGKILL runs none: a first backup (first), else V3 after V0 to V2
+	(cut_third_batch()'s versions, V3 changing a/x.txt). What each version holds, the cut one's too (the monitored tree, unchanged since).
+	"""
+	from tests.test_vault_scan import Killed, commit_hooks
+	if first:
+		seed_monitor(job, {'a/x.txt': 'x0', 'b/y.txt': 'y0', 'c.txt': 'c0'})
+		expected = {0: snapshot_tree(job.monitor)}
+	else:
+		expected = two_versions(job)
+		put_text(job.monitor, 'b/y.txt', 'changed in 2')
+		expected[2] = snapshot_tree(job.monitor)
+		run_backup(job, OrderedDict([event_entry(job, 'b/y.txt', 'modify')]))
+		put_text(job.monitor, 'a/x.txt', 'changed in 3')
+		expected[3] = snapshot_tree(job.monitor)
+	with pytest.MonkeyPatch.context() as patched:
+		commit_hooks(patched, kill_at='writing')
+		patched.setattr(rv, 'discard_change_list', lambda list_path: None)
+		with pytest.raises(Killed):
+			if first:
+				run_backup(job)
+			else:
+				backup_events(job, [(False, 'modify', 'a/x.txt', None)], **KEPT)
+	return expected
+
+
+@pytest.mark.parametrize('database', ['names_the_version', 'names_the_newest_listed', 'removed', 'emptied', 'first_backup'])
+def test_a_private_folder_holding_only_the_temporary_name_is_never_read_as_a_list(r_job, root_records, capsys, database):
+	# pin: [each] passes on the base (run there with CHANGE_LIST_TEMP_NAME's value written out, as the name is this task's): no look takes the
+	# temporary name for a list (change_list_names() asks for a version folder's name, then --); it guards Task 5's placement, which runs it
+	# again (spec 1, test 10 (iv)). [names_the_version] V3 committed by the database and cut at place_change_list(), its folder showing, its
+	# rows whole under the temporary name alone in its private folder (a filesystem that cannot fsync, after a power cut: the rename lost):
+	# T-A (Task 1's text), naming no private list, nothing changed. [names_the_newest_listed] V3's batch killed inside its list's write
+	# (cut_in_its_lists_write(): a header and its first row, under the temporary name from this task on, pin 1), the database naming V2: the private
+	# folder removed by the scan, the tree rolled forward, exact. [removed], [emptied] the same over a lost or emptied database
+	# (empty_manifest()), current_version naming V2, the version before. [first_backup] a first backup so killed: V0 removed, the private
+	# folder too, and V0 backed up again, exact
+	vault = r_job.job_vault
+	if database == 'names_the_version':
+		_, name = cut_third_batch(r_job)
+		[private] = privates(r_job)
+		os.rename(os.path.join(vault, private, name), os.path.join(vault, private, rv.CHANGE_LIST_TEMP_NAME))
+		rv.VAULTS_WITH_VERSIONS.clear()
+		refused_once_over_its_open(r_job, not_at_its_name(vault, os.path.basename(folder_of(r_job, 3)), name, False))
+		assert os.listdir(os.path.join(vault, private)) == [rv.CHANGE_LIST_TEMP_NAME]
+		return
+	first = database == 'first_backup'
+	expected = cut_in_its_lists_write(r_job, first)
+	[private] = privates(r_job)
+	[written] = os.listdir(os.path.join(vault, private))
+	# a header and the first row (a first backup's list holds none)
+	assert len(list(rv.iter_change_list(os.path.join(vault, private, written)))) == (0 if first else 1)
+	if not first:
+		v2 = os.path.basename(folder_of(r_job, 2))
+		assert os.readlink(os.path.join(vault, 'current_version')) == v2 and recorded_version_of(r_job) == v2
+	if database == 'removed':
+		lose_manifest(r_job)
+	elif database == 'emptied':
+		empty_manifest(r_job)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	capsys.readouterr()
+	info = rv.get_vault_info(vault)
+	assert privates(r_job) == [] and f'Removing unfinished change list: {os.path.join(vault, private)}' in capsys.readouterr().out
+	if first:
+		assert info.vault_info_dict == {} and info.tree is None and not [entry for entry in os.listdir(vault) if rv.is_version_folder_name(entry)]
+		run_backup(r_job)
+		assert check_vault(vault, expected, set()) == []
+		return
+	assert info.tree == folder_of(r_job, 3) and list(info.vault_info_dict) == [0, 1, 2]
+	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, vaultInfo=info,
+		matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
+	manifest.close()
+	assert committed is True
 	assert check_vault(vault, expected, set()) == []
 
 

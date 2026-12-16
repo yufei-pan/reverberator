@@ -790,7 +790,6 @@ def test_a_placement_with_a_left_disks_mount_that_cannot_be_read_warns_the_pools
 	assert rv.pool_problem(r_job.job_vault) is None
 	fake_pool.leave(r_job.vault, b)
 	on = {branch: os.path.join(branch, r_job.job_name) for branch in (a, b, c)}
-	folders = recording_folder_fsyncs(monkeypatch)
 	real, reached = rv.mount_id_at, []
 	def mount_id_at(table, path):
 		if path == b and sys._getframe(1).f_code is rv.fsync_vault_folder.__code__:
@@ -799,7 +798,9 @@ def test_a_placement_with_a_left_disks_mount_that_cannot_be_read_warns_the_pools
 		return real(table, path)
 	monkeypatch.setattr(rv, 'mount_id_at', mount_id_at)
 	content = os.path.join(r_job.job_vault, 'V0--x.nsv')
-	prepared = rv.prepare_change_list(content, [])
+	prepared = rv.prepare_change_list(content, [], pool=False)
+	# the placement's folder flushes alone: the private folder's own flush, in prepare_change_list(), comes before
+	folders = recording_folder_fsyncs(monkeypatch)
 	capsys.readouterr()
 	rv.place_change_list(content, prepared)
 	out = capsys.readouterr().out
