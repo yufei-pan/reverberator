@@ -766,10 +766,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a vault goes back on a pool.
 - **Approved:** 2026-11-06, "Accept (Recommended)"; widened to the cut copy kept over a lost database on a pool:
   chief's decision, 2026-11-15, on the user's words "Support pools with a limitation" (2026-11-04). The off-pool sentence
-  corrected to round 0.56.1's code (off a pool the start goes on only where `current_version` names the version before the cut
-  tree): chief's decision, 2026-12-15 (spec Call 13), reversed by "show me the three corrected limitation entries before they
-  merge". The pool clause (from round 0.56.1 as off a pool), the link read on each disk: chief's decision, 2026-12-15 (Q106 (a)),
-  reversed by "do not read current_version on a pool".
+  corrected to round 0.56.1's code (off a pool the start goes on over a lost database only where `current_version` names the version
+  before the cut tree): chief's decision, 2026-12-15 (spec Call 13), reversed by "show me the three corrected limitation entries before
+  they merge". The pool clause (from round 0.56.1 as off a pool), the link read on each disk: chief's decision, 2026-12-15 (Q106 (a);
+  its condition, VM test 1, held in the test VM on 2026-12-16), reversed by "do not read current_version on a pool".
 
 ### A monitored tree on a pool: a clone's folder time comes with no event
 

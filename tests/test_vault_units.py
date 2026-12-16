@@ -3440,7 +3440,8 @@ def test_on_a_pool_the_staged_links_wait_for_every_disk(r_job, fake_pool, monkey
 	# before the first is written fails the scan), the tree's d (not due: the tree holds nothing there; the put-back's first check of the tree
 	# fails it, put_back_recorded()), a folder above rel in the version before, p (not due: its parent is no real folder; the same check), or
 	# all of the tree, whose only top-level entry is d, the disk going once the scan's whole read is done, before the orphan is judged (the tree
-	# is empty, so it reads as a skeleton: nothing is put back, and the check before the skeleton's removal fails the scan). Once the disk is
+	# is empty, so it reads as a skeleton: nothing is put back, and the check after the orphan rule's per-disk read of current_version, from
+	# round 0.56.1 [Q106] (a), fails the scan before the folder is judged; the check before the skeleton's removal would fail it later). Once the disk is
 	# back the next scan gives the link back. Fails, the link gone with staging (a later check of the scan raises PoolNotReady): on 102cf04 in
 	# every case, on 70c1661 in all but the control, on 228d584 in the skeleton case
 	skeleton = hidden.startswith('all of the tree')

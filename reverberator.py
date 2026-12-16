@@ -8984,9 +8984,10 @@ def current_version_on_disks(job_vault:str) -> 'str | None':
 	link is swapped in only after a commit point, so it is the newest swap's, where a disk out of the pool's list at a swap kept the old one,
 	which the pool shows once that disk is listed again ahead (vmprobe2). A text with no version number counts only where no disk holds one
 	that has: then it vouches for nothing, as off a pool. None where no disk holds a link. A disk whose entry there is no link raises
-	no_link_error() of its path at once; any other failed read raises VaultScanError naming the path it failed on, once every disk was tried,
-	as it is no evidence of an absence. One readlink per listed disk, made by the orphan rule on a pool alone (read_job_vault_r()), whose guard
-	is asked after it: a disk out of the list meanwhile is not read.
+	no_link_error() of its path at once; any other failed read of a disk's link raises VaultScanError naming the path it failed on, once every
+	disk was tried, as it is no evidence of an absence; so does a mount table or a branch list of the pool that cannot be read, which
+	vault_disks() reads before any disk, the error naming that file (or this link's path where it names none). One readlink per listed disk,
+	made by the orphan rule on a pool alone (read_job_vault_r()), whose guard is asked after it: a disk out of the list meanwhile is not read.
 	'''
 	names = []
 	def read(folder):
@@ -9020,9 +9021,13 @@ def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'st
 	on a pool too; without it (Q106 (c)'s reading, where the link cannot be relied on) the database alone vouches for a tree or a skeleton, and
 	nothing for a lone V0. Anything else is refused with T-C (folder_not_vouched()), as a version whose list is lost and a backup cut off can
 	look alike.
-	One state it finishes wrongly off a pool, which the spec names (What stays, with Q105; the sweep's third shape): a commit cut after its commit
-	point and before current_version's swap, the database then lost. The link still names the version before, which vouches, so the tree, a
-	committed version, is rolled forward as a cut batch's from the monitored tree as it is now (what changed there since reads wrong in it).
+	States it finishes wrongly, on a pool as off one, which the spec names (What stays: Q105's four states and the two it rules Not an issue,
+	six of the sweep's 54; its paragraph "Why the link may vouch" gives the reason): a commit cut after its commit point and before
+	current_version's swap, the database then lost: the link still names the version before, which vouches, so the tree, a committed
+	version, is rolled forward as a cut batch's from the monitored tree as it is now (what changed there since reads wrong in it); a first
+	backup's V0 cut so, before its swap, over an emptied database, which is removed and made again; and a committed lone V0 whose list is lost
+	(or V0 with no list beside a named V1 that is gone), the database emptied and the link removed by hand, which is removed as a first
+	backup's cut. The link vouches as the commit's own record, and a person's removal of it is not one.
 
 	Examples:
 		>>> V2, V3 = 'V2--2021-01-02_00-00-00_-0800', 'V3--2021-01-03_00-00-00_-0800'
