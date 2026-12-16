@@ -265,7 +265,15 @@ version folder with no change list, so a look that could not look is told only w
 the final review. For chief to see: the approved entry "A disk already out of a pool's list when the daemon first looks is not seen"
 corrected (history and restore now warn and exit 1 in its first case); a database that cannot be read beside such a folder warns,
 exits 1 and holds a folder restore (0.56's commands were silent); a restore of a path no version shows waits for a running batch before
-it answers. Next: Task 9. Q75, Q77 and Q80 decided by chief (2026-12-13:
+it answers. Task 9 (a monitored time compared with a vault time at the vault's unit, 100 ns where the batch's mount table types the
+vault ntfs3 or fuseblk, so an NTFS vault makes no version at a full comparison that finds nothing; ntfs-3g without `permissions` a known
+limitation, README line 75 naming `-o permissions`; spec §2, Q96 (a), Q97 (a)) done (831d560..e7c1a56, 2026-12-16): reviewed, fixed
+twice (docs, docstrings and tests; a test of the unit at a scan), re-read: approved but wording, deferred to the final review; its VM
+tests run in Task 19. The review found ntfs3 lists its own attributes ($LXUID and the like, measured in round 0.56's VM gate), which the
+daemon compares as the entry's own, so on ntfs3 the fix is partial (moves copied, attribute-only versions where an attribute compare
+runs): the main session's ruling, deferred to the round after 0.56.1 with its entry and a VM probe first; whole on ntfs-3g with
+`permissions`. For chief to see: that deferral; the approved Q96 entry rewritten to say so (and an attrib event's touch, the pool case,
+fuseblk without a subtype); the Q76 entry's clause for a time a mount keeps to its own unit; Q109 below. Next: Task 10. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".

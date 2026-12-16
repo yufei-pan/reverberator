@@ -2411,10 +2411,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   on that copy (the new time is found there; an NTFS copy takes the cut one; reasoned from the code, not run). So too on any
   other vault whose mount shows as fuseblk (the type a FUSE mount from a block device shows when it sets no subtype, reasoned,
   not run; one that sets a subtype may show otherwise, from memory of the kernel, not checked; only ntfs-3g was measured). A
-  file whose time is before 1970 and not a whole second is a case open (Q109, docs/progress.md): ntfs3's cut there is a floor
-  by reasoning, not measured, and ntfs-3g, by reading its source (not run), reads such a time back toward zero, to the second,
-  so each full comparison would copy the file again, a version each, as round 0.56 did (the test VM's run of this round records
-  both). A filesystem typed other than ntfs3 or fuseblk that keeps coarser times is not recognised (not measured, and none is
+  filesystem typed other than ntfs3 or fuseblk that keeps coarser times is not recognised (not measured, and none is
   named here): every full comparison would still make a version that changes nothing there. An ntfs-3g mount made straight on an image file shows as `fuse` (its type run in
   the test VM) and is not recognised either, as in the name entries above: by the code every full comparison there makes a
   version holding every file as modified, as round 0.56 did on every NTFS vault (that result is not run).
