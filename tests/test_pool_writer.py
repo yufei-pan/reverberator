@@ -1371,6 +1371,22 @@ def make_read_only(pool, branch, how, read_only=True):
 		set_branch_mode(pool, branch, 'RO' if read_only else 'RW')
 
 
+def commands_read(job, capsys, rel, version=None):
+	'''
+	history of rel, then a restore of it (from version; with none, as for a path no version shows) into a new folder beside the job, as an
+	operator runs them, with the job's rule: (history's (exit code, stdout, stderr), the restore's, the folder restored into).
+	'''
+	write_rule(job)
+	def run(*argv):
+		capsys.readouterr()
+		code = rv.run_command([*argv, '--rule', job.rule_path])
+		captured = capsys.readouterr()
+		return code, captured.out, captured.err
+	path = os.path.join(job.monitor, rel)
+	out = tempfile.mkdtemp(prefix='restored-', dir=job.root)
+	return run('history', path), run('restore', path, out, *(() if version is None else ('--version', str(version)))), out
+
+
 def read_only_reason(job, branch):
 	"""The job vault's wait's reason while branch, holding part of the job vault, is read-only (spec §12's text)."""
 	branch = os.path.realpath(branch)
@@ -1417,7 +1433,7 @@ def test_a_read_only_disk_makes_the_job_wait_and_commits_right_once_writable(how
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('at', ['tree', 'skeleton'], ids=['after_the_tree_rename', 'after_the_skeleton_rename'])
-def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_attempt(at, monkeypatch):
+def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_attempt(at, monkeypatch, capsys):
 	# FAILS: on 0.55.9 (68ffb80), which never asks whether a disk is read-only, and for two different lines (the VM gate's run of Task 24, step 3):
 	# 'tree': the attempt commits (pytest.raises(PoolNotReady): DID NOT RAISE); 'skeleton': it fails at the rename wrapper below, whose real
 	# os.rename meets EROFS on b, read-only by then, at the next rename (the unfold of d0 into staging, which unfold() wraps in a JobFailure
@@ -1427,8 +1443,16 @@ def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_at
 	# flush's), then RW again: the next attempt's scan finishes the hand-over and its batch commits, 0 wrong lines.
 	# The flush is the daemon's own, put back here: conftest stands in for sync_vault_filesystems() in every test, and that stand-in never looks
 	# at the pool, so with it the PoolNotReady came from the guard's poll in pre_record(), after the skeleton's rename, and V0's name stood on one
-	# disk or both (the VM gate: 'tree' failed at the count of versions, 1 and not 0). The syncfs binding stays conftest's stand-in
+	# disk or both (the VM gate: 'tree' failed at the count of versions, 1 and not 0). The syncfs binding stays conftest's stand-in.
+	# Round 0.56.1 (spec section 7): with b writable again, before the next scan, history and a restore of the changed file. 'tree': V0's name
+	# is not there, skel-V0 in staging, V1 with no change list, so no version shows the file: each warns of the cut hand-over, history exits 1
+	# and the restore 2 (never backed up); FAILS on 0.56 (round 0.56's Task 24, P3c: no warning). 'skeleton': V0 stands as the skeleton's
+	# forward links into V1, which holds its tree, and no skeleton is left in staging: nothing reads short, no warning, exit 0 (pin; the spec's
+	# VM line has this case warn too, which the code does not: the hand-over's renames both reached every disk before the hook, and the attempt
+	# failed at the flush after them). The ground truth has no line for either (V0's name not there for 'tree': not compared). After the next
+	# attempt's commit: no warning, exit 0, V1's copy restored
 	monkeypatch.setattr(rv, 'sync_vault_filesystems', REAL_SYNC_VAULT_FILESYSTEMS)
+	from tests.test_history import cut_warning, handed_over
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
 		expected, changed = read_only_shape(job, pool)
@@ -1461,11 +1485,23 @@ def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_at
 				assert [name for name in os.listdir(staging) if name.startswith(rv.SKELETON_PREFIX)]
 		finally:
 			set_branch_mode(pool, b, 'RW')
+		path = os.path.join(job.monitor, changed)
+		history, restored, _ = commands_read(job, capsys, changed, None if at == 'tree' else 0)
+		if at == 'tree':
+			warning = cut_warning(job, handed_over(0))
+			assert history == (rv.EXIT_COMMAND_FAILED, f'job {job.job_name}, vault {job.job_vault}\n{path} was never backed up\n', warning)
+			assert restored == (rv.EXIT_USAGE, '', f'{warning}{path} was never backed up\n')
+		else:
+			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
 		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
 			matched_since=time.time_ns(), **OPTIONS)
 		manifest.close()
 		assert committed is True and len(committed_versions(job)) == 2
 		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		history, restored, out = commands_read(job, capsys, changed, 1)
+		assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
+		with open(os.path.join(out, os.path.basename(changed))) as f:
+			assert f.read() == past_inline('changed')
 
 
 @pytest.mark.privileged
@@ -1521,7 +1557,7 @@ def parts_on_disks(pool, job, path):
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('at', ['record', 'move', 'prune'], ids=['before_a_records_folder_rename', 'before_a_folder_move', 'before_the_prunes_rename'])
-def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
+def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys):
 	# FAILS: on 0.55.9 (68ffb80), which looks at nothing after a folder rename, the attempt goes on and commits (the test's assertion "the
 	# attempt committed"), silently: the version before short of the part the record's rename left in staging, which the next scan removes
 	# ('record'); part of V0 left under its name with its change list removed ('prune'). Not 'move' as far as "the attempt committed": there
@@ -1539,7 +1575,16 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 	# The attempt fails with a JobFailure (the look's; or the error of the link's rename back, raised in its place, where the link sat on the
 	# disk set RO: the put-backs give it back at the next scan). The mode back to RW, the next attempt commits, and check_vault() and
 	# wrong_lists() give no line. pfrd places each part: where the folder had a part on one disk only (about 1 in 128 for 8 entries, were each
-	# placed by a coin: 2 x (1/2)^8, not measured) the test says so and fails; run it again
+	# placed by a coin: 2 x (1/2)^8, not measured) the test says so and fails; run it again.
+	# Round 0.56.1 (spec section 7): with the disk writable again, before the next scan, history and a restore of the changed file (for 'move',
+	# of a file of the moved folder at its old path, from V0). 'record', where the link's rename back failed: the link stays in staging and V0
+	# shows nothing at the folder, nor the changed file: each warns of the cut record naming the folder, history exits 1 and the restore 2
+	# (never backed up); FAILS on 0.56 (round 0.56's Task 24, P3c: no warning); the ground truth's lines are exactly V0's entries at and
+	# below the folder, taken out once looked at, and the scan runs apart from the next batch, so the batch around it does not read V0's
+	# folder given back as a change. 'record' where the look failed it (the link put back) and 'move' (the move's source recorded into V0 by
+	# hard links before the rename; reasoned): no warning, exit 0, every read whole (pin). Not 'prune', whose cut is deferred. After the next
+	# attempt's commit: no warning, exit 0
+	from tests.test_history import cut_warning, recorded_in
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
 		expected, changed = read_only_shape(job, pool)
@@ -1552,6 +1597,7 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 			options['keep_n_versions'] = 2
 		oldest, previous = committed_versions(job)[0], committed_versions(job)[-1]
 		staging = os.path.abspath(rv.staging_path(job.job_vault))
+		before = read_view(job.job_vault, os.path.basename(previous))
 		if at == 'move':
 			# the folder moved is one with a part on each disk, as the look needs (pfrd places each file: one of d0 to d2 may sit on one disk
 			# alone)
@@ -1605,11 +1651,32 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch):
 		if failure.reason.startswith('recording '):
 			# record()'s wrapper names any error of the rename back: this one is the read-only disk's
 			assert 'Read-only file system' in failure.reason, failure.reason
+		if at == 'record' and failure.reason.startswith('recording '):
+			path = os.path.join(job.monitor, changed)
+			warning = cut_warning(job, recorded_in(folder, 0))
+			history, restored, _ = commands_read(job, capsys, changed)
+			assert history == (rv.EXIT_COMMAND_FAILED, f'job {job.job_name}, vault {job.job_vault}\n{path} was never backed up\n', warning)
+			assert restored == (rv.EXIT_USAGE, '', f'{warning}{path} was never backed up\n')
+			name = os.path.basename(previous)
+			lost = [line for line in view_truth.WRONG if line.startswith(f'{name}:')]
+			named = {line.split(': read ', 1)[0] for line in lost}
+			assert not view_truth.ENABLED or named == {f'{name}:{rel!r}' for rel in before if rel == folder or rel.startswith(folder + '/')}, lost
+			view_truth.WRONG[:] = [line for line in view_truth.WRONG if line not in lost]
+		elif at in ('record', 'move'):
+			rel = changed if at == 'record' else os.path.join(folder, sorted(os.listdir(os.path.join(job.monitor, 'e')))[0])
+			history, restored, _ = commands_read(job, capsys, rel, 0)
+			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
+		if at == 'record':
+			# the next attempt's scan, apart from its batch: it puts V0's link back, which the ground truth around a batch would read as a change
+			rv.get_vault_info(job.job_vault)
 		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
 			matched_since=time.time_ns(), **options)
 		manifest.close()
 		assert committed is True and len(committed_versions(job)) == 2
 		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		if at == 'record':
+			history, restored, _ = commands_read(job, capsys, changed, 1)
+			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
 
 
 @pytest.mark.privileged

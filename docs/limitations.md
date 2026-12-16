@@ -2341,7 +2341,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   a first failure, doubling to 1 h), and the versions read short from that failure until the next scan finishes the rename,
   as after any cut between the hand-over's renames (README, mergerfs pools). The roll-forward that scan leaves makes no
   hand-over, so it can commit the failed attempt's version where none of its own steps meets that disk (reasoned from the
-  code, not run). History and restore do not warn of such a disk. The daemon logs one INFO line, once per pool and run:
+  code, not run). History and restore do not warn of such a disk; from round 0.56.1 they warn of the hand-over or the record it
+  cut, until that scan finishes it (README, mergerfs pools). The daemon logs one INFO line, once per pool and run:
   `Pool <pool> gives no user.mergerfs.branches, so a disk of it set read-only by mode is not seen`. A disk read-only by its
   mount still makes the job wait there.
 - **Why:** such a mergerfs does not say a branch's mode, and a wait for it could never clear: it would stop every job on a
@@ -2428,20 +2429,24 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   0.56, in one NTFS group with the two entries above (the final review's R2 and F2).
 - **Revisit when:** the round after 0.56 starts, or a whole-job restore from a pool of such disks is met.
 
-### A disk read-only by its mode cuts a backup that history and restore read as short until the next scan
+### A prune cut after its rename leaves the oldest version short, with no warning, until the next attempt prunes it
 
 - **Kind:** deferred.
-- **What the operator sees:** when a disk of the vault's pool goes read-only in the middle of a backup and the attempt is cut
-  there (a folder's rename split between the disks, finished by the next scan), `history` prints nothing for the version the
-  cut backup was making, with exit 0, and `restore` says the path "was never backed up", with exit 2, from the cut until the
-  next scan finishes it: with the daemon running, one poll after the disk is writable again, else its next start (8 of 8 runs in
-  the test VM, 2026-12-14). The version is short, not wrong, and the scan finishes it; round 0.55.9 committed the same split
-  silently and for good. A kill or a power cut in the same step leaves the same window.
-- **Why:** the fix shape: `history` and `restore` list staging once, and while it holds a skeleton (`skel-*`) or a staged link
-  of the forward form they warn that the last backup was cut and is short until the next scan, and exit 1; a folder restore
-  keeps its marker, as for `vault_incomplete`. The prune's cut stays a short window on a version that is being pruned anyway. It
-  is planned for the round after 0.56 (the final review's R3).
-- **Revisit when:** the round after 0.56 starts, or a restore is found short after such a cut.
+- **What the operator sees:** on a vault on a mergerfs pool, a prune that a disk turning read-only, or a disk leaving the pool's
+  list, cuts after its rename of the oldest version into the staging folder (the rename reached one disk alone, and the look after
+  it failed the attempt) leaves that version reading short: the part the rename moved sits in staging under a once-only name, the
+  rest under the version's own, until the next attempt, after the retry delay (60 s after a first failure, doubling to 1 h), prunes the version again and
+  its scan removes that leftover. `history` and `restore` read it short meanwhile with no warning, where from round 0.56.1 they
+  warn of a hand-over, a record or a commit cut part way until the daemon's next scan finishes it (README, mergerfs pools; the
+  entry this one replaces, "A disk read-only by its mode cuts a backup that history and restore read as short until the next
+  scan", is closed by that warning). The version is one past Keep N Versions or the size limit, which the prune was removing.
+- **Why:** history and restore tell a cut by the scan's own records, and the prune's staged name (`once_only_name()`, a uuid)
+  says nothing of the version it holds, so no rule can tell it from any other leftover without reading below staging's top. The
+  planned fix: the prune's staged name carries the version's number (`<uuid>-V<k>`), and the commands warn, by a fourth rule,
+  while such a name sits in staging and V<k> shows (no daemon cost; 0.56's scan removes such a name like any leftover), with a
+  `[before_the_prunes_rename]` case of the test VM's read-only disk test. Not in round 0.56.1, which keeps its warning to the states
+  of the entry it closed, for a version already past its keep.
+- **Revisit when:** the round after 0.56.1 starts, or a restore from a version being pruned is found short.
 
 ### The pool check judges each disk by the mount at its root
 

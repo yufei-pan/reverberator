@@ -1,6 +1,8 @@
 import fcntl
 import os
 import shutil
+import sqlite3
+import sys
 import time
 from collections import OrderedDict, deque
 import pytest
@@ -1606,3 +1608,274 @@ def test_a_root_chmod_reads_as_attributes_changed_in_the_top_folders_history(job
 		code, out, err = history(tmp_path, capsys, path)
 		assert (code, err) == (0, '')
 		assert out.split('\n')[1:3] == [f'V1  {at(job, 1)}  attributes changed', f'V0  {at(job, 0)}  oldest kept copy']
+
+
+# ---- round 0.56.1 (spec section 7): history and restore warn of a backup cut part way that the daemon's next scan finishes. The states
+# are made by hand, off a pool (the d61pool probe's way), with the daemon's own hand_over() where it can make them
+
+# a time after every version a test's batches make
+NEXT = '2090-01-01_00-00-00_-0800'
+
+
+def cut_shape(job, *more):
+	'''
+	V0 of a.txt, b.txt and q/f (and of more, {rel: text}), then V1 of b.txt changed and q/f deleted, the rule written: V0 leads into V1 for
+	a.txt, and holds b.txt (b0) and the folder q, with f, itself. The versions.
+	'''
+	seed_monitor(job, {'a.txt': 'a', 'b.txt': 'b0', 'q/f': 'f', **dict(more)})
+	run_backup(job)
+	write(job, 'b.txt', 'b1')
+	os.remove(os.path.join(job.monitor, 'q', 'f'))
+	backup(job, ('b.txt', 'modify'), ('q/f', 'delete'))
+	write_rule(job)
+	return versions(job)
+
+
+def hand_over_by_hand(job, monkeypatch, cut=None):
+	'''
+	hand_over() of the newest version off a pool on its two renames (as on a filesystem with no RENAME_EXCHANGE), whole, or cut as a
+	kill cuts it: at 'tree', right after the tree's rename (the newest version's name not there, the next version holding its tree with no
+	change list, skel-<V> in staging); at 'before', right before it (skel-<V> in staging, the newest version whole, no next version). The
+	next version's path.
+	'''
+	newest = versions(job)[-1]
+	new_path = os.path.join(job.job_vault, f'V{newest.number + 1}--{NEXT}')
+	real_rename = os.rename
+	def rename(source, target, *args, **kwargs):
+		name = os.path.basename(os.fsdecode(source))
+		if (cut == 'before' and name == newest.name) or (cut == 'tree' and name.startswith(rv.SKELETON_PREFIX)):
+			raise RuntimeError('cut')
+		return real_rename(source, target, *args, **kwargs)
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(rv, 'exchanged', lambda a, b: False)
+		stand_in.setattr(os, 'rename', rename)
+		if cut is None:
+			rv.hand_over(job.job_vault, newest.path, new_path, pooled=False)
+		else:
+			with pytest.raises(RuntimeError):
+				rv.hand_over(job.job_vault, newest.path, new_path, pooled=False)
+	skeleton = os.path.join(rv.staging_path(job.job_vault), rv.SKELETON_PREFIX + newest.name)
+	assert os.path.isdir(skeleton) == (cut is not None)
+	assert (os.path.isdir(newest.path), os.path.isdir(new_path)) == {None: (True, True), 'before': (True, False), 'tree': (False, True)}[cut]
+	return new_path
+
+
+def recorded_version(job):
+	'''The version the vault database names, read as a reader reads it.'''
+	conn = sqlite3.connect(f'file:{os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)}?mode=ro', uri=True)
+	try:
+		return conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()[0]
+	finally:
+		conn.close()
+
+
+def a_commit_cut_before_its_placement(job, monkeypatch, *entries):
+	'''
+	A batch of entries cut right after its commit point, as a kill there leaves it (current_version's swap raises): the vault database names
+	the new version, whose folder stands, its change list in a private folder, not placed. The new version's folder name.
+	'''
+	before = versions(job)
+	def cut(*args, **kwargs):
+		raise RuntimeError('cut')
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(rv, 'swap_current_version', cut)
+		with pytest.raises(RuntimeError):
+			backup(job, *entries)
+	named = recorded_version(job)
+	assert versions(job) == before and rv.vault_version_number(named) == before[-1].number + 1
+	assert os.path.isdir(os.path.join(job.job_vault, named))
+	return named
+
+
+def cut_warning(job, *problems):
+	'''The command's warning line of problems.'''
+	return f'Warning: {"; ".join(problems)}: {job.job_vault} may be incomplete\n'
+
+
+def handed_over(number):
+	return f"a backup was cut while it handed over V{number}, which shows short, as do older versions where they lead into it, until the daemon's next scan finishes the hand-over"
+
+
+def recorded_in(rel, number):
+	return f"a backup was cut while it recorded {rel} in V{number}, which shows nothing there, nor do older versions that lead into it, until the daemon's next scan puts it back"
+
+
+def committed_unplaced(number):
+	return f"a backup was cut after it committed V{number}, whose change list is not in place: it does not show until the daemon's next scan places one, or says how"
+
+
+def test_history_after_a_hand_over_cut_past_its_tree_rename_warns_and_exits_1(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 0.56 exits 0 with stderr empty. A hand-over cut past its tree's rename: V1's name is not there, so no version shows a.txt (V0
+	# leads into V1 for it), which history says was never backed up, with no word of the cut. Rule (1)'s problem alone: the next version, V2,
+	# stands with no change list (rule (3) is silent, as the folder of the version the database names, V1, is not there)
+	cut_shape(job)
+	hand_over_by_hand(job, monkeypatch, cut='tree')
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
+	assert code == rv.EXIT_COMMAND_FAILED
+	assert out.split('\n')[1:] == [f'{job.monitor}/a.txt was never backed up', '']
+	assert err == cut_warning(job, handed_over(1))
+
+
+@pytest.mark.parametrize('split', ['tree', 'skeleton'])
+def test_a_split_hand_over_warns(job, tmp_path, capsys, monkeypatch, split):
+	# FAILS: 0.56 exits 0 with no warning. What a pool's disks leave when each comes back from the cut at its own checkpoint, made by hand: [tree]
+	# the tree's rename reached one disk alone, so V1's name holds b.txt and q there and V2 the rest (a.txt), skel-V1 in staging: a.txt reads
+	# never backed up; [skeleton] the skeleton's rename reached one disk alone, so V1 holds its link of a.txt and staging the rest: b.txt reads
+	# deleted in V1. V2 stands with no change list in each: rule (1)'s problem, exit 1
+	_, v1 = cut_shape(job)
+	new_path = hand_over_by_hand(job, monkeypatch, cut='tree')
+	skeleton = os.path.join(rv.staging_path(job.job_vault), rv.SKELETON_PREFIX + v1.name)
+	os.mkdir(v1.path)
+	if split == 'tree':
+		for name in ('b.txt', 'q'):
+			os.rename(os.path.join(new_path, name), os.path.join(v1.path, name))
+		rel = 'a.txt'
+	else:
+		os.rename(os.path.join(skeleton, 'a.txt'), os.path.join(v1.path, 'a.txt'))
+		rel = 'b.txt'
+	assert [version.number for version in versions(job)] == [0, 1]
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/{rel}')
+	assert code == rv.EXIT_COMMAND_FAILED and err == cut_warning(job, handed_over(1))
+	# what reads short
+	if split == 'tree':
+		assert out.split('\n')[1:] == [f'{job.monitor}/a.txt was never backed up', '']
+	else:
+		assert [line for line in out.split('\n') if line.startswith('V1 ')] == [f'V1  {at(job, 1)}  deleted']
+
+
+def listings_counted(monkeypatch):
+	'''
+	[(the path listed, whether cut_backup_problems() listed it)] of every os.listdir() and os.scandir() from here on: the stand-ins wrap the
+	functions current here. 0.56, which has no such function, lists nothing in it.
+	'''
+	listed = []
+	def inside_the_check():
+		frame = sys._getframe(2)
+		while frame is not None:
+			if frame.f_code.co_name == 'cut_backup_problems':
+				return True
+			frame = frame.f_back
+		return False
+	for name in ('listdir', 'scandir'):
+		def counting(path='.', real=getattr(os, name)):
+			listed.append((os.path.abspath(os.fsdecode(path)) if isinstance(path, (str, bytes, os.PathLike)) else path, inside_the_check()))
+			return real(path)
+		monkeypatch.setattr(os, name, counting)
+	return listed
+
+
+@pytest.mark.parametrize('case', ['skeleton_next_not_standing', 'stale_skeleton_beside_committed', 'swapped_out_link_folder_held',
+	'staging_absent', 'staging_empty', 'after_the_scan', 'named_version_folder_and_list_gone'])
+def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case):
+	# pin: no warning and exit 0 where nothing reads short, as on 0.56, which never warns of a cut. [skeleton_next_not_standing] a hand-over cut
+	# before its tree's rename: skel-V1 in staging, V1 whole, no V2 (the probe's pin). [stale_skeleton_beside_committed] skel-V1 beside the
+	# committed V2, V1 whole. [swapped_out_link_folder_held] after a whole hand-over, the record of d into V1 cut after exchange_in()'s second
+	# rename: V1 holds the folder d, and the forward link it swapped out is in staging. [staging_absent] and [staging_empty]: nothing listed in
+	# the job vault for the check (a counter of os.listdir and os.scandir, by whether cut_backup_problems() listed it, which 0.56 lacks: none
+	# there either). [after_the_scan] a hand-over cut past its tree's rename, then get_vault_info(), which renames the skeleton in.
+	# [named_version_folder_and_list_gone] the database names V2, whose folder and list were removed: the scan's refusal (T-B), no read short
+	# for a cut, rule (3) silent
+	cut_shape(job, ('d/x', 'x'))
+	staging = rv.staging_path(job.job_vault)
+	listed = None
+	if case == 'skeleton_next_not_standing':
+		hand_over_by_hand(job, monkeypatch, cut='before')
+	elif case == 'stale_skeleton_beside_committed':
+		write(job, 'a.txt', 'a2')
+		_, v1, v2 = backup(job, ('a.txt', 'modify'))
+		os.makedirs(os.path.join(staging, rv.SKELETON_PREFIX + os.path.basename(v1)))
+		os.symlink(rv.forward_text('a.txt', os.path.basename(v2)), os.path.join(staging, rv.SKELETON_PREFIX + os.path.basename(v1), 'a.txt'))
+	elif case == 'swapped_out_link_folder_held':
+		new_path = hand_over_by_hand(job, monkeypatch)
+		v1 = versions(job)[-1]
+		built = os.path.join(staging, 'b1c2d3')
+		os.mkdir(built)
+		os.symlink(rv.forward_text('d/x', os.path.basename(new_path)), os.path.join(built, 'x'))
+		os.rename(os.path.join(v1.path, 'd'), os.path.join(staging, 'a1b2c3'))
+		os.rename(built, os.path.join(v1.path, 'd'))
+		assert os.readlink(os.path.join(staging, 'a1b2c3')) == rv.forward_text('d', os.path.basename(new_path))
+	elif case in ('staging_absent', 'staging_empty'):
+		if case == 'staging_absent':
+			shutil.rmtree(staging)
+		else:
+			assert os.listdir(staging) == []
+		listed = listings_counted(monkeypatch)
+	elif case == 'after_the_scan':
+		hand_over_by_hand(job, monkeypatch, cut='tree')
+		rv.get_vault_info(job.job_vault)
+		assert not [name for name in os.listdir(staging) if name.startswith(rv.SKELETON_PREFIX)]
+	else:
+		write(job, 'a.txt', 'a2')
+		backup(job, ('a.txt', 'modify'))
+		v2 = versions(job)[-1]
+		shutil.rmtree(v2.path)
+		os.remove(v2.change_list)
+		assert recorded_version(job) == v2.name and versions(job)[-1].number == 1
+	rel = 'd/x' if case == 'swapped_out_link_folder_held' else 'a.txt'
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/{rel}')
+	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V')
+	if listed is not None:
+		# the stand-ins were reached (the command's own listings), and the check listed no job vault
+		assert listed and not [path for path, inside in listed if inside and path == os.path.abspath(job.job_vault)]
+
+
+@pytest.mark.parametrize('lock', ['held', 'taken_between_the_asks'])
+def test_history_while_a_batch_holds_the_backup_lock_does_not_warn(job, tmp_path, capsys, monkeypatch, lock):
+	# pin: a commit cut before its change list was placed (which warns with no batch: test_a_commit_cut_before_its_placement_warns), and a
+	# batch holding the job's backup lock, exclusive, as a batch does: [held] all the while (history reads, waits for nothing, as no version
+	# shows a list with no folder and no read ends missing); [taken_between_the_asks] taken right after the ask before the check (a stand-in of
+	# backup_is_running(), reached by the reads' asks too, takes it when asked from cut_backup_warning(), which 0.56 has not), so the ask after
+	# the check sees the batch. No warning, exit 0, as on 0.56, which never asks
+	cut_shape(job)
+	write(job, 'a.txt', 'a2')
+	a_commit_cut_before_its_placement(job, monkeypatch, ('a.txt', 'modify'))
+	path = rv.job_lock_path(job.job_name, 'backup', state_dir(tmp_path))
+	holder = []
+	def hold():
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+		holder.append(fd)
+		fcntl.flock(fd, fcntl.LOCK_EX)
+	asked = []
+	if lock == 'held':
+		hold()
+	else:
+		real_running = rv.backup_is_running
+		def running(job_name, state_dir=None):
+			answer = real_running(job_name, state_dir)
+			asked.append(answer)
+			if not holder and sys._getframe(1).f_code.co_name == 'cut_backup_warning':
+				hold()
+			return answer
+		monkeypatch.setattr(rv, 'backup_is_running', running)
+	try:
+		code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
+	finally:
+		for fd in holder:
+			os.close(fd)
+	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V0 ')
+	assert lock == 'held' or asked
+
+
+@needs_unreadable
+def test_staging_that_cannot_be_read_warns_and_exits_1(job, tmp_path, capsys):
+	# FAILS: 0.56 exits 0, as it reads no staging folder where the database records layout 'r' (without it, vault_reading() reads staging and
+	# refuses, exit 1). Staging chmod 000 by its owner: the warning says it cannot be read, so a backup cut part way cannot be told, exit 1,
+	# the history still shown. Then staging readable, and the database a file that is no database, the layout then read as R by staging:
+	# rule (3)'s read fails, its own line, exit 1, the history shown
+	cut_shape(job)
+	staging = rv.staging_path(job.job_vault)
+	mode = os.stat(staging).st_mode
+	os.chmod(staging, 0)
+	try:
+		code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	finally:
+		os.chmod(staging, mode)
+	assert code == rv.EXIT_COMMAND_FAILED and out.split('\n')[1].startswith('V1 ')
+	assert err == cut_warning(job, f'{staging} cannot be read: Permission denied, so a backup cut part way cannot be told')
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	with open(database, 'wb') as f:
+		f.write(b'this is no database\n' * 64)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert code == rv.EXIT_COMMAND_FAILED and out.split('\n')[1].startswith('V1 ')
+	assert err == cut_warning(job, f'{database} cannot be read: file is not a database, so a backup cut after its commit cannot be told')

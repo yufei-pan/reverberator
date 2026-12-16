@@ -1,6 +1,7 @@
 import contextlib
 import ctypes
 import errno
+import fcntl
 import io
 import os
 import re
@@ -11,10 +12,13 @@ import stat
 import sys
 import threading
 import time
+import uuid
 from collections import OrderedDict
 import pytest
 import reverberator as rv
 from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, create_job
+from tests.test_history import (a_commit_cut_before_its_placement, committed_unplaced, cut_shape, cut_warning, hand_over_by_hand, handed_over,
+	recorded_in)
 
 pytestmark = pytest.mark.unit
 
@@ -1331,8 +1335,10 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 	# FAILS: 68ffb80 prints "Note: the vault's layout cannot be read; links of either kind are followed by their text" for a database it cannot
 	# read: 2 notes for a file restore, 2 for a folder restore, 3 in place with the target moved aside, 1 for history, 2 for --accept
 	# (d60small-note). Section 19: the database a folder, so no read of it can answer; each form and history read the vault by its staging
-	# folder, exit 0 and restore right, with no note. Each command reads the layout once (a counting wrapper of read_command_layout(): final
-	# review, t35-2: the name said so and nothing counted)
+	# folder and restore right, with no note. Each command reads the layout once (a counting wrapper of read_command_layout(): final
+	# review, t35-2: the name said so and nothing counted). Since round 0.56.1 (spec section 7) each also reads the database's version key, to
+	# tell a commit's cut, which fails here too: each warns that such a cut cannot be told and exits 1, and a folder restore keeps its marker,
+	# as for a pool's problem, until --accept keeps it
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b'})
 	run_backup(job)
 	write(job, 'proj/a.txt', 'a1')
@@ -1347,24 +1353,27 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 	os.remove(database)
 	os.remove(database + '-journal')
 	os.mkdir(database)
+	# the error is SQLite's own for a folder (its words vary between its releases)
+	warned = lambda code, err: code == rv.EXIT_COMMAND_FAILED and err.startswith(f'Warning: {database} cannot be read: ') and err.endswith(
+		f', so a backup cut after its commit cannot be told: {job.job_vault} may be incomplete\n') and err.count('\n') == 1
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/a.txt', out, '--version', '0')
-	assert (code, err) == (0, '')
+	assert warned(code, err)
 	assert tree(out) == {'a.txt': 'a'}
 	read_once()
 	out = destination(tmp_path, 'folder')
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
-	assert (code, err) == (0, '')
-	assert tree(os.path.join(out, 'proj')) == {'a.txt': 'a', 'b.txt': 'b'}
+	assert warned(code, err)
+	assert marked_tree(os.path.join(out, 'proj')) == {'a.txt': 'a', 'b.txt': 'b'}
 	read_once()
 	# in place, the live a.txt moved aside
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj/a.txt', '--in-place', '--version', '0')
-	assert (code, err) == (0, '')
+	assert warned(code, err)
 	read_once()
 	held = tree(os.path.join(job.monitor, 'proj'))
 	assert held.pop('a.txt') == 'a' and held.pop('b.txt') == 'b' and list(held.values()) == ['a1']
 	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/proj/a.txt')
-	assert (code, err) == (0, '') and stdout
+	assert warned(code, err) and stdout
 	read_once()
 	# --accept keeps a restore that failed part way: V1's b.txt gone for good, which V0's forward link leads to
 	os.remove(os.path.join(version_path(job, 1), 'proj/b.txt'))
@@ -1373,7 +1382,7 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 	assert code == rv.EXIT_COMMAND_FAILED and 'Note:' not in err
 	read_once()
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0', '--accept')
-	assert (code, err) == (0, '')
+	assert warned(code, err)
 	read_once()
 	assert tree(os.path.join(out, 'proj')) == {'a.txt': 'a'}
 
@@ -1384,7 +1393,8 @@ def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, caps
 	# it ends while the lock is still held. The holder lets go once the restore has ended (the finally). The threading.Timer(30.0, ...) is
 	# the safety net of the run on 0.55.9 alone, which waits for the lock one 0.1 s try after another until the holder lets go, so that run
 	# ends with its wait line (and this test fails) instead of hanging; the restore here reads no layout and never waits (0.02 s in the
-	# container, so 30 s is far beyond it, and a restore the Timer beats is no pass)
+	# container, so 30 s is far beyond it, and a restore the Timer beats is no pass). Since round 0.56.1 (spec section 7) the restore also
+	# reads the database's version key, to tell a commit's cut, with no wait either: locked, it warns that such a cut cannot be told, exit 1
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	write(job, 'a.txt', 'a1')
@@ -1406,6 +1416,176 @@ def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, caps
 		releaser.cancel()
 		releaser.join()
 		holder.close()
-	assert (code, err) == (0, '')
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, f'{database} cannot be read: database is locked, so a backup cut after its commit cannot be told'))
 	assert while_held
 	assert tree(out) == {'a.txt': 'a'}
+
+# ---- round 0.56.1 (spec section 7): a restore warns of a backup cut part way that the daemon's next scan finishes, under its restore lock.
+# The states and texts: tests/test_history.py's section of the same name
+
+
+@pytest.mark.parametrize('what', ['through_v_n', 'held_by_v0', 'a_folder'])
+def test_restore_after_a_hand_over_cut_past_its_tree_rename_warns(job, tmp_path, capsys, monkeypatch, what):
+	# FAILS: [through_v_n] 0.56 exits 2 with "never backed up" alone: a.txt, for which V0 leads into V1, shows in no version while V1's name is
+	# not there; now the warning, then that line, exit 2, nothing written. [held_by_v0] 0.56 restores V0's own b.txt and exits 0: restored,
+	# warned, exit 1. [a_folder] 0.56 restores V0's own q whole and exits 0, no marker: restored, held as for a pool's problem (its marker
+	# kept, the target private, the summary naming the cut), exit 1
+	cut_shape(job)
+	hand_over_by_hand(job, monkeypatch, cut='tree')
+	warning = cut_warning(job, handed_over(1))
+	out = destination(tmp_path)
+	if what == 'through_v_n':
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out)
+		assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{warning}{job.monitor}/a.txt was never backed up\n')
+		assert os.listdir(out) == []
+	elif what == 'held_by_v0':
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '0')
+		assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning) and stdout.startswith('Restored 1 entr')
+		assert tree(out) == {'b.txt': 'b0'}
+	else:
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/q', out, '--version', '0')
+		assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning)
+		target = os.path.join(out, 'q')
+		assert marked_tree(target) == {'f': 'f'} and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+		assert f'The vault may be incomplete: {handed_over(1)}. So entries this run did not meet may be missing' in stdout
+
+
+def test_a_staged_forward_link_whose_rel_reads_missing_warns_naming_it(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 0.56 exits 2 with "never backed up" alone. After a whole hand-over of V1 to V2, the record of d into V1 cut between exchange_in()'s
+	# two renames: its forward link moved to staging, nothing yet in its place, so neither V1 nor V0 (which leads into V1 there) shows d. The
+	# warning names d in V1, then the line, exit 2. The scan then puts the link back (put_back_forward_links()): a restore of d/x from V1 exits 0
+	# with no warning, the staged link still there (kept while the tree V2 stands)
+	cut_shape(job, ('d/x', 'x'))
+	new_path = hand_over_by_hand(job, monkeypatch)
+	v1 = rv.list_versions(job.job_vault)[-1]
+	staged = os.path.join(rv.staging_path(job.job_vault), 'a1b2c3')
+	os.rename(os.path.join(v1.path, 'd'), staged)
+	assert os.readlink(staged) == rv.forward_text('d', os.path.basename(new_path))
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/d', out)
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{cut_warning(job, recorded_in("d", 1))}{job.monitor}/d was never backed up\n')
+	rv.get_vault_info(job.job_vault)
+	assert os.path.islink(staged)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/d/x', out, '--version', '1')
+	assert (code, err) == (0, '') and tree(out) == {'x': 'x'}
+
+
+def test_a_restore_waiting_for_a_batch_checks_under_its_lock(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 0.56 exits 0 with no warning. The restore has picked V1 when a batch takes the job's locks (a stand-in of command_restore_locks()
+	# starts it there, in a thread, the real do_backup()); the batch commits V2 and holds at current_version's swap (a stand-in) until the
+	# restore's try of the backup lock would block (a stand-in of fcntl.flock tells it), then dies there, V2's list not placed. The restore
+	# waits for the lock, saying so, takes it once the batch let go, reads the vault again, warns of the cut, restores V1's b.txt (through
+	# V2's tree), exit 1
+	cut_shape(job)
+	with open(os.path.join(job.monitor, 'a.txt'), 'w', encoding='utf-8') as f:
+		f.write('a2')
+	committed, blocked = threading.Event(), threading.Event()
+	real_flock = fcntl.flock
+	def flock(fd, operation):
+		try:
+			return real_flock(fd, operation)
+		except BlockingIOError:
+			if operation == fcntl.LOCK_SH | fcntl.LOCK_NB and committed.is_set():
+				blocked.set()
+			raise
+	monkeypatch.setattr(fcntl, 'flock', flock)
+	def swap(*args, **kwargs):
+		committed.set()
+		assert blocked.wait(30), 'the restore never waited for the lock'
+		raise RuntimeError('cut')
+	monkeypatch.setattr(rv, 'swap_current_version', swap)
+	died = []
+	def batch():
+		try:
+			rv.do_backup(OrderedDict([event_entry(job, 'a.txt', 'modify')]), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
+				only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0')
+		except BaseException as e:
+			died.append(e)
+	threads = []
+	real_locks = rv.command_restore_locks
+	@contextlib.contextmanager
+	def locks(job_name, state_dir=None):
+		threads.append(threading.Thread(target=batch, daemon=True))
+		threads[0].start()
+		assert committed.wait(30), 'the batch never reached its commit'
+		with real_locks(job_name, state_dir):
+			yield
+	monkeypatch.setattr(rv, 'command_restore_locks', locks)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '1')
+	threads[0].join(30)
+	assert not threads[0].is_alive() and [type(e) for e in died] == [RuntimeError] and blocked.is_set()
+	v2 = [name for name in os.listdir(job.job_vault) if rv.vault_version_number(name) == 2 and rv.is_version_folder_name(name)]
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, f'Waiting for reverberator to finish a backup of {job.job_name}\n{cut_warning(job, committed_unplaced(2))}')
+	assert len(v2) == 1 and tree(out) == {'b.txt': 'b1'}
+
+
+def test_a_commit_cut_before_its_placement_warns(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 0.56 exits 0 for the history of a.txt (V2, which changed it, not listed), 0 for the restore of b.txt from V1, and 2 with "never
+	# backed up" alone for c.txt, which only V2 holds. The database names V2, its folder stands, its change list waits in a private folder (a
+	# commit cut between its commit point and current_version's swap): each warns of it, exit 1, 1, and 2 after the warning
+	cut_shape(job)
+	for rel, text in (('a.txt', 'a2'), ('c.txt', 'c')):
+		with open(os.path.join(job.monitor, rel), 'w', encoding='utf-8') as f:
+			f.write(text)
+	a_commit_cut_before_its_placement(job, monkeypatch, ('a.txt', 'modify'), ('c.txt', 'create'))
+	warning = cut_warning(job, committed_unplaced(2))
+	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/a.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning)
+	assert stdout.split('\n')[1].startswith('V0 ') and not [line for line in stdout.split('\n') if line.startswith('V2 ')]
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '1')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning) and tree(out) == {'b.txt': 'b1'}
+	out = destination(tmp_path, 'c')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/c.txt', out)
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{warning}{job.monitor}/c.txt was never backed up\n')
+
+
+def test_a_restore_of_a_path_no_version_shows_checks_before_never_backed_up(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 0.56 exits 2 with "never backed up" alone. A stand-in of path_kind() runs a batch of c.txt's create, cut right after its commit
+	# point (V2 named, its list not placed), while the restore picks, after it listed V0 and V1: c.txt, which V2 alone holds, shows in neither,
+	# so the restore takes its lock, warns of the cut, and then says c.txt was never backed up, exit 2
+	cut_shape(job)
+	with open(os.path.join(job.monitor, 'c.txt'), 'w', encoding='utf-8') as f:
+		f.write('c')
+	real_kind = rv.path_kind
+	cut = []
+	def kind(*args, **kwargs):
+		if not cut:
+			cut.append(a_commit_cut_before_its_placement(job, monkeypatch, ('c.txt', 'create')))
+		return real_kind(*args, **kwargs)
+	monkeypatch.setattr(rv, 'path_kind', kind)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/c.txt', destination(tmp_path))
+	assert cut and (code, stdout) == (rv.EXIT_USAGE, '')
+	assert err == f'{cut_warning(job, committed_unplaced(2))}{job.monitor}/c.txt was never backed up\n'
+
+
+def test_a_prunes_leftover_and_a_stale_skeleton_in_staging_give_no_warning(job, tmp_path, capsys, monkeypatch):
+	# pin: the plan's Review Focus 4. In staging, what a prune cut after its rename leaves (a once-only name, 32 hex characters, holding a
+	# version's tree), a stale skel-V1 beside the committed V2, and a link at its top whose text is no forward form: history and a restore exit
+	# 0 with no warning, and nothing below staging's top is listed (a counter of os.listdir and os.scandir, wrapping the functions current at
+	# its setup, reached by the commands' own listings), as on 0.56, which reads no staging there
+	cut_shape(job)
+	with open(os.path.join(job.monitor, 'a.txt'), 'w', encoding='utf-8') as f:
+		f.write('a2')
+	run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
+	v0, v1, v2 = rv.list_versions(job.job_vault)
+	staging = rv.staging_path(job.job_vault)
+	shutil.copytree(v0.path, os.path.join(staging, uuid.uuid4().hex), symlinks=True)
+	skeleton = os.path.join(staging, rv.SKELETON_PREFIX + v1.name)
+	os.mkdir(skeleton)
+	os.symlink(rv.forward_text('a.txt', v2.name), os.path.join(skeleton, 'a.txt'))
+	os.symlink('elsewhere/a.txt', os.path.join(staging, 'a1b2c3'))
+	listed = []
+	for name in ('listdir', 'scandir'):
+		def counting(path='.', real=getattr(os, name)):
+			listed.append(os.path.abspath(os.fsdecode(path)) if isinstance(path, (str, bytes, os.PathLike)) else path)
+			return real(path)
+		monkeypatch.setattr(os, name, counting)
+	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/a.txt')
+	assert (code, err) == (0, '') and stdout.split('\n')[1].startswith('V2 ')
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '2')
+	assert (code, err) == (0, '') and tree(out) == {'a.txt': 'a2'}
+	assert listed and not [path for path in listed if isinstance(path, str) and path.startswith(staging + os.sep)]

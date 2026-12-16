@@ -14277,6 +14277,27 @@ def read_command_layout(job_vault:str) -> tuple:
 		return None, False
 	return recorded.get('layout'), 'migrated' in recorded
 
+def read_command_version(job_vault:str) -> 'str | None':
+	'''
+	The vault database's version key, the folder name of the last commit's version (VaultManifest.recorded_version()), as a command reads
+	it: opened as read_command_layout() opens it, read-only and with no wait. None where the database is not there (one lstat first), is
+	an empty file (an empty database, as a way out makes one, which the daemon reads as naming no version) or names no version. Any other
+	failure raises its sqlite3.Error or OSError (a lock, a file that is no database), as a key that could not be read says nothing of a cut.
+	'''
+	path = os.path.join(job_vault, MANIFEST_FILE_NAME)
+	try:
+		st = os.lstat(path)
+	except (FileNotFoundError, NotADirectoryError):
+		return None
+	if stat.S_ISREG(st.st_mode) and st.st_size == 0:
+		return None
+	conn = sqlite3.connect(f'file:{urllib.parse.quote(os.fsencode(path))}?mode=ro', uri=True, timeout=0)
+	try:
+		row = conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
+	finally:
+		conn.close()
+	return None if row is None else row[0]
+
 def same_contents(source_path:str, path:str) -> bool:
 	'''
 	Whether path, in the tree, holds the contents of the monitored entry at source_path, as the comparison judges them
@@ -19335,8 +19356,97 @@ def vault_pool_warning(job_vault:str, state_dir:str = None) -> 'str | None':
 		print(shown(f'Warning: {problem}: {job_vault} may be incomplete'), file=sys.stderr)
 	return problem
 
+def cut_backup_problems(job_vault:str, versions:list) -> list:
+	'''
+	What a backup cut part way left in job_vault that reads short until the daemon's next scan finishes it, told by the scan's own rules
+	(spec section 7, round 0.56.1): the texts of the problems, in this order, [] for none. versions is the command's own list of kept
+	versions (list_versions()), so where nothing was cut nothing here lists the job vault. Staging is listed once (not there: nothing);
+	where it cannot be, that is the one problem, as a cut cannot then be told. Of its top level alone, nothing below it read:
+	1. each hand-over's skeleton (skel-<V>) whose next version stands with no change list (handed_over_to(), which repair_pool_vault(),
+	   finish_tree_rename() and finish_skeleton_rename() act on): cut past its tree's rename, V reads short or not at all, as does every
+	   older version where it leads into V, until the scan renames the skeleton in. One whose next version does not stand (cut before that
+	   rename) or has its list (a stale one) leaves V whole, and the scan removes it;
+	2. each link of the forward form (staged_forward_rel(), to the version folder its text names after its ../ parts) whose rel the version
+	   numbered one below reads as missing (walk_version(), missing too where that version is not there): a record cut between the two
+	   renames of TreeWriter.exchange_in(), whose link the scan puts back as it makes the tree ready (put_back_forward_links(),
+	   put_back_staged_links()). One whose rel that version holds is the link the exchange swapped out and was cut before unlinking, and
+	   any other entry is passed over (a prune's leftover, a staged name): a readlink each, no more;
+	3. the version the vault database names (read_command_version()) above the newest of versions, whose folder stands as a real folder (a
+	   link of that name is no version) and whose list is not placed: a commit cut after its commit point, whose list the scan places, or
+	   whose refusal says how (finish_r_commit()). versions lists no folder without its list; as a batch may have committed since the command
+	   listed them (history's output can take minutes), the vault is listed again here, only when the database names such a version. A
+	   database that cannot be read (a lock, a file that is no database) is a problem of its own, as such a cut cannot then be told; one
+	   whose named folder is not there is the scan's refusal (T-B), which reads no version short, and says nothing here.
+	Raises OSError where the job vault cannot be listed or looked at.
+	'''
+	staging = staging_path(job_vault)
+	unreadable = lambda e: [f'{staging} cannot be read: {e.strerror or e}, so a backup cut part way cannot be told']
+	try:
+		names = sorted(os.listdir(staging))
+	except FileNotFoundError:
+		names = []
+	except OSError as e:
+		return unreadable(e)
+	handed, recorded = [], []
+	for name in names:
+		if name.startswith(SKELETON_PREFIX):
+			version = name[len(SKELETON_PREFIX):]
+			if is_version_folder_name(version) and handed_over_to(job_vault, version) is not None:
+				handed.append(f"a backup was cut while it handed over V{vault_version_number(version)}, which shows short, as do older versions where they lead into it, until the daemon's next scan finishes the hand-over")
+			continue
+		try:
+			text = os.readlink(os.path.join(staging, name))
+		except OSError as e:
+			# EINVAL: no link. ENOENT: gone since the listing, or a link whose text a power cut on f2fs lost, which records nothing
+			if e.errno in (errno.EINVAL, errno.ENOENT):
+				continue
+			return unreadable(e)
+		ups = 0
+		while text.startswith('../', 3 * ups):
+			ups += 1
+		forwarded = text[3 * ups:].partition('/')[0]
+		number = vault_version_number(forwarded)
+		# a tree is never V0: the version below the one a record's link forwards to is the one recorded into
+		rel = staged_forward_rel(text, forwarded) if number and is_version_folder_name(forwarded) else None
+		if rel is not None and walk_version(job_vault, number - 1, rel).kind == 'missing':
+			recorded.append(f"a backup was cut while it recorded {rel} in V{number - 1}, which shows nothing there, nor do older versions that lead into it, until the daemon's next scan puts it back")
+	problems = handed + recorded
+	try:
+		named = read_command_version(job_vault)
+	except (sqlite3.Error, OSError) as e:
+		error = e.strerror if isinstance(e, OSError) and e.strerror else e
+		return problems + [f'{os.path.join(job_vault, MANIFEST_FILE_NAME)} cannot be read: {error}, so a backup cut after its commit cannot be told']
+	number = vault_version_number(named) if named is not None and is_version_folder_name(named) else None
+	if number is not None and number > max((kept.number for kept in versions), default=-1):
+		try:
+			standing = stat.S_ISDIR(os.lstat(os.path.join(job_vault, named)).st_mode)
+		except (FileNotFoundError, NotADirectoryError):
+			standing = False
+		if standing and not any(kept.number >= number for kept in list_versions(job_vault)):
+			problems.append(f"a backup was cut after it committed V{number}, whose change list is not in place: it does not show until the daemon's next scan places one, or says how")
+	return problems
+
+def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, state_dir:str = None) -> 'str | None':
+	'''
+	Warn once on stderr of what cut_backup_problems() finds in job_vault, its problems joined by "; " as pool_problem() joins a pool's, in
+	vault_pool_warning()'s form (Warning: <problems>: <job vault> may be incomplete), and return the joined text; None, with nothing said,
+	for none. A pool's own warning stays its own line, said before this. With job, for a command that holds no lock a batch needs
+	(history), nothing is said while a batch of job holds its backup lock (backup_is_running(), of state_dir), asked before the look and
+	after it: a batch running passes through the states a cut leaves, and such a command's reads already wait for it; one that starts
+	between the two asks is told by the second. A restore looks under its restore lock (command_restore_locks()), where no batch changes the
+	vault, and passes no job. Raises OSError, as cut_backup_problems() and backup_is_running() do.
+	'''
+	if job is not None and backup_is_running(job, state_dir):
+		return None
+	problems = cut_backup_problems(job_vault, versions)
+	if not problems or (job is not None and backup_is_running(job, state_dir)):
+		return None
+	text = '; '.join(problems)
+	print(shown(f'Warning: {text}: {job_vault} may be incomplete'), file=sys.stderr)
+	return text
+
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told.'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job holds its backup lock, a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed; or where the staging folder, or the vault database for the last, cannot be read, as such a cut cannot then be told.'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -19380,7 +19490,12 @@ def history_command(args) -> int:
 	if kind is None:
 		# the header alone, then why there is nothing to show
 		print(format_history(rule, job_vault, [], 'file', False) + '\n' + never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
-	return EXIT_COMMAND_FAILED if incomplete else 0
+	# once, after the output: a cut the daemon's next scan finishes, unless a batch holds the backup lock, as the reads above waited for one
+	try:
+		cut = cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir)
+	except OSError as e:
+		raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
+	return EXIT_COMMAND_FAILED if incomplete or cut else 0
 
 # --- restore: a file, a folder or a whole job copied out of a kept version ---
 
@@ -19531,7 +19646,8 @@ class RestoreReport:
 	def __init__(self, vault_incomplete:'str | None' = None):
 		# the problem vault_pool_warning() warned of (a disk of the vault's pool missing, out of its list or read-only holding part of the
 		# job vault, or FSTAB_PATH, the pool's modes or the daemon's record of the pool's disks unreadable), so the walk of the vault may
-		# not meet what it holds; None when it warned of none
+		# not meet what it holds, or cut_backup_warning()'s (a cut the daemon's next scan finishes), joined by "; " where both warned;
+		# None when neither warned
 		self.vault_incomplete = vault_incomplete
 		self.version = None
 		self.rel = ''
@@ -21579,8 +21695,11 @@ def restore_command(args) -> int:
 	was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked at (check_target()), or
 	the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list,
 	failed (its statx fails, or its f2fs checkpoint reports an error) or read-only and holding part of the job vault, or the mount table
-	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; EXIT_USAGE
-	when it cannot start.
+	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; or (round
+	0.56.1, spec section 7) a backup cut part way that the daemon's next scan finishes stands, or the staging folder, or the vault database
+	for a commit's cut, cannot be read (cut_backup_warning(), warned once, under the restore lock, before the restore's report, and held as
+	a pool's problem is); EXIT_USAGE when it cannot start, a path no version shows among it (never backed up), which is said after that
+	warning, as the cut can be why.
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()
@@ -21608,6 +21727,10 @@ def restore_command(args) -> int:
 			versions = versions_of_a_batch(job_vault, rule.job_name, args.state_dir)
 			kind = path_kind(job_vault, versions, rel, reading) if versions else None
 			if kind is None:
+				# a cut the daemon's next scan finishes can be why no version shows the path: warned of first, under the restore lock as
+				# below (waiting for a batch running), before the target is looked at
+				with command_restore_locks(rule.job_name, args.state_dir):
+					cut_backup_warning(job_vault, versions)
 				raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
 			# refused before a version is picked, and again once one is, as picking can take a while
 			target = restore_target(rules, dest, rel, rule.mon_path, args.dest)
@@ -21630,8 +21753,12 @@ def restore_command(args) -> int:
 			# no batch changes the vault from here on, and one waiting for this lock holds the backup lock: nothing here waits for it
 			try:
 				versions = list_versions(job_vault)
+				# a cut the daemon's next scan finishes, before anything is said of the version picked: held as the pool's problem is
+				cut = cut_backup_warning(job_vault, versions)
 			except OSError as e:
 				raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
+			if cut is not None:
+				incomplete = cut if incomplete is None else f'{incomplete}; {cut}'
 			picked = version
 			version = next((kept for kept in versions if kept.name == picked.name), None)
 			if version is None:
