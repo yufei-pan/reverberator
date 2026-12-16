@@ -543,64 +543,6 @@ def lose_the_manifest(job):
 			os.remove(os.path.join(job.job_vault, name))
 
 
-def a_list_waiting_in_private(job):
-	'''
-	Round 0.56.1 (spec 1.1 step 3): the path of the one change list a private folder holds of the version folder current_version names, where
-	that folder has no change list in the job vault, as a kill past current_version's swap and before the list's placement leaves it, read
-	from the vault, not from the kill point's number: over a lost database nothing vouches for that folder as a backup cut off (current_version
-	names it), so the retry meets T-C (i), naming that list, where 0.56 rolled it forward. None in any other state.
-	'''
-	job_vault = job.job_vault
-	try:
-		named = os.path.basename(os.readlink(os.path.join(job_vault, 'current_version')).rstrip('/'))
-	except OSError:
-		return None
-	names = os.listdir(job_vault)
-	if named not in names or any(rv.change_list_names(name, named) for name in names):
-		return None
-	lists = [os.path.join(job_vault, folder, name) for folder in names if folder.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)
-		for name in os.listdir(os.path.join(job_vault, folder)) if rv.change_list_names(name, named)]
-	return lists[0] if len(lists) == 1 else None
-
-
-def retried_over_a_lost_manifest(vault, point=None):
-	'''
-	retried(vault, point) over a lost vault database, as the lost-manifest sweeps run it. Where a_list_waiting_in_private() reads the vault, the
-	retry runs first uncut and must be refused with T-C (i) naming that list, nothing changed but the database its open makes; the step its
-	text gives is then made (the list renamed to its name in the job vault) and the retry run (cut at point). (The retry's outcome, what was
-	wrong with the refusal, as lines, and the lines of view_truth.wrong_lists() on the version before, read before the step: where the kill
-	came before the commit's rename of that version's list, whose record the lost database held, the list keeps the name it had as the newest
-	(its size too high until it is pruned), which the hand's step does not rename; Task 5's placement of such a list by the scan does.)
-	'''
-	from tests.test_r_scan import untouched
-	job_vault = vault.job.job_vault
-	private = a_list_waiting_in_private(vault.job)
-	if private is None:
-		return retried(vault, point), [], ()
-	named = os.path.basename(os.readlink(os.path.join(job_vault, 'current_version')).rstrip('/'))
-	previous = folder_of(job_vault, version_number(named) - 1)
-	stale = tuple(line for line in view_truth.wrong_lists(job_vault) if line.startswith(f'{previous}: its list should be'))
-	def but_the_database():
-		return {rel: seen for rel, seen in untouched(job_vault).items() if rel and not rel.startswith(rv.MANIFEST_FILE_NAME)}
-	before = but_the_database()
-	refused = retried(vault)
-	text = (f'{named} in {job_vault} has no change list, and neither the vault database nor current_version says it is a backup cut off; its change '
-		f'list is in a private folder: move {private} to {os.path.join(job_vault, os.path.basename(private))}, and the job goes on')
-	if refused.error is None or text not in refused.error:
-		return refused, [('the retry over a list waiting in a private folder, not refused with T-C (i)', refused)], stale
-	problems = [] if but_the_database() == before else ['the retry refused with T-C (i) changed the vault']
-	os.rename(private, os.path.join(job_vault, os.path.basename(private)))
-	return retried(vault, point), problems, stale
-
-
-def wrong_but_the_stale_list(problems, stale):
-	'''problems without the lines on the list of the version before that retried_over_a_lost_manifest() read as stale before its step (stale).'''
-	if not stale:
-		return problems
-	previous = stale[0].partition(':')[0]
-	return [line for line in problems if not (isinstance(line, str) and line.startswith(f'{previous}: its list should be'))]
-
-
 # the kill-point runs with the vault database removed before each restart (spec section 6, test 6). Over a lost database a kill between
 # a change in a folder of the previous version and giving it its times back leaves the backup's time on it: no row records the time to
 # give back (the approved limitation "After a crash, a folder whose row holds no record can keep the backup's time"), so folder times
@@ -654,20 +596,16 @@ def test_every_kill_point_on_r(r_vault, lost_manifest):
 		if cut.error is not None or (point <= total and not cut.killed):
 			wrong.append((point, 'the cut run', cut))
 			continue
-		refused, stale = [], ()
 		if lost_manifest:
+			# round 0.56.1 (spec Q105 (a)): a kill from the list's rename in its private folder to its placement leaves that list, whole, which
+			# the retry's scan places, its version as the batch made it; a kill before the rename leaves only its temporary name, and the tree
+			# is rolled forward
 			lose_the_manifest(r_vault.job)
-			# round 0.56.1: a kill past current_version's swap and before the list's placement is refused with T-C (i), its step then made
-			again, refused, stale = retried_over_a_lost_manifest(r_vault)
-		else:
-			again = retried(r_vault)
-		if refused:
-			wrong.append((point, refused))
-			continue
+		again = retried(r_vault)
 		if again.error is not None or again.committed is not True:
 			wrong.append((point, 'the retry', again))
 			continue
-		problems = wrong_but_the_stale_list(wrong_after_retry(r_vault, folder_times=not lost_manifest), stale)
+		problems = wrong_after_retry(r_vault, folder_times=not lost_manifest)
 		if problems:
 			wrong.append((point, problems[:8]))
 	print(f'{len(points)} of {total} kill points run; {len(wrong)} wrong')
@@ -684,22 +622,18 @@ def test_a_kill_during_the_retry_is_safe(r_vault, lost_manifest):
 		first, second = generator.randint(1, total + 2), generator.randint(1, 120)
 		restore(r_vault)
 		cut = cut_batch(r_vault, first)
-		refused, stale = [], ()
+		# round 0.56.1 (spec Q105 (a)): where the cut, or the kill during the retry, left a list whole in a private folder, the retry's scan over
+		# the lost database places it
 		if lost_manifest:
-			# round 0.56.1: where the cut, or the kill during the retry, left a list waiting in a private folder (past current_version's swap,
-			# before the list's placement), the retry is refused with T-C (i) and its step made first (retried_over_a_lost_manifest())
 			lose_the_manifest(r_vault.job)
-			during, refused, stale = retried_over_a_lost_manifest(r_vault, second)
+		during = retried(r_vault, second)
+		if lost_manifest:
 			lose_the_manifest(r_vault.job)
-			again, more, later = retried_over_a_lost_manifest(r_vault)
-			refused, stale = refused + more, stale or later
-		else:
-			during = retried(r_vault, second)
-			again = retried(r_vault)
-		if refused or cut.error is not None or during.error is not None or again.error is not None or again.committed is not True:
-			wrong.append((first, second, cut, during, again, refused))
+		again = retried(r_vault)
+		if cut.error is not None or during.error is not None or again.error is not None or again.committed is not True:
+			wrong.append((first, second, cut, during, again))
 			continue
-		problems = wrong_but_the_stale_list(wrong_after_retry(r_vault, folder_times=not lost_manifest), stale)
+		problems = wrong_after_retry(r_vault, folder_times=not lost_manifest)
 		if problems:
 			wrong.append((first, second, problems[:8]))
 	print(f'{runs} double kills; {len(wrong)} wrong')

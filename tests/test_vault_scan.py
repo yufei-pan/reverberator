@@ -15,7 +15,7 @@ import pytest
 import reverberator as rv
 from tests.harness import create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
 from tests.test_log_text import alerting_lines
-from tests.test_r_scan import Listed, no_change_list
+from tests.test_r_scan import Listed, no_change_list, root_records
 
 pytestmark = pytest.mark.unit
 
@@ -1352,6 +1352,79 @@ def test_a_hot_journal_is_rolled_back_by_a_scan_that_comes_before_any_open_of_th
 	assert private_folders(job) == [] and not [name for name in os.listdir(job.job_vault) if name.startswith('V0--')]
 	run_backup(job)
 	assert sorted(committed_folders(job)) == [0] and link_number(job) == 0
+
+
+@pytest.mark.parametrize('killed', ['after_the_rename', 'after_the_folders_flush', 'after_the_pool_check', 'at_the_commit'])
+@pytest.mark.parametrize('journal', ['rolled_back', 'hot'])
+def test_a_first_backup_killed_from_its_lists_rename_to_its_commit_keeps_v0_and_goes_on(tmp_path, root_records, monkeypatch, killed, journal):
+	# FAILS on the base (Task 4): V0 removed and backed up again (with no current_version and a database naming no version, the scan takes V0
+	# for a first backup's cut), where this expects it placed. Spec Q105 (a), §1 test 11 (pin 5 of the write's design check): a first backup
+	# killed (Killed; no clean up: discard_change_list() a no-op, as a SIGKILL runs none) at each call from its list's rename to its commit
+	# point: right after the rename to the list's name in its private folder, right after that folder's flush, right after the pool check
+	# that follows the list, and inside VaultManifest.commit before the real commit; its journal then left hot (hot_journal()) or rolled back
+	# (the handler's close). Then a restart's scan and two backups: V0 placed (its folder kept, its list at its name holding the rows the
+	# write was given, current_version naming it, no private folder left), both backups commit (V1, V2), and no line says the vault database
+	# lost the inner mount points. With the file of inner mount points written after the list (0.56's order) the kills before it fail every
+	# next attempt (the write's design check, probe P3: "is not there and the vault database lost the inner mount points it held"): this is
+	# that order's pin
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	seed_monitor(job, {'D/secret': 'secret', 'keep': 'k'})
+	def named():
+		# a list at its name in a private folder: anything there but the temporary name
+		return any(entry != rv.CHANGE_LIST_TEMP_NAME for folder in private_folders(job) for entry in os.listdir(os.path.join(vault, folder)))
+	def killing_after(function, when):
+		def call(*args, **kwargs):
+			result = function(*args, **kwargs)
+			if when(*args, **kwargs):
+				raise Killed()
+			return result
+		return call
+	given = []
+	real_prepare = rv.prepare_change_list
+	def prepare(content_file_name, rows, *args, **kwargs):
+		given.append([(rv.stored_name(row[0]), row[1], row[2], None if row[3] in (None, '', 'None') else rv.stored_name(row[3])) for row in rows])
+		return real_prepare(content_file_name, rows, *args, **kwargs)
+	real_commit = daemon().VaultManifest.commit
+	def commit(self, version_path=None):
+		if version_path is not None:
+			raise Killed()
+		return real_commit(self, version_path)
+	# the root_records fixture's own patches stay: only these go at the context's end
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'prepare_change_list', prepare)
+		# a SIGKILL runs no clean up
+		patched.setattr(rv, 'discard_change_list', lambda list_path: None)
+		if killed == 'after_the_rename':
+			patched.setattr(rv.os, 'rename', killing_after(os.rename, lambda source, dest, *args, **kwargs: os.path.basename(os.fspath(source)) == rv.CHANGE_LIST_TEMP_NAME))
+		elif killed == 'after_the_folders_flush':
+			patched.setattr(rv, 'fsync_path', killing_after(rv.fsync_path, lambda path, folder=False: folder and os.path.basename(path).startswith(rv.WHOLE_LIST_FOLDER_PREFIX)))
+		elif killed == 'after_the_pool_check':
+			patched.setattr(rv.PoolGuard, 'require', killing_after(rv.PoolGuard.require, lambda guard: named()))
+		else:
+			patched.setattr(daemon().VaultManifest, 'commit', commit)
+		with pytest.raises(Killed):
+			run_backup(job)
+	[rows] = given
+	[private] = private_folders(job)
+	[name] = [entry for entry in os.listdir(os.path.join(vault, private)) if entry != rv.CHANGE_LIST_TEMP_NAME]
+	[attempt] = [entry for entry in os.listdir(vault) if entry.startswith('V0--')]
+	assert rv.change_list_names(name, attempt) and not os.path.lexists(os.path.join(vault, 'current_version'))
+	if journal == 'hot':
+		hot_journal(job)
+	lines = []
+	real_log = rv.backuperTeeLogToTl
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: (lines.append(message), real_log(path, message, **kwargs))[1])
+	removed, scanned = restart_and_scan(job)
+	assert removed == [] and scanned == [0], (removed, scanned)
+	assert os.path.isdir(os.path.join(vault, attempt)) and private_folders(job) == [] and link_number(job) == 0
+	assert [tuple(row) for row in rv.iter_change_list(os.path.join(vault, name))] == rows
+	# the first a whole comparison, as the daemon's start makes over a database that does not describe the newest version
+	keep_modified(job, 'one')
+	run_backup(job)
+	run_backup(job, keep_modified(job, 'two'))
+	assert sorted(committed_folders(job)) == [0, 1, 2] and link_number(job) == 2
+	assert not [line for line in lines if 'lost the inner mount points' in line]
 
 
 def test_the_jobs_scan_removes_only_real_folders_of_the_private_prefix(tmp_path):

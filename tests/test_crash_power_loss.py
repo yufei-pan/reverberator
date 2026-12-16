@@ -9,6 +9,7 @@ The shutdown and the flush go through tests/scratch_images.py, which refuses any
 under REVERB_SCRATCH: this host holds many live f2fs mounts, and a shutdown of one takes a production filesystem down.
 REVERB_CRASH_FULL=1 runs every step; by default a stride.
 '''
+import json
 import os
 import random
 import re
@@ -16,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter, deque
 
@@ -24,11 +26,11 @@ import pytest
 import reverberator as rv
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests import scratch_images, version_view_ground_truth as view_truth
-from tests.crash_batches import after_retries, build_base, prepare, raw_events, restore
-from tests.crash_child import in_child, kill_own_group, kill_run, retry, run_do_backup
+from tests.crash_batches import after_retries, batch3_of, build_base, prepare, raw_events, restore
+from tests.crash_child import in_child, kill_own_group, kill_run, KillPoints, retry, run_do_backup
 from tests.harness import committed_versions, create_job
 from tests.scratch_images import flush_scratch, LoopImage, needs_ext4, needs_f2fs, needs_xfs, NotOurLoopImage, our_mount_point, SCRATCH, shut_down_scratch
-from tests.test_crash_harness import kill_points
+from tests.test_crash_harness import kill_points, lose_the_manifest
 from tests.vault_oracle import check_vault, rows_match_vault, snapshot_tree, version_number
 
 # the loop image of a run: a sparse file, so what the vault writes is all it takes of tmpfs. XFS needs 300 MiB at least
@@ -281,6 +283,117 @@ def test_every_step_survives_a_power_loss(only_sync, filesystem):
 def test_every_step_survives_a_power_loss_after_a_checkpoint(only_sync, flush_step, filesystem):
 	# with no checkpoint the run mostly rolls back to before the batch: here the state at an earlier step is on the disk, and what came after it is lost
 	sweep(only_sync, 'power-loss-checkpoint', flush_step, filesystem)
+
+
+class TracedSteps(KillPoints):
+	'''
+	KillPoints that kills nothing and keeps each step it counts in trace, in their order (step n at trace[n - 1], as KillPoints numbers them
+	from 1): its kind and the paths its call names, as given (a commit's and an exchange's, counted through wrappers, carry the last event's).
+	An uncut run's trace finds a window of steps by what each does.
+	'''
+	def __init__(self, job_vault: str):
+		super().__init__(job_vault)
+		self.trace = []
+		self.call = threading.local()
+
+	def hook(self, event: str, args: tuple) -> None:
+		self.call.args = args
+		super().hook(event, args)
+
+	def step(self, kind: str) -> None:
+		super().step(kind)
+		self.trace.append([kind] + [os.fsdecode(arg) for arg in getattr(self.call, 'args', ())[:2] if isinstance(arg, (str, bytes))])
+
+
+def list_rows(path):
+	'''(path, event, source) of each row of the change list at path, sorted: what two runs of one batch write alike (a row's time is its run's).'''
+	return sorted((row.path, row.event, row.source_path) for row in rv.iter_change_list(path))
+
+
+@pytest.mark.privileged
+@pytest.mark.parametrize('filesystem', FILESYSTEMS)
+def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesystem):
+	# FAILS on the base (Task 4): where the remount left the list at its name, the retry over the lost database rolls the tree forward, V3's list
+	# a new file (not the private one's inode), where this expects the private list placed; on 0.56's write a checkpoint inside the write keeps
+	# part of a list at its name (reasoned: the write's design check's power-cut rows), which the placement would take. Spec 1, VM test 6
+	# (Q105's write on the real filesystems; Task 19 step 18): batch 3 cut at each kill point from its change list's private folder's mkdir to
+	# its commit point (both found by what the step does, in an uncut run's trace), the filesystem checkpointed just before it (flush_at at the
+	# step before the kill's, as sweep()'s just_before: fsync is no kill point and the commit is, so at the commit's kill point the checkpoint
+	# comes before the list's rename, and one at the kill step itself would take the rename with it and pass without the private folder's
+	# flush), the power going there. After the remount a file at the list's name in a private folder, where one shows, holds every row of the
+	# uncut run's list (path, event and source), and one shows at the commit's kill point, past the private folder's flush; then the database
+	# removed (its journal with it) and a retry: where the remount left the list at its name, that file placed (V3's list then has its inode);
+	# where it left only the temporary name or nothing, the tree rolled forward; no private folder left; each exact (check_vault,
+	# rows_match_vault, every list by the oracle's count, the links' shape)
+	from tests.crash_batches import link_shape_wrong
+	with LoopImage(os.path.join(SCRATCH, 'power-loss-list'), IMAGE_MIB, filesystem=filesystem) as image:
+		root = tempfile.mkdtemp(prefix='reverb-crash-', dir=image.mount_point)
+		vault = prepare(root)
+		job = vault.job
+		def fresh():
+			restore(vault)
+			flush_scratch(root)
+		fresh()
+		trace = os.path.join(root, 'trace.json')
+		points = TracedSteps(job.job_vault)
+		def traced():
+			entries, touched = batch3_of(job)
+			try:
+				return run_do_backup(job, entries, touched=touched, matched_since=time.time_ns())
+			finally:
+				with open(trace, 'w') as f:
+					json.dump(points.trace, f)
+		uncut = in_child(job, None, traced, fault=flushing_for_real, points=points)
+		assert uncut.error is None and uncut.committed is True, uncut
+		with open(trace) as f:
+			steps = json.load(f)
+		made = next(number for number, step in enumerate(steps, 1) if step[0] == 'mkdir' and os.path.basename(step[1]).startswith(rv.WHOLE_LIST_FOLDER_PREFIX))
+		committed = next(number for number, step in enumerate(steps, 1) if number > made and step[0] == 'commit')
+		v3 = next(name for name in os.listdir(job.job_vault) if version_number(name) == 3)
+		[whole] = [name for name in os.listdir(job.job_vault) if rv.change_list_names(name, v3)]
+		rows = list_rows(os.path.join(job.job_vault, whole))
+		assert rows
+		wrong = []
+		states = Counter()
+		for point in range(made, committed + 1):
+			fresh()
+			cut = kill_run(job, point, fault=flushing_for_real, before_kill=lambda: shut_down_scratch(image.mount_point),
+				flush_at=(max(1, point - 1), lambda: flush_scratch(root)))
+			if not cut.killed:
+				wrong.append((point, 'the cut run', cut))
+				continue
+			image.remount()
+			v3 = next(name for name in os.listdir(job.job_vault) if version_number(name) == 3)
+			private = [os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
+			listed = [os.path.join(folder, name) for folder in private for name in os.listdir(folder) if rv.change_list_names(name, v3)]
+			temporary = [folder for folder in private if os.path.lexists(os.path.join(folder, rv.CHANGE_LIST_TEMP_NAME))]
+			state = 'the list at its name' if listed else 'the temporary name' if temporary else 'no list'
+			states[state] += 1
+			if len(listed) > 1 or (listed and list_rows(listed[0]) != rows):
+				wrong.append((point, 'part of the list, or lists, at the list\'s name', listed))
+				continue
+			if point == committed and not listed:
+				wrong.append((point, 'no list at its name past the private folder\'s flush', state))
+				continue
+			inode = os.lstat(listed[0]).st_ino if listed else None
+			lose_the_manifest(job)
+			again = retry(job, fault=flushing_for_real)
+			if again.error is not None or again.committed is not True:
+				wrong.append((point, state, 'the retry', again))
+				continue
+			[now] = [name for name in os.listdir(job.job_vault) if rv.change_list_names(name, v3)]
+			# a rename keeps the inode: a list placed is the private file; a list of a roll-forward is a new one, which can take the number a
+			# removed temporary name freed, so only the placement is told by it
+			if listed and os.lstat(os.path.join(job.job_vault, now)).st_ino != inode:
+				wrong.append((point, state, 'the list at its name not placed'))
+				continue
+			problems = (check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), {3}) + view_truth.wrong_lists(job.job_vault)
+				+ rows_match_vault(job.job_vault) + link_shape_wrong(job.job_vault)
+				+ [f'a private folder left: {name}' for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)])
+			if problems:
+				wrong.append((point, state, problems[:8]))
+		print(f'the change list\'s write on {filesystem}: {committed - made + 1} kill points from step {made} to {committed}, {len(wrong)} wrong; what the remount left: {dict(states)}')
+		assert not wrong, f'{len(wrong)} of {committed - made + 1} kill points wrong: {wrong[:4]}'
 
 
 def keeping_the_placement_and_losing_the_rename(job_vault):

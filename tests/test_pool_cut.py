@@ -992,20 +992,21 @@ class MixedBatchManifestLost(MixedBatch):
 	among it, and the rows rebuilt from the tree name a partial copy the cut left, which the comparison removes, as the monitored tree holds no
 	such name. Folder times are left out of the oracle's read, as test_every_kill_point_on_r() leaves them out over a lost manifest: no row
 	records the time to give back (the approved limitation "After a crash, a folder whose row holds no record can keep the backup's time").
-	Round 0.56.1 (spec 1.1 step 3) [Q106] (a): the empty file is a database naming no version, and current_version, read on each disk, decides
-	as off a pool: a cut before the link's swap (in the prune or the hand-over, or past the last record's flush), or past it with the disk
-	holding the link put back before it, leaves it naming the version before, so a skeleton is removed and the tree rolled forward, as above
-	(past the commit point the tree is the committed version, read again from a monitored tree that has not changed: What stays of spec 1);
-	any other cut past the swap and before the list's placement leaves its change list in a private folder (written and flushed before the
-	commit point), which nothing vouches for as a cut: T-C (i) naming that list (Q105's placement, once built, places it), which passes where
-	the refused retry removed nothing the cut left at the job vault's top (refused_as_planned()); those runs are counted in
-	<base>/<name>-refused.txt, which the sweep's test prints. Any other refusal fails the run, as before.
+	Round 0.56.1 (spec 1.1 step 3) [Q106] (a), [Q105] (a): the empty file is a database naming no version. By what each run left, not by its
+	kill point: where the cut left one change list at its name in a private folder of the write's mark (from the list's rename there on, before
+	the commit point as after it: the write gives the list its name only once it is whole and its folder flushed, after the copies' flush on
+	every disk), the retry's scan places it, the version as the batch made it, and the retry commits; a cut before that rename leaves only the
+	temporary name, or the folder empty, which is never placed. Otherwise current_version, read on each disk, decides as off a pool: a cut
+	before the link's swap (in the prune or the hand-over, or past the last record's flush) leaves it naming the version before, so a skeleton
+	is removed and the tree rolled forward, as above. Where several lists of the folder wait in private folders of the write's mark (one run's
+	cut leaves one at most), the retry is refused with T-C (i) naming each, which passes where it names every list of that folder the cut left
+	and the refused retry removed nothing the cut left at the job vault's top (refused_as_planned()); those runs are counted in
+	<base>/<name>-refused.txt, which the sweep's test prints. Any other refusal fails the run, as before, a T-C (i) naming one list among them.
 	'''
 	batch = 'mixed-manifest-lost'
 	folder_times = False
-	# T-C's opening and its variant (i), after the folder's name and the job vault's: the list in a private folder
-	REFUSED = ('has no change list, and neither the vault database nor current_version says it is a backup cut off; its change list is in a private '
-		'folder: ')
+	# T-C's opening and its variant (i) for several lists, after the folder's name and the job vault's
+	REFUSED = 'has no change list, and neither the vault database nor current_version says it is a backup cut off; private folders hold '
 
 	def planned(self, trace: list) -> list:
 		# each disk lies between the last flush and the kill: a kill before the first record has every disk put back before it, and one past the
@@ -1034,12 +1035,15 @@ class MixedBatchManifestLost(MixedBatch):
 		return names | {f'{name}/{inner}' for name in names if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX) for inner in os.listdir(os.path.join(job.job_vault, name))}
 
 	def refused_as_planned(self, job, outcome) -> 'list | None':
-		# [Q106] (a): T-C (i), counted, passes where it names a list the cut left in a private folder and the refused retry removed nothing the
-		# cut left
+		# [Q105] (a): T-C (i) for several lists, counted, passes where it names every list of its folder the cut left in a private folder of the
+		# write's mark, and the refused retry removed nothing the cut left; one such list is placed, so a T-C (i) naming one is no plan's
 		if outcome.error is None or self.REFUSED not in outcome.error:
 			return None
-		if not [entry for entry in self.left if '/' in entry and f'move {os.path.join(job.job_vault, entry)} to ' in outcome.error]:
-			return [f'the retry refused with T-C (i) names no list the cut left in a private folder: {outcome.error}']
+		named = re.search(r'(V\d+--\S+) in ' + re.escape(job.job_vault) + ' has no change list', outcome.error)
+		lists = [entry for entry in self.left if named is not None and entry.startswith(rv.WHOLE_LIST_FOLDER_PREFIX) and '/' in entry
+			and rv.change_list_names(entry.partition('/')[2], named[1])]
+		if len(lists) < 2 or not all(os.path.join(job.job_vault, entry) in outcome.error for entry in lists):
+			return [f'the retry refused with T-C (i) for several lists names not every list of its folder the cut left, or there are fewer than two: {outcome.error}']
 		gone = sorted(self.left - self.at_the_top(job))
 		if gone:
 			return [f'the retry refused with T-C removed {gone}']
@@ -1306,7 +1310,8 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 		runs = random.Random(SEED).sample(runs, -(-SAMPLE_RUNS // len(SHAPES)))
 	with open(os.path.join(shape.base, f'{shape.name}.jsonl'), 'w') as f:
 		f.write(json.dumps({'shape': shape.name, 'seed': SEED, 'steps': len(trace), 'flushes': flushes_of(trace), 'boundaries': sorted(boundaries(trace)), 'planned': total, 'running': len(runs)}) + '\n')
-	# the runs a shape plans to be refused (refused_as_planned()) count themselves here: T-C (i) over a lost manifest, a cut past the link's swap
+	# the runs a shape plans to be refused (refused_as_planned()) count themselves here: T-C (i) over a lost manifest where several lists of the
+	# folder wait in private folders (a lone one is placed [Q105] (a))
 	refused = os.path.join(shape.base, f'{shape.name}-refused.txt')
 	with contextlib.suppress(FileNotFoundError):
 		os.remove(refused)
