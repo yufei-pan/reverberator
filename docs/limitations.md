@@ -616,8 +616,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   off, and always for a FIFO, a socket or a device node). A link's row is not marked, and a link has no retry: where a non-root daemon's chown of a link of another
   owner is refused (EPERM) the ERROR line `Failed to copy the owner of <link> onto <copy>: <error>`
   is logged, the link gets its times all the same, and, its owner staying unlike, it is copied again at each comparison that meets it,
-  as the last sentences say of every entry. ntfs-3g keeps no owner for a link and logs nothing (the test VM's run of 2026-12-14, as "On a
-  vault on NTFS, every full comparison makes a version for every file" says), and its link is copied again the same way. A failure that hits every time is tried that once more by the mark, which makes one version that changes nothing, and is
+  as the last sentences say of every entry. ntfs-3g mounted without `permissions` keeps no owner for a link and logs nothing (the test VM's run of 2026-12-14, as "On
+  ntfs-3g mounted without permissions, a mode or an owner is not kept" says), and its link is copied again the same way. A failure that hits every time is tried that once more by the mark, which makes one version that changes nothing, and is
   then left by it: where only the entry's extended attributes fail (an inherited default ACL not removed, or the source's
   own attributes not copied), the versions keep its xattrs as they were, so a restore gives them back that way, and the
   traceback or the WARNING is logged at each copy. Where the vault refuses such an attribute every time and that one
@@ -2372,7 +2372,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   and after: a listing refused with an errno its caller does not pass over (EPERM and EACCES among them, on every listing) and
   any other error of a set (ENOSPC, EDQUOT, EIO) log an ERROR line and mark the entry for one retry ("A folder whose extended
   attributes alone fail to copy keeps the wrong ones"), except that where a folder is recorded into the version before
-  (`TreeWriter.copy_folder_meta_onto()`) a vault that refuses the listing fails the attempt instead, loudly, as on 0.55.9; an owner, a mode or a time that cannot be kept is reported too, and so is
+  (`TreeWriter.copy_folder_meta_onto()`) a vault that refuses the listing fails the attempt instead, loudly, as on 0.55.9; an owner, a mode or a time that cannot be kept is reported too, except on a mount that answers success and keeps nothing (ntfs-3g without `permissions`: "On ntfs-3g mounted without permissions, a mode or an owner is not kept"), and so is
   an ACL that cp itself cannot keep (the WARNING `Copied <file> to <copy> without all of its metadata: <cp's line>`, or the ERROR
   line), but an ACL is an extended attribute, and one that an attribute sync meets with one of the five errnos above is left out
   silently like any other.
@@ -2382,23 +2382,49 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** the user's answer, 2026-12-14 (Q76 (a)), "Known limitation (Recommended)", whose text was "One README line:
   such an attribute is dropped silently. Telling it would need both sides' attributes read after every copy."; it narrows
   their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", said of an entry the vault cannot hold, to leaving such
-  an attribute out without the warning.
+  an attribute out without the warning. The ntfs-3g exception to "an owner, a mode or a time that cannot be kept is reported
+  too": chief's decision, 2026-12-15 (Q101 (a)), reversed by "report a mode or an owner that ntfs-3g without permissions does
+  not keep".
 
-### On a vault on NTFS, every full comparison makes a version for every file
+### On a vault on NTFS, a change inside one 100-ns unit is not found
 
-- **Kind:** deferred.
-- **What the operator sees:** on a vault on ntfs3 or ntfs-3g every full comparison commits a version that holds every file as
-  modified (run in the test VM, 2026-12-14, on both drivers; round 0.55.9 does the same): NTFS keeps a file's time to 100
-  ns, so the copy's time, cut to 100 ns, never equals the monitored file's, and the comparison takes each file as modified
-  and copies it again. Under Keep N Versions each such version pushes an older one out, so history shrinks to the last N full
-  comparisons. On ntfs-3g a link owned by a user other than root also loses its owner (an attribute row for it at each
-  comparison, with no line); ntfs3 keeps the owner. An ext4 vault, the control of the run, makes none. No vault of the
-  user's is on NTFS.
-- **Why:** the fix is at its source, in the comparison's core: compare a file's time at the vault's own granularity, read
-  from the vault's filesystem. That needs runs on a real NTFS vault, too much for round 0.56's one fix wave; it is planned
-  for the round after 0.56 (Q82 (a), the main session's call, 2026-12-14: a deferral needs no asking; the user may say "fix
-  it now"). The question's text is in `docs/progress.md` at commit ad102d6.
-- **Revisit when:** the round after 0.56 starts, or a vault goes on NTFS before.
+- **Kind:** known limitation.
+- **What the operator sees:** from round 0.56.1 a monitored file's or folder's time is compared with the time the vault keeps
+  at the unit of the vault's filesystem type, as the batch's mount table names it: 100 ns on ntfs3, and on fuseblk, as ntfs-3g's
+  mount of a block device shows (both drivers cut a copy's time to 100 ns: the test VM's run of 2026-12-14), so a full
+  comparison that finds nothing makes no version there. So on an NTFS vault, or a mergerfs pool with an NTFS disk at the
+  vault's place (then for every file of the job), a change made with no event (while reverberator was down, or through a
+  mapping) that keeps the size and the last 64 KiB and moves the mtime within one 100-ns unit is not found by a full
+  comparison; so too on any other fuseblk vault (any FUSE filesystem on a block device counts; only ntfs-3g was measured). A
+  filesystem that keeps coarser times is not recognised: every full comparison still makes a version that changes nothing
+  there. An ntfs-3g mount made straight on an image file shows as `fuse` and is not recognised either, as in the name entries
+  above: every full comparison there makes a version holding every file as modified, as round 0.56 did on every NTFS vault.
+- **Why:** the vault cannot hold the finer time, and every other route costs every vault, against "as light and as fast as
+  possible" (2026-11-03): a probe of the unit, a write every batch, or a comparison at 100 ns on every vault, which would give
+  every vault this limit; all for a change with no event inside 100 ns that keeps the size and the tail (the approved "A
+  rewrite made while down that keeps size and mtime" is the same class).
+- **Revisit when:** a vault goes on a filesystem with coarser times, or such a change is found missed.
+- **Approved:** chief's decision, 2026-12-15 (Q96 (a)), reversed by "probe the vault's time unit once a batch".
+
+### On ntfs-3g mounted without permissions, a mode or an owner is not kept
+
+- **Kind:** known limitation.
+- **What the operator sees:** on a vault on ntfs-3g mounted without `-o permissions` (its default), chown and chmod answer
+  success and keep nothing (probed in the test VM, 2026-12-15: chmod, chown and `chown -h`), and every entry shows the mount's
+  mode and owner, 0777 root:root. So every full comparison makes a version with an attribute row for each entry whose mode or
+  owner is not the mount's: a link owned by a user other than root among them, which loses its owner (the test VM's run of
+  2026-12-14; ntfs3 keeps the owner). Under Keep N Versions each such version pushes an older one out, so history shrinks to
+  the last N full comparisons. Versions and restores give the mount's mode and owner, with no line. The step: mount ntfs-3g
+  with `-o permissions`, which keeps owners and modes, across a remount too (the same probe); README line 75 says so.
+- **Why:** the fix is a mount option the operator sets; the other routes cost a write every batch (a probe once a batch on a
+  fuseblk vault, a chmod in staging read back, to warn of it or to compare a mode and an owner only where the vault keeps
+  them), against "as light and as fast as possible" (2026-11-03).
+- **Revisit when:** a vault goes on ntfs-3g.
+- **Approved:** the user's answer, 2026-12-15 (Q97 (a), "README line, no code (Recommended)"), whose text was
+  "reverberator's recommendation: the README and the limitation entry say to mount ntfs-3g with `-o permissions`; no code,
+  and nothing warns at run time."; it narrows their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", said of
+  an entry the vault cannot hold, to leaving a mode and an owner that ntfs-3g without the option does not keep without the
+  warning (the question said so).
 
 ### On an ntfs3 vault a backslash in a link's text reads back as a slash
 
@@ -2411,7 +2437,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the fix shape is on the vault's type: on an ntfs3-typed vault (and an ntfs3 disk in a pool, judged by its type) a
   backslash in a symlink's text, or in a name a forward link would hold, counts as a text the vault cannot store, decided by
   one probe a batch (a link `a\b` made in staging and read back), and such entries are left out with the NOT BACKED UP line, as
-  Q60's are. It is planned for the round after 0.56, in one group with the entry above and the next (the final review's R1).
+  Q60's are. It is planned for the round after 0.56, in one group with the next entry and the fix of a full comparison on an NTFS
+  vault (round 0.56.1's spec §2, built: "On a vault on NTFS, a change inside one 100-ns unit is not found") (the final review's R1).
 - **Revisit when:** the round after 0.56 starts, or a vault goes on ntfs3 before.
 
 ### An older version's ext4 part keeps no record of the top folder after the held-name way out, and a whole-job restore can skip the record without a line
@@ -2430,7 +2457,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the fix shape: the restore reads the record by `getxattr` of the name, not gated on `listxattr`, and on a pool,
   where the pool's view answers ENODATA, asks each listed disk's part behind the pool and takes the first that holds the
   record: no write and no new state. It touches only the top folder of a whole-job restore. It is planned for the round after
-  0.56, in one NTFS group with the two entries above (the final review's R2 and F2).
+  0.56, in one NTFS group with the entry above and the fix of a full comparison on an NTFS vault (round 0.56.1's spec §2, built)
+  (the final review's R2 and F2).
 - **Revisit when:** the round after 0.56 starts, or a whole-job restore from a pool of such disks is met.
 
 ### A prune cut after its rename leaves the oldest version short, with no warning, until the next attempt prunes it

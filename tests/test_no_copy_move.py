@@ -893,10 +893,10 @@ def compares(monkeypatch) -> list:
 	'''A spy on rv.same_file() that calls it: the (source, kept) of each call from now on; .blocks, the buffers each was given.'''
 	seen, real = [], rv.same_file
 	seen = SimpleNamespace(calls=seen, blocks=[])
-	def spy(source, kept, blocks):
+	def spy(source, kept, blocks, unit=1):
 		seen.calls.append((source, kept))
 		seen.blocks.append(blocks)
-		return real(source, kept, blocks)
+		return real(source, kept, blocks, unit)
 	monkeypatch.setattr(rv, 'same_file', spy)
 	return seen
 
@@ -1609,11 +1609,11 @@ def test_a_source_gone_before_the_compare_is_copied_as_today(job, monkeypatch):
 	expected = first_version(job, {'big/a': os.urandom(5000)})          # one file: no other of the folder is linked
 	mv(job, 'big', 'n/big')
 	state, real, removed = replaying(monkeypatch), rv.old_copy, []
-	def old_copy(names, rel, st, version_path):
+	def old_copy(names, rel, st, version_path, unit=1):
 		if state.on and not removed:
 			os.remove(at(job, rel))
 			removed.append(rel)
-		return real(names, rel, st, version_path)
+		return real(names, rel, st, version_path, unit)
 	monkeypatch.setattr(rv, 'old_copy', old_copy)
 	seen, made, compared = lines(monkeypatch), linking(monkeypatch), compares(monkeypatch)
 	assert batch(job, expected, into_new('big', 'n'))
@@ -1681,8 +1681,8 @@ def test_an_old_copy_the_tree_still_holds_is_copied_with_no_compare(job, renames
 	shutil.copy2(at(job, 'E/f.bin'), at(job, 'E/n/f.bin'))
 	monkeypatch.setattr(rv, 'released_names', lambda *args: {'f.bin': 'D/f.bin'})
 	state, real, found = replaying(monkeypatch), rv.old_copy, []
-	def old_copy(names, rel, st, version_path):
-		answer = real(names, rel, st, version_path)
+	def old_copy(names, rel, st, version_path, unit=1):
+		answer = real(names, rel, st, version_path, unit)
 		if state.on:
 			found.append((rel, answer))
 		return answer
@@ -1800,8 +1800,8 @@ def test_a_pool_disk_gone_during_a_compare_fails_before_the_link(job, fake_pool,
 	before = os.lstat(os.path.join(committed_versions(job)[-1], 'f.bin')).st_nlink
 	mv(job, 'f.bin', 'n/f.bin')
 	real, dropped = rv.same_file, []
-	def comparing(source, kept, blocks):
-		answer = real(source, kept, blocks)
+	def comparing(source, kept, blocks, unit=1):
+		answer = real(source, kept, blocks, unit)
 		fake_pool.drop(b)
 		dropped.append(kept)
 		return answer

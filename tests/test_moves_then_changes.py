@@ -512,9 +512,9 @@ def test_a_moved_file_whose_source_goes_before_its_copy_keeps_its_row_and_record
 	os.chmod(f'{m}/f', 0o600)
 	os.rename(f'{m}/f', f'{m}/g')
 	real_same = rv.same_contents
-	def same_contents(source, path):
+	def same_contents(source, path, unit=1):
 		# the replay's look at the moved file (only_attributes_differ()), then the source gone before its copy
-		same = real_same(source, path)
+		same = real_same(source, path, unit)
 		if source == f'{m}/g' and os.path.lexists(source):
 			os.remove(source)
 		return same
@@ -1889,9 +1889,9 @@ def test_an_attrib_whose_record_vouches_reads_no_vault_copy(job, logged, monkeyp
 	os.chmod(f'{m}/x', 0o600)
 	read = []
 	real = rv.same_contents
-	def spy(source_path, path):
+	def spy(source_path, path, unit=1):
 		read.append(path)
-		return real(source_path, path)
+		return real(source_path, path, unit)
 	monkeypatch.setattr(rv, 'same_contents', spy)
 	version = run_backup(job, batch(job, (False, 'attrib', 'x', None)))[-1]
 	assert read == []

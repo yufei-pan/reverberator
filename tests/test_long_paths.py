@@ -26,7 +26,9 @@ import pytest
 
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
-from tests.harness import a_mode_other_than, committed_versions, event_entry, header_counter, on_folder_open, run_backup, seed_monitor, wait_until
+from tests.harness import (a_mode_other_than, change_list_of, committed_versions, event_entry, header_counter, on_folder_open, reads_the_file_before,
+	run_backup, seed_monitor, wait_until)
+from tests.test_r_scan import root_records
 from tests.vault_oracle import read_view
 
 pytestmark = pytest.mark.unit
@@ -5058,3 +5060,255 @@ def test_off_a_pool_a_held_reserved_names_move_is_as_built(job, fake_pool, name_
 	write(os.path.join(job.monitor, 'p', 's'), 's2')
 	stopped_with(job, capsys, 'p/c:d')
 	assert [os.path.basename(rel) for rel in refused_at(name_limited_vault, 'symlink')] == ['c:d']
+
+
+# ---- round 0.56.1, spec section 2 [Q96 (a), chief's decision of 2026-12-15; Q97 (a), the user's answer of 2026-12-15]: a monitored time is
+# compared with a vault time at the vault's time unit, by the filesystem type the batch's mount table names (100 ns on ntfs3 and fuseblk), so a
+# vault on NTFS makes no version at a full comparison that finds nothing. The vault's folder is typed in a fake mount table (FakePool.add_mount(),
+# or a fake pool's disks, FakePool.add()); cut_to_100_ns() stands in for NTFS's cut of a copy's times (L1, the test VM on both drivers: the
+# monitored ...917, the copy's ...900)
+
+# the mtime of each monitored entry below the root here, as L1's files had one (ns): offset 89 of its 100-ns unit (...123456700 to ...123456799),
+# so the cut moves a copy's time and the copy never holds the monitored one
+L1_MTIME_NS = 1_765_000_000_123_456_789
+
+
+def cut_to_100_ns(monkeypatch, root) -> list:
+	'''
+	A stand-in for rv.record_dirty_entries(), the read of a version's rows from its entries: first every entry under root (the job vault, or the
+	folder its link leads to) has its access and modification times cut to a multiple of 100 ns by floor, as NTFS keeps them, then the real one
+	reads them. The version paths it was called on, so a test asserts it was reached.
+	'''
+	real, calls = rv.record_dirty_entries, []
+	def record_dirty_entries(manifest, version_path):
+		calls.append(version_path)
+		for folder, folders, files in os.walk(root):
+			for path in [folder] + [os.path.join(folder, name) for name in folders + files]:
+				st = os.lstat(path)
+				os.utime(path, ns=(st.st_atime_ns // 100 * 100, st.st_mtime_ns // 100 * 100), follow_symlinks=False)
+		return real(manifest, version_path)
+	monkeypatch.setattr(rv, 'record_dirty_entries', record_dirty_entries)
+	return calls
+
+
+def at(job, rel) -> str:
+	return os.path.join(job.monitor, rel)
+
+
+def l1_tree(job, tree=None, mtime_ns=L1_MTIME_NS, big=False) -> None:
+	'''
+	The monitored tree (by default L1's shape: a, b and d/c), with big, a file past the tail the comparison hashes (rv.HASH_SIZE), when asked,
+	each monitored entry below the root, d too, given mtime_ns once the tree is written.
+	'''
+	seed_monitor(job, {'a': 'a', 'b': 'b', 'd/c': 'c'} if tree is None else tree)
+	if big:
+		with open(at(job, 'big'), 'wb') as f:
+			f.write(b'x' * (rv.HASH_SIZE + 4096))
+	for folder, folders, files in os.walk(job.monitor):
+		for path in ([] if folder == job.monitor else [folder]) + [os.path.join(folder, name) for name in files]:
+			os.utime(path, ns=(mtime_ns, mtime_ns))
+
+
+def l1_first_version(job, tree=None, mtime_ns=L1_MTIME_NS, big=False) -> list:
+	'''V0 of l1_tree()'s tree; the committed versions.'''
+	l1_tree(job, tree, mtime_ns, big)
+	versions = run_backup(job)
+	assert len(versions) == 1
+	return versions
+
+
+def rewrite_head(path, mtime_ns) -> None:
+	'''big's first bytes rewritten with no event, its size and last rv.HASH_SIZE bytes kept, its mtime set to mtime_ns: a change only its time tells.'''
+	size = os.lstat(path).st_size
+	with open(path, 'r+b') as f:
+		f.write(b'NEW!')
+	os.utime(path, ns=(mtime_ns, mtime_ns))
+	assert os.lstat(path).st_size == size
+
+
+def head_of(path) -> bytes:
+	with open(path, 'rb') as f:
+		return f.read(4)
+
+
+def changes(version) -> list:
+	'''(event, monitored path) of each row of the version's change list.'''
+	return [(row.event, row.path) for row in rv.iter_change_list(change_list_of(version))]
+
+
+def writes_to_the_version(monkeypatch) -> list:
+	'''(what, rel) of each TreeWriter.copy() ('copy') and TreeWriter.file_meta() ('sync') call from now on: what the replay copied or synced.'''
+	calls = []
+	for name, what in (('copy', 'copy'), ('file_meta', 'sync')):
+		def spy(self, source, rel, *args, _real=getattr(rv.TreeWriter, name), _what=what, **kwargs):
+			calls.append((_what, rel))
+			return _real(self, source, rel, *args, **kwargs)
+		monkeypatch.setattr(rv.TreeWriter, name, spy)
+	return calls
+
+
+def test_an_ntfs_vault_makes_no_version_at_a_full_comparison(job, fake_pool, root_records, monkeypatch):
+	# FAILS: 0.56 makes a version at each of three full comparisons (L1): its comparison takes each copy's cut time for a change, a, b and d/c
+	# modified, d an attrib.
+	# On a vault typed ntfs3, V0 of a, b and d/c, each (and d) with an mtime ending ...123456789, its copies cut to 100 ns (...123456700, the
+	# premise): three full comparisons make no version
+	fake_pool.add_mount(job.vault, 'ntfs3')
+	cut = cut_to_100_ns(monkeypatch, job.job_vault)
+	versions = l1_first_version(job)
+	assert cut and os.lstat(os.path.join(versions[0], 'd', 'c')).st_mtime_ns == L1_MTIME_NS // 100 * 100
+	for _ in range(3):
+		assert run_backup(job) == versions
+
+
+@pytest.mark.parametrize('typed', ['fuseblk', 'xfs'])
+def test_the_type_alone_sets_the_unit(job, fake_pool, root_records, monkeypatch, typed):
+	# FAILS: [fuseblk] 0.56 makes a version at each full comparison, as on ntfs3 (ntfs-3g on a block device shows as fuseblk); here none.
+	# pin: [xfs] a version at each full comparison on both: an xfs vault keeps ns, so its times compare exactly, and the stand-in's cut copies
+	# differ (with no cut, none: no other test of this module's full comparisons makes one).
+	# The copies cut as on test 1, on a vault typed fuseblk or xfs: the type in the batch's mount table alone sets the unit
+	fake_pool.add_mount(job.vault, typed)
+	cut = cut_to_100_ns(monkeypatch, job.job_vault)
+	versions = l1_first_version(job)
+	assert cut
+	for _ in range(2):
+		now = run_backup(job)
+		if typed == 'xfs':
+			modified = sorted(path for event, path in changes(now[-1]) if event == 'modify')
+			assert len(now) == len(versions) + 1 and modified == [at(job, rel) for rel in ('a', 'b', 'd/c')]
+			versions = now
+		else:
+			assert now == versions
+
+
+def test_a_50_ns_rewrite_on_an_xfs_vault_is_found(job, fake_pool, root_records):
+	# pin: passes on 0.56 too. On a vault typed xfs, with no cut: big rewritten with no event in its first bytes, its size and last 64 KiB kept,
+	# its mtime moved 50 ns back (...739, inside the 100-ns unit of ...789, the move test 4 does not find on ntfs3): the full comparison finds it,
+	# and the version holds the new bytes, its one change
+	fake_pool.add_mount(job.vault, 'xfs')
+	l1_first_version(job, big=True)
+	rewrite_head(at(job, 'big'), L1_MTIME_NS - 50)
+	versions = run_backup(job)
+	assert len(versions) == 2 and head_of(os.path.join(versions[-1], 'big')) == b'NEW!' and changes(versions[-1]) == [('modify', at(job, 'big'))]
+
+
+def test_a_change_inside_one_unit_on_ntfs_is_not_found_and_one_into_the_next_is(job, fake_pool, root_records, monkeypatch):
+	# FAILS: 0.56 makes a version at the first full comparison, every file a modify (the cut times, L1), where the change inside one unit makes
+	# none here.
+	# Q96 (a)'s limit, chief's decision of 2026-12-15, pinned: on a vault typed ntfs3, its copies cut, big rewritten with no event in its first
+	# bytes, its size and last 64 KiB kept, its mtime moved 50 ns back from ...789 (offset 89 of its unit, ...700 to ...799) to ...739, inside
+	# the unit: the full comparison finds nothing. Moved to ...800, 11 ns after ...789, into the next unit (+50 would cross too): found, the
+	# version holding big's new bytes, its one change
+	fake_pool.add_mount(job.vault, 'ntfs3')
+	cut = cut_to_100_ns(monkeypatch, job.job_vault)
+	versions = l1_first_version(job, big=True)
+	assert cut
+	rewrite_head(at(job, 'big'), L1_MTIME_NS - 50)
+	assert run_backup(job) == versions
+	os.utime(at(job, 'big'), ns=(L1_MTIME_NS + 11, L1_MTIME_NS + 11))
+	versions = run_backup(job)
+	assert len(versions) == 2 and head_of(os.path.join(versions[-1], 'big')) == b'NEW!' and changes(versions[-1]) == [('modify', at(job, 'big'))]
+
+
+def test_only_sync_attributes_on_ntfs_keeps_the_inode_at_a_chmod(job, fake_pool, root_records, monkeypatch):
+	# FAILS: 0.56 copies a, a new inode: the attrib branch's record_vouches() and same_contents() compare the monitored mtime with the copy's
+	# cut one exactly, so neither vouches.
+	# With Only Sync Attributes (run_backup()'s default), on a vault typed ntfs3, its copies cut: a chmod of a, its attrib event alone, makes
+	# V1, whose a is V0's a by inode, at the new mode, synced and not copied
+	fake_pool.add_mount(job.vault, 'ntfs3')
+	cut = cut_to_100_ns(monkeypatch, job.job_vault)
+	l1_first_version(job)
+	assert cut
+	mode = a_mode_other_than(at(job, 'a'))
+	os.chmod(at(job, 'a'), mode)
+	writes = writes_to_the_version(monkeypatch)
+	versions = watched(job, ('attrib', at(job, 'a')))
+	assert len(versions) == 2 and reads_the_file_before(versions[-1], 'a') and writes == [('sync', 'a')]
+	assert stat.S_IMODE(os.lstat(os.path.join(versions[-1], 'a')).st_mode) == mode
+
+
+@pytest.mark.parametrize('osa', [True, False], ids=['osa', 'no_osa'])
+@pytest.mark.parametrize('seen', ['delete_and_create', 'move'])
+def test_a_move_that_keeps_its_name_on_ntfs_is_linked_not_copied(job, fake_pool, root_records, monkeypatch, seen, osa):
+	# FAILS: [delete_and_create-osa] [delete_and_create-no_osa] 0.56 copies n/a, another inode: old_copy() and same_file() compare the
+	# monitored mtime with the cut one exactly. [move-osa] [move-no_osa] 0.56 copies n/a in the move's batch: the move itself writes nothing
+	# (only_attributes_differ() answers no there too, its tuple compare and same_contents() both exact), and the batch's verification then takes
+	# n/a's cut time for a change and copies it (its replay, called from verify(): the build's probe of the stack on 0.56's code).
+	# On a vault typed ntfs3, its copies cut, with Only Sync Attributes on and off, mv a n/a, a move keeping its name: seen as a delete and a
+	# create (mkdir n first, in the batch: the watcher's events of a move into a folder made in it, as tests/test_no_copy_move.py's into_new()
+	# gives them), which the copy step links from V0's a (old_copy(), same_file()); or as a move into the folder n V0 holds, which the replay
+	# renames in the version, syncing or copying nothing where only_attributes_differ() answers no. Either way V1's n/a is V0's a by inode,
+	# nothing copied or synced to it, and a full comparison after the batch makes no version. Beside the first, mkdir m; mv f m/g, which no
+	# deleted name reaches, is copied, as on 0.56 (tests/test_no_copy_move.py's test_a_renamed_move_is_charged pins it on an exact vault)
+	fake_pool.add_mount(job.vault, 'ntfs3')
+	cut = cut_to_100_ns(monkeypatch, job.job_vault)
+	versions = l1_first_version(job, {'a': 'a' * 5000, 'f': 'f' * 5000} if seen == 'delete_and_create' else {'a': 'a' * 5000, 'n/k': 'k'})
+	assert cut
+	writes = writes_to_the_version(monkeypatch)
+	if seen == 'move':
+		os.rename(at(job, 'a'), at(job, 'n/a'))
+		versions = watched(job, ('move', at(job, 'n/a'), at(job, 'a')), only_sync_attributes=osa)
+		assert writes == []
+	else:
+		for folder, old, new in (('n', 'a', 'n/a'), ('m', 'f', 'm/g')):
+			os.mkdir(at(job, folder))
+			os.rename(at(job, old), at(job, new))
+		versions = watched(job, ('delete', at(job, 'a')), ('create', at(job, 'n') + '/'), ('delete', at(job, 'f')), ('create', at(job, 'm') + '/'),
+			only_sync_attributes=osa)
+		assert writes == [('copy', 'm/g')] and not reads_the_file_before(versions[-1], 'm/g', 'f')
+	assert len(versions) == 2 and reads_the_file_before(versions[-1], 'n/a', 'a')
+	assert run_backup(job, only_sync_attributes=osa) == versions
+
+
+@pytest.mark.parametrize('kind', ['file', 'folder'])
+def test_a_lone_attrib_that_changes_nothing_on_ntfs_drops_out(job, fake_pool, root_records, monkeypatch, kind):
+	# FAILS: [file] [folder] 0.56 makes a version: the drop-out check's matches_row() takes the cut time for a change (a modify of a, an attrib
+	# of d), and so does the comparison of the places the batch touched.
+	# On a vault typed ntfs3, its copies cut: a lone attrib event of a (or of the folder d) that changed nothing makes no version
+	fake_pool.add_mount(job.vault, 'ntfs3')
+	cut = cut_to_100_ns(monkeypatch, job.job_vault)
+	versions = l1_first_version(job)
+	assert cut
+	assert watched(job, ('attrib', at(job, 'a') if kind == 'file' else at(job, 'd') + '/')) == versions
+
+
+def test_a_pool_of_xfs_and_ntfs_takes_the_larger_unit(job, fake_pool, root_records, monkeypatch):
+	# FAILS: 0.56 makes a version at each full comparison (the ntfs3 disk's cut times, as test 1).
+	# The job vault on a fake pool of an xfs disk and an ntfs3 disk, each typed in the table, as the pool's own types are read at each disk's
+	# place; the copies cut as the ntfs3 disk cuts them (the fake pool keeps every file in the pool's own folder, so all are cut there, as when
+	# all land on that disk): V0, then three full comparisons make no version
+	fake_pool.add(job.vault, ['a', 'b'], ['xfs', 'ntfs3'])
+	cut = cut_to_100_ns(monkeypatch, job.job_vault)
+	versions = l1_first_version(job)
+	assert cut
+	for _ in range(3):
+		assert run_backup(job) == versions
+
+
+def test_a_job_vault_reached_through_a_link_onto_ntfs_takes_its_unit(job, fake_pool, root_records, monkeypatch, tmp_path):
+	# FAILS: 0.56 makes a version at each full comparison.
+	# Review Focus 2 (/backup -> /mnt/ntfs/backup, a common way to name a vault): the job's Vault Path a symlink to a folder on a mount typed
+	# ntfs3, the link itself on the root's mount (ext4 in the fake table): the unit comes from the mount holding the vault's real path, as
+	# VaultNames reads it, so V0, then three full comparisons make no version
+	backup = os.path.join(fake_pool.add_mount(str(tmp_path / 'ntfs'), 'ntfs3'), 'backup')
+	os.mkdir(backup)
+	os.rmdir(job.vault)
+	os.symlink(backup, job.vault)
+	cut = cut_to_100_ns(monkeypatch, backup)
+	versions = l1_first_version(job)
+	assert cut and os.path.realpath(versions[0]).startswith(backup + '/')
+	for _ in range(3):
+		assert run_backup(job) == versions
+
+
+def test_a_time_before_1970_on_an_ntfs_vault_makes_no_version(job, fake_pool, root_records, monkeypatch):
+	# FAILS: 0.56 makes a version at each full comparison.
+	# Review Focus 3 (files out of old archives): on a vault typed ntfs3, V0 of L1's shape with mtimes of -123456789 ns, the stand-in's floor cut
+	# -123456800 (the premise), which floor division keeps in the monitored time's unit where a cut toward zero (-123456700) would not (ntfs3
+	# converts a normalized timespec, tv_nsec never negative, so its cut is a floor: reasoned, not measured; the VM test measures one such file
+	# on each driver): three full comparisons make no version
+	fake_pool.add_mount(job.vault, 'ntfs3')
+	cut = cut_to_100_ns(monkeypatch, job.job_vault)
+	versions = l1_first_version(job, mtime_ns=-123456789)
+	assert cut and os.lstat(os.path.join(versions[0], 'a')).st_mtime_ns == -123456800
+	for _ in range(3):
+		assert run_backup(job) == versions

@@ -6912,7 +6912,9 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 	already logged. pool_guard goes to each comparison (delta_generate_backup_entries()), and its state of the pool holding
 	monitor_path to the paused inner mounts (paused_inner_mounts()). With no vaultInfo the vault is
 	scanned, which can change it, so under the job's locks: job (a JobControl) is whose wait that is, and a stop during it
-	returns with nothing compared. mount_table is the batch's (backuper()), read when None.
+	returns with nothing compared. mount_table is the batch's (backuper()), read when None; the vault's time unit is read from it once a manifest is
+	there (VaultManifest.time_unit, vault_time_unit(), by pool_guard's state of the job vault's pool), and each comparison takes a monitored time
+	against one the vault keeps at it.
 	'''
 	scopes = scan_scopes(monitor_path,scan_folders)
 	if scopes == ['']:
@@ -6939,6 +6941,8 @@ def compare_scanned_folders(backup_entries:dict,scan_folders:list,job_name:str,m
 	if opened_manifest:
 		manifest = VaultManifest(job_vault)
 	try:
+		# the vault's time unit, from the batch's table, on the manifest given or opened here: do_backup() sets it again from its own
+		manifest.time_unit = vault_time_unit(mount_table, job_vault, None if pool_guard is None else pool_guard.state_of(job_vault))
 		latest_version_info = vaultInfo.vault_info_dict[next(reversed(vaultInfo.vault_info_dict))]
 		# the batch's guard holds the pool of the monitored path, whose disks' mounts below its place are inner mounts too
 		paused = paused_inner_mounts(monitor_path,remembered_inner_mounts(manifest,latest_version_info.path),mount_table,None if skip_list is None else skip_list.skips,
@@ -8029,6 +8033,9 @@ def do_backup(backup_entries:dict,
 		# nothing open; on a pool, its disks' filesystem types are read once too, at the batch's first name whose bytes are not UTF-8; off one,
 		# whether the classes of name NTFS reserves are asked, from the type of the vault's mount in the batch's table (round 0.56, spec 3)
 		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table)
+		# the vault's time unit (round 0.56.1, spec §2), by the type of its mount in the same table: every comparison of the batch takes a monitored
+		# time against one the vault keeps at it, so a copy whose time the vault's filesystem cut (NTFS) compares as the file's own
+		manifest.time_unit = vault_time_unit(mount_table, job_vault, pool_guard.state_of(job_vault))
 		# the table read after the delta's walk ( drop_unmounted_entries() ), which a batch that commits no version remembers
 		# inner mounts from, as no copy follows its walk. a commit reads the table again, after its copies
 		walked_table = None
@@ -8361,7 +8368,7 @@ def do_backup(backup_entries:dict,
 					# whether the copy step will find the file's old copy, which the estimate then charges nothing ( spec section 3 ): the same
 					# names, path and key, in the version the deletes record into, which tree_now is until the hand-over leaves it there
 					try:
-						return old_copy(names,rel,st,tree_now) is not None
+						return old_copy(names,rel,st,tree_now,unit=manifest.time_unit) is not None
 					except (OSError, VersionLookError):
 						# a look that cannot answer: charged, as the copy step copies it
 						return False
@@ -11072,14 +11079,15 @@ def released_names(backup_entries:dict, monitor_path:str) -> dict:
 		names[name] = rel if names.get(name, rel) == rel else None
 	return names
 
-def old_copy(names:dict, rel:str, st, version_path:str) -> 'str | None':
+def old_copy(names:dict, rel:str, st, version_path:str, unit:int = 1) -> 'str | None':
 	'''
 	The rel of the old copy in version_path (the version before) that the monitored file at rel may be linked from (no-copy move spec,
 	section 2), or None. For each part of rel that names a delete in names (released_names()), outermost first, the old path is that
 	delete's rel followed by the parts after the name: P/new/big/sub/a, with big the name of the deleted P/big, gives P/big/sub/a; a
 	moved file is the entry itself, n/top.iso giving top.iso. An ambiguous name (None), and an old path equal to rel, are passed
 	over. The first old path whose folders are real (real_folders_to(), strict) and whose own lstat() is a regular file with st's
-	size, mtime (ns), mode, owner and group is returned: st is read for those five fields only. ENOENT and ENOTDIR of the old path are
+	size, mode, owner and group, and its mtime (ns) at unit, the vault's time unit (times_differ(); 1, exact, by default), is returned: st is
+	read for those five fields only. ENOENT and ENOTDIR of the old path are
 	"not there"; any other error of a look is raised, the old path's OSError or the folder look's VersionLookError, never taken for
 	"not there" or "there" (spec 1, item 7): each caller takes either as no old copy, as a copy.
 	'''
@@ -11095,8 +11103,8 @@ def old_copy(names:dict, rel:str, st, version_path:str) -> 'str | None':
 			found = os.lstat(os.path.join(version_path, old))
 		except (FileNotFoundError, NotADirectoryError):
 			continue
-		if stat.S_ISREG(found.st_mode) and (found.st_size, found.st_mtime_ns, found.st_mode, found.st_uid, found.st_gid) == (
-				st.st_size, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid):
+		if (stat.S_ISREG(found.st_mode) and (found.st_size, found.st_mode, found.st_uid, found.st_gid) == (st.st_size, st.st_mode, st.st_uid, st.st_gid)
+				and not times_differ(st.st_mtime_ns, found.st_mtime_ns, unit)):
 			return old
 	return None
 
@@ -11992,13 +12000,13 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		return key.endswith('/') and kind_in_version(os.path.join(newest_path, os.path.relpath(path, monitor_path))) != 'd'
 	def matches_row(path, st, row_rel, tail=None, copy=False):
 		# whether the monitored entry at path (st its lstat; tail, a regular file's last bytes read through the check's own handle) is what its
-		# row at row_rel (a folder's ending with /) says, its times included, with the extended attributes of its place in newest_path, and, with
-		# copy, whether that place still holds what the row says ( vault_copy_matches() ): no row, or an OSError reading them, is no: when
-		# unsure, a version
+		# row at row_rel (a folder's ending with /) says, its times included, at the vault's time unit ( VaultManifest.time_unit ), with the
+		# extended attributes of its place in newest_path, and, with copy, whether that place still holds what the row says ( vault_copy_matches(),
+		# both the vault's, exact ): no row, or an OSError reading them, is no: when unsure, a version
 		vault_entry = os.path.join(newest_path, row_rel.rstrip('/'))
 		try:
 			row = manifest.lookup(row_rel)
-			return (row is not None and compare_monitor_entry(path, st, row, folder_times=True, tail=tail) is None
+			return (row is not None and compare_monitor_entry(path, st, row, folder_times=True, tail=tail, unit=manifest.time_unit) is None
 				and (not copy or vault_copy_matches(row, vault_entry)) and not xattrs_differ(path, vault_entry))
 		except OSError:
 			return False
@@ -12283,6 +12291,69 @@ NAME_UNSTORED_ERRORS = (errno.EINVAL, errno.EILSEQ)
 # checked), so a fuseblk disk counts, whatever it holds. Not listed: vfat and exFAT, which hold no symlinks, so no vault's disk is
 # one; hfsplus, not run; ntfs, the kernel's older name for a read-only driver (from memory, not checked)
 NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
+# the time unit, in ns, of each filesystem type (as the mount table names it) that keeps a copy's times coarser than a monitored file's (round
+# 0.56.1, spec §2): NTFS keeps them in 100-ns units, and both drivers cut a copy's time to one (L1, the test VM's run of 2026-12-14: the monitored
+# 1797234351784360917, the copy's ...900, on ntfs3 and on ntfs-3g, whose mount on a block device shows as fuseblk). A type joins once its cut is
+# measured, as types join NAMES_AS_UTF16; fuseblk is any FUSE filesystem on a block device, of which only ntfs-3g was measured (Q96 (a)). An
+# ntfs-3g mount made straight on an image file shows as fuse and is not one: its times compare exactly, as on every other type
+TIME_UNITS = {b'ntfs3': 100, b'fuseblk': 100}
+
+def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -> int:
+	'''
+	The unit, in ns, at which a batch compares a monitored time with a time its vault keeps (times_differ()): TIME_UNITS of the filesystem type of
+	the mount holding the job vault's real path in mount_table (parse_mount_table()'s, the batch's), as VaultNames reads it, so a vault reached
+	through a link takes the unit of the filesystem its folders are on. On a mergerfs pool (state, the step's PoolState of the job vault's pool,
+	PoolGuard.state_of()), the largest unit among the mounts holding the job vault's place on each disk (pool_places()), as a copy can land on any
+	of them. 1, exact, for a type TIME_UNITS does not name, an unreadable or empty table, and a pool whose disks are not known. Read once a batch
+	(VaultManifest.time_unit): a realpath and one dict lookup a fingerprint.
+
+	Examples:
+		>>> table = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')), ('/tmp/reverb_doctest/ntfs', (b'2', b'8:17', b'/', b'/dev/sdb1', b'ntfs3')),
+		...     ('/tmp/reverb_doctest/usb', (b'3', b'8:33', b'/', b'/dev/sdc1', b'fuseblk')), ('/tmp/reverb_doctest/xfs', (b'4', b'8:49', b'/', b'/dev/sdd1', b'xfs'))]
+		>>> [vault_time_unit(table, f'/tmp/reverb_doctest/{disk}/job', None) for disk in ('ntfs', 'usb', 'xfs')]
+		[100, 100, 1]
+		>>> pool = PoolState('/tmp/reverb_doctest/pool', (('/tmp/reverb_doctest/xfs', '4'), ('/tmp/reverb_doctest/ntfs', '2')), None, '9')
+		>>> vault_time_unit(table, '/tmp/reverb_doctest/pool/job', pool), vault_time_unit(table, '/tmp/reverb_doctest/pool/job', pool._replace(ids=()))
+		(100, 1)
+		>>> vault_time_unit([], '/tmp/reverb_doctest/ntfs/job', None)
+		1
+	'''
+	root = os.path.realpath(job_vault)
+	# the type read as the pool checks read it (fingerprint[4:5]): a fingerprint the table gives names its type fifth
+	return max((TIME_UNITS.get(fstype, 1) for place in ([root] if state is None else pool_places(root, state))
+		for fstype in (mount_fingerprint(mount_table, place) or ())[4:5]), default=1)
+
+def times_differ(a:int, b:int, unit:int) -> bool:
+	'''
+	Whether two times in ns, a monitored one and one a vault keeps, differ at unit, the vault's (vault_time_unit()): equal times cost one comparison,
+	and only times that differ are divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
+	unit, before 1970 too, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time moved inside one unit is
+	not seen (Q96 (a)).
+
+	Examples:
+		>>> times_differ(1797234351784360917, 1797234351784360900, 100), times_differ(1797234351784360917, 1797234351784360900, 1)
+		(False, True)
+		>>> times_differ(1797234351784360917, 1797234351784361000, 100), times_differ(-123456789, -123456800, 100), times_differ(-123456789, -123456700, 100)
+		(True, False, True)
+	'''
+	return a != b and a // unit != b // unit
+
+def metadata_matches(a:tuple, b:tuple, unit:int) -> bool:
+	'''
+	Whether two entry_metadata() answers, a monitored entry's and a vault entry's, are equal but for the mtime, which times_differ() compares at
+	unit, the vault's time unit: the mtime is the fourth field of both shapes, a link's and any other entry's. Equal answers cost one tuple
+	compare, as before the unit (about 17 ns in the build's container; the fields apart about 200 ns).
+
+	Examples:
+		>>> a = (0o100644, 0, 0, 1797234351784360917, ())
+		>>> metadata_matches(a, a[:3] + (1797234351784360900, ()), 100), metadata_matches(a, a[:3] + (1797234351784360900, ()), 1)
+		(True, False)
+		>>> metadata_matches(a, (0o100600,) + a[1:], 100), metadata_matches(a, a[:4] + ((('user.x', b'1'),),), 100)
+		(False, False)
+		>>> metadata_matches(('link', 0, 0, 5), ('link', 0, 0, 5), 1), metadata_matches(('link', 0, 0, 5), a, 100)
+		(True, False)
+	'''
+	return a == b or (a[:3] == b[:3] and a[4:] == b[4:] and not times_differ(a[3], b[3], unit))
 # [Q60] the classes of name NTFS refuses on a mount with windows_names (ntfs3's option, ntfs-3g's -o windows_names), as (the class's pattern, the
 # name VaultNames.probe() asks the vault about for every name of the class): a reserved character, " * : < > ? \ |; a control character, 0x01 to
 # 0x1F, anywhere in the name; a last space or dot; a device name, CON, PRN, AUX, NUL, COM1 to COM9 or LPT1 to LPT9, alone or before the first
@@ -13693,6 +13764,9 @@ class VaultManifest:
 		# whether a copy placed in the version being written may not be on the disk yet: finish_copies() and a record made by a copy set it, and the
 		# commit's flush (do_backup()) clears it. a batch commits only copies that are on the disk
 		self.copies_unsynced = False
+		# the vault's time unit in ns (vault_time_unit()), at which a comparison takes a monitored time against one the vault keeps (times_differ()):
+		# set once a batch from the batch's mount table, by do_backup() and compare_scanned_folders(); 1, exact, until then
+		self.time_unit = 1
 		try:
 			try:
 				self._open()
@@ -14304,10 +14378,11 @@ def read_command_version(job_vault:str) -> 'str | None':
 		conn.close()
 	return row[0] if row is not None and isinstance(row[0], str) else None
 
-def same_contents(source_path:str, path:str) -> bool:
+def same_contents(source_path:str, path:str, unit:int = 1) -> bool:
 	'''
 	Whether path, in the tree, holds the contents of the monitored entry at source_path, as the comparison judges them
-	(compare_monitor_entry(): the same link text, or the same size, mtime and tail). An entry with other contents, as a swap
+	(compare_monitor_entry(): the same link text, or the same size, mtime and tail, the mtime at unit, the vault's time unit, 1, exact, by
+	default). An entry with other contents, as a swap
 	the collapse cannot replay leaves one, never takes source_path's metadata, which would be another file's there. One
 	that cannot be looked at does not.
 	'''
@@ -14317,14 +14392,16 @@ def same_contents(source_path:str, path:str) -> bool:
 			return False
 		if stat.S_ISLNK(source.st_mode):
 			return os.readlink(source_path) == os.readlink(path)
-		return (source.st_size, source.st_mtime_ns) == (end.st_size, end.st_mtime_ns) and hash_file(source_path,source.st_size) == hash_file(path,end.st_size)
+		return (source.st_size == end.st_size and not times_differ(source.st_mtime_ns, end.st_mtime_ns, unit)
+			and hash_file(source_path,source.st_size) == hash_file(path,end.st_size))
 	except OSError:
 		return False
 
-def record_vouches(record:'ManifestRecord', source_path:str, path:str = None) -> bool:
+def record_vouches(record:'ManifestRecord', source_path:str, path:str = None, unit:int = 1) -> bool:
 	'''
 	Whether a row's record (checked or unchecked) says the copy at path holds the monitored file at source_path: the
-	monitored file has the recorded size, mtime and tail, and the copy (not checked when path is None) still has the
+	monitored file has the recorded size, mtime and tail, its mtime compared at unit, the vault's time unit (1, exact, by default), as the record
+	holds the copy's time, and the copy (not checked when path is None) still has exactly the
 	recorded size and mtime. A moved mtime never vouches, as a write through a mapping moves only the mtime and raises no
 	event. A row moves with its inode, and only when the version's rename is made, so its record describes the inode at its
 	place: an entry a swap left at another file's place vouches only when the monitored file matches that inode. One that
@@ -14334,7 +14411,7 @@ def record_vouches(record:'ManifestRecord', source_path:str, path:str = None) ->
 		return False
 	try:
 		source = os.lstat(source_path)
-		if source.st_mtime_ns != record.mtime_ns:
+		if times_differ(source.st_mtime_ns, record.mtime_ns, unit):
 			return False
 		if path is not None:
 			end = os.lstat(path)
@@ -14347,8 +14424,8 @@ def record_vouches(record:'ManifestRecord', source_path:str, path:str = None) ->
 def attribs_to_copy(backup_entries:dict, manifest:'VaultManifest', monitor_path:str, version_path:str) -> set:
 	'''
 	The paths of the file attrib entries of backup_entries that the replay copies under only_sync_attributes, read before
-	it from version_path, the latest version: the entry holds other contents than the monitored file, and the row's record
-	does not vouch for it (record_vouches()). An entry a move of the batch before it lands on or under is read where the
+	it from version_path, the latest version: the entry holds other contents than the monitored file (same_contents()), and the row's record
+	does not vouch for it (record_vouches()), both judged at the manifest's time unit (VaultManifest.time_unit). An entry a move of the batch before it lands on or under is read where the
 	latest version has it, with that row's record, as the row travels with the inode to where the attrib applies: back
 	through each such move, the last first, as the replay makes the moves in their order in backup_entries before the
 	changes after them (mv d x; mv x/m a reads a/big at d/m/big). The size limit counts these copies.
@@ -14384,7 +14461,7 @@ def attribs_to_copy(backup_entries:dict, manifest:'VaultManifest', monitor_path:
 			continue
 		rel = os.path.relpath(latest_place(path, index), monitor_path)
 		record = manifest.lookup(rel)
-		if record_vouches(record, path):
+		if record_vouches(record, path, unit=manifest.time_unit):
 			continue
 		entry = os.path.join(version_path, rel)
 		try:
@@ -14395,7 +14472,7 @@ def attribs_to_copy(backup_entries:dict, manifest:'VaultManifest', monitor_path:
 		# the replay refuses a folder, and a link where the monitored entry is none is of a kind it refuses too
 		if stat.S_ISDIR(entry_mode) or (stat.S_ISLNK(entry_mode) and not live_is_link):
 			continue
-		if not same_contents(path, entry):
+		if not same_contents(path, entry, unit=manifest.time_unit):
 			copied.add(path)
 	return copied
 
@@ -14441,12 +14518,15 @@ def record_dirty_entries(manifest:VaultManifest, version_path:str):
 				return
 			manifest.set_records(zip((rel for rel, _ in rows), pool.map(lambda row: read_vault_record(version_path, row[0], row[1]), rows)))
 
-def compare_monitor_entry(monitor_entry:str, monitor_stat:os.stat_result, record:ManifestRecord, folder_times:bool = False, tail:bytes = None):
+def compare_monitor_entry(monitor_entry:str, monitor_stat:os.stat_result, record:ManifestRecord, folder_times:bool = False, tail:bytes = None,
+		unit:int = 1):
 	'''
 	The event monitor_entry needs against record, what the vault holds for it, or None when it is unchanged. With
-	folder_times, a folder whose mtime is not the record's is an attrib too (a record of a daemon before 0.54 holds
-	none): a full comparison's, which finds the folder times its events missed. A batch's comparisons leave them out,
+	folder_times, a folder whose mtime is not the record's is an attrib too (a record of a daemon before 0.54 held
+	none, and such a database is started over: VaultManifest.SCHEMA): a full comparison's, which finds the folder times its events missed. A batch's comparisons leave them out,
 	as the folders the batch wrote into have moved times their records do not hold yet (WrittenFolders gives them).
+	unit is the vault's time unit (VaultManifest.time_unit; 1, exact, by default): a file's mtime, and a folder's under folder_times, is compared
+	with the record's at it (times_differ()), as a record read from the vault holds the copy's time, which NTFS cuts to 100 ns.
 	A row of a 0.54 referenced backup's link (kind 'r') is of no kind a monitored entry has, so it is a 'modify', and the file
 	gets its copy: the tree holds what the versions lead to, and that link holds nothing.
 	tail, when not None, is a regular file's last HASH_SIZE bytes, which the caller read through a handle of its own (b'' for an
@@ -14458,13 +14538,13 @@ def compare_monitor_entry(monitor_entry:str, monitor_stat:os.stat_result, record
 		return 'modify'
 	attrs_differ = (monitor_stat.st_mode, monitor_stat.st_uid, monitor_stat.st_gid) != (record.mode, record.uid, record.gid)
 	if kind == 'd':
-		return 'attrib' if attrs_differ or (folder_times and monitor_stat.st_mtime_ns != record.mtime_ns) else None
+		return 'attrib' if attrs_differ or (folder_times and times_differ(monitor_stat.st_mtime_ns, record.mtime_ns, unit)) else None
 	if kind == 'l':
 		if os.readlink(monitor_entry) != record.link:
 			return 'modify'
 		# a link has a mode of its own on no filesystem here, but an owner ( lchown )
 		return 'attrib' if (monitor_stat.st_uid, monitor_stat.st_gid) != (record.uid, record.gid) else None
-	if monitor_stat.st_size != record.size or monitor_stat.st_mtime_ns != record.mtime_ns:
+	if monitor_stat.st_size != record.size or times_differ(monitor_stat.st_mtime_ns, record.mtime_ns, unit):
 		return 'modify'
 	# the tail catches contents rewritten in place without moving the mtime
 	if kind == 'f' and (hash_file(monitor_entry, monitor_stat.st_size) if tail is None else tail_digest(tail)) != record.hash:
@@ -14489,14 +14569,16 @@ def vault_copy_matches(record:ManifestRecord, vault_entry:str) -> bool:
 		return False
 	return kind == 'd' or (st.st_size, st.st_mtime_ns) == (record.size, record.mtime_ns)
 
-def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_path:str, xattrs_since:int = None, folder_times:bool = False):
+def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_path:str, xattrs_since:int = None, folder_times:bool = False,
+		unit:int = 1):
 	'''
 	Compare one tracked entry for delta generation, on the compare pool. With xattrs_since (ns), an entry otherwise unchanged
 	whose ctime is not before it has its extended attributes compared with the tree's (xattrs_differ()), and is an attrib when
 	they differ: a change of them, or a rename, gives the inode a new ctime, so a batch's verification reads those of what the
 	batch changed only, one for a moved folder rather than one per file. A user's symlink, which keeps none here, and a row of
-	a 0.54 referenced backup's link are left out. folder_times compares folders' mtimes (compare_monitor_entry()). Returns
-	(event or None, a record read from the vault to store or None).
+	a 0.54 referenced backup's link are left out. folder_times compares folders' mtimes (compare_monitor_entry()), and unit is the vault's time
+	unit the monitored entry's times are compared with the record's at (1, exact, by default). A row marked unchecked is compared with its copy,
+	both the vault's, exactly. Returns (event or None, a record read from the vault to store or None).
 	'''
 	found = None
 	if record.kind is None:
@@ -14518,7 +14600,7 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 		backuperTeeLogToTl(path=monitor_entry,error=True,message=f'Error getting stat for {monitor_entry}, treating as create')
 		return 'create', found
 	try:
-		event = compare_monitor_entry(monitor_entry, monitor_stat, record, folder_times)
+		event = compare_monitor_entry(monitor_entry, monitor_stat, record, folder_times, unit=unit)
 		if (event is None and xattrs_since is not None and monitor_stat.st_ctime_ns >= xattrs_since and record.kind not in ('l', 'r')
 				and xattrs_differ(monitor_entry, os.path.join(version_path, rel))):
 			event = 'attrib'
@@ -14646,7 +14728,7 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	Without attributes, attribute-only differences are left out. With scopes.changed_since or changed_since_wall, the
 	extended attributes of the entries changed since then, by their ctime (ctime_bound()), are compared too
 	(compare_entry()), never those of a trusted row. With folder_times, folders' mtimes are compared too
-	(compare_monitor_entry()).
+	(compare_monitor_entry()). Every monitored time is compared with the row's at the manifest's time unit (VaultManifest.time_unit).
 	Each subtree is walked, and the rows at or under it the walk did not find are deleted (every such row for the whole
 	tree); each path is looked up alone, a folder without its contents, and the root is never one. A scope nested in a
 	subtree is compared once, with the subtree, and so is an entry two paths name. The scopes are taken in the order of
@@ -14728,7 +14810,8 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 					# this backup just copied it from the tree, as the kind its rel tells
 					pending.append((monitor_entry, rel, (None, None)))
 				else:
-					pending.append((monitor_entry, rel, pool.submit(compare_entry, monitor_entry, rel, record, version_path, xattrs_since, folder_times)))
+					pending.append((monitor_entry, rel, pool.submit(compare_entry, monitor_entry, rel, record, version_path, xattrs_since, folder_times,
+						manifest.time_unit)))
 			settle(COMPARE_THREADS * 4)
 		# the entries the paths found, as X and X/ name the same one
 		path_entries = set()
@@ -15106,10 +15189,11 @@ def read_block(f, buffer:bytearray) -> int:
 			got += n
 	return got
 
-def same_file(source:str, kept:str, blocks:tuple) -> 'tuple | None':
+def same_file(source:str, kept:str, blocks:tuple, unit:int = 1) -> 'tuple | None':
 	'''
 	The kept file's (st_dev, st_ino), from the handle the compare read, when source and kept are regular files equal in
-	entry_metadata(), in size and in every byte; else None, as at any OSError (a file gone, not a regular file, a link, one
+	entry_metadata(), the mtime at unit, the vault's time unit (metadata_matches(); 1, exact, by default), in size and in every byte; else
+	None, as at any OSError (a file gone, not a regular file, a link, one
 	that cannot be read) and when the daemon is stopping (GREEN_LIGHT clear, looked at before the permit's wait, after each of
 	its tenth-of-a-second timeouts and before each block). Any other exception goes up. blocks is two bytearrays of
 	COMPARE_BLOCK_BYTES, the caller's to reuse.
@@ -15138,7 +15222,7 @@ def same_file(source:str, kept:str, blocks:tuple) -> 'tuple | None':
 				# regular files ignore O_NONBLOCK, but drop it in case a filesystem passes it on to reads
 				fcntl.fcntl(f.fileno(), fcntl.F_SETFL, fcntl.fcntl(f.fileno(), fcntl.F_GETFL) & ~os.O_NONBLOCK)
 				stats.append(st)
-			if stats[0].st_size != stats[1].st_size or entry_metadata(a.fileno()) != entry_metadata(b.fileno()):
+			if stats[0].st_size != stats[1].st_size or not metadata_matches(entry_metadata(a.fileno()), entry_metadata(b.fileno()), unit):
 				return None
 			sparse = all(st.st_blocks * 512 < st.st_size for st in stats)
 			def next_data(f, pos:int) -> int:
@@ -17440,7 +17524,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		try:
 			st = os.lstat(source_path)
 			# old alone is what the books are asked of, and what link_kept() is given: the file old_copy() looked at
-			old = old_copy(names,rel,st,writer.previous) if stat.S_ISREG(st.st_mode) else None
+			old = old_copy(names,rel,st,writer.previous,unit=manifest.time_unit) if stat.S_ISREG(st.st_mode) else None
 			if old is not None and not writer.sizes.alone(old,writer.two_renames):
 				old = None
 		except (OSError, VersionLookError):
@@ -17454,7 +17538,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 			blocks = (bytearray(COMPARE_BLOCK_BYTES), bytearray(COMPARE_BLOCK_BYTES))
 		try:
 			# its own BACKUP_SEMAPHORE permit, which this thread does not hold when it calls it ( do_backup()'s note )
-			kept = same_file(source_path,writer.kept_path(old),blocks)
+			kept = same_file(source_path,writer.kept_path(old),blocks,unit=manifest.time_unit)
 		except Exception:
 			# a fault that would turn every link into a copy shows, once a batch, as the move branch's except shows its own
 			kept = None
@@ -17651,14 +17735,15 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		return False
 	def only_attributes_differ(source_path,path):
 		# same_contents(), with other metadata ( entry_metadata() ): the moved entry takes it. one with other contents
-		# takes nothing, and the verification copies it
+		# takes nothing, and the verification copies it. both compare the mtime at the vault's time unit ( metadata_matches() ), so a copy
+		# whose time the vault cut is neither other metadata nor other contents
 		try:
-			if entry_metadata(source_path) == entry_metadata(path):
+			if metadata_matches(entry_metadata(source_path),entry_metadata(path),manifest.time_unit):
 				return False
 		except OSError:
 			# one that cannot be looked at is taken to differ
 			pass
-		return same_contents(source_path,path)
+		return same_contents(source_path,path,unit=manifest.time_unit)
 	def only_times_differ(source_path,folder_path):
 		# whether the folder folder_path of the version has the owner, mode and extended attributes of the monitored folder
 		# source_path, so only its times can differ. one that cannot be looked at is taken to differ in more
@@ -17784,8 +17869,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 					manifest.add(folder_rel,dirty=True)
 				else:
 					# the row's record first, which reads the monitored file only: the replay reads the copy's tail, on the
-					# vault's disks, only for a record that does not vouch ( a file whose mtime moved from the recorded one
-					# never does: an mmap write moves only the mtime, so the file is copied and not synced ). a row the vault
+					# vault's disks, only for a record that does not vouch ( a file whose mtime moved from the recorded one, at the vault's
+					# time unit, never does: an mmap write moves only the mtime, so the file is copied and not synced ). a row the vault
 					# held that moved earlier in the batch carries the record of the inode it moved with, one this batch
 					# wrote has none ( VaultManifest.move_tree() )
 					record = manifest.lookup(event_relative_path)
@@ -17793,8 +17878,8 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 						# [Q69] the retry its mark asked for, read here once, as add() below wipes the record: its row is recorded from the
 						# version from here on, so a copy that fails again is not marked again ( do_backup() )
 						unmarked.add(event_relative_path)
-					vouched = only_sync_attributes and record_vouches(record,event_source_real_path,file_vault_target_path)
-					if vouched or (only_sync_attributes and same_contents(event_source_real_path,file_vault_target_path)):
+					vouched = only_sync_attributes and record_vouches(record,event_source_real_path,file_vault_target_path,unit=manifest.time_unit)
+					if vouched or (only_sync_attributes and same_contents(event_source_real_path,file_vault_target_path,unit=manifest.time_unit)):
 						# we just copy the file metadata
 						writer.file_meta(event_source_real_path,event_relative_path,None,unsynced)
 					else:

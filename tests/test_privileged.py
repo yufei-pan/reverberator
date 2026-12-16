@@ -13,9 +13,12 @@ from collections import OrderedDict
 from types import SimpleNamespace
 import pytest
 import reverberator as rv
-from tests.harness import JobPaths, a_mode_other_than, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry
+from tests.harness import (JobPaths, a_mode_other_than, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry,
+	change_list_of, reads_the_file_before, write_tree)
 from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS
-from tests.test_long_paths import cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write
+from tests.test_long_paths import (cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write,
+	L1_MTIME_NS, changes, l1_tree, writes_to_the_version)
+from tests.vault_oracle import landing
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
 pytestmark = [
@@ -778,6 +781,197 @@ def test_a_held_reserved_name_off_a_pool_and_its_way_out(tmp_path, capsys, drive
 		rv.get_vault_info(job.job_vault)
 		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 		n1(driver, 'held a:b', 'passed')
+
+
+# ---- round 0.56.1, spec section 2 [Q96 (a), chief's decision of 2026-12-15; Q97 (a), the user's answer of 2026-12-15]: a monitored time is
+# compared with a vault time at the vault's time unit, by the type of the vault's mount (100 ns on ntfs3, and on fuseblk, as ntfs-3g on a loop
+# device shows), so a vault on NTFS makes no version at a full comparison that finds nothing. The VM gate's (Task 19 step 6), not run in the
+# container. Each step prints a T9 line, which the gate's log keeps, before it is asserted. Full comparisons run at margin 0
+# (VERIFY_CTIME_MARGIN_SECONDS 0, each one's matched time recorded), as V-N1 is specified, so no extended attribute is compared by a ctime the
+# test's own chown or utime gave
+
+# V-N1's vaults, as (E1_PROBE_FILESYSTEMS' key, mount options past loop): ntfs3 with and without windows_names, ntfs-3g with permissions (without
+# it: test_ntfs_3g_without_permissions_keeps_the_mounts_mode_and_owner_and_says_nothing), ext4 the control
+T9_VAULTS = {'ntfs3': ('ntfs3', ''), 'ntfs3_windows_names': ('ntfs3', 'windows_names'), 'ntfs-3g_permissions': ('ntfs-3g', 'permissions'),
+	'ext4': ('ext4', '')}
+# the owner and group of the monitored files root does not own: nobody, the container's user
+NOBODY = 65534
+
+
+def t9(*parts):
+	print('T9', *parts, file=sys.__stdout__, flush=True)
+
+
+@contextlib.contextmanager
+def t9_vault(tmp_path, label, name):
+	"""
+	A job (e1_job(), of name) whose vault is a new filesystem of T9_VAULTS' label (or of E1_PROBE_FILESYSTEMS' label, with no option) on a loop
+	device (loop_filesystem()), the monitored folder on the VM's own disk; it skips for the tools the VM lacks (q60_lacking()). The type the table
+	names its mount is printed and asserted (Q60_TYPES: ntfs-3g's fuseblk), the premise: with another type the unit is not the one under test.
+	"""
+	filesystem, options = T9_VAULTS.get(label, (label, ''))
+	lacking = q60_lacking(filesystem)
+	if lacking:
+		t9(label, f'not run: the VM has no {", ".join(lacking)}')
+		pytest.skip(f'needs {", ".join(lacking)}')
+	mkfs, fstype, size_mib, default = E1_PROBE_FILESYSTEMS[filesystem]
+	if filesystem == 'ext4':
+		# the control keeps ns: 256-byte inodes, as an older mke2fs gives an image this small 128-byte ones, which keep whole seconds (from
+		# memory, not checked; V-N1 asserts the read-back time)
+		mkfs = [*mkfs, '-I', '256']
+	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib, ','.join(option for option in (default, options) if option)) as vault_disk:
+		mounted = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]
+		t9(label, 'vault type', os.fsdecode(mounted))
+		assert mounted == Q60_TYPES[filesystem]
+		yield e1_job(str(tmp_path), vault_disk, name)
+
+
+def full_comparison(job, **options) -> list:
+	"""One full comparison, or a first version, at margin 0 (run_backup() with no entries, its matched time recorded): the committed versions."""
+	return shown_failure(run_backup, job, matched_since=time.time_ns(), **options)
+
+
+@pytest.mark.parametrize('osa', [True, False], ids=['osa', 'no_osa'])
+@pytest.mark.parametrize('vault', list(T9_VAULTS))
+def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_path, capsys, monkeypatch, vault, osa):
+	# FAILS: [ntfs3-*] [ntfs3_windows_names-*] [ntfs-3g_permissions-*] 0.56 makes a version at each full comparison, every file modified (L1,
+	# measured in the test VM on 2026-12-14 on both drivers, 0.55.9 the same: the copy's time cut to 100 ns). pin: [ext4-osa] [ext4-no_osa] the
+	# control, which keeps ns: no version on 0.56 either.
+	# V-N1: L1's shape (a, owned by root, b by nobody, 65534, and d/c, each and d with an mtime ending ...123456789) on a vault of each driver on a
+	# loop device, Only Sync Attributes on and off: V0, then five full comparisons make no version. V0's read-back time of a and owner of b are
+	# printed; every [ERROR] line is a NOT BACKED UP line
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with t9_vault(tmp_path, vault, 'vn1') as job:
+		l1_tree(job)
+		os.chown(os.path.join(job.monitor, 'b'), NOBODY, NOBODY)
+		capsys.readouterr()
+		versions = full_comparison(job, only_sync_attributes=osa)
+		a, b = (os.lstat(os.path.join(versions[0], rel)) for rel in ('a', 'b'))
+		t9(vault, osa, 'V0: a read back', a.st_mtime_ns, 'monitored', L1_MTIME_NS, 'b owned by', b.st_uid, b.st_gid)
+		# the premise: NTFS cuts the copy's time to 100 ns (L1), the control keeps it
+		assert a.st_mtime_ns == (L1_MTIME_NS if vault == 'ext4' else L1_MTIME_NS // 100 * 100)
+		for n in range(1, 6):
+			now = full_comparison(job, only_sync_attributes=osa)
+			t9(vault, osa, f'full comparison {n}:', len(now) - len(versions), 'versions', changes(now[-1]) if now != versions else [])
+			assert now == versions
+		name_lines(capsys, strict=True)
+		t9(vault, osa, 'passed')
+
+
+@pytest.mark.parametrize('vault', ['ntfs3', 'ntfs-3g_permissions'])
+def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, monkeypatch, vault):
+	# FAILS: 0.56 makes a version at each full comparison (the copy's cut time).
+	# Review Focus 3 on each driver: one file, old, its mtime -123456789 ns. Its copy's read-back time is printed: a floor cut gives -123456800,
+	# which times_differ() keeps in the monitored time's unit, as the container's stand-in cuts it; a cut toward zero, -123456700, would make a
+	# version at each full comparison here, a finding for round 0.56.1's Task 9 (the floor is reasoned from ntfs3's conversion of a normalized
+	# timespec, tv_nsec never negative, not measured before this test). V0, then three full comparisons make no version
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with t9_vault(tmp_path, vault, 'old') as job:
+		l1_tree(job, {'old': 'o'}, mtime_ns=-123456789)
+		versions = full_comparison(job)
+		t9(vault, 'before 1970: old read back', os.lstat(os.path.join(versions[0], 'old')).st_mtime_ns, 'monitored', -123456789)
+		for n in range(1, 4):
+			now = full_comparison(job)
+			t9(vault, 'before 1970:', f'full comparison {n}:', len(now) - len(versions), 'versions')
+			assert now == versions
+
+
+def test_a_job_vault_reached_through_a_link_onto_real_ntfs3_takes_its_unit(tmp_path, monkeypatch):
+	# FAILS: 0.56 makes a version at each full comparison (the copy's cut time).
+	# Review Focus 2's twin on a real ntfs3 mount: the job's Vault Path a link on the VM's own disk to a folder on the mount (/backup ->
+	# <mount>/backup, a common way to name a vault), so the unit comes from the mount holding the vault's real path: V0 of L1's shape, then three
+	# full comparisons make no version
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with t9_vault(tmp_path, 'ntfs3', 'rf2') as on_mount:
+		link = os.path.join(str(tmp_path), 'backup')
+		os.symlink(on_mount.vault, link)
+		job = on_mount._replace(vault=link, job_vault=os.path.join(link, on_mount.job_name))
+		l1_tree(job)
+		versions = full_comparison(job)
+		t9('ntfs3', 'through a link: V0 at', os.path.realpath(versions[0]))
+		assert os.path.realpath(versions[0]).startswith(os.path.realpath(on_mount.vault) + '/')
+		for n in range(1, 4):
+			now = full_comparison(job)
+			t9('ntfs3', 'through a link:', f'full comparison {n}:', len(now) - len(versions), 'versions')
+			assert now == versions
+
+
+def test_only_sync_attributes_on_real_ntfs3_keeps_the_inode_at_a_chmod(tmp_path, monkeypatch):
+	# FAILS: 0.56 copies a, a new inode: the attrib branch's record_vouches() and same_contents() compare the copy's cut time exactly.
+	# Test 5 on a real ntfs3 vault: with Only Sync Attributes (run_backup()'s default), V0 of L1's shape, then a chmod of a, its attrib event
+	# alone: V1's a is V0's a by inode, synced and not copied. Its mode in V1 is printed
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with t9_vault(tmp_path, 'ntfs3', 'chmod') as job:
+		l1_tree(job)
+		full_comparison(job)
+		a = os.path.join(job.monitor, 'a')
+		os.chmod(a, a_mode_other_than(a))
+		writes = writes_to_the_version(monkeypatch)
+		versions = shown_failure(watched, job, ('attrib', a))
+		kept = len(versions) == 2 and reads_the_file_before(versions[-1], 'a')
+		t9('ntfs3', 'chmod: V0 inode kept', kept, 'writes', writes, 'mode in V1', oct(os.lstat(os.path.join(versions[-1], 'a')).st_mode & 0o7777),
+			'monitored', oct(os.lstat(a).st_mode & 0o7777))
+		assert kept and writes == [('sync', 'a')]
+
+
+@pytest.mark.parametrize('osa', [True, False], ids=['osa', 'no_osa'])
+def test_a_move_into_a_new_folder_on_real_ntfs3_is_linked(tmp_path, monkeypatch, osa):
+	# FAILS: 0.56 copies n/a, another inode: old_copy() and same_file() compare the copy's cut time exactly.
+	# Test 6 on a real ntfs3 vault, Only Sync Attributes on and off: V0 of a (5,000 bytes, its mtime ending ...123456789), then mkdir n; mv a n/a,
+	# seen as a delete and a create (the watcher's events of a move into a folder made in the batch): V1's n/a is V0's a by inode, nothing copied
+	# or synced to it
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with t9_vault(tmp_path, 'ntfs3', 'move') as job:
+		l1_tree(job, {'a': 'a' * 5000})
+		full_comparison(job, only_sync_attributes=osa)
+		at = lambda rel: os.path.join(job.monitor, rel)
+		os.mkdir(at('n'))
+		os.rename(at('a'), at('n/a'))
+		writes = writes_to_the_version(monkeypatch)
+		versions = shown_failure(watched, job, ('delete', at('a')), ('create', at('n') + '/'), only_sync_attributes=osa)
+		linked = len(versions) == 2 and reads_the_file_before(versions[-1], 'n/a', 'a')
+		t9('ntfs3', osa, 'mkdir n; mv a n/a: linked', linked, 'writes', writes)
+		assert linked and writes == []
+
+
+def test_ntfs_3g_without_permissions_keeps_the_mounts_mode_and_owner_and_says_nothing(tmp_path, capsys, monkeypatch):
+	# FAILS: 0.56 lists every file as modified at each full comparison (the 100-ns cut, L1), same among them.
+	# pin: the rest, Q97 (a)'s limitation (the user's answer of 2026-12-15, "README line, no code (Recommended)"; docs/limitations.md, "On ntfs-3g
+	# mounted without permissions, a mode or an owner is not kept"): a later fix of it (Q97 (b) or (c)) changes this test, rightly.
+	# An NTFS image on a loop device mounted by ntfs-3g with no option (fuseblk, the premise), the monitored folder on the VM's own disk holding
+	# same, root:root 0777, the mount's, and other, 65534:65534 0640, each with an mtime ending ...123456789 set by os.utime() (write_tree() sets
+	# none, and a time that is a multiple of 100 ns would not be cut, so the FAILS note holds every run): V0, then three full comparisons, each
+	# committing a version whose change list holds other alone, as an attrib; other reads 0777 root:root in every version; no line of the run
+	# names a mode, an owner or permissions (nothing warns, Q97 (a)'s text), and no line is a traceback or an [ERROR] line
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
+	with t9_vault(tmp_path, 'ntfs-3g', 'q97') as job:
+		write_tree(job.monitor, {'same': 's', 'other': 'o'})
+		for name, owner, mode in (('same', 0, 0o777), ('other', NOBODY, 0o640)):
+			path = os.path.join(job.monitor, name)
+			os.chown(path, owner, owner)
+			os.chmod(path, mode)
+			os.utime(path, ns=(L1_MTIME_NS, L1_MTIME_NS))
+		other = os.path.join(job.monitor, 'other')
+		capsys.readouterr()
+		versions = full_comparison(job)
+		for n in range(1, 4):
+			now = full_comparison(job)
+			rows = changes(now[-1]) if len(now) > len(versions) else []
+			t9('ntfs-3g', f'full comparison {n}:', len(now) - len(versions), 'versions', rows)
+			assert len(now) == len(versions) + 1 and rows == [('attrib', other)]
+			versions = now
+		for version in versions:
+			st = os.lstat(os.path.join(job.job_vault, *landing(job.job_vault, os.path.basename(version), 'other')))
+			t9('ntfs-3g', os.path.basename(version), 'other', oct(st.st_mode & 0o7777), st.st_uid, st.st_gid)
+			assert (st.st_mode & 0o7777, st.st_uid, st.st_gid) == (0o777, 0, 0)
+		out = capsys.readouterr()
+		text = out.out + out.err
+		for folder in {str(tmp_path), os.path.realpath(str(tmp_path))}:
+			# the test's own folder names hold its name's words
+			text = text.replace(folder, '<tmp>')
+		named = [line for line in text.splitlines() if re.search(r'owner|\bmode\b|permission', line, re.IGNORECASE)]
+		t9('ntfs-3g', 'lines naming a mode, an owner or permissions', named)
+		assert named == [] and 'Traceback' not in text and [line for line in text.splitlines() if '[ERROR]' in line] == []
 
 
 # ---- round 0.55.9, spec section 14 (Task 9): a monitored folder that is itself the mount point of a disk mounted outside fstab, with an N/A
