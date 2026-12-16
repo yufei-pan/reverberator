@@ -3380,15 +3380,19 @@ def test_t_cs_empty_file_under_0_56s_zero_name_keeps_the_version(r_job, root_rec
 
 
 @pytest.mark.parametrize('link', ['names_it', 'removed'])
-def test_a_list_in_a_private_folder_of_0_56s_prefix_counts_for_none_in_t_c(r_job, root_records, link):
-	# FAILS: [each] the base names that list in T-C (i) ('its change list is in a private folder: move ...'), as Task 2 counted the lists of
-	# every private folder. 0.56 wrote a list at its own name in its private folder, so a folder it left from a kill inside that write (0.56's
-	# prefix alone, with no mark) can hold part of a list there: from this task on such a list counts for none in T-C, the folder reading by
-	# (ii) to (iv) as if no list showed (spec 1.1, T-C (i), the main session's call of 2026-12-15). V3's commit cut at place_change_list(),
-	# its private folder renamed to a name 0.56's mkdtemp() could give, the database emptied: [names_it] current_version names V3: T-C (ii);
-	# [removed] T-C (iv) with its versions-before clause; nothing changed, the list left where it is
+def test_a_list_in_a_private_folder_of_0_56s_prefix_counts_in_t_c_only_where_current_version_names_its_folder(r_job, root_records, link):
+	# FAILS: [removed] the base (079009b) names that list in T-C (i) ('its change list is in a private folder: move ...'), as Task 2 counted the
+	# lists of every private folder; [names_it] the first build of this task (9dc2a48) gives T-C (ii) there ('but current_version names it, so
+	# it was committed and its change list is lost'), the list not named, which the person's step then loses (the next scan's removal takes the
+	# private folder with the version's whole rows). 0.56 wrote a list at its own name in its private folder, so a folder it left from a kill
+	# inside that write (0.56's prefix alone, with no mark) can hold part of a list there: such a list is named by T-C only where current_version
+	# names the folder, as the link is swapped only after the commit point, which every release flushed its list before; anywhere else the folder
+	# reads by (iii) or (iv) as if no list showed (spec 1.1, T-C (i); the main session's call of 2026-12-15, with ruling T4-1 of 2026-12-16).
+	# V3's commit cut at place_change_list(), its private folder renamed to a name 0.56's mkdtemp() could give, the database emptied:
+	# [names_it] current_version names V3: T-C (i) names the list; the step then places it, and V3 reads with its rows. [removed] no link: T-C
+	# (iv) with its versions-before clause, the list not named; nothing changed, the list left where it is
 	vault = r_job.job_vault
-	_, name = cut_third_batch(r_job)
+	expected, name = cut_third_batch(r_job)
 	[private] = privates(r_job)
 	old = rv.CHANGE_LIST_FOLDER_PREFIX + 'k2p_9x7q'
 	os.rename(os.path.join(vault, private), os.path.join(vault, old))
@@ -3397,15 +3401,25 @@ def test_a_list_in_a_private_folder_of_0_56s_prefix_counts_for_none_in_t_c(r_job
 	if link == 'removed':
 		os.remove(os.path.join(vault, 'current_version'))
 	rv.VAULTS_WITH_VERSIONS.clear()
-	refused_once_over_its_open(r_job, not_vouched(vault, v3, False, link_names_it=link == 'names_it', tree=True))
+	listed = os.path.join(vault, old, name)
+	refused_once_over_its_open(r_job, not_vouched(vault, v3, False, private=[listed] if link == 'names_it' else (), tree=True))
 	assert os.listdir(os.path.join(vault, old)) == [name]
+	if link == 'names_it':
+		# the printed step: the list moved to its name, and the next scan reads V3 as committed, with its rows
+		os.rename(listed, os.path.join(vault, name))
+		info = rv.get_vault_info(vault)
+		assert list(info.vault_info_dict) == [0, 1, 2, 3] and info.tree is None and privates(r_job) == []
+		assert check_vault(vault, expected, set()) == []
 
 
 def cut_in_its_lists_write(job, first=False):
 	"""
 	A backup killed inside its change list's write (commit_hooks(kill_at='writing'): a header and the first row written, under the name the
-	write gives; a first backup's list holds no row), with no clean up, as a SIGKILL runs none: a first backup (first), else V3 after V0 to V2
-	(cut_third_batch()'s versions, V3 changing a/x.txt). What each version holds, the cut one's too (the monitored tree, unchanged since).
+	write gives; a first backup's list holds no row), with the private folder left (discard_change_list() stubbed out): a first backup (first),
+	else V3 after V0 to V2 (cut_third_batch()'s versions, V3 changing a/x.txt). What each version holds, the cut one's too (the monitored
+	tree, unchanged since). What a SIGKILL would not run still does: do_backup()'s handler closes the manifest, which rolls back its open
+	transaction, and its finally releases the locks, so no hot journal is left, as a real kill can leave one; the outcomes asserted from this
+	state do not rest on the journal.
 	"""
 	from tests.test_vault_scan import Killed, commit_hooks
 	if first:

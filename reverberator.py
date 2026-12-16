@@ -2405,12 +2405,14 @@ def flush_vault_disks(job_vault:str, job_name:str) -> list:
 # by mkdtemp() in the job vault, which no reader takes for a version or a change list, and removed by get_vault_info()
 # when a crash leaves it, whatever it holds (the temporary name of a list cut in its write among it). [Q105] From round 0.56.1 on its name
 # begins with WHOLE_LIST_FOLDER_PREFIX, which begins with this prefix: every look by this prefix (the scan's removal, finish_r_commit()'s
-# look for a list the database names, the refusals' naming of a version's private lists) takes both kinds, an older release's too
+# look for a list the database names, the naming of a version's private lists by T-A and T-B) takes both kinds, an older release's too;
+# T-C's naming takes the marked kind alone, and the older kind only where current_version names the folder (read_job_vault_r())
 CHANGE_LIST_FOLDER_PREFIX = '.reverberator-change-list-'
 # [Q105] the name a change list is written under in its private folder, before its fsync and its rename to the list's own name
-# (prepare_change_list()). It ends in the list's extension, as tsvz takes its separator from the file's name (.nsv NUL, anything else a
-# tab, with no error: docs/deps.md's tsvz entry), and it reads as no version's list (change_list_names() asks for a version folder's name,
-# then --), so no look returns it, and the private folder's removal takes it with the folder
+# (prepare_change_list()). It ends in the list's extension, as tsvz takes its separator from the file's name (.nsv NUL, .csv a comma, .psv a
+# pipe, anything else a tab, with a warning and no error: docs/deps.md's tsvz entry), and it reads as no version's list
+# (change_list_names() asks for a version folder's name, then --), so no look returns it, and the private folder's removal takes it with
+# the folder
 CHANGE_LIST_TEMP_NAME = 'writing' + CONTENT_FILE_EXTENSION_NAME
 # [Q105] the mark of a private folder prepare_change_list() made, from round 0.56.1 on, whose list at its name is whole and on the disk:
 # a private folder of CHANGE_LIST_FOLDER_PREFIX alone is 0.56's, or an older release's, which wrote the list at its name, and may hold part
@@ -2457,7 +2459,8 @@ def place_change_list(content_file_name:str, list_path:str, sync:bool = True) ->
 	The change list at list_path, its own name in its private folder, renamed into place, the last step of its version's commit (the commit
 	point is the manifest's commit, spec section 2.6): one prepare_change_list() made whole and on the disk there before that point [Q105],
 	or one finish_r_commit() found at the name the database gives (a list of an older release's private folder too, which flushed it before
-	the commit point). Then, with sync, the job vault fsynced, and the private folder removed. The folder's flush asks the pool's own
+	the commit point; whole but for a 0-byte one that 0.56's failed header write left, which it committed with no rows: docs/deps.md's tsvz
+	entry). Then, with sync, the job vault fsynced, and the private folder removed. The folder's flush asks the pool's own
 	check (fsync_vault_folder()), and flushes each disk it listed and each disk out of the list still mounted; as the version is committed by then, a pool not whole is the next wait's (committed=True):
 	a failed sync of the folder, or a disk of the pool the flush could not reach (one unmounted then, where a power cut can
 	lose the placement: docs/limitations.md, "A power cut right after a backup hides its version until the next start"; or one
@@ -9103,18 +9106,20 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	T-C (spec section 1.1 step 3): the refusal of the version folder named folder in job_vault, which has no change list and which neither the
 	vault database nor current_version vouches for as a backup cut off (orphan_is_cut()): a version whose list is lost and a backup cut off look
 	alike there, so the scan removes and rolls forward nothing, and the step keeps the folder under every reading the records leave open. Its
-	variant, by the first that holds: (i) private (the paths of the lists of it in private folders of the write's mark,
-	private_change_lists(whole=True) [Q105]) holds one: it is moved to its name in the job vault (from this release on a list such a folder
-	holds at its name is whole and on the disk; a list in a folder of 0.56's prefix, which may be part of one, is not named, and the folder
-	reads by (ii) to (iv) as if no list showed); several are each named, and their folders moved out, keeping them, by the step of the
-	variant below; (ii) link_names_it: current_version names it, so it was committed:
+	variant, by the first that holds: (i) private (the paths of the lists of it in private folders: those of the write's mark, whose list at
+	its name is whole and on the disk, and, only where link_names_it, those of 0.56's prefix too, as the link is swapped after the commit
+	point, which every release flushed its list before; private_change_lists(whole=not link_names_it) [Q105]) holds one: it is moved
+	to its name in the job vault (a list in a folder of 0.56's prefix, which may be part of one, is not named where current_version does
+	not name the folder, and it then reads by (iii) or (iv) as if no list showed); several are each named, and their folders moved out,
+	keeping them, by the step of the variant below; (ii) link_names_it: current_version names it, so it was committed:
 	an empty file at its zero name (change_list_path() of 0 bytes and 0 inodes, at its path in job_vault: 0.56's 0_B-0_ino form reads alike)
 	keeps it as the version it is, reading as 0 until the next version's commit renames that list to the size that commit measures; (iii)
 	skeleton (empty, or only links naming their own place: nothing reads through it): moved out; (iv) otherwise: moved out unless the log proves
 	its commit (the versions before short wherever they led into it, where tree: versions show), else the empty file. Each step keeps the
-	version's private lists (else the next scan's removal of the private folders takes them). pool: job_vault is on a mergerfs pool, where every
-	step is taken once every disk is listed; current_version, read there on each disk (current_version_on_disks()), is a record as off a pool,
-	so the opening is the same [Q106] (a).
+	private lists the opening names (else the next scan's removal of the private folders takes them); a list it does not name, one in a
+	folder of 0.56's prefix where current_version does not name the folder, goes with its folder at that removal. pool: job_vault is on a
+	mergerfs pool, where every step is taken once every disk is listed; current_version, read there on each disk
+	(current_version_on_disks()), is a record as off a pool, so the opening is the same [Q106] (a).
 	'''
 	# [Q106] (a): one opening, on a pool as off one, as current_version is read on each disk there
 	text = f'{folder} in {job_vault} has no change list, and neither the vault database nor current_version says it is a backup cut off'
@@ -9146,7 +9151,8 @@ def unplaced_change_list(unfinished:list, list_name:str) -> 'str | None':
 	'''
 	The path of a regular file named list_name, a change list's own name, in a private folder of unfinished (one whose name begins with
 	CHANGE_LIST_FOLDER_PREFIX, of the write's mark or not: the database names the version, and 0.56 too flushed its list before the commit
-	point [Q105]), as a commit cut off before its placement leaves it, the first in unfinished's order (the job vault's
+	point [Q105]; whole, but for a 0-byte one that 0.56's failed header write left, which it committed with no rows: docs/deps.md's tsvz
+	entry), as a commit cut off before its placement leaves it, the first in unfinished's order (the job vault's
 	scandir order, read_job_vault()); None where none holds one. One lstat a folder: a folder gone, or an entry of that name that is no
 	regular file, passes; any other failed look raises its OSError, as it is no evidence of an absence.
 	'''
@@ -9167,10 +9173,11 @@ def private_change_lists(unfinished:list, folder_name:str, whole:bool = False) -
 	The paths, sorted, of every regular file in a private folder of unfinished (one whose name begins with CHANGE_LIST_FOLDER_PREFIX, not an
 	inner mount points' temp) whose name change_list_names() reads as a change list of the version folder folder_name, under any record:
 	what the refusals name for a person to keep. With whole, only those in a private folder of WHOLE_LIST_FOLDER_PREFIX, whose list at its
-	name is whole [Q105]: where no record names the version (T-C), a list a folder of 0.56's prefix holds at its name may be part of one (a
-	kill inside 0.56's write), and counts for none; where the database names it (T-A, T-B), a list of either kind is whole, as 0.56 too
-	flushed it before its commit point. One listing a folder: a folder gone passes; any other failed look raises its OSError, as it is no
-	evidence of an absence.
+	name is whole [Q105]: where no record names the version (T-C with current_version not naming its folder), a list a folder of 0.56's
+	prefix holds at its name may be part of one (a kill inside 0.56's write), and counts for none; where a record names the version (the
+	database for T-A and T-B, current_version for T-C), a list of either kind is whole, as 0.56 too flushed it before its commit point
+	(its write leaves one case: a 0-byte list, where its header write failed, which 0.56 committed with no rows: docs/deps.md's tsvz entry).
+	One listing a folder: a folder gone passes; any other failed look raises its OSError, as it is no evidence of an absence.
 	'''
 	found = []
 	for path in unfinished:
@@ -10335,7 +10342,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	written), whose last check is at the end of prepare_roll_forward(): a batch that reuses the scan, with a guard of its own made once every
 	disk is back, never gets the view of a scan taken with a disk gone. What goes by its name alone (the private list folders, staging once
 	repaired, those links aside) is removed once the scan's refusals have passed, unchecked, the named version's list placed first where the
-	database names one (finish_r_commit()); each refusal's step keeps its version's private list (T-A, T-B, T-C), as the removal would take it.
+	database names one (finish_r_commit()); each refusal's step keeps the version's private list it names (T-A, T-B, T-C), as the removal would
+	take it; T-C names a list of a folder of 0.56's prefix only where current_version names the folder, so one elsewhere goes with its folder
+	at that removal (round 0.56.1, [Q105]).
 	Any other orphan is an error, before anything is removed.
 	Then a stale list below the oldest version goes (off a pool; on one it is kept, read_job_vault()) and current_version moves
 	forward. A vault with no version and no orphan is one started over (round 0.56.1, spec section 1.1 step 4): off a pool, whatever the
@@ -10436,8 +10445,10 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			raise VaultScanError(f'cannot read {orphan}, nothing in the vault is removed: {e}')
 		if not cut:
 			try:
-				# [Q105] T-C names a list of the write's marked folders alone: one in a folder of 0.56's prefix may be part of a list
-				private = private_change_lists(listing.unfinished, orphan_name, whole=True)
+				# [Q105] T-C names a list of the write's marked folders, and a list of a folder of 0.56's prefix alone (which may hold part of one,
+				# a kill inside its write) only where current_version names the folder: the link is swapped only after the commit point, which every
+				# release flushed its list before, the evidence T-A and T-B take through the database
+				private = private_change_lists(listing.unfinished, orphan_name, whole=link != orphan_name)
 			except OSError as e:
 				raise VaultScanError(f'cannot read a private folder of {job_vault}, nothing in the vault is removed: {e}')
 			raise VaultScanError(folder_not_vouched(job_vault, orphan_name, private=private, link_names_it=link == orphan_name, skeleton=bare,
