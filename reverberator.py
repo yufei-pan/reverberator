@@ -2439,9 +2439,11 @@ def prepare_change_list(content_file_name:str, rows:list, pool:bool, private:str
 	(discard_change_list() of the list's own path, so both names go, whichever step failed), and the error raised, so nothing is committed.
 	private: the empty private folder the caller made earlier in the job vault (do_backup() makes it before the copies' flush, chief's
 	decision of 2026-12-16: on f2fs that flush's checkpoint covers the folder's creation, so the temporary name's fsync makes none of its own and the
-	folder's flush after the rename makes the one this write needs: a checkpoint fewer than with the folder made here, in a batch that makes the
-	flush, which one that places no copy does not); None: it is made here, as every direct caller does. Given, it is discarded on an
-	error as one made here is.
+	folder's flush after the rename makes the one this write needs: a checkpoint fewer than with the folder made here, in a batch that runs
+	that flush. A batch runs it where it placed a copy, is a roll-forward or is one of two renames (a pool's, or a filesystem with no
+	RENAME_EXCHANGE); off a pool and outside a roll-forward, one that places no copy runs none, and there the folder is expected to cost what
+	it did made here, a checkpoint more than 0.56's commit: an expectation, measured in the test VM only for a batch with a copy); None: it
+	is made here, as the tests' direct calls do. Given, it is discarded on an error as one made here is.
 	'''
 	job_vault = os.path.dirname(os.path.abspath(content_file_name))
 	# [Q105] the marked folder (made by the caller, or here), the temporary name, its fsync, the rename, the folder's flush
@@ -8434,8 +8436,11 @@ def do_backup(backup_entries:dict,
 		# [Q105] the change list's private folder is made here, empty, before the copies' flush below (chief's decision of 2026-12-16, spec section 1.4's
 		# Cost): on f2fs that flush is a checkpoint, which then covers the folder's creation, so the temporary name's fsync later makes no
 		# checkpoint of its own, and the folder's flush after the rename makes the one the list needs: a one-file batch off a pool makes 3
-		# checkpoints, where a folder made after the flush (inside prepare_change_list()) made 4. a batch that places no copy runs no flush,
-		# and there the folder costs what it did made after it. prepare_change_list() takes it; a failure before that removes it, empty, in
+		# checkpoints, where a folder made after the flush (inside prepare_change_list()) made 4 (measured in the test VM on a prototype of
+		# this order). the flush below runs where the batch placed a copy, is a roll-forward or is one of two renames (a pool's, or a
+		# filesystem with no RENAME_EXCHANGE): off a pool and outside a roll-forward, a batch that places no copy runs none, and there the
+		# folder is expected to cost what it did made after it, a checkpoint more than 0.56's commit (not measured yet: Task 19 step 17 does).
+		# prepare_change_list() takes it; a failure before that removes it, empty, in
 		# the handler at the end, and a cut there leaves an empty marked folder, which the next scan removes as it removes any private folder:
 		# nothing reads one as a list, and a placement takes a list only where one has its name
 		private_folder = tempfile.mkdtemp(prefix=WHOLE_LIST_FOLDER_PREFIX,dir=job_vault)
@@ -8545,8 +8550,10 @@ def do_backup(backup_entries:dict,
 	except BaseException:
 		if private_folder is not None:
 			# [Q105] the change list's private folder removed while it is empty, as a failure before prepare_change_list() took it leaves it (the
-			# flush of the copies, the first pool check, the file of inner mount points): rmdir() fails on one that holds the list (a failure
-			# after the commit point, which the next scan places) and on one already discarded, and either is left alone
+			# flush of the copies, the first pool check, the file of inner mount points): rmdir() fails on one that holds the list and on one
+			# already discarded, and either is left alone. a list left in it by a failure before the commit point (outside the inner try:
+			# set_previous_list(), record_matched(), set_rule_count(), set_layout() or the commit itself) is removed by the next scan, the
+			# database not naming its version; one left by a failure after the commit point is placed by the next scan
 			with contextlib.suppress(OSError):
 				os.rmdir(private_folder)
 		if opened_manifest:

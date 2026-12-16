@@ -3509,11 +3509,14 @@ def read_after_a_cut_in_its_lists_write(r_job, capsys, database, empty=False):
 @pytest.mark.parametrize('database', ['names_the_version', 'names_the_newest_listed', 'removed', 'emptied', 'first_backup'])
 def test_an_empty_private_folder_of_the_write_is_read_as_no_list_and_removed_by_the_scan(r_job, root_records, capsys, database):
 	# pin: [each] passes on a107c6b too: no look takes an empty folder for a list, so it reads as the folder of the pin above holding only the
-	# temporary name, or as none. do_backup() makes the change list's private folder before the copies' flush (chief's decision of 2026-12-16,
-	# 2026-12-16), so a kill or a power cut before the list's write (the flush, the pool check, the file of inner mount points) leaves it
-	# empty, and no scan state is added for it: the same cut states and the same outcomes as that pin, with the folder emptied before the
-	# scan: [names_the_version] T-A, naming no private list, nothing changed; [names_the_newest_listed], [removed], [emptied] the folder
-	# removed by the scan, with its line, and the tree rolled forward, exact; [first_backup] V0 removed, the folder too, and V0 backed up again
+	# temporary name, or as none. do_backup() makes the change list's private folder before the copies' flush (chief's decision of 2026-12-16),
+	# so a kill or a power cut before the list's write (the flush, the pool check, the file of inner mount points) leaves it empty, and no
+	# scan state is added for it: the cut states of that pin with the folder emptied before the scan, and its outcomes. [names_the_version] is
+	# no such state: the database names V3 only once its list was whole in the folder, so a cut before the list's write never leaves a folder
+	# that a database naming V3 meets empty. It stays to pin T-A's reading of an empty marked folder as it reads one holding only the temporary
+	# name (a list lost after the commit point): T-A, naming no private list, nothing changed, the folder kept. [names_the_newest_listed],
+	# [removed], [emptied] the folder removed by the scan, with its line, and the tree rolled forward, exact; [first_backup] V0 removed, the
+	# folder too, and V0 backed up again
 	vault = r_job.job_vault
 	if database == 'names_the_version':
 		_, name = cut_third_batch(r_job)

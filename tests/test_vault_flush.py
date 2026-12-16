@@ -633,9 +633,10 @@ def test_the_change_lists_private_folder_is_made_before_the_copies_flush(job, ro
 
 @pytest.mark.parametrize('fails', ['the_flush', 'the_flush_with_an_error_of_its_own', 'the_pool_check', 'the_inner_mounts_file'])
 def test_a_step_that_fails_before_the_list_is_written_leaves_no_private_folder(job, root_records, monkeypatch, fails):
-	# FAILS without the handler's rmdir in do_backup() (the folder made before the copies' flush, chief's decision of 2026-12-16, then left empty by the
-	# failure; checked by taking the rmdir out); passes on a107c6b, which made the folder inside prepare_change_list() after these steps, so
-	# none was left: # pin: there. V0, then a batch creating b.txt (a copy is placed, so the flush runs) in which one step between the folder's
+	# pin: passes on a107c6b, which made the folder inside prepare_change_list() after these steps, so a failure in one of them left none, and
+	# it must keep passing now that do_backup() makes the folder before the copies' flush (chief's decision of 2026-12-16), where such a failure
+	# would leave it empty: it fails with the handler's rmdir in do_backup() taken out (checked so). V0, then a batch creating b.txt (a copy is
+	# placed, so the flush runs) in which one step between the folder's
 	# making and the list's write fails (asserted reached): flush_copies() with a JobFailure, as a failed sync gives, or with an error that is
 	# no JobFailure (RuntimeError, which sync_vault_filesystems() documents), the first pool check (a PoolNotReady from a PoolGuard.require()
 	# once the flush ran), the file of inner mount points: do_backup() raises, no private folder is left, the database names V0, the only
