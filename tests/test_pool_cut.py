@@ -44,7 +44,8 @@ from tests.harness import committed_versions, create_job, event_entry, run_backu
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
 from tests.test_pool_writer import EPMFS_OPTIONS, MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
-from tests.test_r_scan import cut_third_batch, kept_versions_wrong, no_database_on_a_pool, not_at_its_name, not_vouched, untouched
+from tests.test_r_scan import (a_change_backed_up, cut_third_batch, empty_manifest, folder_of, kept_versions_wrong, list_of, no_database_on_a_pool,
+	not_at_its_name, not_vouched, two_versions, untouched, zero_list)
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, version_number
 
@@ -991,17 +992,20 @@ class MixedBatchManifestLost(MixedBatch):
 	among it, and the rows rebuilt from the tree name a partial copy the cut left, which the comparison removes, as the monitored tree holds no
 	such name. Folder times are left out of the oracle's read, as test_every_kill_point_on_r() leaves them out over a lost manifest: no row
 	records the time to give back (the approved limitation "After a crash, a folder whose row holds no record can keep the backup's time").
-	Round 0.56.1 [Q106] (c), until its Task 3 replaces this: on a pool current_version is not taken as a record, and the empty file is a database naming
-	no version, so nothing vouches for a version folder with no change list that a cut left (spec 1.1 step 3): each run whose cut leaves one
-	(a hand-over's skeleton, the batch's tree, its private list beside it or not; a first backup's V0 is no state of this batch) is refused
-	with T-C, which passes where the refused retry removed nothing the cut left at the job vault's top (refused_as_planned()); those runs are
-	counted in <base>/<name>-refused.txt, which the sweep's test prints. Any other refusal fails the run, as before.
+	Round 0.56.1 (spec 1.1 step 3) [Q106] (a): the empty file is a database naming no version, and current_version, read on each disk, decides
+	as off a pool: a cut before the link's swap (in the prune or the hand-over, or past the last record's flush), or past it with the disk
+	holding the link put back before it, leaves it naming the version before, so a skeleton is removed and the tree rolled forward, as above
+	(past the commit point the tree is the committed version, read again from a monitored tree that has not changed: What stays of spec 1);
+	any other cut past the swap and before the list's placement leaves its change list in a private folder (written and flushed before the
+	commit point), which nothing vouches for as a cut: T-C (i) naming that list (Q105's placement, once built, places it), which passes where
+	the refused retry removed nothing the cut left at the job vault's top (refused_as_planned()); those runs are counted in
+	<base>/<name>-refused.txt, which the sweep's test prints. Any other refusal fails the run, as before.
 	'''
 	batch = 'mixed-manifest-lost'
 	folder_times = False
-	# T-C's opening on a pool, after the folder's name and the job vault's
-	REFUSED = ("has no change list, and the vault database does not say it is a backup cut off (current_version, which a disk out of the pool's "
-		'list can show stale, is not taken as a record on a pool)')
+	# T-C's opening and its variant (i), after the folder's name and the job vault's: the list in a private folder
+	REFUSED = ('has no change list, and neither the vault database nor current_version says it is a backup cut off; its change list is in a private '
+		'folder: ')
 
 	def planned(self, trace: list) -> list:
 		# each disk lies between the last flush and the kill: a kill before the first record has every disk put back before it, and one past the
@@ -1030,9 +1034,12 @@ class MixedBatchManifestLost(MixedBatch):
 		return names | {f'{name}/{inner}' for name in names if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX) for inner in os.listdir(os.path.join(job.job_vault, name))}
 
 	def refused_as_planned(self, job, outcome) -> 'list | None':
-		# [Q106] (c), until Task 3: T-C, counted, passes where the refused retry removed nothing the cut left
+		# [Q106] (a): T-C (i), counted, passes where it names a list the cut left in a private folder and the refused retry removed nothing the
+		# cut left
 		if outcome.error is None or self.REFUSED not in outcome.error:
 			return None
+		if not [entry for entry in self.left if '/' in entry and f'move {os.path.join(job.job_vault, entry)} to ' in outcome.error]:
+			return [f'the retry refused with T-C (i) names no list the cut left in a private folder: {outcome.error}']
 		gone = sorted(self.left - self.at_the_top(job))
 		if gone:
 			return [f'the retry refused with T-C removed {gone}']
@@ -1299,7 +1306,7 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 		runs = random.Random(SEED).sample(runs, -(-SAMPLE_RUNS // len(SHAPES)))
 	with open(os.path.join(shape.base, f'{shape.name}.jsonl'), 'w') as f:
 		f.write(json.dumps({'shape': shape.name, 'seed': SEED, 'steps': len(trace), 'flushes': flushes_of(trace), 'boundaries': sorted(boundaries(trace)), 'planned': total, 'running': len(runs)}) + '\n')
-	# the runs a shape plans to be refused (refused_as_planned()) count themselves here: [Q106] (c)'s T-C over a lost manifest, until Task 3
+	# the runs a shape plans to be refused (refused_as_planned()) count themselves here: T-C (i) over a lost manifest, a cut past the link's swap
 	refused = os.path.join(shape.base, f'{shape.name}-refused.txt')
 	with contextlib.suppress(FileNotFoundError):
 		os.remove(refused)
@@ -2377,8 +2384,9 @@ def test_a_database_lost_with_the_newest_list_and_the_link_on_a_real_pool_meets_
 	# then the vault database (its journal with it), V1's change list and current_version moved to b, the disk lost for good, and the tree
 	# changed since (a/x.txt changed again, new1.txt deleted). The pool mounted again over both disks, so nothing it cached shows, and b taken
 	# out of its list (a daemon's first look: no record holds b). The scan refuses with the fifth text, nothing written on either disk; its step
-	# taken with b still out (gone for good), an empty file at the database's path, which lands on a; then T-C (iv) with the pool's opening
-	# [Q106] (c), at both of two scans, nothing changed on a but the database the first open makes, nothing on b, and V0 and V1 read as they were
+	# taken with b still out (gone for good), an empty file at the database's path, which lands on a; then T-C (iv), as current_version, read on
+	# each listed disk [Q106] (a), is on none (b holds it), at both of two scans, nothing changed on a but the database the first open makes,
+	# nothing on b, and V0 and V1 read as they were
 	with real_pool() as root:
 		job = create_job(root)
 		vault = job.job_vault
@@ -2429,4 +2437,77 @@ def test_a_database_lost_with_the_newest_list_and_the_link_on_a_real_pool_meets_
 				rv.get_vault_info(vault)
 			assert refused.value.reason == not_vouched(vault, named, True, tree=True) and not refused.value.permanent
 			assert (but_the_database(), untouched(on_b)) == before
+		assert kept_versions_wrong(job, expected) == []
+
+
+# --- current_version on a real pool, read on each disk, the highest number taken (round 0.56.1, spec 1, VM test 1; Q106 (a)) ---
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_current_version_on_a_real_pool_is_read_on_each_disk(monkeypatch):
+	# FAILS: 0.56 reads no link and rolls V2 forward from the tree as it is now, wrong at a/x.txt (here no refusal, 'DID NOT RAISE'); on the
+	# commit before round 0.56.1's per-disk read, Q106 (c), T-C (iv) with the pool's opening. Spec 1, VM test 1, vmprobe2's shape: a real
+	# mergerfs pool (real_pool()'s: two f2fs disks, pfrd); V0 and V1 written with both disks listed, so current_version is on one disk, held;
+	# V2's commit made with held out of the pool's list at the link's swap (a stand-in around swap_current_version() takes it out through the
+	# control file, then lists it again first, '+<'), so the new link lands on the other disk and held keeps V1's; the pool mounted again with
+	# held first, so nothing it cached shows: through the pool current_version names V1, a stale copy. Then the vault database emptied, V2's
+	# change list removed and the tree changed since (a/x.txt changed again). Read on each disk, the highest number is V2's: T-C (ii) naming V2,
+	# at both of two scans, nothing changed on either disk but the database the first open makes; its step, the empty file at V2's zero name,
+	# made through the pool: versions 0 to 2 read, each exact. Each scan reads current_version on each disk once; those readlinks are timed and
+	# printed (Q106's cost, measured at the VM step)
+	with real_pool() as root:
+		job = create_job(root)
+		vault = job.job_vault
+		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
+		disks = rv.read_pool_branches(job.vault)
+		expected = two_versions(job)
+		[held] = [disk for disk in disks if os.path.islink(os.path.join(disk, job.job_name, 'current_version'))]
+		[other] = [disk for disk in disks if disk != held]
+		real_swap, swaps = rv.swap_current_version, []
+		def swap_with_held_out(job_vault, text):
+			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + held))
+			try:
+				real_swap(job_vault, text)
+			finally:
+				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+<' + held))
+			swaps.append(text)
+		with monkeypatch.context() as patched:
+			patched.setattr(rv, 'swap_current_version', swap_with_held_out)
+			a_change_backed_up(job, expected, 2)
+		v1, v2 = (os.path.basename(folder_of(job, number)) for number in (1, 2))
+		links = [os.path.join(disk, job.job_name, 'current_version') for disk in (held, other)]
+		assert swaps == [v2] and [os.readlink(link) for link in links] == [v1, v2]
+		# the backups' handles closed, so the pool unmounts
+		gc.collect()
+		subprocess.run(['fusermount3', '-u', job.vault], check=True)
+		subprocess.run(['mergerfs', f'{held}:{other}', job.vault, '-o', MERGERFS_OPTIONS], check=True)
+		assert rv.read_pool_branches(job.vault) == [held, other]
+		assert os.readlink(os.path.join(vault, 'current_version')) == v1
+		empty_manifest(job)
+		os.remove(os.path.join(vault, list_of(job, 2)))
+		put_text(job.monitor, 'a/x.txt', 'changed since')
+		rv.VAULTS_WITH_VERSIONS.clear()
+		def but_the_database(disk):
+			return {rel: seen for rel, seen in untouched(os.path.join(disk, job.job_name)).items() if rel and not rel.startswith(rv.MANIFEST_FILE_NAME)}
+		before = [but_the_database(disk) for disk in (held, other)]
+		real_readlink, timed = os.readlink, []
+		def readlink(path, *args, **kwargs):
+			started = time.perf_counter_ns()
+			try:
+				return real_readlink(path, *args, **kwargs)
+			finally:
+				if os.fspath(path) in links:
+					timed.append((os.fspath(path), time.perf_counter_ns() - started))
+		for attempt in range(2):
+			with monkeypatch.context() as patched:
+				patched.setattr(os, 'readlink', readlink)
+				with pytest.raises(rv.VaultScanError) as refused:
+					rv.get_vault_info(vault)
+			assert refused.value.reason == not_vouched(vault, v2, True, link_names_it=True) and not refused.value.permanent
+			assert [but_the_database(disk) for disk in (held, other)] == before
+		assert sorted(path for path, _ in timed) == sorted(links * 2)
+		print('current_version read on each disk, two scans: ' + ', '.join(f'{path} {ns / 1000:.1f} us' for path, ns in timed))
+		open(os.path.join(vault, zero_list(v2)), 'x').close()
+		info = rv.get_vault_info(vault)
+		assert list(info.vault_info_dict) == [0, 1, 2] and info.tree is None
 		assert kept_versions_wrong(job, expected) == []

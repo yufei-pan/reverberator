@@ -26,6 +26,7 @@ from tests.errseq import open_folders
 from tests.harness import committed_versions, create_job, mark_unchecked_by_hand, on_folder_open, recording_renames, renames_noted, run_backup, skeleton_on_the_disks, vault_unit, wait_for_committed_count, wait_until, write_fstab, write_rule
 from tests.scratch_images import needs_mount, ScratchTmpfs
 from tests.test_pool_guards import record_text
+from tests.test_r_scan import link_on_a_disk
 from tests import version_view_ground_truth as view_truth
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, snapshot_tree, version_number
 
@@ -1400,22 +1401,6 @@ def lose_the_manifest_on_a_pool(job):
 	'''
 	lose_the_manifest(job)
 	open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
-
-
-def refused_on_a_pool_until_task_3(job):
-	'''
-	[Q106] (c), round 0.56.1 until its Task 3: on a pool current_version is not taken as a record, and the database a lost one leaves (the empty file) names no
-	version, so nothing vouches for the cut batch's tree after the newest version: the scan refuses it with T-C (spec 1.1 step 3), the tree and
-	staging as they were. Task 3's per-disk read of current_version, which names the version before the tree, brings the roll-forward back.
-	'''
-	tree = tree_of(job)
-	staging = rv.staging_path(job.job_vault)
-	staged = sorted(os.listdir(staging))
-	with pytest.raises(rv.VaultScanError) as refused:
-		rv.get_vault_info(job.job_vault)
-	assert refused.value.reason.startswith(f"{os.path.basename(tree)} in {job.job_vault} has no change list, and the vault database does not say it is a "
-		"backup cut off (current_version, which a disk out of the pool's list can show stale, is not taken as a record on a pool)"), refused.value.reason
-	assert os.path.isdir(tree) and sorted(os.listdir(staging)) == staged
 
 
 def recording_rebuilds(monkeypatch):
@@ -3399,19 +3384,21 @@ def test_on_a_pool_a_cut_copy_over_a_lost_manifest_is_kept(r_job, fake_pool, mon
 	# pin: the case above on a pool, where pass 2 stays off over a lost manifest, as on 102cf04: a cut can leave a folder's record on one disk and
 	# not another, and with no rows the repair cannot tell a removed entry from a new one (the approved limitation "A manifest lost in the same
 	# cut as a split on a pool", widened by Q2's answer). The newest version keeps the cut copy, damaged, with its UNREADABLE line. uid 65534
-	# only, as root reads the source (needs_unreadable)
-	pool_vault(r_job, fake_pool)
+	# only, as root reads the source (needs_unreadable). Round 0.56.1 (spec 1.1 step 3) [Q106] (a): the empty file a lost database leaves names no
+	# version, and current_version, read on each disk (on disk a, as a real pool keeps it: link_on_a_disk()), names the version before the
+	# tree, so the tree is rolled forward, as off a pool; the version it becomes holds what the tree held, the cut copy among it
+	branches = pool_vault(r_job, fake_pool)
 	base(r_job)
 	path = os.path.join(r_job.monitor, 'new.bin')
 	put_text(r_job.monitor, 'new.bin', big_text('n1'))
 	cut_before_the_commit(r_job, [(False, 'create', 'new.bin', None)], monkeypatch)
-	overwrite_middle(os.path.join(tree_of(r_job), 'new.bin'))
-	damaged = read_bytes(os.path.join(tree_of(r_job), 'new.bin'))
+	tree = tree_of(r_job)
+	overwrite_middle(os.path.join(tree, 'new.bin'))
+	damaged = read_bytes(os.path.join(tree, 'new.bin'))
 	assert damaged != read_bytes(path)
 	lose_the_manifest_on_a_pool(r_job)
-	# round 0.56.1 [Q106] (c): T-C, until its Task 3 brings back the roll-forward over a lost manifest on a pool, which the rest pins
-	refused_on_a_pool_until_task_3(r_job)
-	return
+	link_on_a_disk(r_job, branches[0])
+	held = contents_of(tree)
 	os.chmod(path, 0)
 	try:
 		capsys.readouterr()
@@ -3419,7 +3406,8 @@ def test_on_a_pool_a_cut_copy_over_a_lost_manifest_is_kept(r_job, fake_pool, mon
 		out = capsys.readouterr().out
 	finally:
 		os.chmod(path, 0o644)
-	assert read_bytes(os.path.join(committed_versions(r_job)[-1], 'new.bin')) == damaged
+	assert committed_versions(r_job)[-1] == tree and contents_of(tree) == held
+	assert read_bytes(os.path.join(tree, 'new.bin')) == damaged
 	unreadable = [line for line in out.splitlines() if 'UNREADABLE' in line and path in line]
 	# the copy there is the cut backup's own, which the line says may be damaged (not "its last backed-up copy": the version before holds none)
 	assert len(unreadable) == 1 and unreadable[0].endswith('; keeping the copy a cut backup made of it, which may be damaged'), out
@@ -3466,11 +3454,9 @@ def test_on_a_pool_the_staged_links_wait_for_every_disk(r_job, fake_pool, monkey
 	assert staged_link_texts(r_job) == staged
 	assert (sorted(os.listdir(tree)) == ['d']) == skeleton
 	lose_the_manifest_on_a_pool(r_job)
-	# round 0.56.1 [Q106] (c): T-C, the link the cut left in staging kept, until its Task 3 brings back the roll-forward over a lost manifest
-	# on a pool, which the rest pins
-	refused_on_a_pool_until_task_3(r_job)
-	assert staged_link_texts(r_job) == staged
-	return
+	# round 0.56.1 (spec 1.1 step 3) [Q106] (a): over the empty file a lost database leaves, current_version, read on each disk (on disk a, which
+	# stays listed: link_on_a_disk()), names the version before the tree, which it vouches for as a cut batch's, as off a pool
+	link_on_a_disk(r_job, branches[0])
 	held = {'nothing': None, 'the tree entry': os.path.join(tree, rel), 'a folder above in the version before': os.path.join(previous, 'p'),
 		'all of the tree, which reads as a skeleton': os.path.join(tree, rel)}[hidden]
 	# the disk goes after the orphan was judged, or, for the skeleton, before it is: the whole read's return is the last step before

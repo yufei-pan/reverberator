@@ -1645,12 +1645,12 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 	# reads it by its staging folder or its links as before. The way out, run in the container before the text was committed: every disk
 	# listed again (what the disk out hid shows: the job backs up on the vault as it was, one database), and where nothing was hidden, the
 	# database really lost (T4's cut tree), an empty file at the database's path (staging made again with its WARNING where it was lost too;
-	# the tree then rolled forward, every version reading right, until round 0.56.1, where T-C (iv) refuses it and its move-out is followed, as
-	# the comment at its step says); a chain link on a pool gets the third text, as off one
+	# the tree then rolled forward, every version reading right, as current_version, read on each disk from round 0.56.1 [Q106] (a), names
+	# the version before it); a chain link on a pool gets the third text, as off one
 	vault = job.job_vault
 	staging = rv.staging_path(vault)
 	database = os.path.join(vault, MANIFEST)
-	fake_pool.add(job.vault, ['a', 'b'])
+	branches = fake_pool.add(job.vault, ['a', 'b'])
 	hidden = os.path.join(job.root, 'on the disk out')
 	if case == 'chain links':
 		rel, version = hand_made_054(job)
@@ -1712,17 +1712,22 @@ def test_a_vault_on_a_pool_with_no_database_is_refused_and_its_way_out_works(job
 	assert untouched(vault) == before
 	if case.startswith('cut tree'):
 		# the way out where every disk is listed and it is still refused (nothing here is hidden): an empty file at the database's path, which
-		# reads as a database recording nothing, so the vault reads by its staging folder, or by its links with staging made again. Round 0.56.1
-		# (spec 1.1 step 3) [Q106] (c): on a pool current_version is not taken as a record and that database names no version, so the cut tree after V2 meets
-		# T-C (iv), nothing changed but the database the first open makes and the staging folder made again (0.56 rolled it forward here, which
-		# Task 3's per-disk read of current_version brings back); its move-out followed: the tree kept outside, whole, V0 to V2 short exactly
-		# where their links led into it (V2 a folder of forward links into it, as the hand-over left it), and the next backup makes V3 again, exact
+		# reads as a database recording nothing, so the vault reads by its staging folder, or by its links with staging made again. That
+		# database names no version, and current_version, read on each disk (round 0.56.1, spec 1.1 step 3) [Q106] (a), on disk a as a real
+		# pool keeps it (link_on_a_disk()), names V2, the version before the cut tree: the tree is rolled forward, as off a pool, every version
+		# exact
 		open(database, 'x').close()
+		link_on_a_disk(job, branches[0])
 		capsys.readouterr()
-		refused_once_over_its_open(job, not_vouched(vault, os.path.basename(writer.tree), True, tree=True))
+		info = rv.get_vault_info(vault)
+		assert info.tree == writer.tree and list(info.vault_info_dict) == [0, 1, 2]
+		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info,
+			matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
+		manifest.close()
+		assert committed is True
 		out = capsys.readouterr()
 		assert (out.out + out.err).count(read_by_links(vault, True)) == (0 if staged else 1)
-		moved_out_reads_as_said(job, os.path.basename(writer.tree), [0, 1, 2], expected)
+		assert check_vault(vault, {**expected, 3: expected[2]}, set()) == []
 	else:
 		# the way out's first step: every disk listed, so what the disk out hid shows again, the one database among it
 		for name in os.listdir(hidden):
@@ -2626,15 +2631,12 @@ def zero_list(folder):
 def not_vouched(vault, folder, pooled, private=(), link_names_it=False, skeleton=False, tree=False):
 	"""
 	T-C: the refusal of the version folder named folder in vault, which has no change list and which neither the vault database nor
-	current_version vouches for as a backup cut off; on a pool (pooled) current_version is not taken as a record [Q106] (c). Its variant, by the first that
-	holds: (i) private, the paths of the lists of it in private folders, holds one (several: each named, and their folders moved out by the
-	step of the variant below); (ii) link_names_it; (iii) skeleton; (iv) otherwise, its versions-before clause where tree (versions show).
+	current_version vouches for as a backup cut off; on a pool (pooled) current_version is read on each listed disk [Q106] (a), and the steps
+	begin with listing every disk. Its variant, by the first that holds: (i) private, the paths of the lists of it in private folders, holds
+	one (several: each named, and their folders moved out by the step of the variant below); (ii) link_names_it; (iii) skeleton; (iv)
+	otherwise, its versions-before clause where tree (versions show).
 	"""
-	if pooled:
-		text = (f"{folder} in {vault} has no change list, and the vault database does not say it is a backup cut off (current_version, which a disk "
-			"out of the pool's list can show stale, is not taken as a record on a pool)")
-	else:
-		text = f'{folder} in {vault} has no change list, and neither the vault database nor current_version says it is a backup cut off'
+	text = f'{folder} in {vault} has no change list, and neither the vault database nor current_version says it is a backup cut off'
 	first = 'list every disk of the pool; if it is still refused with every disk listed, ' if pooled else ''
 	if len(private) == 1:
 		return text + f'; its change list is in a private folder: {first}move {private[0]} to {os.path.join(vault, os.path.basename(private[0]))}, and the job goes on'
@@ -2656,6 +2658,19 @@ def not_vouched(vault, folder, pooled, private=(), link_names_it=False, skeleton
 			+ f'; where it was committed, make an empty file {os.path.join(vault, zero_list(folder))} instead, which keeps it as the version it is, and the job goes on')
 	step = first + step
 	return f'{text} {step[0].upper()}{step[1:]}'
+
+
+def link_on_a_disk(job, branch, text=None):
+	"""
+	current_version on the stand-in pool's disk branch (its job vault's folder made where missing): a link of text, by default the text the
+	pool's view shows, as a real pool keeps the link on the one disk its swap wrote (vmprobe2: one disk held it in 45 of 45 looks); the
+	stand-in's commits write the pool's view alone, which the scan's read on each disk [Q106] (a) does not see. Its path.
+	"""
+	folder = os.path.join(branch, job.job_name)
+	os.makedirs(folder, exist_ok=True)
+	path = os.path.join(folder, 'current_version')
+	os.symlink(os.readlink(os.path.join(job.job_vault, 'current_version')) if text is None else text, path)
+	return path
 
 
 def refused_once_over_its_open(job, text):
@@ -2766,16 +2781,18 @@ def test_a_database_lost_with_the_newest_list_meets_t_c(r_job, root_records, fak
 	# now, wrong at its root, a/x.txt and new1.txt (here no refusal: 'DID NOT RAISE'). Spec 1, test 4 (F2), f2_state(): the vault database and
 	# V1's change list lost together, the tree changed since; off a pool the database removed, on the stand-in pool after the fifth text and its
 	# empty file. T-C five times (the first open, then twice at both doors), nothing changed but the database the first open makes (refused_once_over_its_open()).
-	# shown off a pool: (ii), as current_version names V1; shown on the stand-in pool: (iv), as the link is not taken as a record on a pool [Q106] (c);
-	# gone: (iv). The empty file at the zero name the text prints, (ii)'s step and (iv)'s for a version committed: V0 and V1 exact, V1 with
-	# no rows and a size of 0, then the next backup's V2 exact. (iv)'s move-out, from the same state made again in a second job:
-	# V1 kept outside, whole, V0 short exactly where its forward links led into V1, and the next backup a new V1, exact
+	# shown: (ii), as current_version names V1, on the stand-in pool as off one, read on each disk [Q106] (a) (the link on disk a, as a real
+	# pool keeps it on one disk: link_on_a_disk()); gone: (iv). The empty file at the zero name the text prints, (ii)'s step and (iv)'s for a
+	# version committed: V0 and V1 exact, V1 with no rows and a size of 0, then the next backup's V2 exact. (iv)'s move-out, from the same state
+	# made again in a second job: V1 kept outside, whole, V0 short exactly where its forward links led into V1, and the next backup a new V1, exact
 	vault = r_job.job_vault
 	pooled = where == 'stand_in_pool'
 	if pooled:
-		fake_pool.add(r_job.vault, ['a', 'b'])
+		branches = fake_pool.add(r_job.vault, ['a', 'b'])
 	expected, named = f2_state(r_job, pooled, link)
-	ii = link == 'shown' and not pooled
+	ii = link == 'shown'
+	if pooled and ii:
+		link_on_a_disk(r_job, branches[0])
 	refused_once_over_its_open(r_job, not_vouched(vault, named, pooled, link_names_it=ii, tree=not ii))
 	assert os.path.isdir(os.path.join(vault, named))
 	open(os.path.join(vault, zero_list(named)), 'x').close()
@@ -2858,14 +2875,13 @@ def test_a_folder_with_no_list_and_no_record_that_vouches(r_job, root_records, f
 	# 0.56 rolls V3 forward (here no refusal): T-C (i) naming the private list, which is kept; moved to its name, versions 0 to 3 read, V3 exact
 	# with its rows, and the next backup exact. [skeleton_link_removed] a skeleton after V2 (a link naming its own place), the database emptied
 	# and current_version removed: 0.56 removes it (here no refusal): T-C (iii); its move-out alone: versions 0 to 2 exact, the next backup
-	# exact. [first_backup_cut_on_the_stand_in_pool] a first backup cut before its commit on the stand-in pool: 0.56 removes V0 (here no
-	# refusal): T-C (iv) under Q106 (c) until Task 3, nothing changed; its move-out: the next backup makes V0 again, exact.
-	# [after_t_b_the_named_v4_gone] V0 to V4, V4's folder and list then removed by hand and V3's list too: the database names V4, so T-B, which
+	# exact. [after_t_b_the_named_v4_gone] V0 to V4, V4's folder and list then removed by hand and V3's list too: the database names V4, so T-B, which
 	# does not name V3, the one folder at the number after the newest a cut backup can be; its step followed (the database moved out): 0.56
 	# rolls V3, committed, forward as a cut tree (here no refusal), where T-C (iv) now refuses it, nothing changed, as current_version names V4,
 	# neither the newest version nor V3 (Task 1's re-review, observation 2).
-	# pin: [first_backup_cut] the same off a pool, with no current_version: removed and backed up again, as test_a_lone_v0_orphan_is_removed.
-	# Spec 1, test 6
+	# pin: [first_backup_cut] a first backup cut before its commit, with no current_version: removed and backed up again, as
+	# test_a_lone_v0_orphan_is_removed; [first_backup_cut_on_the_stand_in_pool] the same on the stand-in pool, where no disk holds
+	# current_version, read on each [Q106] (a). Spec 1, test 6
 	vault = r_job.job_vault
 	current = os.path.join(vault, 'current_version')
 	if case == 'after_t_b_the_named_v4_gone':
@@ -2902,10 +2918,6 @@ def test_a_folder_with_no_list_and_no_record_that_vouches(r_job, root_records, f
 		assert list_of(r_job, 0) is None and not os.path.lexists(current) and recorded_version_of(r_job) is None
 		rv.VAULTS_WITH_VERSIONS.clear()
 		assert rv.PoolGuard([vault]).covers(vault) == pooled
-		if pooled:
-			refused_at_both_doors(r_job, not_vouched(vault, v0, True))
-			moved_out_reads_as_said(r_job, v0, [], {})
-			return
 		info = rv.get_vault_info(vault)
 		assert info.vault_info_dict == {} and info.tree is None and not os.path.lexists(os.path.join(vault, v0))
 		run_backup(r_job)
@@ -3354,6 +3366,96 @@ def test_t_cs_empty_file_under_0_56s_zero_name_keeps_the_version(r_job, root_rec
 	assert check_vault(vault, expected, set()) == []
 
 
+def pool_v2_over_an_emptied_database(job, fake_pool, disks=('a', 'b')):
+	"""
+	V0 to V2 on the stand-in pool over disks (their job vault's folders made, empty), then the vault database emptied, V2's placed change list
+	removed and the tree changed since (a/x.txt changed again): V2 is the one folder with no list, after the newest listed version, V1, and
+	the pool's view shows current_version naming V2. (what V0 to V2 hold, the disks' real paths, V1's and V2's folder names.)
+	"""
+	branches = fake_pool.add(job.vault, list(disks))
+	for branch in branches:
+		os.makedirs(os.path.join(branch, job.job_name))
+	expected = two_versions(job)
+	a_change_backed_up(job, expected, 2)
+	v1, v2 = (os.path.basename(folder_of(job, number)) for number in (1, 2))
+	assert os.readlink(os.path.join(job.job_vault, 'current_version')) == v2
+	empty_manifest(job)
+	os.remove(os.path.join(job.job_vault, list_of(job, 2)))
+	put_text(job.monitor, 'a/x.txt', 'changed since')
+	rv.VAULTS_WITH_VERSIONS.clear()
+	return expected, branches, v1, v2
+
+
+def test_on_a_pool_current_version_is_read_on_each_disk_the_highest_number_taken(r_job, root_records, fake_pool, capsys):
+	# FAILS on the base (Task 2, Q106 (c)): T-C (iv) with the pool's opening, as current_version was not taken as a record on a pool. Spec 1.1
+	# step 3 and Q106 (a), VM test 1's state on the stand-in pool (pool_v2_over_an_emptied_database(), disks a, b and c): disk a's
+	# current_version names V1, stale (a disk out of the pool's list at V2's swap and listed again ahead of the disk that took the new link:
+	# vmprobe2), disk b's names V2, and disk c's is a text naming no version folder, which counts only where no other does; the pool shows a's.
+	# Read through the pool, V1 is the newest listed version, so V2 would be rolled forward from the changed tree (Q106 (d)); read on each disk,
+	# the highest number is V2's: T-C (ii) naming V2, five times (the first open, then twice at both doors), nothing changed but the database the
+	# first open makes. Its step, the empty file at V2's zero name: V0 to V2 exact, V2 as committed
+	vault = r_job.job_vault
+	expected, branches, v1, v2 = pool_v2_over_an_emptied_database(r_job, fake_pool, ('a', 'b', 'c'))
+	for branch, text in zip(branches, (v1, v2, 'no_such_folder')):
+		link_on_a_disk(r_job, branch, text)
+	current = os.path.join(vault, 'current_version')
+	os.remove(current)
+	os.symlink(v1, current)
+	refused_once_over_its_open(r_job, not_vouched(vault, v2, True, link_names_it=True))
+	open(os.path.join(vault, zero_list(v2)), 'x').close()
+	info = rv.get_vault_info(vault)
+	assert list(info.vault_info_dict) == [0, 1, 2] and info.tree is None
+	assert kept_versions_wrong(r_job, expected) == []
+
+
+@pytest.mark.parametrize('trouble', ['a_file_on_one_disk', 'eio_on_one_disk', 'a_link_to_no_version'])
+def test_a_disks_current_version_that_cannot_vouch(r_job, root_records, fake_pool, monkeypatch, capsys, trouble):
+	# FAILS: [a_file_on_one_disk] and [eio_on_one_disk] on the base (Task 2, Q106 (c)) give T-C (iv) with the pool's opening, as no disk is read.
+	# [a_link_to_no_version] fails there by T-C's opening alone, the pool's under Q106 (c): its variant, (iv), is the base's too. Spec Q106 (a)
+	# (the plan's Calls to confirm 10), pool_v2_over_an_emptied_database()'s state on disks a and b. [a_file_on_one_disk]: the pool's view shows
+	# disk b's link naming V2 while disk a holds a file at current_version: the no-link refusal naming a's path. [eio_on_one_disk]: disk a's
+	# link names V1, disk b's V2, the pool showing b's, and a readlink stand-in answers EIO on disk a (asserted reached, and b read too: every
+	# disk is tried before the failure is raised): 'cannot read' naming a's path. [a_link_to_no_version]: the only link, on disk a and shown by
+	# the pool, names no version folder, so it vouches for nothing, as off a pool: T-C (iv). Each five times, nothing changed but the database
+	# the first open makes, and nothing on either disk
+	vault = r_job.job_vault
+	expected, branches, v1, v2 = pool_v2_over_an_emptied_database(r_job, fake_pool)
+	on_a, on_b = (os.path.join(branch, r_job.job_name, 'current_version') for branch in branches)
+	if trouble == 'a_file_on_one_disk':
+		with open(on_a, 'w') as f:
+			f.write('no link')
+		link_on_a_disk(r_job, branches[1])
+		text = f"{on_a} is no link, which the daemon's own never is: it is left as it is (move it away and the job goes on)"
+	elif trouble == 'eio_on_one_disk':
+		link_on_a_disk(r_job, branches[0], v1)
+		link_on_a_disk(r_job, branches[1])
+		text = f'cannot read {on_a}: {os.strerror(errno.EIO)}'
+	else:
+		current = os.path.join(vault, 'current_version')
+		os.remove(current)
+		os.symlink('no_such_folder', current)
+		link_on_a_disk(r_job, branches[0])
+		text = not_vouched(vault, v2, True, tree=True)
+	disks = [untouched(os.path.join(branch, r_job.job_name)) for branch in branches]
+	read, failed = [], []
+	with monkeypatch.context() as patched:
+		if trouble == 'eio_on_one_disk':
+			real = os.readlink
+			def readlink(path, *args, **kwargs):
+				if os.fspath(path) in (on_a, on_b):
+					read.append(os.fspath(path))
+				if os.fspath(path) == on_a:
+					failed.append(path)
+					raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+				return real(path, *args, **kwargs)
+			patched.setattr(os, 'readlink', readlink)
+		refused_once_over_its_open(r_job, text)
+	assert [untouched(os.path.join(branch, r_job.job_name)) for branch in branches] == disks
+	if trouble == 'eio_on_one_disk':
+		assert failed and set(read) == {on_a, on_b}
+	assert kept_versions_wrong(r_job, expected) == []
+
+
 def test_an_empty_database_over_the_only_version_removes_it(job, root_records, monkeypatch):
 	# pin: passes on f1e2200 and here, the reason the text for a commit whose change list is gone for good, where no other version shows, does
 	# not give the empty file (test_a_commit_whose_change_list_is_gone_for_good_is_refused_with_the_advice_for_where_it_is, [one version]):
@@ -3446,10 +3548,10 @@ NO_OPERATOR_CASES = ('first backup cut, on a pool', 'first backup cut, off a poo
 
 @pytest.mark.parametrize('case', NO_OPERATOR_CASES)
 def test_a_cut_its_database_vouches_for_is_finished_with_no_operator(job, root_records, monkeypatch, request, case):
-	# pin: passes on 7aa645e and here, but for [first backup cut, on a pool], which round 0.56.1 refuses with T-C under Q106 (c) until its
-	# Task 3 (see its branch). The design check of Task 1 (spec 1.1 steps 3a and 7): what a cut leaves with the vault database there
+	# pin: passes on 7aa645e and here. The design check of Task 1 (spec 1.1 steps 3a and 7): what a cut leaves with the vault database there
 	# reads as before, on a pool too, with no operator: a first backup cut before its commit (the database its open made, recording no
-	# layout and no version, then staging and V0's folder with no change list) is read and V0 removed, the next attempt backing up one V0;
+	# layout and no version, then staging and V0's folder with no change list) is read and V0 removed, the next attempt backing up one V0
+	# (from round 0.56.1 as no current_version vouches for it: on a pool, none on any disk, read on each [Q106] (a));
 	# a batch cut on a pool, its database there, has its tree rolled forward; and off a pool a batch's cut tree over a lost database, staging
 	# kept, is read by staging and rolled forward (T4 is the same with staging lost too). Through get_vault_info() and do_backup(), as T4
 	# is: until Task 2 removed it, the backuper's start ran convert_at_start() after its scan, which would convert a vault read over a lost
@@ -3471,14 +3573,6 @@ def test_a_cut_its_database_vouches_for_is_finished_with_no_operator(job, root_r
 		assert len(folders) == 1 and list_of(job, 0) is None and os.path.isdir(rv.staging_path(vault))
 		assert rv.recorded_layout(vault)[0] is None and os.path.isfile(os.path.join(vault, MANIFEST))
 		rv.VAULTS_WITH_VERSIONS.clear()
-		if case.endswith('on a pool'):
-			# round 0.56.1 (spec 1.1 step 3) [Q106] (c), until Task 3: on a pool current_version is not taken as a record, so its absence vouches for no
-			# first backup's cut (test_a_folder_with_no_list_and_no_record_that_vouches[first_backup_cut_on_the_stand_in_pool] too): T-C (iv),
-			# nothing changed; its move-out followed, the next backup makes V0 again
-			refused_at_both_doors(job, not_vouched(vault, folders[0], True))
-			moved_out_reads_as_said(job, folders[0], [], {})
-			assert check_vault(vault, expected, set()) == []
-			return
 		run_backup(job)
 		assert len([name for name in os.listdir(vault) if rv.is_version_folder_name(name)]) == 1 and list_of(job, 0) is not None
 		assert check_vault(vault, expected, set()) == []
