@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import sqlite3
 import stat
 import sys
@@ -17,6 +18,7 @@ from collections import OrderedDict
 import pytest
 import reverberator as rv
 from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, create_job
+from tests.test_manifest import vaults_named
 from tests.test_history import (a_commit_cut_before_its_placement, committed_unplaced, cut_shape, cut_warning, hand_over_by_hand, handed_over,
 	recorded_in)
 
@@ -1338,7 +1340,7 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 	# folder and restore right, with no note. Each command reads the layout once (a counting wrapper of read_command_layout(): final
 	# review, t35-2: the name said so and nothing counted). Since round 0.56.1 (spec section 7) each also reads the database's version key, to
 	# tell a commit's cut, which fails here too: each warns that such a cut cannot be told and exits 1, and a folder restore keeps its marker,
-	# as for a pool's problem, until --accept keeps it
+	# as for a pool's problem, until --accept keeps it (the new assertions, the warning and exit 1, fail on 0.56: exit 0, no warning)
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b'})
 	run_backup(job)
 	write(job, 'proj/a.txt', 'a1')
@@ -1392,9 +1394,10 @@ def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, caps
 	# under BEGIN EXCLUSIVE in another connection, the restore reads no layout from it and judges the vault by its staging folder, at once:
 	# it ends while the lock is still held. The holder lets go once the restore has ended (the finally). The threading.Timer(30.0, ...) is
 	# the safety net of the run on 0.55.9 alone, which waits for the lock one 0.1 s try after another until the holder lets go, so that run
-	# ends with its wait line (and this test fails) instead of hanging; the restore here reads no layout and never waits (0.02 s in the
-	# container, so 30 s is far beyond it, and a restore the Timer beats is no pass). Since round 0.56.1 (spec section 7) the restore also
-	# reads the database's version key, to tell a commit's cut, with no wait either: locked, it warns that such a cut cannot be told, exit 1
+	# ends with its wait line (and this test fails) instead of hanging; the restore here reads no layout and never waits for it (0.02 s in the
+	# container, about 1 s since round 0.56.1 for the wait below, so 30 s is far beyond it, and a restore the Timer beats is no pass). That round (spec section 7) has the restore also read
+	# the database's version key, to tell a commit's cut, waiting 1 s for the lock (a commit outside the backup lock is one journal
+	# write): locked past that second, it warns that such a cut cannot be told, exit 1 (the new assertions fail on 0.56: exit 0, no warning)
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	write(job, 'a.txt', 'a1')
@@ -1457,11 +1460,7 @@ def test_a_staged_forward_link_whose_rel_reads_missing_warns_naming_it(job, tmp_
 	# warning names d in V1, then the line, exit 2. The scan then puts the link back (put_back_forward_links()): a restore of d/x from V1 exits 0
 	# with no warning, the staged link still there (kept while the tree V2 stands)
 	cut_shape(job, ('d/x', 'x'))
-	new_path = hand_over_by_hand(job, monkeypatch)
-	v1 = rv.list_versions(job.job_vault)[-1]
-	staged = os.path.join(rv.staging_path(job.job_vault), 'a1b2c3')
-	os.rename(os.path.join(v1.path, 'd'), staged)
-	assert os.readlink(staged) == rv.forward_text('d', os.path.basename(new_path))
+	new_path, staged = a_cut_record(job, monkeypatch)
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/d', out)
 	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{cut_warning(job, recorded_in("d", 1))}{job.monitor}/d was never backed up\n')
@@ -1480,38 +1479,7 @@ def test_a_restore_waiting_for_a_batch_checks_under_its_lock(job, tmp_path, caps
 	cut_shape(job)
 	with open(os.path.join(job.monitor, 'a.txt'), 'w', encoding='utf-8') as f:
 		f.write('a2')
-	committed, blocked = threading.Event(), threading.Event()
-	real_flock = fcntl.flock
-	def flock(fd, operation):
-		try:
-			return real_flock(fd, operation)
-		except BlockingIOError:
-			if operation == fcntl.LOCK_SH | fcntl.LOCK_NB and committed.is_set():
-				blocked.set()
-			raise
-	monkeypatch.setattr(fcntl, 'flock', flock)
-	def swap(*args, **kwargs):
-		committed.set()
-		assert blocked.wait(30), 'the restore never waited for the lock'
-		raise RuntimeError('cut')
-	monkeypatch.setattr(rv, 'swap_current_version', swap)
-	died = []
-	def batch():
-		try:
-			rv.do_backup(OrderedDict([event_entry(job, 'a.txt', 'modify')]), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
-				only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0')
-		except BaseException as e:
-			died.append(e)
-	threads = []
-	real_locks = rv.command_restore_locks
-	@contextlib.contextmanager
-	def locks(job_name, state_dir=None):
-		threads.append(threading.Thread(target=batch, daemon=True))
-		threads[0].start()
-		assert committed.wait(30), 'the batch never reached its commit'
-		with real_locks(job_name, state_dir):
-			yield
-	monkeypatch.setattr(rv, 'command_restore_locks', locks)
+	threads, died, blocked = a_batch_runs_while_the_restore_waits(job, monkeypatch, ('a.txt', 'modify'), cut=True)
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '1')
 	threads[0].join(30)
@@ -1589,3 +1557,293 @@ def test_a_prunes_leftover_and_a_stale_skeleton_in_staging_give_no_warning(job, 
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '2')
 	assert (code, err) == (0, '') and tree(out) == {'a.txt': 'a2'}
 	assert listed and not [path for path in listed if isinstance(path, str) and path.startswith(staging + os.sep)]
+
+
+# ---- round 0.56.1 (spec section 7), Task 8's review: what the check counts, what it does where it cannot look, and the restore's answer after its wait
+
+def a_cut_record(job, monkeypatch):
+	'''
+	Test 5's state: after a whole hand-over of the newest version, V1, to V2 (the tree, with no change list), the record of d into V1 cut
+	between exchange_in()'s two renames: V1's forward link of d moved to staging, nothing yet in its place. (V2's path, the staged link's.)
+	'''
+	new_path = hand_over_by_hand(job, monkeypatch)
+	v1 = rv.list_versions(job.job_vault)[-1]
+	staged = os.path.join(rv.staging_path(job.job_vault), 'a1b2c3')
+	os.rename(os.path.join(v1.path, 'd'), staged)
+	assert os.readlink(staged) == rv.forward_text('d', os.path.basename(new_path))
+	return new_path, staged
+
+
+def a_hot_journal(database):
+	'''
+	A write killed in the middle of its transaction on database, as a daemon killed in a commit leaves one (MANIFEST_JOURNAL_MODE): a cache of
+	ten pages spills the table made and its 200 rows of 4,000 bytes, so the journal is written and the database part changed, and the process
+	dies with no lock held, the journal not rolled back. A read-only open then finds the journal hot.
+	'''
+	script = (
+		'import os, signal, sqlite3, sys\n'
+		'conn = sqlite3.connect(sys.argv[1], isolation_level=None)\n'
+		'conn.execute(sys.argv[2])\n'
+		'conn.execute("PRAGMA cache_size = 10")\n'
+		'conn.execute("BEGIN")\n'
+		'conn.execute("CREATE TABLE junk (x BLOB)")\n'
+		'for _ in range(200):\n'
+		'\tconn.execute("INSERT INTO junk VALUES (randomblob(4000))")\n'
+		'os.kill(os.getpid(), signal.SIGKILL)\n')
+	done = subprocess.run([sys.executable, '-I', '-c', script, database, rv.MANIFEST_JOURNAL_MODE], timeout=60)
+	assert done.returncode == -signal.SIGKILL
+	assert os.path.getsize(database + '-journal') > 0
+
+
+def readlink_failing(monkeypatch, path, error, before=None):
+	'''os.readlink as it is, but at path, which raises error (before, if given, is called first: a race's removal).'''
+	real = os.readlink
+	def readlink(name, *args, **kwargs):
+		if os.path.abspath(os.fsdecode(name)) == path:
+			if before is not None:
+				before()
+			raise error
+		return real(name, *args, **kwargs)
+	monkeypatch.setattr(os, 'readlink', readlink)
+
+
+def a_batch_runs_while_the_restore_waits(job, monkeypatch, entry, cut):
+	'''
+	A stand-in of command_restore_locks() starts the real do_backup() of entry (a rel and its event) in a thread when a restore first asks for
+	its locks. The batch commits, then holds at current_version's swap (a stand-in) until the restore's try of the backup lock would block (a
+	stand-in of fcntl.flock tells it); then it dies there with its list not placed (cut), or goes on and places it. (The threads started,
+	what the batch raised, and the event that the restore blocked.)
+	'''
+	committed, blocked = threading.Event(), threading.Event()
+	real_flock = fcntl.flock
+	def flock(fd, operation):
+		try:
+			return real_flock(fd, operation)
+		except BlockingIOError:
+			if operation == fcntl.LOCK_SH | fcntl.LOCK_NB and committed.is_set():
+				blocked.set()
+			raise
+	monkeypatch.setattr(fcntl, 'flock', flock)
+	real_swap = rv.swap_current_version
+	def swap(*args, **kwargs):
+		committed.set()
+		assert blocked.wait(30), 'the restore never waited for the lock'
+		if cut:
+			raise RuntimeError('cut')
+		return real_swap(*args, **kwargs)
+	monkeypatch.setattr(rv, 'swap_current_version', swap)
+	died = []
+	def batch():
+		try:
+			rv.do_backup(OrderedDict([event_entry(job, *entry)]), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault,
+				only_sync_attributes=True, keep_n_versions=0, backup_size_limit='0')
+		except BaseException as e:
+			died.append(e)
+	threads = []
+	real_locks = rv.command_restore_locks
+	@contextlib.contextmanager
+	def locks(job_name, state_dir=None):
+		if not threads:
+			threads.append(threading.Thread(target=batch, daemon=True))
+			threads[0].start()
+			assert committed.wait(30), 'the batch never reached its commit'
+		with real_locks(job_name, state_dir):
+			yield
+	monkeypatch.setattr(rv, 'command_restore_locks', locks)
+	return threads, died, blocked
+
+
+def test_a_staged_forward_link_whose_tree_is_committed_and_whose_version_is_pruned_gives_no_warning(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 9c4e806 warns of the record, exit 1 (a restore held), for as long as the link stays in staging. The link the scan keeps while the
+	# tree V2 stands is kept after a batch rolls V2 forward (the scan that empties staging runs only at a start or after a failure), so once V1,
+	# the version it was recorded into, is pruned, V1 reads missing at d: the warning names a version no longer kept, and the scan will remove
+	# the link, not put it back. Test 5's state (V2, the tree, with no change list: the warning), the scan, then a batch that rolls V2 forward
+	# and a second one, which the daemon's loop gives the first one's vault info and so no scan: it commits V3 and prunes V1 (Keep N Versions
+	# 2). The link is counted only while the version it forwards to stands with no change list (the orphan the scan keeps it for): none now,
+	# so no warning
+	cut_shape(job, ('d/x', 'x'))
+	new_path, staged = a_cut_record(job, monkeypatch)
+	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/d/x')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, recorded_in('d', 1)))
+	rv.get_vault_info(job.job_vault)
+	info = manifest = None
+	for content in ('a2', 'a3'):
+		write(job, 'a.txt', content)
+		info, manifest, committed = rv.do_backup(OrderedDict([event_entry(job, 'a.txt', 'modify')]), job_name=job.job_name, monitor_path=job.monitor,
+			vault_path=job.vault, only_sync_attributes=True, keep_n_versions=2, backup_size_limit='0', vaultInfo=info, manifest=manifest)
+		assert committed is True
+		assert [kept.number for kept in versions(job)] == ([1, 2] if content == 'a2' else [2, 3]) and os.path.islink(staged)
+	manifest.close()
+	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/d/x')
+	assert (code, err) == (0, '') and stdout.split('\n')[1].startswith('V2 ')
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/d/x', out, '--version', '2')
+	assert (code, err) == (0, '') and tree(out) == {'x': 'x'}
+
+
+def test_a_vault_past_the_sqlite_limit_gives_no_cut_warning(job, tmp_path, capsys):
+	# FAILS: 9c4e806 warns "<database> cannot be read: unable to open database file" and exits 1 for every history and restore of such a job
+	# (a folder restore held), which makes the approved entry "A job vault path past 474 bytes stops every backup at the vault database" and
+	# README line 71 ("history and restore of such a job read the vault by its staging folder and its links, with no note") false. V0 and V1
+	# in a job vault of 375 bytes, its Vault Path's own folder renamed so that the job vault is 480 bytes: the daemon fails every backup of it at
+	# the database's open, before any write, so no commit can be cut there, and rule (3) says nothing; history and restore exit 0, as before
+	# round 0.56.1
+	named = vaults_named(job, tmp_path)
+	short = named(1)
+	os.mkdir(short.vault)
+	seed_monitor(job, {'a.txt': 'a0'})
+	run_backup(short)
+	write(job, 'a.txt', 'a1')
+	backup(short, ('a.txt', 'modify'))
+	far = named(106)
+	os.rename(short.vault, far.vault)
+	assert len(os.fsencode(os.path.join(far.job_vault, rv.MANIFEST_FILE_NAME))) > rv.SQLITE_PATH_LIMIT
+	write_rule(far)
+	code, stdout, err = history(far, tmp_path, capsys, f'{job.monitor}/a.txt')
+	assert (code, err) == (0, '') and stdout.split('\n')[1].startswith('V1 ')
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+	assert (code, err) == (0, '') and tree(out) == {'a.txt': 'a0'}
+	out = destination(tmp_path, 'folder')
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, out, '--version', '0')
+	assert (code, err) == (0, '') and tree(os.path.join(out, os.path.basename(job.monitor))) == {'a.txt': 'a0'}
+
+
+def test_a_read_that_lands_in_a_commit_waits_for_it_to_end(job, tmp_path, capsys):
+	# FAILS: 9c4e806 opens the database with no wait, so a command whose read lands in a commit the daemon makes outside the backup lock (the
+	# comparison's, the no-differences commit, the lost-root void: one journal write and its fsyncs) says "database is locked ... cannot be
+	# told", exits 1, and holds a folder restore. The database held under BEGIN EXCLUSIVE by another connection for 0.3 s: history and a restore
+	# end after the holder let go, with no warning, exit 0
+	cut_shape(job)
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	def held(command):
+		holder = sqlite3.connect(database, isolation_level=None, check_same_thread=False)
+		holder.execute('BEGIN EXCLUSIVE')
+		released = threading.Event()
+		def release():
+			holder.execute('ROLLBACK')
+			released.set()
+		timer = threading.Timer(0.3, release)
+		timer.start()
+		try:
+			result = command()
+			while_held = not released.is_set()
+		finally:
+			timer.join()
+			holder.close()
+		assert not while_held
+		return result
+	code, stdout, err = held(lambda: history(job, tmp_path, capsys, f'{job.monitor}/b.txt'))
+	assert (code, err) == (0, '') and stdout.split('\n')[1].startswith('V1 ')
+	out = destination(tmp_path)
+	code, stdout, err = held(lambda: restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '1'))
+	assert (code, err) == (0, '') and tree(out) == {'b.txt': 'b1'}
+
+
+def test_a_hot_journal_a_killed_write_left_gives_sqlites_error_and_the_way_out(job, tmp_path, capsys):
+	# FAILS: 9c4e806 gives SQLite's "attempt to write a readonly database" with no way out. A write killed mid-transaction with its journal
+	# written (a_hot_journal()): SQLite refuses a read-only open over it (SQLITE_READONLY_ROLLBACK), which lasts until the daemon next opens the
+	# vault. History and restore warn, naming the error as SQLite gives it and the way out (starting reverberator, whose open rolls the cut
+	# write back), exit 1, and write nothing; after that open they say nothing
+	cut_shape(job)
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	a_hot_journal(database)
+	with pytest.raises(sqlite3.OperationalError) as real:
+		conn = sqlite3.connect(f'file:{database}?mode=ro', uri=True, timeout=0)
+		conn.execute("SELECT value FROM meta WHERE key = 'version'")
+	assert real.value.sqlite_errorcode == sqlite3.SQLITE_READONLY_ROLLBACK
+	files = lambda: [(name, os.stat(name).st_size, os.stat(name).st_mtime_ns) for name in (database, database + '-journal')]
+	before = files()
+	warning = cut_warning(job, f'{database} cannot be read: {real.value}, so a backup cut after its commit cannot be told '
+		'(a write was cut and left its journal: starting reverberator rolls it back)')
+	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning) and stdout.split('\n')[1].startswith('V1 ')
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '1')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning) and tree(out) == {'b.txt': 'b1'}
+	assert files() == before
+	rv.get_vault_info(job.job_vault)
+	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert (code, err) == (0, '')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', destination(tmp_path, 'again'), '--version', '1')
+	assert (code, err) == (0, '')
+
+
+def test_a_restore_of_a_path_a_batch_it_waited_for_backed_up_restores_it(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 9c4e806 answers from the list it took before its wait: c.txt, which a batch creates, reads "was never backed up", exit 2, after the
+	# restore waited for the very batch that backed it up. A stand-in batch (a_batch_runs_while_the_restore_waits()) commits V2 holding c.txt and
+	# places its list, once the restore waits for its lock; under that lock the restore lists again, finds V2 shows c.txt, and goes on as a
+	# restore of a path a version shows: c.txt restored from V2, exit 0, no warning
+	cut_shape(job)
+	with open(os.path.join(job.monitor, 'c.txt'), 'w', encoding='utf-8') as f:
+		f.write('c')
+	threads, died, blocked = a_batch_runs_while_the_restore_waits(job, monkeypatch, ('c.txt', 'create'), cut=False)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/c.txt', out, '--version', '2')
+	threads[0].join(30)
+	assert not threads[0].is_alive() and died == [] and blocked.is_set()
+	assert (code, err) == (0, f'Waiting for reverberator to finish a backup of {job.job_name}\n') and tree(out) == {'c.txt': 'c'}
+	assert [kept.number for kept in versions(job)] == [0, 1, 2]
+
+
+def test_a_look_at_a_folder_that_cannot_be_read_is_a_problem_of_its_own(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 9c4e806 tests only 'missing', so a version folder that cannot be read at a staged link's rel (walk_version() answers 'unreadable', an
+	# EIO say) passes silently: exit 0, no word. Test 5's state, a stand-in of walk_version() answering so at d: the warning says the folder
+	# cannot be read and that a backup cut while it recorded d cannot be told, exit 1 (a restore held), with the rest of the check done
+	cut_shape(job, ('d/x', 'x'))
+	new_path, staged = a_cut_record(job, monkeypatch)
+	v1 = rv.list_versions(job.job_vault)[-1]
+	where = os.path.join(v1.path, 'd')
+	detail = f"[Errno 5] Input/output error: '{where}'"
+	real_walk = rv.walk_version
+	def walk(job_vault, number, rel):
+		if rel == 'd':
+			return rv.Walked('unreadable', where, None, [], detail)
+		return real_walk(job_vault, number, rel)
+	monkeypatch.setattr(rv, 'walk_version', walk)
+	warning = cut_warning(job, f'{where} cannot be read: {detail}, so a backup cut while it recorded d cannot be told')
+	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/a.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning) and tree(out) == {'a.txt': 'a'}
+
+
+def test_a_staged_entry_that_cannot_be_read_does_not_drop_the_other_problems(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 9c4e806 returns the staging text alone for a readlink error other than EINVAL and ENOENT, dropping the problems found and
+	# skipping rule (3). Test 5's state (rule (2)'s problem for the link a1b2c3), a second link b1c2d3 whose readlink fails with EIO (a
+	# stand-in), and the database a file that is no database: one warning with all three, in the order of the rules, exit 1
+	cut_shape(job, ('d/x', 'x'))
+	new_path, staged = a_cut_record(job, monkeypatch)
+	other = os.path.join(rv.staging_path(job.job_vault), 'b1c2d3')
+	os.symlink('elsewhere', other)
+	readlink_failing(monkeypatch, other, OSError(errno.EIO, os.strerror(errno.EIO), other))
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	with open(database, 'wb') as f:
+		f.write(b'this is no database\n' * 64)
+	warning = cut_warning(job, recorded_in('d', 1), f'{other} cannot be read: Input/output error, so a backup cut part way cannot be told',
+		f'{database} cannot be read: file is not a database, so a backup cut after its commit cannot be told')
+	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/a.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out, '--version', '0')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning) and tree(out) == {'a.txt': 'a'}
+
+
+@pytest.mark.parametrize('case', ['text_lost', 'gone_since_the_listing'])
+def test_a_staged_link_whose_text_is_lost_is_told_and_one_gone_since_the_listing_is_not(job, tmp_path, capsys, monkeypatch, case):
+	# FAILS: [text_lost] 9c4e806 passes a link whose readlink says ENOENT over, which an f2fs power cut between a record's two renames can leave
+	# (the link kept, its text not), though the scan restores such a link from the manifest's rows: exit 0, no word, where README says a power
+	# cut is warned of the same. Now the entry is named as one that cannot be read, its text gone, exit 1. [gone_since_the_listing] pin: the
+	# entry removed between the listing and its readlink (a stand-in removes it, then raises ENOENT) is a race, passed over: no warning
+	cut_shape(job)
+	staging = rv.staging_path(job.job_vault)
+	entry = os.path.join(staging, 'a1b2c3')
+	os.symlink('elsewhere', entry)
+	error = FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), entry)
+	readlink_failing(monkeypatch, entry, error, before=(lambda: os.unlink(entry)) if case == 'gone_since_the_listing' else None)
+	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/b.txt')
+	if case == 'text_lost':
+		assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, f'{entry} cannot be read: its text is gone, so a backup cut part way cannot be told'))
+	else:
+		assert (code, err) == (0, '') and not os.path.lexists(entry)

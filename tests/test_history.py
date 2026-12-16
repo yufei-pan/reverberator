@@ -1693,11 +1693,11 @@ def cut_warning(job, *problems):
 
 
 def handed_over(number):
-	return f"a backup was cut while it handed over V{number}, which shows short, as do older versions where they lead into it, until the daemon's next scan finishes the hand-over"
+	return f"a backup was cut while it handed over V{number}, which shows short or not at all, as do older versions where they lead into it, until the daemon's next scan finishes the hand-over, or says how"
 
 
 def recorded_in(rel, number):
-	return f"a backup was cut while it recorded {rel} in V{number}, which shows nothing there, nor do older versions that lead into it, until the daemon's next scan puts it back"
+	return f"a backup was cut while it recorded {rel} in V{number}, which shows nothing there, nor do older versions that lead into it, until the daemon's next scan puts it back, or says how"
 
 
 def committed_unplaced(number):
@@ -1825,10 +1825,12 @@ def test_history_while_a_batch_holds_the_backup_lock_does_not_warn(job, tmp_path
 	# batch holding the job's backup lock, exclusive, as a batch does: [held] all the while (history reads, waits for nothing, as no version
 	# shows a list with no folder and no read ends missing); [taken_between_the_asks] taken right after the ask before the check (a stand-in of
 	# backup_is_running(), reached by the reads' asks too, takes it when asked from cut_backup_warning(), which 0.56 has not), so the ask after
-	# the check sees the batch. No warning, exit 0, as on 0.56, which never asks
+	# the check sees the batch (the stand-in's hold fired: asserted). No warning, exit 0, as on 0.56, which never asks from the warning. No read
+	# of history's waits for the batch (a stand-in of wait_for_backup() fails the test, where a read that ended missing would hang in it)
 	cut_shape(job)
 	write(job, 'a.txt', 'a2')
 	a_commit_cut_before_its_placement(job, monkeypatch, ('a.txt', 'modify'))
+	monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: pytest.fail('history waited for the batch'))
 	path = rv.job_lock_path(job.job_name, 'backup', state_dir(tmp_path))
 	holder = []
 	def hold():
@@ -1836,14 +1838,12 @@ def test_history_while_a_batch_holds_the_backup_lock_does_not_warn(job, tmp_path
 		fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
 		holder.append(fd)
 		fcntl.flock(fd, fcntl.LOCK_EX)
-	asked = []
 	if lock == 'held':
 		hold()
 	else:
 		real_running = rv.backup_is_running
 		def running(job_name, state_dir=None):
 			answer = real_running(job_name, state_dir)
-			asked.append(answer)
 			if not holder and sys._getframe(1).f_code.co_name == 'cut_backup_warning':
 				hold()
 			return answer
@@ -1854,7 +1854,7 @@ def test_history_while_a_batch_holds_the_backup_lock_does_not_warn(job, tmp_path
 		for fd in holder:
 			os.close(fd)
 	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V0 ')
-	assert lock == 'held' or asked
+	assert lock == 'held' or holder
 
 
 @needs_unreadable

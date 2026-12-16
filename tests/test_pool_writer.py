@@ -1448,7 +1448,7 @@ def test_a_disk_set_ro_between_the_tree_rename_and_the_second_flush_fails_the_at
 	# is not there, skel-V0 in staging, V1 with no change list, so no version shows the file: each warns of the cut hand-over, history exits 1
 	# and the restore 2 (never backed up); FAILS on 0.56 (round 0.56's Task 24, P3c: no warning). 'skeleton': V0 stands as the skeleton's
 	# forward links into V1, which holds its tree, and no skeleton is left in staging: nothing reads short, no warning, exit 0 (pin; the spec's
-	# VM line has this case warn too, which the code does not: the hand-over's renames both reached every disk before the hook, and the attempt
+	# VM line had this case warn too, which the code does not, and the spec now says so: the hand-over's renames both reached every disk before the hook, and the attempt
 	# failed at the flush after them). The ground truth has no line for either (V0's name not there for 'tree': not compared). After the next
 	# attempt's commit: no warning, exit 0, V1's copy restored
 	monkeypatch.setattr(rv, 'sync_vault_filesystems', REAL_SYNC_VAULT_FILESYSTEMS)
@@ -1583,7 +1583,7 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys
 	# below the folder, taken out once looked at, and the scan runs apart from the next batch, so the batch around it does not read V0's
 	# folder given back as a change. 'record' where the look failed it (the link put back) and 'move' (the move's source recorded into V0 by
 	# hard links before the rename; reasoned): no warning, exit 0, every read whole (pin). Not 'prune', whose cut is deferred. After the next
-	# attempt's commit: no warning, exit 0
+	# attempt's commit, for 'record' alone (the code below asks nothing of 'move' and 'prune' there): no warning, exit 0
 	from tests.test_history import cut_warning, recorded_in
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
