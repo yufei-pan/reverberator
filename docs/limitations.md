@@ -1945,6 +1945,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       folders of one number until a person moves one of them out of the job vault, keeping it; which one, and what then becomes of the
       second database (the pool shows one of the two, by the order of its disks), was not run. No version is lost: the hidden ones are
       on the disk that was out (read from the code, not run). Chief's decision, 2026-12-15 (Q85).
+  - What stays from round 0.56.1: the empty file of the `... records <version> as committed, but its change list is not at its
+    name ...` line's step made before every disk is listed, against the line's order (list every disk of the pool first), while the
+    disk holding that version's real change list is out. Where that list is at its name on the disk out, once the disk is listed
+    again one list shows (mergerfs lists one entry per name), the copy the pool's search policy reads; with the empty one read,
+    `history` shows of that version only what its folders tell, with no line, and every version reads exact. Where that list waits
+    in a private `.reverberator-change-list-*` folder on the disk out, once the disk is listed again the scan removes that folder as
+    an unfinished attempt's, and the version keeps the empty list for good, with the same `history`. Nothing in the tree is lost,
+    only that version's rows (both reasoned from the code, not run). Fixing it at its root needs a record of a pool's disks kept across
+    boots (the Why below). Chief's decision, 2026-12-15 (Q90 (1) and Q107 (a)).
   - The vault database on it and the newest version's change list on a listed disk: from the release after 0.55.9 on, every
     attempt is refused with the `no vault database on a pool` line above, nothing is written and no second database is made,
     until the disk is listed again (run in the container on the tests' fake pool: the database and its journal moved away,
@@ -2008,6 +2017,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Round 0.56.1's corrections to its code (the finish line's quotes, and the "roll it forward over what it committed" clause of the
   fifth text's reason): chief's decision, 2026-12-15 (spec Call 13), reversed by "show me the three corrected limitation entries
   before they merge".
+  The empty file made before every disk is listed, under What stays (round 0.56.1): chief's decisions, 2026-12-15, Q90 (1), reversed
+  by "keep the pool's disk list across boots", and Q107 (a), reversed by "keep a private folder whose list an empty list at its name
+  could stand for".
 
 ### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
 
