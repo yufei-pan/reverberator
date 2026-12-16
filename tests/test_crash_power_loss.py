@@ -295,14 +295,18 @@ class TracedSteps(KillPoints):
 		super().__init__(job_vault)
 		self.trace = []
 		self.call = threading.local()
+		# KillPoints' own lock covers the step's number and not this append, and is not reentrant: copy threads count steps at once, so the
+		# number and the append go under a lock of this class, and trace[n - 1] is step n
+		self.order = threading.Lock()
 
 	def hook(self, event: str, args: tuple) -> None:
 		self.call.args = args
 		super().hook(event, args)
 
 	def step(self, kind: str) -> None:
-		super().step(kind)
-		self.trace.append([kind] + [os.fsdecode(arg) for arg in getattr(self.call, 'args', ())[:2] if isinstance(arg, (str, bytes))])
+		with self.order:
+			super().step(kind)
+			self.trace.append([kind] + [os.fsdecode(arg) for arg in getattr(self.call, 'args', ())[:2] if isinstance(arg, (str, bytes))])
 
 
 def list_rows(path):

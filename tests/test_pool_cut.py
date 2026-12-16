@@ -994,14 +994,16 @@ class MixedBatchManifestLost(MixedBatch):
 	records the time to give back (the approved limitation "After a crash, a folder whose row holds no record can keep the backup's time").
 	Round 0.56.1 (spec 1.1 step 3) [Q106] (a), [Q105] (a): the empty file is a database naming no version. By what each run left, not by its
 	kill point: where the cut left one change list at its name in a private folder of the write's mark (from the list's rename there on, before
-	the commit point as after it: the write gives the list its name only once it is whole and its folder flushed, after the copies' flush on
-	every disk), the retry's scan places it, the version as the batch made it, and the retry commits; a cut before that rename leaves only the
-	temporary name, or the folder empty, which is never placed. Otherwise current_version, read on each disk, decides as off a pool: a cut
-	before the link's swap (in the prune or the hand-over, or past the last record's flush) leaves it naming the version before, so a skeleton
-	is removed and the tree rolled forward, as above. Where several lists of the folder wait in private folders of the write's mark (one run's
-	cut leaves one at most), the retry is refused with T-C (i) naming each, which passes where it names every list of that folder the cut left
-	and the refused retry removed nothing the cut left at the job vault's top (refused_as_planned()); those runs are counted in
-	<base>/<name>-refused.txt, which the sweep's test prints. Any other refusal fails the run, as before, a T-C (i) naming one list among them.
+	the commit point as after it: the write gives the list its name only once it is whole and fsynced, after the copies' flush on every disk, and
+	flushes its folder right after the rename), the retry's scan places it, the version as the batch made it, and the retry commits; a cut
+	before that rename leaves only the temporary name, or the folder empty, which is never placed. Otherwise current_version, read on each
+	disk, decides as off a pool: a cut before the link's swap (in the prune or the hand-over, or past the last record's flush) leaves it
+	naming the version before, so a skeleton is removed and the tree rolled forward, as above. One run's cut leaves one list of the folder
+	at most, so the sweep never reaches the refusal for several lists in private folders of the write's mark (T-C (i) naming each), which
+	tests/test_r_scan.py pins (test_two_private_lists_of_a_folder_with_no_list_are_each_named). refused_as_planned() would pass such a
+	refusal where it names every list of that folder the cut left and the refused retry removed nothing the cut left at the job vault's top,
+	counting it in <base>/<name>-refused.txt, which the sweep's test prints once the file exists (no run of this sweep writes it). Any
+	other refusal fails the run, as before, a T-C (i) naming one list among them.
 	'''
 	batch = 'mixed-manifest-lost'
 	folder_times = False
@@ -1311,7 +1313,7 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 	with open(os.path.join(shape.base, f'{shape.name}.jsonl'), 'w') as f:
 		f.write(json.dumps({'shape': shape.name, 'seed': SEED, 'steps': len(trace), 'flushes': flushes_of(trace), 'boundaries': sorted(boundaries(trace)), 'planned': total, 'running': len(runs)}) + '\n')
 	# the runs a shape plans to be refused (refused_as_planned()) count themselves here: T-C (i) over a lost manifest where several lists of the
-	# folder wait in private folders (a lone one is placed [Q105] (a))
+	# folder wait in private folders (a lone one is placed [Q105] (a)); a run of MixedBatchManifestLost leaves one list at most, so none writes the file
 	refused = os.path.join(shape.base, f'{shape.name}-refused.txt')
 	with contextlib.suppress(FileNotFoundError):
 		os.remove(refused)

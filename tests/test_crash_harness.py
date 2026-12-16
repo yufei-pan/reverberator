@@ -599,7 +599,9 @@ def test_every_kill_point_on_r(r_vault, lost_manifest):
 		if lost_manifest:
 			# round 0.56.1 (spec Q105 (a)): a kill from the list's rename in its private folder to its placement leaves that list, whole, which
 			# the retry's scan places, its version as the batch made it; a kill before the rename leaves only its temporary name, and the tree
-			# is rolled forward
+			# is rolled forward. The test asserts only that the retry commits and every version is exact (wrong_after_retry()), which a
+			# roll-forward from the unchanged tree meets too: it cannot tell a placement from a roll-forward (tests/test_r_scan.py pins the
+			# placement)
 			lose_the_manifest(r_vault.job)
 		again = retried(r_vault)
 		if again.error is not None or again.committed is not True:
@@ -623,7 +625,8 @@ def test_a_kill_during_the_retry_is_safe(r_vault, lost_manifest):
 		restore(r_vault)
 		cut = cut_batch(r_vault, first)
 		# round 0.56.1 (spec Q105 (a)): where the cut, or the kill during the retry, left a list whole in a private folder, the retry's scan over
-		# the lost database places it
+		# the lost database places it. The test asserts only that the last retry commits and every version is exact (wrong_after_retry()),
+		# which a roll-forward from the unchanged tree meets too: it cannot tell a placement from a roll-forward
 		if lost_manifest:
 			lose_the_manifest(r_vault.job)
 		during = retried(r_vault, second)

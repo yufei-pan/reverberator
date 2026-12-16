@@ -743,7 +743,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   new, whose source cannot be read at the retry, keeps the cut copy as its backed-up copy, wrong bytes if the cut
   damaged it, until the file changes again; its UNREADABLE line ends "keeping the copy a cut backup made of it, which
   may be damaged". Run on a stand-in pool. Off a pool the start goes on over a lost database where `current_version`
-  names the version before the cut tree, as the cut left it (from round 0.56.1; with `current_version` removed too, or naming
+  names the version before the cut tree, as the cut left it (from round 0.56.1; where a private folder of that backup's write holds
+  its one change list, a cut from that list's rename on, the start places that list instead, whatever `current_version` names, the
+  version as that backup made it and the version before's list renamed to the size it measures (several such lists: each attempt
+  refused, naming each); otherwise, with `current_version` removed too, or naming
   anything else, the tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault
   database nor current_version says it is a backup cut off ...` and a step that keeps it), and there removes such a copy whatever
   the database, and the file is left out of the version with its line. From the release after 0.55.9 on, a vault on a pool whose database is lost is
@@ -752,7 +755,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   path, as the line says (a file there that is no database moved aside first, keeping it), lets the start read the vault over a
   database that names no version, which 0.56 went on over, rolling the cut tree forward (run on a stand-in pool); from round 0.56.1
   it goes on as off a pool, with `current_version` read on each disk of the pool, the highest version number taken (a disk out of
-  the pool's list when a backup moved it keeps the older one, which the pool can show): the cut tree is rolled forward where it
+  the pool's list when a backup moved it keeps the older one, which the pool can show): where a private folder of that backup's write
+  holds its one change list, that list is placed as above (several such lists: each attempt refused, naming each); otherwise the cut
+  tree is rolled forward where it
   names the version before the tree, the cut copy above kept, and with `current_version` naming anything else, or on no disk, the
   tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault database nor
   current_version says it is a backup cut off ...` and a step that keeps it (read from the code, run in the container on the
