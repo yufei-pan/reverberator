@@ -233,7 +233,12 @@ foreground checkpoints 3 / 4 / 3 (every batch of every run), KiB written 289.3 /
 checkpoints over both disks 15.0 / 16.5 / 15.8 (the variant saves the one where the private folder lands on one disk, 6 commits of 10),
 and the mount-table and branch-list reads add about 0.4 ms a commit. A batch that places no copy runs no copies' flush, so the variant
 costs there as Task 4 does (reasoned, not measured). Round 0.55.5's live figures for comparison: 455 KiB and 5 checkpoints a one-file
-batch (418 KiB and 3 after its change). Next: chief's decision on that cost (asked 2026-12-16), then Task 5. Q75, Q77 and Q80 decided by chief (2026-12-13:
+batch (418 KiB and 3 after its change). Chief's decision on that cost (Wed 2026-12-16 06:48 PST, not the user's words): the
+variant is built into Task 4 in one small fix round, as one checkpoint more a batch is not small after 0.55.5 took two out; Task 19 step
+17 re-measures it on a batch with a copy and on one that places no copy (the latter measured, not reasoned, and listed in the Calls to
+confirm); back to chief if the variant needs a new scan state or a batch with a copy shows the fourth checkpoint. Undo words: "keep the
+private folder made inside prepare_change_list()". Meanwhile Task 6 (a look after each of the hand-over's renames on a pool) is
+building, as it does not wait on Q105. Next: Task 4's fix round for the variant once Task 6's build is committed, then Task 5. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
@@ -410,26 +415,6 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   their parts before the build. Q105 came back to chief (2026-12-15: its condition failed at the plan's check, a kill during the change list's write
   leaving a partial list at its name) and was decided again, (a2): the list written under a temporary name first, after a design
   check of that write; Call 13's part for chief is decided (both Closed). None holds 0.56's roll-out.
-- **Q108, for chief (round 0.56.1's Task 4 re-review, 2026-12-16).** Task 4 marks the private folders this release writes a change
-  list in, because one an older release left may hold part of a list (0.56 wrote the list at its own name). The main session's ruling
-  T4-1 (built, 611a7c4): where `current_version` names a version folder with no list, the refusal T-C (i) also names a list in an
-  unmarked (0.56) private folder, since the link moves only after the commit point and every release flushed its list before it. Without
-  it, 0.56 killed between that move and the list's placement, the vault database then lost, and the upgrade between, would lose that
-  version's whole list: the refusal's step (an empty file) is taken, and the next scan removes the folder. The re-review found one rarer
-  state where the named list is partial: in that same state 0.56 itself scans first (before the upgrade), rolls the folder forward with
-  the link still naming it, and is killed inside that roll-forward's list write; 0.56.1 then names that partial list, and the person
-  moving it into place gets a version that reads with part of its rows (the last one possibly cut). The empty file would have given no
-  rows. Nothing in the tree is lost.
-  - **(a) recommended:** keep T4-1; a known limitation, one clause where the round's limitation text for an older release's private
-    folders is written (with the final review), and the texts that say such a list "is whole" name the exception. It needs four faults
-    in a row; the alternative loses a whole list in the three-fault state. Approved: chief's decision; undo words: "name an older
-    release's private list in T-C only with a warning that it may be partial".
-  - **(b):** T-C (i) names such a list with a warning in its text that it may be partial, leaving the choice to the person. One more
-    clause in an operator text for a four-fault state.
-  - **(c):** undo T4-1 (never name an older release's list in T-C): the three-fault state then loses the version's whole list, with no
-    line.
-  - Fixing it at its root needs a check of a list's contents, which the design set aside (spec §1.4). Nothing waits on it; the clause is
-    written with the final review's limitation texts.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
@@ -461,6 +446,13 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- Q108 (round 0.56.1's Task 4 re-review): with the main session's ruling T4-1 (T-C names a list an older release left in a private
+  folder where current_version names its folder, which keeps a whole list in a three-fault state), one rarer state names a partial list:
+  0.56 itself rolls the folder forward with the link naming it and is killed inside that list's write, then the upgrade; the person
+  moving that list into place gets a version with part of its rows. (a), chief's decision, Wed 2026-12-16 06:48 PST (not the user's
+  words; the user may reverse it): T4-1 stays; a known limitation, one clause with the final review's limitation texts, and the texts
+  that say such a list "is whole" name the exception; Approved "chief's decision, 2026-12-16". Undo words: "name an older release's
+  private list in T-C only with a warning that it may be partial".
 - Q107 (round 0.56.1's Task 1 review): on a vault's pool, T-A's empty file made before every disk is listed, while the named
   version's list waits in a private folder on the disk out, costs that version's rows once the disk is back (the scan removes the
   private folder as an unfinished attempt's); nothing in the tree is lost. (a), chief's decision, Tue 2026-12-15 17:07 PST (not the
