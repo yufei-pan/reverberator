@@ -790,7 +790,10 @@ def test_a_held_reserved_name_off_a_pool_and_its_way_out(tmp_path, capsys, drive
 # (VERIFY_CTIME_MARGIN_SECONDS 0, each one's matched time recorded), as V-N1 is specified, so no extended attribute is compared by a ctime the
 # test's own chown or utime gave. What ntfs3's own attributes ($LXUID, $LXGID, $LXMOD, $LXDEV) do to a move and to a full comparison after a
 # batch is the deferred entry "On a vault on ntfs3, the driver's own attributes make versions that change nothing" (docs/limitations.md): the
-# two steps that show it print and assert only their premise, the state to be fixed in the round after 0.56.1
+# steps that show it (V-N1's listing of the attribute names, the move into a new folder, the full comparison after a batch in its two cases) and
+# the ntfs-3g case of the pre-1970 test print what they find and assert only their premise: they are recorded, not asserted, so a pass of one
+# says nothing of a version (the ntfs3 states are the ones to be fixed in the round after 0.56.1, the ntfs-3g one waits on Q109), and they do
+# not fail on 0.56 either
 
 # V-N1's vaults, as (E1_PROBE_FILESYSTEMS' key, mount options past loop): ntfs3 with and without windows_names, ntfs-3g with permissions (without
 # it: test_ntfs_3g_without_permissions_keeps_the_mounts_mode_and_owner_and_says_nothing), ext4 the control
@@ -842,8 +845,10 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 	# V-N1: L1's shape (a, owned by root, b by nobody, 65534, and d/c, each and d with an mtime ending ...123456789) on a vault of each driver on a
 	# loop device, Only Sync Attributes on and off: V0, then five full comparisons make no version. V0's read-back time of a and owner of b are
 	# printed, and so are each copy's owner, group and mode, asserted equal to its monitored entry's (a premise); every [ERROR] line is a NOT
-	# BACKED UP line. No batch runs between the comparisons: this pins the time, and ntfs3's own attributes, which a batch before a full
-	# comparison shows (the deferred entry), are the printed step after it
+	# BACKED UP line. The attribute names V0's a and d list, the monitored entry's and the copy's, are printed too (recorded, not asserted: the
+	# deferred entry's premise, that ntfs3 lists names of its own and ntfs-3g with permissions none, is measured by this line). No
+	# batch runs between the comparisons: this pins the time, and ntfs3's own attributes, which a batch before a full comparison shows (the
+	# deferred entry), are the printed step of test_a_full_comparison_after_a_batch_on_real_ntfs3_prints_its_rows
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, vault, 'vn1') as job:
 		l1_tree(job)
@@ -860,6 +865,15 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 			for rel in ('a', 'b', 'd', 'd/c')}
 		t9(vault, osa, 'V0: owner, group and mode, monitored then copy:', own)
 		assert all(monitored == copy for monitored, copy in own.values()), own
+		# recorded, not asserted (Task 19 keeps the line): the extended attribute names listed for a and d, the monitored entry's then V0's copy's
+		# (an OSError's errno name where the listing is refused)
+		def listed(path):
+			try:
+				return sorted(os.listxattr(path, follow_symlinks=False))
+			except OSError as e:
+				return errno.errorcode.get(e.errno, e.errno)
+		t9(vault, osa, 'V0: extended attribute names listed, monitored then copy:',
+			{rel: [listed(os.path.join(top, rel)) for top in (job.monitor, versions[0])] for rel in ('a', 'd')})
 		for n in range(1, 6):
 			now = full_comparison(job, only_sync_attributes=osa)
 			t9(vault, osa, f'full comparison {n}:', len(now) - len(versions), 'versions', changes(now[-1]) if now != versions else [])
@@ -868,9 +882,10 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 		t9(vault, osa, 'passed')
 
 
-@pytest.mark.parametrize('vault', ['ntfs3', 'ntfs-3g_permissions'])
+@pytest.mark.parametrize('vault', ['ntfs3', pytest.param('ntfs-3g_permissions', id='ntfs-3g_permissions_recorded_not_asserted')])
 def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsys, monkeypatch, vault):
-	# FAILS: [ntfs3] 0.56 makes a version at each full comparison (the copy's cut time). [ntfs-3g_permissions] asserts only its premise, below.
+	# FAILS: [ntfs3] 0.56 makes a version at each full comparison (the copy's cut time). [ntfs-3g_permissions_recorded_not_asserted] asserts only
+	# its premise, below: a pass of that case is no claim that no version is made, and it does not fail on 0.56 either.
 	# Review Focus 3 on each driver: one file, old, its mtime -123456789 ns. Its copy's read-back time is printed: a floor cut gives -123456800,
 	# which times_differ() keeps in the monitored time's unit, as the container's stand-in cuts it; a cut toward zero, -123456700, would make a
 	# version at each full comparison. [ntfs3]: V0, then three full comparisons make no version (the floor is reasoned from ntfs3's conversion
@@ -896,6 +911,8 @@ def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsy
 			if vault == 'ntfs3':
 				assert now == versions
 			seen = now
+		if vault != 'ntfs3':
+			t9(vault, 'before 1970: recorded, not asserted (Q109)')
 
 
 def test_a_job_vault_reached_through_a_link_onto_real_ntfs3_takes_its_unit(tmp_path, monkeypatch):
@@ -960,24 +977,31 @@ def test_a_move_into_a_new_folder_on_real_ntfs3_prints_what_is_linked(tmp_path, 
 		assert len(versions) == 2
 
 
-def test_a_full_comparison_after_a_batch_on_real_ntfs3_prints_its_rows(tmp_path, monkeypatch):
+@pytest.mark.parametrize('recorded', [True, False], ids=['matched_time_recorded', 'matched_time_carried'])
+def test_a_full_comparison_after_a_batch_on_real_ntfs3_prints_its_rows(tmp_path, monkeypatch, recorded):
 	# Prints, asserts only its premise (the batch makes V1): the third state of the deferred entry "On a vault on ntfs3, the driver's own
-	# attributes make versions that change nothing" (docs/limitations.md), which is reasoned from the code and not run: a full comparison after
-	# a batch compares the extended attributes of an entry whose ctime is after the matched time, and ntfs3 lists attributes of its own that the
-	# monitored file lacks, so it commits a version of attribute rows for the entries the batch changed. V-N1 has no batch between its full
-	# comparisons and so cannot show it.
-	# V0 of L1's shape, then one batch changing a (a modify, V1), then a full comparison at margin 0 whose matched time is V0's: the versions it
-	# made and their change list's rows are printed
+	# attributes make versions that change nothing" (docs/limitations.md), which is reasoned from the code and not run. A full comparison
+	# compares the extended attributes of an entry whose ctime is at or after the recorded matched time less VERIFY_CTIME_MARGIN_SECONDS (0
+	# here, 10 s in the daemon), and ntfs3 lists attributes of its own that the monitored file lacks, so the comparison of such an entry
+	# commits a version of attribute rows. V-N1 has no batch between its full comparisons and so cannot show it. Two cases, both recorded, not
+	# asserted: [matched_time_recorded] the batch passes matched_since, the wall time after its write, as the backuper passes the read time of
+	# a batch that read all it watches: a's ctime is before the matched time, so the full comparison compares none of a's attributes
+	# (expected: no version; reasoned from compare_entry(), not run); [matched_time_carried] the batch passes none, as one that records none
+	# does (a path it could not read, a folder not watched, a paused inner mount; watched()'s default), so V0's matched time is carried over
+	# and a's ctime is after it (expected: a version of attribute rows for a, a sync with Only Sync Attributes; as the entry says, not run)
+	# V0 of L1's shape, then one batch changing a (a modify, V1), then a full comparison at margin 0: the versions it made and their change
+	# list's rows are printed
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, 'ntfs3', 'after') as job:
 		l1_tree(job)
 		full_comparison(job)
 		a = os.path.join(job.monitor, 'a')
 		write(a, 'a, changed')
-		after_batch = shown_failure(watched, job, ('modify', a))
+		after_batch = shown_failure(watched, job, ('modify', a), **({'matched_since': time.time_ns()} if recorded else {}))
 		assert len(after_batch) == 2
 		now = full_comparison(job)
-		t9('ntfs3', 'full comparison after a batch that changed a:', len(now) - len(after_batch), 'versions', changes(now[-1]) if len(now) > len(after_batch) else [])
+		t9('ntfs3', 'matched time', 'recorded' if recorded else 'carried', 'by the batch that changed a: the full comparison after it made',
+			len(now) - len(after_batch), 'versions', changes(now[-1]) if len(now) > len(after_batch) else [])
 
 
 def test_ntfs_3g_without_permissions_keeps_the_mounts_mode_and_owner_and_says_nothing(tmp_path, capsys, monkeypatch):

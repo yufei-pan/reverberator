@@ -2393,18 +2393,29 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   at the unit of the vault's filesystem type, as the batch's mount table names it: 100 ns on ntfs3, and on fuseblk, as ntfs-3g's
   mount of a block device shows (both drivers cut a copy's time to 100 ns: the test VM's run of 2026-12-14), so a full
   comparison that finds nothing makes no version there (run in the container against a stand-in for the cut; the test VM's run
-  on each driver is still to come). On ntfs3 that holds for a full comparison with no batch since the one before: after a
-  batch, a full comparison commits attribute rows for the entries the batch changed, which the deferred entry "On a vault on
-  ntfs3, the driver's own attributes make versions that change nothing" describes (reasoned from the code, not run). So on an NTFS
-  vault, or a mergerfs pool with an NTFS disk at the vault's place (then for every file of the job), a change inside one 100-ns
-  unit that keeps the size and the last 64 KiB is not found: a change made with no event (while reverberator was down, or
-  through a mapping) by a full comparison, and a change an attrib event reports (a touch that moves the mtime inside one unit,
-  nothing else changed) makes no version either (reasoned from the code, not run); on a pool with one NTFS disk, a file whose
-  copy is on another disk, which keeps ns, then keeps its old time in the version, 1 to 99 ns off the monitored one. So too on
-  any other vault whose mount shows as fuseblk (the type a FUSE mount from a block device shows when it sets no subtype; one
-  that sets a subtype may show otherwise, not checked; only ntfs-3g was measured). A filesystem typed other than ntfs3 or
-  fuseblk that keeps coarser times is not recognised (not measured, and none is named here): every full comparison would still
-  make a version that changes nothing there. An ntfs-3g mount made straight on an image file shows as `fuse` (its type run in
+  on each driver is still to come). On ntfs3 that holds unless a full comparison compares an entry's extended attributes, which
+  it does for an entry changed since the time recorded as matched, less 10 s: a committed batch records its read time (a quiet
+  batch is taken once the minimum snapshot delay, 60 s by default, has passed with no event, so its entries are older), so
+  only an entry changed within 10 s of a batch's read or after it counts, and after a batch that records none (a path it could
+  not read, a folder not watched, a paused inner mount) every entry changed since the earlier time does (after a lost root,
+  every entry). ntfs3's copy lists attributes of its own that the monitored file lacks, so such an entry commits attribute rows,
+  which the deferred entry "On a vault on ntfs3, the driver's own attributes make versions that change nothing" describes
+  (reasoned from the code, not run; the test VM's run of this round prints both cases). So on an NTFS vault, or a mergerfs pool
+  with an NTFS disk at the vault's place (then for every file of the job), a change inside one 100-ns unit that keeps the size
+  and the last 64 KiB is not found: a change made with no event (while reverberator was down, or through a mapping) by a full
+  comparison; and a touch that moves the mtime inside one unit, nothing else changed, which an attrib event alone reports, makes
+  no version on ntfs-3g with `permissions` (on ntfs3 it makes a version of attribute rows, the deferred entry's fourth outcome;
+  both reasoned from the code, not run). On a pool with one NTFS disk, a file whose copy is on another disk, which keeps ns,
+  then keeps its old time in the version, 1 to 99 ns off the monitored one, after a full comparison or a touch alone in its
+  batch; a touch in a batch that makes a version for other changes is synced with them, which sets the monitored time exactly
+  on that copy (the new time is found there; an NTFS copy takes the cut one; reasoned from the code, not run). So too on any
+  other vault whose mount shows as fuseblk (the type a FUSE mount from a block device shows when it sets no subtype, reasoned,
+  not run; one that sets a subtype may show otherwise, from memory of the kernel, not checked; only ntfs-3g was measured). A
+  file whose time is before 1970 and not a whole second is a case open (Q109, docs/progress.md): ntfs3's cut there is a floor
+  by reasoning, not measured, and ntfs-3g, by reading its source (not run), reads such a time back toward zero, to the second,
+  so each full comparison would copy the file again, a version each, as round 0.56 did (the test VM's run of this round records
+  both). A filesystem typed other than ntfs3 or fuseblk that keeps coarser times is not recognised (not measured, and none is
+  named here): every full comparison would still make a version that changes nothing there. An ntfs-3g mount made straight on an image file shows as `fuse` (its type run in
   the test VM) and is not recognised either, as in the name entries above: by the code every full comparison there makes a
   version holding every file as modified, as round 0.56 did on every NTFS vault (that result is not run).
 - **Why:** the vault cannot hold the finer time, and every other route costs every vault, against "as light and as fast as
@@ -2421,19 +2432,33 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   `$LXMOD`, `$LXDEV`) and lists them (the test VM's run of 2026-12-14, the oracle of round 0.56), and the daemon compares a vault
   entry's listed attributes as the entry's own, so round 0.56.1's fix of the time ("On a vault on NTFS, a change inside one
   100-ns unit is not found") is partial on a vault on ntfs3. Reasoned from that listing and the code, not run (the test VM's
-  run of round 0.56.1 prints the third):
+  run of round 0.56.1 prints the third, in both of its cases, and the attribute names listed):
   (1) a file moved into a folder made in the same batch is copied whole, not linked from the version before, so the no-copy
   move's saving is lost; (2) a file moved into a folder the version already holds, whose bytes match, has its attributes
-  synced (Only Sync Attributes on) or is copied whole (off), for nothing; (3) a full comparison after a batch commits a
-  version of attribute rows, one for each entry changed since the previous full comparison, a sync each with Only Sync
-  Attributes, a whole copy each without, while a full comparison with no batch since makes no version. This is no worse than
-  round 0.56, which copied every file at every full comparison there. The names are ntfs3's: ntfs-3g mounted with `permissions`
-  (fuseblk) is not known to list any (not measured; the test VM's run of round 0.56.1 covers it). README line 75 names this entry.
+  synced (Only Sync Attributes on) or is copied whole (off), for nothing; (3) a full comparison commits a version of attribute
+  rows for each entry whose attributes it compares, a sync each with Only Sync Attributes, a whole copy each without: an entry
+  changed since the time recorded as matched, less 10 s. A committed batch records its read time as that time (a quiet batch is
+  taken once the minimum snapshot delay, 60 s by default, has passed with no event, so its entries are older), so after such
+  a batch only an entry changed within 10 s of the batch's read or after it counts (a batch the maximum snapshot delay takes
+  while writes go on, or a minimum snapshot delay under 10 s), and a full comparison with no batch since makes no version; a
+  batch that records none (a path it could not read, a folder not watched, a paused inner mount) leaves the earlier time, and
+  every entry changed since then counts at the next full comparison (after a lost root, every entry); (4) an attrib event that
+  changes nothing (a chmod to the mode the file has, a chown to its owner, a link made to the file, a touch that moves the time
+  inside one 100-ns unit) also makes a version of attribute rows, as the check that drops such an event keeps it while the
+  two entries' attribute lists differ, which they do on ntfs3 (on ntfs-3g with `permissions` and on a pool's disk that keeps
+  ns the check drops it, and no version is made). Under Keep N Versions each version of (3) and (4) pushes an older one out.
+  This is no worse than round 0.56, which copied every file at every full comparison there. The names are ntfs3's: ntfs-3g
+  mounted with `permissions` (fuseblk) is not known to list any (not measured; the test VM's run of round 0.56.1 prints the
+  attribute names listed for V0's a and d on each of its four vaults, in the step that pins the time). README line 75 names this
+  entry.
 - **Why:** the fix is a by-type set of the vault's own attribute names beside `TIME_UNITS`, left out of the vault side of
   the comparisons of an entry's attributes and of `drop_xattrs_missing_from()`, which would otherwise remove them at a
   sync; it needs ntfs3's answers to the removal and the setting of those names first (a probe in the test VM), and a design
-  part with unmeasured premises does not belong in a fix round. Nothing reads wrong meanwhile: the versions and copies made
-  are redundant, not wrong, and until the fix they cost writes and space, against "as light and as fast as possible" (2026-11-03).
+  part with unmeasured premises does not belong in a fix round. Nothing reads wrong meanwhile (reasoned, not run): the
+  versions and copies made are redundant, not wrong, as a sync's removal of those names, if ntfs3 answers it, is followed by
+  the sync's chmod, which ntfs3 answers by writing them again (from memory of the driver's setattr, not read here; its answers
+  to a removal and to a set are unmeasured, and the probe measures them), and until the fix they cost writes and space, and
+  under Keep N Versions history, against "as light and as fast as possible" (2026-11-03).
 - **Revisit when:** the round after 0.56.1, which starts with that probe and builds the by-type set after it, or an ntfs3
   vault is found making versions of attribute rows.
 

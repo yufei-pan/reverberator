@@ -12295,8 +12295,9 @@ NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
 # the time unit, in ns, of each filesystem type (as the mount table names it) that keeps a copy's times coarser than a monitored file's (round
 # 0.56.1, spec §2): NTFS keeps them in 100-ns units, and both drivers cut a copy's time to one (L1, the test VM's run of 2026-12-14: the monitored
 # 1797234351784360917, the copy's ...900, on ntfs3 and on ntfs-3g, whose mount on a block device shows as fuseblk). A type joins once its cut is
-# measured, as types join NAMES_AS_UTF16; fuseblk is the type a FUSE mount from a block device shows when it sets no subtype (one that sets a
-# subtype may show otherwise: not checked, as NAMES_AS_UTF16's note says), of which only ntfs-3g was measured (Q96 (a)). An
+# measured, as types join NAMES_AS_UTF16; fuseblk is the type a FUSE mount from a block device shows when it sets no subtype (reasoned, not
+# run; one that sets a subtype may show otherwise: from memory of the kernel's show_type(), not checked, as NAMES_AS_UTF16's note says), of
+# which only ntfs-3g was measured (Q96 (a)). An
 # ntfs-3g mount made straight on an image file shows as fuse and is not one: its times compare exactly, as on every other type (the version
 # result of such a vault is not run; its type was)
 TIME_UNITS = {b'ntfs3': 100, b'fuseblk': 100}
@@ -12308,7 +12309,7 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 	through a link takes the unit of the filesystem its folders are on. On a mergerfs pool (state, the step's PoolState of the job vault's pool,
 	PoolGuard.state_of()), the largest unit among the mounts holding the job vault's place on each disk (pool_places()), as a copy can land on any
 	of them. 1, exact, for a type TIME_UNITS does not name, an unreadable or empty table, and a pool whose disks are not known. Read once a batch
-	(VaultManifest.time_unit): a realpath and one dict lookup a fingerprint.
+	(VaultManifest.time_unit): a realpath, and for each place read one pass over the mount table (mount_fingerprint()) and a dict lookup.
 
 	Examples:
 		>>> table = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')), ('/tmp/reverb_doctest/ntfs', (b'2', b'8:17', b'/', b'/dev/sdb1', b'ntfs3')),
@@ -12330,7 +12331,8 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	'''
 	Whether two times in ns, a monitored one and one a vault keeps, differ at unit, the vault's (vault_time_unit()): equal times cost one comparison,
 	and only times that differ are divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
-	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time moved inside one unit is not seen (Q96 (a)).
+	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time that stays in its unit's bucket (t // unit) is not
+	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns.
 	Before 1970 that holds where the vault's cut is a floor too: ntfs3's is reasoned from its conversion of a normalized timespec, not measured
 	(the test VM's pre-1970 test prints what each NTFS driver reads back); a cut toward zero would make each such file differ.
 
@@ -12339,6 +12341,8 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 		(False, True)
 		>>> times_differ(1797234351784360917, 1797234351784361000, 100), times_differ(-123456789, -123456800, 100), times_differ(-123456789, -123456700, 100)
 		(True, False, True)
+		>>> times_differ(1200, 1299, 100), times_differ(1299, 1300, 100)
+		(False, True)
 	'''
 	return a != b and a // unit != b // unit
 
@@ -14406,8 +14410,8 @@ def record_vouches(record:'ManifestRecord', source_path:str, path:str = None, un
 	Whether a row's record (checked or unchecked) says the copy at path holds the monitored file at source_path: the
 	monitored file has the recorded size, mtime and tail, its mtime compared at unit, the vault's time unit (1, exact, by default), as the record
 	holds the copy's time, and the copy (not checked when path is None) still has exactly the
-	recorded size and mtime. An mtime moved by one unit or more never vouches (one moved inside the unit does, Q96 (a)'s limit), as a write
-	through a mapping moves only the mtime and raises no event. A row moves with its inode, and only when the version's rename is made, so its record describes the inode at its
+	recorded size and mtime. An mtime moved into another bucket of the unit (t // unit) never vouches, even by 1 ns across a boundary (one that stays
+	in its bucket does, Q96 (a)'s limit), as a write through a mapping moves only the mtime and raises no event. A row moves with its inode, and only when the version's rename is made, so its record describes the inode at its
 	place: an entry a swap left at another file's place vouches only when the monitored file matches that inode. One that
 	cannot be looked at does not.
 	'''
