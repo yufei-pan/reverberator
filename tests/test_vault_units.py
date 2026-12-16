@@ -2399,7 +2399,8 @@ def tree_on_the_disks(version, pool, held):
 	'''
 	The version folder the fake pool's view holds at version put on the disks too, as a real pool keeps each part on the disk it was made on:
 	held is {disk: the top-level names its part holds}, each a copy of the view's entry (links as links), an empty folder for a disk given
-	none. The view keeps its own, FakePool having no union.
+	none. The view keeps its own, FakePool having no union. A part holds none of the folder's own attributes, its record (ROOT_META_XATTR)
+	among them, which a real pool writes on each disk holding the folder: recording_renames()'s split() keeps the view's on the copy it shows.
 	'''
 	rel = os.path.relpath(version, pool)
 	for disk, names in held.items():
@@ -2421,7 +2422,8 @@ def test_a_hand_over_whose_tree_rename_leaves_a_part_fails_and_the_scan_finishes
 	# already there: "Not backing up into <V1>", uncommitted, no JobFailure, V0 reading short). Disk a holds V0's files and disk b its folder
 	# d (copies of the view's), and the tree's rename through the pool renames a's part alone and answers done. The look lists V0 through
 	# the pool, finds d, and fails the attempt with its text before the flush: V1 with no change list, the skeleton in staging, V0 reading
-	# d alone until the scan (the ground truth's lines, taken out once looked at: spec section 7 warns of it). The next scan finishes the
+	# d alone until the scan (the ground truth's lines of its two files, taken out once looked at: spec section 7 warns of it; its record of
+	# the monitored folder is still read, from the part kept). The next scan finishes the
 	# rename on b itself (finish_tree_rename()), each disk's part of the skeleton goes in (put on the disks as a real pool keeps them), and
 	# the roll-forward commits V1, every version reading right
 	branches = pool_vault(r_job, fake_pool)
@@ -2443,8 +2445,10 @@ def test_a_hand_over_whose_tree_rename_leaves_a_part_fails_and_the_scan_finishes
 	# the split, and nothing committed: b's part under V0, which the pool shows there, a's under V1, V1 with no list, the skeleton in staging
 	assert os.listdir(os.path.join(b, os.path.basename(v0))) == ['d'] and sorted(os.listdir(os.path.join(a, os.path.basename(v1)))) == ['big.txt', 'small.txt']
 	assert os.listdir(v0) == ['d'] and committed_versions(r_job) == [v0]
-	# the ground truth's lines: V0's entries on the disk that renamed its part, read as nothing after the batch
-	lost = [line for line in view_truth.WRONG if line.startswith(f'{os.path.basename(v0)}:')]
+	# the ground truth's lines: V0's entries on the disk that renamed its part, read as nothing after the batch. Not V0's own record of the
+	# monitored folder (the '' line): the part kept at V0 holds it, as mergerfs's setxattr put it on each disk holding the folder (its default
+	# policy, epall), and the pool reads it there (split() keeps it on the stand-in's copy), so it reads the same under root and without
+	lost =[line for line in view_truth.WRONG if line.startswith(f'{os.path.basename(v0)}:')]
 	assert not view_truth.ENABLED or {line.split(': read ', 1)[0] for line in lost} == {f'{os.path.basename(v0)}:{rel!r}' for rel in ('big.txt', 'small.txt')}, lost
 	view_truth.WRONG[:] = [line for line in view_truth.WRONG if line not in lost]
 	staging = rv.staging_path(r_job.job_vault)

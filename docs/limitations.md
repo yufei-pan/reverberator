@@ -2313,7 +2313,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   part of <version> behind when it was renamed to <next version> (a disk read-only by its mode where the pool gives no
   modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename` (for the skeleton, `a disk
   of the pool left part of the skeleton of <version> in staging when it was renamed in`, then the same cause and end), and
-  that scan renames each disk's part on the disk itself, past mergerfs's modes. So no version is committed past such a
+  that scan renames each disk's part on the disk itself, past mergerfs's modes. So no hand-over commits a version past such a
   split, where 0.56 committed one that read wrong (run on 0.55.9 with a disk remounted read-only, in the test VM for round
   0.56: 12 of 80 batches, pfrd, 24 files, wrong lines that stayed after the disk was writable again and a full comparison
   ran; mergerfs's docs pass over a branch whose mode is RO as over one mounted read-only, so the mode case is reasoned the

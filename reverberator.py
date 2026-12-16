@@ -10277,7 +10277,10 @@ def finish_skeleton_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	cannot tell it from an empty part of a skeleton renamed in, and the part still in staging beside it says it is the tree's: the part takes
 	its place, so the new version has no folder on that disk, which held none of its entries; they show from the other disks. A part beside
 	anything else stays for staging. A look that fails is no absence (kind_at()): it raises, as staging would take a part passed over. Each
-	gets its times back, as hand_over() gives them, as the rename can move its mtime. This comes after finish_tree_rename(), and after its
+	gets its times back, those the part had in staging (hand_over() set them before its renames), as the rename can move its mtime. The
+	mtime is hand_over()'s own; the atime can be a later one on a part that hand_over()'s look (part_left()) listed, where the
+	mount updates an atime at a read, so it can differ from the other disks' parts (a restore reads a version folder's own atime only for a
+	top folder whose record is missing). This comes after finish_tree_rename(), and after its
 	flush where it renamed a disk, as the hand-over's rename of the skeleton comes after the tree's; a tree's rename an earlier scan made
 	and was cut before flushing is flushed with this one's, at the end, and a cut between the two leaves a state the next scan finishes, as
 	each disk keeps its own order. That the new version has no list is an absence
@@ -16851,8 +16854,10 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	rename's old name is looked at before the flush after it (part_left(), round 0.56.1, spec section 9), as a batch's other folder renames
 	there are (a record's, a folder move, the prune's): a disk read-only by its mode where the pool gives no modes, or a rename policy that
 	picks one disk, renames one disk's part and answers done, so a part still there holding entries raises JobFailure, a cut the next
-	attempt's scan finishes (finish_tree_rename(), finish_skeleton_rename()), where 0.56 could commit a version that reads wrong. Off a pool
-	nothing is looked at.
+	attempt's scan finishes (finish_tree_rename(), finish_skeleton_rename()), where 0.56 could commit a version that reads wrong. The
+	other renames' looks take whatever is left at the old name for a part, an empty folder on a disk too; this look does not, on purpose:
+	an empty folder at the old name is what finish_tree_rename() leaves on a disk and finish_skeleton_rename() takes, and the skeleton's
+	rename goes onto it, so it is no part a reader misses. Off a pool nothing is looked at.
 
 	new_path must not be there: FileExistsError otherwise, with nothing changed. Any other OSError, or a VersionLookError for a look at new_path
 	that fails (spec 7), also leaves the versions as they were, up to the first rename; from there it is a cut, and so is a JobFailure from a flush

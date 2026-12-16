@@ -928,7 +928,10 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None, only=
 		disk holds a part of it, the view holds at again, a copy of each part kept (copytree(), links as links): FakePool has no union, so
 		that copy is what a listing of at through the pool finds of them, and it goes with the last of them (the carry of a rename on a
 		disk, rename() below: the destination holds the view's entries by then, so the copy is removed). With no disk holding a part it
-		is carried().
+		is carried(). The folder's record (ROOT_META_XATTR, a version folder's) stays with the part kept: mergerfs's setxattr, under its
+		default action policy epall, goes to every disk holding the path, so each part holds the record the pool wrote (when it was there
+		to take it), and a getxattr at the old name through the pool, which the first disk holding the path answers, still reads it. The
+		copy takes the record the view's entry held, since a part a test made by hand holds none (tree_on_the_disks() makes it without).
 		'''
 		gone, made = os.path.relpath(at, pool), os.path.relpath(to, pool)
 		parts = [disk for disk in disks if os.path.lexists(os.path.join(disk, gone))]
@@ -936,11 +939,20 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None, only=
 			return carried(at, to)
 		os.makedirs(os.path.dirname(os.path.join(parts[0], made)), exist_ok=True)
 		real(os.path.join(parts[0], gone), os.path.join(parts[0], made))
+		record = None
 		if os.path.lexists(at):
+			try:
+				record = os.getxattr(at, rv.ROOT_META_XATTR, follow_symlinks=False)
+			except OSError as e:
+				# no record: a folder that is no version's, or no attributes where this runs (not root: Linux answers ENODATA for trusted.*)
+				if e.errno not in (errno.ENODATA, errno.ENOTSUP):
+					raise
 			os.makedirs(os.path.dirname(to), exist_ok=True)
 			real(at, to)
 		for disk in parts[1:]:
 			shutil.copytree(os.path.join(disk, gone), at, symlinks=True, dirs_exist_ok=True)
+		if record is not None and parts[1:]:
+			os.setxattr(at, rv.ROOT_META_XATTR, record, follow_symlinks=False)
 	def record(kind, records, at, to):
 		records.append((at, to))
 		if noted is not None:
