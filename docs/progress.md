@@ -216,8 +216,14 @@ finished by its list's exact name, else T-A or T-B with a step that keeps every 
 (the texts again name every folder the next scan would refuse, as 0.56 did), re-reviewed: approved; its review raised Q107 for chief. Task 2 (a folder with no list is a cut only where the records say so; T-C;
 the started-over vault's link) done (94d91c1..fb97c70, 2026-12-16): reviewed (spec met, no behaviour finding), fixed once (a root-only
 crash test ported to T-A's step, the sweep checked against each version as committed, T-C's texts and the docs corrected), re-reviewed:
-approved but wording, its minor items deferred to the final review. Next: Task 3 (current_version read on each listed disk of a pool,
-Q106 (a)), then its VM step, which also runs the two crash tests Task 2's fix ported. Q75, Q77 and Q80 decided by chief (2026-12-13:
+approved but wording, its minor items deferred to the final review. Task 3 (current_version read on each listed disk of a pool,
+the highest number taken, Q106 (a)) done (ed05989..3ffd9e5, 2026-12-16): reviewed (approved, minor test gaps), fixed once (the pool
+check after the per-disk read tested, the highest link whatever the disks' order, the docs), re-reviewed: approved, wording deferred to
+the final review. Its VM step (2026-12-16) held Q106 (a)'s condition: VM test 1 fails on 0.56 and passes on the branch (each disk's
+readlink about 1 to 2.5 µs, in the orphan state alone); Task 2's VM test, the lost-manifest pool-cut shape (0 wrong) and the whole
+crash harness (75) pass. Two approved entries changed with it ("A manifest lost after a cut, on a pool" and the first-look entry's quote),
+on chief's decisions of Q106 (a) and Call 13. Next: Task 4 (the change list written under a temporary name, Q105 (a2)), then its cost
+measured in the test VM (chief's condition) before Task 5. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
