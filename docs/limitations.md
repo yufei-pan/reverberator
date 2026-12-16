@@ -2053,11 +2053,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   link: ...`), and so does a folder rename that leaves a part behind (`a disk of the pool left part of <folder> behind
   ...`); no committed version is wrong: the new one stays cut, with no change list, and what is left in staging, a link or a
   folder, is removed by the next attempt's scan; and the next attempt waits. An action policy of the pool that acts on one
-  disk (`category.action` listing anything but `all` or `epall`), set after the job vault's wait passed, fails the attempt at
+  disk (`category.action` listing anything but `all` or `epall`; `erofs` acts on none, it refuses the change itself, which fails
+  the attempt there: reasoned), set after the job vault's wait passed, fails the attempt at
   the first folder rename it splits of those the backup's writer, its prune and its hand-over make (each looked at after it;
-  the scan's own renames are not, and leave a part with no wrong version), and the next attempt waits for it; a folder the
-  backup removes or changes under such a policy can keep a part on one disk as it was, which the version committed holds
-  unless the batch's sweep of what no row tracks meets it (reasoned, not run; the sweep not traced). Run in the test VM on a pool kept under epmfs from
+  the scan's own renames are not: its repair's finish renames run on each disk itself, not through the pool, and the two it
+  makes through the pool, clearing staging and the repair of a name that is a folder on one disk and something else on another,
+  leave a part with no wrong version on a pool of two disks, as the roll-forward compares the tree: reasoned), and the next
+  attempt waits for it; a folder the backup removes under such a policy can keep a part on one disk as it was, which the
+  version committed holds unless the batch's sweep of what no row tracks meets it, and a folder it changes (a mode, an owner
+  or a time, through the pool) keeps the old attributes on the other disks' parts, which no sweep meets, as the sweep takes
+  only entries no row tracks (reasoned, not run; the sweep not traced). Run in the test VM on a pool kept under epmfs from
   its start (round 0.55.9's code, before round 0.56's wait existed, mergerfs 2.42.0) for the copy, the WARNING and the record's failure; a setting
   changed during a backup is reasoned from the code. With `link-exdev` or `rename-exdev` at anything but `passthrough`
   as well, a pool so set during a backup breaks on mergerfs 2.42.0: the

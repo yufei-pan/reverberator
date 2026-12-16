@@ -2148,7 +2148,7 @@ def _reads_of_a_batch(job, fake_pool, options):
 
 @pytest.mark.unit
 def test_ignorepponrename_true_is_no_wait_and_three_reads(job, fake_pool, grace):
-	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here. epmfs with ignorepponrename true: the wait reads the create policy,
+	# FAILS: 0.56 reads no category.action, so the set of options it read lacks it. epmfs with ignorepponrename true: the wait reads the create policy,
 	# ignorepponrename and, from round 0.56.1, the action policies (spec §8's cost, two getxattrs a poll under a policy that keeps paths, and
 	# round 0.56.1's spec §9's one more; the assert is of the set of options read, not of how many reads, as the wait reads at every poll),
 	# never an exdev option, and the job goes on: its batch commits
@@ -2159,7 +2159,7 @@ def test_ignorepponrename_true_is_no_wait_and_three_reads(job, fake_pool, grace)
 @pytest.mark.unit
 @pytest.mark.parametrize('policy', ['pfrd', 'ff', 'lup'])
 def test_a_policy_without_paths_is_no_wait_and_two_options_read(job, fake_pool, grace, policy):
-	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here. A create policy that keeps no path (pfrd, the default since mergerfs 2.41.0; ff; lup,
+	# FAILS: 0.56 reads no category.action, so the set of options it read lacks it. A create policy that keeps no path (pfrd, the default since mergerfs 2.41.0; ff; lup,
 	# under which round 0.55.9's VM run saw a link and renames across the disks land on the source's disk): the wait reads the policy and, from
 	# round 0.56.1, the action policies (spec §8's cost, one getxattr a poll, and round 0.56.1's spec §9's one more), never ignorepponrename
 	# nor an exdev option, and the job goes on
@@ -2210,12 +2210,17 @@ def test_an_action_policy_listing_one_disk_holds_the_job_vaults_wait(job, fake_p
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('value', ['epmfs', 'ff', 'mfs', 'rand', 'newest', 'epff', 'eprand', 'epall,ff', 'erofs', 'epall', 'all'])
+@pytest.mark.parametrize('value', ['epmfs', 'ff', 'mfs', 'rand', 'newest', 'epff', 'eprand', 'epall,ff', 'epmfs,erofs', 'erofs', 'epall,erofs', 'epall',
+	'all'])
 def test_each_action_policy(job, fake_pool, grace, board, output, tmp_path, value):
-	# FAILS: [epmfs] [ff] [mfs] [rand] [newest] [epff] [eprand] [epall,ff] 0.56 reads no category.action, so the job scans its vault and
-	# commits: no waiting marker. Each a policy that may act on one disk (pool-P1 ran every rename policy but all and epall split a folder),
-	# or a list holding one: the job waits with the one-disk reason, nothing written.
-	# FAILS: [erofs] the same on 0.56; here the wait holds with erofs's own reason (pool-P1: it refuses every rename, EROFS).
+	# FAILS: [epmfs] [ff] [mfs] [rand] [newest] [epff] [eprand] [epall,ff] [epmfs,erofs] 0.56 reads no category.action, so the job scans its
+	# vault and commits: no waiting marker. Each a policy that may act on one disk (pool-P1 ran thirteen rename policies, each splitting a folder:
+	# epmfs, ff, epff, eplfs, eplus, eppfrd, eprand, mfs, lfs, lus, pfrd, rand and newest; lup and the msp policies were not run, and the wait
+	# holds under them as under any policy but all and epall), or a list holding one, erofs beside it or not: the job waits with the one-disk
+	# reason, nothing written.
+	# FAILS: [erofs] [epall,erofs] the same on 0.56; here the wait holds with erofs's own reason, as erofs is the only policy outside all and epall,
+	# alone or beside them (pool-P1: erofs refused a rename, EROFS; its refusing a removal and a mode or owner change is reasoned): no policy there
+	# acts on one disk, so the one-disk text would name a cause that is not there, and the job waits all the same.
 	# pin: [epall] [all] the two policies that moved both parts in pool-P1: no wait, no waiting line, and the batch commits, on 0.56 and now
 	# (the options read are test_a_policy_without_paths_is_no_wait_and_two_options_read's: a read of category.action fails on 0.56, so
 	# asserting it here would make these two cases FAILS, not pins)
@@ -2231,7 +2236,7 @@ def test_each_action_policy(job, fake_pool, grace, board, output, tmp_path, valu
 			_stop(control, thread)
 		return
 	_, _, control, thread = _held_by_the_action_policies(job, fake_pool, output, tmp_path, {'category.action': value},
-		lambda pool: actions_reason(pool, value, erofs=value == 'erofs'))
+		lambda pool: actions_reason(pool, value, erofs=value in ('erofs', 'epall,erofs')))
 	_stop(control, thread)
 
 
@@ -2309,8 +2314,10 @@ def test_a_real_pool_with_a_one_disk_action_policy_waits(capsys, monkeypatch, po
 	# epmfs (pool-P1 read epall,epmfs). The job waits before its first write, its marker naming that list and both ways to set it, and makes no
 	# version. category.action=epall set at runtime through the control file (the reason's way out; that setfattr's first run, pool-P1 having
 	# set func.rename at runtime): the wait ends and V0 commits. Then func.rmdir=epmfs set at runtime, an action function other than rename
-	# (the wait reads the whole category, spec Q104 (a)): the next batch waits, its marker naming the new list, no version made; epall again,
-	# it commits. Every version right, no wrong line
+	# (the wait reads the whole category, spec Q104 (a)): the next batch waits, its marker naming the new list (the same text as the first
+	# wait's, as category.action lists epall,epmfs under either, so the step waits for a marker printed after it set func.rmdir: a build that
+	# reads func.rename alone has none, and the step fails), no version made; epall again, it commits, and the goes-on line has come twice.
+	# Every version right, no wrong line
 	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
 	output = Captured(capsys)
 	with exdev_pool(f'{MERGERFS_OPTIONS},func.rename=epmfs') as pool:
@@ -2328,6 +2335,9 @@ def test_a_real_pool_with_a_one_disk_action_policy_waits(capsys, monkeypatch, po
 			set_pool_option(pool.vault, 'category.action', 'epall')
 			wait_for_committed_count(job, 1, timeout=60)
 			wait_until(lambda: goes_on_line(job) in output(), timeout=10, message='no goes on line')
+			# the marker under func.rmdir=epmfs is the first wait's text (category.action lists epall,epmfs under either), and Captured keeps
+			# all output: only a marker printed after this point is the second wait's, so the wait for it reads what came after seen
+			seen = len(output())
 			set_pool_option(pool.vault, 'func.rmdir', 'epmfs')
 			listed = _action_policies(pool.vault)
 			assert 'epmfs' in listed.split(','), listed
@@ -2335,10 +2345,11 @@ def test_a_real_pool_with_a_one_disk_action_policy_waits(capsys, monkeypatch, po
 			expected[1] = snapshot_tree(job.monitor)
 			run.queue((False, 'create', 'b.txt', None))
 			marker = _marker(job.job_vault, actions_reason(real, listed))
-			wait_until(lambda: marker in output(), timeout=60, message='no waiting marker for func.rmdir')
+			wait_until(lambda: marker in output()[seen:], timeout=60, message='no waiting marker for func.rmdir')
 			assert len(committed_versions(job)) == 1
 			set_pool_option(pool.vault, 'category.action', 'epall')
 			wait_for_committed_count(job, 2, timeout=60)
+			assert output().count(goes_on_line(job)) == 2, output()
 			assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 		finally:
 			run.stop()

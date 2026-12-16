@@ -5126,9 +5126,11 @@ def read_only_branches(mount_point:str) -> 'tuple | None':
 # abort but landed on the source's disk, no symlink made and nothing left in .mergerfs_rename_exdev/ (run in the test VM, 2026-12-09)
 MERGERFS_POLICIES_WITHOUT_PATHS = frozenset({'all', 'erofs', 'ff', 'lfs', 'lup', 'lus', 'mfs', 'newest', 'pfrd', 'rand'})
 # [Q104] mergerfs's action policies under which a change of a folder takes every disk's part (round 0.56.1, spec §9): pool-P1 (mergerfs 2.42.0 over
-# two f2fs and two ext4 disks) renamed a folder with parts on both disks whole under these two alone, every other rename policy moving one
-# disk's part and answering done (erofs refusing); the default, category.action=epall, reads epall. The job vault's wait holds unless every
-# policy category.action lists is one of them (action_policies_reason())
+# two f2fs and two ext4 disks) renamed a folder with parts on both disks whole under these two alone; under each of thirteen other rename
+# policies (epmfs, ff, epff, eplfs, eplus, eppfrd, eprand, mfs, lfs, lus, pfrd, rand, newest) it moved one disk's part and answered done, and
+# erofs refused (EROFS); lup and the msp policies were not run, and the wait holds under them as under any policy but these two. The default,
+# category.action=epall, reads epall. The job vault's wait holds unless every policy category.action lists is one of them
+# (action_policies_reason())
 MERGERFS_ALL_DISK_ACTIONS = frozenset({'all', 'epall'})
 
 def read_pool_option(mount_point:str, name:str) -> 'str | None':
@@ -5772,12 +5774,14 @@ def action_policies_reason(pool:str, value:'str | None') -> 'str | None':
 	What the job vault's wait says of the action policies of the mergerfs pool mounted at pool (vault_pool_keeps_paths(), round 0.56.1's spec
 	§9): value is its category.action as the control file gives it, the policy of each action function (chmod, chown, link, removexattr,
 	rename, rmdir, setxattr, truncate, unlink, utimens), each once, comma-joined; None where mergerfs gives none (ENODATA, a mergerfs too old
-	for it). None where every policy it lists (split on commas, stripped) is in MERGERFS_ALL_DISK_ACTIONS. Where every one is erofs, which
-	refuses every such change (pool-P1: EROFS), that is the reason; any other "may" act on one disk's part (pool-P1 ran the rename policies,
-	not lup nor a list). Both ways out: the setfattr at runtime, and the mount option, as a value set at runtime is lost when the pool is
-	mounted again, placed after any func. option of the category, as a later mount option overrides an earlier one. Where mergerfs gives none,
-	whether a change takes every disk's part is not known, so the job waits and says so, with no way out but a newer mergerfs. The value is
-	mergerfs's, so shown().
+	for it). None where every policy it lists (split on commas, stripped) is in MERGERFS_ALL_DISK_ACTIONS. Where erofs is the only policy it
+	lists outside those two (alone, or beside all or epall: no policy there acts on one disk), that is the reason: erofs refuses the changes of
+	the functions it is set for, a rename (pool-P1: EROFS) and, by mergerfs's docs, a removal and a mode or owner change (reasoned), so such a
+	list holds the job as any other. Any other list has a policy that "may" act on one disk's part (pool-P1 ran thirteen rename policies, not
+	lup, an msp policy nor a list), one beside erofs included. Both ways out: the setfattr at runtime, and the mount option, as a value set at
+	runtime is lost when the pool is mounted again, placed after any func. option of the category, as a later mount option overrides an
+	earlier one. Where mergerfs gives none, whether a change takes every disk's part is not known, so the job waits and says so, with no way
+	out but a newer mergerfs. The value is mergerfs's, so shown().
 
 	Examples:
 		>>> action_policies_reason('/mnt/pool', 'epall') is None
@@ -5787,9 +5791,11 @@ def action_policies_reason(pool:str, value:'str | None') -> 'str | None':
 		>>> print(action_policies_reason('/mnt/pool', 'epall,epmfs'))
 		the action policies of pool /mnt/pool are epall,epmfs, of which one may act on a folder's part on one disk only (a rename, a removal, a mode or owner change): waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
 		>>> print(action_policies_reason('/mnt/pool', 'erofs'))
-		the action policies of pool /mnt/pool are erofs, which refuse every rename, removal and mode or owner change: waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
+		the action policies of pool /mnt/pool are erofs, and erofs refuses a rename, a removal or a mode or owner change where it is set: waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
 		>>> print(action_policies_reason('/mnt/pool', 'epall,erofs'))
-		the action policies of pool /mnt/pool are epall,erofs, of which one may act on a folder's part on one disk only (a rename, a removal, a mode or owner change): waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
+		the action policies of pool /mnt/pool are epall,erofs, and erofs refuses a rename, a removal or a mode or owner change where it is set: waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
+		>>> print(action_policies_reason('/mnt/pool', 'epmfs,erofs'))
+		the action policies of pool /mnt/pool are epmfs,erofs, of which one may act on a folder's part on one disk only (a rename, a removal, a mode or owner change): waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
 		>>> print(action_policies_reason('/mnt/pool', None))
 		pool /mnt/pool does not answer category.action (a mergerfs too old for it), so whether a change takes every disk's part is not known: waiting
 	'''
@@ -5800,9 +5806,9 @@ def action_policies_reason(pool:str, value:'str | None') -> 'str | None':
 		return None
 	way_out = (f'setfattr -n user.mergerfs.category.action -v epall {os.path.join(pool, MERGERFS_CONTROL_FILE)}, and category.action=epall in '
 		"the pool's mount options, after any func. option of that category; epall is mergerfs's default")
-	if policies == {'erofs'}:
-		return (f'the action policies of pool {pool} are {shown(value)}, which refuse every rename, removal and mode or owner change: waiting for it '
-			f'({way_out})')
+	if policies - MERGERFS_ALL_DISK_ACTIONS == {'erofs'}:
+		return (f'the action policies of pool {pool} are {shown(value)}, and erofs refuses a rename, a removal or a mode or owner change where it '
+			f'is set: waiting for it ({way_out})')
 	return (f"the action policies of pool {pool} are {shown(value)}, of which one may act on a folder's part on one disk only (a rename, a removal, "
 		f'a mode or owner change): waiting for it ({way_out})')
 

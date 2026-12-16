@@ -1031,18 +1031,20 @@ def goes_on_line(job):
 def actions_reason(pool, value, erofs=False):
 	'''
 	The job vault's wait's reason while the action policies of the pool at pool (its real path) read value, not every one all or epall (round
-	0.56.1's spec §9, word for word): erofs, the text for a value whose every policy is erofs; else the text for one that may act on one disk.
+	0.56.1's spec §9, word for word): erofs, the text for a value whose only policy outside all and epall is erofs (alone, or beside all or
+	epall); else the text for one that may act on one disk.
 	'''
 	way_out = (f"setfattr -n user.mergerfs.category.action -v epall {pool}/.mergerfs, and category.action=epall in the pool's mount options, "
 		"after any func. option of that category; epall is mergerfs's default")
 	if erofs:
-		return f'the action policies of pool {pool} are {value}, which refuse every rename, removal and mode or owner change: waiting for it ({way_out})'
+		return (f'the action policies of pool {pool} are {value}, and erofs refuses a rename, a removal or a mode or owner change where it is set: '
+			f'waiting for it ({way_out})')
 	return (f"the action policies of pool {pool} are {value}, of which one may act on a folder's part on one disk only (a rename, a removal, a "
 		f"mode or owner change): waiting for it ({way_out})")
 
 
 def job_vault_wait_reason(job):
-	'''What a poll of the job vault's wait (wait_for_path() with vault) gives now: the disk check's reason, else the pool settings'; None ends the wait.'''
+	'''What a poll of the job vault's wait (wait_for_path() with vault) gives now: the disk check's reason, else the pool settings'; None where the poll finds no problem (the wait then ends only once its flag is set and the vault's path is a folder).'''
 	table = rv.read_mount_table()
 	return rv.vault_disk_problem(job.job_vault, table, vault=True) or rv.vault_pool_keeps_paths(job.job_vault, table)
 
@@ -1055,7 +1057,7 @@ def set_pool_option(vault, option, value):
 
 
 class Captured:
-	'''What capsys captured so far, kept across reads (tests/test_pool_pause.py's Output, which imports this module).'''
+	'''What capsys captured so far, kept across reads (tests/test_pool_pause.py's Output does the same, as a fixture; that module imports this class for its real-pool tests).'''
 	def __init__(self, capsys):
 		self.capsys = capsys
 		self.text = ''

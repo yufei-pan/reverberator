@@ -26,8 +26,8 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   none, as its rename goes through the pool to a name used once and its removals leave a name nothing names again;
 - written by the operator, never by the daemon: `ignorepponrename` set at runtime to `true`, the way out the job vault's wait names
   (run on 2.42.0 under epmfs and pfrd, VM (4)); `category.action` set at runtime to `epall`, the way out of its wait on the
-  action policies (not run yet at this writing: round 0.56.1's VM test of that wait runs it; pool-P1 set `func.rename` at runtime,
-  which took at once);
+  action policies (run on 2.42.0 in the test VM on 2026-12-16, round 0.56.1's VM test 9: set to `epall` it read back `epall` and the
+  wait ended; pool-P1 had set `func.rename` at runtime, which took at once);
 - in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`, and the list
   set whole with a branch's mode `RO`, then `RW` again (its docs; run on 2.42.0 in round 0.56's test VM session, each mode read back as set); `user.mergerfs.minfreespace`; `link-exdev` and `rename-exdev` set at
   runtime (a symlink mode, then `passthrough`); `func.rename` and `func.rmdir` set at runtime to `epmfs` (`func.rename` back to `epall` too).
@@ -152,7 +152,10 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   holds the job on a pool whose create policy keeps paths with `ignorepponrename` false, and on one whose action policies are not
   every one `all` or `epall` (a rename policy that picks one disk, `func.rename=epmfs` say, which `category.action` then lists), so
   the repair meets such a setting only where it is set after the wait before the scan, within the scan's seconds, and then leaves
-  a part with no wrong version, as the roll-forward compares the tree (reasoned). The prune's and the hand-over's renames are
+  a part with no wrong version, as the roll-forward compares the tree (reasoned, on two disks, which pool-P1 ran: with three or more,
+  the parts a partial rename leaves can still be of two kinds, which `remove_mixed_names()` does not look at, its docstring says; the
+  scan's finish renames run on each disk itself, not through the pool, so only `empty_staging()` and `remove_mixed_names()` meet it).
+  The prune's and the hand-over's renames are
   looked at after each (from round 0.56 and round 0.56.1), so a split there, under a setting changed after the wait, fails the
   attempt. A rename that fails fails the scan, which the next attempt makes again.
 - mergerfs 2.42.0 keeps a node in its table for every file created through the pool, about 100 bytes a file (RSS 12.3, 8.9 and
