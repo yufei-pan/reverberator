@@ -449,6 +449,15 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   their parts before the build. Q105 came back to chief (2026-12-15: its condition failed at the plan's check, a kill during the change list's write
   leaving a partial list at its name) and was decided again, (a2): the list written under a temporary name first, after a design
   check of that write; Call 13's part for chief is decided (both Closed). None holds 0.56's roll-out.
+- **Q109** (round 0.56.1's Task 9 review, for chief or the user): ntfs-3g reads a file time before 1970 that is not a whole second back
+  toward zero, to the second (its `ntfs2timespec()` truncates and drops a negative nanosecond part; read from its source, not run yet:
+  Task 19 measures it in the test VM), so on an ntfs-3g vault such a file is copied again at every full comparison, a version each, as on
+  0.56, and its versions and restores show a time up to 1 s later. (a) A known limitation (recommended): a clause in "On a vault on NTFS, a
+  change inside one 100-ns unit is not found" and README line 75, and an upstream report drafted for ntfs-3g once Task 19 has measured it
+  (posted only on the user's word); rare (archive tools keep whole seconds), and a rule in the time compare for one driver's bug would be a
+  second rule. (b) A workaround: on a fuseblk vault a time before 1970 compared at the second, toward zero. Waits on it: the VM test's
+  ntfs-3g case (printed, not asserted, until then) and the entry's clause; nothing else waits. It narrows no word of the user's: their
+  Q97 answer and chief's decision on Q96 do not cover times before 1970.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
