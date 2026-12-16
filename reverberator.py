@@ -8033,7 +8033,8 @@ def do_backup(backup_entries:dict,
 		# nothing open; on a pool, its disks' filesystem types are read once too, at the batch's first name whose bytes are not UTF-8; off one,
 		# whether the classes of name NTFS reserves are asked, from the type of the vault's mount in the batch's table (round 0.56, spec 3)
 		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table)
-		# the vault's time unit (round 0.56.1, spec §2), by the type of its mount in the same table: every comparison of the batch takes a monitored
+		# the vault's time unit (round 0.56.1, spec §2), by the type of the mount holding the vault in the same table (on a pool, of the mounts of
+		# its disks at the vault's place: the pool's own mount, fuse.mergerfs, names no unit): every comparison of the batch takes a monitored
 		# time against one the vault keeps at it, so a copy whose time the vault's filesystem cut (NTFS) compares as the file's own
 		manifest.time_unit = vault_time_unit(mount_table, job_vault, pool_guard.state_of(job_vault))
 		# the table read after the delta's walk ( drop_unmounted_entries() ), which a batch that commits no version remembers
@@ -12294,8 +12295,10 @@ NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
 # the time unit, in ns, of each filesystem type (as the mount table names it) that keeps a copy's times coarser than a monitored file's (round
 # 0.56.1, spec §2): NTFS keeps them in 100-ns units, and both drivers cut a copy's time to one (L1, the test VM's run of 2026-12-14: the monitored
 # 1797234351784360917, the copy's ...900, on ntfs3 and on ntfs-3g, whose mount on a block device shows as fuseblk). A type joins once its cut is
-# measured, as types join NAMES_AS_UTF16; fuseblk is any FUSE filesystem on a block device, of which only ntfs-3g was measured (Q96 (a)). An
-# ntfs-3g mount made straight on an image file shows as fuse and is not one: its times compare exactly, as on every other type
+# measured, as types join NAMES_AS_UTF16; fuseblk is the type a FUSE mount from a block device shows when it sets no subtype (one that sets a
+# subtype may show otherwise: not checked, as NAMES_AS_UTF16's note says), of which only ntfs-3g was measured (Q96 (a)). An
+# ntfs-3g mount made straight on an image file shows as fuse and is not one: its times compare exactly, as on every other type (the version
+# result of such a vault is not run; its type was)
 TIME_UNITS = {b'ntfs3': 100, b'fuseblk': 100}
 
 def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -> int:
@@ -12327,8 +12330,9 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	'''
 	Whether two times in ns, a monitored one and one a vault keeps, differ at unit, the vault's (vault_time_unit()): equal times cost one comparison,
 	and only times that differ are divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
-	unit, before 1970 too, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time moved inside one unit is
-	not seen (Q96 (a)).
+	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time moved inside one unit is not seen (Q96 (a)).
+	Before 1970 that holds where the vault's cut is a floor too: ntfs3's is reasoned from its conversion of a normalized timespec, not measured
+	(the test VM's pre-1970 test prints what each NTFS driver reads back); a cut toward zero would make each such file differ.
 
 	Examples:
 		>>> times_differ(1797234351784360917, 1797234351784360900, 100), times_differ(1797234351784360917, 1797234351784360900, 1)
@@ -14402,8 +14406,8 @@ def record_vouches(record:'ManifestRecord', source_path:str, path:str = None, un
 	Whether a row's record (checked or unchecked) says the copy at path holds the monitored file at source_path: the
 	monitored file has the recorded size, mtime and tail, its mtime compared at unit, the vault's time unit (1, exact, by default), as the record
 	holds the copy's time, and the copy (not checked when path is None) still has exactly the
-	recorded size and mtime. A moved mtime never vouches, as a write through a mapping moves only the mtime and raises no
-	event. A row moves with its inode, and only when the version's rename is made, so its record describes the inode at its
+	recorded size and mtime. An mtime moved by one unit or more never vouches (one moved inside the unit does, Q96 (a)'s limit), as a write
+	through a mapping moves only the mtime and raises no event. A row moves with its inode, and only when the version's rename is made, so its record describes the inode at its
 	place: an entry a swap left at another file's place vouches only when the monitored file matches that inode. One that
 	cannot be looked at does not.
 	'''
@@ -17006,8 +17010,8 @@ class TreeWriter:
 
 	def link_kept(self, kept_rel:str, source:str, rel:str, pending:list, kept:tuple) -> bool:
 		'''
-		The no-copy move (spec section 5): the previous version's file at kept_rel, whose bytes and metadata were just compared equal to the
-		monitored file source's, put at rel the way a copy of source is put there. kept is the (st_dev, st_ino) the compare read of it. Only
+		The no-copy move (spec section 5): the previous version's file at kept_rel, whose bytes and metadata (its mtime at the vault's time unit)
+		were just compared equal to the monitored file source's, put at rel the way a copy of source is put there. kept is the (st_dev, st_ino) the compare read of it. Only
 		while the previous version alone holds it (BatchSizes.alone()), as a link to an inode the tree holds would give one version two
 		paths on it: else False, with nothing done. Then recorded and its folders made as copy() does, hard linked under a fresh copy name,
 		the books told (BatchSizes.linked()), and appended to pending as a PendingCopy with no task, a link already made, which
@@ -17412,7 +17416,7 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	the no-copy move looks up (spec section 4): each regular file copy_path() is about to copy, the batch's own, a
 	created folder's walk's, a copy fallback's or the verification's, whose path holds a name, is hard-linked from its old copy in the
 	version before ( old_copy() ) in place of the copy, while the version before alone holds it ( BatchSizes.alone() ) and it compares
-	equal to the monitored file, metadata and bytes ( same_file() ); anything else is copied as before. Once the replay and the verification
+	equal to the monitored file, metadata (its mtime at the vault's time unit) and bytes ( same_file() ); anything else is copied as before. Once the replay and the verification
 	ended with no stop, one line names the files the version holds by such links and their bytes.
 	manifest is updated to describe backup_folder inside a transaction the caller commits once the version is complete.
 	'''
@@ -17510,9 +17514,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 		return copy_path(isDir=True,monitor_path=monitor_path,source_real_path=os.path.join(monitor_path,folder_rel),source_relative_path=folder_rel,mcae=mcae)
 	def copy_or_link(source_path,rel,mcae):
 		# copy_path()'s copy of a file (spec section 4): its old copy hard-linked in its place ( TreeWriter.link_kept() ) when the batch's
-		# names find one ( old_copy() ) that the version before alone holds and that compares equal to source_path, metadata and bytes
-		# ( same_file() ); else writer.copy(), as before. answers as writer.copy() does, which copy_path() reads: True for a link
-		# made, the copy's task, False when nothing is queued, and False at a stop during the compare, with neither made
+		# names find one ( old_copy() ) that the version before alone holds and that compares equal to source_path, metadata (its mtime at the
+		# vault's time unit) and bytes ( same_file() ); else writer.copy(), as before. answers as writer.copy() does, which copy_path() reads:
+		# True for a link made, the copy's task, False when nothing is queued, and False at a stop during the compare, with neither made
 		nonlocal blocks, compare_raised
 		# a first version, a roll-forward, or a vault that refused a link for want of hard links: no look
 		if not names or writer.links_refused:
