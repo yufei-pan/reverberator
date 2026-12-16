@@ -213,7 +213,9 @@ backslash name moved to another backslash name decided by chief (Call 35 (a), 20
 subagent-driven development in that worktree, its ledger the git-ignored `.superpowers/sdd/2026-12-15-r0561/progress.md` there (every
 ruling, the deferred minors for the final review, the Calls to confirm). Task 1 (a commit cut after its database named the version is
 finished by its list's exact name, else T-A or T-B with a step that keeps every copy) done (6e68a72..00a381d): reviewed, fixed once
-(the texts again name every folder the next scan would refuse, as 0.56 did), re-reviewed: approved; its review raised Q107 for chief. Q75, Q77 and Q80 decided by chief (2026-12-13:
+(the texts again name every folder the next scan would refuse, as 0.56 did), re-reviewed: approved; its review raised Q107 for chief. Task 2 (a folder with no list is a cut only where the records say so; T-C;
+the started-over vault's link) built (94d91c1, the whole suite as the base); its review waits for the session's move to another
+account (2026-12-16 03:03 PST, chief's order of work). Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
