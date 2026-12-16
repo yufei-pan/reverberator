@@ -1402,6 +1402,22 @@ def lose_the_manifest_on_a_pool(job):
 	open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
 
 
+def refused_on_a_pool_until_task_3(job):
+	'''
+	[Q106] (c), round 0.56.1 until its Task 3: on a pool current_version is not read, and the database a lost one leaves (the empty file) names no
+	version, so nothing vouches for the cut batch's tree after the newest version: the scan refuses it with T-C (spec 1.1 step 3), the tree and
+	staging as they were. Task 3's per-disk read of current_version, which names the version before the tree, brings the roll-forward back.
+	'''
+	tree = tree_of(job)
+	staging = rv.staging_path(job.job_vault)
+	staged = sorted(os.listdir(staging))
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.get_vault_info(job.job_vault)
+	assert refused.value.reason.startswith(f"{os.path.basename(tree)} in {job.job_vault} has no change list, and the vault database does not say it is a "
+		"backup cut off (current_version, which a disk out of the pool's list can show stale, is not read on a pool)"), refused.value.reason
+	assert os.path.isdir(tree) and sorted(os.listdir(staging)) == staged
+
+
 def recording_rebuilds(monkeypatch):
 	'''The tree_path of each rebuild of the manifest from now on: a roll-forward over a lost manifest rebuilds it from the cut batch's tree.'''
 	rebuilt = []
@@ -3393,6 +3409,9 @@ def test_on_a_pool_a_cut_copy_over_a_lost_manifest_is_kept(r_job, fake_pool, mon
 	damaged = read_bytes(os.path.join(tree_of(r_job), 'new.bin'))
 	assert damaged != read_bytes(path)
 	lose_the_manifest_on_a_pool(r_job)
+	# round 0.56.1 [Q106] (c): T-C, until its Task 3 brings back the roll-forward over a lost manifest on a pool, which the rest pins
+	refused_on_a_pool_until_task_3(r_job)
+	return
 	os.chmod(path, 0)
 	try:
 		capsys.readouterr()
@@ -3447,6 +3466,11 @@ def test_on_a_pool_the_staged_links_wait_for_every_disk(r_job, fake_pool, monkey
 	assert staged_link_texts(r_job) == staged
 	assert (sorted(os.listdir(tree)) == ['d']) == skeleton
 	lose_the_manifest_on_a_pool(r_job)
+	# round 0.56.1 [Q106] (c): T-C, the link the cut left in staging kept, until its Task 3 brings back the roll-forward over a lost manifest
+	# on a pool, which the rest pins
+	refused_on_a_pool_until_task_3(r_job)
+	assert staged_link_texts(r_job) == staged
+	return
 	held = {'nothing': None, 'the tree entry': os.path.join(tree, rel), 'a folder above in the version before': os.path.join(previous, 'p'),
 		'all of the tree, which reads as a skeleton': os.path.join(tree, rel)}[hidden]
 	# the disk goes after the orphan was judged, or, for the skeleton, before it is: the whole read's return is the last step before
