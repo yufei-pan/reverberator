@@ -743,20 +743,23 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   new, whose source cannot be read at the retry, keeps the cut copy as its backed-up copy, wrong bytes if the cut
   damaged it, until the file changes again; its UNREADABLE line ends "keeping the copy a cut backup made of it, which
   may be damaged". Run on a stand-in pool. Off a pool the start goes on over a lost database where `current_version`
-  names the version before the cut tree, as the cut left it (from round 0.56.1; where a private folder of that backup's write holds
-  its one change list, a cut from that list's rename on, the start places that list instead, whatever `current_version` names, the
-  version as that backup made it and the version before's list renamed to the size it measures (several such lists: each attempt
-  refused, naming each); otherwise, with `current_version` removed too, or naming
+  names the version before the cut tree, as the cut left it (from round 0.56.1; where exactly one private folder of that backup's write
+  holds its change list, a cut from that list's rename on, and the database names no version or an older one (emptied, or lost where
+  another version's list shows at its name, the open then making an empty one), the start places that list instead, whatever
+  `current_version` names, the version as that backup made it and the version before's list (if there is one) renamed to the size it
+  measures (several such lists: the scan refuses, naming each); otherwise, with `current_version` removed too, or naming
   anything else, the tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault
-  database nor current_version says it is a backup cut off ...` and a step that keeps it), and there removes such a copy whatever
-  the database, and the file is left out of the version with its line. From the release after 0.55.9 on, a vault on a pool whose database is lost is
+  database nor current_version says it is a backup cut off ...` and a step that keeps it; a first backup's lone V0 over a database
+  removed outright, with no other version's list at its name, is refused before the scan with `no change list: ...`, as below), and
+  where it rolls the tree forward removes such a copy, and the file is left out of the version with its line. From the release after 0.55.9 on, a vault on a pool whose database is lost is
   first refused with nothing written, as a disk out of the pool's list can hide the database: where a version's change
   list shows, with `no vault database on a pool: ...`, and once every disk is listed, an empty file made at the database's
   path, as the line says (a file there that is no database moved aside first, keeping it), lets the start read the vault over a
   database that names no version, which 0.56 went on over, rolling the cut tree forward (run on a stand-in pool); from round 0.56.1
   it goes on as off a pool, with `current_version` read on each disk of the pool, the highest version number taken (a disk out of
-  the pool's list when a backup moved it keeps the older one, which the pool can show): where a private folder of that backup's write
-  holds its one change list, that list is placed as above (several such lists: each attempt refused, naming each); otherwise the cut
+  the pool's list when a backup moved it keeps the older one, which the pool can show): where exactly one private folder of that backup's
+  write holds its change list, that list is placed as above, over the empty file, a database that names no version (several such lists:
+  the scan refuses, naming each); otherwise the cut
   tree is rolled forward where it
   names the version before the tree, the cut copy above kept, and with `current_version` naming anything else, or on no disk, the
   tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault database nor
@@ -772,8 +775,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** 2026-11-06, "Accept (Recommended)"; widened to the cut copy kept over a lost database on a pool:
   chief's decision, 2026-11-15, on the user's words "Support pools with a limitation" (2026-11-04). The off-pool sentence
   corrected to round 0.56.1's code (off a pool the start goes on over a lost database only where `current_version` names the version
-  before the cut tree): chief's decision, 2026-12-15 (spec Call 13), reversed by "show me the three corrected limitation entries before
-  they merge". The pool clause (from round 0.56.1 as off a pool), the link read on each disk: chief's decision, 2026-12-15 (Q106 (a);
+  before the cut tree; the placement clause: Q105 (a), chief's decision, 2026-12-15): chief's decision, 2026-12-15 (spec Call 13),
+  reversed by "show me the three corrected limitation entries before they merge". The pool clause (from round 0.56.1 as off a pool), the link read on each disk: chief's decision, 2026-12-15 (Q106 (a);
   its condition, VM test 1, held in the test VM on 2026-12-16), reversed by "do not read current_version on a pool".
 
 ### A monitored tree on a pool: a clone's folder time comes with no event
