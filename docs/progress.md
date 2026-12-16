@@ -400,6 +400,26 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   their parts before the build. Q105 came back to chief (2026-12-15: its condition failed at the plan's check, a kill during the change list's write
   leaving a partial list at its name) and was decided again, (a2): the list written under a temporary name first, after a design
   check of that write; Call 13's part for chief is decided (both Closed). None holds 0.56's roll-out.
+- **Q108, for chief (round 0.56.1's Task 4 re-review, 2026-12-16).** Task 4 marks the private folders this release writes a change
+  list in, because one an older release left may hold part of a list (0.56 wrote the list at its own name). The main session's ruling
+  T4-1 (built, 611a7c4): where `current_version` names a version folder with no list, the refusal T-C (i) also names a list in an
+  unmarked (0.56) private folder, since the link moves only after the commit point and every release flushed its list before it. Without
+  it, 0.56 killed between that move and the list's placement, the vault database then lost, and the upgrade between, would lose that
+  version's whole list: the refusal's step (an empty file) is taken, and the next scan removes the folder. The re-review found one rarer
+  state where the named list is partial: in that same state 0.56 itself scans first (before the upgrade), rolls the folder forward with
+  the link still naming it, and is killed inside that roll-forward's list write; 0.56.1 then names that partial list, and the person
+  moving it into place gets a version that reads with part of its rows (the last one possibly cut). The empty file would have given no
+  rows. Nothing in the tree is lost.
+  - **(a) recommended:** keep T4-1; a known limitation, one clause where the round's limitation text for an older release's private
+    folders is written (with the final review), and the texts that say such a list "is whole" name the exception. It needs four faults
+    in a row; the alternative loses a whole list in the three-fault state. Approved: chief's decision; undo words: "name an older
+    release's private list in T-C only with a warning that it may be partial".
+  - **(b):** T-C (i) names such a list with a warning in its text that it may be partial, leaving the choice to the person. One more
+    clause in an operator text for a four-fault state.
+  - **(c):** undo T4-1 (never name an older release's list in T-C): the three-fault state then loses the version's whole list, with no
+    line.
+  - Fixing it at its root needs a check of a list's contents, which the design set aside (spec §1.4). Nothing waits on it; the clause is
+    written with the final review's limitation texts.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
