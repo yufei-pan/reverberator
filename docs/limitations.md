@@ -2052,7 +2052,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disks fails the attempt (`Job failed: recording <path> in <version before> failed: [Errno 18] Invalid cross-device
   link: ...`), and so does a folder rename that leaves a part behind (`a disk of the pool left part of <folder> behind
   ...`); no committed version is wrong: the new one stays cut, with no change list, and what is left in staging, a link or a
-  folder, is removed by the next attempt's scan; and the next attempt waits. Run in the test VM on a pool kept under epmfs from
+  folder, is removed by the next attempt's scan; and the next attempt waits. An action policy of the pool that acts on one
+  disk (`category.action` listing anything but `all` or `epall`), set after the job vault's wait passed, fails the attempt at
+  the first folder rename it splits of those the backup's writer, its prune and its hand-over make (each looked at after it;
+  the scan's own renames are not, and leave a part with no wrong version), and the next attempt waits for it; a folder the
+  backup removes or changes under such a policy can keep a part on one disk as it was, which the version committed holds
+  unless the batch's sweep of what no row tracks meets it (reasoned, not run; the sweep not traced). Run in the test VM on a pool kept under epmfs from
   its start (round 0.55.9's code, before round 0.56's wait existed, mergerfs 2.42.0) for the copy, the WARNING and the record's failure; a setting
   changed during a backup is reasoned from the code. With `link-exdev` or `rename-exdev` at anything but `passthrough`
   as well, a pool so set during a backup breaks on mergerfs 2.42.0: the
@@ -2094,8 +2099,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   needs a future mergerfs that fixes the abort.
 - **Revisit when:** a mergerfs release fixes the abort (then each link a record makes is compared with its source's
   inode, as `link_kept()` does for its own link, in `link_or_copy()`, which `keep_entry()` calls for every record link), or a vault's pool is
-  seen set to keep paths during a backup.
-- **Approved:** chief's decision, 2026-12-07 (Q50 (a)).
+  seen set to keep paths, or given an action policy that acts on one disk, during a backup.
+- **Approved:** chief's decision, 2026-12-07 (Q50 (a)); widened: chief's decision, 2026-12-15 (Q94 (a)), reversed by "check
+  the pool's options at every sync".
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
   Narrowed to a pool set to keep paths during a backup, with the copies, the WARNING and the record's failure it then
   meets (from "A copy made where the vault refused a hard link" and the deferred entry "A record across a pool's disks
@@ -2446,18 +2452,3 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the fix is at source, in the pool check: judge a folder branch by the mount holding it (and its fstab rule), for
   every pool. It touches every pool's wait, so it is planned for the round after 0.56 (the Task 8 review's F1).
 - **Revisit when:** the round after 0.56 starts, or a pool of folders on mounted disks is met.
-
-### A pool's rename policy that picks one disk is not read
-
-- **Kind:** deferred.
-- **What the operator sees:** the job vault's wait reads `category.create` and `ignorepponrename`, not `func.rename` or
-  `category.action`, so a pool whose create policy keeps no path (pfrd) but whose rename policy picks one disk (`func.rename=epmfs`,
-  say) is not held, though a rename there moves one kind of an entry's parts alone or answers EXDEV (the probes of round 0.56's
-  Task 20, in the test VM). The same exposure is in round 0.55.9's prune and `empty_staging()` renames through the pool. The prune
-  then fails with `a disk of the pool left part of <path> behind when it was renamed into staging; its change list stays, and the
-  next prune removes it again`, at every prune, loudly (read from the code, not run; for such a policy the text's promise of
-  the next prune does not hold, as the entry says: it fails again). The scan's repair of mixed names and the
-  hand-over rest on mergerfs's all-disk default for a rename in the same way.
-- **Why:** the fix: the wait also reads the rename policy and holds where it is not an all-branch policy (`epall`, `all`). It
-  adds a read to the wait of every pool, so it is planned for the round after 0.56 (the Task 20 review's C1).
-- **Revisit when:** the round after 0.56 starts, or such a pool is met.

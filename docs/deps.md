@@ -13,19 +13,24 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - read: `user.mergerfs.srcmounts` (the branch list, `read_pool_branches()`), and `user.mergerfs.branches` beside it at a look of a
   job vault (the same list with each branch's mode: its docs give `<path>=<mode>[,<minfreespace>]` colon-joined, the mode `RW`,
   `RO` or `NC`; run on 2.42.0 (VM (2), on 68ffb80, during round 0.56's design), it gives `<path>=RW`: `read_only_branches()`, which takes the branches whose
-  mode is exactly `RO`); `user.mergerfs.category.create` and, where it may keep paths, `user.mergerfs.ignorepponrename` (the
-  job vault's wait, `read_pool_option()` and `vault_pool_keeps_paths()`; from round 0.56 `user.mergerfs.link-exdev` and
-  `user.mergerfs.rename-exdev` are no longer read);
+  mode is exactly `RO`); `user.mergerfs.category.create`, where it may keep paths `user.mergerfs.ignorepponrename`, and from
+  round 0.56.1, whichever way that check passed, `user.mergerfs.category.action` (the job vault's wait, `read_pool_option()` and
+  `vault_pool_keeps_paths()`, the action policies judged by `action_policies_reason()`; from round 0.56 `user.mergerfs.link-exdev` and
+  `user.mergerfs.rename-exdev` are no longer read). `category.action` gives the policy of each action function (chmod, chown, link,
+  removexattr, rename, rmdir, setxattr, truncate, unlink, utimens) once, comma-joined: `epall` by default, `epall,epmfs` after
+  `func.rename=epmfs` alone (pool-P1, 2.42.0); a mergerfs that does not know it answers ENODATA, as for any name;
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
   by the scan's repairs (`forget_pool_cache()`: the shadowed links' removal, `remove_shadowed_links()`, and the tree's and the skeleton's renames), and
   after the put-backs once anything changed (they write through the pool, not on a disk), whose old entries the pool and the kernel would otherwise answer for
   about a second; the mixed-name repair (`remove_mixed_names()`) writes
   none, as its rename goes through the pool to a name used once and its removals leave a name nothing names again;
 - written by the operator, never by the daemon: `ignorepponrename` set at runtime to `true`, the way out the job vault's wait names
-  (run on 2.42.0 under epmfs and pfrd, VM (4));
+  (run on 2.42.0 under epmfs and pfrd, VM (4)); `category.action` set at runtime to `epall`, the way out of its wait on the
+  action policies (not run yet at this writing: round 0.56.1's VM test of that wait runs it; pool-P1 set `func.rename` at runtime,
+  which took at once);
 - in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`, and the list
   set whole with a branch's mode `RO`, then `RW` again (its docs; run on 2.42.0 in round 0.56's test VM session, each mode read back as set); `user.mergerfs.minfreespace`; `link-exdev` and `rename-exdev` set at
-  runtime (a symlink mode, then `passthrough`).
+  runtime (a symlink mode, then `passthrough`); `func.rename` and `func.rmdir` set at runtime to `epmfs` (`func.rename` back to `epall` too).
 
 **Quirks and pitfalls.**
 - An option name it does not know answers ENODATA (pinned on 2.42.0), so a mergerfs older than an option reads it as absent:
@@ -143,11 +148,13 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   `ignorepponrename=true`. Under a rename that keeps paths (`epmfs` with `ignorepponrename` false, or `func.rename=epmfs`)
   it did not always: mergerfs moved one kind
   alone and answered done, or removed the other part, or answered EXDEV; the job vault's wait (`vault_pool_keeps_paths()`, which reads the
-  create policy and `ignorepponrename`) holds the job on a pool whose create policy keeps paths with `ignorepponrename` false, so the repair meets
-  it there only where a pool is set so during a backup, after its wait; a rename policy that picks one disk (`func.rename` or
-  `category.action`) is not read, and this rename, like the prune's and the hand-over's, rests on mergerfs's all-disk default
-  (docs/limitations.md, "A pool's rename policy that picks one disk is not read"). A rename that fails fails the scan, which the next
-  attempt makes again.
+  create policy, `ignorepponrename` where that policy may keep paths, and from round 0.56.1 the action policies, `category.action`)
+  holds the job on a pool whose create policy keeps paths with `ignorepponrename` false, and on one whose action policies are not
+  every one `all` or `epall` (a rename policy that picks one disk, `func.rename=epmfs` say, which `category.action` then lists), so
+  the repair meets such a setting only where it is set after the wait before the scan, within the scan's seconds, and then leaves
+  a part with no wrong version, as the roll-forward compares the tree (reasoned). The prune's and the hand-over's renames are
+  looked at after each (from round 0.56 and round 0.56.1), so a split there, under a setting changed after the wait, fails the
+  attempt. A rename that fails fails the scan, which the next attempt makes again.
 - mergerfs 2.42.0 keeps a node in its table for every file created through the pool, about 100 bytes a file (RSS 12.3, 8.9 and
   9.9 MB higher after three rounds of 100,000 creates and removals and a cache drop; the nodes of `mkdir`, `symlink` and `link`
   are reused), until the pool is mounted again; the cause is read from its source (round 0.56's Task 22, 2026-12-14). On a vault pool

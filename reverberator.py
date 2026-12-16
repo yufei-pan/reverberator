@@ -1300,10 +1300,10 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	and puts them there, so once the wait returns it holds the look the wait saw last, with no wait after it. Only a look
 	whose two reads succeeded goes in it; a read that failed is the poll's reason.
 	vault: path is the job's own folder in the vault (the job vault's wait, backuper()'s wait_for_vault()): each poll also waits while a
-	read-only disk of its mergerfs pool holds part of it (vault_disk_problem()'s vault), and asks that pool's create policy, and where it
-	may keep paths its ignorepponrename, with the mount table the poll looked at, and waits while the policy may keep paths and
-	ignorepponrename is not true (vault_pool_keeps_paths()). A missing or read-only disk's reason wins, as its fix comes first. A monitored
-	path's wait asks neither.
+	read-only disk of its mergerfs pool holds part of it (vault_disk_problem()'s vault), and asks that pool's create policy, where it may keep
+	paths its ignorepponrename, and then its action policies, with the mount table the poll looked at, and waits while the policy may keep
+	paths and ignorepponrename is not true, or while an action policy is not all or epall (vault_pool_keeps_paths(); the action policies from
+	round 0.56.1, spec §9). A missing or read-only disk's reason wins, as its fix comes first. A monitored path's wait asks none of them.
 	inner: path is the mount point of a mergerfs pool inside the monitored tree (backuper()'s batch_inner_pools(), spec §13): the wait ends once
 	the disk check passes and flag is set, whatever is at path. A pool unmounted whose folder was then removed, or a file put in its place, is
 	retired, and the batch backs up what is there now, as for an inner disk (paused_inner_mounts()); a wait for a folder there would hold
@@ -5125,6 +5125,11 @@ def read_only_branches(mount_point:str) -> 'tuple | None':
 # and of a folder with rename-exdev=rel-symlink (set at runtime, lup as a mount option; the options' mount-option form not run), did not
 # abort but landed on the source's disk, no symlink made and nothing left in .mergerfs_rename_exdev/ (run in the test VM, 2026-12-09)
 MERGERFS_POLICIES_WITHOUT_PATHS = frozenset({'all', 'erofs', 'ff', 'lfs', 'lup', 'lus', 'mfs', 'newest', 'pfrd', 'rand'})
+# [Q104] mergerfs's action policies under which a change of a folder takes every disk's part (round 0.56.1, spec §9): pool-P1 (mergerfs 2.42.0 over
+# two f2fs and two ext4 disks) renamed a folder with parts on both disks whole under these two alone, every other rename policy moving one
+# disk's part and answering done (erofs refusing); the default, category.action=epall, reads epall. The job vault's wait holds unless every
+# policy category.action lists is one of them (action_policies_reason())
+MERGERFS_ALL_DISK_ACTIONS = frozenset({'all', 'epall'})
 
 def read_pool_option(mount_point:str, name:str) -> 'str | None':
 	'''
@@ -5684,16 +5689,21 @@ def vault_disk_problem(path:str, mount_table:list = None, fstab:list = None, vau
 
 def vault_pool_keeps_paths(path:str, mount_table:list) -> 'str | None':
 	'''
-	Why the job vault at path waits for the settings of the mergerfs pool holding it, None when it need not (spec §8, Q64 (a)). Under a
-	create policy that keeps paths, with ignorepponrename not true, mergerfs answers EXDEV to a link or rename into a folder that the
-	source's disk lacks, which a record's rename into the version before cannot copy over (every attempt failed so on 2.42.0), and a folder
-	held on two disks and renamed into one only one disk holds moves only that disk's part, answering done; with ignorepponrename true, or
-	under a policy that keeps no path, mergerfs makes what such a link or rename needs on the source's disk. So the job waits before it
-	writes until one of the two holds. None off a pool (mergerfs_mount() of mount_table). On one the create policy (category.create) is
-	read (read_pool_option()) and judged by our own rule: a policy in MERGERFS_POLICIES_WITHOUT_PATHS gives None, with nothing more read; any other
-	(an ep or msp policy, a list, a name the rule does not know, or none given: a mergerfs too old for it) may keep paths, so
-	ignorepponrename is read, and exactly true is None. Else kept_paths_reason(). A read that fails is the reason, as nothing is known then.
-	link-exdev and rename-exdev are not read: mergerfs applies them only where paths are kept, which this wait already holds the job for.
+	Why the job vault at path waits for the settings of the mergerfs pool holding it, None when it need not (spec §8, Q64 (a); round 0.56.1's
+	spec §9, Q104 (a)). Under a create policy that keeps paths, with ignorepponrename not true, mergerfs answers EXDEV to a link or rename into
+	a folder that the source's disk lacks, which a record's rename into the version before cannot copy over (every attempt failed so on
+	2.42.0), and a folder held on two disks and renamed into one only one disk holds moves only that disk's part, answering done; with
+	ignorepponrename true, or under a policy that keeps no path, mergerfs makes what such a link or rename needs on the source's disk. And
+	under an action policy that picks one disk (func.rename=epmfs, say), a rename of a folder with parts on two disks moves one disk's part
+	and answers done (pool-P1, 2.42.0), and a removal or a mode or owner change can act on one part alone (mergerfs's docs). So the job waits
+	before it writes until the create check passes and every action policy takes every disk's part. None off a pool (mergerfs_mount() of
+	mount_table). On one the create policy (category.create) is read (read_pool_option()) and judged by our own rule: a policy in
+	MERGERFS_POLICIES_WITHOUT_PATHS passes, ignorepponrename not read; any other (an ep or msp policy, a list, a name the rule does not know,
+	or none given: a mergerfs too old for it) may keep paths, so ignorepponrename is read, and exactly true passes; else kept_paths_reason().
+	Whichever way the create check passed, the action policies (category.action, which lists the policy of each action function, rename's
+	included) are read and judged by action_policies_reason(). A read that fails is the reason, as nothing is known then. So a poll reads one
+	option where the create policy keeps no path and two where it may, then the action policies, one more. link-exdev and rename-exdev are not
+	read: mergerfs applies them only where paths are kept, which this wait already holds the job for.
 	'''
 	pool = mergerfs_mount(mount_table, path)
 	if pool is None:
@@ -5702,15 +5712,19 @@ def vault_pool_keeps_paths(path:str, mount_table:list) -> 'str | None':
 		policy = read_pool_option(pool, 'category.create')
 	except OSError as e:
 		return f'the create policy of pool {pool} cannot be read: {e.strerror or e}'
-	if policy in MERGERFS_POLICIES_WITHOUT_PATHS:
-		return None
+	if policy not in MERGERFS_POLICIES_WITHOUT_PATHS:
+		try:
+			setting = read_pool_option(pool, 'ignorepponrename')
+		except OSError as e:
+			return f'ignorepponrename of pool {pool} cannot be read: {e.strerror or e}'
+		if setting != 'true':
+			return kept_paths_reason(pool, policy, setting)
+	# [Q104] the action policies, read whichever way the create check passed
 	try:
-		setting = read_pool_option(pool, 'ignorepponrename')
+		actions = read_pool_option(pool, 'category.action')
 	except OSError as e:
-		return f'ignorepponrename of pool {pool} cannot be read: {e.strerror or e}'
-	if setting == 'true':
-		return None
-	return kept_paths_reason(pool, policy, setting)
+		return f'the action policies of pool {pool} cannot be read: {e.strerror or e}'
+	return action_policies_reason(pool, actions)
 
 def kept_paths_reason(pool:str, policy:'str | None', setting:'str | None') -> str:
 	'''
@@ -5751,6 +5765,46 @@ def kept_paths_reason(pool:str, policy:'str | None', setting:'str | None') -> st
 	if policy is not None:
 		way_out += "; or a create policy that keeps no path, pfrd, the default since mergerfs 2.41.0"
 	return f'ignorepponrename is not true on pool {pool}, whose create policy {kept}: waiting for it ({way_out})'
+
+# [Q104] the reason of the job vault's wait on the pool's action policies
+def action_policies_reason(pool:str, value:'str | None') -> 'str | None':
+	'''
+	What the job vault's wait says of the action policies of the mergerfs pool mounted at pool (vault_pool_keeps_paths(), round 0.56.1's spec
+	§9): value is its category.action as the control file gives it, the policy of each action function (chmod, chown, link, removexattr,
+	rename, rmdir, setxattr, truncate, unlink, utimens), each once, comma-joined; None where mergerfs gives none (ENODATA, a mergerfs too old
+	for it). None where every policy it lists (split on commas, stripped) is in MERGERFS_ALL_DISK_ACTIONS. Where every one is erofs, which
+	refuses every such change (pool-P1: EROFS), that is the reason; any other "may" act on one disk's part (pool-P1 ran the rename policies,
+	not lup nor a list). Both ways out: the setfattr at runtime, and the mount option, as a value set at runtime is lost when the pool is
+	mounted again, placed after any func. option of the category, as a later mount option overrides an earlier one. Where mergerfs gives none,
+	whether a change takes every disk's part is not known, so the job waits and says so, with no way out but a newer mergerfs. The value is
+	mergerfs's, so shown().
+
+	Examples:
+		>>> action_policies_reason('/mnt/pool', 'epall') is None
+		True
+		>>> action_policies_reason('/mnt/pool', 'all, epall') is None
+		True
+		>>> print(action_policies_reason('/mnt/pool', 'epall,epmfs'))
+		the action policies of pool /mnt/pool are epall,epmfs, of which one may act on a folder's part on one disk only (a rename, a removal, a mode or owner change): waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
+		>>> print(action_policies_reason('/mnt/pool', 'erofs'))
+		the action policies of pool /mnt/pool are erofs, which refuse every rename, removal and mode or owner change: waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
+		>>> print(action_policies_reason('/mnt/pool', 'epall,erofs'))
+		the action policies of pool /mnt/pool are epall,erofs, of which one may act on a folder's part on one disk only (a rename, a removal, a mode or owner change): waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
+		>>> print(action_policies_reason('/mnt/pool', None))
+		pool /mnt/pool does not answer category.action (a mergerfs too old for it), so whether a change takes every disk's part is not known: waiting
+	'''
+	if value is None:
+		return f"pool {pool} does not answer category.action (a mergerfs too old for it), so whether a change takes every disk's part is not known: waiting"
+	policies = {policy.strip() for policy in value.split(',')}
+	if policies <= MERGERFS_ALL_DISK_ACTIONS:
+		return None
+	way_out = (f'setfattr -n user.mergerfs.category.action -v epall {os.path.join(pool, MERGERFS_CONTROL_FILE)}, and category.action=epall in '
+		"the pool's mount options, after any func. option of that category; epall is mergerfs's default")
+	if policies == {'erofs'}:
+		return (f'the action policies of pool {pool} are {shown(value)}, which refuse every rename, removal and mode or owner change: waiting for it '
+			f'({way_out})')
+	return (f"the action policies of pool {pool} are {shown(value)}, of which one may act on a folder's part on one disk only (a rename, a removal, "
+		f'a mode or owner change): waiting for it ({way_out})')
 
 def unmounted_fstab_point(real:str, mount_table:list, points:list) -> 'str | None':
 	'''
@@ -6970,8 +7024,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# for it as for any disk, instead of failing its scan and retrying; it waits the same while a file stands at that place.
 			# the folder is made once its disk is there, like the Vault Path. Its wait also holds the job while the folder's mergerfs pool
 			# has a create policy that may keep paths and ignorepponrename not true, where a record's rename across the pool's disks fails
-			# every attempt (spec §8): at each attempt's start, before its scan, before every batch's first write, and in the idle wait
-			# while the vault's flag is down
+			# every attempt (spec §8), and while an action policy of that pool is not all or epall, where a folder's rename, removal or mode
+			# change can take one disk's part alone and answer done (round 0.56.1, spec §9): at each attempt's start, before its scan, before
+			# every batch's first write, and in the idle wait while the vault's flag is down
 			wait_for_path(job, flag, vault_path, 'vault filesystem not ready', table=table)
 			wait_for_path(job, None, job_vault, 'job vault not made yet', create=True, table=table, vault=True)
 		# made once its disk is there, never under a bare mount point (a bare folder there is not the disk's, so this

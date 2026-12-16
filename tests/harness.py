@@ -538,9 +538,11 @@ class FakePool:
 	# ckpt_flags as the live f2fs disks show them: CP_CRC_RECOVERY_FLAG (0x40) | CP_COMPACT_SUM_FLAG (0x4)
 	F2FS_WHOLE = 0x44
 	# what a pool's control file answers until set_option() changes it: mergerfs 2.42.0's defaults (both exdev options passthrough, the create
-	# policy pfrd, ignorepponrename false). The job vault's wait reads only category.create and ignorepponrename; the exdev options are answered
-	# for the tests that set a symlink mode, whose pins show the wait never reads them
-	OPTION_DEFAULTS = {'link-exdev': 'passthrough', 'rename-exdev': 'passthrough', 'category.create': 'pfrd', 'ignorepponrename': 'false'}
+	# policy pfrd, ignorepponrename false, every action policy epall). The job vault's wait reads category.create, ignorepponrename where the
+	# create policy may keep paths, and category.action (round 0.56.1); the exdev options are answered for the tests that set a symlink mode,
+	# whose pins show the wait never reads them
+	OPTION_DEFAULTS = {'link-exdev': 'passthrough', 'rename-exdev': 'passthrough', 'category.create': 'pfrd', 'ignorepponrename': 'false',
+		'category.action': 'epall'}
 	OPTION_PREFIX = 'user.mergerfs.'
 
 	def __init__(self, tmp_path, monkeypatch, monitor):

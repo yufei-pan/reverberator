@@ -13,9 +13,10 @@ import reverberator as rv
 from tests.crash_batches import backup_events, put_text
 from tests.harness import (write_scan_leftover, change_list_of, committed_versions, create_job, latest_version, recording_renames, run_backup, seed_monitor, skeleton_on_the_disks, wait_for_committed_count,
 	wait_until, write_fstab, write_incomplete_version, write_rule)
-from tests.test_pool_writer import needs_mergerfs, real_pool
+from tests.test_pool_writer import actions_reason, backuper_on, Captured, exdev_pool, goes_on_line, MERGERFS_OPTIONS, needs_mergerfs, real_pool, set_pool_option
 from tests.test_vault_units import KEPT, base, lists_of, modify_big, no_exchange, pool_vault, roll_forward, tree_of, vault_wrong
-from tests.vault_oracle import snapshot_tree
+from tests.vault_oracle import check_vault, snapshot_tree
+from tests import version_view_ground_truth as view_truth
 
 
 @pytest.fixture
@@ -1850,9 +1851,9 @@ def test_a_monitored_folder_off_any_pool_queues_no_comparison(tmp_path, fake_poo
 # ---- spec §8 (round 0.56, Q64 (a)): the job vault's wait holds the job while its pool's create policy keeps paths, or may, and
 # ignorepponrename is not true (mergerfs then answers EXDEV to a link or rename into a folder the source's disk lacks, which a record's rename
 # into the version before cannot copy over); the exdev options are no longer read. fake_pool's os.getxattr answers each pool's options
-# (FakePool.set_option(); otherwise mergerfs 2.42.0's defaults: category.create pfrd, ignorepponrename false, both exdev options
-# passthrough), so the real read_pool_option() reads the two options of the wait from it, and the tests that set an exdev option show it is
-# not read
+# (FakePool.set_option(); otherwise mergerfs 2.42.0's defaults: category.create pfrd, ignorepponrename false, category.action epall, both
+# exdev options passthrough), so the real read_pool_option() reads the options of the wait from it (from round 0.56.1 category.action too,
+# whichever way the create check passed: its tests follow this section's), and the tests that set an exdev option show it is not read
 
 
 def _kept_paths_reason(pool, said, other_policy=True):
@@ -1935,7 +1936,7 @@ def test_a_path_keeping_pool_without_ignorepponrename_waits_before_the_scan(job,
 		assert output().count(_goes_on(job.job_vault)) == 1
 		# the stand-ins were reached: the commit links and renames into the job vault, and the wait read the pool's options
 		assert into and fake_pool.option_reads
-		assert {name for _, name in fake_pool.option_reads} <= {'category.create', 'ignorepponrename'}, fake_pool.option_reads
+		assert {name for _, name in fake_pool.option_reads} <= {'category.create', 'ignorepponrename', 'category.action'}, fake_pool.option_reads
 	finally:
 		_stop(control, thread)
 
@@ -2146,20 +2147,232 @@ def _reads_of_a_batch(job, fake_pool, options):
 
 
 @pytest.mark.unit
-def test_ignorepponrename_true_is_no_wait_and_two_reads(job, fake_pool, grace):
-	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here. epmfs with ignorepponrename true: the wait reads the create policy and
-	# ignorepponrename (spec §8's cost, two getxattrs a poll under a policy that keeps paths; the assert is of the set of options read, not of
-	# how many reads, as the wait reads at every poll), never an exdev option, and the job goes on: its batch commits
-	assert _reads_of_a_batch(job, fake_pool, {'category.create': 'epmfs', 'ignorepponrename': 'true'}) == {'category.create', 'ignorepponrename'}
+def test_ignorepponrename_true_is_no_wait_and_three_reads(job, fake_pool, grace):
+	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here. epmfs with ignorepponrename true: the wait reads the create policy,
+	# ignorepponrename and, from round 0.56.1, the action policies (spec §8's cost, two getxattrs a poll under a policy that keeps paths, and
+	# round 0.56.1's spec §9's one more; the assert is of the set of options read, not of how many reads, as the wait reads at every poll),
+	# never an exdev option, and the job goes on: its batch commits
+	assert _reads_of_a_batch(job, fake_pool, {'category.create': 'epmfs', 'ignorepponrename': 'true'}) == {'category.create', 'ignorepponrename',
+		'category.action'}
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize('policy', ['pfrd', 'ff', 'lup'])
-def test_a_policy_without_paths_is_no_wait_and_one_option_read(job, fake_pool, grace, policy):
+def test_a_policy_without_paths_is_no_wait_and_two_options_read(job, fake_pool, grace, policy):
 	# FAILS: 0.55.9 reads both exdev options alone, at passthrough here. A create policy that keeps no path (pfrd, the default since mergerfs 2.41.0; ff; lup,
-	# under which round 0.55.9's VM run saw a link and renames across the disks land on the source's disk): the wait reads the policy alone
-	# (spec §8's cost, one getxattr a poll), never ignorepponrename nor an exdev option, and the job goes on
-	assert _reads_of_a_batch(job, fake_pool, {'category.create': policy}) == {'category.create'}
+	# under which round 0.55.9's VM run saw a link and renames across the disks land on the source's disk): the wait reads the policy and, from
+	# round 0.56.1, the action policies (spec §8's cost, one getxattr a poll, and round 0.56.1's spec §9's one more), never ignorepponrename
+	# nor an exdev option, and the job goes on
+	assert _reads_of_a_batch(job, fake_pool, {'category.create': policy}) == {'category.create', 'category.action'}
+
+
+# ---- round 0.56.1's spec §9, the wait (Q104 (a), chief's decision of 2026-12-15): whichever way the create check passed, the job vault's wait
+# reads the pool's action policies (category.action, which lists the policy of each action function, rename's included) and holds unless
+# every policy it lists is all or epall: under any other a rename of a folder with parts on two disks moves one disk's part and answers done
+# (pool-P1, mergerfs 2.42.0). fake_pool answers category.action epall unless set_option() sets it
+
+
+def _held_by_the_action_policies(job, fake_pool, output, tmp_path, options, reason_of, monkeypatch=None):
+	'''
+	V0, a scan leftover and a change since, the vault a pool of two disks with options set (_vault_on_a_pool()), then the backuper: it waits
+	before its scan with reason_of(the pool's real path), its marker and status naming it; nothing written (the leftover stays, V0 alone), and
+	category.action read. With monkeypatch, os.link, os.rename and os.replace into the job vault are recorded from the backuper's start
+	(_links_and_renames_into()), none made while it waits. (the leftover, that record or None, the job's control, its thread), the job still
+	waiting: the caller stops it (_stop()).
+	'''
+	orphan, _, pool = _vault_on_a_pool(job, fake_pool, options)
+	reason = reason_of(pool)
+	into = None if monkeypatch is None else _links_and_renames_into(monkeypatch, job.job_vault)
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	try:
+		wait_until(lambda: _marker(job.job_vault, reason) in output(), timeout=5, message='no waiting marker')
+		assert os.path.lexists(orphan), "the vault was scanned while the pool's action policies may act on one disk"
+		assert len(committed_versions(job)) == 1 and not into
+		assert _state(tmp_path)['state'] == 'waiting' and _state(tmp_path)['detail'] == f'{job.job_vault}: {reason}'
+		assert (pool, 'category.action') in fake_pool.option_reads
+	except BaseException:
+		_stop(control, thread)
+		raise
+	return orphan, into, control, thread
+
+
+@pytest.mark.unit
+def test_an_action_policy_listing_one_disk_holds_the_job_vaults_wait(job, fake_pool, grace, board, output, tmp_path):
+	# FAILS: 0.56 reads no category.action, so under pfrd the job scans its vault and commits: no waiting marker. category.action reads
+	# epall,epmfs, pool-P1's answer under func.rename=epmfs alone, with the create policy pfrd (which keeps no path, so ignorepponrename is
+	# not read): the job waits before its scan, its marker and status naming the list and both ways to set it, nothing written
+	_, _, control, thread = _held_by_the_action_policies(job, fake_pool, output, tmp_path, {'category.action': 'epall,epmfs'},
+		lambda pool: actions_reason(pool, 'epall,epmfs'))
+	_stop(control, thread)
+	assert ('category.create' in {name for _, name in fake_pool.option_reads}
+		and 'ignorepponrename' not in {name for _, name in fake_pool.option_reads}), fake_pool.option_reads
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('value', ['epmfs', 'ff', 'mfs', 'rand', 'newest', 'epff', 'eprand', 'epall,ff', 'erofs', 'epall', 'all'])
+def test_each_action_policy(job, fake_pool, grace, board, output, tmp_path, value):
+	# FAILS: [epmfs] [ff] [mfs] [rand] [newest] [epff] [eprand] [epall,ff] 0.56 reads no category.action, so the job scans its vault and
+	# commits: no waiting marker. Each a policy that may act on one disk (pool-P1 ran every rename policy but all and epall split a folder),
+	# or a list holding one: the job waits with the one-disk reason, nothing written.
+	# FAILS: [erofs] the same on 0.56; here the wait holds with erofs's own reason (pool-P1: it refuses every rename, EROFS).
+	# pin: [epall] [all] the two policies that moved both parts in pool-P1: no wait, no waiting line, and the batch commits, on 0.56 and now
+	# (the options read are test_a_policy_without_paths_is_no_wait_and_two_options_read's: a read of category.action fails on 0.56, so
+	# asserting it here would make these two cases FAILS, not pins)
+	if value in ('epall', 'all'):
+		orphan, _, _ = _vault_on_a_pool(job, fake_pool, {'category.action': value})
+		control = _control(job)
+		thread = _run_backuper(job, control)
+		try:
+			wait_for_committed_count(job, 2)
+			assert not os.path.lexists(orphan) and 'FAILED: waiting' not in output()
+			assert fake_pool.option_reads
+		finally:
+			_stop(control, thread)
+		return
+	_, _, control, thread = _held_by_the_action_policies(job, fake_pool, output, tmp_path, {'category.action': value},
+		lambda pool: actions_reason(pool, value, erofs=value == 'erofs'))
+	_stop(control, thread)
+
+
+@pytest.mark.unit
+def test_a_pool_that_does_not_answer_category_action_waits_with_the_too_old_text(job, fake_pool, grace, board, output, tmp_path):
+	# FAILS: 0.56 reads no category.action, so the job scans its vault and commits: no waiting marker. A mergerfs that answers ENODATA for
+	# category.action (one older than the option) under pfrd: whether a change takes every disk's part is not known, so the job waits before
+	# its scan with the too-old text (the repo's lesson of 2026-12-13: where the program is too old to answer, the job waits and says so)
+	_, _, control, thread = _held_by_the_action_policies(job, fake_pool, output, tmp_path, {'category.action': errno.ENODATA},
+		lambda pool: f"pool {pool} does not answer category.action (a mergerfs too old for it), so whether a change takes every disk's part is not known: waiting")
+	_stop(control, thread)
+
+
+@pytest.mark.unit
+def test_an_action_policy_read_that_fails_holds_the_wait(job, fake_pool, grace, board, output, tmp_path):
+	# FAILS: 0.56 reads no category.action, so the job scans its vault and commits: no waiting marker. The read of category.action answers EIO
+	# under pfrd: nothing is known then, so the job waits before its scan, the reason naming the read and its error
+	_, _, control, thread = _held_by_the_action_policies(job, fake_pool, output, tmp_path, {'category.action': errno.EIO},
+		lambda pool: f'the action policies of pool {pool} cannot be read: {os.strerror(errno.EIO)}')
+	_stop(control, thread)
+
+
+@pytest.mark.unit
+def test_a_one_disk_action_policy_set_back_to_epall_ends_the_wait_and_the_batch_commits(job, fake_pool, grace, board, output, tmp_path, monkeypatch):
+	# FAILS: 0.56 reads no category.action, so the job scans its vault and commits at once: no waiting marker. category.action epmfs (as
+	# category.action=epmfs sets it) under pfrd: the job waits before its scan, no os.link or os.rename into the job vault; set back to epall,
+	# the reason's way out, the wait ends within a poll: the scan removes its leftover, the batch commits, and the goes-on line comes once
+	orphan, into, control, thread = _held_by_the_action_policies(job, fake_pool, output, tmp_path, {'category.action': 'epmfs'},
+		lambda pool: actions_reason(pool, 'epmfs'), monkeypatch)
+	try:
+		assert into == []
+		fake_pool.set_option(job.vault, 'category.action', 'epall')
+		wait_until(lambda: not os.path.lexists(orphan), timeout=5, message='the orphan stayed')
+		wait_for_committed_count(job, 2)
+		wait_until(lambda: _goes_on(job.job_vault) in output(), timeout=5, message='no goes on line')
+		assert output().count(_goes_on(job.job_vault)) == 1
+		assert os.path.isfile(os.path.join(latest_version(job).path, 'b.txt'))
+		# the stand-in was reached: the commit links and renames into the job vault
+		assert into
+	finally:
+		_stop(control, thread)
+
+
+@pytest.mark.unit
+def test_the_create_reason_comes_before_the_action_reason(job, fake_pool, grace, board, output, tmp_path):
+	# pin: the create check comes first, on 0.56 and now: under epmfs with ignorepponrename false and category.action epall,epmfs, the job
+	# waits with the create policy's reason (its marker and status), and category.action is not read while that reason stands (0.56 never
+	# reads it; here the create check's reason returns before the action read), so the action reason never shows
+	orphan, _, pool = _vault_on_a_pool(job, fake_pool, {'category.create': 'epmfs', 'category.action': 'epall,epmfs'})
+	reason = _kept_paths_reason(pool, 'epmfs keeps paths')
+	control = _control(job)
+	thread = _run_backuper(job, control)
+	try:
+		wait_until(lambda: _marker(job.job_vault, reason) in output(), timeout=5, message='no waiting marker')
+		assert _state(tmp_path)['detail'] == f'{job.job_vault}: {reason}'
+		assert os.path.lexists(orphan) and len(committed_versions(job)) == 1
+	finally:
+		_stop(control, thread)
+	names = {name for _, name in fake_pool.option_reads}
+	assert names == {'category.create', 'ignorepponrename'}, fake_pool.option_reads
+	assert 'action policies' not in output()
+
+
+def _action_policies(pool):
+	'''category.action as the control file of the real pool at pool gives it.'''
+	return os.getxattr(os.path.join(pool, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.category.action').decode()
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_real_pool_with_a_one_disk_action_policy_waits(capsys, monkeypatch, poll_fast):
+	# FAILS: 0.56 reads no category.action, so under func.rename=epmfs (create policy pfrd) the job makes V0 at once: no waiting marker. VM (9)
+	# of round 0.56.1's spec, section 9 (the VM gate's: it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build): mergerfs
+	# 2.42.0 over two f2fs images (exdev_pool()), mounted with func.rename=epmfs after the pool tests' own options; category.action then lists
+	# epmfs (pool-P1 read epall,epmfs). The job waits before its first write, its marker naming that list and both ways to set it, and makes no
+	# version. category.action=epall set at runtime through the control file (the reason's way out; that setfattr's first run, pool-P1 having
+	# set func.rename at runtime): the wait ends and V0 commits. Then func.rmdir=epmfs set at runtime, an action function other than rename
+	# (the wait reads the whole category, spec Q104 (a)): the next batch waits, its marker naming the new list, no version made; epall again,
+	# it commits. Every version right, no wrong line
+	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+	output = Captured(capsys)
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.rename=epmfs') as pool:
+		listed = _action_policies(pool.vault)
+		assert 'epmfs' in listed.split(','), listed
+		job = create_job(pool.root)
+		real = os.path.realpath(job.vault)
+		put_text(job.monitor, 'a.txt', 'a')
+		expected = {0: snapshot_tree(job.monitor)}
+		run = backuper_on(job)
+		try:
+			marker = _marker(job.job_vault, actions_reason(real, listed))
+			wait_until(lambda: marker in output(), timeout=60, message='no waiting marker')
+			assert committed_versions(job) == [] and not os.path.lexists(job.job_vault)
+			set_pool_option(pool.vault, 'category.action', 'epall')
+			wait_for_committed_count(job, 1, timeout=60)
+			wait_until(lambda: goes_on_line(job) in output(), timeout=10, message='no goes on line')
+			set_pool_option(pool.vault, 'func.rmdir', 'epmfs')
+			listed = _action_policies(pool.vault)
+			assert 'epmfs' in listed.split(','), listed
+			put_text(job.monitor, 'b.txt', 'b')
+			expected[1] = snapshot_tree(job.monitor)
+			run.queue((False, 'create', 'b.txt', None))
+			marker = _marker(job.job_vault, actions_reason(real, listed))
+			wait_until(lambda: marker in output(), timeout=60, message='no waiting marker for func.rmdir')
+			assert len(committed_versions(job)) == 1
+			set_pool_option(pool.vault, 'category.action', 'epall')
+			wait_for_committed_count(job, 2, timeout=60)
+			assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		finally:
+			run.stop()
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_real_pool_with_the_settings_mergerfs_ships_does_not_wait(capsys, monkeypatch, poll_fast):
+	# pin: the condition of the wait on the action policies (round 0.56.1's spec Q104 (a), chief's decision of 2026-12-15; the VM gate's, not
+	# run in the build): a pool mounted with the settings mergerfs ships, only its branches given (mergerfs 2.42.0: create policy pfrd, every
+	# action policy epall), does not wait: category.action reads epall, the job logs no waiting line, and V0 and the batch after it, whose
+	# hand-over renames the version's folder, commit, every version right; on 0.56 too, which reads the create policy alone. Two f2fs images of
+	# 6 GiB (sparse: each holds only what is written), as with no options mergerfs creates only on a disk with 4 GiB free (minfreespace's
+	# default), which exdev_pool()'s 256 MiB images lack
+	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 0.1)
+	output = Captured(capsys)
+	with exdev_pool(None, size_mib=6 * 1024) as pool:
+		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
+		assert os.getxattr(control, 'user.mergerfs.category.create') == b'pfrd'
+		assert _action_policies(pool.vault) == 'epall'
+		job = create_job(pool.root)
+		put_text(job.monitor, 'a.txt', 'a')
+		expected = {0: snapshot_tree(job.monitor)}
+		run = backuper_on(job)
+		try:
+			wait_for_committed_count(job, 1, timeout=60)
+			put_text(job.monitor, 'b.txt', 'b')
+			expected[1] = snapshot_tree(job.monitor)
+			run.queue((False, 'create', 'b.txt', None))
+			wait_for_committed_count(job, 2, timeout=60)
+		finally:
+			run.stop()
+		assert 'FAILED: waiting' not in output()
+		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 
 
 # ---- spec §12, part 1 (round 0.56): a disk of the job vault's pool that is read-only, by its mount (statvfs's ST_RDONLY) or by its mode in

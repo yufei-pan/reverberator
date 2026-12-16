@@ -788,8 +788,8 @@ def exdev_pool(options=MERGERFS_OPTIONS, size_mib=256):
 	A folder under REVERB_SCRATCH to make a job in, its vault a mergerfs over two new f2fs images, with options, by default those the pool tests run
 	with: SimpleNamespace(root, vault, branches, mount(options, listed), unmount()). unmount() takes the pool off (fusermount3 -u -z) and
 	mount(options) mounts the same branches at the vault again with options, so a test can mount the pool again with other options; with listed,
-	those of the branches alone. Its teardown takes a pool still mounted off lazily, as tests/test_restore_sync.py's a_real_pool() does, so a
-	pool mergerfs aborted (ENOTCONN) comes off too.
+	those of the branches alone. options None: no -o at all, only the branches given, so every setting is mergerfs's own default. Its teardown
+	takes a pool still mounted off lazily, as tests/test_restore_sync.py's a_real_pool() does, so a pool mergerfs aborted (ENOTCONN) comes off too.
 	"""
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='pool-writer-', dir=SCRATCH)
@@ -800,7 +800,7 @@ def exdev_pool(options=MERGERFS_OPTIONS, size_mib=256):
 			branches = [first.mount_point, second.mount_point]
 			mounted = []
 			def mount(given, listed=None):
-				subprocess.run(['mergerfs', ':'.join(branches if listed is None else listed), vault, '-o', given], check=True)
+				subprocess.run(['mergerfs', ':'.join(branches if listed is None else listed), vault, *(() if given is None else ('-o', given))], check=True)
 				mounted.append(given)
 			def unmount():
 				subprocess.run(['fusermount3', '-u', '-z', vault], check=True)
@@ -1026,6 +1026,25 @@ def kept_paths_marker(job):
 
 def goes_on_line(job):
 	return f'reverberator job {job.job_name} goes on: {job.job_vault} is ready again after 0 min'
+
+
+def actions_reason(pool, value, erofs=False):
+	'''
+	The job vault's wait's reason while the action policies of the pool at pool (its real path) read value, not every one all or epall (round
+	0.56.1's spec §9, word for word): erofs, the text for a value whose every policy is erofs; else the text for one that may act on one disk.
+	'''
+	way_out = (f"setfattr -n user.mergerfs.category.action -v epall {pool}/.mergerfs, and category.action=epall in the pool's mount options, "
+		"after any func. option of that category; epall is mergerfs's default")
+	if erofs:
+		return f'the action policies of pool {pool} are {value}, which refuse every rename, removal and mode or owner change: waiting for it ({way_out})'
+	return (f"the action policies of pool {pool} are {value}, of which one may act on a folder's part on one disk only (a rename, a removal, a "
+		f"mode or owner change): waiting for it ({way_out})")
+
+
+def job_vault_wait_reason(job):
+	'''What a poll of the job vault's wait (wait_for_path() with vault) gives now: the disk check's reason, else the pool settings'; None ends the wait.'''
+	table = rv.read_mount_table()
+	return rv.vault_disk_problem(job.job_vault, table, vault=True) or rv.vault_pool_keeps_paths(job.job_vault, table)
 
 
 def set_pool_option(vault, option, value):
@@ -1601,9 +1620,10 @@ def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over():
 	# with entries on both (read_only_shape()); func.rename=epmfs set at runtime right before the batch, where a hook right after the job
 	# vault's wait would set it (do_backup() runs no wait). The tree's rename moves the part of the disk with the most free space and leaves the
 	# other's at V0: the look fails the attempt with its text, nothing committed, the kept part listed at V0 through the pool, and V0 reading
-	# short until the next scan (the ground truth's lines, taken out once looked at). With epall again the next attempt's scan finishes the
-	# rename on the disks themselves (finish_tree_rename(), finish_skeleton_rename()), and its roll-forward commits, with no wrong line. An
-	# attempt between them with epmfs still set is the round's next part's to add (its wait on the action policies holds it)
+	# short until the next scan (the ground truth's lines, taken out once looked at). The next attempt waits while epmfs stays: a poll of its
+	# job vault's wait gives the action policies' reason, category.action listing epmfs (on 0.56, which reads no category.action, it gives
+	# none). With epall again the wait ends, the next attempt's scan finishes the rename on the disks themselves (finish_tree_rename(),
+	# finish_skeleton_rename()), and its roll-forward commits, with no wrong line
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
 		expected, changed = read_only_shape(job, pool)
@@ -1616,8 +1636,12 @@ def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over():
 		try:
 			with pytest.raises(rv.JobFailure) as failure:
 				backup_events(job, [(False, 'modify', changed, None)])
+			listed = os.getxattr(os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.category.action').decode()
+			assert 'epmfs' in listed.split(','), listed
+			assert job_vault_wait_reason(job) == actions_reason(os.path.realpath(pool.vault), listed)
 		finally:
 			set_pool_option(pool.vault, 'func.rename', 'epall')
+		assert job_vault_wait_reason(job) is None
 		[v1] = [os.path.join(job.job_vault, folder) for folder in os.listdir(job.job_vault) if version_number(folder) == 1]
 		assert failure.value.reason == (f'a disk of the pool left part of {v0} behind when it was renamed to {v1} (a disk read-only by its mode where '
 			"the pool gives no modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename")
