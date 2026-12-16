@@ -8871,22 +8871,52 @@ def no_link_error(link:str) -> VaultScanError:
 	# never the daemon's own: it makes the entry by a link's swap alone
 	return VaultScanError(f'{link} is no link, which the daemon\'s own never is: it is left as it is (move it away and the job goes on)')
 
-def list_not_at_its_name(job_vault:str, named:str, list_path:str, others:list, pool:bool) -> str:
+def refused_orphans(orphans:list, expected:int) -> list:
+	'''
+	The folders with no change list among orphans (paths) that the scan's count rule refuses (read_job_vault_r()): of the orphans only one, the
+	one numbered expected (the number after the newest version, 0 with none), can be a backup cut off, so with two or more every one is refused,
+	and with one it is refused unless it carries that number. T-A's and T-B's steps name them to be moved out, keeping them (strays), as the
+	next scan would refuse them as soon as the step is done.
+
+	Examples:
+		>>> refused_orphans(['/v/V3--2021-01-01_00-00-00_-0800'], 3)
+		[]
+		>>> refused_orphans(['/v/V0--2021-01-01_00-00-00_-0800'], 3)
+		['/v/V0--2021-01-01_00-00-00_-0800']
+		>>> refused_orphans(['/v/V3--2021-01-01_00-00-00_-0800', '/v/V4--2021-01-01_00-00-00_-0800'], 3)
+		['/v/V3--2021-01-01_00-00-00_-0800', '/v/V4--2021-01-01_00-00-00_-0800']
+		>>> refused_orphans([], 0)
+		[]
+	'''
+	if len(orphans) > 1 or any(vault_version_number(os.path.basename(path)) != expected for path in orphans):
+		return list(orphans)
+	return []
+
+def move_strays(strays:list) -> str:
+	'''The first clause of T-A's and T-B's steps, which moves strays (refused_orphans() of the folders with no change list that show) out; empty with none.'''
+	if not strays:
+		return ''
+	return (f' move {", ".join(os.path.basename(path) for path in strays)} (no change list, and not the version after the newest one) out of the job '
+		f'vault, keeping {"it" if len(strays) == 1 else "them"}, and')
+
+def list_not_at_its_name(job_vault:str, named:str, list_path:str, others:list, pool:bool, strays:list = ()) -> str:
 	'''
 	T-A (spec section 1.1, step 1): the refusal of the version named, which the vault database records as committed and whose folder shows,
 	where no regular file at its change list's own name, list_path (the name its rows give, as the commit gave it), is in the job vault or
 	a private folder. Its step keeps the version as it was committed: an empty file at that name, which the scan reads as that version's
 	list (0 rows: history shows of it only what its folders tell). others, the lists of it under another name in private folders
 	(private_change_lists()), each an earlier attempt's, are named to be moved out, keeping them, as the scan removes the private folders
-	once it reads. On a pool (pool) a disk out of its list can hide the list: every disk is listed first. The daemon makes no list itself
-	[Q89 (a), chief's decision, 2026-12-15].
+	once it reads. strays, the other folders with no change list that the next scan's count rule would refuse once the empty file is made
+	(refused_orphans(), as the folder after the named version is the one a cut backup can be), are moved out first, keeping them: with
+	the version listed, the scan would meet them as a second refusal. On a pool (pool) a disk out of its list can hide the list: every
+	disk is listed first. The daemon makes no list itself [Q89 (a), chief's decision, 2026-12-15].
 	'''
 	if pool:
-		step = "A disk out of the pool's list can hide it: list every disk of the pool; if it is still refused with every disk listed, make"
+		step = "A disk out of the pool's list can hide it: list every disk of the pool; if it is still refused with every disk listed,"
 	else:
-		step = 'If it is gone for good, make'
+		step = 'If it is gone for good,'
 	text = (f'the manifest of {job_vault} records {named} as committed, but its change list is not at its name, {os.path.basename(list_path)}, '
-		f'in the job vault or in a private folder. {step} an empty file {list_path}')
+		f'in the job vault or in a private folder. {step}{move_strays(strays)} make an empty file {list_path}')
 	folders = list(dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in others))
 	if len(folders) == 1:
 		text += f", and move {folders[0]} (a list of {named} under another name, an earlier attempt's) out of the job vault, keeping it"
@@ -8894,7 +8924,7 @@ def list_not_at_its_name(job_vault:str, named:str, list_path:str, others:list, p
 		text += f", and move {', '.join(folders)} (lists of {named} under other names, earlier attempts') out of the job vault, keeping them"
 	return text + f', and the job goes on (history then shows of {named} only what the version folders tell)'
 
-def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'list | None', pool:bool) -> str:
+def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'list | None', pool:bool, strays:list = ()) -> str:
 	'''
 	T-B (spec section 1.1, step 2): the refusal of the version named, which the vault database records as committed and whose folder does
 	not show. Off a pool the folder may have been moved away; once it is gone for good (on a pool, with every disk listed), the step moves out
@@ -8903,6 +8933,9 @@ def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'lis
 	the database's place, as a vault of versions with no database on a pool is refused (layout_refusal()). listless is given (a list, empty
 	or not) only where no version shows: the folders with no change list that show, moved out too, as with no version the next scan would
 	take one for a first backup's cut, and the job starts at V0; None where versions show, and the job goes on from the newest of them.
+	strays, where versions show, the folders with no change list that the next scan's count rule would refuse (refused_orphans(), the number
+	after the newest listed version being the one a cut backup can be), are moved out first, keeping them: the scan would meet them as a
+	second refusal.
 	'''
 	database = os.path.join(job_vault, MANIFEST_FILE_NAME)
 	if pool:
@@ -8911,7 +8944,7 @@ def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'lis
 	else:
 		text = f'the manifest of {job_vault} records {named} as committed, but its folder does not show. Put it back if it was moved away; if it is gone for good,'
 	moved = [f'{os.path.basename(os.path.dirname(path))} (its change list)' for path in private] + [f'{os.path.basename(path)} (no change list)' for path in listless or ()]
-	text += ' move ' + ''.join(f'{entry}, ' for entry in moved) + f'{database} out of the job vault, keeping {"them" if moved else "it"}'
+	text += move_strays(strays) + ' move ' + ''.join(f'{entry}, ' for entry in moved) + f'{database} out of the job vault, keeping {"them" if moved else "it"}'
 	if pool:
 		text += f', and make an empty file at {database}'
 	if listless is None:
@@ -9118,9 +9151,11 @@ def read_job_vault(job_vault_path:str, pool:bool) -> VaultListing:
 					# every folder out of the pool's list with the database showing, say: the cause and the way out, which the next refusal, if any, carries on
 					reason += ". A disk out of the pool's list can hide its folder: list every disk of the pool; if it is still refused with every disk listed, move that list out of the job vault, keeping it"
 				else:
-					# its folder removed or moved by hand: the list moved out, kept, and a list of the version the database names meets T-B next
-					# (finish_r_commit())
-					reason += '. Move that list out of the job vault, keeping it, and the job goes on'
+					# its folder moved away by hand: put back; gone for good: the list moved out, kept. What follows that move is not always the
+					# job going on: where the list is the version the database names, T-B (finish_r_commit()) where another version or a folder with no list shows (spec
+					# section 1.1 step 4 adds: also where neither does and a private list of it waits), else the scan's no-version
+					# branch (read_job_vault_r()), which forgets the version
+					reason += f'. Put {folder} back if it was moved away; if it is gone for good, move that list out of the job vault, keeping it'
 				raise VaultScanError(reason)
 			# not listed: only a folder that is not there is gone
 			try:
@@ -9235,7 +9270,8 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 	rows give (change_list_path() of tree_totals(), the name the commit gave it), placed by those steps from the private folder holding it
 	(unplaced_change_list()), and where none does, VaultScanError with T-A (list_not_at_its_name()), the daemon making no list [Q89 (a)];
 	with its folder not showing, VaultScanError with T-B (named_folder_not_shown()). Each refusal names the version's private lists for a
-	person to keep (private_change_lists()), changes nothing, and raises before the scan's removals. pool: job_vault is on a mergerfs pool,
+	person to keep (private_change_lists()) and the other folders with no list that the next scan's count rule would refuse once its step
+	is done (refused_orphans(): 0.56 named them, so one refusal gave every step), changes nothing, and raises before the scan's removals. pool: job_vault is on a mergerfs pool,
 	whose texts ask every disk to be listed first, as one out of the pool's list since before the daemon's first look does not come back by
 	itself. Raises OSError when a look at a private folder or a step fails (read_job_vault_r() wraps it: cannot finish the last commit), or
 	PoolNotReady, unwrapped, when the flush after current_version finds a problem of the pool (fsync_vault_folder()); the next scan does what
@@ -9248,13 +9284,19 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 		return finish_previous_list(job_vault, manifest)
 	folder = next((path for path in listing.orphans if os.path.basename(path) == named), None)
 	if folder is None:
-		raise VaultScanError(named_folder_not_shown(job_vault, named, private_change_lists(listing.unfinished, named), None if listing.versions else listing.orphans, pool))
+		# the step ends with the named version forgotten: the folders with no list that the next scan's count rule then refuses (the one after
+		# the newest listed version can be a cut backup's) are named in it too, or that scan meets the operator with a second refusal; with
+		# no version showing every one is named as listless
+		strays = refused_orphans(listing.orphans, newest + 1) if listing.versions else ()
+		raise VaultScanError(named_folder_not_shown(job_vault, named, private_change_lists(listing.unfinished, named), None if listing.versions else listing.orphans, pool, strays))
 	# the list's name from the rows the commit committed, as the commit named it: a list of the version under another name is an earlier
 	# attempt's, which the private folders' removal takes once the scan reads
 	list_path = change_list_path(folder, *tree_totals(manifest, folder))
 	private = unplaced_change_list(listing.unfinished, os.path.basename(list_path))
 	if private is None:
-		raise VaultScanError(list_not_at_its_name(job_vault, named, list_path, private_change_lists(listing.unfinished, named), pool))
+		# the step lists the named version, so the next scan's count rule counts the other folders with no list against the number after it
+		strays = refused_orphans([path for path in listing.orphans if path != folder], number + 1)
+		raise VaultScanError(list_not_at_its_name(job_vault, named, list_path, private_change_lists(listing.unfinished, named), pool, strays))
 	swap_current_version(job_vault, named)
 	fsync_vault_folder(job_vault)
 	finish_previous_list(job_vault, manifest)
@@ -10147,8 +10189,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	tree = skeleton = None
 	if listing.orphans:
 		orphan = listing.orphans[0]
-		number = vault_version_number(os.path.basename(orphan))
-		if len(listing.orphans) > 1 or number != (0 if newest is None else newest + 1):
+		# the count rule, whose refusals T-A and T-B name by the same function (finish_r_commit())
+		if refused_orphans(listing.orphans, 0 if newest is None else newest + 1):
 			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is there, move what is wrong out of the job vault, keeping it, and the job goes on)')
 		try:
 			if newest is None or is_skeleton(orphan):

@@ -1855,9 +1855,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     not there`). From round 0.56.1, with the database on a listed disk, those attempts are refused with `the manifest of
     <job vault> records <version> as committed, but its change list is not at its name, <list name>, in the job vault or in
     a private folder. A disk out of the pool's list can hide it: list every disk of the pool; ...`, or, with that version's
-    folder on the disk out too, `the manifest of <job vault> records <version> as committed, but its folder does not show,
-    which a disk out of the pool's list can hide. List every disk of the pool; ...`, nothing written, and once the disk is
-    listed again the job goes on (read from the code; the texts run in the container on the tests' fake pool). With the database on the disk out, from the release after 0.55.9 on, wherever the staging folder
+    folder on the disk out too, where another version or a folder with no change list shows, `the manifest of <job vault>
+    records <version> as committed, but its folder does not show, which a disk out of the pool's list can hide. List every
+    disk of the pool; ...` (with none showing, as when the lone version's folder and list are both on the disk out, the
+    `no version folder on a pool:` line below), nothing written, and once the disk is listed again the job goes on (read from
+    the code; the texts run in the container on the tests' fake pool). With the database on the disk out, from the release after 0.55.9 on, wherever the staging folder
     is (reasoned from the code, and the refusals and their way outs run in the container: on a real V0 backed up by the
     harness, its list, link, database and journal then moved away, staging moved away or left, and on the tests' fake pool
     for a vault of two versions whose newer list, database and journal were moved away, staging moved away or left): where

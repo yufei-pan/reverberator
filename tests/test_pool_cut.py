@@ -44,7 +44,7 @@ from tests.harness import committed_versions, create_job, event_entry, run_backu
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
 from tests.test_pool_writer import EPMFS_OPTIONS, MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
-from tests.test_r_scan import cut_third_batch, no_database_on_a_pool, not_at_its_name
+from tests.test_r_scan import cut_third_batch, no_database_on_a_pool, not_at_its_name, untouched
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, version_number
 
@@ -2288,11 +2288,14 @@ def test_t_as_empty_file_made_while_the_lists_disk_is_out_shadows_it_once_listed
 		assert rv.read_pool_branches(job.vault) == [a]
 		assert name not in os.listdir(vault) and not [entry for entry in os.listdir(vault) if entry.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
 		rv.VAULTS_WITH_VERSIONS.clear()
-		names = sorted(os.listdir(on_a))
+		# nothing written: every entry of each disk's folder as it was (mode, inode, links, size, times, a link's text, a file's bytes), the
+		# vault database among those on a
+		before = (untouched(on_a), untouched(on_b))
+		assert rv.MANIFEST_FILE_NAME in before[0]
 		with pytest.raises(rv.VaultScanError) as refused:
 			rv.get_vault_info(vault)
 		assert refused.value.reason == not_at_its_name(vault, named, name, True) and not refused.value.permanent
-		assert sorted(os.listdir(on_a)) == names
+		assert (untouched(on_a), untouched(on_b)) == before
 		open(os.path.join(vault, name), 'x').close()
 		assert os.path.getsize(os.path.join(on_a, name)) == 0 and os.path.getsize(os.path.join(on_b, name)) == real_size
 		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
