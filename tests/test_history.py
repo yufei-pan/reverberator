@@ -1704,6 +1704,18 @@ def committed_unplaced(number):
 	return f"a backup was cut after it committed V{number}, whose change list is not in place: it does not show until the daemon's next scan places one, or says how"
 
 
+def a_version_folder_with_no_change_list(job):
+	'''
+	An empty folder named as the next version, beside the kept ones, with no change list: the state every rule of the check needs (the tree a cut
+	hand-over or record leaves, or the folder of a commit whose list was not placed), made bare, so that a state which says nothing of a cut
+	by itself (a staging folder that cannot be read, a database that cannot be read) is looked at beside one. Round 0.56.1 reads staging and
+	the database only beside such a folder. Its path.
+	'''
+	path = os.path.join(job.job_vault, f'V{versions(job)[-1].number + 1}--{NEXT}')
+	os.mkdir(path)
+	return path
+
+
 def test_history_after_a_hand_over_cut_past_its_tree_rename_warns_and_exits_1(job, tmp_path, capsys, monkeypatch):
 	# FAILS: 0.56 exits 0 with stderr empty. A hand-over cut past its tree's rename: V1's name is not there, so no version shows a.txt (V0
 	# leads into V1 for it), which history says was never backed up, with no word of the cut. Rule (1)'s problem alone: the next version, V2,
@@ -1743,12 +1755,14 @@ def test_a_split_hand_over_warns(job, tmp_path, capsys, monkeypatch, split):
 		assert [line for line in out.split('\n') if line.startswith('V1 ')] == [f'V1  {at(job, 1)}  deleted']
 
 
-def listings_counted(monkeypatch):
+def reads_counted(monkeypatch):
 	'''
-	[(the path listed, whether cut_backup_problems() listed it)] of every os.listdir() and os.scandir() from here on: the stand-ins wrap the
-	functions current here. 0.56, which has no such function, lists nothing in it.
+	[(what, the path it read, whether cut_backup_problems() read it)] of every os.listdir(), os.scandir() and sqlite3.connect() from here on, in
+	order, what being 'listdir', 'scandir' or 'connect': the stand-ins wrap the functions current here. 0.56, which has no such function,
+	reads nothing in it. Round 0.56.1's check reads the job vault's listing first and, where no version folder stands with no change list,
+	nothing else: checked() gives what it read.
 	'''
-	listed = []
+	reads = []
 	def inside_the_check():
 		frame = sys._getframe(2)
 		while frame is not None:
@@ -1756,12 +1770,18 @@ def listings_counted(monkeypatch):
 				return True
 			frame = frame.f_back
 		return False
-	for name in ('listdir', 'scandir'):
-		def counting(path='.', real=getattr(os, name)):
-			listed.append((os.path.abspath(os.fsdecode(path)) if isinstance(path, (str, bytes, os.PathLike)) else path, inside_the_check()))
-			return real(path)
-		monkeypatch.setattr(os, name, counting)
-	return listed
+	for owner, name in ((os, 'listdir'), (os, 'scandir'), (sqlite3, 'connect')):
+		def counting(path='.', *args, real=getattr(owner, name), what=name, **kwargs):
+			shown_path = path if what == 'connect' else os.path.abspath(os.fsdecode(path)) if isinstance(path, (str, bytes, os.PathLike)) else path
+			reads.append((what, shown_path, inside_the_check()))
+			return real(path, *args, **kwargs)
+		monkeypatch.setattr(owner, name, counting)
+	return reads
+
+
+def checked(reads):
+	'''What the check read, [(what, path)], of reads_counted()'s.'''
+	return [(what, path) for what, path, inside in reads if inside]
 
 
 @pytest.mark.parametrize('case', ['skeleton_next_not_standing', 'stale_skeleton_beside_committed', 'swapped_out_link_folder_held',
@@ -1770,14 +1790,14 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 	# pin: no warning and exit 0 where nothing reads short, as on 0.56, which never warns of a cut. [skeleton_next_not_standing] a hand-over cut
 	# before its tree's rename: skel-V1 in staging, V1 whole, no V2 (the probe's pin). [stale_skeleton_beside_committed] skel-V1 beside the
 	# committed V2, V1 whole. [swapped_out_link_folder_held] after a whole hand-over, the record of d into V1 cut after exchange_in()'s second
-	# rename: V1 holds the folder d, and the forward link it swapped out is in staging. [staging_absent] and [staging_empty]: nothing listed in
-	# the job vault for the check (a counter of os.listdir and os.scandir, by whether cut_backup_problems() listed it, which 0.56 lacks: none
-	# there either). [after_the_scan] a hand-over cut past its tree's rename, then get_vault_info(), which renames the skeleton in.
+	# rename: V1 holds the folder d, and the forward link it swapped out is in staging. [staging_absent] and [staging_empty]: no version folder
+	# stands with no change list, so the check lists the job vault once and reads nothing else (a counter of os.listdir, os.scandir and
+	# sqlite3.connect, by whether cut_backup_problems() read it, which 0.56 lacks: none there). [after_the_scan] a hand-over cut past its tree's rename, then get_vault_info(), which renames the skeleton in.
 	# [named_version_folder_and_list_gone] the database names V2, whose folder and list were removed: the scan's refusal (T-B), no read short
 	# for a cut, rule (3) silent
 	cut_shape(job, ('d/x', 'x'))
 	staging = rv.staging_path(job.job_vault)
-	listed = None
+	reads = None
 	if case == 'skeleton_next_not_standing':
 		hand_over_by_hand(job, monkeypatch, cut='before')
 	elif case == 'stale_skeleton_beside_committed':
@@ -1799,7 +1819,7 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 			shutil.rmtree(staging)
 		else:
 			assert os.listdir(staging) == []
-		listed = listings_counted(monkeypatch)
+		reads = reads_counted(monkeypatch)
 	elif case == 'after_the_scan':
 		hand_over_by_hand(job, monkeypatch, cut='tree')
 		rv.get_vault_info(job.job_vault)
@@ -1814,9 +1834,10 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 	rel = 'd/x' if case == 'swapped_out_link_folder_held' else 'a.txt'
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/{rel}')
 	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V')
-	if listed is not None:
-		# the stand-ins were reached (the command's own listings), and the check listed no job vault
-		assert listed and not [path for path, inside in listed if inside and path == os.path.abspath(job.job_vault)]
+	if reads is not None:
+		# the stand-ins were reached (the command's own reads), and the check read the job vault's listing, once, and nothing else: no staging
+		# listing, no database
+		assert reads and checked(reads) == [('listdir', os.path.abspath(job.job_vault))]
 
 
 @pytest.mark.parametrize('lock', ['held', 'taken_between_the_asks'])
@@ -1858,12 +1879,52 @@ def test_history_while_a_batch_holds_the_backup_lock_does_not_warn(job, tmp_path
 
 
 @needs_unreadable
-def test_staging_that_cannot_be_read_warns_and_exits_1(job, tmp_path, capsys):
-	# FAILS: 0.56 exits 0, as it reads no staging folder where the database records layout 'r' (without it, vault_reading() reads staging and
-	# refuses, exit 1). Staging chmod 000 by its owner: the warning says it cannot be read, so a backup cut part way cannot be told, exit 1,
-	# the history still shown. Then staging readable, and the database a file that is no database, the layout then read as R by staging:
-	# rule (3)'s read fails, its own line, exit 1, the history shown
+@pytest.mark.parametrize('beside', ['a_version_folder_with_no_change_list', 'none'])
+def test_staging_and_a_database_that_cannot_be_read_warn_only_beside_a_version_folder_with_no_change_list(job, tmp_path, capsys, monkeypatch, beside):
+	# [a_version_folder_with_no_change_list] FAILS: 0.56 exits 0, as it reads no staging folder where the database records layout 'r' (without
+	# it, vault_reading() reads staging and refuses, exit 1). Staging chmod 000 by its owner: the warning says it cannot be read, so a backup
+	# cut part way cannot be told, exit 1, the history still shown. Then staging readable, and the database a file that is no database, the
+	# layout then read as R by staging: the database's read for rule (3) fails, its own line, exit 1, the history shown. [none] the same two
+	# states with no version folder standing with no change list: no cut can stand, so nothing is said, exit 0, as 0.56, and the check
+	# reads the job vault's listing and nothing else (no staging listing, no database: a count of the reads, reads_counted())
 	cut_shape(job)
+	if beside != 'none':
+		a_version_folder_with_no_change_list(job)
+	reads = reads_counted(monkeypatch)
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	staging = rv.staging_path(job.job_vault)
+	mode = os.stat(staging).st_mode
+	os.chmod(staging, 0)
+	try:
+		code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	finally:
+		os.chmod(staging, mode)
+	assert out.split('\n')[1].startswith('V1 ')
+	if beside == 'none':
+		assert (code, err) == (0, '') and checked(reads) == [('listdir', os.path.abspath(job.job_vault))]
+	else:
+		assert code == rv.EXIT_COMMAND_FAILED
+		assert err == cut_warning(job, f'{staging} cannot be read: Permission denied, so a backup cut part way cannot be told')
+	reads.clear()
+	with open(database, 'wb') as f:
+		f.write(b'this is no database\n' * 64)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert out.split('\n')[1].startswith('V1 ')
+	if beside == 'none':
+		assert (code, err) == (0, '') and checked(reads) == [('listdir', os.path.abspath(job.job_vault))]
+	else:
+		assert code == rv.EXIT_COMMAND_FAILED
+		assert err == cut_warning(job, f'{database} cannot be read: file is not a database, so a backup cut after its commit cannot be told')
+
+
+@needs_unreadable
+def test_staging_that_cannot_be_listed_does_not_end_the_look(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 38e520e returns the staging text at once, so rule (3) is never asked, against the check's own "each problem is found whatever the
+	# others are". A commit cut before its change list was placed (V2 named, its folder standing, its list in a private folder), and staging
+	# chmod 000 by its owner: one warning with both problems, the staging's first (rule (3)'s is told after the entries' own), exit 1
+	cut_shape(job)
+	write(job, 'a.txt', 'a2')
+	a_commit_cut_before_its_placement(job, monkeypatch, ('a.txt', 'modify'))
 	staging = rv.staging_path(job.job_vault)
 	mode = os.stat(staging).st_mode
 	os.chmod(staging, 0)
@@ -1872,10 +1933,22 @@ def test_staging_that_cannot_be_read_warns_and_exits_1(job, tmp_path, capsys):
 	finally:
 		os.chmod(staging, mode)
 	assert code == rv.EXIT_COMMAND_FAILED and out.split('\n')[1].startswith('V1 ')
-	assert err == cut_warning(job, f'{staging} cannot be read: Permission denied, so a backup cut part way cannot be told')
+	assert err == cut_warning(job, f'{staging} cannot be read: Permission denied, so a backup cut part way cannot be told', committed_unplaced(2))
+
+
+def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_traceback(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 38e520e reads e.sqlite_errorcode on any sqlite3.Error, which the module raises itself for some errors (a value that does not decode:
+	# "Could not decode to UTF-8 column ...") with no such attribute: history ends in an AttributeError. A stand-in of read_command_version()
+	# raises such an error beside a version folder with no change list: the warning says the database cannot be read, with no way out (it is no
+	# hot journal), exit 1
+	cut_shape(job)
+	a_version_folder_with_no_change_list(job)
+	error = sqlite3.OperationalError("Could not decode to UTF-8 column 'value' with text 'V2'")
+	assert not hasattr(error, 'sqlite_errorcode')
+	def read(job_vault):
+		raise error
+	monkeypatch.setattr(rv, 'read_command_version', read)
 	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
-	with open(database, 'wb') as f:
-		f.write(b'this is no database\n' * 64)
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
 	assert code == rv.EXIT_COMMAND_FAILED and out.split('\n')[1].startswith('V1 ')
-	assert err == cut_warning(job, f'{database} cannot be read: file is not a database, so a backup cut after its commit cannot be told')
+	assert err == cut_warning(job, f'{database} cannot be read: {error}, so a backup cut after its commit cannot be told')
