@@ -3463,12 +3463,25 @@ def test_a_private_folder_holding_only_the_temporary_name_is_never_read_as_a_lis
 		refused_once_over_its_open(r_job, not_at_its_name(vault, os.path.basename(folder_of(r_job, 3)), name, False))
 		assert os.listdir(os.path.join(vault, private)) == [rv.CHANGE_LIST_TEMP_NAME]
 		return
+	read_after_a_cut_in_its_lists_write(r_job, capsys, database)
+
+
+def read_after_a_cut_in_its_lists_write(r_job, capsys, database, empty=False):
+	"""
+	The states of test_a_private_folder_holding_only_the_temporary_name_is_never_read_as_a_list() but [names_the_version]: a backup cut inside
+	its list's write (cut_in_its_lists_write()), the database then as database says, and the scan read: its private folder removed, and the
+	vault read as if no list showed there. With empty, the private folder holds nothing (the temporary name removed) before the scan.
+	"""
+	vault = r_job.job_vault
 	first = database == 'first_backup'
 	expected = cut_in_its_lists_write(r_job, first)
 	[private] = privates(r_job)
 	[written] = os.listdir(os.path.join(vault, private))
 	# a header and the first row (a first backup's list holds none)
 	assert len(list(rv.iter_change_list(os.path.join(vault, private, written)))) == (0 if first else 1)
+	if empty:
+		os.remove(os.path.join(vault, private, written))
+		assert os.listdir(os.path.join(vault, private)) == []
 	if not first:
 		v2 = os.path.basename(folder_of(r_job, 2))
 		assert os.readlink(os.path.join(vault, 'current_version')) == v2 and recorded_version_of(r_job) == v2
@@ -3491,6 +3504,26 @@ def test_a_private_folder_holding_only_the_temporary_name_is_never_read_as_a_lis
 	manifest.close()
 	assert committed is True
 	assert check_vault(vault, expected, set()) == []
+
+
+@pytest.mark.parametrize('database', ['names_the_version', 'names_the_newest_listed', 'removed', 'emptied', 'first_backup'])
+def test_an_empty_private_folder_of_the_write_is_read_as_no_list_and_removed_by_the_scan(r_job, root_records, capsys, database):
+	# pin: [each] passes on a107c6b too: no look takes an empty folder for a list, so it reads as the folder of the pin above holding only the
+	# temporary name, or as none. do_backup() makes the change list's private folder before the copies' flush (chief's decision of 2026-12-16,
+	# 2026-12-16), so a kill or a power cut before the list's write (the flush, the pool check, the file of inner mount points) leaves it
+	# empty, and no scan state is added for it: the same cut states and the same outcomes as that pin, with the folder emptied before the
+	# scan: [names_the_version] T-A, naming no private list, nothing changed; [names_the_newest_listed], [removed], [emptied] the folder
+	# removed by the scan, with its line, and the tree rolled forward, exact; [first_backup] V0 removed, the folder too, and V0 backed up again
+	vault = r_job.job_vault
+	if database == 'names_the_version':
+		_, name = cut_third_batch(r_job)
+		[private] = privates(r_job)
+		os.remove(os.path.join(vault, private, name))
+		rv.VAULTS_WITH_VERSIONS.clear()
+		refused_once_over_its_open(r_job, not_at_its_name(vault, os.path.basename(folder_of(r_job, 3)), name, False))
+		assert os.listdir(os.path.join(vault, private)) == []
+		return
+	read_after_a_cut_in_its_lists_write(r_job, capsys, database, empty=True)
 
 
 def pool_v2_over_an_emptied_database(job, fake_pool, disks=('a', 'b')):

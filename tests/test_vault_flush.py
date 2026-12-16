@@ -588,6 +588,104 @@ def test_a_change_list_has_its_name_only_once_whole(job, root_records, monkeypat
 	assert len(given) >= len(created) and read == given
 
 
+def test_the_change_lists_private_folder_is_made_before_the_copies_flush(job, root_records, monkeypatch):
+	# FAILS on a107c6b: the private folder is made inside prepare_change_list(), after the copies' flush, so the temporary name's fsync is the
+	# first checkpoint to cover the folder's creation (f2fs: a one-file batch off a pool makes 4 checkpoints, where the folder made before the
+	# flush makes 3: the flush's own covers it, so that fsync makes none and the folder's flush after the rename makes the one the list needs;
+	# measured in the test VM, chief's decision of 2026-12-16). V0, then a batch creating b.txt, which places a copy (so the flush runs): a recorder on
+	# tempfile.mkdtemp for a folder of WHOLE_LIST_FOLDER_PREFIX, on flush_copies(), on fsync_path() (the temporary name's, then a folder's) and
+	# on os.rename() into a private folder, each asserted reached once: the folder made first, then the flush, the temporary name's fsync, the
+	# rename to the list's name, and the folder's flush, all in that folder
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	seed_monitor(job, {'b.txt': 'b'})
+	steps, folders = [], []
+	real_mkdtemp, real_flush, real_fsync, real_rename = tempfile.mkdtemp, rv.flush_copies, rv.fsync_path, os.rename
+	def mkdtemp(*args, **kwargs):
+		path = real_mkdtemp(*args, **kwargs)
+		if os.path.basename(path).startswith(rv.WHOLE_LIST_FOLDER_PREFIX):
+			steps.append('made')
+			folders.append(path)
+		return path
+	def flush(*args, **kwargs):
+		steps.append('copies flushed')
+		return real_flush(*args, **kwargs)
+	def fsync(path, folder=False):
+		if os.path.basename(path) == rv.CHANGE_LIST_TEMP_NAME:
+			steps.append('temporary name synced')
+		elif folder and os.path.basename(path).startswith(rv.WHOLE_LIST_FOLDER_PREFIX):
+			steps.append('folder flushed')
+			folders.append(path)
+		return real_fsync(path, folder)
+	def rename(source, dest, *args, **kwargs):
+		if os.path.basename(os.path.dirname(os.fspath(dest))).startswith(rv.WHOLE_LIST_FOLDER_PREFIX):
+			steps.append('renamed')
+			folders.append(os.path.dirname(os.fspath(dest)))
+		return real_rename(source, dest, *args, **kwargs)
+	monkeypatch.setattr(rv.tempfile, 'mkdtemp', mkdtemp)
+	monkeypatch.setattr(rv, 'flush_copies', flush)
+	monkeypatch.setattr(rv, 'fsync_path', fsync)
+	monkeypatch.setattr(rv.os, 'rename', rename)
+	run_backup(job, OrderedDict([event_entry(job, 'b.txt', 'create')]))
+	assert steps == ['made', 'copies flushed', 'temporary name synced', 'renamed', 'folder flushed']
+	assert len(set(folders)) == 1
+
+
+@pytest.mark.parametrize('fails', ['the_flush', 'the_flush_with_an_error_of_its_own', 'the_pool_check', 'the_inner_mounts_file'])
+def test_a_step_that_fails_before_the_list_is_written_leaves_no_private_folder(job, root_records, monkeypatch, fails):
+	# FAILS without the handler's rmdir in do_backup() (the folder made before the copies' flush, chief's decision of 2026-12-16, then left empty by the
+	# failure; checked by taking the rmdir out); passes on a107c6b, which made the folder inside prepare_change_list() after these steps, so
+	# none was left: # pin: there. V0, then a batch creating b.txt (a copy is placed, so the flush runs) in which one step between the folder's
+	# making and the list's write fails (asserted reached): flush_copies() with a JobFailure, as a failed sync gives, or with an error that is
+	# no JobFailure (RuntimeError, which sync_vault_filesystems() documents), the first pool check (a PoolNotReady from a PoolGuard.require()
+	# once the flush ran), the file of inner mount points: do_backup() raises, no private folder is left, the database names V0, the only
+	# committed version; the next backup commits V1, exact
+	seed_monitor(job, {'a.txt': 'a'})
+	run_backup(job)
+	expected = {0: snapshot_tree(job.monitor)}
+	v0 = os.path.basename(committed_versions(job)[0])
+	seed_monitor(job, {'b.txt': 'b'})
+	expected[1] = snapshot_tree(job.monitor)
+	reached, flushed = [], []
+	real_flush, real_require, real_keep = rv.flush_copies, rv.PoolGuard.require, rv.keep_inner_mounts_file
+	def flush(*args, **kwargs):
+		if fails == 'the_flush':
+			reached.append(fails)
+			raise rv.JobFailure('a sync failed')
+		if fails == 'the_flush_with_an_error_of_its_own':
+			reached.append(fails)
+			raise RuntimeError('a sync failed')
+		real_flush(*args, **kwargs)
+		flushed.append(args)
+	def require(self):
+		# the first check the commit makes once the flush has returned
+		if flushed and fails == 'the_pool_check':
+			reached.append(fails)
+			raise rv.PoolNotReady('a disk of the pool is missing')
+		return real_require(self)
+	def keep(*args, **kwargs):
+		if fails == 'the_inner_mounts_file':
+			reached.append(fails)
+			raise rv.JobFailure('cannot write the file of inner mount points')
+		return real_keep(*args, **kwargs)
+	with monkeypatch.context() as failing:
+		failing.setattr(rv, 'flush_copies', flush)
+		failing.setattr(rv.PoolGuard, 'require', require)
+		failing.setattr(rv, 'keep_inner_mounts_file', keep)
+		with pytest.raises(RuntimeError if fails == 'the_flush_with_an_error_of_its_own' else rv.JobFailure):
+			run_backup(job, OrderedDict([event_entry(job, 'b.txt', 'create')]))
+	assert reached == [fails]
+	assert private_folders(job) == [] and [os.path.basename(path) for path in committed_versions(job)] == [v0]
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		assert manifest.recorded_version() == v0
+	finally:
+		manifest.close()
+	# a whole comparison, as the daemon's start makes, which rolls the cut batch's tree forward
+	run_backup(job)
+	assert check_vault(job.job_vault, expected, set()) == []
+
+
 def test_on_a_pool_the_private_folder_is_flushed_on_each_disk_holding_it(tmp_path, root_records, fake_pool, monkeypatch):
 	# FAILS on the base: no flush of the private folder. A first backup on a pool of a, b and c (fake_pool), each disk holding the job vault,
 	# the private folder made on a and c too (a stand-in on mkdtemp, asserted reached; mergerfs makes it on the disks its create policy picks):
