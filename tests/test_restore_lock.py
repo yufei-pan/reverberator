@@ -377,6 +377,31 @@ def test_a_batch_never_blocks_history(job, capsys):
 	assert _free('backup') and _free('restore')
 
 
+def test_a_batch_lets_go_of_the_restore_lock_before_the_backup_lock(job, monkeypatch):
+	# FAILS: 5af96ce closes the backup lock first. A restore waiting for the batch waits on the backup lock alone and takes the restore lock once it
+	# has it (command_restore_locks()), so it wakes at that close, finds the restore lock still held for the instant until the second close, waits
+	# again and says "Waiting for reverberator to finish a backup of job" a second time (seen in a parallel run of the whole suite). Here a stand-in
+	# of os.close, for the batch's two files only, looks at both locks right after each close: no moment may have the backup lock free and the
+	# restore lock held, which is the order of the closes (restore, then backup)
+	_state()
+	locks = rv.BackupLocks('job')
+	assert locks.take()
+	kinds = {fd: next(kind for kind in ('backup', 'restore') if os.fstat(fd).st_ino == os.stat(rv.job_lock_path('job', kind)).st_ino) for fd in locks.fds}
+	assert sorted(kinds.values()) == ['backup', 'restore']
+	after_each = []
+	real_close = os.close
+	def close(fd):
+		kind = kinds.pop(fd, None)
+		real_close(fd)
+		if kind is not None:
+			after_each.append((kind, _free('backup'), _free('restore')))
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(os, 'close', close)
+		locks.release()
+	assert after_each == [('restore', False, True), ('backup', True, True)]
+	assert locks.fds is None
+
+
 def test_a_stop_while_waiting_returns_at_once_and_saves_nothing(job, monkeypatch, tmp_path):
 	_three_versions(job)
 	lines = _logged_lines(monkeypatch)

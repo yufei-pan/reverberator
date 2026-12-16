@@ -1701,17 +1701,18 @@ def recorded_in(rel, number):
 
 
 def committed_unplaced(number):
-	return f"a backup was cut after it committed V{number}, whose change list is not in place: it does not show until the daemon's next scan places one, or says how"
+	return (f"the vault database names V{number}, whose change list is not in place (a backup cut after its commit, or a disk of the vault's pool, "
+		"out of its list, that holds it): it does not show until the daemon's next scan places one, or says how")
 
 
-def a_version_folder_with_no_change_list(job):
+def a_version_folder_with_no_change_list(job, above=1):
 	'''
-	An empty folder named as the next version, beside the kept ones, with no change list: the state every rule of the check needs (the tree a cut
-	hand-over or record leaves, or the folder of a commit whose list was not placed), made bare, so that a state which says nothing of a cut
-	by itself (a staging folder that cannot be read, a database that cannot be read) is looked at beside one. Round 0.56.1 reads staging and
-	the database only beside such a folder. Its path.
+	An empty folder, with no change list, numbered above (1: the next version) over the newest kept one, beside the kept ones: the state every
+	rule of the check needs (the tree a cut hand-over or record leaves, or the folder of a commit whose list was not placed), made bare, so
+	that a state which says nothing of a cut by itself (a staging folder that cannot be read, a database that cannot be read) is looked at
+	beside one. The check reads staging and the database only beside such a folder. Its path.
 	'''
-	path = os.path.join(job.job_vault, f'V{versions(job)[-1].number + 1}--{NEXT}')
+	path = os.path.join(job.job_vault, f'V{versions(job)[-1].number + above}--{NEXT}')
 	os.mkdir(path)
 	return path
 
@@ -1771,10 +1772,12 @@ def reads_counted(monkeypatch):
 			frame = frame.f_back
 		return False
 	for owner, name in ((os, 'listdir'), (os, 'scandir'), (sqlite3, 'connect')):
-		def counting(path='.', *args, real=getattr(owner, name), what=name, **kwargs):
+		def counting(*args, real=getattr(owner, name), what=name, **kwargs):
+			# the path is the first argument, given by position or by its keyword (listdir and scandir: path, connect: database)
+			path = args[0] if args else kwargs.get('database', kwargs.get('path', '.'))
 			shown_path = path if what == 'connect' else os.path.abspath(os.fsdecode(path)) if isinstance(path, (str, bytes, os.PathLike)) else path
 			reads.append((what, shown_path, inside_the_check()))
-			return real(path, *args, **kwargs)
+			return real(*args, **kwargs)
 		monkeypatch.setattr(owner, name, counting)
 	return reads
 
@@ -1784,8 +1787,12 @@ def checked(reads):
 	return [(what, path) for what, path, inside in reads if inside]
 
 
+BESIDE = '_beside_an_unrelated_version_folder_with_no_change_list'
+
+
 @pytest.mark.parametrize('case', ['skeleton_next_not_standing', 'stale_skeleton_beside_committed', 'swapped_out_link_folder_held',
-	'staging_absent', 'staging_empty', 'after_the_scan', 'named_version_folder_and_list_gone'])
+	'staging_absent', 'staging_empty', 'after_the_scan', 'named_version_folder_and_list_gone',
+	'skeleton_next_not_standing' + BESIDE, 'stale_skeleton_beside_committed' + BESIDE, 'named_version_folder_and_list_gone' + BESIDE])
 def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case):
 	# pin: no warning and exit 0 where nothing reads short, as on 0.56, which never warns of a cut. [skeleton_next_not_standing] a hand-over cut
 	# before its tree's rename: skel-V1 in staging, V1 whole, no V2 (the probe's pin). [stale_skeleton_beside_committed] skel-V1 beside the
@@ -1794,7 +1801,11 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 	# stands with no change list, so the check lists the job vault once and reads nothing else (a counter of os.listdir, os.scandir and
 	# sqlite3.connect, by whether cut_backup_problems() read it, which 0.56 lacks: none there). [after_the_scan] a hand-over cut past its tree's rename, then get_vault_info(), which renames the skeleton in.
 	# [named_version_folder_and_list_gone] the database names V2, whose folder and list were removed: the scan's refusal (T-B), no read short
-	# for a cut, rule (3) silent
+	# for a cut, rule (3) silent. The three that need no such folder are also run beside an unrelated one (an empty folder numbered two above the
+	# newest kept version, so it is neither a hand-over's next version nor the version the database names), which lets the check go on to staging and
+	# the database: each rule's own pass-over then holds the silence the gate would otherwise hold for it (rule (1) a skeleton whose next version does
+	# not stand or has its list, rule (3) a named version whose folder is gone)
+	case, beside, _ = case.partition(BESIDE)
 	cut_shape(job, ('d/x', 'x'))
 	staging = rv.staging_path(job.job_vault)
 	reads = None
@@ -1831,6 +1842,10 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 		shutil.rmtree(v2.path)
 		os.remove(v2.change_list)
 		assert recorded_version(job) == v2.name and versions(job)[-1].number == 1
+	if beside:
+		assert not rv.version_folders_without_list(os.listdir(job.job_vault))
+		a_version_folder_with_no_change_list(job, above=2)
+		assert len(rv.version_folders_without_list(os.listdir(job.job_vault))) == 1
 	rel = 'd/x' if case == 'swapped_out_link_folder_held' else 'a.txt'
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/{rel}')
 	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V')
@@ -1936,19 +1951,68 @@ def test_staging_that_cannot_be_listed_does_not_end_the_look(job, tmp_path, caps
 	assert err == cut_warning(job, f'{staging} cannot be read: Permission denied, so a backup cut part way cannot be told', committed_unplaced(2))
 
 
-def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_traceback(job, tmp_path, capsys, monkeypatch):
-	# FAILS: 38e520e reads e.sqlite_errorcode on any sqlite3.Error, which the module raises itself for some errors (a value that does not decode:
-	# "Could not decode to UTF-8 column ...") with no such attribute: history ends in an AttributeError. A stand-in of read_command_version()
-	# raises such an error beside a version folder with no change list: the warning says the database cannot be read, with no way out (it is no
-	# hot journal), exit 1
+@pytest.mark.parametrize('beside', ['a_version_folder_with_no_change_list', 'none'])
+def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_traceback(job, tmp_path, capsys, monkeypatch, beside):
+	# [a_version_folder_with_no_change_list] FAILS: 38e520e reads e.sqlite_errorcode on any sqlite3.Error, which the module raises itself for some
+	# errors (a value that does not decode: "Could not decode to UTF-8 column ...") with no such attribute: history ends in an AttributeError. A
+	# stand-in of read_command_version() raises such an error beside a version folder with no change list: the warning says the database cannot
+	# be read, with no way out (it is no hot journal), exit 1. [none] the same error with no such folder: the database is not read at all (the
+	# stand-in is never called, and the check reads the job vault's listing and nothing else), so no warning, exit 0, as 0.56
 	cut_shape(job)
-	a_version_folder_with_no_change_list(job)
+	if beside != 'none':
+		a_version_folder_with_no_change_list(job)
+	reads = reads_counted(monkeypatch)
 	error = sqlite3.OperationalError("Could not decode to UTF-8 column 'value' with text 'V2'")
 	assert not hasattr(error, 'sqlite_errorcode')
+	called = []
 	def read(job_vault):
+		called.append(job_vault)
 		raise error
 	monkeypatch.setattr(rv, 'read_command_version', read)
 	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
-	assert code == rv.EXIT_COMMAND_FAILED and out.split('\n')[1].startswith('V1 ')
-	assert err == cut_warning(job, f'{database} cannot be read: {error}, so a backup cut after its commit cannot be told')
+	assert out.split('\n')[1].startswith('V1 ')
+	if beside == 'none':
+		assert (code, err) == (0, '') and called == [] and checked(reads) == [('listdir', os.path.abspath(job.job_vault))]
+	else:
+		assert code == rv.EXIT_COMMAND_FAILED and called == [job.job_vault]
+		assert err == cut_warning(job, f'{database} cannot be read: {error}, so a backup cut after its commit cannot be told')
+
+
+def test_a_version_key_that_is_not_text_names_no_version(job, tmp_path, capsys):
+	# FAILS: 5af96ce returns a BLOB's bytes from read_command_version(), and is_version_folder_name() raises a TypeError on them: history ends in
+	# a traceback. The column is TEXT, so only a damaged or hand-made database holds one. The daemon's recorded_version() compares the value with
+	# folder names, which bytes never equal: it names no version, as here. Beside a version folder with no change list (the state in which the check
+	# reads the database), the version key a BLOB holding the name of that very folder (as text it would be rule (3)'s problem, the folder standing
+	# with no list): read_command_version() answers None, and history says nothing, exit 0, as for a key that is not there
+	cut_shape(job)
+	named = os.path.basename(a_version_folder_with_no_change_list(job))
+	assert rv.read_command_version(job.job_vault) == recorded_version(job) and named != recorded_version(job)
+	conn = sqlite3.connect(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None)
+	try:
+		conn.execute("UPDATE meta SET value = ? WHERE key = 'version'", (named.encode(),))
+		assert isinstance(conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()[0], bytes)
+	finally:
+		conn.close()
+	assert rv.read_command_version(job.job_vault) is None
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V1 ')
+
+
+def test_a_change_list_that_a_disk_out_of_the_pools_list_holds_is_told_with_both_causes(job, tmp_path, capsys):
+	# FAILS: 5af96ce says "a backup was cut after it committed V1 ...", though no backup was cut. The state a disk of the vault's pool, out of the
+	# pool's list since the daemon's first look, leaves (the approved entry "A disk already out of a pool's list when the daemon first looks is
+	# not seen", its first case), made off a pool by hand: the vault database, on a listed disk, names the newest version, V1; V1's folder shows
+	# from a listed disk; its change list, on the disk that is out, is not in the job vault's listing (moved out of it here). The scan refuses
+	# this with "list every disk of the pool", and the version shows once the disk is listed, so the text names both causes and what the scan
+	# does ("places one, or says how"), as it must wherever the state is met: exit 1, V0 alone shown
+	cut_shape(job)
+	v1 = versions(job)[-1]
+	hidden = tmp_path / 'the_disk_out_of_the_pools_list'
+	hidden.mkdir()
+	os.rename(v1.change_list, hidden / os.path.basename(v1.change_list))
+	assert [kept.number for kept in versions(job)] == [0] and recorded_version(job) == v1.name and os.path.isdir(v1.path)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert code == rv.EXIT_COMMAND_FAILED and out.split('\n')[1].startswith('V0 ')
+	assert err == cut_warning(job, committed_unplaced(1))
+	assert 'a backup cut after its commit' in err and "a disk of the vault's pool, out of its list, that holds it" in err and 'or says how' in err

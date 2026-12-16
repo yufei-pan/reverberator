@@ -1583,7 +1583,8 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys
 	# below the folder, taken out once looked at, and the scan runs apart from the next batch, so the batch around it does not read V0's
 	# folder given back as a change. 'record' where the look failed it (the link put back) and 'move' (the move's source recorded into V0 by
 	# hard links before the rename; reasoned): no warning, exit 0, every read whole (pin). Not 'prune', whose cut is deferred. After the next
-	# attempt's commit, for 'record' alone (the code below asks nothing of 'move' and 'prune' there): no warning, exit 0
+	# attempt's commit, for 'record' and 'move' (the code below asks nothing of 'prune' there): no warning, exit 0; for 'move', history and a
+	# restore from V0 of the same file at its old path, a pin written by reading, not run here (the VM session of Task 19 runs it)
 	from tests.test_history import cut_warning, recorded_in
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
@@ -1676,6 +1677,10 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys
 		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 		if at == 'record':
 			history, restored, _ = commands_read(job, capsys, changed, 1)
+			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
+		elif at == 'move':
+			# a pin: nothing was cut, and the commit made the move: V0 still holds the file at its old path, and no warning stands
+			history, restored, _ = commands_read(job, capsys, rel, 0)
 			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
 
 

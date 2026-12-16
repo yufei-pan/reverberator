@@ -1841,8 +1841,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (through mergerfs's control file, still mounted) once it has seen the pool's mount list that disk in this boot, and
   `history` and `restore` warn of such a disk of the job vault's pool (not of a monitored or an inner pool's) as the daemon's pool-disks.json holds it. A disk already out of the list at
   the daemon's first look after a reboot, or at its first start after the upgrade to 0.55.7, is in no record: the daemon
-  does not wait for it, and the commands do not warn of it: `history` exits 0 with nothing said of the disk, as does `restore` of a
-  folder from the newest version, and both read what the pool shows, so a file whose copies are on it is "never backed up":
+  does not wait for it, and the commands do not warn of it: `history` exits 0 with nothing said of the disk (except in the first case
+  below, from round 0.56.1), as does `restore` of a folder from the newest version, and both read what the pool shows, so a file whose copies are on it is "never backed up":
   `history` says so, and `restore` of that file, or of a folder no kept version shows, prints its "was never backed up" line and
   exits 2; from an older version, a folder's forward link into a copy on that disk reads as missing, that entry's FAILED line,
   and the restore exits 1 (the cases below; the exit codes are read from the code, not run). Meanwhile backups run on
@@ -1866,7 +1866,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   round 0.55.9's branch at 4d8af4b, the second at 0fe5baf):
   - The newest version's change list on it, with the vault database on it or on a listed disk: every attempt fails until
     the disk is listed again, so no version is made meanwhile, and `history` says every file was never backed up, a file
-    whose copies are on the listed disk too, with exit 0 and no warning. The runs did not log where the list sat; the
+    whose copies are on the listed disk too, with exit 0 and no warning where the vault database is on the disk that is out
+    too, or the version's folder does not show. From round 0.56.1, with the database on a listed disk and the version's
+    folder showing, `history` and `restore` warn that the vault database names that version, whose change list is not in
+    place (the text names a disk of the vault's pool out of its list as a cause, beside a backup cut after its commit), and
+    exit 1 (a restore of a path no version shows, 2, after the warning; read from the code, not run). The runs did not log where the list sat; the
     lines say it was not there. The first attempt can fail otherwise than the later ones: with the database on the
     listed disk it logged the open's FAILED line naming the journal. The VM test took the disk out of the
     list before it started the daemon (the interval was not logged), so the names of the pool that the kernel still cached
