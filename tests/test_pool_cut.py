@@ -991,7 +991,7 @@ class MixedBatchManifestLost(MixedBatch):
 	among it, and the rows rebuilt from the tree name a partial copy the cut left, which the comparison removes, as the monitored tree holds no
 	such name. Folder times are left out of the oracle's read, as test_every_kill_point_on_r() leaves them out over a lost manifest: no row
 	records the time to give back (the approved limitation "After a crash, a folder whose row holds no record can keep the backup's time").
-	Round 0.56.1 [Q106] (c), until its Task 3 replaces this: on a pool current_version is not read, and the empty file is a database naming
+	Round 0.56.1 [Q106] (c), until its Task 3 replaces this: on a pool current_version is not taken as a record, and the empty file is a database naming
 	no version, so nothing vouches for a version folder with no change list that a cut left (spec 1.1 step 3): each run whose cut leaves one
 	(a hand-over's skeleton, the batch's tree, its private list beside it or not; a first backup's V0 is no state of this batch) is refused
 	with T-C, which passes where the refused retry removed nothing the cut left at the job vault's top (refused_as_planned()); those runs are
@@ -1001,7 +1001,7 @@ class MixedBatchManifestLost(MixedBatch):
 	folder_times = False
 	# T-C's opening on a pool, after the folder's name and the job vault's
 	REFUSED = ("has no change list, and the vault database does not say it is a backup cut off (current_version, which a disk out of the pool's "
-		'list can show stale, is not read on a pool)')
+		'list can show stale, is not taken as a record on a pool)')
 
 	def planned(self, trace: list) -> list:
 		# each disk lies between the last flush and the kill: a kill before the first record has every disk put back before it, and one past the
@@ -1033,10 +1033,13 @@ class MixedBatchManifestLost(MixedBatch):
 		# [Q106] (c), until Task 3: T-C, counted, passes where the refused retry removed nothing the cut left
 		if outcome.error is None or self.REFUSED not in outcome.error:
 			return None
+		gone = sorted(self.left - self.at_the_top(job))
+		if gone:
+			return [f'the retry refused with T-C removed {gone}']
+		# counted only where nothing the cut left is gone: the sweep prints the count as "nothing the cut left removed"
 		with open(os.path.join(self.base, f'{self.name}-refused.txt'), 'a') as f:
 			f.write('1\n')
-		gone = sorted(self.left - self.at_the_top(job))
-		return [f'the retry refused with T-C removed {gone}'] if gone else []
+		return []
 
 
 def run_uncut(shape: Shape, work: str, cut_fault=None) -> tuple:

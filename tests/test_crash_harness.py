@@ -1136,10 +1136,17 @@ def test_a_forward_link_whose_tree_entry_is_gone_goes_in_a_roll_forward(tmp_path
 	assert view_truth.wrong_lists(job.job_vault) == []
 
 
-def test_a_refused_commit_is_finished_once_the_manifest_is_emptied(plain_r_vault):
+def test_a_refused_commit_is_finished_once_its_empty_list_is_made_not_once_the_manifest_is_emptied(plain_r_vault):
+	# FAILS: 37c00ee (Task 1's code, 0.56's orphan rule) takes V3's folder, which has no list, for a cut batch's tree over the emptied database and
+	# rolls it forward as it did (a retry that is not refused: the first assertion on refused.error, T-C (ii), fails there; reasoned, root-only).
+	# Round 0.56.1 (spec 1.1 steps 1 and 3): a commit cut after its database named V3 and its current_version swap, before its list's placement,
+	# the list then gone for good. 0.56's way out (the database moved aside and an empty file in its place, round 0.56's text) is refused by T-C
+	# (ii), as the link names V3: nothing changed but the database the open makes, so the version the vault holds is not rolled forward from
+	# the tree as it is now. The database as the cut left it is refused with T-A, whose step, an empty file at the list's own name (the name its
+	# rows give, which records V3's size), the retry finishes the job on: it commits, every version reads right and the lists are as counted.
 	vault = plain_r_vault
 	job, job_vault = vault.job, vault.job.job_vault
-	# the commit point passed, then a cut: the first swap of current_version
+	# the commit point passed, then a cut before the list's placement (the last point at which the database names V3 and no list is at its name)
 	uncut = cut_batch(vault)
 	restore(vault)
 	found = None
@@ -1158,17 +1165,38 @@ def test_a_refused_commit_is_finished_once_the_manifest_is_emptied(plain_r_vault
 	for name in os.listdir(job_vault):
 		if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX):
 			shutil.rmtree(os.path.join(job_vault, name))
-	refused = retried(vault)
-	assert refused.error is not None and f'move {rv.MANIFEST_FILE_NAME} in the job vault aside, keeping it, and make an empty file in its place' in refused.error
-	# what the refusal says to do (round 0.56: the database moved aside, keeping it, and an empty file in its place, not its removal, which a vault
-	# on a pool refuses), its journal left
+	from tests.test_r_scan import not_at_its_name, not_vouched, untouched
 	database = os.path.join(job_vault, rv.MANIFEST_FILE_NAME)
-	shutil.move(database, os.path.join(os.path.dirname(job_vault), 'kept database'))
+	kept = os.path.join(os.path.dirname(job_vault), 'kept database')
+	manifest = rv.VaultManifest(job_vault)
+	named = manifest.recorded_version()
+	tree = os.path.join(job_vault, named)
+	# the list's own name, as the commit gave it from its rows
+	list_path = rv.change_list_path(tree, *rv.tree_totals(manifest, tree))
+	manifest.close()
+	# 0.56's way out, which its text gave (the database moved aside, keeping it, and an empty file in its place, its journal left): T-C (ii)
+	# refuses it, nothing changed but the database the open makes
+	def but_the_database():
+		return {rel: seen for rel, seen in untouched(job_vault).items() if rel and not rel.startswith(rv.MANIFEST_FILE_NAME)}
+	shutil.move(database, kept)
 	open(database, 'x').close()
+	before = but_the_database()
+	refused = retried(vault)
+	assert refused.error is not None and not_vouched(job_vault, named, False, link_names_it=True) in refused.error, refused
+	assert but_the_database() == before
+	# the database as the cut left it: T-A, whose step is the empty file at the list's own name
+	os.remove(database)
+	shutil.move(kept, database)
+	refused = retried(vault)
+	assert refused.error is not None and not_at_its_name(job_vault, named, os.path.basename(list_path), False) in refused.error, refused
+	assert not os.path.lexists(list_path)
+	open(list_path, 'x').close()
 	again = retried(vault)
 	assert again.error is None and again.committed is True, again
 	assert wrong_after_retry(vault) == []
-	assert rv.vault_version_number(os.readlink(os.path.join(job_vault, 'current_version'))) == 3
+	# the next backup (the file the retry cannot copy still differs) made one more version, and current_version names the newest
+	numbers = [number for number in map(version_number, os.listdir(job_vault)) if number is not None]
+	assert 3 in numbers and rv.vault_version_number(os.readlink(os.path.join(job_vault, 'current_version'))) == max(numbers)
 
 
 @pytest.mark.parametrize('share', [3, 2], ids=['early', 'late'])
@@ -1178,6 +1206,9 @@ def test_a_lost_manifest_in_a_cut_batch_finishes_it(plain_r_vault, share):
 	job_vault = vault.job.job_vault
 	total = cut_batch(vault).steps
 	restore(vault)
+	# round 0.56.1: total // 3 and total // 2 lie in the batch's copy and hand-over steps (round 19's sweep of this batch ran 249 kill points),
+	# long before the commit's few last calls (the database's commit, then current_version's swap and the two list renames), so the link
+	# still names V2, which vouches for the tree: no T-C here (the kills past the swap are test_every_kill_point_on_r[manifest_lost]'s)
 	assert cut_batch(vault, total // share).killed
 	assert any(version_number(name) == 3 for name in os.listdir(job_vault))
 	os.remove(os.path.join(job_vault, rv.MANIFEST_FILE_NAME))

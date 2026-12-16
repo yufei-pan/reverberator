@@ -8860,8 +8860,9 @@ def change_list_record(rest:str):
 	return format_bytes(size_number + size_unit, to_int=True), format_bytes(inodes_number + inodes_unit, use_1024_bytes=False, to_int=True)
 
 # what read_job_vault() found in a job vault: versions, {number: VaultEntry} with the size and inodes its change list
-# records; change_lists, {number: that list's path}; orphans, the paths of the version folders without a change list that
-# may go; stale, the paths of the change lists whose version folder is not there and whose number no folder there
+# records; change_lists, {number: that list's path}; orphans, the paths of the version folders without a change list (one
+# goes, or is rolled forward, only where orphan_is_cut() says so, and the count rule refuses more than one); stale, the paths
+# of the change lists whose version folder is not there and whose number no folder there
 # carries, off a mergerfs pool (on one such a list is kept, listed nowhere: read_job_vault()); kept, the names of the
 # entries kept as they are, though they name no folder there (whose name cannot be read, or of a number a folder there
 # carries); unfinished, the private folders of change lists a crash cut off before place_change_list() renamed them into
@@ -8982,9 +8983,12 @@ def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'st
 	the newest, and current_version does not name the folder itself: a hand-over runs only after the attempt's comparison committed the newest
 	version's name, and the link is swapped only after a commit point, so over a database lost after the cut it still names the version before.
 	Where no version shows (newest None), it is a first backup's cut only where the vault has no current_version, which a first commit makes.
-	vouches: whether current_version is read as a record, False on a mergerfs pool, where a disk out of the pool's list can show it stale
+	vouches: whether current_version is taken as a record, False on a mergerfs pool, where a disk out of the pool's list can show it stale
 	[Q106] (c): there the database alone vouches for a tree or a skeleton, and nothing for a lone V0. Anything else is refused with T-C
 	(folder_not_vouched()), as a version whose list is lost and a backup cut off can look alike.
+	One state it finishes wrongly off a pool, which the spec names (What stays, with Q105; the sweep's third shape): a commit cut after its commit
+	point and before current_version's swap, the database then lost. The link still names the version before, which vouches, so the tree, a
+	committed version, is rolled forward as a cut batch's from the monitored tree as it is now (what changed there since reads wrong in it).
 
 	Examples:
 		>>> V2, V3 = 'V2--2021-01-02_00-00-00_-0800', 'V3--2021-01-03_00-00-00_-0800'
@@ -9008,17 +9012,19 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	variant, by the first that holds: (i) private (the paths of the lists of it in private folders, private_change_lists()) holds one: it is
 	moved to its name in the job vault (from this release on a list a private folder holds at its name is whole); several are each named, and
 	their folders moved out, keeping them, by the step of the variant below; (ii) link_names_it: current_version names it, so it was committed:
-	an empty file at its zero name (change_list_path() of 0 bytes and 0 inodes, the bare name: 0.56's 0_B-0_ino form reads alike) keeps it as
-	the version it is, reading as 0 until the next version's commit renames that list; (iii) skeleton (empty, or only links naming their own
-	place: nothing reads through it): moved out; (iv) otherwise: moved out unless the log proves its commit (the versions before short wherever
-	they led into it, where tree: versions show), else the empty file. Each step keeps the version's private lists (else the next scan's
-	removal of the private folders takes them). pool: job_vault is on a mergerfs pool, where every step is taken once every disk is listed,
-	and current_version is not read [Q106] (c), which the opening says.
+	an empty file at its zero name (change_list_path() of 0 bytes and 0 inodes, at its path in job_vault: 0.56's 0_B-0_ino form reads alike)
+	keeps it as the version it is, reading as 0 until the next version's commit renames that list to the size that commit measures; (iii)
+	skeleton (empty, or only links naming their own place: nothing reads through it): moved out; (iv) otherwise: moved out unless the log proves
+	its commit (the versions before short wherever they led into it, where tree: versions show), else the empty file. Each step keeps the
+	version's private lists (else the next scan's removal of the private folders takes them). pool: job_vault is on a mergerfs pool, where every
+	step is taken once every disk is listed, and current_version, which the scan reads there as everywhere, is not taken as a record
+	[Q106] (c), which the opening says.
 	'''
 	if pool:
-		# [Q106] (c): current_version vouches for nothing on a pool, so the opening does not say it was read
+		# [Q106] (c): current_version vouches for nothing on a pool (it is read, a failed read refuses, but its answer is not relied on), so the
+		# opening says it is not taken as a record
 		text = (f"{folder} in {job_vault} has no change list, and the vault database does not say it is a backup cut off (current_version, which a disk "
-			"out of the pool's list can show stale, is not read on a pool)")
+			"out of the pool's list can show stale, is not taken as a record on a pool)")
 	else:
 		text = f'{folder} in {job_vault} has no change list, and neither the vault database nor current_version says it is a backup cut off'
 	first = 'list every disk of the pool; if it is still refused with every disk listed, ' if pool else ''
@@ -9028,12 +9034,12 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 		folders = list(dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in private))
 		text += f'; private folders hold {len(private)} lists of it, {", ".join(private)}, and which is its own cannot be told'
 		first += f'move {", ".join(folders)} out of the job vault, keeping {"them" if len(folders) > 1 else "it"}; then '
-	zero = change_list_path(folder, 0, 0)
+	zero = change_list_path(os.path.join(job_vault, folder), 0, 0)
 	if link_names_it:
 		text += ', but current_version names it, so it was committed and its change list is lost.'
 		step = f'make an empty file {zero}, which keeps it as the version it is, and the job goes on (history then shows of {folder} only what the version folders tell)'
 	elif skeleton:
-		text += '; it holds nothing a version needs, as a backup cut before its hand-over leaves it.'
+		text += '; it holds nothing a version needs, as a backup cut off before it began leaves it.'
 		step = 'move it out of the job vault, keeping it, and the job goes on'
 	else:
 		# the log line comes after the placement, so a commit cut after its commit point logs none: the move-out is the step where both
@@ -10219,7 +10225,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	there may be (the count rule, refused_orphans(): at the one after the newest version, or a lone V0), it is a backup cut off only where
 	the records say so (orphan_is_cut(), spec section 1.1 step 3; round 0.56.1): the manifest or, off a pool, current_version names the newest
 	version, and current_version does not name the orphan; a lone V0 only where the vault has no current_version (off a pool; on one [Q106]
-	(c) the link is not read, so nothing vouches for a lone V0 there). Then a skeleton, empty or holding only links that name their own place
+	(c) the link is read, as everywhere, but not taken as a record, so nothing vouches for a lone V0 there). Then a skeleton, empty or holding only links that name their own place
 	(is_skeleton()), and a lone V0, go, the skeleton with the previous version's folders given their times back first, so a cut between
 	the two repeats it; any other is the tree, kept, made ready for its roll-forward (prepare_roll_forward()) and returned in VaultInfo.tree
 	for the next attempt. An orphan no record vouches for is refused with T-C (folder_not_vouched()), before anything is removed, its step
@@ -10441,7 +10447,8 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	before the scan's removals has deleted nothing; a later one (read_job_vault_r()) has deleted at most what goes by its name alone (the unfinished
 	change-list folders and inner mount points' temps, and staging's garbage), the one incomplete version it found (a skeleton, or a lone V0
 	that is a first backup's cut: it goes after those and before the stale lists, and one that fails, or a disk that leaves right after it,
-	raises after it), and, off a pool, the stale change lists; and where a cut batch's tree shows (the one orphan at the number after the newest
+	raises after it), and, off a pool, the stale change lists, and, off a pool, where no version and no folder with no list shows (a vault started over), current_version,
+	which goes first, and then the version the database names (forgotten), a raise between the two having removed the link alone; and where a cut batch's tree shows (the one orphan at the number after the newest
 	version, if it is no skeleton, the records vouching for it), that tree is rolled forward, in part (prepare_roll_forward(): links put back or removed, mixed names removed, and what the batch
 	made in the tree replaced by version n's entries), before a flush or a guard check of the roll-forward, or an OSError, a sqlite3 error or a VersionLookError of one of
 	its steps (read_job_vault_r() wraps them: 'cannot make the tree ... ready for its roll-forward'), can raise: its own steps, which the next scan goes on with. The caller's job then fails its attempt, with its FAILED marker: no backup prunes or writes on a partial view. A disk of the vault's mergerfs pool missing or read-only

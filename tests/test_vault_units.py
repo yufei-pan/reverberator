@@ -1404,7 +1404,7 @@ def lose_the_manifest_on_a_pool(job):
 
 def refused_on_a_pool_until_task_3(job):
 	'''
-	[Q106] (c), round 0.56.1 until its Task 3: on a pool current_version is not read, and the database a lost one leaves (the empty file) names no
+	[Q106] (c), round 0.56.1 until its Task 3: on a pool current_version is not taken as a record, and the database a lost one leaves (the empty file) names no
 	version, so nothing vouches for the cut batch's tree after the newest version: the scan refuses it with T-C (spec 1.1 step 3), the tree and
 	staging as they were. Task 3's per-disk read of current_version, which names the version before the tree, brings the roll-forward back.
 	'''
@@ -1414,7 +1414,7 @@ def refused_on_a_pool_until_task_3(job):
 	with pytest.raises(rv.VaultScanError) as refused:
 		rv.get_vault_info(job.job_vault)
 	assert refused.value.reason.startswith(f"{os.path.basename(tree)} in {job.job_vault} has no change list, and the vault database does not say it is a "
-		"backup cut off (current_version, which a disk out of the pool's list can show stale, is not read on a pool)"), refused.value.reason
+		"backup cut off (current_version, which a disk out of the pool's list can show stale, is not taken as a record on a pool)"), refused.value.reason
 	assert os.path.isdir(tree) and sorted(os.listdir(staging)) == staged
 
 

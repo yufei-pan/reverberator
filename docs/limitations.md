@@ -744,13 +744,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   damaged it, until the file changes again; its UNREADABLE line ends "keeping the copy a cut backup made of it, which
   may be damaged". Run on a stand-in pool. Off a pool the start goes on over a lost database where `current_version`
   names the version before the cut tree, as the cut left it (from round 0.56.1; with `current_version` removed too, or naming
-  anything else, the tree is refused, nothing changed, with `<version> in <job vault> has no change list, and neither the vault
+  anything else, the tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault
   database nor current_version says it is a backup cut off ...` and a step that keeps it), and there removes such a copy whatever
   the database, and the file is left out of the version with its line. From the release after 0.55.9 on, a vault on a pool whose database is lost is
   first refused with nothing written, as a disk out of the pool's list can hide the database: where a version's change
   list shows, with `no vault database on a pool: ...`, and once every disk is listed, an empty file made at the database's
-  path, as the line says (a file there that is no database moved aside first, keeping it), lets the start go on over the lost
-  database as above (run on a stand-in pool); where no version's list shows (what a first backup's cut leaves before its list was
+  path, as the line says (a file there that is no database moved aside first, keeping it), lets the start read the vault over a
+  database that names no version, which 0.56 went on over, rolling the cut tree forward (run on a stand-in pool); from round 0.56.1
+  a version folder with no change list at the number after the newest is refused instead, with `<version> in <job vault> has no
+  change list, and the vault database does not say it is a backup cut off (current_version, which a disk out of the pool's list
+  can show stale, is not taken as a record on a pool) ...` and a step that keeps it, as on a pool no record vouches for it as a
+  cut (read from the code, run in the container on the tests' fake pool), and the start goes on where no such folder shows; where no version's list shows (what a first backup's cut leaves before its list was
   placed), with `no change list: ...`, whose way out is to move the version folders out of the job vault, keeping them, and
   to restart reverberator if it has been running since it last listed them, and the start then backs up a new V0 (run on a
   stand-in pool).
@@ -760,8 +764,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a vault goes back on a pool.
 - **Approved:** 2026-11-06, "Accept (Recommended)"; widened to the cut copy kept over a lost database on a pool:
   chief's decision, 2026-11-15, on the user's words "Support pools with a limitation" (2026-11-04). The off-pool sentence
-  corrected to round 0.56.1's code (the start goes on only where `current_version` names the version before the cut tree):
-  chief's decision, 2026-12-15 (spec Call 13), reversed by "show me the three corrected limitation entries before they merge".
+  and the pool clause (T-C where 0.56 rolled the tree forward, Q106 (c)) corrected to round 0.56.1's code (off a pool the start goes
+  on only where `current_version` names the version before the cut tree): chief's decision, 2026-12-15 (spec Call 13 and the
+  Q106 decisions), reversed by "show me the three corrected limitation entries before they merge".
 
 ### A monitored tree on a pool: a clone's folder time comes with no event
 
@@ -1885,7 +1890,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     committed, run: a file deleted since lost, one changed again since read wrong, and two lists for that version once the disk
     is listed again; from round 0.56.1 the scan refuses that folder, nothing changed, with `<version> in <job vault> has no
     change list, and the vault database does not say it is a backup cut off (current_version, which a disk out of the pool's
-    list can show stale, is not read on a pool) ...` and a step that keeps it, the empty file's way out leading there too, as no
+    list can show stale, is not taken as a record on a pool) ...` and a step that keeps it, the empty file's way out leading there too, as no
     record on a pool vouches for that folder as a cut: read from the code, run in the container on the tests' fake pool). Where the database shows
     on a listed disk and records a version, but no version folder shows (the disk out holds every version folder and list), the
     scan refuses the vault too, with `no version folder on a pool: the vault database of <job vault> records <version> as
