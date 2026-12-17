@@ -3393,10 +3393,10 @@ def test_a_list_in_a_private_folder_of_0_56s_prefix_counts_in_t_c_only_where_cur
 	# it was committed and its change list is lost'), the list not named, which the person's step then loses (the next scan's removal takes the
 	# private folder with the version's whole rows). 0.56 wrote a list at its own name in its private folder, so a folder it left from a kill
 	# inside that write (0.56's prefix alone, with no mark) can hold part of a list there: such a list is named by T-C only where current_version
-	# names the folder, as the link is swapped only after the commit point, which every release flushed its list before (but for 0.56 rolling the
-	# folder forward with the link already naming it and cut inside that list's write: part of one, a known limitation, Q108 (a)); anywhere else
-	# the folder reads by (iii) or (iv) as if no list showed (spec 1.1, T-C (i); the main session's call of 2026-12-15, with ruling T4-1 of
-	# 2026-12-16).
+	# names the folder, as the commit's own swap of the link comes after its commit point, which every release flushed its list before (but for
+	# 0.56 or an older release rolling the folder forward with the link already naming it and cut inside that list's write: part of one, a
+	# known limitation, Q108 (a)); anywhere else the folder reads by (iii) or (iv) as if no list showed (spec 1.1, T-C (i); the main session's
+	# call of 2026-12-15, with ruling T4-1 of 2026-12-16).
 	# V3's commit cut at place_change_list(), its private folder renamed to a name 0.56's mkdtemp() could give, the database emptied:
 	# [names_it] current_version names V3: T-C (i) names the list; the step then places it, and V3 reads with its rows. [removed] no link: T-C
 	# (iv) with its versions-before clause, the list not named; nothing changed, the list left where it is

@@ -9250,10 +9250,10 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	vault database nor current_version vouches for as a backup cut off (orphan_is_cut()): a version whose list is lost and a backup cut off look
 	alike there, so the scan removes and rolls forward nothing, and the step keeps the folder under every reading the records leave open. Its
 	variant, by the first that holds: (i) private (the paths of the lists of it in private folders: those of the write's mark, whose list at
-	its name is whole and on the disk, and, only where link_names_it, those of 0.56's prefix too, as the link is swapped after the commit
-	point, which every release flushed its list before, but for 0.56 rolling the folder forward with the link already naming it and cut
-	inside that list's write, which leaves part of one, a known limitation [Q108] (a); private_change_lists(whole=not link_names_it)
-	[Q105]) holds one: it is moved
+	its name is whole and on the disk, and, only where link_names_it, those of 0.56's prefix too, as the commit's own swap of the link comes
+	after its commit point, which every release flushed its list before, but for 0.56 or an older release rolling the folder forward with
+	the link already naming it and cut inside that list's write, which leaves part of one, a known limitation [Q108] (a);
+	private_change_lists(whole=not link_names_it) [Q105]) holds one: it is moved
 	to its name in the job vault (a list in a folder of 0.56's prefix, which may be part of one, is not named where current_version does
 	not name the folder, and it then reads by (iii) or (iv) as if no list showed); several are each named, and their folders moved out,
 	keeping them, by the step of the variant below (whose opening, "its change list is lost" where no list shows, says "is not at its name"
@@ -9328,10 +9328,10 @@ def private_change_lists(unfinished:list, folder_name:str, whole:bool = False) -
 	prefix holds at its name may be part of one (a kill inside 0.56's write), and counts for none; where a record names the version (the
 	database for T-A and T-B, current_version for T-C), a list of either kind is whole, as 0.56 too flushed it before its commit point
 	(its write leaves one case: a 0-byte list, where its header write failed, which 0.56 committed with no rows: docs/deps.md's tsvz entry),
-	but for current_version where 0.56 rolled the folder forward with the link already naming it and was cut inside that list's write,
-	which leaves part of one, a known limitation [Q108] (a): the link tells that a commit of the folder passed its commit point, not that
-	this list is that commit's. One listing a folder: a folder gone passes; any other failed look raises its OSError, as it is no evidence
-	of an absence.
+	but for current_version where 0.56 or an older release rolled the folder forward with the link already naming it and was cut inside that
+	list's write, which leaves part of one, a known limitation [Q108] (a): the link tells that a commit of the folder passed its commit
+	point, not that this list is that commit's. One listing a folder: a folder gone passes; any other failed look raises its OSError, as it
+	is no evidence of an absence.
 	'''
 	found = []
 	for path in unfinished:
@@ -10751,9 +10751,10 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		if not cut:
 			try:
 				# [Q105] T-C names a list of the write's marked folders, and a list of a folder of 0.56's prefix alone (which may hold part of one,
-				# a kill inside its write) only where current_version names the folder: the link is swapped only after the commit point, which every
-				# release flushed its list before, the evidence T-A and T-B take through the database; but where 0.56 rolled the folder forward
-				# with the link already naming it and was cut inside that list's write, the list named is part of one: a known limitation [Q108] (a)
+				# a kill inside its write) only where current_version names the folder: the commit's own swap of the link comes after its commit
+				# point, which every release flushed its list before, the evidence T-A and T-B take through the database; but where 0.56 or an
+				# older release rolled the folder forward with the link already naming it and was cut inside that list's write, the list named is
+				# part of one: a known limitation [Q108] (a)
 				private = private_change_lists(listing.unfinished, orphan_name, whole=link != orphan_name)
 			except OSError as e:
 				raise VaultScanError(f'cannot read a private folder of {job_vault}, nothing in the vault is removed: {e}')
