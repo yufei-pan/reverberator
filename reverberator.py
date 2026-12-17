@@ -13296,10 +13296,12 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	(once per backup, with reported). So is a copied symlink whose text the vault's filesystem reads back otherwise (spec section 3, LINK_READ_BACK):
 	a copy that succeeded of a source that was a link (its PendingCopy's link) has the source's text read (one readlink), and where that
 	holds a backslash the copy's (one more); where the copy reads back as the source's text with each backslash a slash, as ntfs3 gives it
-	back, its partial link is removed and it is left out as above. Any other difference, a source gone or no longer a link, or a copy that is
-	no link (EINVAL), is a source changed since its copy, placed as now; its event backs it up at the next batch. A look at the version that
-	fails otherwise than as an absence (the copy's readlink too) raises VersionLookError at once (spec 7), the copies not reached discarded as
-	below. writer is the version's TreeWriter, by default one on version_path.
+	back, its partial link is removed and it is left out as above. Any other difference, a source gone (ENOENT, ENOTDIR) or no longer a link
+	(EINVAL), or a copy that is no link (EINVAL), is a source changed since its copy, placed as now; its event backs it up at the next batch.
+	A look that fails otherwise raises at once, the copies not reached discarded as below: a source's readlink (EIO, EACCES) a JobFailure,
+	the next attempt copying the link again; a look at the version that fails otherwise than as an absence VersionLookError (spec 7), and the
+	copy's readlink is one that fails for any error but EINVAL, an absence too (cp has just made the partial link, so it is there). writer is
+	the version's TreeWriter, by default one on version_path.
 	'''
 	if writer is None:
 		writer = TreeWriter(version_path)
@@ -13336,9 +13338,13 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				if copy.link:
 					try:
 						text = os.readlink(copy.source_path)
-					except OSError:
-						# the source changed since its copy (gone, or no longer a link): the copy is placed as now, its event the next batch's
-						pass
+					except OSError as e:
+						# gone (ENOENT, ENOTDIR) or no longer a link (EINVAL): the source changed since its copy, which is placed as now, its event
+						# the next batch's. any other error (EIO, EACCES) is a look that failed, no answer: it fails the attempt, as the copy's own
+						# failed readlink below does, and the next attempt copies the link again, so a source that stays unreadable fails its copy,
+						# which says what it is
+						if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL):
+							raise JobFailure(f'reading the text of {copy.source_path} to read its copy back failed: {e}; the next attempt goes on with it') from e
 				if text is not None and '\\' in text:
 					try:
 						back = os.readlink(copy.temp_path)

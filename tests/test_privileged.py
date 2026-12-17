@@ -774,8 +774,9 @@ def test_a_backslash_name_on_a_real_pool_with_an_ntfs3_disk_is_left_out_naming_i
 
 @pytest.mark.parametrize('windows', ['windows_names', 'no_option'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
-def test_a_link_whose_text_holds_a_backslash_on_real_ntfs(tmp_path, capsys, driver, windows):
-	# FAILS: [ntfs3-*] 0.56 keeps l reading x/y and makes a version at each full comparison (V-R1, measured).
+def test_a_link_whose_text_holds_a_backslash_on_real_ntfs(tmp_path, capsys, monkeypatch, driver, windows):
+	# FAILS: [ntfs3-*] 0.56 keeps l reading x/y (V-R1, measured), and so makes a version at each full comparison (reasoned from the row the
+	# slashed text gives, not run).
 	# pin: [ntfs-3g-*] passes on 0.56: ntfs-3g keeps a link's text with and without windows_names (V-R1).
 	# Round 0.56.1, spec section 3, the link read-back [Q102 (a)]. A 64 MiB NTFS image made by mkfs.ntfs, mounted through driver with
 	# windows_names or with no option as the vault (ntfs-3g on a loop device, so the table names its mount fuseblk: the premise, printed and
@@ -783,7 +784,11 @@ def test_a_link_whose_text_holds_a_backslash_on_real_ntfs(tmp_path, capsys, driv
 	# left out with LINK_READ_BACK_LINE, and a full comparison then makes no version (the drop-out probe reads its probe link back), l's line
 	# again; on ntfs-3g V0's l reads x\y, no line (no full comparison asserted there: without -o permissions it makes a version by Q97 (a)'s
 	# limitation, "On ntfs-3g mounted without permissions, a mode or an owner is not kept"). Every [ERROR] line of a step is a NOT BACKED UP
-	# line. Each step prints a Q60 line
+	# line. Each step prints a Q60 line. The full comparisons run at margin 0 (full_comparison()), as its neighbours' do (Task 11b's review, opus
+	# finding 1): at the default margin of 10 s the vault's copy of ok, made milliseconds before the matched time, is compared for its extended
+	# attributes, and ntfs3's own ($LXUID, $LXGID, $LXMOD) make a version, the deferred entry "On a vault on ntfs3, the driver's own attributes make
+	# versions that change nothing", item (3)
+	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	mkfs, fstype, size_mib, default = E1_PROBE_FILESYSTEMS[driver]
 	label = f'{driver} {windows}, a link whose text holds a backslash'
 	lacking = q60_lacking(driver)

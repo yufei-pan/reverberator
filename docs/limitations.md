@@ -884,11 +884,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     filesystem can't hold is left out" says; its restore is in this entry, above.
   - A symlink whose text the vault's filesystem reads back otherwise (round 0.56.1): the copy of a symlink whose text holds a
     backslash is read back, on any vault (one readlink of the source for each link copied, one more of the copy where its text
-    holds a backslash), and one whose copy reads back with each backslash a slash, as ntfs3 gives it back whatever its options
-    (V-R1, the test VM, 2026-12-15: `a\b`, `../V1--x/a\b` and `x\\y\z` read back `a/b`, `../V1--x/a/b` and `x//y/z`, with and
-    without `windows_names`; ntfs-3g kept each text), is left out with `reverberator job <name> NOT BACKED UP: <path>: a symlink
+    holds a backslash), and one whose copy reads back with each backslash a slash, as ntfs3 gives it back (V-R1, the test VM,
+    2026-12-15, with and without `windows_names`, the two measured: `a\b`, `../V1--x/a\b` and `x\\y\z` read back `a/b`,
+    `../V1--x/a/b` and `x//y/z`; ntfs-3g kept each text), is left out with `reverberator job <name> NOT BACKED UP: <path>: a symlink
     whose text the vault's filesystem reads back otherwise (a backslash as a slash); left out of this version`, its partial
-    link removed. The read-back is exact on any filesystem, so ntfs3 counts whatever its options and no type is listed. A link
+    link removed. The read-back is exact on any filesystem, so every ntfs3 mount counts (the two option cases measured) and no
+    type is listed. A link
     0.56 backed up drops out of the next version that compares it, the versions before keeping the slashed copy, which a
     restore gives back slashed. Off a mergerfs pool the check's probe link in staging is read back too, so a batch or full
     comparison that meets only such links makes no version; on a pool such a link makes a version that changes nothing at each
@@ -909,9 +910,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   2026-11-09 for a symlink the vault cannot hold (chief's decision, 2026-12-09); widened: the user's answer, 2026-12-15 (Q102
   (a), "Leave them out, with the line (Recommended)"), whose text was "On an ntfs3 vault every new name holding a backslash is
   left out with its NOT BACKED UP line (for a folder, everything below it). 0.56 backed these up. A version then always reads
-  as it was backed up."; the option speaks of names alone, and the question's sentence on links, which this widening rests on
-  (every option of Q102 kept the read-back, so the answer covers it), was "The same on any vault for a symlink whose text holds
-  a backslash and reads back changed."
+  as it was backed up."; the option's text speaks of names alone, and the read-back of a link's text follows from its last
+  sentence, "A version then always reads as it was backed up": a link whose text the vault stores and gives back otherwise
+  (ntfs3: a slash for a backslash) is a version that does not read as it was backed up (round 0.56.1's spec, §3, reads it so).
   The main session's calls in the body above (a restore's) and the rest of round 0.55.9's clauses: chief's decision,
   2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
 
@@ -2597,8 +2598,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** on a mergerfs pool with an ntfs3 disk at the job vault's place, where the vault keeps an entry
-  for the version before by a hard link (`keep_entry()`, at a hand-over's record, an unfold or a hard-linked tree;
-  `put_back_recorded()`, at the scan's put-back after a cut) and the hard link is refused with one of `NO_HARD_LINK_ERRNOS`
+  for the version before by a hard link (`keep_entry()`, reached from `TreeWriter.record(keep=True)`, which `copy()`,
+  `link_kept()` and `hl_record()` call, and from `unfold()` and `hard_link_tree()`; `put_back_recorded()`, at the scan's
+  put-back after a cut) and the hard link is refused with one of `NO_HARD_LINK_ERRNOS`
   (on a pool EXDEV, the pool's link policy answering it), `link_or_copy()` copies the entry with `cp -af` and reads nothing
   back, so a symlink whose text holds a backslash, copied so onto the ntfs3 disk, reads back slashed in that older version,
   with no line (reasoned from the code, not run). The conditions: a pool with an ntfs3 disk at the vault's place, the link
