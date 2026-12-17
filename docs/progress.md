@@ -433,6 +433,20 @@ swap, peak 300 MB (not an idle reading, and not like for like with 0.55.6's, who
 committed at 13:08:31), it was resident 114 MB, none in swap, peak 178.5 MB (not an idle reading either). Behind it: the
 user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13).
 
+**P24. The f2fs report: a checkpoint inside `symlink(2)` keeps a link with no target.** Source: Q7 (Closed), the report drafted
+2026-11-06 and revised 2026-11-12 with its reproducer, in the git-ignored `.superpowers/f2fs-symlink-report/` of the main checkout.
+Behind it, the user's words of 2026-12-17 (about 13:18 PST, through chief, on this report and another together): "you can mail them.
+for the kernel list, make sure we conform with their rule." The rule: Linux master's `Documentation/process/coding-assistants.rst`
+(its "Procedure for finding and fixing bugs", nine steps) and `generated-content.rst`, with the process documents they name, read
+whole: a reproducer; a fix written, built with no new warning, passing checkpatch and verified with the reproducer; committed with a
+Fixes tag and no Signed-off-by of the assistant's; the recipients from `scripts/get_maintainer.pl`; whatever could not be done said
+plainly; `threat-model.rst` read to say whether it is a vulnerability or a regular bug; the tool's part said openly; and the
+assistant never sends anything itself. State: started 2026-12-17. Next: the fix built and run with the reproducer on Linux master
+(7.4-rc7 still writes the link's target after `f2fs_unlock_op()` in `f2fs_symlink()`, chief's reading); back in the report folder: the
+final text, the patch (or plainly why not), the reproducer, the recipients and each of the nine steps, met or not; then one line to
+chief, who reads it whole and takes it to the user, who reviews it and sends it from their own mail client (neither chief nor this
+session sends it).
+
 ## Questions waiting for the user
 
 Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
@@ -461,9 +475,6 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   small). (b) Do not post it. Waits on it: nothing in the code; the entry's "Revisit when" names an ntfs-3g release that reads such a time
   back floored. Chief, 2026-12-17: once that run has filled the placeholder and the steps ran as written, one line to chief, who then
   reads the draft and takes that exact text to the user.
-- **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
-  drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
-  yet, keep it open".
 
 ## Candidates, never agreed
 
@@ -494,6 +505,10 @@ Kept so they are not lost; none is planned until the user picks it.
 
 ## Closed
 
+- Q7, the upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target), held since the user's
+  "Not yet, keep it open" of 2026-11-14: the user's words of Thu 2026-12-17 about 13:18 PST (through chief, on this report and another
+  together): "you can mail them. for the kernel list, make sure we conform with their rule." It became row P24; the user sends it
+  themselves.
 - Q113 and Q114 (the round after 0.56.1; the design check of the recovery path's flushes, Ruling F-SB, its report the git-ignored
   `.superpowers/after-0561/design-check-report.md` of the worktree `.worktrees/r0561`; the questions' full text is in this file at
   a9722f6): both (a). The user's answer, Thu 2026-12-17 13:11 PST (through chief, after chief read the check's report; a tap on the
