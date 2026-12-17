@@ -788,7 +788,7 @@ def test_a_link_whose_text_holds_a_backslash_on_real_ntfs(tmp_path, capsys, monk
 	# left out with LINK_READ_BACK_LINE, and a full comparison then makes no version (the drop-out probe reads its probe link back), l's line
 	# again; on ntfs-3g V0's l reads x\y, no line (no full comparison asserted there: without -o permissions it makes a version by Q97 (a)'s
 	# limitation, "On ntfs-3g mounted without permissions, a mode or an owner is not kept"). Every [ERROR] line of a step is a NOT BACKED UP
-	# line. Each step prints a Q60 line. The full comparisons run at margin 0 (full_comparison()), as its neighbours' do (Task 11b's review, opus
+	# line. Each step prints a Q60 line. The full comparisons run at margin 0, which the monkeypatch below sets (full_comparison() records the matched time and sets none), as its neighbours' do (Task 11b's review, opus
 	# finding 1): at the default margin of 10 s the vault's copy of ok, made milliseconds before the matched time, is compared for its extended
 	# attributes, and ntfs3's own ($LXUID, $LXGID, $LXMOD) make a version, the deferred entry "On a vault on ntfs3, the driver's own attributes make
 	# versions that change nothing", item (3)
@@ -931,7 +931,7 @@ def t9_vault(tmp_path, label, name):
 
 
 def full_comparison(job, **options) -> list:
-	"""One full comparison, or a first version, at margin 0 (run_backup() with no entries, its matched time recorded): the committed versions."""
+	"""One full comparison, or a first version (run_backup() with no entries, its matched time recorded): the committed versions. The margin is the test's: each sets VERIFY_CTIME_MARGIN_SECONDS to 0 itself."""
 	return shown_failure(run_backup, job, matched_since=time.time_ns(), **options)
 
 

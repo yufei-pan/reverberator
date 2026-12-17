@@ -1304,8 +1304,8 @@ def wait_for_path(job:JobControl, flag:threading.Event, path:str, what:str, cloc
 	vault: path is the job's own folder in the vault (the job vault's wait, backuper()'s wait_for_vault()): each poll also waits while a
 	read-only disk of its mergerfs pool holds part of it (vault_disk_problem()'s vault), and asks that pool's create policy, where it may keep
 	paths its ignorepponrename, and then its action policies, with the mount table the poll looked at, and waits while the policy may keep
-	paths and ignorepponrename is not true, or while an action policy is not all or epall (vault_pool_keeps_paths(); the action policies from
-	round 0.56.1, spec §9). A missing or read-only disk's reason wins, as its fix comes first. A monitored path's wait asks none of them.
+	paths and ignorepponrename is not true, or while an action policy is not all or epall, or the action policies cannot be asked (a mergerfs
+	that answers no category.action: ENODATA) (vault_pool_keeps_paths(); the action policies from round 0.56.1, spec §9). A missing or read-only disk's reason wins, as its fix comes first. A monitored path's wait asks none of them.
 	inner: path is the mount point of a mergerfs pool inside the monitored tree (backuper()'s batch_inner_pools(), spec §13): the wait ends once
 	the disk check passes and flag is set, whatever is at path. A pool unmounted whose folder was then removed, or a file put in its place, is
 	retired, and the batch backs up what is there now, as for an inner disk (paused_inner_mounts()); a wait for a folder there would hold
@@ -1454,7 +1454,8 @@ Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signatur
 # The name for the Job, will store in folder with this name 	The path to monitor file changes 	The Path to store the version history vault 	The UUID > Label > Device Name for the monitoring path	The minimum amount of time the script will wait before backup. 	The maximum amount of time the script will wait after IO before backup.	From 0.55 always True: the first version is a complete copy, and False is read as True with one line at start	Do not backup file content upon attr change	How many max versions of the file to keep in vault 	Keep purging old versions until 1 left if vault size exceed this limit. Use comma (,) to seperate multiple rules. Stricter (smaller) limits take precedence	The UUID > Label > path for the vault file system	A gitignore style list of paths not to back up, matched relative to the monitored path	How often the whole tree is compared with the vault, as 1d, 12h, 30m or 45s (a plain number is seconds)
 # need to be unique for path distinction	Please use absolute path 	Please use absolute path	will auto record if not set, use string literal N/A if does not care about FS ( can be inefficient ) 	Will only backup upon X seconds of inactivity 	Will backup even if the content is still buzy after X seconds.	The first backup copies the whole monitoring path, so it can take long, or fail if backup space is small 	If true, file attr change will get synced to the most recent file backup 	set to 0 for infinity	Maybe inaccurate on CoW File systems. Use 0 for infinity, % numbers refer to disk usage %, use leading i to represent inodes	Will auto record if not set, use string literal N/A if does not care about FS	Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything	Blank or 0 for never. Catches writes no event reports, such as through mmap
 # Incomplete V* directories (no .modified_contents.nsv) are removed on startup only when they hold nothing but links to themselves.
-# Any other is the tree a cut backup was writing, and the job's next attempt finishes and commits it.
+# Any other is finished or removed only where the vault's own records say it is a cut backup's tree; else the job stops with a FAILED line that
+# says what to do about it (the README, "The vault scan never deletes on a guess").
 #_defaults_#		/var/reverbs/	auto	60	86400	True	True	0	5%,i5%	auto	
 '''
 
@@ -2065,7 +2066,7 @@ def fsync_target_folder(path:str, denied:list = None) -> None:
 	fsync a restore's target folder at path on the disks themselves, as 0.55.8's folder flush did: a restore's target is no job
 	vault and has no unit, so the pool's list is read alone, with no look at the pool and no record (on_vault_branches()). It also flushes
 	the private folder of a commit's change list on a pool, after the list's rename to its name there (prepare_change_list() [Q105]): the
-	commit's second pool check, after it, fails a disk that left meanwhile. On
+	commit's second pool check, after it, fails the attempt for a disk that left meanwhile. On
 	a mergerfs pool, whose fsyncdir is ENOSYS, that is the folder on each branch the pool lists holding it; a branch without it
 	is passed over, and the first other error is raised once every branch was tried. A branch list that cannot be read raises
 	its OSError. Off a pool it is fsync_path(path, folder=True). denied, a list, gets (the folder on a branch, error) for each
@@ -6335,10 +6336,11 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 	problem still synced each disk fsync_vault_folder() reached, and one it could not reach was unmounted, or lazily unmounted while in
 	use; (3) after an I/O error a flush again proves nothing, as Linux reports a writeback error once; (4) a write a power cut lost is
 	redone with no mark: the next commit finds the old set and writes the file again. A mark of a flush owed would be state kept for
-	this alone, and a flush at every commit would cost an f2fs checkpoint per backup. From round 0.56.1 on every commit flushes its change
-	list's private folder after this file's rename (prepare_change_list() [Q105]: on f2fs a checkpoint, on ext4 and XFS a journal commit,
-	each carrying the earlier metadata of its filesystem, this rename among it where the file is on that filesystem, as off a pool), so
-	reason (1), that a later step writes the folder out anyway, holds at every commit.
+	this alone, and a flush at every commit would cost an f2fs checkpoint per backup. From round 0.56.1 on every commit that writes a change
+	list flushes its private folder after this file's rename (prepare_change_list() [Q105]: on f2fs a checkpoint, on ext4 and XFS a journal
+	commit, each carrying the earlier metadata of its filesystem, this rename among it where the file is on that filesystem, as off a pool),
+	so reason (1), that a later step writes the folder out anyway, holds at every such commit. A commit with no differences writes no list
+	(no_differences()) and has no such flush: the folder's sync after this file's rename is its own there, as above.
 	'''
 	try:
 		if read_inner_mounts_file(job_vault) == rels:
@@ -8534,8 +8536,8 @@ def do_backup(backup_entries:dict,
 		# checkpoint of its own, and the folder's flush after the rename makes the one the list needs: a one-file batch off a pool makes 3
 		# checkpoints, where a folder made after the flush (inside prepare_change_list()) made 4 (measured in the test VM on a prototype of
 		# this order). the flush below runs where the batch placed a copy, is a roll-forward or is one of two renames (a pool's, or a
-		# filesystem with no RENAME_EXCHANGE): off a pool and outside a roll-forward, a batch that places no copy runs none, and there the
-		# folder is expected to cost what it did made after it, a checkpoint more than 0.56's commit (not measured yet: Task 19 step 17 does).
+		# filesystem with no RENAME_EXCHANGE): off a pool and outside a roll-forward, a batch that places no copy and makes no two renames
+		# runs none, and there the folder costs a checkpoint more than 0.56's commit (Task 19 step 17, a deletion: 3 checkpoints against 2).
 		# prepare_change_list() takes it; a failure before that removes it, empty, in
 		# the handler at the end, and a cut there leaves an empty marked folder, which the next scan removes as it removes any private folder:
 		# nothing reads one as a list, and a placement takes a list only where one has its name
@@ -9086,11 +9088,16 @@ def refused_orphans(orphans:list, expected:int) -> list:
 	return []
 
 def move_strays(strays:list) -> str:
-	'''The first clause of T-A's and T-B's steps, which moves strays (refused_orphans() of the folders with no change list that show) out; empty with none.'''
+	'''
+	The first clause of T-A's and T-B's steps, which moves strays (refused_orphans() of the folders with no change list that show) out; empty with
+	none. Its parenthetical is true of one stray and of several, and in T-A, where the named version is listed once the step is done, so the
+	number after the newest is the one after that.
+	'''
 	if not strays:
 		return ''
-	return (f' move {", ".join(os.path.basename(path) for path in strays)} (no change list, and not the version after the newest one) out of the job '
-		f'vault, keeping {"it" if len(strays) == 1 else "them"}, and')
+	one = len(strays) == 1
+	return (f' move {", ".join(os.path.basename(path) for path in strays)} ({"it has" if one else "each has"} no change list, and {"it is not" if one else "none is"} '
+		f'the number after the newest version once this step is done) out of the job vault, keeping {"it" if one else "them"}, and')
 
 def list_not_at_its_name(job_vault:str, named:str, list_path:str, others:list, pool:bool, strays:list = ()) -> str:
 	'''
@@ -9564,8 +9571,8 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, gua
 	the write's mark was removed and a tree is to be rolled forward, the job vault's folder is flushed on each disk before this returns
 	(fsync_vault_folder(): PoolNotReady for a problem of the pool, VaultScanError for a flush that failed), so no disk can keep the folder while
 	another has the tree's first renames. A folder that went passes on a
-	mergerfs pool as well, and a disk out of the pool's list makes a folder go: the caller checks the pool right after this
-	(read_job_vault_r()). guard, the scan's: where a list is still there after the look, the pool is asked before the stop refuses, as a
+	mergerfs pool as well, and a disk out of the pool's list makes a folder go: where a tree is to be rolled forward the caller checks the pool
+	right after this (read_job_vault_r()). guard, the scan's: where a list is still there after the look, the pool is asked before the stop refuses, as a
 	removal that failed while a disk left the pool's list or was mounted again is the pool's trouble (PoolNotReady: wait for the pool), and
 	the stop's text would send a person to move a folder out. Off a pool the check is a no-op.
 	'''
@@ -10383,7 +10390,8 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 	recorded = manifest.recorded_version()
 	number = None if recorded is None else vault_version_number(recorded)
 	newest = max(listing.versions) if listing.versions else None
-	# a database that names the newest listed version, or one above it (finish_r_commit() has placed or refused that), can name this attempt
+	# a database that names the newest listed version leaves this folder to the orphan rules (the roll-forward, T-C); one that names a version above
+	# it was placed or refused by finish_r_commit(). The placement is for a database that names none or an older version
 	if number is not None and (newest is None or number >= newest):
 		return False
 	try:
@@ -11958,7 +11966,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   reaches the entry now; and a pool's surplus: length_rule_bytes()), with no syscall for an entry (on a pool one realpath of
 	   the vault for each of the two counts; a move asks the manifest
 	   once, tracks(), and, on a pool, once more for a source the name rule would refuse, off a pool for one its backslash step would
-	   (refused()'s held; a delete of such a name asks once), and a source past the limit whose target is gone one lstat; off a pool a name the name rule asks the vault
+	   (refused()'s held; a delete of such a name asks twice, refused() and tracks()), and a source past the limit whose target is gone one lstat; off a pool a name the name rule asks the vault
 	   about costs its probe, once a batch, VaultNames.probe(), and on a pool the batch's first name whose bytes are not UTF-8 one read
 	   of the mount table, VaultNames.unstoring()), on the entries the replay takes: what a folder create above an entry copies
 	   is pruned as the replay prunes it (prune_entries_covered_by_dir_creates()), so a folder left out is one line, not one
@@ -12325,8 +12333,9 @@ def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 	when it is not there) and unlinked at once. LINK_TOO_LONG for ENAMETOOLONG, and [Q60] LINK_UNSTORED for EINVAL or EILSEQ where text
 	holds a byte that is not UTF-8 (UNDECODED_BYTE: NTFS keeps a link's text in UTF-16, as it keeps a name; the same errors for any other text
 	are another failure's); LINK_READ_BACK when the link is made, text holds a backslash and the probe reads back otherwise (one readlink of it,
-	before its unlink: ntfs3 reads a backslash back as a slash, as finish_copies() reads a copy back); None otherwise, so a text with no
-	backslash costs no read. For a vault on one filesystem only, not a pool's (entries_all_drop_out() leaves a link on a pool alone). Any other
+	before its unlink: ntfs3 reads a backslash back as a slash, as finish_copies() reads a copy back; any difference counts here, where
+	finish_copies() acts on the slash alone and places a copy that differs otherwise as a source changed, which no filesystem known gives
+	otherwise); None otherwise, so a text with no backslash costs no read. For a vault on one filesystem only, not a pool's (entries_all_drop_out() leaves a link on a pool alone). Any other
 	error, the probe's readlink's too, is None, as would a copy of it be tried, which says what it is. The probe is unlinked on every path once
 	made; one a cut leaves behind is a leftover of staging, which the scan empties.
 
@@ -12731,8 +12740,8 @@ class VaultNames:
 	no table is given (the doctests' and the tests' constructions), the table is empty (unreadable), or on a pool no guard or no state of the
 	job vault is given or no disk is listed (the step's own pool check fails such a batch before a write). Decided once, here, from the batch's
 	table, with no read of its own. Where it is set, refused() leaves out a name holding a backslash with a cause of its own (NAME_BACKSLASH),
-	after every other rule let that name through, judged by the type with no write: off a pool after the class probes, so windows_names keeps
-	its "(Invalid argument)".
+	once every other rule of the part that holds the backslash let that name through (the step runs per part, in rel's order, as refused()
+	says), judged by the type with no write: off a pool after the class probes, so windows_names keeps its "(Invalid argument)".
 	'''
 	def __init__(self, job_vault:str, pooled:bool, guard:'PoolGuard | None' = None, *, mount_table:list = None):
 		self.job_vault = job_vault
@@ -12772,7 +12781,8 @@ class VaultNames:
 		( report_path_too_long()'s name ): the line's own words, computed here, where the rule is, so each door that logs says the same. Only
 		a name past threshold is looked at (vault_name_too_long(), one comparison for nearly every rel), one whose bytes are not UTF-8
 		[Q60] (UNDECODED_BYTE; an ASCII rel, nearly every one, holds none, which str.isascii() reads from a flag) and, where reserved, one of a
-		class of WINDOWS_RESERVED (below), in rel's order, the first refused answering. Off a pool each is asked of the vault on its own (probe()): refused by the limit where it was refused as too long
+		class of WINDOWS_RESERVED (below) and, where slashes is set, one holding a backslash (NAME_BACKSLASH, below), in rel's order, the first
+		refused answering. Off a pool each is asked of the vault on its own (probe()): refused by the limit where it was refused as too long
 		and passes it, else by the vault's own refusal, too long [Q48] [Q55], or a name it cannot store, with the error's words [Q60]. On a pool
 		a name whose bytes are not UTF-8 is refused as one the vault cannot store where a disk of the pool is of a type that cannot store it
 		(unstoring(), naming the disk and its type) [Q60], and any other is refused by the limit past it, as before. held: for a name the batch
@@ -14973,7 +14983,8 @@ def compare_scopes(backup_entries:dict, manifest:VaultManifest, version_path:str
 	Without attributes, attribute-only differences are left out. With scopes.changed_since or changed_since_wall, the
 	extended attributes of the entries changed since then, by their ctime (ctime_bound()), are compared too
 	(compare_entry()), never those of a trusted row. With folder_times, folders' mtimes are compared too
-	(compare_monitor_entry()). Every monitored time is compared with the row's at the manifest's time unit (VaultManifest.time_unit).
+	(compare_monitor_entry()). Every monitored time compared with a row's, a trusted row's not among them, is compared at the manifest's
+	time unit (VaultManifest.time_unit).
 	Each subtree is walked, and the rows at or under it the walk did not find are deleted (every such row for the whole
 	tree); each path is looked up alone, a folder without its contents, and the root is never one. A scope nested in a
 	subtree is compared once, with the subtree, and so is an entry two paths name. The scopes are taken in the order of
@@ -19828,7 +19839,8 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	   committed since has its list and so is not one of the listing's folders with none. A database that cannot be read (a lock past the
 	   wait, a hot journal, a file that is no database) is a problem of its own, as such a cut cannot then be told, with the way out where it
 	   is a hot journal (a write was cut and left its journal, which the daemon rolls back at its next open of the vault once its disk takes
-	   writes); one whose named folder is not there is the scan's refusal (T-B), which reads no version short, and says nothing here; and a
+	   writes); one whose named folder is not there is the scan's refusal (T-B), whose own text says that the versions before read short where
+	   they led into the missing folder, and says nothing here (silent in a refused state, as on 0.56); and a
 	   job vault past SQLite's path limit says nothing for the database: the daemon fails every backup of it at the database's open, before
 	   any write, so no commit can be cut there and the database is never warned of; a hand-over or a record cut that was left in its
 	   staging folder before the vault moved past the limit is warned of there as anywhere.

@@ -2168,7 +2168,7 @@ def test_a_policy_without_paths_is_no_wait_and_two_options_read(job, fake_pool, 
 
 # ---- round 0.56.1's spec §9, the wait (Q104 (a), chief's decision of 2026-12-15): whichever way the create check passed, the job vault's wait
 # reads the pool's action policies (category.action, which lists the policy of each action function, rename's included) and holds unless
-# every policy it lists is all or epall: under any other a rename of a folder with parts on two disks moves one disk's part and answers done
+# every policy it lists is all or epall: under any other but erofs a rename of a folder with parts on two disks moves one disk's part and answers done, and under erofs it is refused (EROFS)
 # (pool-P1, mergerfs 2.42.0). fake_pool answers category.action epall unless set_option() sets it
 
 

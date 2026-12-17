@@ -18,8 +18,8 @@ REAL_SYNC_VAULT_FILESYSTEMS = rv.sync_vault_filesystems
 REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
 
 # the environment variable naming the file of the session's crash children's seconds, one line each, with the kind of caller that ran the child
-# ('kill_run', 'retry' or 'direct', in_child()'s `kind`) and its test module (tests/crash_child.py's in_child(), each from its fork to its
-# answer): round 0.56.1 spec section 14, t19 P3, whose bound of that answer's read is twice the slowest of a gate's pool-cut sweep. A file,
+# ('kill_run', 'retry' or 'direct', in_child()'s `kind`) and its test module (tests/crash_child.py's in_child(), each from its fork to the end of its
+# pipe, which its answer comes before): round 0.56.1 spec section 14, t19 P3, whose bound of that answer's read is twice the slowest of a gate's pool-cut sweep. A file,
 # as every process of the session writes to it: the pool-cut sweep runs its children in forked workers, and the VM suite's -n runs xdist's
 # workers. The session's first process names it (pytest_configure()), the workers inherit the name, and that first process prints the
 # slowest of each module and kind at the session's end and removes the file. By module and kind, as the figures are read differently:
@@ -284,7 +284,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
 			seconds, kind, module = line.rstrip('\n').split(' ', 2)
 			runs.setdefault((module, kind), []).append(float(seconds))
 	for (module, kind), seconds in sorted(runs.items()):
-		terminalreporter.write_line(f'crash children of {module} by {kind}: {len(seconds)}, the slowest {max(seconds):.3f} s from its fork to its answer (in_child())')
+		terminalreporter.write_line(f'crash children of {module} by {kind}: {len(seconds)}, the slowest {max(seconds):.3f} s from its fork to the end of its pipe (in_child())')
 
 
 def pytest_unconfigure(config):

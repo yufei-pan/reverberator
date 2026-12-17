@@ -924,7 +924,7 @@ def recording_renames(monkeypatch, pool, disks, through=False, noted=None, only=
 	def split(at, to):
 		'''
 		The rename through the pool of the folder at onto to as mergerfs makes one under a rename policy that picks one disk (pool-P1, on
-		2.42.0: epmfs and the like; or a disk read-only by its mode where the pool gives no modes): the first of disks holding a part of at
+		2.42.0: epmfs and the like; or a disk read-only by its mode where the pool gives no modes): the first of disks holding a part of at (the harness's own model: the one measurement, docs/deps.md, is that one kind of part moves, not which disk's)
 		renames it to the destination's place on that disk, every other disk keeps its part under the old name, and it answers done. The
 		view's entry at at, what was written through the pool, goes onto to as carried() takes it; then, as a pool shows a place while any
 		disk holds a part of it, the view holds at again, a copy of each part kept (copytree(), links as links): FakePool has no union, so

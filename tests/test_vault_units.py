@@ -2388,7 +2388,7 @@ def test_a_stale_skeleton_beside_a_committed_version_is_left_for_empty_staging(t
 
 
 # ---- round 0.56.1, spec section 9, fix 2: on a pool the hand-over looks at the old name after each of its two renames. pool-P1 (mergerfs
-# 2.42.0 over two f2fs and two ext4 disks): under every rename policy but all and epall, a folder with parts on two disks renamed through the
+# 2.42.0 over two f2fs and two ext4 disks): under each of the thirteen rename policies run (epmfs, ff, epff, eplfs, eplus, eppfrd, eprand, mfs, lfs, lus, pfrd, rand, newest; lup and the msp policies not run), a folder with parts on two disks renamed through the
 # pool moves one disk's part, answers done and leaves the other under the old name; a disk read-only by its mode where the pool gives no
 # modes does the same (the approved Q75 entry). recording_renames(through='one disk') renames so on the fake pool
 

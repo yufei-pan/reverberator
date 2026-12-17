@@ -34,7 +34,7 @@ MUTATING_EVENTS = {'os.rename': ('rename', 1), 'os.mkdir': ('mkdir', 0), 'os.sym
 # the argument naming the folder a path is relative to, for the events that take one (shutil.rmtree removes by it)
 DIR_FD_ARGUMENT = {'os.rename': 3, 'os.mkdir': 2, 'os.symlink': 2, 'os.link': 3, 'os.remove': 1, 'os.rmdir': 1, 'os.chmod': 2, 'os.chown': 3, 'os.utime': 3}
 WRITING_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
-# the seconds from a crash child's fork to its answer where its caller gives in_child() this deadline (round 0.56.1 spec section 14, t19 P3):
+# the seconds from a crash child's fork to the end of its pipe (its answer's, where it answers) where its caller gives in_child() this deadline (round 0.56.1 spec section 14, t19 P3):
 # twice 1.704 s, the slowest answer of tests/test_pool_cut.py's crash children (by retry; by direct 1.542 s), measured in the test VM on
 # c122ac6, 2026-12-17 (round 0.56.1's VM session, Task 19 step 13), the pool-cut module run whole and alone. Every kill_run and retry line of
 # the other modules, and the direct lines of tests/test_crash_harness.py and tests/test_crash_power_loss.py, were checked against it in one
@@ -194,7 +194,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	not its first byte: a child with no answer by then, or one that answered and whose pipe is still held open (by the child, or by a process
 	it forked, such as one stuck in a FUSE request) is killed with its process group and the call fails naming it, where a stuck child would
 	stall the session for good, silently (round 0.56.1 spec section 14, t19 P3). With none the read waits for the child however long it
-	takes. A child with no answer in time writes no CHILD_SECONDS line: the seconds go in the record only for an answer whose pipe ended.
+	takes. A child that did not end in time writes no CHILD_SECONDS line: the seconds go in the record only for a child whose pipe ended (one killed at its kill point never answers, and its pipe ends).
 	The kill is not waited on blocking. The child is waited for on its pidfd, and one still there KILLED_GONE_SECONDS after its end or its
 	kill fails the call too, naming it and the kernel function it waits in (/proc/<pid>/wchan, when readable): a child waiting for a FUSE
 	request its filesystem has taken is not ended by SIGKILL (the kernel waits such a request out: from its source, not run), and a blocking
@@ -251,8 +251,9 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			waiting.register(f, select.POLLIN)
 			chunks = []
 			# the deadline bounds the whole read, to the pipe's end and not to its first byte: a child that answered and cannot finish exiting (or a
-			# process it forked, holding the pipe's write end) is killed and named too. Past the deadline poll() is still asked, for no time: an end
-			# (or an answer) already there is read and taken as ended, and only a pipe with nothing ready is taken for one held open
+			# process it forked, holding the pipe's write end) is killed and named too. Past the deadline poll() is still asked, for no time: what is
+			# already there is read, and an end among it is taken as ended; an answer already there is read and the end must still come, and a
+			# pipe with nothing more ready is taken for one held open
 			while True:
 				left = started + deadline - time.monotonic()
 				if not waiting.poll(max(left, 0) * 1000):

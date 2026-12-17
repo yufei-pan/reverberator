@@ -1044,7 +1044,7 @@ def actions_reason(pool, value, erofs=False):
 
 
 def job_vault_wait_reason(job):
-	'''What a poll of the job vault's wait (wait_for_path() with vault) gives now: the disk check's reason, else the pool settings'; None where the poll finds no problem (the wait then ends only once its flag is set and the vault's path is a folder).'''
+	'''What a poll of the job vault's wait (wait_for_path() with vault) gives now: the disk check's reason, else the pool settings'; None where the poll finds no problem (the wait then ends once the vault's path is a folder: the job vault's wait has no flag).'''
 	table = rv.read_mount_table()
 	return rv.vault_disk_problem(job.job_vault, table, vault=True) or rv.vault_pool_keeps_paths(job.job_vault, table)
 
@@ -1688,13 +1688,12 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys
 @needs_mergerfs
 def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over():
 	# FAILS: 0.56 has no look after its renames through the pool, so under func.rename=epmfs such a rename of V0's folder moves one disk's part
-	# and answers done, and the attempt goes on past the part kept at V0 (reasoned, not run on 0.56: the run below did not get that far, which is
-	# what the next sentences say). Run on 0.56 in the test VM, 2026-12-17: the first such rename is the
-	# record step's exchange_in() (reached through ensure_real() and unfold()), whose rename after epmfs left a part raised IsADirectoryError
-	# ([Errno 21]), which unfold() re-raised as JobFailure ("recording d0 in <V0> failed: [Errno 21] Is a directory"); the ground truth's wrapper
-	# (checking_do_backup) then met that as an EIO read of V0, the OSError the test sees, and the hand-over's tree rename was not reached. Not by
-	# the split V0 committed (DID NOT RAISE) or the skeleton's ENOTEMPTY, which this line reasoned from pool-P1's split before that run, and which
-	# the hand-over's rename would give where reached (reasoned, not run on 0.56). VM (10) of round 0.56.1's spec, section 9: a pool over two f2fs
+	# and answers done, and the attempt goes on past the part kept at V0. Run on 0.56 in the test VM, 2026-12-17, it fails otherwise than at
+	# DID NOT RAISE: hand_over() runs before do_reverb_backup() on 0.56 too, so its tree rename is the first such rename, split and unlooked
+	# at (by the code, not seen), and the record step's exchange_in() (reached through ensure_real() and unfold()) then met the part kept at V0:
+	# its rename raised IsADirectoryError ([Errno 21]), which unfold() re-raised as JobFailure ("recording d0 in <V0> failed: [Errno 21] Is a
+	# directory"); the ground truth's wrapper (checking_do_backup) met that as an EIO read of V0, the OSError the test sees. VM (10) of round
+	# 0.56.1's spec, section 9: a pool over two f2fs
 	# disks, create policy pfrd, V0's folder with entries on both (read_only_shape()); func.rename=epmfs set at runtime right before the batch,
 	# where a hook right after the job vault's wait would set it (do_backup() runs no wait). On the branch the tree's rename moves the part of
 	# the disk with the most free space and leaves the other's at V0: the look fails the attempt with its text, nothing committed, the kept
@@ -1968,7 +1967,7 @@ def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_after_the_held_names_way_out_a_whole_job_restore_of_v0_gives_the_roots_record(tmp_path, capsys, driver, kind):
-	# FAILS (the figures are V-R2's, measured on 0.56 in the VM on these steps, with the ext4 disk first for the way out and the restore, for a
+	# FAILS: (the figures are V-R2's, measured on 0.56 in the VM on these steps, with the ext4 disk first for the way out and the restore, for a
 	# held file; this test's own run on 0.56 in the test VM, 2026-12-17, measured the modes for a held file and a held folder alike): 0.56
 	# gives the top folder root:root 0755 (ntfs3) or 0777 (ntfs-3g) and the version folder's own times, exit 0, no line; the test fails on
 	# 0.56 at the mode, owner and times asserts. After
@@ -2817,7 +2816,10 @@ def part_on_disk(path):
 @needs_mergerfs
 @pytest.mark.parametrize('staging_on', [None, 'a', 'b'], ids=['no_staging', 'staging_on_a', 'staging_on_b'])
 def test_a_real_mixed_name_is_renamed_through_the_pool_then_removed(monkeypatch, staging_on):
-	# FAILS: 0.55.9 makes no rename (it removed each disk's part under its own name, behind the pool). On a real mergerfs pool of two f2fs
+	# FAILS: 0.55.9 makes no rename (it removed each disk's part under its own name, behind the pool).
+	# pin: [staging_on_a] [staging_on_b] most likely pass on 0.56 too (by reading, not run): 0.56's remove_mixed_names() already renames
+	# through the pool after makedirs(exist_ok=True); they pin the staging folder's place (round 0.56.1's final review).
+	# On a real mergerfs pool of two f2fs
 	# disks under the pool tests' options (category.create=pfrd), a cut batch's tree holds sub/X, a folder holding a file on disk a and a file
 	# on disk b, made on the disks, beside same/, a folder on both; the version before holds nothing there, on disk a alone; the staging
 	# folder is on no disk, on disk a, or on disk b (round 0.56.1 spec section 14, t20 V1: Task 20's Step 0 ran the three by hand), made there.

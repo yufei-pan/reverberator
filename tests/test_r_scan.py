@@ -2235,8 +2235,9 @@ def moved_strays(strays):
 	"""The clause of T-A's and T-B's step that moves the folders with no change list the next scan would refuse (strays, their names) out first."""
 	if not strays:
 		return ''
-	return (f' move {", ".join(strays)} (no change list, and not the version after the newest one) out of the job vault, keeping '
-		f'{"it" if len(strays) == 1 else "them"}, and')
+	one = len(strays) == 1
+	return (f' move {", ".join(strays)} ({"it has" if one else "each has"} no change list, and {"it is not" if one else "none is"} the number after the newest '
+		f'version once this step is done) out of the job vault, keeping {"it" if one else "them"}, and')
 
 
 def not_at_its_name(vault, named, name, pooled, earlier=(), strays=()):
@@ -2433,7 +2434,7 @@ def folder_not_shown(vault, named, pooled, private=(), listless=None, strays=())
 def test_a_named_version_whose_folder_does_not_show_is_refused_with_t_b(r_job, root_records, fake_pool, capsys, case, where):
 	# FAILS: 0.56's text says 'nor in a private folder' with the list there (P8), and where no version shows it moves the folder with no list
 	# out as 'the only version there'. fake_pool.add(job.vault, ['a', 'b']) before the first backup where 'stand_in_pool', and the stand-in
-	# reached asserted (rv.PoolGuard([vault]).covers(vault) == pooled, as 2055 does). Each case refused twice at both doors, nothing changed
+	# reached asserted (rv.PoolGuard([vault]).covers(vault) == pooled, as test_a_file_that_is_no_database_is_no_database_on_a_pool does). Each case refused twice at both doors, nothing changed
 	# (refused_at_both_doors()). moved_away: V3's commit cut at place_change_list, its folder moved out of the job vault: T-B naming the
 	# private list, the list kept; the folder put back: placed, V3 exact. gone_for_good: the same, then its step followed (the private list
 	# and the database moved out; on the pool an empty file at the database's path): versions 0 to 2 read, the next backup commits, its
@@ -4201,10 +4202,12 @@ def test_a_disk_out_of_the_pools_list_during_the_previous_lists_measure_stops_th
 
 
 def test_an_empty_database_over_the_only_version_removes_it(job, root_records, monkeypatch):
-	# pin: passes on f1e2200 and here, the reason the text for a commit whose change list is gone for good, where no other version shows, does
-	# not give the empty file (test_a_commit_whose_change_list_is_gone_for_good_is_refused_with_the_advice_for_where_it_is, [one version]):
-	# the manifest named V0 as committed, V0's list is gone, and with the database emptied the scan takes V0's folder, the one version
-	# there, for a first backup's cut and removes it. If the scan comes to keep it, that text has to change with it
+	# pin: passes on f1e2200 and here: the manifest named V0 as committed, V0's list is gone, and with the database emptied the scan takes V0's
+	# folder, the one version there, for a first backup's cut and removes it. It is the state with the database emptied: the text for a commit
+	# whose change list is gone for good (test_a_commit_whose_change_list_is_gone_for_good_is_refused_with_the_advice_for_where_it_is,
+	# [one version]) gives, from round 0.56.1, the empty file at the list's name for a lone V0 too, which keeps V0 as committed while the
+	# database is there (0.56's step moved a lone V0 out instead). If the scan comes to keep V0 here, the advice for a lost database has to
+	# change with it
 	vault = job.job_vault
 	seed_monitor(job, {'a/x.txt': 'x0', 'c.txt': 'c0'})
 	cut_first_backup_after_its_commit(job, monkeypatch)
@@ -4292,7 +4295,8 @@ NO_OPERATOR_CASES = ('first backup cut, on a pool', 'first backup cut, off a poo
 
 @pytest.mark.parametrize('case', NO_OPERATOR_CASES)
 def test_a_cut_its_database_vouches_for_is_finished_with_no_operator(job, root_records, monkeypatch, request, case):
-	# pin: passes on 7aa645e and here, but for [first backup cut, on a pool], which FAILS on 14c1c28 (Q106 (c): no record vouches on a pool, so
+	# pin: passes here (this test first ran at 859f443; its states passed on 7aa645e in test_a_lone_v0_orphan_is_removed and
+	# test_a_lost_database_and_staging_with_a_cut_tree_is_read_as_r_and_rolled_forward), but for [first backup cut, on a pool], which FAILS on 14c1c28 (Q106 (c): no record vouches on a pool, so
 	# T-C (iv) refuses the lone V0 there). The design check of Task 1 (spec 1.1 steps 3a and 7): what a cut leaves with the vault database there
 	# reads as before, on a pool too, with no operator: a first backup cut before its commit (the database its open made, recording no
 	# layout and no version, then staging and V0's folder with no change list) is read and V0 removed, the next attempt backing up one V0

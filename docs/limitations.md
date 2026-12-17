@@ -2129,8 +2129,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   link: ...`), and so does a folder rename that leaves a part behind (`a disk of the pool left part of <folder> behind
   ...`); no committed version is wrong: the new one stays cut, with no change list, and what is left in staging, a link or a
   folder, is removed by the next attempt's scan; and the next attempt waits. An action policy of the pool that acts on one
-  disk (`category.action` listing anything but `all` or `epall`; `erofs` acts on none, it refuses the change itself, which fails
-  the attempt there: reasoned), set after the job vault's wait passed, fails the attempt at
+  disk (`category.action` listing anything but `all` or `epall`; `erofs` acts on none, it refuses the change itself: a rename or a
+  removal fails the attempt there, and a mode, owner or time change it refuses is logged and retried at the next comparison, the
+  batch committing; reasoned, the rename run), set after the job vault's wait passed, fails the attempt at
   the first folder rename it splits of those the backup's writer, its prune and its hand-over make (each looked at after it;
   the scan's own renames are not: its repair's finish renames run on each disk itself, not through the pool, and the two it
   makes through the pool, clearing staging and the repair of a name that is a folder on one disk and something else on another,
@@ -2473,10 +2474,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** from round 0.56.1 a monitored file's or folder's time is compared with the time the vault keeps
   at the unit of the vault's filesystem type, as the batch's mount table names it: 100 ns on ntfs3, and on fuseblk, as ntfs-3g's
   mount of a block device shows (both drivers cut a copy's time to 100 ns: the test VM's run of 2026-12-14), so a full
-  comparison that finds nothing makes no version there (run in the container against a stand-in for the cut, and in the test
-  VM, 2026-12-17: no version in five full comparisons, on ntfs3 with and without `windows_names` and on ntfs-3g with
-  `permissions`, each with Only Sync Attributes on and off, the copy's time read back cut to 100 ns on both drivers; run with the
-  comparison's margin at 0 s, not the daemon's 10 s (see the next sentence), so the 10-s window was not run). On ntfs3 that
+  comparison that finds nothing makes no version there (run in the container against a stand-in for the cut: no version in three
+  full comparisons on ntfs3, at the daemon's 10-s margin; and in the test VM, 2026-12-17: no version in five full comparisons on
+  each setup, on ntfs3 with and without `windows_names` and on ntfs-3g with `permissions`, each with Only Sync Attributes on and
+  off, the copy's time read back cut to 100 ns on both drivers; run with the comparison's margin at 0 s, not the daemon's 10 s
+  (see the next sentence), so the daemon's 10-s margin was not run there). On ntfs3 that
   holds unless a full comparison compares an entry's extended attributes, which it does for an entry changed since the time
   recorded as matched, less 10 s: a committed batch records its read time (a quiet
   batch is taken once the minimum snapshot delay, 60 s by default, has passed with no event, so its entries are older), so
@@ -2752,3 +2754,43 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   folder rename (round 0.56.1's spec §9), failing the restore with a line that names the part left behind, before its mkdir
   meets it; planned for the round after 0.56.1.
 - **Revisit when:** the round after 0.56.1 starts, or such a restore is met.
+
+### History and restore say nothing of a whole list that waits in a private folder over a lost or older vault database
+
+- **Kind:** deferred.
+- **What the operator sees:** a backup cut in its last steps (the swap of `current_version`, the flush, the rename of the previous
+  list, the list's placement) leaves its version's whole change list in a private folder of the write's mark and the version's
+  folder with no list at its name. While the vault database names that version, `history` and `restore` warn of it (README, mergerfs
+  pools: "a version whose change list is not in place"), and the daemon's next scan places the list. If the database is then lost,
+  or replaced by an older copy, before that scan runs (the daemon stopped, or waiting), the commands have no version to read in it:
+  `history` of a file only that version holds says the file was "never backed up" and exits 0, and `restore` of its path exits 2
+  with the same words, neither with a warning. The next scan places the list over such a database (`place_lone_private_list()`,
+  Q105 (a)) and the version reads whole again. The state needs a cut at those steps, then a lost or older database, then a command
+  run before the next scan; read from the code, not run.
+- **Why:** the commands' warning for a commit cut after its commit point (`cut_backup_problems()`, rule 3) reads the version the
+  database names, and a lost or older database names none above the newest kept version; no rule looks at the private folders,
+  which are the record the scan places from. The planned fix: a fourth rule with the placement's own gate (the database names no
+  version, or one below the newest kept; one unlisted folder at the number after the newest kept version, or a lone V0; exactly one
+  list of it in a private folder of the write's mark, `private_change_lists(whole=True)` over the listing the rule already makes),
+  warning that the next scan places that list. It costs a look at the private folders only beside a version folder with no list,
+  and nothing on an idle daemon. Not in round 0.56.1, which keeps its warning to the states the database names.
+- **Revisit when:** the round after 0.56.1 starts, or such a state is met.
+
+### On a pool, a first backup cut before its commit stops the job after the vault was started over by hand
+
+- **Kind:** deferred.
+- **What the operator sees:** on a mergerfs pool, a vault whose versions and change lists were removed by hand is refused with the
+  sixth text ("no version folder on a pool"), whose way out moves the vault database aside and makes an empty file in its place
+  (the same empty file the fifth text and T-B's pool form give). The scan that follows leaves `current_version` (unless the person
+  removed it too) naming the version that is gone, where off a pool it removes it with a WARNING. If the first backup after that
+  is cut before its commit (a restart or a power cut during a long first backup, the likeliest), the next scan finds V0's folder
+  with no change list, the database naming no version and the link naming another: T-C refuses it ("neither the vault database
+  nor current_version says it is a backup cut off", variant (iv)), and the job stops until a person moves V0 out of the job
+  vault, keeping it, as the text says; 0.56 removed that V0 and made it again by itself. No data is lost and no version is wrong.
+  Read from the code, not run, and no test covers the pool form of the started-over step.
+- **Why:** the started-over step removes `current_version` before it forgets the version only off a pool (`read_job_vault_r()`),
+  and the pool branches (the sixth text's way out, T-B's no-version pool form) leave the link, so the cut first backup's V0 meets a
+  link that names a version no folder shows. The planned fix, as the final review wrote it: name the removal of `current_version`
+  in the sixth text's step and in T-B's pool form, or remove the link in the pool branch where the database names no version,
+  after the pool check, as the off-pool branch does, with a test of the pool form. Not in round 0.56.1.
+- **Revisit when:** the round after 0.56.1 starts, or such a stop is met.

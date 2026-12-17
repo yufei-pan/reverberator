@@ -5111,7 +5111,7 @@ def test_off_a_pool_a_held_reserved_names_move_is_as_built(job, fake_pool, name_
 # or a fake pool's disks, FakePool.add()); cut_to_100_ns() stands in for NTFS's cut of a copy's times (L1, the test VM on both drivers: the
 # monitored ...917, the copy's ...900)
 
-# the mtime of each monitored entry below the root here, as L1's files had one (ns): offset 89 of its 100-ns unit (...123456700 to ...123456799),
+# the mtime of each monitored entry below the root here, as L1's files had one (ns; the VM's pair ended ...917 and ...900, offset 17, and this test's own ...789 is offset 89 of the 100-ns unit ...123456700 to ...123456799),
 # so the cut moves a copy's time and the copy never holds the monitored one
 L1_MTIME_NS = 1_765_000_000_123_456_789
 
@@ -5350,7 +5350,7 @@ def test_a_time_before_1970_on_an_ntfs_vault_makes_no_version(job, fake_pool, ro
 	# FAILS: 0.56 makes a version at each full comparison.
 	# Review Focus 3 (files out of old archives): on a vault typed ntfs3, V0 of L1's shape with mtimes of -123456789 ns, the stand-in's floor cut
 	# -123456800 (the premise), which floor division keeps in the monitored time's unit where a cut toward zero (-123456700) would not (ntfs3
-	# converts a normalized timespec, tv_nsec never negative, so its cut is a floor: reasoned, not measured; the VM test measures one such file
+	# converts a normalized timespec, tv_nsec never negative, so its cut is a floor: measured in the test VM, 2026-12-17 (-0.123456789 s read back as -123456800 ns), its conversion reasoned; the VM test measures one such file
 	# on each driver): three full comparisons make no version
 	fake_pool.add_mount(job.vault, 'ntfs3')
 	cut = cut_to_100_ns(monkeypatch, job.job_vault)
