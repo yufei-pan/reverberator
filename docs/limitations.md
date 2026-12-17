@@ -793,10 +793,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   reversed by "show me the three corrected limitation entries before they merge". The pool clause (from round 0.56.1 as off a pool), the link read on each disk: chief's decision, 2026-12-15 (Q106 (a);
   its condition, VM test 1, held in the test VM on 2026-12-16), reversed by "do not read current_version on a pool".
   The partial list of a release before 0.56.1 where `current_version` names its folder: chief's decision, 2026-12-16 (Q108 (a)),
-  reversed by "name an older release's private list in T-C only with a warning that it may be partial"; widened on 2026-12-17 to
-  0.56 or an older release (0.55.9 by its code), to a vault database replaced by an older copy as well as a lost one, and to the
-  version before's list left under the name its own commit measured (so a size limit counts it at its size, as the newest, until
-  it is pruned): chief's decision, 2026-12-17, the same undo words.
+  reversed by "name an older release's private list in T-C only with a warning that it may be partial"; widened to 0.56 or an
+  older release (0.55.9 by its code), to a vault database replaced by an older copy as well as a lost one, and to the version
+  before's list left under the name its own commit measured (so a size limit counts it at its size, as the newest, until it is
+  pruned): chief's decision, 2026-12-17 (Q108 (a)), reversed by the same words.
 
 ### A monitored tree on a pool: a clone's folder time comes with no event
 
@@ -2494,7 +2494,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** from round 0.56.1 a monitored file's or folder's time is compared with the time the vault keeps
   at the unit of the vault's filesystem type, as the batch's mount table names it: 100 ns on ntfs3, and on fuseblk, as ntfs-3g's
   mount of a block device shows (both drivers cut a copy's time to 100 ns: the test VM's run of 2026-12-14), so a full
-  comparison that finds nothing makes no version there (run in the container against a stand-in for the cut: no version in three
+  comparison that finds nothing makes no version there, but for a time before 1970 on ntfs-3g (below) (run in the container against a stand-in for the cut: no version in three
   full comparisons on ntfs3, at the daemon's 10-s margin; and in the test VM, 2026-12-17: no version in five full comparisons on
   each setup, on ntfs3 with and without `windows_names` and on ntfs-3g with `permissions`, each with Only Sync Attributes on and
   off, the copy's time read back cut to 100 ns on both drivers; run with the comparison's margin at 0 s, not the daemon's 10 s
@@ -2524,12 +2524,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   times is copied again at each full comparison, as below (by the code, not run), and smb3, the type `mount -t smb3` shows
   (from memory, not checked), was not measured and is not recognised. So too on a CIFS share: a change made with no event that
   keeps the size and the last 64 KiB and moves the time inside one 100-ns unit is not found by a full comparison, where before
-  0.56.1 every full comparison copied such a file again (by the code, not run on a share). On ntfs-3g a file time before 1970
-  that is not a whole second reads back toward zero, to the second (its `ntfs2timespec()`, read from its source; measured in
-  the test VM, 2026-12-17, with one value: a time of -0.123456789 s read back as 0, which a clamp of every such time to 0 would
-  give too), so on an ntfs-3g vault such a file is copied again at every full comparison, a version each that changes nothing,
-  as on 0.56 (the same run: one version at each of three full comparisons), and its versions, and a restore from them, give it
-  a time up to 1 s later; ntfs3 reads it back floored to 100 ns and makes no version (the same run). A filesystem typed other than ntfs3, fuseblk or cifs that
+  0.56.1 every full comparison copied such a file again (by the code, not run on a share); a share's cut of a time before 1970
+  is not measured. On ntfs-3g a file time before 1970 that is not a whole second reads back truncated toward zero, to the whole
+  second (its `ntfs2timespec()` in `include/ntfs-3g/ntfstime.h`, read from its source as of its release 2026.12.17, unchanged in
+  substance since 2010, and that function compiled alone: -1.5 s gives -1 s; measured on a mount in the test VM, 2026-12-17,
+  with one value: a time of -0.123456789 s read back as 0), so on an ntfs-3g vault such a file is copied again at every full
+  comparison, a version each that changes nothing (measured on round 0.56.1's code: one version at each of three full
+  comparisons; so 0.56 does too, by the code), and its versions give it a time up to 1 s later (that run's copy read back 0); a
+  restore from them does the same (reasoned from the code, not run). A folder's time reads back the same way, by the source;
+  what a full comparison then does with such a folder is not checked. ntfs3 reads such a time back floored to 100 ns and makes
+  no version (the same run). A filesystem typed other than ntfs3, fuseblk or cifs that
   keeps coarser times is not recognised: ext2 and ext4 made with 128-byte inodes keep whole seconds (measured in the test VM,
   2026-12-17; with 256-byte inodes ext2 and ext4 keep ns there, on the test VM's kernel). On such
   a vault a time differing below its unit is copied again at each full comparison, a version each that changes nothing, as on
@@ -2540,7 +2544,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the vault cannot hold the finer time, and every other route costs every vault, against "as light and as fast as
   possible" (2026-11-03): a probe of the unit, a write every batch, or a comparison at 100 ns on every vault, which would give
   every vault this limit; all for a change with no event inside 100 ns that keeps the size and the tail (the approved "A
-  rewrite made while down that keeps size and mtime" is the same class).
+  rewrite made while down that keeps size and mtime" is the same class). The time before 1970 on ntfs-3g: such times are rare,
+  a rule in the time compare for one driver's read-back would be a second rule beside the unit's, and the fix belongs in ntfs-3g
+  (its upstream report drafted, for the user's word).
 - **Revisit when:** a vault goes on a filesystem with coarser times, or such a change is found missed; for the time before 1970,
   a vault goes on ntfs-3g with such files, or an ntfs-3g release reads such a time back floored.
 - **Approved:** chief's decision, 2026-12-15 (Q96 (a)), reversed by "probe the vault's time unit once a batch". The CIFS

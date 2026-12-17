@@ -12461,7 +12461,8 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns.
 	Before 1970 that holds where the vault's cut is a floor too: ntfs3's was measured one (the test VM, 2026-12-17: -0.123456789 s read back as
 	-123456800 ns; its conversion of a normalized timespec is reasoned); a cut toward zero makes each such file differ, and ntfs-3g's reads one
-	back as 0 (the same run, one value: its ntfs2timespec() truncating is from its source, and a clamp to 0 would read the same), a version at
+	back as 0 (the same run, one value; its ntfs2timespec() in include/ntfs-3g/ntfstime.h truncates toward zero to the whole second, read from
+	its source as of its release 2026.12.17, not a clamp to 0: -1.5 s gives -1 s, that function compiled alone), a version at
 	each full comparison there, a known limitation (Q109 (a); docs/limitations.md, "On a vault on NTFS, a change inside one 100-ns unit is not
 	found"). CIFS's cut before 1970 is not measured.
 
