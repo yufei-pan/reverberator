@@ -19,7 +19,7 @@ import traceback
 from collections import Counter, namedtuple, OrderedDict
 
 import reverberator as rv
-from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS, stop_fs_signature_monitor
+from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS, note_child_seconds, stop_fs_signature_monitor
 from tests.crash_batches import OPTIONS, UNREADABLE, batch3_of
 
 # killed: SIGKILL ended it. committed: do_backup's answer, None when it did not return. steps: the calls counted, None when
@@ -164,6 +164,8 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	under the job vault. fault, when given, is called in the child with the module, to patch what the run must meet;
 	'enospc:<n>' makes the n-th link, symlink or mkdir under the job vault fail with ENOSPC. before_kill runs in the child
 	just before it dies, flush_at as KillPoints has it. points, when given, counts in place of a KillPoints made of those.
+	The seconds from the fork to the child's answer (the end of its pipe, as it ends or is killed) go in the session's record
+	(conftest.py's CHILD_SECONDS), whose slowest sets the bound of that read (round 0.56.1 spec section 14, t19 P3).
 	'''
 	# a real syncfs would flush the live filesystem under /tmp: only isolated_runtime()'s fixture makes a fork safe
 	assert rv.sync_vault_filesystems is not REAL_SYNC_VAULT_FILESYSTEMS, 'a kill run outside isolated_runtime()'
@@ -173,6 +175,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	sys.stdout.flush()
 	sys.stderr.flush()
 	reader, writer = os.pipe()
+	started = time.monotonic()
 	pid = os.fork()
 	if pid == 0:
 		try:
@@ -201,6 +204,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	os.close(writer)
 	with os.fdopen(reader, 'rb') as f:
 		written = f.read()
+	note_child_seconds(time.monotonic() - started)
 	_, status = os.waitpid(pid, 0)
 	# until the group is gone: its cp or rm could still be writing into the vault
 	deadline = time.monotonic() + 30

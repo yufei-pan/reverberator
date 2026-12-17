@@ -80,7 +80,9 @@ def holds_user_link(job, version, rel, text):
 def snapshot(job, versions, links):
 	'''
 	What each of versions holds, as the kernel reads it through the daemon's forward links: every rel, each file's bytes, mode,
-	owner and mtime, each folder's mode and owner; a rel of links (rel -> the user's text) as whether it is that link.
+	owner and mtime, each folder's mode and owner; a link to a folder (a forward link of the daemon's, which iter_tree_entries() gives
+	as a file) by its text, as read through it the open of a folder fails (round 0.56.1 spec section 14, t18: at keep 3 and 4 a version
+	holds one); a rel of links (rel -> the user's text) as whether it is that link.
 	'''
 	seen = {}
 	for version in versions:
@@ -91,6 +93,8 @@ def snapshot(job, versions, links):
 			elif is_dir:
 				st = os.lstat(path)
 				held[rel] = ('folder', st.st_mode, st.st_uid, st.st_gid)
+			elif os.path.islink(path) and os.path.isdir(path):
+				held[rel] = ('folder link', os.readlink(path))
 			elif not os.path.exists(path):
 				held[rel] = ('broken', os.readlink(path))
 			else:

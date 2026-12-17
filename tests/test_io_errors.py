@@ -1,3 +1,4 @@
+import ast
 import errno
 import os
 import re
@@ -2802,14 +2803,32 @@ def _no_version_after(job, versions:list, full, times:int = 3):
 		assert committed_versions(job) == versions, 'a full comparison after the heal made a version'
 
 
-def _the_outside_changes_lines():
+def _the_outside_changes_lines(version:str, shape):
 	# the change lists name the sizes of what the rows hold, which the test's own change to a version took out of it: the version view
-	# oracle's lines on that (and only those) are this test's own, looked at and taken out. They name the newest version (V1, whose recorded
-	# counts the test's outside change to the one before leaves unlike what the oracle counts), so the lines cannot be pinned to the version
-	# the test changed (the final review's t9-1 asked for that; its premise, that they name the changed one, is wrong)
+	# oracle's lines on that (and only those) are this test's own, looked at and taken out. They name V1, the version made after the one the
+	# test changed (the middle one where the test makes a V2: dumped), whose recorded counts the test's outside change to the one before
+	# leaves unlike what the oracle counts, so the lines cannot be pinned to the version the test changed (the final review's t9-1 asked for
+	# that; its premise, that they name the changed one, is wrong). shape is (size, inodes), what version's one listed record holds beyond
+	# what the oracle counts, by the case: (0, -1) where the oracle counts the planted file or link no row counts, (+4096, +2) for the mkdir
+	# race's rows of entries its version lacks (the names' rounded records, 20.00 KiB and 10 against 16.00 KiB and 8: the spec's section 19);
+	# None where the case leaves no line, asserted. So a wrong count of any other kind fails (round 0.56.1 spec section 14, t9-1)
 	from tests import version_view_ground_truth as view_truth
-	assert all('its list should be' in line for line in view_truth.WRONG), view_truth.WRONG
+	lines = list(view_truth.WRONG)
 	view_truth.WRONG.clear()
+	if shape is None:
+		assert lines == [], lines
+		return
+	name = os.path.basename(version)
+	head = f'{name}: its list should be {name}--'
+	assert lines, f'no line on {name}, whose listed record should hold {shape} beyond what the oracle counts'
+	for line in lines:
+		wanted, _, listed = line.partition(', the lists are ')
+		assert wanted.startswith(head), line
+		listed = ast.literal_eval(listed)
+		assert len(listed) == 1 and listed[0].startswith(name + '--'), line
+		have, want = rv.change_list_record(listed[0][len(name) + 2:]), rv.change_list_record(wanted[len(head):])
+		assert have is not None and want is not None, line
+		assert (have[0] - want[0], have[1] - want[1]) == shape, line
 
 
 def _text(capsys) -> str:
@@ -2855,7 +2874,7 @@ def test_a_folder_attrib_refused_where_the_version_holds_no_folder_drops_its_row
 	if row:
 		assert ('delete', folder) in _changes(v1) and _row(job, 'P/C') is None
 	_no_version_after(job, versions, lambda: _full_now(job))
-	_the_outside_changes_lines()
+	_the_outside_changes_lines(v1, None)
 
 
 @pytest.mark.parametrize('place', ['file', 'link'])
@@ -2870,8 +2889,8 @@ def test_a_file_or_link_in_place_of_a_folder_heals_by_a_full_comparison(job, pol
 	# (a_row_beside) goes in after the ERROR-only version, not before: a file or link row P/C there at the first full comparison is deleted
 	# first, and the folder's attrib then finds nothing in its place (D is not met). Within the margin (the default margin, nothing aged):
 	# C's children's extended attributes are read too (where the version holds a file or a link), and their entries, replayed
-	# after D, find P/C/ untracked and make it whole in the same version: one version, then none. No child changes in this case (the tests
-	# file's item 9 says "a child changed within the margin"; its item 10's test below changes one): the heal runs through xattrs_differ()'s
+	# after D, find P/C/ untracked and make it whole in the same version: one version, then none. No child changes in this case (as the tests
+	# file's item 9 says; its item 10's test below changes one): the heal runs through xattrs_differ()'s
 	# ENOTDIR (place 'file'; the dangling link of place 'link' fails the listing with ENOENT) and compare_entry()'s "Error comparing ...,
 	# treating as modify" path
 	if case.startswith('margin_0'):
@@ -2909,7 +2928,7 @@ def test_a_file_or_link_in_place_of_a_folder_heals_by_a_full_comparison(job, pol
 	assert _c_in(versions[-1]) == {'f.txt': 'f', 'sub/g.txt': 'g'}
 	assert _rows_of(job, UNDER_C | BESIDE_C) == UNDER_C | BESIDE_C and _marked_rows(job) == []
 	_no_version_after(job, versions, full, 2)
-	_the_outside_changes_lines()
+	_the_outside_changes_lines(versions[1], None if case == 'within_the_margin' else (0, -1))
 
 
 @pytest.mark.parametrize('margin', [None, 0], ids=['default_margin', 'margin_0'])
@@ -2950,7 +2969,7 @@ def test_a_child_under_a_folder_that_is_not_a_folder_in_the_version_heals(job, p
 	assert ('create', child) in _changes(v1)
 	assert _rows_of(job, UNDER_C | BESIDE_C) == UNDER_C | BESIDE_C and _marked_rows(job) == []
 	_no_version_after(job, versions, lambda: _full_now(job))
-	_the_outside_changes_lines()
+	_the_outside_changes_lines(v1, None)
 
 
 @pytest.mark.parametrize('above', ['file', 'link'])
@@ -3017,7 +3036,7 @@ def test_a_child_reached_only_by_a_full_comparison_heals_in_two_versions(umask_0
 	assert _rows_of(job, UNDER_C | BESIDE_C) == (UNDER_C - ({'P/C/sub/g.txt'} if case == 'a_delete_under_it' else set())) | BESIDE_C
 	assert _marked_rows(job) == []
 	_no_version_after(job, versions, full, 2)
-	_the_outside_changes_lines()
+	_the_outside_changes_lines(versions[1], (0, -1) if case in ('margin_0', 'aged_11_s') else None)
 
 
 @pytest.mark.parametrize('margin', [None, 0], ids=['default_margin', 'margin_0'])
@@ -3051,7 +3070,7 @@ def test_a_create_refused_through_copy_path_heals_alike(job, poll_fast, monkeypa
 	assert ('create', new) in _changes(v1)
 	assert _rows_of(job, UNDER_C | BESIDE_C | {'P/C/new.txt'}) == UNDER_C | BESIDE_C | {'P/C/new.txt'}
 	_no_version_after(job, versions, lambda: _full_now(job))
-	_the_outside_changes_lines()
+	_the_outside_changes_lines(v1, None)
 
 
 @pytest.mark.parametrize('race', ['ENOENT', 'ENOTDIR-file', 'ENOTDIR-link'])
@@ -3097,12 +3116,19 @@ def test_the_mkdir_race_drops_only_what_its_answer_says(job, poll_fast, monkeypa
 	# the batch committed (final review, t9-2: the answer was not asserted, nor the log read, so a race that left it uncommitted or logged a
 	# traceback passed); no traceback in what it logged
 	assert committed is True
+	v1 = committed_versions(job)[-1]
 	if race == 'ENOENT':
 		assert seen['rows'] == [(under_p - {'Q/P/C/f.txt'}) | beside_p]
 	else:
 		assert seen['rows'] == [beside_p]
-	assert 'Traceback' not in _text(capsys)
-	_the_outside_changes_lines()
+	text = _text(capsys)
+	assert 'Traceback' not in text
+	# make_folders() answers False on either errno, so not_through_link() logs its line in each case: once, at error level, and no other
+	# error or warning line (round 0.56's t4 F7: a race that logged another passed), read by the level text of the log lines
+	line = f'Not syncing attributes onto {os.path.join(v1, "Q", "P", "C", "f.txt")}: a folder above it in the version is not a real folder; not tracking it'
+	loud = [each for each in text.splitlines() if '[ERROR]' in each or '[WARNING]' in each]
+	assert text.count(line) == 1 and len(loud) == 1 and '[ERROR]' in loud[0] and line in loud[0], text
+	_the_outside_changes_lines(v1, (4096, 2) if race == 'ENOENT' else None)
 
 
 @pytest.fixture

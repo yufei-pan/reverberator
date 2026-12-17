@@ -1518,11 +1518,28 @@ def noting_the_tree_rename(folder: str):
 TREE_RENAME_RUNS = 400
 
 
+def holds_part_of_the_tree(shape: Shape, tree: str) -> bool:
+	'''
+	Whether shape's template has part of the version folder tree (its name) on disk b, the pool's second: a real folder of that name at the job
+	vault's place on that disk, looked at on a copy of its image, in a worker. A template with none leaves that disk nothing for the retry's repair to
+	rename, which the cut at the tree's rename needs.
+	'''
+	job = shape.job_paths()
+	def look():
+		with LoopImage(os.path.join(shape.root, 'looking'), IMAGE_MIB, os.path.join(shape.template, 'd1.image')) as image:
+			path = os.path.join(image.mount_point, job.job_name, tree)
+			return os.path.isdir(path) and not os.path.islink(path)
+	return in_worker_result(look)
+
+
 @pytest.mark.privileged
 @needs_mergerfs
-def test_a_cut_at_the_tree_rename_with_an_outside_look_aborts_nothing(request):
-	# pin: passes on 0.55.9 too: the read (the abort, spec section 10) did not show in the test VM (round 0.56's Task 24 step 12: 400 runs
-	# on each, no abort, no wrong line), so Q73 is not needed and the section's deferred entry closed. The sweep's own run of the mixed
+@pytest.mark.parametrize('name', ['mixed-2', 'mixed-2-only-sync-attributes'])
+def test_a_cut_at_the_tree_rename_with_an_outside_look_aborts_nothing(name, request):
+	# pin: [mixed-2] passes on 0.55.9 too: the read (the abort, spec section 10) did not show in the test VM (round 0.56's Task 24 step 12: 400
+	# runs on each, no abort, no wrong line), so Q73 is not needed and the section's deferred entry closed. [mixed-2-only-sync-attributes]
+	# the live jobs' setting, run 400 times by hand in that step, not by this test before round 0.56.1 (its spec section 14, t19 P1; each
+	# case TREE_RENAME_RUNS, which doubles the test's VM time). The sweep's own run of the mixed
 	# batch on two disks (CutPoints), cut at the hand-over's rename of the tree with only disk b, the second, losing it: the kill right after
 	# that rename, before the flush after it, disk a put back after the rename and b at the flush before it, so b's part of the version before
 	# stays under its old name and a's is under the new one. Once the pool is mounted again, the version before is looked into through the
@@ -1530,10 +1547,21 @@ def test_a_cut_at_the_tree_rename_with_an_outside_look_aborts_nothing(request):
 	# node for the old name the kernel looked into; 0.55.9 then renamed the skeleton onto that name through the pool, which can abort 2.42.0
 	# (docs/deps.md), where round 0.56 renames each disk's part of the skeleton on its own disk. Any exit of mergerfs before its umount is a
 	# wrong run (Pool.broken()), and so is any line of the oracle or the commands, or a stray rm. Every retry must reach the state: the
-	# repair renamed a tree on a disk. Root and mergerfs only: the VM gate runs it
-	shape = built_shape('mixed-2', request)
-	trace, held = steps_of(shape)
-	renamed, previous = tree_renamed(trace)
+	# repair renamed a tree on a disk. A template that puts no part of the tree on disk b (the pool places each entry) is built again, up to
+	# CONTROL_TEMPLATES times as wrong_runs() does, else the test fails at once (round 0.56.1 spec section 14, t19 P2), not at the count of the
+	# retries that reached the state after all the runs. The rename between two flushes is asserted on each case's own trace. Root and mergerfs
+	# only: the VM gate runs it
+	for attempt in range(CONTROL_TEMPLATES):
+		if attempt:
+			BUILT.discard(name)
+		shape = built_shape(name, request)
+		trace, held = steps_of(shape)
+		renamed, previous = tree_renamed(trace)
+		if holds_part_of_the_tree(shape, previous):
+			break
+		print(f'{name}-tree-rename-looked-into, template {attempt + 1}: no part of {previous} on disk b')
+	else:
+		pytest.fail(f'none of {CONTROL_TEMPLATES} templates of {name} put part of the tree on disk b, the disk the cut loses: no run could reach the state', pytrace=False)
 	assert trace[renamed - 2][0] == 'flush' and trace[renamed][0] == 'flush', f'the tree\'s rename, step {renamed}, is not between two flushes: {trace[renamed - 2:renamed + 1]}'
 	runs = [(renamed, renamed, renamed - 1)] * TREE_RENAME_RUNS
 	reached_in = os.path.join(SCRATCH, 'pool-cut', 'tree-rename-looked-into')
@@ -1549,7 +1577,7 @@ def test_a_cut_at_the_tree_rename_with_an_outside_look_aborts_nothing(request):
 		shutil.rmtree(reached_in, ignore_errors=True)
 	# the first 8 lines of each wrong run are kept (run_all()), the exit's line among them unless the oracle said more
 	aborted = [row for row in wrong if any('mergerfs exited' in line for line in row['wrong'])]
-	print(f'-tree-rename-looked-into: {len(wrong)} of {len(runs)} runs wrong, {len(aborted)} of them with mergerfs exited; the repair renamed a tree in {reached} retries')
+	print(f'{name}-tree-rename-looked-into: {len(wrong)} of {len(runs)} runs wrong, {len(aborted)} of them with mergerfs exited; the repair renamed a tree in {reached} retries')
 	assert not wrong, f'{len(wrong)} of {len(runs)} runs wrong, {len(aborted)} of them with mergerfs exited: {wrong[:3]}'
 	assert reached == len(runs), f'the repair renamed a tree in {reached} of {len(runs)} retries: a run that did not reach the state pins nothing'
 

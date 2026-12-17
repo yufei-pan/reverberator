@@ -1,6 +1,7 @@
 '''
 Round 20 took out the 0.54 writer (spec section 8), and round 0.56 the 0.54 reader, prune and conversion (spec section 1.2): their names are
-gone, and what design R still needs of them stays. reverberator.py is read with ast, so a name that comes back, or goes too soon, fails here.
+gone, and what design R still needs of them stays. The module's top-level names are read from it (module_names()), and its manifest's
+methods with ast, so a name that comes back, or goes too soon, fails here.
 '''
 import ast
 import inspect
@@ -46,16 +47,12 @@ KEPT = {'remove_orphan', 'same_inode', 'prune_oldest', 'parse_chain_text'}
 
 
 def module_names() -> set:
-	'''Every function, class and constant the module defines at its top level.'''
-	with open(rv.__file__, encoding='utf-8') as f:
-		tree = ast.parse(f.read())
-	names = set()
-	for node in tree.body:
-		if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-			names.add(node.name)
-		elif isinstance(node, ast.Assign):
-			names.update(target.id for target in node.targets if isinstance(target, ast.Name))
-	return names
+	'''
+	Every name the module holds at its top level, its imports too (a removed name imported again is not gone either): read from the module,
+	so an annotated assignment, a tuple's target or a name bound under a top-level if counts as a def does (round 0.56.1 spec section 14, t17
+	F6: the walk of the module's ast this replaced passed them).
+	'''
+	return set(vars(rv))
 
 
 @pytest.mark.unit

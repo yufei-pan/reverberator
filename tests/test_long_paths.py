@@ -2618,9 +2618,9 @@ def name_limited_vault(job, monkeypatch):
 	windows, False at the start and settable (round 0.56, spec section 3): True refuses, with EINVAL, a name of any class of WINDOWS_CLASSES, as
 	ntfs3 mounted with windows_names and ntfs-3g with -o windows_names do; a set of those classes' names ({'character'}, {'device'}, ...)
 	refuses a name of those alone. Only a call that makes the name refuses it, as NTFS does (N1 and Step 0 measured a create, a mkdir, a
-	symlink, a link and a rename onto the name): a create (os.open() with O_CREAT, and builtins.open() in a write mode, 'w', 'a' or 'x': a
-	builtins.open() write of an existing reserved name is refused too, which nothing measured, while os.open() with a write flag and no
-	O_CREAT on one passes), a mkdir, a symlink's own name, and the
+	symlink, a link and a rename onto the name): a create (os.open() with O_CREAT, a cp command's last path argument, the name it makes, and
+	builtins.open() in a write mode, 'w', 'a' or 'x': a builtins.open() write of an existing reserved name is refused too, which nothing
+	measured, while os.open() with a write flag and no O_CREAT on one passes), a mkdir, a symlink's own name, and the
 	target of a rename, a replace or a link; the name made is the path's last, asked after not_utf8 and the length, as a longer name is
 	refused for its length first. No lookup (lstat, stat, readlink, listdir, os.open without O_CREAT) is refused, so an absent reserved name
 	reads as ENOENT, which no step measured before the VM gate's (Task 24 item: ntfs3 and ntfs-3g with windows_names answer ENOENT there, not
@@ -2629,11 +2629,14 @@ def name_limited_vault(job, monkeypatch):
 	writes_only, False at the start and settable (round 0.56, spec section 4: a name a version holds, which ntfs3 serves behind the mount, as
 	it stays readable and removable there, spec section 3, and a pool serves from the disk that holds it): with it, a refused name (one
 	not_utf8, refuse_over or windows refuses, as above) is refused only by a call that makes a name: a create (os.open() with O_CREAT,
-	builtins.open() making a file), a mkdir, and a symlink, by its own path or, with not_utf8, by a text holding a name that is not UTF-8 (NTFS
-	keeps a link's text in UTF-16, VM probes 2; a text holding a reserved name is taken, N1, and a text is no name a length limit counts), which
-	raises with the text as filename and the link's path as filename2, as os.symlink() reports them. Every look and removal passes, and so do a
-	cp or an rm command, a link, and a rename or a replace (so a link, or a cp's destination, that makes a refused name is taken here, though
-	a disk would refuse its create: latent, as no test reaches one, and no run measured a link to a name that is not UTF-8 on NTFS), but for
+	builtins.open() making a file, a cp command's last path argument), a mkdir, a symlink, by its own path or, with not_utf8, by a text holding
+	a name that is not UTF-8 (NTFS keeps a link's text in UTF-16, VM probes 2; a text holding a reserved name is taken, N1, and a text is no
+	name a length limit counts), which raises with the text as filename and the link's path as filename2, as os.symlink() reports them, and,
+	off a pool (disks empty), a link onto the name, which the vault's own filesystem makes (no run measured a link to a name that is not UTF-8
+	on NTFS; the daemon links no refused name off a pool, held names being a pool's). So the stand-in is at least as strict as a disk, and a
+	later test that reaches either cannot pass falsely (round 0.56.1 spec section 14). Every look and removal passes, and so do an rm command,
+	a cp's source, a link on a pool (the fake's model of a pool's link, which lands on the source's disk, the one holding the name:
+	test_a_held_name_past_a_fallen_limit's pin rests on it), and a rename or a replace, but for
 	rename_onto: None, or a list of errnos, one for each rename or replace onto a
 	refused name in order, which raises it as os.rename() reports it, then none (so [EINVAL] refuses exchange_in()'s second rename and lets its
 	undo, a rename onto the same name, through; [EINVAL, EINVAL] refuses both). link_reserved, False at the start: a link onto a name windows
@@ -2698,7 +2701,9 @@ def name_limited_vault(job, monkeypatch):
 
 	def onto(call, src, dst, dir_fd=None):
 		# writes_only's rename, replace or link: a rename or a replace onto a refused name takes rename_onto's next errno, a link onto a name
-		# windows refuses EINVAL with link_reserved; else it passes, as a held name is served from the disk that holds it
+		# windows refuses EINVAL with link_reserved; off a pool (no disks) a link onto a refused name is refused as a create is, as the vault's
+		# filesystem makes the name (round 0.56.1 spec section 14: the stand-in at least as strict as the real thing); else it passes, as a held
+		# name is served from the disk that holds it, and on a pool a link lands on the source's disk
 		at = held(dst, dir_fd)
 		if at is None or on_disk(call, at):
 			return
@@ -2706,6 +2711,8 @@ def name_limited_vault(job, monkeypatch):
 		if call == 'link':
 			if vault.link_reserved and windows_refuses(vault.windows, os.path.basename(at)):
 				code = errno.EINVAL
+			elif not vault.disks:
+				code = refusal(at, True)
 		elif vault.rename_onto and refusal(at, True) is not None:
 			code = vault.rename_onto.pop(0)
 		if code is not None:
@@ -2788,16 +2795,16 @@ def name_limited_vault(job, monkeypatch):
 	monkeypatch.setattr(os, 'pathconf', pathconf)
 	real_run_commands = rv.multiCMD.AsyncExecutor.run_commands
 	def refused_command(command):
-		# a cp or an rm of a path the vault refuses fails as it would, with its own words on stderr; with writes_only refuse() raises for none
-		# of them (only a call that makes a name does), and still records one at or under a pool disk (final review, t13-1: an early return
-		# for writes_only lost that record)
+		# a cp or an rm of a path the vault refuses fails as it would, with its own words on stderr; a cp's last path argument is the name it
+		# makes, refused as os.open() refuses one with O_CREAT (round 0.56.1 spec section 14: with writes_only a cp making a refused name went
+		# through); with writes_only refuse() raises for no other (only a call that makes a name does), and still records one at or under a pool
+		# disk (final review, t13-1: an early return for writes_only lost that record)
 		if isinstance(command, str):
 			return command
-		for arg in command:
-			if not (isinstance(arg, str) and arg.startswith('/')):
-				continue
+		paths = [arg for arg in command if isinstance(arg, str) and arg.startswith('/')]
+		for number, arg in enumerate(paths):
 			try:
-				refuse('command', arg)
+				refuse('command', arg, makes='cp' in command and number == len(paths) - 1)
 			except OSError as e:
 				said = f"rm: cannot remove '{arg}'" if 'rm' in command else f"cp: cannot create regular file '{arg}'"
 				return ['sh', '-c', 'printf "%s\\n" "$1" >&2; exit 1', 'sh', f'{said}: {e.strerror}']

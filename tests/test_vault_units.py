@@ -2691,6 +2691,8 @@ def test_a_failing_rename_of_a_mixed_name_fails_the_scan(r_job, fake_pool, monke
 	for rel in ('d/m1', 'd/m2'):
 		put_text(os.path.join(a, os.path.basename(tree)), rel, rel)
 		put_text(os.path.join(b, os.path.basename(tree)), f'{rel}/in', 'in')
+		# and in the pool's view (FakePool has no union), by the first disk's kind, as mixed_names() shows it
+		put_text(tree, rel, rel)
 	_, through = recording_renames(monkeypatch, r_job.vault, branches, through='disks')
 	real_rename, tried = os.rename, []
 	def rename(source, dest, *args, **kwargs):

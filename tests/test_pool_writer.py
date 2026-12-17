@@ -2787,22 +2787,27 @@ def part_on_disk(path):
 
 @pytest.mark.privileged
 @needs_mergerfs
-def test_a_real_mixed_name_is_renamed_through_the_pool_then_removed(monkeypatch):
+@pytest.mark.parametrize('staging_on', [None, 'a', 'b'], ids=['no_staging', 'staging_on_a', 'staging_on_b'])
+def test_a_real_mixed_name_is_renamed_through_the_pool_then_removed(monkeypatch, staging_on):
 	# FAILS: 0.55.9 makes no rename (it removed each disk's part under its own name, behind the pool). On a real mergerfs pool of two f2fs
 	# disks under the pool tests' options (category.create=pfrd), a cut batch's tree holds sub/X, a folder holding a file on disk a and a file
-	# on disk b, made on the disks, beside same/, a folder on both; the version before holds nothing there, and there is no staging folder.
+	# on disk b, made on the disks, beside same/, a folder on both; the version before holds nothing there, on disk a alone; the staging
+	# folder is on no disk, on disk a, or on disk b (round 0.56.1 spec section 14, t20 V1: Task 20's Step 0 ran the three by hand), made there.
 	# sub/X is looked at through the pool first, as an outside look (ls) makes one. remove_mixed_names() makes one os.rename through the pool
 	# (recorded, passed on), from sub/X's pool path to .reverberator_staging/<32 hex>; at its first rm both parts are under that name, each on
 	# its own disk (a's the folder with its file, b's the file), and each disk's rm names its own part alone; then both are gone, from each
-	# disk and through the pool, sub/, same/ and the version before as they were, staging empty through the pool and on each disk, no
-	# 'Cannot remove' line, and the pool still answers (mergerfs did not abort). Task 20's Step 0 ran the rename alone on 2.42.0 (pfrd, ff,
-	# and epmfs and mfs with ignorepponrename true): both parts moved, the call done. Root and mergerfs only: the VM gate runs it
+	# disk and through the pool, sub/, same/ and the version before as they were (on disk a alone: b holds none of it, t20 V2), staging empty
+	# through the pool and on each disk, no 'Cannot remove' line, and the pool still answers (mergerfs did not abort). Task 20's Step 0 ran the
+	# rename alone on 2.42.0 (pfrd, ff, and epmfs and mfs with ignorepponrename true): both parts moved, the call done. Root and mergerfs only:
+	# the VM gate runs it
 	with exdev_pool() as pool:
 		disks = [os.path.realpath(branch) for branch in pool.branches]
 		a, b = (os.path.join(disk, 'job') for disk in disks)
 		job_vault = os.path.join(pool.vault, 'job')
 		previous, tree = os.path.join(job_vault, MIXED_PREVIOUS), os.path.join(job_vault, MIXED_TREE)
 		os.makedirs(os.path.join(a, MIXED_PREVIOUS))
+		if staging_on is not None:
+			os.makedirs(os.path.join({'a': a, 'b': b}[staging_on], rv.STAGING_NAME))
 		for disk, rel, text in ((a, 'sub/X/f', 'in-a'), (b, 'sub/X', 'file-b'), (a, 'same/x', 'x'), (b, 'same/y', 'y')):
 			put_text(os.path.join(disk, MIXED_TREE), rel, text)
 		kept = [snapshot_tree(os.path.join(a, MIXED_PREVIOUS))] + [snapshot_tree(os.path.join(disk, MIXED_TREE, 'same')) for disk in (a, b)]
@@ -2837,6 +2842,7 @@ def test_a_real_mixed_name_is_renamed_through_the_pool_then_removed(monkeypatch)
 		staging = rv.staging_path(job_vault)
 		assert os.listdir(staging) == [] and staging_left_on_disks(staging, pool.vault, pool.branches) == {}
 		assert all(set(os.listdir(disk)) <= {MIXED_PREVIOUS, MIXED_TREE, rv.STAGING_NAME} for disk in (a, b))
+		assert not os.path.lexists(os.path.join(b, MIXED_PREVIOUS))
 		assert [line for line in lines if 'Cannot remove' in line] == []
 
 

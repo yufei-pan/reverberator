@@ -17,6 +17,23 @@ pytest_plugins = ['tests.version_view_ground_truth']
 REAL_SYNC_VAULT_FILESYSTEMS = rv.sync_vault_filesystems
 REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
 
+# the environment variable naming the file of the session's crash children's seconds, one line each (tests/crash_child.py's in_child(), each
+# from its fork to its answer): round 0.56.1 spec section 14, t19 P3, whose bound of that answer's read is twice the slowest of a gate's pool-cut
+# sweep. A file, as every process of the session writes to it: the pool-cut sweep runs its children in forked workers, and the VM suite's -n
+# runs xdist's workers. The session's first process names it (pytest_configure()), the workers inherit the name, and that first process
+# prints the slowest at the session's end and removes the file
+CHILD_SECONDS = 'REVERB_CHILD_SECONDS'
+# the file, in the process that named it
+OWN_CHILD_SECONDS = None
+
+
+def note_child_seconds(seconds:float) -> None:
+	'''One crash child's seconds, a line of the session's file (CHILD_SECONDS); nothing where no session named one.'''
+	path = os.environ.get(CHILD_SECONDS)
+	if path:
+		with open(path, 'a', encoding='ascii') as f:
+			f.write(f'{seconds:.3f}\n')
+
 # the layers of the full-test-suite spec (docs/superpowers/specs/2026-08-12-full-test-suite-design.md), by what a test does:
 # unit in-process (it may spawn a helper such as cp, or a child that only runs library code; it may need root only for a
 # trusted.* attribute or a chown), inotify a real watch (an instance made by watchFolder() or by the test), process the daemon
@@ -243,6 +260,29 @@ def pytest_configure(config):
 	# holds an fd per level, over the 1,024 a login shell starts with (2026-11-09, VM gate, EMFILE). The daemon and restore raise
 	# their own the same way (history holds no listing a level): tests/test_deep_trees.py starts all three at 1,024
 	rv.raise_open_file_limit()
+	global OWN_CHILD_SECONDS
+	if CHILD_SECONDS not in os.environ:
+		handle, OWN_CHILD_SECONDS = tempfile.mkstemp(prefix='reverb-child-seconds-')
+		os.close(handle)
+		os.environ[CHILD_SECONDS] = OWN_CHILD_SECONDS
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config):
+	# the slowest crash child of the session, which round 0.56.1's Task 19 reads (CHILD_SECONDS); no line where none ran
+	if OWN_CHILD_SECONDS is None:
+		return
+	with open(OWN_CHILD_SECONDS, encoding='ascii') as f:
+		seconds = [float(line) for line in f]
+	if seconds:
+		terminalreporter.write_line(f'crash children: {len(seconds)}, the slowest {max(seconds):.3f} s from its fork to its answer (in_child())')
+
+
+def pytest_unconfigure(config):
+	global OWN_CHILD_SECONDS
+	if OWN_CHILD_SECONDS is not None:
+		os.remove(OWN_CHILD_SECONDS)
+		os.environ.pop(CHILD_SECONDS, None)
+		OWN_CHILD_SECONDS = None
 
 
 def unmarked_tests(items) -> list:

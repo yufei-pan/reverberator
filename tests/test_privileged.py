@@ -402,12 +402,16 @@ def q60(*parts):
 
 
 def q60_lacking(*filesystems):
-	"""The tools the VM lacks for the filesystems of E1_PROBE_FILESYSTEMS, named, as the tests that make them skip for."""
-	lacking = []
+	"""
+	What the VM lacks to make the filesystems of E1_PROBE_FILESYSTEMS on loop images, named, as the tests that make them skip for: each
+	one's mkfs tool (and mount.ntfs-3g for ntfs-3g), mount and umount (which loop_filesystem() runs), root and CAP_SYS_ADMIN, as
+	skip_lacking() asks (a skip at the VM gate is a failure; without CAP_SYS_ADMIN the mount errored instead of skipping).
+	"""
+	tools = []
 	for filesystem in filesystems:
 		mkfs, fstype = E1_PROBE_FILESYSTEMS[filesystem][:2]
-		lacking += [tool for tool in [mkfs[0]] + (['mount.ntfs-3g'] if fstype == 'ntfs-3g' else []) if not shutil.which(tool)]
-	return lacking
+		tools += [mkfs[0]] + (['mount.ntfs-3g'] if fstype == 'ntfs-3g' else [])
+	return missing('mount', 'umount', *tools, scratch=False)
 
 
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])

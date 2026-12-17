@@ -786,6 +786,9 @@ def test_a_prune_waits_for_a_history_command(r_job, run, monkeypatch, tmp_path):
 	finally:
 		os.close(fd)
 	assert sorted(folders_of(r_job)) == [0, 1, 2]
+	# released, the same call removes V0 (a prune that never removed passed: round 0.56.1 spec section 14, t17 F2)
+	assert rv.prune_oldest(one.info.vault_info_dict, r_job.job_name) != (0, 0)
+	assert sorted(folders_of(r_job)) == [1, 2]
 
 
 def test_a_prune_on_r_needs_no_secret(r_job, run):
