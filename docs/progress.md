@@ -448,7 +448,7 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   leaving a partial list at its name) and was decided again, (a2): the list written under a temporary name first, after a design
   check of that write; Call 13's part for chief is decided (both Closed). None holds 0.56's roll-out.
 - **Q111** (round 0.56.1, for the user): roll out 0.56.1. The round is built and gated (P1's row; its record `docs/progress/r0561.md`).
-  (a) Roll out now (recommended), after chief's answer to Q110: merge `r0561` into main, back up the rule file, restart the live service
+  (a) Roll out now (recommended): merge `r0561` into main, back up the rule file, restart the live service
   by its runbook and check its health, then push after the leak check on chief's OK; multiCMD stays at 1.83 (the gates ran with it).
   What changes for the live jobs (none of them is on a pool or on NTFS, so most of the round's new behaviour is not met): a commit cut
   part way is finished by its change list's exact name; the change list is written under a temporary name and placed (off a pool a
@@ -457,6 +457,17 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (b) Wait. Waits on it: the merge and the restart; nothing else. With it, for the user's word (as round 0.56's "you can also add all six
   lessons"): the round's new lines for the shared lessons file, each as its own row below once drafted (chief takes them to the user in
   one question; a sharpening of an existing line is the main session's own call, chief, 2026-12-17).
+- **Q112** (Q109 (a)'s upstream report, for the user through chief): post the report to ntfs-3g that its `ntfs2timespec()` reads a time
+  before 1970 that is not a whole second back truncated toward zero (-0.123456789 s as 0, -1.5 s as -1 s; the time on disk is right by
+  its source, so only the read-back is wrong)? The draft, with a one-function floor-division patch offered as untested, is outside the
+  repo: the git-ignored `.superpowers/q109/ntfs3g-report-draft.md` of the worktree `.worktrees/r0561` (its notes beside it). Read from
+  ntfs-3g's current source (its `edge` branch and newest release, unchanged in substance since 2010) and checked by compiling the two
+  functions alone; measured once on a mount (the test VM, 2026-12-17). Its tracker has no issue or pull request on it, no template, and
+  no rule on AI-written reports; the draft ends with a line that an AI assistant helped. Before posting, the test VM's ntfs-3g version
+  fills its one placeholder, and its shell steps are run as written (the next round's VM session). (a) Post it after that run, chief
+  posting the exact text the user saw (recommended: the bug costs any tool that compares times a copy at every run, and the fix is
+  small). (b) Do not post it. Waits on it: nothing in the code; the entry's "Revisit when" names an ntfs-3g release that reads such a time
+  back floored.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
