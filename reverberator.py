@@ -9573,7 +9573,8 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, gua
 	out; a look at the private folders that fails raises VaultScanError too, as it is no evidence of an absence. On a pool, where a tree is to be
 	rolled forward, the job vault's folder is flushed on each disk before this returns, whether this attempt's listing shows a folder of the
 	write's mark or not (an earlier attempt's flush that failed after its removal leaves a listing without it)
-	(fsync_vault_folder(): PoolNotReady for a problem of the pool, VaultScanError for a flush that failed), so no disk can keep the folder while
+	(fsync_vault_folder() raises PoolNotReady for a problem of the pool, or the OSError it kept for a flush that failed, which this function
+	raises as VaultScanError), so no disk can keep the folder while
 	another has the tree's first renames. A folder that went passes on a
 	mergerfs pool as well, and a disk out of the pool's list makes a folder go: where a tree is to be rolled forward the caller checks the pool
 	right after this (read_job_vault_r()). guard, the scan's: where a list is still there after the look, the pool is asked before the stop refuses, as a
@@ -9610,12 +9611,12 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, gua
 		# the other, and a later scan over a lost database place that list over it (a version that never was, silently). So the removal is
 		# flushed on each disk before the roll-forward changes anything: wherever a tree is to be rolled forward, not only where this listing
 		# shows a folder, as an attempt whose flush failed after the removal leaves the next one a listing without it. Off a pool one
-		# filesystem's journal keeps the order. A scan with no tree to roll forward still removes a skeleton, empties staging and removes
-		# stale lists, but no roll-forward follows it, so nothing needs the order
+		# filesystem's journal keeps the order. A scan with no tree to roll forward still removes a skeleton and empties staging (and, off a
+		# pool only, removes stale lists: on one they are kept), but no roll-forward follows it, so nothing needs the order
 		try:
 			fsync_vault_folder(job_vault_path)
 		except OSError as e:
-			raise VaultScanError(f'cannot flush {job_vault_path} after the removal of its unfinished private folders, if it held any: {e}; {name} is not rolled forward until the removal is flushed, and the job goes on once the flush works')
+			raise VaultScanError(f'cannot flush {job_vault_path} after the removal of its unfinished private folders and temp file, if it held any: {e}; {name} is not rolled forward until the removal is flushed, and the job goes on once the flush works')
 
 def move_current_version_forward(job_vault_path:str, listing:VaultListing) -> None:
 	'''

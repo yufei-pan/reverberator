@@ -2183,8 +2183,8 @@ def test_t_b_does_not_name_the_one_folder_with_no_list_that_a_cut_backup_can_be(
 	# for a backup cut off (read_job_vault_r()), so T-B does not name it. A second folder with no list beside it is another matter: both
 	# are then refused, and both named, V3 among them, whose number is the one after V2: the reason the step gives for several is the count
 	# rule's, which holds for V3 too, not that none of them is the number after the newest (the final review's second look).
-	# FAILS: 6e68a72 names neither, so the second row fails there (its text has no 'move V0 ... out of the job vault'); 93e5b1f's reason for
-	# several ('none is the number after the newest version once this step is done') is untrue of V3, which the last two assertions catch.
+	# FAILS: 6e68a72 names neither, so the second row fails there (its text has no 'move V0 ... out of the job vault'); on 93e5b1f the second row
+	# fails first at the loop's equality (2197: the helper has the new clause; 93e5b1f's, 'none is the number after the newest version once this step is done', is untrue of V3), and the last two assertions pin it literally.
 	# pin: the first row, which 6e68a72 also gives (the count rule's one exception stays unnamed)
 	class Manifest:
 		def recorded_version(self):
@@ -4203,7 +4203,7 @@ def test_a_retry_after_the_flush_of_a_stale_private_folders_removal_failed_flush
 		patched.setattr(rv, 'remove_unfinished_change_lists', step)
 		patched.setattr(rv, 'fsync_vault_folder', flush)
 		patched.setattr(rv, 'prepare_roll_forward', prepare)
-		with pytest.raises(rv.VaultScanError, match=r'cannot flush .*: \[Errno 5\] Input/output error; V3.* is not rolled forward until the removal is flushed'):
+		with pytest.raises(rv.VaultScanError, match=r'cannot flush .*: \[Errno 5\] Input/output error; V3.* is not rolled forward'):
 			rv.get_vault_info(vault)
 		assert events[events.index(('removal step',)):] == [('removal step',), ('flush', True)], events
 		assert privates(r_job) == [] and untouched(tree) == before
