@@ -42,6 +42,11 @@ WRITING_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 # (0.284 s) and tests/test_tree_writer.py (0.013 s), recorded in that session, are under it too. tests/test_history_recheck.py's Lockstep
 # passes none: its child waits at every vault change for its reader, which bounds each wait itself (STEP_SECONDS there)
 CHILD_ANSWER_SECONDS = 3.408
+# the seconds a crash child that ended, or that the deadline killed, has to be reaped, and then its process group to be gone: the group wait's own
+# bound since this module was written, kept, with no measured spread behind it, the kill and the group's end taking about 10 ms in the unit test
+# of the deadline. What outlasts it is a child waiting in the kernel for a FUSE request its filesystem has taken, which a kill does not end (round
+# 0.56.1 review of Task 20, from the kernel's request_wait_answer(), not run), or a member of the group doing so
+KILLED_GONE_SECONDS = 30
 
 
 def kill_own_group() -> None:
@@ -167,6 +172,15 @@ def reset_module_state() -> None:
 	rv.BACKUP_SEMAPHORE = threading.Semaphore(2 * os.cpu_count())
 
 
+def kernel_wait_of(pid: int) -> str:
+	'''The kernel function a process waits in (its /proc/<pid>/wchan), "unknown" where that cannot be read.'''
+	try:
+		with open(f'/proc/{pid}/wchan') as f:
+			return f.read() or 'unknown'
+	except OSError:
+		return 'unknown'
+
+
 def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, points=None, kind='direct', deadline:float = None) -> Outcome:
 	'''
 	Run work(), which gives do_backup's committed answer, in a forked child that dies before its kill_at-th mutating call
@@ -178,7 +192,13 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	helpers pass it, 'direct' for a test's own call (test_pool_cut.py's sweep, test_history_recheck.py's Lockstep).
 	deadline, when given (CHILD_ANSWER_SECONDS, twice the pool-cut module's slowest), bounds that read: a child with no answer by
 	then is killed with its process group and the call fails naming it, where a stuck child would stall the session for good,
-	silently (round 0.56.1 spec section 14, t19 P3). With none the read waits for the child however long it takes.
+	silently (round 0.56.1 spec section 14, t19 P3). With none the read waits for the child however long it takes. A child with no
+	answer writes no CHILD_SECONDS line: the seconds go in the record only for an answer.
+	The kill is not waited on. The child is reaped by polling, and one still there KILLED_GONE_SECONDS after its end or its kill fails
+	the call too, naming it and the kernel function it waits in (/proc/<pid>/wchan, when readable): a child waiting for a FUSE request
+	its filesystem has taken is not ended by SIGKILL (the kernel waits such a request out: from its source, not run), and a blocking
+	waitpid() would stall for good, silently, as the read did. What ends such a child is the filesystem's own end, which closes /dev/fuse
+	(test_pool_cut.py's Pool.stop() kills its mergerfs); a caller that owns one does that after the failure.
 	'''
 	# a real syncfs would flush the live filesystem under /tmp: only isolated_runtime()'s fixture makes a fork safe
 	assert rv.sync_vault_filesystems is not REAL_SYNC_VAULT_FILESYSTEMS, 'a kill run outside isolated_runtime()'
@@ -215,16 +235,32 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			# nothing of pytest's runs in the child
 			os._exit(0)
 	os.close(writer)
+	named = f'the crash child {pid} ({kind}, {getattr(work, "__qualname__", work)})'
 	with os.fdopen(reader, 'rb') as f:
-		answered = deadline is None or select.select([f], [], [], deadline)[0] != []
+		answered = deadline is None
+		if not answered:
+			# poll(), not select(): select() raises ValueError for a descriptor of 1024 or more, which a process holding many images and files
+			# open can reach, and this block would be left with the child running on
+			waiting = select.poll()
+			waiting.register(f, select.POLLIN)
+			answered = bool(waiting.poll(deadline * 1000))
 		written = f.read() if answered else b''
 	if answered:
 		note_child_seconds(time.monotonic() - started, kind)
 	else:
 		os.killpg(pid, signal.SIGKILL)
-	_, status = os.waitpid(pid, 0)
+	# polled, not waited for: waitpid() blocks for good on a child the kill does not end (see the docstring), and the call would stall silently
+	gone_by = time.monotonic() + KILLED_GONE_SECONDS
+	while True:
+		reaped, status = os.waitpid(pid, os.WNOHANG)
+		if reaped:
+			break
+		if time.monotonic() >= gone_by:
+			raise AssertionError(f'{named} {"ended" if answered else f"was killed for giving no answer within {deadline} s"} and is still there {KILLED_GONE_SECONDS} s '
+				f'later, in the kernel at {kernel_wait_of(pid)}: a FUSE request its filesystem has taken is waited out whatever the signal, so the filesystem has to end first')
+		time.sleep(0.001)
 	# until the group is gone: its cp or rm could still be writing into the vault
-	gone_by = time.monotonic() + 30
+	gone_by = time.monotonic() + KILLED_GONE_SECONDS
 	while True:
 		try:
 			os.killpg(pid, 0)
@@ -236,7 +272,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 		time.sleep(0.001)
 	# before the branch below, which would take the deadline's SIGKILL for a kill point reached, and a sweep would pass with its child stuck
 	if not answered:
-		raise AssertionError(f'the crash child {pid} ({kind}, {getattr(work, "__qualname__", work)}) gave no answer within {deadline} s: killed with its process group')
+		raise AssertionError(f'{named} gave no answer within {deadline} s: killed with its process group')
 	if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL:
 		return Outcome(True, None, None, {}, None)
 	if not written:

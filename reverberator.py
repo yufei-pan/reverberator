@@ -12382,10 +12382,13 @@ BACKSLASH_AS_SLASH = frozenset({b'ntfs3'})
 # 1797234351784360917, the copy's ...900, on ntfs3 and on ntfs-3g, whose mount on a block device shows as fuseblk). A type joins once its cut is
 # measured, as types join NAMES_AS_UTF16; fuseblk is the type a FUSE mount from a block device shows when it sets no subtype (reasoned, not
 # run; one that sets a subtype may show otherwise: from memory of the kernel's show_type(), not checked, as NAMES_AS_UTF16's note says), of
-# which only ntfs-3g was measured (Q96 (a)). An
+# which only ntfs-3g was measured (Q96 (a)). CIFS keeps 100 ns too (measured in the test VM, 2026-12-17: on a share made inside it, vers=3.1.1, a
+# file's time ...123456789 read back as ...123456700, and its mountinfo type was cifs): SMB carries a time as a count of 100-ns units, so no CIFS
+# mount keeps finer; a share whose server keeps coarser times still differs from its unit, as before. smb3, the type
+# mount -t smb3 shows, was not measured, so it stays out (it compares exactly). An
 # ntfs-3g mount made straight on an image file shows as fuse and is not one: its times compare exactly, as on every other type (the version
 # result of such a vault is not run; its type was)
-TIME_UNITS = {b'ntfs3': 100, b'fuseblk': 100}
+TIME_UNITS = {b'ntfs3': 100, b'fuseblk': 100, b'cifs': 100}
 
 def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -> int:
 	'''
@@ -12398,9 +12401,10 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 
 	Examples:
 		>>> table = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')), ('/tmp/reverb_doctest/ntfs', (b'2', b'8:17', b'/', b'/dev/sdb1', b'ntfs3')),
-		...     ('/tmp/reverb_doctest/usb', (b'3', b'8:33', b'/', b'/dev/sdc1', b'fuseblk')), ('/tmp/reverb_doctest/xfs', (b'4', b'8:49', b'/', b'/dev/sdd1', b'xfs'))]
-		>>> [vault_time_unit(table, f'/tmp/reverb_doctest/{disk}/job', None) for disk in ('ntfs', 'usb', 'xfs')]
-		[100, 100, 1]
+		...     ('/tmp/reverb_doctest/usb', (b'3', b'8:33', b'/', b'/dev/sdc1', b'fuseblk')), ('/tmp/reverb_doctest/xfs', (b'4', b'8:49', b'/', b'/dev/sdd1', b'xfs')),
+		...     ('/tmp/reverb_doctest/share', (b'5', b'0:40', b'/', b'//server/share', b'cifs')), ('/tmp/reverb_doctest/smb', (b'6', b'0:41', b'/', b'//server/smb', b'smb3'))]
+		>>> [vault_time_unit(table, f'/tmp/reverb_doctest/{disk}/job', None) for disk in ('ntfs', 'usb', 'xfs', 'share', 'smb')]
+		[100, 100, 1, 100, 1]
 		>>> pool = PoolState('/tmp/reverb_doctest/pool', (('/tmp/reverb_doctest/xfs', '4'), ('/tmp/reverb_doctest/ntfs', '2')), None, '9')
 		>>> vault_time_unit(table, '/tmp/reverb_doctest/pool/job', pool), vault_time_unit(table, '/tmp/reverb_doctest/pool/job', pool._replace(ids=()))
 		(100, 1)
@@ -12418,8 +12422,10 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	and only times that differ are divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
 	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time that stays in its unit's bucket (t // unit) is not
 	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns.
-	Before 1970 that holds where the vault's cut is a floor too: ntfs3's is reasoned from its conversion of a normalized timespec, not measured
-	(the test VM's pre-1970 test prints what each NTFS driver reads back); a cut toward zero would make each such file differ.
+	Before 1970 that holds where the vault's cut is a floor too: ntfs3's was measured one (the test VM, 2026-12-17: -0.123456789 s read back as
+	-123456800 ns; its conversion of a normalized timespec is reasoned); a cut toward zero makes each such file differ, and ntfs-3g's reads one
+	back as 0 (the same run, one value: its ntfs2timespec() truncating is from its source, and a clamp to 0 would read the same), a version at
+	each full comparison there, which the question Q109 holds.
 
 	Examples:
 		>>> times_differ(1797234351784360917, 1797234351784360900, 100), times_differ(1797234351784360917, 1797234351784360900, 1)

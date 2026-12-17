@@ -4,7 +4,9 @@ the batch whole, each version read by the independent oracle (tests/vault_oracle
 '''
 import errno
 import os
+import resource
 import shutil
+import signal
 import stat
 import subprocess
 import threading
@@ -13,7 +15,7 @@ from collections import deque, OrderedDict
 import pytest
 
 import reverberator as rv
-from tests import version_view_ground_truth as view_truth
+from tests import crash_child, version_view_ground_truth as view_truth
 from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
 from tests.crash_child import failing_copy_command, in_child
 from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup
@@ -1092,3 +1094,115 @@ def test_a_child_that_never_answers_is_killed_and_named_within_its_deadline(r_jo
 	assert group == child, (group, child)
 	with pytest.raises(ProcessLookupError):
 		os.killpg(child, 0)
+
+
+def test_a_child_that_outlives_its_kill_is_named_and_not_waited_for(r_job, tmp_path, monkeypatch):
+	# FAILS: on fc3b9d6 in_child() reaps the child after the deadline's kill with a blocking os.waitpid(pid, 0), which the stand-in below fails at:
+	# on a child its kill does not end that wait would stall the call for good, silently.
+	# A child SIGKILL does not end is one waiting in the kernel for a FUSE request its filesystem has taken: the kernel waits such a request out
+	# whatever the signal (fs/fuse/dev.c request_wait_answer(), from the kernel's source, not run). A container cannot make one, so os.waitpid is
+	# stood in for: a poll with WNOHANG answers that the child still runs, a blocking wait fails the test, and the child, really killed, is reaped
+	# here at the end
+	real_waitpid = os.waitpid
+	def waitpid(pid, flags):
+		if not flags & os.WNOHANG:
+			pytest.fail('in_child() waited for the child with a blocking waitpid(), which stalls for good on a child its kill does not end')
+		return 0, 0
+	monkeypatch.setattr(os, 'waitpid', waitpid)
+	# 1 s for the child's end after its kill, as for the deadline: a unit test's, in place of the harness's 30 s (raising=False: fc3b9d6 has no such
+	# name, and the test is to fail there at the blocking wait)
+	monkeypatch.setattr(crash_child, 'KILLED_GONE_SECONDS', 1, raising=False)
+	started = str(tmp_path / 'started')
+	def work():
+		with open(started, 'w') as f:
+			f.write(str(os.getpid()))
+		threading.Event().wait()
+	begun = time.monotonic()
+	with pytest.raises(AssertionError) as failed:
+		in_child(r_job, None, work, deadline=1)
+	took = time.monotonic() - begun
+	with open(started) as f:
+		child = int(f.read())
+	# the call names the child and says it is still there, not that it gave no answer alone
+	assert f'the crash child {child} (direct, ' in str(failed.value) and 'is still there 1 s later' in str(failed.value), failed.value
+	# the deadline, then the bound: 2 s, and no more than twice that (the polls and the kill take milliseconds, the rest is a busy host's margin)
+	assert 2 <= took < 4, took
+	# the kill was sent: the child ended by SIGKILL, which in_child() never reaped
+	_, status = real_waitpid(child, 0)
+	assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+
+
+def test_a_crash_child_is_read_with_its_pipe_past_descriptor_1023(r_job):
+	# FAILS: on fc3b9d6 select.select() raises ValueError (filedescriptor out of range in select()) for a descriptor of 1024 or more, which a
+	# process holding many images and files open can reach, and in_child() left the call with its child running.
+	# The lowest descriptors are held, so the call's pipe lands above 1023
+	soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+	resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, min(hard, 2048)), hard))
+	held = []
+	try:
+		while not held or held[-1] < 1030:
+			held.append(os.open(os.devnull, os.O_RDONLY))
+		outcome = in_child(r_job, None, lambda: True, deadline=10)
+	finally:
+		for fd in held:
+			os.close(fd)
+		resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+	assert outcome.committed is True and not outcome.killed, outcome
+
+
+# tests/test_pool_cut.py (its in_workers() and Pool), imported when a test runs and not at the top: it imports tests/test_pool_writer.py, which
+# imports this module through tests/test_r_sizes.py. A worker is a forked process that needs root for its mount namespace (private_mounts()),
+# stood in for here, as it is not what these tests read
+@pytest.fixture
+def pool_cut(monkeypatch):
+	from tests import test_pool_cut
+	monkeypatch.setattr(test_pool_cut, 'private_mounts', lambda: None)
+	return test_pool_cut
+
+
+def test_a_worker_is_read_when_it_exits_though_a_process_it_forked_holds_its_pipe(pool_cut):
+	# FAILS: on fc3b9d6 in_workers() reads the worker's pipe to its end, which the process below holds open for 4 s after the worker has gone
+	# (the call returns at 4 s, not at once).
+	# A crash child forked inside a worker holds the worker's write end of that pipe, and one stuck in a FUSE request mergerfs has taken, which
+	# a kill does not end (crash_child.in_child()), holds it for good: the worker's result would never come, silently. The stand-in is a process the
+	# worker forks and leaves running, in a session of its own, so no kill of the worker's group reaches it
+	def job():
+		if os.fork() == 0:
+			os.setsid()
+			time.sleep(4)
+			os._exit(0)
+	begun = time.monotonic()
+	assert pool_cut.in_workers([job]) == [None]
+	# the worker's fork and exit take milliseconds: 2 s is a busy host's margin, half of the stand-in's 4 s
+	assert time.monotonic() - begun < 2
+
+
+def test_a_worker_failure_larger_than_a_pipe_is_read_whole(pool_cut):
+	# pin (passes on fc3b9d6 too): the worker's failure text is read while the worker is still writing it, as a write past the pipe's 64 KiB waits
+	# for the reader, and a reader that stops at the worker's exit must take it all
+	def job():
+		raise AssertionError('x' * 300_000)
+	[failure] = pool_cut.in_workers([job])
+	assert 'x' * 300_000 in failure
+
+
+def test_a_mergerfs_that_outlives_its_lazy_unmount_is_killed_and_reported(tmp_path, monkeypatch, pool_cut):
+	# FAILS: on fc3b9d6 Pool.stop() waits 30 s, raises TimeoutExpired and leaves mergerfs running (its poll() is None); STOP_SECONDS does not
+	# exist there, so the wait below is the 30 s.
+	# A mergerfs that outlives its lazy unmount is one a program stuck in a request it took still holds the mount of (a kill does not end that
+	# program: crash_child.in_child()). Its own end closes /dev/fuse, which ends every request it held. A sleep stands in for it, and the umount
+	# for nothing: a container has neither
+	monkeypatch.setattr(subprocess, 'run', lambda *args, **kwargs: None)
+	monkeypatch.setattr(pool_cut.Pool, 'STOP_SECONDS', 1, raising=False)
+	pool = pool_cut.Pool(str(tmp_path), str(tmp_path), 2)
+	pool.mergerfs = subprocess.Popen(['sleep', '3600'])
+	pool.stopped = False
+	try:
+		# the stop still reports it, and mergerfs is gone by its kill
+		with pytest.raises(subprocess.TimeoutExpired):
+			pool.stop()
+		assert pool.mergerfs.poll() == -signal.SIGKILL and pool.stopped
+	finally:
+		if pool.mergerfs.poll() is None:
+			pool.mergerfs.kill()
+			pool.mergerfs.wait()

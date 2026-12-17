@@ -22,6 +22,7 @@ import os
 import pickle
 import random
 import re
+import select
 import shutil
 import signal
 import sqlite3
@@ -771,6 +772,10 @@ class Pool:
 	each worker. mergerfs's stderr goes to work/mergerfs.err, a new one at each start; broken() says what went wrong under the pool that no
 	oracle reads.
 	'''
+	# the seconds mergerfs has to end after its lazy unmount, and again after its kill: the stop's own bound since it was written, kept, with no
+	# measured spread behind it
+	STOP_SECONDS = 30
+
 	def __init__(self, root: str, work: str, disks: int, template: str = None, options: str = MERGERFS_OPTIONS):
 		self.options = options
 		self.root = root
@@ -809,7 +814,16 @@ class Pool:
 	def stop(self) -> None:
 		gone = not self.stopped and self.mergerfs.poll() is not None
 		subprocess.run(['umount', '-l', self.vault], check=True)
-		self.mergerfs.wait(30)
+		try:
+			self.mergerfs.wait(self.STOP_SECONDS)
+		except subprocess.TimeoutExpired:
+			# the lazy unmount ends mergerfs only once nothing holds the mount, and a program stuck in a request mergerfs has taken holds it for
+			# good (a kill does not end such a program: crash_child.in_child()). mergerfs's own end closes /dev/fuse, which aborts the connection
+			# and ends every request it held, the program with it. Still reported: the raise is the stop's own
+			self.stopped = True
+			self.mergerfs.kill()
+			self.mergerfs.wait(self.STOP_SECONDS)
+			raise
 		self.stopped = True
 		if gone:
 			self.exits.append(self.exited())
@@ -1178,11 +1192,35 @@ def in_workers(jobs: list) -> list:
 		children.append((pid, reader))
 	failures = []
 	for pid, reader in children:
-		with os.fdopen(reader, 'rb') as f:
-			failure = f.read()
+		failure = worker_failure(pid, reader)
+		os.close(reader)
 		_, status = os.waitpid(pid, 0)
 		failures.append(failure.decode() if failure else (f'worker ended with status {status:#x}' if status else None))
 	return failures
+
+
+def worker_failure(pid: int, reader: int) -> bytes:
+	'''
+	What the worker pid wrote on its pipe (reader is the read end), read until the worker has exited and the pipe holds no more, not to the pipe's
+	end: a crash child forked inside the worker holds the worker's write end, and one stuck in a FUSE request mergerfs has taken (a kill does not
+	end it: crash_child.in_child()) would keep the end from coming, for good and silently. A text of any size is read while the worker is still
+	writing it: a write past the pipe's 64 KiB waits for the reader.
+	'''
+	exited = os.pidfd_open(pid)
+	waiting = select.poll()
+	waiting.register(reader, select.POLLIN)
+	waiting.register(exited, select.POLLIN)
+	failure = b''
+	try:
+		# the pipe is ready while it holds data, and at its end; the worker's exit alone, with the pipe drained, ends the read
+		while reader in dict(waiting.poll()):
+			chunk = os.read(reader, 1 << 16)
+			if not chunk:
+				break
+			failure += chunk
+	finally:
+		os.close(exited)
+	return failure
 
 
 def in_worker_result(call):
