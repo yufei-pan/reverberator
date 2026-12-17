@@ -17,26 +17,28 @@ pytest_plugins = ['tests.version_view_ground_truth']
 REAL_SYNC_VAULT_FILESYSTEMS = rv.sync_vault_filesystems
 REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
 
-# the environment variable naming the file of the session's crash children's seconds, one line each, with the test module that ran the child
-# (tests/crash_child.py's in_child(), each from its fork to its answer): round 0.56.1 spec section 14, t19 P3, whose bound of that answer's
-# read is twice the slowest of a gate's pool-cut sweep. A file, as every process of the session writes to it: the pool-cut sweep runs its
-# children in forked workers, and the VM suite's -n runs xdist's workers. The session's first process names it (pytest_configure()), the
-# workers inherit the name, and that first process prints the slowest of each module at the session's end and removes the file. By module,
-# as the VM gate runs the pool-cut module alone (its own session) and every other module in one -n session, where a slow child of another
-# module (history-recheck's Lockstep, power-loss's) would hide the pool-cut figure the bound is taken from (the review of Task 16)
+# the environment variable naming the file of the session's crash children's seconds, one line each, with the kind of caller that ran the child
+# ('kill_run', 'retry' or 'direct', in_child()'s `kind`) and its test module (tests/crash_child.py's in_child(), each from its fork to its
+# answer): round 0.56.1 spec section 14, t19 P3, whose bound of that answer's read is twice the slowest of a gate's pool-cut sweep. A file,
+# as every process of the session writes to it: the pool-cut sweep runs its children in forked workers, and the VM suite's -n runs xdist's
+# workers. The session's first process names it (pytest_configure()), the workers inherit the name, and that first process prints the
+# slowest of each module and kind at the session's end and removes the file. By module and kind, as the figures are read differently:
+# the pool-cut module (run alone, its own session) gives the bound; every kill_run and retry line of the other modules (one -n session) is
+# checked against it; and a direct caller's line (history-recheck's Lockstep, whose child pauses at every vault change; pool-writer's) is
+# kept apart from its module's kill_run and retry lines, which it would otherwise hide (the reviews of Task 16)
 CHILD_SECONDS = 'REVERB_CHILD_SECONDS'
 # the file, in the process that named it
 OWN_CHILD_SECONDS = None
 
 
-def note_child_seconds(seconds:float) -> None:
-	'''One crash child's seconds and its test module, a line of the session's file (CHILD_SECONDS); nothing where no session named one.'''
+def note_child_seconds(seconds:float, kind:str) -> None:
+	'''One crash child's seconds, the kind of its caller and its test module, a line of the session's file (CHILD_SECONDS); nothing where no session named one.'''
 	path = os.environ.get(CHILD_SECONDS)
 	if path:
 		# pytest sets PYTEST_CURRENT_TEST ('<module>::<test> (<phase>)') in the test process, and every fork of it inherits it
 		module = os.environ.get('PYTEST_CURRENT_TEST', '?').split('::')[0]
 		with open(path, 'a', encoding='utf-8') as f:
-			f.write(f'{seconds:.3f} {module}\n')
+			f.write(f'{seconds:.3f} {kind} {module}\n')
 
 # the layers of the full-test-suite spec (docs/superpowers/specs/2026-08-12-full-test-suite-design.md), by what a test does:
 # unit in-process (it may spawn a helper such as cp, or a child that only runs library code; it may need root only for a
@@ -272,17 +274,17 @@ def pytest_configure(config):
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
-	# the slowest crash child of each test module of the session, one line each, which round 0.56.1's Task 19 reads (CHILD_SECONDS); no line
-	# where none ran
+	# the slowest crash child of each test module and kind of the session, one line each, which round 0.56.1's Task 19 reads (CHILD_SECONDS); no
+	# line where none ran
 	if OWN_CHILD_SECONDS is None:
 		return
 	runs = {}
 	with open(OWN_CHILD_SECONDS, encoding='utf-8') as f:
 		for line in f:
-			seconds, _, module = line.rstrip('\n').partition(' ')
-			runs.setdefault(module, []).append(float(seconds))
-	for module, seconds in sorted(runs.items()):
-		terminalreporter.write_line(f'crash children of {module}: {len(seconds)}, the slowest {max(seconds):.3f} s from its fork to its answer (in_child())')
+			seconds, kind, module = line.rstrip('\n').split(' ', 2)
+			runs.setdefault((module, kind), []).append(float(seconds))
+	for (module, kind), seconds in sorted(runs.items()):
+		terminalreporter.write_line(f'crash children of {module} by {kind}: {len(seconds)}, the slowest {max(seconds):.3f} s from its fork to its answer (in_child())')
 
 
 def pytest_unconfigure(config):

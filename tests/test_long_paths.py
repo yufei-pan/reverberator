@@ -2633,9 +2633,15 @@ def name_limited_vault(job, monkeypatch):
 	a name that is not UTF-8 (NTFS keeps a link's text in UTF-16, VM probes 2; a text holding a reserved name is taken, N1, and a text is no
 	name a length limit counts), which raises with the text as filename and the link's path as filename2, as os.symlink() reports them, and,
 	off a pool (disks empty), a link onto the name, which the vault's own filesystem makes (no run measured a link to a name that is not UTF-8
-	on NTFS; the daemon links no refused name off a pool, held names being a pool's). So for a create, a cp's destination and a link off a pool
-	the stand-in is at least as strict as a disk, and a later test that reaches one of them cannot pass falsely (round 0.56.1 spec section 14);
-	a rename or a replace onto a refused name is not among them, as below. Every look and removal passes, and so do an rm command,
+	on NTFS; the daemon links no refused name off a pool, held names being a pool's). So for a create, a cp command's destination on an executor
+	and a link off a pool the stand-in is at least as strict as a disk, and a later test that reaches one of them cannot pass falsely (round
+	0.56.1 spec section 14); a rename or a replace onto a refused name is not among them, as below. A cp run by multiCMD's own module-level
+	run_command() (link_or_copy()'s copy after a refused hard link, cp_af_copy_path() with no executor) is not seen at all, and no cp of the
+	daemon's here gets a refused name: cp_af_copy_path() writes under partial_copy_path(), a name of 54 bytes of its own, which the limit of 100
+	does not refuse, and the mkdir of a folder with a refused name is refused first (a container run of round 0.56.1's Task 16 fix: an
+	executor's run_command() of a cp into a refused name was refused, multiCMD.run_command()'s was not, a queued copy to a refused name was
+	not refused at the cp, one into a folder of one failed at its mkdir); the file's own name is placed by a rename, which passes as above.
+	Every look and removal passes, and so do an rm command,
 	a cp's source, a link on a pool (the fake's model of a pool's link, which lands on the source's disk, the one holding the name:
 	test_a_held_name_past_a_fallen_limit's pin rests on it), and a rename or a replace, but for
 	rename_onto: None, or a list of errnos, one for each rename or replace onto a

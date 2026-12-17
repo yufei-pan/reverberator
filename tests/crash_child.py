@@ -158,14 +158,16 @@ def reset_module_state() -> None:
 	rv.BACKUP_SEMAPHORE = threading.Semaphore(2 * os.cpu_count())
 
 
-def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, points=None) -> Outcome:
+def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, points=None, kind='direct') -> Outcome:
 	'''
 	Run work(), which gives do_backup's committed answer, in a forked child that dies before its kill_at-th mutating call
 	under the job vault. fault, when given, is called in the child with the module, to patch what the run must meet;
 	'enospc:<n>' makes the n-th link, symlink or mkdir under the job vault fail with ENOSPC. before_kill runs in the child
 	just before it dies, flush_at as KillPoints has it. points, when given, counts in place of a KillPoints made of those.
 	The seconds from the fork to the child's answer (the end of its pipe, as it ends or is killed) go in the session's record
-	(conftest.py's CHILD_SECONDS) with the test module that ran the child; the pool-cut module's slowest sets the bound of that read
+	(conftest.py's CHILD_SECONDS) with the test module that ran the child and its kind: 'kill_run' and 'retry' as those two
+	helpers pass it, 'direct' for a test's own call (test_pool_cut.py's sweep, test_history_recheck.py's Lockstep). The bound of that
+	read is twice the pool-cut module's slowest, and the figures of the kill_run and retry kinds are checked against it
 	(round 0.56.1 spec section 14, t19 P3).
 	'''
 	# a real syncfs would flush the live filesystem under /tmp: only isolated_runtime()'s fixture makes a fork safe
@@ -205,7 +207,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	os.close(writer)
 	with os.fdopen(reader, 'rb') as f:
 		written = f.read()
-	note_child_seconds(time.monotonic() - started)
+	note_child_seconds(time.monotonic() - started, kind)
 	_, status = os.waitpid(pid, 0)
 	# until the group is gone: its cp or rm could still be writing into the vault
 	deadline = time.monotonic() + 30
@@ -237,9 +239,9 @@ def kill_run(job, kill_at=None, fault=None, options=None, before_kill=None, flus
 	def work():
 		entries, touched = batch3_of(job)
 		return run_do_backup(job, entries, options, touched=touched, matched_since=time.time_ns())
-	return in_child(job, kill_at, work, fault, before_kill, flush_at)
+	return in_child(job, kill_at, work, fault, before_kill, flush_at, kind='kill_run')
 
 
 def retry(job, kill_at=None, fault=None, options=None, points=None) -> Outcome:
 	'''What the daemon's restart runs: the scan, then a full comparison and a backup of what differs. points, when given, counts in place of a KillPoints, as in_child() has it.'''
-	return in_child(job, kill_at, lambda: run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns()), fault, points=points)
+	return in_child(job, kill_at, lambda: run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns()), fault, points=points, kind='retry')

@@ -1168,7 +1168,8 @@ def test_a_whole_job_restore_from_ntfs_3g_gives_the_roots_record(tmp_path, capsy
 		except OSError as e:
 			by_name = errno.errorcode.get(e.errno, e.errno)
 		t9(vault, "V0's folder: extended attribute names listed", listed, 'the record by its name:', 'found' if isinstance(by_name, bytes) else by_name)
-		assert rv.ROOT_META_XATTR not in listed and isinstance(by_name, bytes), (listed, by_name)
+		# a refused listing leaves an errno name, where the `not in` would be a substring test that passes
+		assert isinstance(listed, list) and rv.ROOT_META_XATTR not in listed and isinstance(by_name, bytes), (listed, by_name)
 		root = os.lstat(job.monitor)
 		write_rule(job)
 		out = os.path.join(str(tmp_path), 'out')

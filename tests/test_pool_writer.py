@@ -1955,12 +1955,12 @@ def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_after_the_held_names_way_out_a_whole_job_restore_of_v0_gives_the_roots_record(tmp_path, capsys, driver, kind):
-	# FAILS (reasoned until Task 19 has run this test in the VM; the figures are V-R2's, round 0.56's VM run of the way out, not this test's): 0.56
-	# gives the top folder root:root 0755 (ntfs3) or 0777 (ntfs-3g) and the version folder's own times, exit 0, no line. With the ext4 disk first the
-	# pool shows ext4's part, so the 0777 of ntfs-3g, which is the NTFS disk's mode, may read otherwise here; the test fails on 0.56 at the mode,
-	# owner and times asserts whatever the figure. After the way out V0's part on the ext4 disk holds no record, the pool shows that part, and 0.56
-	# reads the record only where the version folder's listing names it. Where the record is on each part is printed (an N1 line), before the
-	# premise's assert. Not run here: the VM gate's (round 0.56.1, spec §4). The monitored root at 0750 and 65534:65534 before V0,
+	# FAILS (the figures are V-R2's, measured on 0.56 in the VM on these steps, with the ext4 disk first for the way out and the restore, for a
+	# held file; the held folder's are reasoned from them, and this test's own run is Task 19's): 0.56 gives the top folder root:root 0755 (ntfs3)
+	# or 0777 (ntfs-3g) and the version folder's own times, exit 0, no line; the test fails on 0.56 at the mode, owner and times asserts. After
+	# the way out V0's part on the ext4 disk holds no record, the pool shows that part, and 0.56 reads the record only where the version
+	# folder's listing names it. Where the record is on each part is printed (an N1 line), before the premise's assert. Not run here: the VM
+	# gate's (round 0.56.1, spec §4). The monitored root at 0750 and 65534:65534 before V0,
 	# which holds a held name below p (held_layout()); the stop with the NTFS disk first, then the way out (the held name's delete) with the ext4
 	# disk first, which commits, leaving V0's part on the ext4 disk with no record (ENODATA, asserted: the premise); then, the ext4 disk still
 	# first, a whole-job restore of V0 gives the top folder that mode and owner and the record's mtime (the monitored root's as V0 read it),
