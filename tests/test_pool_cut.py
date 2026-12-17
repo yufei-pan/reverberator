@@ -22,13 +22,13 @@ import os
 import pickle
 import random
 import re
-import select
 import shutil
 import signal
 import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -1171,89 +1171,65 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 # --- side by side ---
 
 def in_workers(jobs: list) -> list:
-	'''Each of jobs in a forked process with mounts of its own, side by side; what each failed with, None for one that ended well.'''
+	'''
+	Each of jobs in a forked process with mounts of its own, side by side; what each failed with, None for one that ended well.
+	A worker that fails writes its failure text to a file of its own, in a folder this call makes and removes, and exits with status 1; the call
+	waits for each worker to exit and then reads the file. A file, not a pipe: a pipe's write end is inherited by every crash child the worker
+	forks (crash_child.in_child()), and one stuck in a FUSE request mergerfs has taken, which a kill does not end, holds it for good, so a read to
+	its end stalls the call, silently, and a read that stops at the worker's exit has to guess where the worker's last write is. A file has no
+	such end to wait for: the worker itself always exits, and what a stuck crash child it forked holds is no longer anything the call reads.
+	The wait for the worker's own exit has no bound: a worker stalled in a FUSE call of its own would stall it for good, silently (not the
+	spec's case, a crash child; a bound needs a worker's run time, which nothing has measured, and is deferred).
+	'''
 	sys.stdout.flush()
 	sys.stderr.flush()
-	children = []
-	for job in jobs:
-		reader, writer = os.pipe()
-		pid = os.fork()
-		if pid == 0:
-			# every path of the forked worker ends in os._exit(): one that returned would run on as a second pytest session
-			try:
-				os.close(reader)
-				failure = b''
+	with tempfile.TemporaryDirectory(prefix='pool-cut-workers-') as folder:
+		children = []
+		for number, job in enumerate(jobs):
+			path = os.path.join(folder, str(number))
+			pid = os.fork()
+			if pid == 0:
+				# every path of the forked worker ends in os._exit(): one that returned would run on as a second pytest session. Status 1 unless the
+				# job returned: a failure whose text could not be written (a full disk) still reads as a failure
+				status = 1
 				try:
-					private_mounts()
-					# the plugin reads every version before the batch, through the pool, which no daemon does before its scan: what it finds is not reported from a child
-					rv.do_backup = REAL_DO_BACKUP
-					job()
-				except BaseException:
-					# backslashreplace: a text naming a path of bytes that are no UTF-8 (BAD_NAME) holds a lone surrogate, which a strict encode() raises on
-					failure = traceback.format_exc().encode(errors='backslashreplace')
-				os.write(writer, failure)
-			finally:
-				os._exit(0)
-		os.close(writer)
-		children.append((pid, reader))
-	failures = []
-	for pid, reader in children:
-		failure = worker_failure(pid, reader)
-		os.close(reader)
-		_, status = os.waitpid(pid, 0)
-		failures.append(failure.decode() if failure else (f'worker ended with status {status:#x}' if status else None))
-	return failures
-
-
-def worker_failure(pid: int, reader: int) -> bytes:
-	'''
-	What the worker pid wrote on its pipe (reader is the read end), read until the worker has exited and the pipe holds no more, not to the pipe's
-	end: a crash child forked inside the worker holds the worker's write end, and one stuck in a FUSE request mergerfs has taken (a kill does not
-	end it: crash_child.in_child()) would keep the end from coming, for good and silently. A text of any size is read while the worker is still
-	writing it: a write past the pipe's 64 KiB waits for the reader. The wait for the worker's own exit has no bound: a worker stalled in a FUSE
-	call of its own would stall it for good, silently (not the spec's case, a crash child; bounding it is deferred).
-	'''
-	exited = os.pidfd_open(pid)
-	waiting = select.poll()
-	waiting.register(reader, select.POLLIN)
-	waiting.register(exited, select.POLLIN)
-	failure = b''
-	try:
-		while True:
-			# the pipe is ready while it holds data, and at its end
-			ready = dict(waiting.poll())
-			if reader not in ready:
-				# only the worker's exit is ready, and its last write may have come between the poll's look at the pipe and at the pidfd: a write
-				# precedes the exit, so a second look finds all that is there, and nothing more can come
-				ready = dict(waiting.poll(0))
-				if reader not in ready:
-					break
-			chunk = os.read(reader, 1 << 16)
-			if not chunk:
-				break
-			failure += chunk
-	finally:
-		os.close(exited)
-	return failure
+					try:
+						private_mounts()
+						# the plugin reads every version before the batch, through the pool, which no daemon does before its scan: what it finds is not reported from a child
+						rv.do_backup = REAL_DO_BACKUP
+						job()
+						status = 0
+					except BaseException:
+						# backslashreplace: a text naming a path of bytes that are no UTF-8 (BAD_NAME) holds a lone surrogate, which a strict encode() raises on
+						with open(path, 'wb') as f:
+							f.write(traceback.format_exc().encode(errors='backslashreplace'))
+				finally:
+					os._exit(status)
+			children.append((pid, path))
+		failures = []
+		for pid, path in children:
+			_, status = os.waitpid(pid, 0)
+			try:
+				with open(path, 'rb') as f:
+					failure = f.read().decode(errors='replace')
+			except FileNotFoundError:
+				failure = ''
+			failures.append(failure or (f'worker ended with status {status:#x}' if status else None))
+		return failures
 
 
 def in_worker_result(call):
-	'''call() in a worker: what it returned.'''
-	answer = []
-	reader, writer = os.pipe()
-	def job():
-		with os.fdopen(writer, 'wb') as f:
-			pickle.dump(call(), f)
-	with os.fdopen(reader, 'rb') as f:
-		def collect():
-			answer.append(pickle.load(f))
-		collector = threading.Thread(target=collect)
-		collector.start()
+	'''call() in a worker: what it returned, which the worker pickles into a file of a folder this call makes and removes (a pipe would be held by the crash children the call forks, as in_workers() says).'''
+	with tempfile.TemporaryDirectory(prefix='pool-cut-result-') as folder:
+		path = os.path.join(folder, 'result')
+		def job():
+			answer = call()
+			with open(path, 'wb') as f:
+				pickle.dump(answer, f)
 		failures = in_workers([job])
-		os.close(writer)
-		collector.join()
-	assert failures == [None], failures
-	return answer[0]
+		assert failures == [None], failures
+		with open(path, 'rb') as f:
+			return pickle.load(f)
 
 
 def worker_count(bytes_each: int) -> int:
@@ -1285,7 +1261,7 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 					try:
 						lines = runner(shape, work, kill, tuple(cuts), cut_fault, retry_fault)
 					except Exception:
-						# the rig failed (a mount, an image, or a crash child that gave no answer or outlived its kill, which in_child() raises for), which is
+						# the rig failed (a mount, an image, or a crash child that gave no answer, did not end after its answer or outlived its kill, which in_child() raises for), which is
 						# the test's own and no run gone wrong: kept apart from the wrong ones
 						lines, rig = [], traceback.format_exc()
 					f.write(json.dumps({'shape': shape.name, 'kill': kill, 'cuts': cuts, 'wrong': lines[:8], 'rig': rig, 'seconds': round(time.monotonic() - started, 3)}) + '\n')
@@ -1307,7 +1283,7 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 						rigs.append(row)
 			os.remove(f'{results}.{number}')
 	shutil.rmtree(os.path.join(shape.base, 'work'), ignore_errors=True)
-	assert not rigs, (f'the rig failed (a mount or an image, before any reading of the vault; or a crash child that gave no answer or was still there after its kill) '
+	assert not rigs, (f'the rig failed (a mount or an image, before any reading of the vault; or a crash child that gave no answer, did not end after its answer or was still there after its kill) '
 		f'in {len(rigs)} of {len(runs)} runs; the first, run {rigs[0]["kill"]} {rigs[0]["cuts"]}, ended with {rigs[0]["rig"].strip().splitlines()[-1]}:\n{rigs[0]["rig"]}')
 	return wrong
 
@@ -1957,7 +1933,6 @@ def test_a_real_inner_pools_disk_listed_again_reaches_the_next_version(run_rever
 	# mountinfo fingerprint alone, or the replaced route would take it (still scanned, but with no pool line). Task 24's step 5, run in the VM
 	# with the daemon's --verbose (its report, difference 7, probe p5-inner-log), found the 'Pool ... lists disk ... now' line in the daemon's
 	# log, 2.0 s after the list change, and no 'Inner mount ... replaced' line
-	import tempfile
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='inner-pool-', dir=SCRATCH)
 	try:
@@ -2033,7 +2008,6 @@ def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_rev
 	# again ('+>'): the wait ends, the comparison finds nothing to back up, and history of inner/x.txt shows no delete. On 0.55.9, whose
 	# batches never look at an inner pool (its record never lists it, which this test waits for without asserting, so it goes on), the
 	# restarted daemon's comparison records x.txt deleted in a second version
-	import tempfile
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='inner-pool-out-', dir=SCRATCH)
 	state = str(tmp_path / 'state')

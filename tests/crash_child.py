@@ -190,10 +190,11 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	The seconds from the fork to the child's answer (the end of its pipe, as it ends or is killed) go in the session's record
 	(conftest.py's CHILD_SECONDS) with the test module that ran the child and its kind: 'kill_run' and 'retry' as those two
 	helpers pass it, 'direct' for a test's own call (test_pool_cut.py's sweep, test_history_recheck.py's Lockstep).
-	deadline, when given (CHILD_ANSWER_SECONDS, twice the pool-cut module's slowest), bounds that read: a child with no answer by
-	then is killed with its process group and the call fails naming it, where a stuck child would stall the session for good,
-	silently (round 0.56.1 spec section 14, t19 P3). With none the read waits for the child however long it takes. A child with no
-	answer writes no CHILD_SECONDS line: the seconds go in the record only for an answer.
+	deadline, when given (CHILD_ANSWER_SECONDS, twice the pool-cut module's slowest), bounds that read, the whole of it to the pipe's end and
+	not its first byte: a child with no answer by then, or one that answered and whose pipe is still held open (by the child, or by a process
+	it forked, such as one stuck in a FUSE request) is killed with its process group and the call fails naming it, where a stuck child would
+	stall the session for good, silently (round 0.56.1 spec section 14, t19 P3). With none the read waits for the child however long it
+	takes. A child with no answer in time writes no CHILD_SECONDS line: the seconds go in the record only for an answer whose pipe ended.
 	The kill is not waited on blocking. The child is waited for on its pidfd, and one still there KILLED_GONE_SECONDS after its end or its
 	kill fails the call too, naming it and the kernel function it waits in (/proc/<pid>/wchan, when readable): a child waiting for a FUSE
 	request its filesystem has taken is not ended by SIGKILL (the kernel waits such a request out: from its source, not run), and a blocking
@@ -236,19 +237,38 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			os._exit(0)
 	os.close(writer)
 	named = f'the crash child {pid} ({kind}, {getattr(work, "__qualname__", work)})'
-	with os.fdopen(reader, 'rb') as f:
-		answered = deadline is None
-		if not answered:
+	# ended: the pipe's end came (the child and every process that held its write end are gone) within the deadline
+	ended = deadline is None
+	# unbuffered: read(n) is one read(2), which poll() has said will not block, and not a wait for n bytes
+	with os.fdopen(reader, 'rb', buffering=0) as f:
+		if ended:
+			written = f.read()
+		else:
 			# poll(), not select(): select() raises ValueError for a descriptor of 1024 or more, which a process holding many images and files
 			# open can reach, and this block would be left with the child running on
 			waiting = select.poll()
 			waiting.register(f, select.POLLIN)
-			answered = bool(waiting.poll(deadline * 1000))
-		written = f.read() if answered else b''
-	if answered:
+			chunks = []
+			# the deadline bounds the whole read, to the pipe's end and not to its first byte: a child that answered and cannot finish exiting (or a
+			# process it forked, holding the pipe's write end) is killed and named too
+			while True:
+				left = started + deadline - time.monotonic()
+				if left <= 0 or not waiting.poll(left * 1000):
+					break
+				chunk = f.read(1 << 16)
+				if not chunk:
+					ended = True
+					break
+				chunks.append(chunk)
+			written = b''.join(chunks)
+	if ended:
 		note_child_seconds(time.monotonic() - started, kind)
+		ending = 'ended'
 	else:
 		os.killpg(pid, signal.SIGKILL)
+		# no byte by the deadline, or the answer in and the pipe's end not: its write end is still held by the child or by a process it forked
+		verdict = f'gave no answer within {deadline} s' if not written else f'answered, but it or a process it forked still held its pipe open {deadline} s after its fork'
+		ending = f'was killed ({verdict})'
 	# waited for on the child's pidfd, which poll() answers at its exit, and only then reaped: a bare waitpid() blocks for good on a child the kill does
 	# not end (see the docstring), and the call would stall silently
 	exited = os.pidfd_open(pid)
@@ -259,7 +279,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	finally:
 		os.close(exited)
 	if not gone:
-		raise AssertionError(f'{named} {"ended" if answered else f"was killed for giving no answer within {deadline} s"} and is still there {KILLED_GONE_SECONDS} s '
+		raise AssertionError(f'{named} {ending} and is still there {KILLED_GONE_SECONDS} s '
 			f'later, in the kernel at {kernel_wait_of(pid)}: most likely a FUSE request its filesystem has taken, which is waited out whatever the signal, '
 			'so the filesystem has to end first')
 	_, status = os.waitpid(pid, 0)
@@ -275,8 +295,8 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 		assert time.monotonic() < gone_by, f'the process group of the crash child {pid} is still there'
 		time.sleep(0.001)
 	# before the branch below, which would take the deadline's SIGKILL for a kill point reached, and a sweep would pass with its child stuck
-	if not answered:
-		raise AssertionError(f'{named} gave no answer within {deadline} s: killed with its process group')
+	if not ended:
+		raise AssertionError(f'{named} {verdict}: killed with its process group')
 	if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL:
 		return Outcome(True, None, None, {}, None)
 	if not written:

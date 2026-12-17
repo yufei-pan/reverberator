@@ -2,17 +2,16 @@
 Round 20: a real backup batch on design R, end to end through do_backup: every item of spec section 9's batch run alone, and
 the batch whole, each version read by the independent oracle (tests/vault_oracle.py) afterwards.
 '''
+import contextlib
 import errno
 import os
 import resource
-import select
 import shutil
 import signal
 import stat
 import subprocess
 import threading
 import time
-import types
 from collections import deque, OrderedDict
 import pytest
 
@@ -1098,6 +1097,44 @@ def test_a_child_that_never_answers_is_killed_and_named_within_its_deadline(r_jo
 		os.killpg(child, 0)
 
 
+def test_a_child_that_answered_and_cannot_finish_exiting_is_killed_and_named_within_its_deadline(r_job, tmp_path):
+	# FAILS: on 9cc0c01 the deadline bounds the child's first byte, and the read that follows waits for the pipe's end, which the process below
+	# holds for 6 s: the call returns its outcome at 6 s and raises nothing (DID NOT RAISE).
+	# A process a crash child forked may hold the pipe's write end after the child's answer and exit: one stuck in a FUSE request mergerfs has taken,
+	# which a kill does not end (crash_child.in_child()), would hold it for good. The stand-in is a process the child forks and leaves running, in a
+	# session of its own, so the kill of the child's group does not reach it
+	started = str(tmp_path / 'started')
+	def work():
+		sleeper = os.fork()
+		if sleeper == 0:
+			try:
+				os.setsid()
+				# 6 s: past twice the deadline, so a call that waited for it is told from one that did not
+				time.sleep(6)
+			finally:
+				os._exit(0)
+		with open(started, 'w') as f:
+			f.write(f'{os.getpid()} {sleeper}')
+		return True
+	begun = time.monotonic()
+	try:
+		with pytest.raises(AssertionError) as failed:
+			in_child(r_job, None, work, deadline=2)
+		took = time.monotonic() - begun
+	finally:
+		with open(started) as f:
+			child, sleeper = map(int, f.read().split())
+		with contextlib.suppress(ProcessLookupError):
+			os.kill(sleeper, signal.SIGKILL)
+	# the call names the child and says that it answered
+	assert f'the crash child {child} (direct, ' in str(failed.value) and 'answered, but' in str(failed.value), failed.value
+	# the deadline, and no more than twice it (the kill takes milliseconds, the rest is a busy host's margin), not the stand-in's 6 s
+	assert 2 <= took < 4, took
+	# the child is gone and reaped
+	with pytest.raises(ProcessLookupError):
+		os.killpg(child, 0)
+
+
 def test_a_child_that_outlives_its_kill_is_named_and_not_waited_for(r_job, tmp_path, monkeypatch):
 	# FAILS: on 9aabd8b in_child() reaps the child with waitpid(WNOHANG) polls and no pidfd, and the first of them fails at the stand-in below (on
 	# fc3b9d6 it waited with a blocking os.waitpid(pid, 0), which on a child its kill does not end would stall the call for good, silently).
@@ -1166,62 +1203,85 @@ def pool_cut(monkeypatch):
 	return test_pool_cut
 
 
-def test_a_worker_is_read_when_it_exits_though_a_process_it_forked_holds_its_pipe(pool_cut):
-	# FAILS: on fc3b9d6 in_workers() reads the worker's pipe to its end, which the process below holds open for 4 s after the worker has gone
-	# (the call returns at 4 s, not at once).
-	# A crash child forked inside a worker holds the worker's write end of that pipe, and one stuck in a FUSE request mergerfs has taken, which
-	# a kill does not end (crash_child.in_child()), holds it for good: the worker's result would never come, silently. The stand-in is a process the
-	# worker forks and leaves running, in a session of its own, so no kill of the worker's group reaches it
+def test_a_worker_is_reaped_and_its_failure_read_whole_though_a_process_it_forked_runs_on(pool_cut, tmp_path):
+	# pin (passes on 9cc0c01; on fc3b9d6, which reads the worker's pipe to its end, it fails: the call returns when the process below ends, at 4 s).
+	# A crash child forked inside a worker may be stuck in a FUSE request mergerfs has taken, which a kill does not end (crash_child.in_child()), and it
+	# runs on after the worker has gone. The stand-in is a process the worker forks and leaves running, in a session of its own, so no kill of the
+	# worker's group reaches it. The failure text is far past a pipe's 64 KiB, which a file has no such limit for
+	started = str(tmp_path / 'started')
 	def job():
-		if os.fork() == 0:
-			os.setsid()
-			time.sleep(4)
-			os._exit(0)
+		sleeper = os.fork()
+		if sleeper == 0:
+			try:
+				os.setsid()
+				time.sleep(4)
+			finally:
+				os._exit(0)
+		with open(started, 'w') as f:
+			f.write(f'{os.getpid()} {sleeper}')
+		raise AssertionError('x' * 300_000)
 	begun = time.monotonic()
-	assert pool_cut.in_workers([job]) == [None]
+	[failure] = pool_cut.in_workers([job])
+	took = time.monotonic() - begun
+	with open(started) as f:
+		worker, sleeper = map(int, f.read().split())
+	try:
+		# the worker's fork and exit take milliseconds: 2 s is a busy host's margin, half of the stand-in's 4 s
+		assert took < 2, took
+		assert 'x' * 300_000 in failure
+		# reaped: this process has no child of that number, not even one ended and not waited for (which waitpid() would give)
+		with pytest.raises(ChildProcessError):
+			os.waitpid(worker, os.WNOHANG)
+	finally:
+		with contextlib.suppress(ProcessLookupError):
+			os.kill(sleeper, signal.SIGKILL)
+
+
+@pytest.mark.parametrize('how, status', [('exit', '0x100'), ('kill', '0x9')])
+def test_a_worker_that_left_no_text_and_did_not_end_well_reads_as_failed(pool_cut, how, status):
+	# pin (passes on 9cc0c01): a worker that wrote no failure text (its write failed, or it was ended from outside) is never taken for one that ended
+	# well, the file or the pipe being empty either way: its status says it did not
+	def job():
+		if how == 'exit':
+			os._exit(1)
+		os.kill(os.getpid(), signal.SIGKILL)
+	assert pool_cut.in_workers([job]) == [f'worker ended with status {status}']
+
+
+def test_a_call_of_a_worker_that_fails_is_reported_at_once_though_a_process_it_forked_runs_on(pool_cut):
+	# FAILS: on 9cc0c01 in_worker_result() has the worker answer on a pipe whose write end the process below holds for 4 s (it inherited it when the
+	# call forked it, as a crash child does): the reader of the answer waits for the pipe's end, and the call fails at 4 s, not at once. The stand-in
+	# is a process the call forks and leaves running, in a session of its own
+	def call():
+		if os.fork() == 0:
+			try:
+				os.setsid()
+				time.sleep(4)
+			finally:
+				os._exit(0)
+		raise AssertionError('the call failed')
+	begun = time.monotonic()
+	with pytest.raises(AssertionError) as failed:
+		pool_cut.in_worker_result(call)
 	# the worker's fork and exit take milliseconds: 2 s is a busy host's margin, half of the stand-in's 4 s
 	assert time.monotonic() - begun < 2
+	assert 'AssertionError: the call failed' in str(failed.value), failed.value
 
 
-def test_a_worker_failure_larger_than_a_pipe_is_read_whole(pool_cut):
-	# pin (passes on fc3b9d6 too): the worker's failure text is read while the worker is still writing it, as a write past the pipe's 64 KiB waits
-	# for the reader, and a reader that stops at the worker's exit must take it all
-	def job():
-		raise AssertionError('x' * 300_000)
-	[failure] = pool_cut.in_workers([job])
-	assert 'x' * 300_000 in failure
-
-
-def test_a_worker_that_wrote_before_its_exit_has_its_text_read_when_the_poll_saw_the_exit_alone(pool_cut, monkeypatch):
-	# FAILS: on 9aabd8b worker_failure() ends its read at an answer of poll() that holds the worker's exit and not its pipe, and what the worker
-	# wrote before it is lost: the call gives b'' and the worker is reported as ended well.
-	# poll() looks at the descriptors one after the other, so a worker that writes and exits between its look at the pipe and its look at the
-	# pidfd gives an answer of the pidfd alone. A test cannot time that, so the worker has exited before the call, and the first answer of the
-	# poll has the pipe's event taken out
-	reader, writer = os.pipe()
-	pid = os.fork()
-	if pid == 0:
-		os.write(writer, b'its last words')
-		os._exit(0)
-	os.close(writer)
-	# until it has exited, and not reaped: worker_failure() opens its pidfd
-	os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-	class PollThatMissesThePipeOnce:
-		def __init__(self):
-			self.polled = select.poll()
-			self.answers = 0
-		def register(self, descriptor, events):
-			self.polled.register(descriptor, events)
-		def poll(self, *timeout):
-			ready = self.polled.poll(*timeout)
-			self.answers += 1
-			return [(descriptor, events) for descriptor, events in ready if descriptor != reader] if self.answers == 1 else ready
-	monkeypatch.setattr(pool_cut, 'select', types.SimpleNamespace(poll=PollThatMissesThePipeOnce, POLLIN=select.POLLIN))
-	try:
-		assert pool_cut.worker_failure(pid, reader) == b'its last words'
-	finally:
-		os.close(reader)
-		os.waitpid(pid, 0)
+def test_a_result_of_a_worker_is_read_whole_though_a_process_its_call_forked_runs_on(pool_cut):
+	# pin (passes on 9cc0c01): the answer comes back through the file, whatever the call forked and left running (as above)
+	answer = {'steps': [(1, 'rm', 'a'), (2, 'flush')], 'held': 1 << 20, 'text': 'y' * 300_000}
+	def call():
+		if os.fork() == 0:
+			try:
+				os.setsid()
+				time.sleep(4)
+			finally:
+				os._exit(0)
+		return answer
+	begun = time.monotonic()
+	assert pool_cut.in_worker_result(call) == answer
+	assert time.monotonic() - begun < 2
 
 
 def test_a_worker_failure_that_names_bytes_that_are_no_utf8_is_given_back_and_no_second_session_runs_on(pool_cut):
