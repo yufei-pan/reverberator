@@ -2475,8 +2475,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   mount of a block device shows (both drivers cut a copy's time to 100 ns: the test VM's run of 2026-12-14), so a full
   comparison that finds nothing makes no version there (run in the container against a stand-in for the cut, and in the test
   VM, 2026-12-17: no version in five full comparisons, on ntfs3 with and without `windows_names` and on ntfs-3g with
-  `permissions`, each with Only Sync Attributes on and off, the copy's time read back cut to 100 ns on both drivers; run with each
-  change older than the comparison's margin (the daemon's is 10 s, see the next sentence)). On ntfs3 that
+  `permissions`, each with Only Sync Attributes on and off, the copy's time read back cut to 100 ns on both drivers; run at margin 0, the
+  test's setting (the daemon's is 10 s, see the next sentence), so that window was not run). On ntfs3 that
   holds unless a full comparison compares an entry's extended attributes, which it does for an entry changed since the time
   recorded as matched, less 10 s: a committed batch records its read time (a quiet
   batch is taken once the minimum snapshot delay, 60 s by default, has passed with no event, so its entries are older), so
@@ -2500,11 +2500,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   extensions, 2026-12-17: a time read back cut to 100 ns, the type cifs in the mount table; that SMB carries times in 100-ns
   units, so no CIFS mount keeps finer, is from the protocol, not run on other versions); a share whose server keeps coarser
   times is copied again at each full comparison, as below (by the code, not run), and smb3, the type `mount -t smb3` shows
-  (from memory, not checked), was not measured and is not recognised. A filesystem typed other than ntfs3, fuseblk or cifs that
+  (from memory, not checked), was not measured and is not recognised. Whether the limit above also holds on CIFS waits on Q110
+  (docs/progress.md), and no clause says so until it is answered. A filesystem typed other than ntfs3, fuseblk or cifs that
   keeps coarser times is not recognised: ext2 and ext4 made with 128-byte inodes keep whole seconds (measured in the test VM,
   2026-12-17; with 256-byte inodes ext2 and ext4 keep ns there, on the test VM's kernel). On such
   a vault a time differing below its unit is copied again at each full comparison, a version each that changes nothing, as on
-  NTFS before this round (by the code, not run); under Keep N Versions each such version pushes an older one out, so history
+  NTFS before 0.56.1 (by the code, not run); under Keep N Versions each such version pushes an older one out, so history
   shrinks to the last N full comparisons. An ntfs-3g mount made straight on an image file shows as `fuse` (its type run in
   the test VM) and is not recognised either, as in the name entries above: by the code every full comparison there makes a
   version holding every file as modified, as round 0.56 did on every NTFS vault (that result is not run).

@@ -5206,7 +5206,8 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison(job, fake_pool, roo
 @pytest.mark.parametrize('typed', ['fuseblk', 'cifs', 'xfs'])
 def test_the_type_alone_sets_the_unit(job, fake_pool, root_records, monkeypatch, typed):
 	# FAILS: [fuseblk] 0.56 makes a version at each full comparison, as on ntfs3 (ntfs-3g on a block device shows as fuseblk); here none.
-	# [cifs] 0.56.1 at fc3b9d6, the head Task 20's review read, does the same, with b'cifs' not in TIME_UNITS: a CIFS share keeps 100 ns too (one
+	# [cifs] 0.56.1 at fc3b9d6, the head Task 20's review read, does the same (by the code, not run: no CIFS full comparison ran, only the time
+	# read back), with b'cifs' not in TIME_UNITS: a CIFS share keeps 100 ns too (one
 	# Samba share in the test VM, 2026-12-17: a time ...789 read back as ...700, mountinfo type cifs), which the stand-in's cut is, as for NTFS; here none.
 	# pin: [xfs] a version at each full comparison on both: an xfs vault keeps ns, so its times compare exactly, and the stand-in's cut copies
 	# differ (with no cut, none: no other test of this module's full comparisons makes one).
