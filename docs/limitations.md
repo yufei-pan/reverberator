@@ -2138,7 +2138,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   attempt waits for it; a folder the backup removes under such a policy can keep a part on one disk as it was, which the
   version committed holds unless the batch's sweep of what no row tracks meets it, and a folder it changes (a mode, an owner
   or a time, through the pool) keeps the old attributes on the other disks' parts, which no sweep meets, as the sweep takes
-  only entries no row tracks (reasoned, not run; the sweep not traced). Where the entry kept across the disks is a folder
+  only entries no row tracks (reasoned, not run; the sweep not traced). Run in the test VM on a pool kept under epmfs from
+  its start (round 0.55.9's code, before round 0.56's wait existed, mergerfs 2.42.0) for the copy, the WARNING and the record's failure; a setting
+  changed during a backup is reasoned from the code. Where the entry kept across the disks is a folder
   holding a file whose name a version holds past the limit of a pool whose limit fell ("On a mergerfs pool, a name a version
   holds that the rules now refuse is kept as it is, except its delete and its move to a name the rules accept"), kept entry
   by entry, or where a scan puts such a file back into a cut batch's tree, the file's hard link answers EXDEV and it is
@@ -2146,9 +2148,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   linked ([Errno 18] Invalid cross-device link: ...), failed`, the raw line, not the held-name line, which passes over an
   EXDEV error (read from the code, not run); the name left the monitored tree with its folder, so the held-name entry's way
   out does not apply: the next attempt waits on the pool's setting, as this entry says, and once the pool keeps no path its
-  roll-forward records the folder again (reasoned). Run in the test VM on a pool kept under epmfs from
-  its start (round 0.55.9's code, before round 0.56's wait existed, mergerfs 2.42.0) for the copy, the WARNING and the record's failure; a setting
-  changed during a backup is reasoned from the code. With `link-exdev` or `rename-exdev` at anything but `passthrough`
+  roll-forward records the folder again (reasoned). With `link-exdev` or `rename-exdev` at anything but `passthrough`
   as well, a pool so set during a backup breaks on mergerfs 2.42.0: the
   backup's first link (`link-exdev`) or rename (`rename-exdev`) across the pool's disks after it aborts mergerfs inside
   the call (a rename did so on the split layout the backup's moves make, with `ignorepponrename` false; the same rename on a
