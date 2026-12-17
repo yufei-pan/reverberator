@@ -1117,15 +1117,18 @@ def test_a_child_that_answered_and_cannot_finish_exiting_is_killed_and_named_wit
 			f.write(f'{os.getpid()} {sleeper}')
 		return True
 	begun = time.monotonic()
+	child = None
 	try:
 		with pytest.raises(AssertionError) as failed:
 			in_child(r_job, None, work, deadline=2)
 		took = time.monotonic() - begun
 	finally:
-		with open(started) as f:
-			child, sleeper = map(int, f.read().split())
-		with contextlib.suppress(ProcessLookupError):
-			os.kill(sleeper, signal.SIGKILL)
+		# a child that never got as far as writing it (a busy host: no answer in 2 s) leaves the call's own verdict to the assert below, which names it
+		with contextlib.suppress(FileNotFoundError, ValueError):
+			with open(started) as f:
+				child, sleeper = map(int, f.read().split())
+			with contextlib.suppress(ProcessLookupError):
+				os.kill(sleeper, signal.SIGKILL)
 	# the call names the child and says that it answered
 	assert f'the crash child {child} (direct, ' in str(failed.value) and 'answered, but' in str(failed.value), failed.value
 	# the deadline, and no more than twice it (the kill takes milliseconds, the rest is a busy host's margin), not the stand-in's 6 s
@@ -1173,6 +1176,79 @@ def test_a_child_that_outlives_its_kill_is_named_and_not_waited_for(r_job, tmp_p
 	# the kill was sent: the child ended by SIGKILL, which in_child() never reaped
 	_, status = real_waitpid(child, 0)
 	assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+
+
+def test_a_child_whose_end_is_already_there_when_the_deadline_passes_is_not_taken_for_a_held_pipe(r_job, monkeypatch):
+	# FAILS: on 4573973 the read loop breaks on a deadline gone before it polls, and the child below, whose answer and end are both in the pipe, is
+	# killed and named "gave no answer within 0 s".
+	# The parent's fork waits for the child to end (not reaping it), so the answer and the pipe's end are there whatever the host's speed, and the
+	# deadline, 0 s, is gone at the first look: what the call has to tell is a pipe with its end there from one still held
+	real_fork = os.fork
+	def fork_and_wait_for_the_end():
+		pid = real_fork()
+		if pid:
+			os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+		return pid
+	monkeypatch.setattr(os, 'fork', fork_and_wait_for_the_end)
+	outcome = in_child(r_job, None, lambda: True, deadline=0)
+	assert outcome.committed is True and not outcome.killed and outcome.error is None, outcome
+
+
+def test_a_member_of_the_group_of_a_child_that_ended_is_named_with_the_child(r_job, tmp_path, monkeypatch):
+	# FAILS: on 4573973 the group wait's message names the group alone ("the process group of the crash child N is still there"): not the child's
+	# kind and work, nor whether it ended or was killed, which a stuck sweep's reader has to be told.
+	# The stand-in is a process the child forks and leaves in its group, as a batch's cp is: it closes the pipe's write end, so the child's end
+	# comes, and sleeps on
+	monkeypatch.setattr(crash_child, 'KILLED_GONE_SECONDS', 1)
+	started = str(tmp_path / 'started')
+	def work():
+		sleeper = os.fork()
+		if sleeper == 0:
+			try:
+				os.closerange(3, 1 << 16)
+				time.sleep(4)
+			finally:
+				os._exit(0)
+		with open(started, 'w') as f:
+			f.write(str(os.getpid()))
+		return True
+	begun = time.monotonic()
+	child = None
+	try:
+		with pytest.raises(AssertionError) as failed:
+			in_child(r_job, None, work, deadline=10)
+		took = time.monotonic() - begun
+	finally:
+		# the child was its group's leader, and the sleeper's group is still there; the file is not written when the child never got so far
+		with contextlib.suppress(FileNotFoundError, ValueError, ProcessLookupError):
+			with open(started) as f:
+				child = int(f.read())
+			os.killpg(child, signal.SIGKILL)
+	assert f'the crash child {child} (direct, ' in str(failed.value) and ' ended, and a member of its process group is still there 1 s later' in str(failed.value), failed.value
+	# the bound, and no more than three times it (the busy host's margin), not the stand-in's 4 s
+	assert 1 <= took < 3, took
+
+
+def test_a_crash_child_whose_failure_text_cannot_be_made_is_ended_and_no_second_session_runs_on(r_job):
+	# FAILS: on 4573973 the child's body has an except clause and a try and finally of the write after it, so an exception raised inside the except
+	# clause (traceback.format_exc() under memory pressure, stood in for below) leaves the child outside its os._exit(): it returns into the test
+	# session and runs on as a second pytest (here it is ended at the call, with status 3, which the parent reports in place of 0).
+	# The guard below is the test's own: a child that comes back here is ended, and never runs the rest of the session
+	parent = os.getpid()
+	def no_text():
+		raise MemoryError('no failure text')
+	def fault(module):
+		# in the child only: the patched name is its copy
+		crash_child.traceback.format_exc = no_text
+	def work():
+		raise RuntimeError('the batch failed')
+	try:
+		outcome = in_child(r_job, None, work, fault, deadline=10)
+	finally:
+		if os.getpid() != parent:
+			os._exit(3)
+	assert not outcome.killed and outcome.committed is None, outcome
+	assert outcome.error == 'the crash child ended with no result, status 0x0', outcome
 
 
 def test_a_crash_child_is_read_with_its_pipe_past_descriptor_1023(r_job):
@@ -1223,6 +1299,9 @@ def test_a_worker_is_reaped_and_its_failure_read_whole_though_a_process_it_forke
 	begun = time.monotonic()
 	[failure] = pool_cut.in_workers([job])
 	took = time.monotonic() - begun
+	if not os.path.exists(started):
+		# the job failed before it forked its stand-in: what it failed with is the failure to show
+		pytest.fail(f'the job did not get as far as its start: {failure}')
 	with open(started) as f:
 		worker, sleeper = map(int, f.read().split())
 	try:

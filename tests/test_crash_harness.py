@@ -246,7 +246,10 @@ def test_free_file_meta_loosens_the_newest_listed_version_while_a_tree_is_cut(tm
 	for point in range(1, 100):
 		shutil.rmtree(job.vault)
 		subprocess.run(['cp', '-a', template, job.vault], check=True)
-		if not in_child(job, point, work, deadline=CHILD_ANSWER_SECONDS).killed:
+		cut = in_child(job, point, work, deadline=CHILD_ANSWER_SECONDS)
+		# a child that raised did not run past its last kill point: taken for the end of the batch, it would stop the sweep and the test pass
+		assert cut.error is None, (point, cut.error)
+		if not cut.killed:
 			break
 		if rv.get_vault_info(job.job_vault).tree is None:
 			continue

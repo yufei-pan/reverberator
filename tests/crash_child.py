@@ -212,28 +212,29 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	started = time.monotonic()
 	pid = os.fork()
 	if pid == 0:
+		# every path of the child ends in os._exit(): nothing of pytest's runs in the child, and one that returned (an exception raised in the
+		# except clause, or by the write) would run on as a second pytest session. A child with no answer written reads as "ended with no result"
 		try:
-			os.close(reader)
-			os.setpgid(0, 0)
-			points = points or KillPoints(job.job_vault, kill_at, before_kill, flush_at)
-			reset_module_state()
-			rv.copy_command = failing_copy_command(rv.copy_command)
-			rv.VaultManifest.commit = points.counted('commit', rv.VaultManifest.commit)
-			if hasattr(rv, 'rename_exchange'):
-				rv.rename_exchange = points.counted('exchange', rv.rename_exchange)
-			if isinstance(fault, str):
-				enospc_at(int(fault.partition(':')[2]), job.job_vault)
-			elif fault is not None:
-				fault(rv)
-			sys.addaudithook(points.hook)
-			committed = work()
-			result = {'committed': committed, 'steps': sum(points.counts.values()), 'counts': points.counts, 'error': None}
-		except BaseException:
-			result = {'committed': None, 'steps': None, 'counts': {}, 'error': traceback.format_exc()}
-		try:
+			try:
+				os.close(reader)
+				os.setpgid(0, 0)
+				points = points or KillPoints(job.job_vault, kill_at, before_kill, flush_at)
+				reset_module_state()
+				rv.copy_command = failing_copy_command(rv.copy_command)
+				rv.VaultManifest.commit = points.counted('commit', rv.VaultManifest.commit)
+				if hasattr(rv, 'rename_exchange'):
+					rv.rename_exchange = points.counted('exchange', rv.rename_exchange)
+				if isinstance(fault, str):
+					enospc_at(int(fault.partition(':')[2]), job.job_vault)
+				elif fault is not None:
+					fault(rv)
+				sys.addaudithook(points.hook)
+				committed = work()
+				result = {'committed': committed, 'steps': sum(points.counts.values()), 'counts': points.counts, 'error': None}
+			except BaseException:
+				result = {'committed': None, 'steps': None, 'counts': {}, 'error': traceback.format_exc()}
 			os.write(writer, json.dumps(result).encode())
 		finally:
-			# nothing of pytest's runs in the child
 			os._exit(0)
 	os.close(writer)
 	named = f'the crash child {pid} ({kind}, {getattr(work, "__qualname__", work)})'
@@ -250,10 +251,11 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			waiting.register(f, select.POLLIN)
 			chunks = []
 			# the deadline bounds the whole read, to the pipe's end and not to its first byte: a child that answered and cannot finish exiting (or a
-			# process it forked, holding the pipe's write end) is killed and named too
+			# process it forked, holding the pipe's write end) is killed and named too. Past the deadline poll() is still asked, for no time: an end
+			# (or an answer) already there is read and taken as ended, and only a pipe with nothing ready is taken for one held open
 			while True:
 				left = started + deadline - time.monotonic()
-				if left <= 0 or not waiting.poll(left * 1000):
+				if not waiting.poll(max(left, 0) * 1000):
 					break
 				chunk = f.read(1 << 16)
 				if not chunk:
@@ -292,7 +294,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			break
 		except PermissionError:
 			break
-		assert time.monotonic() < gone_by, f'the process group of the crash child {pid} is still there'
+		assert time.monotonic() < gone_by, f'{named} {ending}, and a member of its process group is still there {KILLED_GONE_SECONDS} s later'
 		time.sleep(0.001)
 	# before the branch below, which would take the deadline's SIGKILL for a kill point reached, and a sweep would pass with its child stuck
 	if not ended:
