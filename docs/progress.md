@@ -457,6 +457,15 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   second rule. (b) A workaround: on a fuseblk vault a time before 1970 compared at the second, toward zero. Waits on it: the VM test's
   ntfs-3g case (printed, not asserted, until then), the entry's clause and the upstream report's draft; nothing else waits. It narrows no word of the user's: their
   Q97 answer and chief's decision on Q96 do not cover times before 1970.
+- **Q110** (round 0.56.1's Task 20 review, for chief): Task 19 measured a CIFS share in the test VM cutting a copy's time to 100 ns (one
+  Samba share, SMB 3.1.1; the protocol carries times in 100-ns units), and by the time-unit table's own rule (a type joins once its cut is
+  measured) the review round added CIFS to it (the main session's call, 2026-12-17). The gain: a CIFS vault no longer makes a version at
+  every full comparison for each file whose time is finer than the share keeps. The cost, the same trade as Q96 (a) for NTFS: a change on
+  a CIFS vault made with no event that keeps the size and the last 64 KiB and moves the time within one 100-ns unit is not found by a full
+  comparison, where before every full comparison copied such a file (nothing missed). (a) Keep CIFS at 100 ns; the Q96 entry and README
+  line 75 gain "so too on a CIFS share" (recommended: a CIFS share cannot hold the finer time, as NTFS cannot). (b) Take CIFS back out of
+  the table: such a vault makes a version at every full comparison, as Q96 (a)'s text first said. Waits on it: that clause (written only
+  on the answer); nothing else. It narrows no word of the user's; no vault of theirs is on CIFS.
 - **Q7.** The upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target) is
   drafted, for the user to send from their own address (the draft is outside the repo). The user, 2026-11-14: "Not
   yet, keep it open".
