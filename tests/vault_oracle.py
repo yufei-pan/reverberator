@@ -41,7 +41,8 @@ KEPT_NAMES = {'current_version', '.reverberator_manifest.sqlite', '.reverberator
 # The filesystem types of an NTFS disk, as the mount table gives them and the daemon reads them (NAMES_AS_UTF16 in reverberator.py): ntfs3, and
 # fuseblk, which is how ntfs-3g's mount shows and which counts whatever it holds. What each driver does to an entry it holds, as the VM gate's runs
 # found it (Task 24, step 8, both drivers, mergerfs 2.42.0): both keep a time to 100 ns; ntfs3 stores an entry's mode and owner in extended
-# attributes of its own (LX_ATTRIBUTES, which the view lists, while lstat shows the mode and owner as stored); ntfs-3g, with no `permissions`
+# attributes of its own (LX_ATTRIBUTES: the names ntfs3 may list, three of them listed in the run of 2026-12-17 and $LXDEV by none, the set only
+# excluding names; lstat shows the mode and owner as stored); ntfs-3g, with no `permissions`
 # option, keeps no mode and no owner, and shows every entry with the mount's own (taken from the disk's root, exact as the mount's umask gives
 # files and folders alike: no test sets fmask or dmask apart). An entry that one of these disks holds is judged as that
 # (ntfs_judged()); an entry any other disk holds is judged whole, as before

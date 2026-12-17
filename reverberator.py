@@ -12382,10 +12382,11 @@ BACKSLASH_AS_SLASH = frozenset({b'ntfs3'})
 # 1797234351784360917, the copy's ...900, on ntfs3 and on ntfs-3g, whose mount on a block device shows as fuseblk). A type joins once its cut is
 # measured, as types join NAMES_AS_UTF16; fuseblk is the type a FUSE mount from a block device shows when it sets no subtype (reasoned, not
 # run; one that sets a subtype may show otherwise: from memory of the kernel's show_type(), not checked, as NAMES_AS_UTF16's note says), of
-# which only ntfs-3g was measured (Q96 (a)). CIFS keeps 100 ns too (measured in the test VM, 2026-12-17: on a share made inside it, vers=3.1.1, a
-# file's time ...123456789 read back as ...123456700, and its mountinfo type was cifs): SMB carries a time as a count of 100-ns units, so no CIFS
-# mount keeps finer; a share whose server keeps coarser times still differs from its unit, as before. smb3, the type
-# mount -t smb3 shows, was not measured, so it stays out (it compares exactly). An
+# which only ntfs-3g was measured (Q96 (a)). CIFS joins on one measurement (the test VM, 2026-12-17: a Samba share made inside it, SMB 3.1.1, no unix
+# extensions: a file's time ...123456789 read back as ...123456700, and its mountinfo type was cifs). That SMB carries a time as a count of 100-ns
+# units, so no CIFS mount keeps finer, is from the protocol, not run on other versions; a share whose server keeps coarser times is copied again at
+# each full comparison, by the code, not run. smb3, the type mount -t smb3 shows (from memory, not checked), was not measured, so it stays out (it
+# compares exactly). An
 # ntfs-3g mount made straight on an image file shows as fuse and is not one: its times compare exactly, as on every other type (the version
 # result of such a vault is not run; its type was)
 TIME_UNITS = {b'ntfs3': 100, b'fuseblk': 100, b'cifs': 100}
@@ -12425,7 +12426,7 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	Before 1970 that holds where the vault's cut is a floor too: ntfs3's was measured one (the test VM, 2026-12-17: -0.123456789 s read back as
 	-123456800 ns; its conversion of a normalized timespec is reasoned); a cut toward zero makes each such file differ, and ntfs-3g's reads one
 	back as 0 (the same run, one value: its ntfs2timespec() truncating is from its source, and a clamp to 0 would read the same), a version at
-	each full comparison there, which the question Q109 holds.
+	each full comparison there, which the question Q109 holds. CIFS's cut before 1970 is not measured.
 
 	Examples:
 		>>> times_differ(1797234351784360917, 1797234351784360900, 100), times_differ(1797234351784360917, 1797234351784360900, 1)

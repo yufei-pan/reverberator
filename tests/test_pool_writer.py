@@ -1688,7 +1688,8 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys
 @needs_mergerfs
 def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over():
 	# FAILS: 0.56 has no look after its renames through the pool, so under func.rename=epmfs such a rename of V0's folder moves one disk's part
-	# and answers done, and the attempt goes on past the part kept at V0. Run on 0.56 in the test VM, 2026-12-17: the first such rename is the
+	# and answers done, and the attempt goes on past the part kept at V0 (reasoned, not run on 0.56: the run below did not get that far, which is
+	# what the next sentences say). Run on 0.56 in the test VM, 2026-12-17: the first such rename is the
 	# record step's exchange_in() (reached through ensure_real() and unfold()), whose rename after epmfs left a part raised IsADirectoryError
 	# ([Errno 21]), which unfold() re-raised as JobFailure ("recording d0 in <V0> failed: [Errno 21] Is a directory"); the ground truth's wrapper
 	# (checking_do_backup) then met that as an EIO read of V0, the OSError the test sees, and the hand-over's tree rename was not reached. Not by
@@ -1891,7 +1892,9 @@ def no_wrong_line(job, expected, stopped=False):
 def test_n2s_held_names_stop_with_the_plain_line(tmp_path, capsys, driver, kind, where):
 	# FAILS: on 0.55.9 (68ffb80), N2's raw errors (the test VM, 2026-12-09, run with the pool's calls and the daemon): at the top the hand-over's
 	# forward link of the held name, a traceback ending OSError: [Errno 22] Invalid argument (ntfs3) or [Errno 84] Invalid or incomplete multibyte
-	# or wide character (ntfs-3g); below p, recording p/s in <V0> failed: [Errno 22] ..., naming the sibling. Not run here: the VM gate's.
+	# or wide character (ntfs-3g); below p, recording p/s in <V0> failed: [Errno 22] ..., naming the sibling. This test ran on the branch in the
+	# test VM, 2026-12-17 (c122ac6, in the pool-writer module's session): 8 of 8 passed; it did not run on 0.55.9 or 0.56 there (the failure above
+	# is N2's own run), and its run on the final code is the VM gate's (Task 21).
 	# A pool of an ext4 disk alone under ff: V0 holds the held name (a file caf\xe9, or a folder d\xff holding x) at the top or below p, beside
 	# a.txt and p/s. Then the NTFS disk joins the list first (VM N2's shape): a.txt's change (top) or p/s's (below) fails the attempt with the
 	# plain line naming the held entry (caf\xe9 or p/caf\xe9, d\xff or p/d\xff), in the driver's words, with no traceback and no version; the
@@ -1921,7 +1924,8 @@ def test_n2s_held_names_stop_with_the_plain_line(tmp_path, capsys, driver, kind,
 def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
 	# pin: the way out docs/limitations.md's part on held names (rv.HELD_NAME_LIMITATION) names, which commits on 0.55.9 too (VM N2 ran the
 	# delete at the top, below and both; VM P2 the rename of a held folder to a name the vault takes, with ext4 first; the order back is
-	# reasoned, run here first). Not run here: the VM gate's. As above, the stop met once with the NTFS disk first (here only that the attempt
+	# reasoned before this test's first run). Run in the test VM, 2026-12-17 (c122ac6): the 16 cases passed on the branch and the 8 below p on 0.56
+	# too (pins); the other 8 did not run on 0.56, and the run on the final code is the VM gate's (Task 21). As above, the stop met once with the NTFS disk first (here only that the attempt
 	# fails and makes no version: its plain line is the test above's, which 0.55.9 fails); then the ext4 disk first
 	# for one backup that records the held name's delete, or its rename to plain (a name the vault takes): it commits, the newest version
 	# without the held name (with plain for the rename); then the NTFS disk first again: a.txt's change commits, then p/s's. check_vault() and
@@ -2016,8 +2020,9 @@ def test_after_the_held_names_way_out_a_whole_job_restore_of_v0_gives_the_roots_
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_the_held_names_way_out_from_pfrd(tmp_path, capsys, driver, kind):
-	# pin: the way out under pfrd (the default since mergerfs 2.41.0), where the order of the list decides nothing, reasoned, run here first; it commits on
-	# 0.55.9 too. Not run here: the VM gate's. A pool of the ext4 disk alone under pfrd: V0 holds the held name at the top beside a.txt; the
+	# pin: the way out under pfrd (the default since mergerfs 2.41.0), where the order of the list decides nothing, reasoned before this test's first
+	# run; it commits on 0.55.9 too (not run). Run on the branch in the test VM, 2026-12-17 (c122ac6, in the pool-writer module's session): 4 of 4
+	# passed; not run on 0.56, and the run on the final code is the VM gate's (Task 21). A pool of the ext4 disk alone under pfrd: V0 holds the held name at the top beside a.txt; the
 	# NTFS disk joins the list first. The way out: category.create=ff with the ext4 disk first for the one backup that records the held name's
 	# delete, which commits, the newest version without it; then both back (pfrd, the NTFS disk first): a.txt's change commits. No attempt
 	# runs under pfrd before the way out, as whether one stops goes by chance there. check_vault() and wrong_lists() give no line
