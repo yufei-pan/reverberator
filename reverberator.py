@@ -1453,7 +1453,8 @@ SAMPLE_REVERB_RULE_FILE = '''
 Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signature	Minium snapshot interval	Maximum snapshot interval	Keep 1 Compelete Backup	Only Sync Attributes (permissions) 	Keep N versions	Backup Size Limit	Vault File System Signature	Skip List File	Full Comparison Interval	Chain Length	Copy threads
 # The name for the Job, will store in folder with this name 	The path to monitor file changes 	The Path to store the version history vault 	The UUID > Label > Device Name for the monitoring path	The minimum amount of time the script will wait before backup. 	The maximum amount of time the script will wait after IO before backup.	From 0.55 always True: the first version is a complete copy, and False is read as True with one line at start	Do not backup file content upon attr change	How many max versions of the file to keep in vault 	Keep purging old versions until 1 left if vault size exceed this limit. Use comma (,) to seperate multiple rules. Stricter (smaller) limits take precedence	The UUID > Label > path for the vault file system	A gitignore style list of paths not to back up, matched relative to the monitored path	How often the whole tree is compared with the vault, as 1d, 12h, 30m or 45s (a plain number is seconds)
 # need to be unique for path distinction	Please use absolute path 	Please use absolute path	will auto record if not set, use string literal N/A if does not care about FS ( can be inefficient ) 	Will only backup upon X seconds of inactivity 	Will backup even if the content is still buzy after X seconds.	The first backup copies the whole monitoring path, so it can take long, or fail if backup space is small 	If true, file attr change will get synced to the most recent file backup 	set to 0 for infinity	Maybe inaccurate on CoW File systems. Use 0 for infinity, % numbers refer to disk usage %, use leading i to represent inodes	Will auto record if not set, use string literal N/A if does not care about FS	Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything	Blank or 0 for never. Catches writes no event reports, such as through mmap
-# Incomplete V* directories (no .modified_contents.nsv) are removed on startup only when they hold nothing but links to themselves.
+# Incomplete V* directories (no .modified_contents.nsv) are removed on startup only when they hold nothing but links to themselves, or when
+# the one is V0 of a vault with no other version and no current_version, a first backup's cut, which goes whatever it holds.
 # Any other is finished or removed only where the vault's own records say it is a cut backup's tree; else the job stops with a FAILED line that
 # says what to do about it (the README, "The vault scan never deletes on a guess").
 #_defaults_#		/var/reverbs/	auto	60	86400	True	True	0	5%,i5%	auto	
@@ -9090,14 +9091,16 @@ def refused_orphans(orphans:list, expected:int) -> list:
 def move_strays(strays:list) -> str:
 	'''
 	The first clause of T-A's and T-B's steps, which moves strays (refused_orphans() of the folders with no change list that show) out; empty with
-	none. Its parenthetical is true of one stray and of several, and in T-A, where the named version is listed once the step is done, so the
-	number after the newest is the one after that.
+	none. Its parenthetical gives the reason by their count, as refused_orphans() refuses them: one stray is not the number after the newest
+	version once the step is done (in T-A, where the named version is listed then, the number after the newest is the one after that); of two
+	or more every one is refused, and the number after the newest may be one of them, so the scan takes none for a backup cut off.
 	'''
 	if not strays:
 		return ''
 	one = len(strays) == 1
-	return (f' move {", ".join(os.path.basename(path) for path in strays)} ({"it has" if one else "each has"} no change list, and {"it is not" if one else "none is"} '
-		f'the number after the newest version once this step is done) out of the job vault, keeping {"it" if one else "them"}, and')
+	clause = ('it has no change list, and it is not the number after the newest version once this step is done' if one
+		else 'none has a change list, and of two or more such folders the scan takes none for a backup cut off')
+	return f' move {", ".join(os.path.basename(path) for path in strays)} ({clause}) out of the job vault, keeping {"it" if one else "them"}, and'
 
 def list_not_at_its_name(job_vault:str, named:str, list_path:str, others:list, pool:bool, strays:list = ()) -> str:
 	'''
@@ -9567,8 +9570,9 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, gua
 	and the removal's error, before the roll-forward changes anything of the tree, as no tree is worked on while a list the placement could take
 	waits in a private folder: a later scan over a database lost then would place that stale list, short of the attempt's changes, by its
 	folder's name (spec Q105 (a)'s cost 1). Each attempt tries the removal again, so the stop ends once it works or a person moves the folder
-	out; a look at the private folders that fails raises VaultScanError too, as it is no evidence of an absence. On a pool, where a folder of
-	the write's mark was removed and a tree is to be rolled forward, the job vault's folder is flushed on each disk before this returns
+	out; a look at the private folders that fails raises VaultScanError too, as it is no evidence of an absence. On a pool, where a tree is to be
+	rolled forward, the job vault's folder is flushed on each disk before this returns, whether this attempt's listing shows a folder of the
+	write's mark or not (an earlier attempt's flush that failed after its removal leaves a listing without it)
 	(fsync_vault_folder(): PoolNotReady for a problem of the pool, VaultScanError for a flush that failed), so no disk can keep the folder while
 	another has the tree's first renames. A folder that went passes on a
 	mergerfs pool as well, and a disk out of the pool's list makes a folder go: where a tree is to be rolled forward the caller checks the pool
@@ -9577,14 +9581,11 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, gua
 	the stop's text would send a person to move a folder out. Off a pool the check is a no-op.
 	'''
 	failed = {}
-	marked = False
 	for path in listing.unfinished:
 		name = os.path.basename(path)
 		folder = name.startswith(CHANGE_LIST_FOLDER_PREFIX)
 		what = 'change list' if folder else 'inner mount points file'
 		backuperTeeLogToTl(job_vault_path, f'Removing unfinished {what}: {path}', error=True)
-		# a removal tried, whatever came of it: a partial one took the list and may not have the folder
-		marked = marked or name.startswith(WHOLE_LIST_FOLDER_PREFIX)
 		try:
 			shutil.rmtree(path) if folder else os.remove(path)
 		except OSError as e:
@@ -9603,16 +9604,18 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, gua
 		folder = os.path.dirname(left[0])
 		error = failed.get(folder, 'it is still there')
 		raise VaultScanError(f'cannot remove {folder}, which holds a change list of {name} ({error}): {name} is not rolled forward while a list of it waits there. Move {folder} out of the job vault, keeping it, and the job goes on')
-	if marked and guard.covers(job_vault_path):
+	if guard.covers(job_vault_path):
 		# [Q105] (a), its cost 1, on a pool: the removal above is on the disk that held the folder, and the roll-forward's first renames may be
 		# on another, whose journal keeps no order with it: a power cut could keep the stale list on the one disk and the tree half reverted on
 		# the other, and a later scan over a lost database place that list over it (a version that never was, silently). So the removal is
-		# flushed on each disk before the roll-forward changes anything. Off a pool one filesystem's journal keeps the order, and a scan with
-		# no tree to roll forward changes nothing after it
+		# flushed on each disk before the roll-forward changes anything: wherever a tree is to be rolled forward, not only where this listing
+		# shows a folder, as an attempt whose flush failed after the removal leaves the next one a listing without it. Off a pool one
+		# filesystem's journal keeps the order. A scan with no tree to roll forward still removes a skeleton, empties staging and removes
+		# stale lists, but no roll-forward follows it, so nothing needs the order
 		try:
 			fsync_vault_folder(job_vault_path)
 		except OSError as e:
-			raise VaultScanError(f'cannot flush {job_vault_path} after removing the private folders of {name}: {e}; {name} is not rolled forward before it is, and the job goes on once the flush works')
+			raise VaultScanError(f'cannot flush {job_vault_path} after the removal of its unfinished private folders, if it held any: {e}; {name} is not rolled forward until the removal is flushed, and the job goes on once the flush works')
 
 def move_current_version_forward(job_vault_path:str, listing:VaultListing) -> None:
 	'''

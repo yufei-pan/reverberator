@@ -2155,8 +2155,8 @@ def test_the_advice_where_the_named_version_does_not_show_gives_every_folder_the
 	# with no list that shows is named '(no change list)' and moved out with the database, keeping them (on a pool an empty file is made at
 	# the database's path), and the job starts at V0: an empty database would have the next scan take a lone V0 for a first backup's cut and
 	# remove it (test_an_empty_database_over_the_only_version_removes_it), and refuse two. With V2 showing, the folders with no list that the
-	# next scan's count rule would refuse (all of two or more, or the one that is not V3) are named first as '(no change list, and not the
-	# version after the newest one)' and moved out, keeping them (as 0.56 did), and the job goes on from V2, which reads short wherever it
+	# next scan's count rule would refuse (all of two or more, or the one that is not V3) are named first, with the count rule's reason
+	# (moved_strays()), and moved out, keeping them (as 0.56 did), and the job goes on from V2, which reads short wherever it
 	# led into V3. Rewritten from round 0.56's text, 'the only version there' moved out with the database aside; its rows with the named
 	# folder among those that show are T-A's states now, tested by round 0.56.1's tests 1 and 2 on real vaults. A stand-in manifest and a
 	# listing: the text is all this checks
@@ -2181,9 +2181,11 @@ def test_the_advice_where_the_named_version_does_not_show_gives_every_folder_the
 def test_t_b_does_not_name_the_one_folder_with_no_list_that_a_cut_backup_can_be(tmp_path, pooled):
 	# The database names V4, whose folder does not show; V2 shows, and V3, the one after it, has no list: the scan's count rule takes it
 	# for a backup cut off (read_job_vault_r()), so T-B does not name it. A second folder with no list beside it is another matter: both
-	# are then refused, and both named.
-	# FAILS: 6e68a72 names neither, so the second row fails there ('move V0 (no change list, and not the version after the newest one)'
-	# missing). # pin: the first row, which 6e68a72 also gives (the count rule's one exception stays unnamed)
+	# are then refused, and both named, V3 among them, whose number is the one after V2: the reason the step gives for several is the count
+	# rule's, which holds for V3 too, not that none of them is the number after the newest (the final review's second look).
+	# FAILS: 6e68a72 names neither, so the second row fails there (its text has no 'move V0 ... out of the job vault'); 93e5b1f's reason for
+	# several ('none is the number after the newest version once this step is done') is untrue of V3, which the last two assertions catch.
+	# pin: the first row, which 6e68a72 also gives (the count rule's one exception stays unnamed)
 	class Manifest:
 		def recorded_version(self):
 			return 'V4--2021-01-04_00-00-00_-0800'
@@ -2193,6 +2195,10 @@ def test_t_b_does_not_name_the_one_folder_with_no_list_that_a_cut_backup_can_be(
 		with pytest.raises(rv.VaultScanError) as refused:
 			rv.finish_r_commit(vault, Manifest(), rv.VaultListing([2], {}, [os.path.join(vault, name) for name in orphans], [], [], []), pooled)
 		assert refused.value.reason == folder_not_shown(vault, 'V4--2021-01-04_00-00-00_-0800', pooled, strays=strays), refused.value.reason
+	# the second row's text, literally (the helper mirrors the code): V3 is moved out for the count, and the text does not say it is not the
+	# number after the newest
+	assert f'move {V0_FOLDER}, {cut} (none has a change list, and of two or more such folders the scan takes none for a backup cut off) out' in refused.value.reason
+	assert 'none is the number after' not in refused.value.reason
 
 
 # ---- round 0.56.1, spec 1.1 steps 1 and 2: the named version's list placed by its name, T-A and T-B
@@ -2236,8 +2242,9 @@ def moved_strays(strays):
 	if not strays:
 		return ''
 	one = len(strays) == 1
-	return (f' move {", ".join(strays)} ({"it has" if one else "each has"} no change list, and {"it is not" if one else "none is"} the number after the newest '
-		f'version once this step is done) out of the job vault, keeping {"it" if one else "them"}, and')
+	clause = ('it has no change list, and it is not the number after the newest version once this step is done' if one
+		else 'none has a change list, and of two or more such folders the scan takes none for a backup cut off')
+	return f' move {", ".join(strays)} ({clause}) out of the job vault, keeping {"it" if one else "them"}, and'
 
 
 def not_at_its_name(vault, named, name, pooled, earlier=(), strays=()):
@@ -4156,6 +4163,53 @@ def test_a_stale_private_folders_removal_is_flushed_on_a_pool_before_the_tree_is
 	at = events.index(('removal',))
 	assert events[at:at + len(wanted)] == wanted, events
 	assert privates(r_job) == []
+	rolls_forward_exact(r_job, expected, tree, info)
+
+
+def test_a_retry_after_the_flush_of_a_stale_private_folders_removal_failed_flushes_before_the_roll_forward_on_a_pool(r_job, root_records, fake_pool, monkeypatch):
+	# FAILS on 93e5b1f: the flush ran only where the attempt's own listing held a folder of the write's mark, so after a flush that failed
+	# once the folder was gone, the retry's listing shows none, and its events from the removal step on are ('removal step',),
+	# ('roll-forward',), where ('removal step',), ('flush', True), ('roll-forward',) is wanted (the final review's second look, a gap in the wave's own flush: a power cut could then keep the stale list
+	# on one disk and the tree half reverted on another, as the flush before the roll-forward exists to prevent). V3's batch cut once its
+	# list has its name in its private folder (cut_once_its_list_has_its_name()) on the stand-in pool; the first attempt removes the folder,
+	# and its flush fails with an EIO (a fsync_vault_folder() stand-in): the scan refuses with the flush's text, the folder gone, the tree
+	# untouched. The retry's listing holds no private folder, and the tree is still to be rolled forward (the database names V2): it flushes
+	# the job vault's folder with the tree untouched, then enters the roll-forward, which comes out exact. Off a pool no flush is added
+	# (test_a_stale_private_folders_removal_is_flushed_on_a_pool_before_the_tree_is_rolled_forward[no_pool])
+	vault = r_job.job_vault
+	branches = fake_pool.add(r_job.vault, ['a', 'b'])
+	for branch in branches:
+		os.makedirs(os.path.join(branch, r_job.job_name))
+	expected, _ = cut_once_its_list_has_its_name(r_job)
+	tree = folder_of(r_job, 3)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	before = untouched(tree)
+	events = []
+	real_step, real_flush, real_prepare = rv.remove_unfinished_change_lists, rv.fsync_vault_folder, rv.prepare_roll_forward
+	fail = [True]
+	def step(*args, **kwargs):
+		events.append(('removal step',))
+		return real_step(*args, **kwargs)
+	def flush(path, *args, **kwargs):
+		events.append(('flush', untouched(tree) == before))
+		if fail and ('removal step',) in events:
+			fail.pop()
+			raise OSError(errno.EIO, 'Input/output error')
+		return real_flush(path, *args, **kwargs)
+	def prepare(*args, **kwargs):
+		events.append(('roll-forward',))
+		return real_prepare(*args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'remove_unfinished_change_lists', step)
+		patched.setattr(rv, 'fsync_vault_folder', flush)
+		patched.setattr(rv, 'prepare_roll_forward', prepare)
+		with pytest.raises(rv.VaultScanError, match=r'cannot flush .*: \[Errno 5\] Input/output error; V3.* is not rolled forward until the removal is flushed'):
+			rv.get_vault_info(vault)
+		assert events[events.index(('removal step',)):] == [('removal step',), ('flush', True)], events
+		assert privates(r_job) == [] and untouched(tree) == before
+		del events[:]
+		info = rv.get_vault_info(vault)
+	assert events[events.index(('removal step',)):] == [('removal step',), ('flush', True), ('roll-forward',)], events
 	rolls_forward_exact(r_job, expected, tree, info)
 
 
