@@ -1900,7 +1900,7 @@ def test_n2s_held_names_stop_with_the_plain_line(tmp_path, capsys, driver, kind,
 	# plain line naming the held entry (caf\xe9 or p/caf\xe9, d\xff or p/d\xff), in the driver's words, with no traceback and no version; the
 	# next attempt the same (the stop). Every version reads as it did (check_vault()), every change list right where the stop leaves no tree
 	# (no_wrong_line(): with a cut tree left, no list is checked). What a stop leaves differs by
-	# where the name is (the VM gate's run of Task 24, step 8, 8 of 8): at the top the hand-over's forward link of it fails before the tree's
+	# where the name is (round 0.56's VM gate, its Task 24, step 8, 8 of 8): at the top the hand-over's forward link of it fails before the tree's
 	# rename, so nothing is left; below p the stop comes at unfold(p), after the hand-over, so V1 stands as the cut batch's tree, with no list
 	# and current_version still at V0, and the second attempt's scan finds it and makes it ready for its roll-forward, which stops at the same
 	# entry. The state is judged as that tree (no_wrong_line(stopped=True)), not as a version with no list

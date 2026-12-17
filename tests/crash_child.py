@@ -187,9 +187,9 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	under the job vault. fault, when given, is called in the child with the module, to patch what the run must meet;
 	'enospc:<n>' makes the n-th link, symlink or mkdir under the job vault fail with ENOSPC. before_kill runs in the child
 	just before it dies, flush_at as KillPoints has it. points, when given, counts in place of a KillPoints made of those.
-	The seconds from the fork to the child's answer (the end of its pipe, as it ends or is killed) go in the session's record
-	(conftest.py's CHILD_SECONDS) with the test module that ran the child and its kind: 'kill_run' and 'retry' as those two
-	helpers pass it, 'direct' for a test's own call (test_pool_cut.py's sweep, test_history_recheck.py's Lockstep).
+	The seconds from the fork to the end of the child's pipe (as it ends, or its kill point kills it; not a child the deadline kills, below)
+	go in the session's record (conftest.py's CHILD_SECONDS) with the test module that ran the child and its kind: 'kill_run' and 'retry'
+	as those two helpers pass it, 'direct' for a test's own call (test_pool_cut.py's sweep, test_history_recheck.py's Lockstep).
 	deadline, when given (CHILD_ANSWER_SECONDS, twice the pool-cut module's slowest), bounds that read, the whole of it to the pipe's end and
 	not its first byte: a child with no answer by then, or one that answered and whose pipe is still held open (by the child, or by a process
 	it forked, such as one stuck in a FUSE request) is killed with its process group and the call fails naming it, where a stuck child would

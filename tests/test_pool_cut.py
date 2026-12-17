@@ -1177,7 +1177,8 @@ def in_workers(jobs: list) -> list:
 	waits for each worker to exit and then reads the file. A file, not a pipe: a pipe's write end is inherited by every crash child the worker
 	forks (crash_child.in_child()), and one stuck in a FUSE request mergerfs has taken, which a kill does not end, holds it for good, so a read to
 	its end stalls the call, silently, and a read that stops at the worker's exit has to guess where the worker's last write is. A file has no
-	such end to wait for: the worker itself always exits, and what a stuck crash child it forked holds is no longer anything the call reads.
+	such end to wait for: the worker itself exits, unless it is stalled in a FUSE call of its own (below), and what a stuck crash child it forked
+	holds is no longer anything the call reads.
 	The wait for the worker's own exit has no bound: a worker stalled in a FUSE call of its own would stall it for good, silently (not the
 	spec's case, a crash child; a bound needs a worker's run time, which nothing has measured, and is deferred).
 	'''

@@ -2475,8 +2475,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   mount of a block device shows (both drivers cut a copy's time to 100 ns: the test VM's run of 2026-12-14), so a full
   comparison that finds nothing makes no version there (run in the container against a stand-in for the cut, and in the test
   VM, 2026-12-17: no version in five full comparisons, on ntfs3 with and without `windows_names` and on ntfs-3g with
-  `permissions`, each with Only Sync Attributes on and off, the copy's time read back cut to 100 ns on both drivers; run at margin 0, the
-  test's setting (the daemon's is 10 s, see the next sentence), so that window was not run). On ntfs3 that
+  `permissions`, each with Only Sync Attributes on and off, the copy's time read back cut to 100 ns on both drivers; run with the
+  comparison's margin at 0 s, not the daemon's 10 s (see the next sentence), so the 10-s window was not run). On ntfs3 that
   holds unless a full comparison compares an entry's extended attributes, which it does for an entry changed since the time
   recorded as matched, less 10 s: a committed batch records its read time (a quiet
   batch is taken once the minimum snapshot delay, 60 s by default, has passed with no event, so its entries are older), so
