@@ -5335,3 +5335,188 @@ def test_a_scan_of_a_folder_takes_the_vaults_unit_on_a_manifest_it_opens(job, fa
 		assert list(entries) == []
 	else:
 		assert entries[at(job, 'd/c')].event == 'modify'
+
+
+# ---- round 0.56.1, spec section 6 [Q99 (a), chief's decision of 2026-12-15]: off a pool, TreeWriter.exchange_in() asks the batch's name rule
+# (its vault_names, the batch's VaultNames) before its first act, so a held name the vault's rules now refuse stops the attempt with the plain
+# line and nothing renamed, where 0.56's refused rename and refused undo left the version before without that folder (route A of the held-name
+# entry's clause). Route B (a cut between exchange_in()'s two renames, then the option turned on) and route A on a pool are deferred (Q99 (a)):
+# their tests pin what stays. name_limited_vault() is set as the probe d61names-probe set it: windows (windows_names, turned on after the cut),
+# writes_only, no_exchange (ntfs3 answers a RENAME_EXCHANGE with EINVAL, with and without the option, so the writer takes two renames) and
+# rename_onto [EINVAL, EINVAL] (a rename onto the name refused, and the undo onto it refused too)
+
+
+class Cut(BaseException):
+	'''A kill at this point of a batch: nothing after it runs.'''
+
+
+def held_below_p(job, fake_pool, vault, name) -> list:
+	'''
+	V0 of p/s, p/<name>/x and a.txt off a pool, on a vault typed ntfs3 with no RENAME_EXCHANGE (ntfs_typed(), vault's no_exchange), backed up
+	with windows_names off (vault's windows off): name, a name of a class it reserves, is held once the option is on. V0's names.
+	'''
+	ntfs_typed(job, fake_pool, vault, False)
+	vault.no_exchange = True
+	seed_monitor(job, {'p/s': 's', f'p/{name}/x': 'x', 'a.txt': 'a'})
+	shown_failure(run_backup, job)
+	names = version_names(job, 0)
+	assert names == sorted(['a.txt', 'p', 'p/s', f'p/{name}', f'p/{name}/x'])
+	return names
+
+
+def cut_after_unfold(job, monkeypatch, rel, *events) -> str:
+	'''
+	A batch of events (event, rel) cut right after TreeWriter.unfold() of rel returned, as a kill there leaves it: the version before holds rel as
+	a real folder of forward links, and the tree stays with no change list, for the next attempt to carry on. The version before's folder.
+	'''
+	previous = committed_versions(job)[-1]
+	unfolded, real_unfold = [], rv.TreeWriter.unfold
+	def unfold(self, here):
+		real_unfold(self, here)
+		unfolded.append(here.rstrip('/'))
+		if here.rstrip('/') == rel:
+			raise Cut()
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(rv.TreeWriter, 'unfold', unfold)
+		with pytest.raises(Cut):
+			watched(job, *((event, os.path.join(job.monitor, path)) for event, path in events))
+	kept = os.path.join(previous, rel)
+	assert rel in unfolded and committed_versions(job) == [previous] and os.path.isdir(kept) and not os.path.islink(kept)
+	return previous
+
+
+def staged_links(job) -> list:
+	'''The symlinks below the job vault's staging folder, as paths below it.'''
+	staging = rv.staging_path(job.job_vault)
+	return sorted(os.path.relpath(os.path.join(folder, name), staging) for folder, folders, files in os.walk(staging)
+		for name in folders + files if os.path.islink(os.path.join(folder, name)))
+
+
+@pytest.mark.parametrize('name', ['CON', 'a.'])
+def test_route_a_stops_with_the_plain_line_before_any_rename(job, fake_pool, name_limited_vault, monkeypatch, capsys, name):
+	# FAILS: on 0.56 (d61names-probe; V-Q86 on a real ntfs3 vault too) and on 9008bfd: the record of p's delete moves V0's link of p/<name> to staging,
+	# its rename of the folder onto p/<name> is refused and so is the undo: the plain line, but V0/p/<name> gone, the link in staging.
+	# Off a pool, on a vault typed ntfs3 with no RENAME_EXCHANGE, V0 holds p/s and p/<name>/x (a device name, and a name with a last dot), backed
+	# up with windows_names off; a batch changing p/s is cut right after unfold('p') (V0's p a real folder of links s and <name>); the option on,
+	# p deleted: the next attempt's record of p's delete asks the name rule before exchange_in()'s first rename, so it stops with the plain line
+	# naming p/<name>, V0/p/<name> still the forward link, no link in staging, no rename tried (rename_onto's two refusals unspent); the
+	# option off again, the next attempt commits, V0 whole and the newest version without p
+	names = held_below_p(job, fake_pool, name_limited_vault, name)
+	write(os.path.join(job.monitor, 'p', 's'), 's2')
+	previous = cut_after_unfold(job, monkeypatch, 'p', ('modify', 'p/s'))
+	kept = os.path.join(previous, 'p', name)
+	link = os.readlink(kept)
+	assert link.startswith('../../V1--') and link.endswith(f'/p/{name}'), link
+	name_limited_vault.windows = name_limited_vault.writes_only = True
+	name_limited_vault.rename_onto = [errno.EINVAL, errno.EINVAL]
+	shutil.rmtree(os.path.join(job.monitor, 'p'))
+	stopped_with(job, capsys, f'p/{name}')
+	assert os.path.islink(kept) and os.readlink(kept) == link, 'the version before lost its link'
+	assert staged_links(job) == []
+	assert name_limited_vault.rename_onto == [errno.EINVAL, errno.EINVAL] and refused_at(name_limited_vault, 'rename') == []
+	assert version_names(job, 0) == names
+	name_limited_vault.windows = False
+	reason, out, _ = an_attempt(job, capsys)
+	assert reason is None, out[-4000:]
+	assert len(committed_versions(job)) == 2 and version_names(job, 0) == names and version_names(job, 1) == ['a.txt']
+
+
+def test_a_fresh_attempt_stops_at_the_staging_mkdir(job, fake_pool, name_limited_vault, capsys):
+	# pin: as on 0.56 (d61names-probe's control): a fresh attempt writes the held name first, in staging, and is refused there, before any rename.
+	# Off a pool, on a vault typed ntfs3 with no RENAME_EXCHANGE, V0 holds p/s and p/CON/x, backed up with windows_names off; the option on, with
+	# no cut before, and an attempt whose batch of events deletes p: the record of p's delete, a keep on two renames, builds p in staging
+	# (hard_link_tree()), whose mkdir of CON there is refused: the plain line names p/CON, no rename onto it is tried, and V0 stays whole. (The
+	# start's comparison of the same delete stops a step earlier, at unfold()'s forward link of CON in staging, as it records p's entries one by
+	# one: also in staging, before any rename, seen while this test was written)
+	names = held_below_p(job, fake_pool, name_limited_vault, 'CON')
+	name_limited_vault.windows = name_limited_vault.writes_only = True
+	name_limited_vault.rename_onto = [errno.EINVAL, errno.EINVAL]
+	def delete():
+		shutil.rmtree(os.path.join(job.monitor, 'p'))
+		return [('delete', 'p/')]
+	stopped_with(job, capsys, 'p/CON', change=delete)
+	made = refused_at(name_limited_vault, 'mkdir')
+	assert len(made) == 1 and made[0].startswith(rv.STAGING_NAME + '/') and os.path.basename(made[0]) == 'CON', made
+	assert name_limited_vault.rename_onto == [errno.EINVAL, errno.EINVAL] and refused_at(name_limited_vault, 'rename') == []
+	assert version_names(job, 0) == names
+
+
+def test_route_b_is_put_back_once_the_option_is_off(job, fake_pool, name_limited_vault, monkeypatch, capsys):
+	# pin: route B, deferred (Q99 (a)), as on 0.56 (d61names-probe; V-Q86 on a real ntfs3 vault too). Off a pool, on a vault typed ntfs3 with no
+	# RENAME_EXCHANGE, V0 holds p/s and p/CON/x, backed up with windows_names off; a batch changing p/CON/x is cut between exchange_in()'s two
+	# renames at p/CON, the real ones (V0's link of p/CON moved to staging, the folder not in its place); the option on: two attempts each fail
+	# with the plain line naming p/CON at the scan's put-back of that link, refused, and V0 reads without p/CON; the option off again, the next
+	# attempt puts the link back and commits, V0 whole and the newest version holding the change
+	names = held_below_p(job, fake_pool, name_limited_vault, 'CON')
+	previous = committed_versions(job)[-1]
+	kept, staging = os.path.join(previous, 'p', 'CON'), os.path.normpath(rv.staging_path(job.job_vault))
+	real_rename, moved = os.rename, []
+	def rename(source, dest, *args, **kwargs):
+		real_rename(source, dest, *args, **kwargs)
+		if os.path.normpath(os.fspath(source)) == kept and os.path.dirname(os.path.normpath(os.fspath(dest))) == staging:
+			moved.append(os.fspath(dest))
+			raise Cut()
+	changed = os.path.join(job.monitor, 'p', 'CON', 'x')
+	write(changed, 'x2')
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(os, 'rename', rename)
+		with pytest.raises(Cut):
+			watched(job, ('modify', changed))
+	assert len(moved) == 1 and os.path.islink(moved[0]) and not os.path.lexists(kept)
+	# the ground truth's lines of the cut batch: V0's p/CON and what is below it read as nothing after it, and p only its mtime moved (by the
+	# first rename; exchange_in() gives it back once the folder is in). Looked at and taken out: any later line still fails the test
+	if view_truth.ENABLED:
+		name = os.path.basename(previous)
+		lost = [line for line in view_truth.WRONG if line.startswith((f"{name}:'p/CON': ", f"{name}:'p/CON/"))]
+		bumped = [line for line in view_truth.WRONG if line.startswith(f"{name}:'p': ")]
+		def timeless(view):
+			head, _, tail = view.partition('mtime_ns=')
+			return head + tail.partition(',')[2]
+		was, _, now = ''.join(bumped).partition(': read ')[2].partition(' before the batch, ')
+		assert lost and all(line.endswith(' None after it') for line in lost) and len(bumped) == 1 and timeless(was) == timeless(now.removesuffix(' after it'))
+		assert len(lost) + len(bumped) == len(view_truth.WRONG), '\n'.join(rv.shown(line) for line in view_truth.WRONG)
+		view_truth.WRONG.clear()
+	name_limited_vault.windows = name_limited_vault.writes_only = True
+	for _ in range(2):
+		stopped_with(job, capsys, 'p/CON')
+		assert not os.path.lexists(kept) and 'p/CON' not in version_names(job, 0)
+	assert [os.path.relpath(path, os.path.basename(previous)) for path in refused_at(name_limited_vault, 'symlink')] == ['p/CON'] * 2
+	# history and restore warn of the cut meanwhile (the deferred entry says so)
+	assert rv.cut_backup_problems(job.job_vault, rv.list_versions(job.job_vault))
+	name_limited_vault.windows = False
+	reason, out, _ = an_attempt(job, capsys)
+	assert reason is None, out[-4000:]
+	versions = committed_versions(job)
+	assert len(versions) == 2 and version_names(job, 0) == names and read(os.path.join(versions[-1], 'p', 'CON', 'x')) == 'x2'
+
+
+def test_on_a_pool_a_held_folder_past_a_fallen_limit_is_deleted(job, fake_pool, name_limited_vault, monkeypatch, capsys):
+	# pin: as on 0.56 (spec section 6: exchange_in()'s question is asked off a pool only; asked here, refused() would refuse the name by the
+	# pool's fallen limit, where a held name a delete renames stays on the disk that holds it, and fail every attempt). On a pool of two xfs
+	# disks reporting and taking names of 200 bytes, V0 holds q/s and q/<120 bytes>/x beside a.txt; a batch changing q/s is cut right after
+	# unfold('q') (V0's q a real folder of links); the pool's limit then falls to 100 (reported and refused past 100, writes_only: a shorter
+	# disk joined it); the 120-byte folder deleted: the next attempt's record of it renames it into V0 through the pool (exchange_in() of
+	# q/<120 bytes>, on the pooled writer) and the attempt commits, V0 whole, the newest version holding q/s's change and not the folder
+	pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'xfs')
+	name_limited_vault.reported = name_limited_vault.refuse_over = 200
+	long = 'g' * 120
+	seed_monitor(job, {'q/s': 's', f'q/{long}/x': 'x', 'a.txt': 'a'})
+	shown_failure(run_backup, job)
+	names = version_names(job, 0)
+	assert f'q/{long}' in names
+	write(os.path.join(job.monitor, 'q', 's'), 's2')
+	cut_after_unfold(job, monkeypatch, 'q', ('modify', 'q/s'))
+	name_limited_vault.reported = name_limited_vault.refuse_over = 100
+	name_limited_vault.writes_only = True
+	shutil.rmtree(os.path.join(job.monitor, 'q', long))
+	exchanged, real_exchange_in = [], rv.TreeWriter.exchange_in
+	def exchange_in(self, rel, st, holder):
+		exchanged.append((rel, self.pooled))
+		return real_exchange_in(self, rel, st, holder)
+	monkeypatch.setattr(rv.TreeWriter, 'exchange_in', exchange_in)
+	reason, out, _ = an_attempt(job, capsys)
+	assert reason is None, out[-4000:]
+	assert (f'q/{long}', True) in exchanged, exchanged
+	versions = committed_versions(job)
+	assert len(versions) == 2 and version_names(job, 0) == names and f'q/{long}' not in version_names(job, 1)
+	assert read(os.path.join(versions[-1], 'q', 's')) == 's2'

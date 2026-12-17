@@ -1,5 +1,6 @@
 import contextlib
 import errno
+import gc
 import os
 import pwd
 import re
@@ -1067,6 +1068,63 @@ def test_a_whole_job_restore_from_ntfs_3g_gives_the_roots_record(tmp_path, capsy
 		st = os.lstat(os.path.join(out, os.path.basename(job.monitor)))
 		assert (code, st.st_mode & 0o7777, st.st_uid, st.st_gid, st.st_mtime_ns) == (0, 0o750, NOBODY, NOBODY, root.st_mtime_ns), err
 		assert 'cannot be read' not in err, err
+
+
+# ---- round 0.56.1, spec section 6 [Q99 (a), chief's decision of 2026-12-15]: off a pool, exchange_in() asks the batch's name rule before its
+# first rename, so route A of the held-name entry's clause stops with the plain line and nothing renamed. The VM gate's (Task 19), not run in the
+# container, where tests/test_long_paths.py runs the same steps with a stand-in for ntfs3
+
+@pytest.mark.parametrize('name', ['CON', 'a.'])
+def test_route_a_on_real_ntfs3_stops_before_any_rename(tmp_path, capsys, monkeypatch, name):
+	# FAILS: on 0.56 (V-Q86, the test VM, round 0.56.1's design): the attempt stops with the plain line, but V0/p/<name> is gone and its link
+	# left in staging (the rename of the folder onto the name refused, and so the undo). Not run here: the VM gate's. A 64 MiB NTFS image made by
+	# mkfs.ntfs, mounted through ntfs3 without windows_names as the vault (ntfs3 answers RENAME_EXCHANGE with EINVAL, so the writer takes two
+	# renames), the monitored folder on the VM's own disk: V0 holds p/s and p/<name>/x (a device name, and a name with a last dot) beside a.txt; a
+	# batch changing p/s is cut right after unfold('p') (V0's p a real folder of forward links); the vault mounted again with windows_names (the
+	# premise: typed ntfs3), p deleted: the attempt stops with the plain line naming p/<name>, V0/p/<name> still its forward link and no link in
+	# staging; mounted again without the option, the next attempt commits, V0 whole and the newest version without p. check_vault() and
+	# wrong_lists() give no line
+	from tests import version_view_ground_truth as view_truth
+	from tests.test_long_paths import an_attempt, cut_after_unfold, staged_links, stopped_with
+	from tests.vault_oracle import check_vault, snapshot_tree
+	mkfs, fstype, size_mib, _ = E1_PROBE_FILESYSTEMS['ntfs3']
+	lacking = q60_lacking('ntfs3')
+	if lacking:
+		n1('ntfs3', f'not run: the VM has no {", ".join(lacking)}')
+		pytest.skip(f'needs {", ".join(lacking)}')
+	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib) as vault_disk:
+		image = os.path.join(str(tmp_path), 'vault.img')
+		def mounted(options):
+			# the same image mounted again on its loop device, with options or none; the cut batch's handles closed first, so it unmounts
+			gc.collect()
+			subprocess.run(['umount', vault_disk], check=True)
+			subprocess.run(['mount', '-t', fstype, '-o', f'loop,{options}' if options else 'loop', image, vault_disk], check=True)
+		job = e1_job(str(tmp_path), vault_disk, 'route_a')
+		seed_monitor(job, {'p/s': 's', f'p/{name}/x': 'x', 'a.txt': 'a'})
+		shown_failure(run_backup, job)
+		names = version_names(job, 0)
+		assert f'p/{name}' in names
+		expected = {0: snapshot_tree(job.monitor)}
+		write(os.path.join(job.monitor, 'p', 's'), 's2')
+		previous = cut_after_unfold(job, monkeypatch, 'p', ('modify', 'p/s'))
+		kept = os.path.join(previous, 'p', name)
+		link = os.readlink(kept)
+		mounted('windows_names')
+		vault_type = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]
+		n1('ntfs3', f'route A {name}', 'vault type', os.fsdecode(vault_type))
+		assert vault_type == Q60_TYPES['ntfs3']
+		shutil.rmtree(os.path.join(job.monitor, 'p'))
+		stopped_with(job, capsys, f'p/{name}')
+		n1('ntfs3', f'route A {name}', 'stopped; V0 link kept:', os.path.islink(kept), 'staged links:', staged_links(job))
+		assert os.path.islink(kept) and os.readlink(kept) == link and staged_links(job) == []
+		mounted('')
+		reason, out, _ = an_attempt(job, capsys)
+		assert reason is None, out[-4000:]
+		expected[1] = snapshot_tree(job.monitor)
+		assert version_names(job, 0) == names and version_names(job, 1) == ['a.txt']
+		rv.get_vault_info(job.job_vault)
+		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		n1('ntfs3', f'route A {name}', 'passed')
 
 
 # ---- round 0.55.9, spec section 14 (Task 9): a monitored folder that is itself the mount point of a disk mounted outside fstab, with an N/A

@@ -8404,14 +8404,14 @@ def do_backup(backup_entries:dict,
 				# it is handed over already, and what it recorded stands, so a record only acts where a forward link still does
 				backup_folder = tree
 				this_timestamp = os.path.basename(tree).partition('--')[2]
-				writer = TreeWriter(tree,previous=latest_version_info.path,job_vault=job_vault,manifest=manifest,pooled=on_pool)
+				writer = TreeWriter(tree,previous=latest_version_info.path,job_vault=job_vault,manifest=manifest,pooled=on_pool,vault_names=vault_names)
 			else:
 				# the manifest describes the newest version: a batch with entries comes after its attempt's first batch (the whole tree's comparison,
 				# which lists the tree into a manifest that does not describe it, while the tree still has the latest version's name: once it is
 				# handed over, that name holds links), a roll-forward or a first version (drop_untracked_deletes())
 				manifest.begin()
 				try:
-					writer = hand_over(job_vault,latest_version_info.path,backup_folder,manifest,on_pool)
+					writer = hand_over(job_vault,latest_version_info.path,backup_folder,manifest,on_pool,vault_names)
 				except FileExistsError:
 					log_version_folder_taken(job_name,backup_folder)
 					manifest.rollback()
@@ -16606,12 +16606,16 @@ class TreeWriter:
 	as self.pooled, for the look after each folder rename on a pool (spec §12, part 2: exchange_in(), rename()), which two_renames cannot
 	stand for: a filesystem with no RENAME_EXCHANGE sets it too. links is the number of forward links the hand-over made, the start of
 	the sizes (BatchSizes).
+
+	vault_names, when given, is the batch's name rule (VaultNames, do_backup()'s), which exchange_in() asks off a pool before it renames a folder
+	into the previous version (round 0.56.1, spec section 6); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
 	'''
-	def __init__(self, tree:str, previous:str = None, job_vault:str = None, manifest:'VaultManifest' = None, links:int = 0, pooled:bool = None):
+	def __init__(self, tree:str, previous:str = None, job_vault:str = None, manifest:'VaultManifest' = None, links:int = 0, pooled:bool = None, vault_names:'VaultNames' = None):
 		self.tree = tree
 		self.previous = previous
 		self.job_vault = job_vault
 		self.manifest = manifest
+		self.vault_names = vault_names
 		self.sizes = None
 		# the real folders of previous met so far, with the (atime, mtime) each keeps: a change in one bumps them, and they are given back at once
 		self.saved = {}
@@ -16775,9 +16779,23 @@ class TreeWriter:
 		that are not there, the folder holding the link gets its times back, and JobFailure; what is left in staging is the next scan's to remove
 		(empty_staging()). Any other error is raised as it is: one of the look, or of the first rename back (what reached rel to staging), leaves what moved
 		at rel; only a failing rename back of the link leaves the cut the put-backs mend.
+
+		Off a pool, where the writer has the batch's name rule (vault_names; round 0.56.1, spec section 6), the rule is asked of rel before
+		anything is tried, the exchange too: a name it refuses (a name the previous version holds that the vault's rules now refuse, as when a cut
+		attempt left its parent real there and windows_names was turned on before this one) raises the OSError the second rename would give, with
+		holder and the kept name as its two names, and nothing renamed: ENAMETOOLONG where a name in rel is past the rule's threshold
+		(vault_name_too_long()), else EINVAL, the errnos held_name_line() reads for its plain line. The previous version keeps its link, where the
+		second rename and its undo would both be refused and leave it without that folder. No held is asked, as off a pool it changes no rule. On
+		a pool nothing is asked: the pool's limit would refuse a held name past a fallen limit that a delete renames in here, which the disk
+		holding it takes, and the class rule is not asked there; a refused undo on a pool, and a cut between the two renames with the name refused
+		at the next attempt, stay (docs/limitations.md, "Two routes can still leave the version before without a held name's folder"). Cost: one
+		refused() a folder renamed in, its fast path for nearly every name.
 		'''
-		link = holder
 		kept = self.kept_path(rel)
+		if not self.pooled and self.vault_names is not None and self.vault_names.refused(rel) is not None:
+			code = errno.ENAMETOOLONG if vault_name_too_long(rel, self.vault_names.threshold) else errno.EINVAL
+			raise OSError(code, os.strerror(code), holder, None, kept)
+		link = holder
 		if self.two_renames or not exchanged(holder, kept):
 			self.two_renames = True
 			link = self.staged()
@@ -17223,7 +17241,7 @@ def part_left(path:str) -> bool:
 	except (FileNotFoundError, NotADirectoryError):
 		return False
 
-def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManifest' = None, pooled:bool = None) -> TreeWriter:
+def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManifest' = None, pooled:bool = None, vault_names:'VaultNames' = None) -> TreeWriter:
 	'''
 	The tree in newest_path, the newest version, becomes new_path's, and newest_path becomes a folder of forward links,
 	which reads the same, in one RENAME_EXCHANGE: at no moment does a link lead nowhere. Until then new_path holds only links
@@ -17246,6 +17264,7 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	or a look. Staging is made first,
 	the second witness: off a pool a vault whose database is lost reads as design R by it with a change list showing (layout_refusal()).
 	manifest, the tree's rows, is what the writer sums a removed folder's size from. pooled, when given, is whether the vault is on a pool, which the batch has asked already.
+	vault_names, the batch's name rule, goes to the writer (TreeWriter), whose exchange_in() asks it off a pool; do_backup() passes it sixth, by position.
 	'''
 	os.makedirs(staging_path(job_vault), exist_ok=True)
 	if pooled is None:
@@ -17271,7 +17290,7 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 			raise
 	times = (st.st_atime_ns, st.st_mtime_ns)
 	os.utime(built, ns=times, follow_symlinks=False)
-	writer = TreeWriter(new_path, previous=newest_path, job_vault=job_vault, manifest=manifest, links=links, pooled=pooled)
+	writer = TreeWriter(new_path, previous=newest_path, job_vault=job_vault, manifest=manifest, links=links, pooled=pooled, vault_names=vault_names)
 	if pooled or not exchanged(new_path, newest_path):
 		writer.two_renames = True
 		if not pooled:
