@@ -6298,6 +6298,36 @@ def test_an_unread_top_file_moved_by_the_batch_lands_at_its_target(job, poll_fas
 	assert f'UNREADABLE: {path}' not in out.out + out.err
 
 
+def test_a_file_read_again_unchanged_says_compared_paths_match_the_vault(job, poll_fast, monkeypatch):
+	# FAILS: the base says 'Compared folders match the vault' (run), where no folder was compared. top.txt, unchanged, is fed by the batch of
+	# its attrib, whose lstat fails (a stand-in, EIO); then it lstats. disk, an inner mount V0 remembers (a fake mount table), is unmounted, its
+	# folder left empty, and the next batch holds its scan, the one the watcher queues at an inner mount's unmount (a batch is taken only for an
+	# event, and a scan is the one event that gives the batch neither an entry nor a scope of its own): disk is paused and compares nothing, so
+	# the batch's only comparison is top.txt alone, which finds nothing: 'Compared paths match the vault; no new version for this batch' once,
+	# and no new version
+	from tests.test_inner_mounts import _fake_mounts
+	seed_monitor(job, {'a.txt': 'a', 'top.txt': 't', 'disk/f.txt': 'f'})
+	_fake_mounts(monkeypatch, job, ['disk/'])
+	_settled(job)
+	backuper = _Batches(job)
+	try:
+		failing = _lstat_fails(monkeypatch, os.path.join(job.monitor, 'top.txt'), errno.EIO)
+		backuper.batch((False, 'attrib', 'top.txt'))
+		assert failing['count'] > 0, 'the stand-in was never reached'
+		failing['on'] = False
+		versions = committed_versions(job)
+		os.remove(os.path.join(job.monitor, 'disk', 'f.txt'))
+		_fake_mounts(monkeypatch, job, [])
+		scopes = _compared_scopes(monkeypatch)
+		lines = _backuper_lines(monkeypatch)
+		backuper.batch((True, 'scan', 'disk'))
+	finally:
+		backuper.stop()
+	assert scopes == [(['top.txt/'], ['top.txt'])]
+	assert [message for message, _ in lines if 'match the vault' in message] == ['Compared paths match the vault; no new version for this batch']
+	assert committed_versions(job) == versions
+
+
 # ---- a daemon not run as root (spec section 15, Q68 (a), a known limitation in docs/limitations.md): a version keeps a monitored
 # folder's mode, so its copy of a folder of mode 0644 or 000 shuts out the daemon that wrote it. As root it reads, so these skip there
 

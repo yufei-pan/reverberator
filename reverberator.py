@@ -7167,7 +7167,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				if full_comparison:
 					backupEntries.clear()
 				elif not backupEntries and touched is None:
-					backuperTeeLogToTl(job_name,'Compared folders match the vault; no new version for this batch',ok=True)
+					backuperTeeLogToTl(job_name,'Compared paths match the vault; no new version for this batch',ok=True)
 					# done, as a full comparison finding no differences is
 					if job is not None:
 						job.mark_committed()
