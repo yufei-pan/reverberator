@@ -2475,7 +2475,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   and after: a listing refused with an errno its caller does not pass over (EPERM and EACCES among them, on every listing) and
   any other error of a set (ENOSPC, EDQUOT, EIO) log an ERROR line and mark the entry for one retry ("A folder whose extended
   attributes alone fail to copy keeps the wrong ones"), except that where a folder is recorded into the version before
-  (`TreeWriter.copy_folder_meta_onto()`) a vault that refuses the listing fails the attempt instead, loudly, as on 0.55.9; an owner, a mode or a time that cannot be kept is reported too, except on a mount that answers success and keeps nothing (ntfs-3g without `permissions`: "On ntfs-3g mounted without permissions, a mode or an owner is not kept") and for a time a mount keeps only to its own unit, with no line (NTFS's 100 ns: "On a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found"), and so is
+  (`TreeWriter.copy_folder_meta_onto()`) a vault that refuses the listing fails the attempt instead, loudly, as on 0.55.9; an owner, a mode or a time that cannot be kept is reported too, except on a mount that answers success and keeps nothing (ntfs-3g without `permissions`: "On ntfs-3g mounted without permissions, a mode or an owner is not kept") and for a time a mount keeps only to its own unit, with no line (100 ns on NTFS and on a CIFS share: "On a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found"), and so is
   an ACL that cp itself cannot keep (the WARNING `Copied <file> to <copy> without all of its metadata: <cp's line>`, or the ERROR
   line), but an ACL is an extended attribute, and one that an attribute sync meets with one of the five errnos above is left out
   silently like any other.
@@ -2561,7 +2561,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** ntfs3 keeps an entry's owner and mode in extended attributes of its own and lists them (found
   in the test VM's run of 2026-12-14, the oracle of round 0.56; on this round's code, 2026-12-17: `$LXGID`, `$LXMOD` and `$LXUID`
   listed on the copy's file and folder, none on the monitored entry; only those three names were seen listed), and the daemon
-  compares a vault entry's listed attributes as the entry's own, so round 0.56.1's fix of the time ("On a vault on NTFS, a
+  compares a vault entry's listed attributes as the entry's own, so round 0.56.1's fix of the time ("On a vault on NTFS or a CIFS share, a
   change inside one 100-ns unit is not found") is partial on a vault on ntfs3. Measured on this round's code too, in the test
   VM, 2026-12-17: (1), with Only Sync Attributes on and off, and (3) in both of its cases, run with Only Sync Attributes on, its default (off not run)
   (no version where the batch recorded its read time, a version of attribute rows for the changed file where it carried the
