@@ -502,14 +502,14 @@ Kept so they are not lost; none is planned until the user picks it.
 ## Closed
 
 - Q110 and Q109 (round 0.56.1), chief's decisions, Thu 2026-12-17 09:55 PST (not the user's words; the user may reverse each), each its
-  recommended option, written in 8b73e1a (the entry "On a vault on NTFS, a change inside one 100-ns unit is not found" and README line 75,
+  recommended option, written in 8b73e1a (the entry "On a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found" and README line 75,
   each with its Approved line "chief's decision, 2026-12-17"):
   - Q110 (a): a CIFS share stays compared at 100 ns (measured on one Samba share in the test VM, SMB 3.1.1, Task 19), "so too on a CIFS
     share": a change made with no event that keeps the size and the last 64 KiB and moves the time inside one 100-ns unit is not found
     by a full comparison, where 0.56 copied every such file again at each one. Undo words: "take CIFS out of the time-unit table".
   - Q109 (a): ntfs-3g reads a file time before 1970 that is not a whole second back toward zero, to the second (one value measured in
     the test VM, 2026-12-17: -0.123456789 s read back as 0; the cause read from its `ntfs2timespec()`), so on an ntfs-3g vault such a
-    file is copied again at every full comparison, a version each, as on 0.56, its versions and restores giving a time up to 1 s later:
+    file is copied again at every full comparison, a version each, as on 0.56, its versions giving a time up to 1 s later (a restore too, by the code):
     a known limitation. Undo words: "on a fuseblk vault compare a time before 1970 at the second, toward zero". Its VM case still prints
     and does not assert (the main session's call: an assertion the gates did not run waits for the next round's VM session). Its upstream
     report is drafted outside the repo, for the user's word (its row below once drafted; chief checks the tracker and that project's

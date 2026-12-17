@@ -12463,8 +12463,8 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	-123456800 ns; its conversion of a normalized timespec is reasoned); a cut toward zero makes each such file differ, and ntfs-3g's reads one
 	back as 0 (the same run, one value; its ntfs2timespec() in include/ntfs-3g/ntfstime.h truncates toward zero to the whole second, read from
 	its source as of its release 2026.12.17, not a clamp to 0: -1.5 s gives -1 s, that function compiled alone), a version at
-	each full comparison there, a known limitation (Q109 (a); docs/limitations.md, "On a vault on NTFS, a change inside one 100-ns unit is not
-	found"). CIFS's cut before 1970 is not measured.
+	each full comparison there, a known limitation (Q109 (a); docs/limitations.md, "On a vault on NTFS or a CIFS share, a change inside one
+	100-ns unit is not found"). CIFS's cut before 1970 is not measured.
 
 	Examples:
 		>>> times_differ(1797234351784360917, 1797234351784360900, 100), times_differ(1797234351784360917, 1797234351784360900, 1)

@@ -993,10 +993,10 @@ def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsy
 	# run). [ntfs-3g_permissions]: ntfs-3g reads a time before 1970 that is not a whole second back toward zero, to the second (its
 	# ntfs2timespec() in include/ntfs-3g/ntfstime.h, read from its source as of its release 2026.12.17 and that function compiled alone: -1.5 s
 	# gives -1 s, so not a clamp to 0; not run on a mount beyond the one value below), so old's copy reads back 0 and each full comparison makes a
-	# version (measured in the test VM on round 0.56.1's code, 2026-12-17: 0, and one version at each of three full comparisons; 0.56 does the
-	# same by the code, its run printing no count);
-	# a known limitation (Q109 (a), chief's decision, 2026-12-17; docs/limitations.md, "On a vault on NTFS, a change inside one 100-ns unit is
-	# not found"); this case prints the read-back and the versions each full comparison made, and asserts that old is in V0 (asserting the
+	# version (measured in the test VM, 2026-12-17, on 0.56 and on round 0.56.1's code alike: 0, and one version at each of three full
+	# comparisons);
+	# a known limitation (Q109 (a), chief's decision, 2026-12-17; docs/limitations.md, "On a vault on NTFS or a CIFS share, a change inside one
+	# 100-ns unit is not found"); this case prints the read-back and the versions each full comparison made, and asserts that old is in V0 (asserting the
 	# measured read-back and versions waits for the test VM session of the round after 0.56.1)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, vault, 'old') as job:
