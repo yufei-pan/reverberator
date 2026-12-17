@@ -1613,8 +1613,8 @@ def test_after_the_watch_limit_lifts_in_part_the_folders_under_a_retried_one_log
 
 # ---- round 0.56, spec §14 (Task 13): a refused folder no longer hides the folders after it. A take goes through the tops of unwatched in sorted
 # order from where it starts to the end, wraps to the first, and ends at the first top it meets that stays unwatched after its walk (its own
-# watch failed, or its listing after its look); the next take starts at that top when its watch failed with ENOSPC or ENOMEM, after it
-# otherwise. A stand-in add_watch refuses folders by path, its tries counted
+# watch failed, or its listing after its look); the next take starts at that top when a watch of its walk failed with ENOSPC or ENOMEM (since
+# round 0.56.1 not only its own), after it otherwise. A stand-in add_watch refuses folders by path, its tries counted
 
 def _refusing(monkeypatch, refusals, counted):
 	'''INotify.add_watch stood in: a folder whose path refusals holds (path -> errno; a test takes a path out to let its watch through) is
@@ -1793,6 +1793,66 @@ def test_a_retried_folder_whose_listing_fails_after_its_look_ends_the_take_and_t
 		wait_until(lambda: _has_create(to_process, lock, late), timeout=3, message='b is not watched')
 		# a still cannot be listed
 		assert not _published(to_process, lock)
+
+
+class _FailsAfterAFolder:
+	'''os.scandir()'s listing of a folder that gives its entries up to its first folder and then fails (EIO), as a disk failing part way
+	through a listing does; each failure is appended to failed.'''
+	def __init__(self, listing, failed):
+		self.listing, self.failed, self.folder_given = listing, failed, False
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *exc):
+		self.listing.close()
+
+	def __iter__(self):
+		return self
+
+	def __next__(self):
+		if self.folder_given:
+			self.failed.append(self.listing)
+			raise OSError(errno.EIO, os.strerror(errno.EIO))
+		entry = next(self.listing)
+		if entry.is_dir(follow_symlinks=False):
+			self.folder_given = True
+		return entry
+
+	def close(self):
+		self.listing.close()
+
+
+def test_a_retried_top_whose_listing_failed_beside_an_enospc_starts_the_next_take_there(job, poll_fast, monkeypatch):
+	# FAILS (round 0.56.1 spec §16, read): t's own watch works and its listing gives its folder s and then fails (a stand-in, EIO, at every
+	# listing of t but its looks'), and s's watch fails with ENOSPC (the watch limit, a stand-in): the walk watches s as it yields it and collects
+	# t's listing error after its loop, so each walk of t leaves it unwatched with ENOSPC in failure through s's watch alone. u, sorted after t,
+	# fails its look (its listing, a stand-in, EIO), so a take passes it. Take 1 looks at t, walks it and ends there; take 2 starts at t again
+	# and looks at t alone. On 0.56 `own` left s's errno out of failure, so take 2 started after t: it looked at u, wrapped, and ended at t
+	seed_monitor(job, {'t/s/x.txt': 'x', 'u/y.txt': 'y'})
+	t, u = os.path.join(job.monitor, 't'), os.path.join(job.monitor, 'u')
+	s = os.path.join(t, 's')
+	_fail_open(monkeypatch, u)
+	looks, looking = _looks(monkeypatch)
+	failed = []
+	listed, t_real = os.scandir, os.path.realpath(t)
+	def scandir(name='.'):
+		listing = listed(name)
+		if isinstance(name, int) and looking['at'] is None and listed_folder(name) == t_real:
+			return _FailsAfterAFolder(listing, failed)
+		return listing
+	monkeypatch.setattr(os, 'scandir', scandir)
+	tries = _refusing(monkeypatch, {s: errno.ENOSPC}, {t, s})
+	with _ready_watch(job) as (to_process, lock, flag):
+		# the start's walk tried t, then s in it, and t's listing failed after s; take 1 looked at t, which read, and walked it: its watch worked
+		# again, s's was refused, and t's listing failed after s
+		_wait_watch_ready(job, to_process, lock)
+		assert tries == [t, s, t, s], tries
+		assert looks == [t] and len(failed) == 2, (looks, failed)
+		mark = len(looks)
+		assert _one_take(job, to_process, lock, flag, tries) == [t, s]
+		assert looks[mark:] == [t], looks
+		assert _scanned(to_process, lock) == []
 
 
 def test_a_top_failing_its_look_costs_one_look_a_take(job, poll_fast, monkeypatch):

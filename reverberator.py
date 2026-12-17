@@ -3577,14 +3577,14 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 		walk is refused (its own watch failed, or its listing since its look): it keeps what was unwatched under it, which the walk forgot
 		before its watch failed, and ends the take.
 		A take goes through the tops in sorted order (a / after each path) from where it starts to the last, then from the first up to
-		where it started, meeting each once. It starts at the first, or, after a take that ended at a refused top, at that top when its
-		own watch failed with ENOSPC or ENOMEM (the watch limit, or the kernel short of memory: no later watch can be had either while that
-		holds, so such a take is that top's look, its one listing, and one add_watch), and after it otherwise (a refusal for good, as an
-		LSM's EACCES, or a listing that failed after its look): the folders after one refused for good are reached at the next take, and
-		k such folders are each tried every k-th take, one a take. A top kept so that is no top now (gone, or under another) starts the
-		take at the first top past its place. A take that meets no refused top forgets the one kept, and so does one with nothing unwatched,
-		which does not call this (watchFolder()). So a take lists and tries one
-		refused folder at most, besides the tops it walks and the failing looks it passes.
+		where it started, meeting each once. It starts at the first, or, after a take that ended at a refused top, at that top when a
+		watch of its walk failed with ENOSPC or ENOMEM (the watch limit, or the kernel short of memory: no later watch can be had either
+		while that holds, so such a take is that top's look and its walk, which is one add_watch after the look's one listing where its own
+		watch fails), and after it otherwise (a refusal for good, as an LSM's EACCES, or a listing that failed after its look with no watch
+		of its walk failing so): the folders after one refused for good are reached at the next take, and k such folders are each tried
+		every k-th take, one a take. A top kept so that is no top now (gone, or under another) starts the take at the first top past its
+		place. A take that meets no refused top forgets the one kept, and so does one with nothing unwatched, which does not call this
+		(watchFolder()). So a take lists and tries one refused folder at most, besides the tops it walks and the failing looks it passes.
 		Returns how many scans it queued.
 		'''
 		nonlocal refused_top
@@ -3633,7 +3633,9 @@ def watchFolder(monitor_path:str,to_process:ChangeEventQueue,to_process_lock:thr
 			if folder in unwatched:
 				# refused: its own watch failed (or its listing, since its look). what the walk forgot under it first goes back, still
 				# unwatched, so its lines stay quiet at the next take, which starts at this top while no later watch can be had
-				# either, and after it otherwise (no errno: its listing failed, or its walk found nothing to start at)
+				# either (a watch of its walk, its own or one below it, failed with ENOSPC or ENOMEM), and after it otherwise (no
+				# such errno: its own watch refused for good, its listing failed with no watch failing so, or its walk found
+				# nothing to start at)
 				unwatched.update(under)
 				refused_top = (folder, not {errno.ENOSPC, errno.ENOMEM}.isdisjoint(failure))
 				break
@@ -4092,9 +4094,9 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	failing (its 'Failed to add watch' line is the truer), or one whose watch is held already (a walk's root that could not be listed
 	keeps it, and the root of a pool's new disk's walk), logs no such line at each take ( its 'Watching N sub folders' line comes at each
 	walk that gets as far as that watch ).
-	failure (a list), from a retry, gets the errno of monitor_path's own failed add_watch (None for an error without one), and nothing
-	else: by it the retry tells the watch limit (ENOSPC) or the kernel short of memory (ENOMEM) from a refusal for good ( watchFolder()'s
-	retry_unwatched() ).
+	failure (a list), from a retry, gets the errno of each failed add_watch of the walk, monitor_path's own and those below it (None for an
+	error without one): by it the retry tells the watch limit (ENOSPC) or the kernel short of memory (ENOMEM) from a refusal for good
+	( watchFolder()'s retry_unwatched() ).
 	'''
 	if not os.path.exists(monitor_path):
 		return -1
@@ -4104,13 +4106,13 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 	# the walk goes into inner mounts too, so what it drops there it adds back if it still fails
 	forget_unwatched_under(unwatched,root_norm,quiet or None)
 	no_link_flags = watch_flags | inotify_simple.flags.ONLYDIR | inotify_simple.flags.DONT_FOLLOW
-	def watch(folder:str, parent_wd:int = None, follow:bool = False, own:bool = False):
+	def watch(folder:str, parent_wd:int = None, follow:bool = False):
 		irm.increaseUserWatches()
 		try:
 			# a path with a trailing / makes the kernel follow a link there whatever the flags
 			wd = inotify_obj.add_watch(folder, watch_flags) if follow else inotify_obj.add_watch(folder.rstrip('/') or '/', no_link_flags)
 		except Exception as e:
-			if own and failure is not None:
+			if failure is not None:
 				failure.append(getattr(e,'errno',None))
 			# a folder made and removed before its watch was added ( ENOENT, or ENOTDIR for one a file or a link replaced )
 			# is a normal race that misses nothing, as the folder is gone: an info line. any other failure leaves it unwatched
@@ -4139,7 +4141,7 @@ def initializeFolderWatchers(inotify_obj:inotify_simple.INotify,monitor_path:str
 			newDirWds.add(wd)
 		wdDic[wd] = folder
 		return wd
-	parentWatchDescriptor = watch(monitor_path, follow=follow_root, own=True)
+	parentWatchDescriptor = watch(monitor_path, follow=follow_root)
 	if parentWatchDescriptor is None:
 		return -1
 	if parentWatchDescriptor in added:
@@ -4276,10 +4278,11 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 	folder for watches, then a 'scan' of it, counted. A disk taken out of a list queues nothing.
 	A walk of either that cannot start (its folder's stat fails with EIO or EACCES, which root_difference() lets pass at the root, or its
 	own watch fails) leaves that folder unwatched, with what was unwatched under it, so that retry_unwatched() walks it again at a
-	take, unless the folder is gone (its stat or its watch fails with ENOENT, and its parent no longer lists it: root_difference(), or
-	the inner mounts' look, meets that at the next table, and nothing is added), or is a file or a link now (an inner mount
-	unmounted whose mount point a file or a link took: its watch fails with ENOTDIR, quiet_look() says 'other', as retry_unwatched()'s look
-	does, nothing is added to unwatched, and no error line says it could not be walked); the comparison is queued all the same.
+	take, unless the folder is gone (its look, quiet_look() as retry_unwatched() makes it, fails with ENOENT or ENOTDIR and its parent no
+	longer lists it: root_difference(), or the inner mounts' look, meets that at the next table, and nothing is added), or is a file or a
+	link now (an inner mount unmounted whose mount point a file or a link took: its watch fails with ENOTDIR, quiet_look() says 'other', as
+	retry_unwatched()'s look does, nothing is added to unwatched, and no error line says it could not be walked); the comparison is queued
+	all the same.
 	'''
 	before = pool_seen[0]
 	pool_seen[0] = watched_pool(monitor_path, mount_table, before)
@@ -4293,13 +4296,16 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 		# what was unwatched already ( retry_unwatched()'s walk of a top; a snapshot, as the walk forgets what it holds at and under folder );
 		# not into newDirWDs: the comparison copies what is there
 		quiet = frozenset(unwatched or ())
-		if initializeFolderWatchers(inotify_obj,folder,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,follow_root=follow_root,quiet=quiet) == -1 and unwatched is not None and not folder_gone(folder) and quiet_look(folder, follow_root) != 'other':
+		if initializeFolderWatchers(inotify_obj,folder,wdDic,irm,watch_flags,skip_list=skip_list,job_name=job_name,unwatched=unwatched,found=found,follow_root=follow_root,quiet=quiet) == -1 and unwatched is not None and quiet_look(folder, follow_root) not in ('gone', 'other'):
 			# no walk: the folder answered an error that root_difference() lets pass (EIO or EACCES at its stat: no line), or its own watch failed
-			# (a 'Failed to add watch' line, the folder in unwatched already, and what was dropped under it with it). The folders the disk brought
-			# have no watch, and the batch's matched time must not pass them: the folder is unwatched and what was dropped is put back, so that
-			# retry_unwatched() walks it at a take, as it does a root the first walk could not list. Not for a path that is a file or a link now (an inner
-			# mount unmounted whose mount point a file or a link took: its watch fails with ENOTDIR, which is gone as a folder, and the look the retry makes
-			# says 'other', quiet_look()): nothing is there to watch, and no error line says it could not be walked
+			# (a 'Failed to add watch' line, the folder in unwatched already, and what was dropped under it with it, unless the watch failed as a
+			# folder gone's does, ENOENT or ENOTDIR). The folders the disk brought have no watch, and the batch's matched time must not pass them: the
+			# folder is unwatched and what was dropped is put back, so that retry_unwatched() walks it at a take, as it does a root the first walk
+			# could not list. Judged by the look the retry makes, in one call ( quiet_look() ): not for a path gone (its parent no longer lists it,
+			# asked after an ENOENT or ENOTDIR only), or a file or a link now (an inner mount unmounted whose mount point a file or a link took: its
+			# watch fails with ENOTDIR, which is gone as a folder, and the look says 'other'): nothing is there to watch, and no error line says it
+			# could not be walked. A name its parent no longer lists while its lstat still answers is not gone to the look: the line comes, and the
+			# folder stays unwatched until a take's look finds it gone
 			normalized = folder.rstrip('/') or '/'
 			if normalized not in unwatched:
 				watcherTeeLogToTl(monitor_path,f'Could not walk {folder} for watches: its folders stay unwatched, and are tried again at the backups that reach them',error=True)

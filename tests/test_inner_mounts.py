@@ -2090,6 +2090,82 @@ def test_an_unmounted_inner_mount_whose_path_now_holds_a_file_or_a_link_is_not_l
 	assert rv.quiet_look(usb, listings={}) == 'other'
 
 
+class _ListingWithout:
+	'''os.scandir()'s listing of a folder with one name left out, as a parent that no longer lists it gives; iterated, or in a with.'''
+	def __init__(self, listing, name):
+		self.listing, self.name = listing, name
+
+	def __enter__(self):
+		return self
+
+	def __exit__(self, *exc):
+		self.listing.close()
+
+	def __iter__(self):
+		return (entry for entry in self.listing if entry.name != self.name)
+
+	def close(self):
+		self.listing.close()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('case', ['the race', 'gone', 'ENOENT on a listed name', 'EIO', 'EACCES', 'a file or a link'])
+def test_the_relists_walk_in_the_race_logs_could_not_walk_and_holds_the_path(tmp_path, fake_pool, monkeypatch, case):
+	# FAILS: [the race] (round 0.56.1 spec §16, read) b out of the inner pool's list at the watcher's state, then listed again: the relist's walk
+	# of the pool's folder starts with its own watch, which a stand-in fails as a folder gone's fails (ENOENT, which the walk does not put in
+	# unwatched), so the walk returns -1 and walk_again() judges the folder by a look, stand-ins answering each look from then on: the parent's
+	# listing no longer names it while its lstat still answers a folder (made again at the name between the two reads, or a stale answer). One
+	# quiet_look() judges it now: 'Could not walk' at error level and the folder held in unwatched, until the next take's look
+	# ( retry_unwatched()'s quiet_look() ) finds it gone. On 0.56 a folder_gone() of its own asked the parent first, took the folder for gone,
+	# and logged and held nothing
+	# pin: [gone] [ENOENT on a listed name] [EIO] [EACCES] [a file or a link] the same failing watch (a watch failing otherwise puts the folder in
+	# unwatched with its own line, and neither version would say 'Could not walk'), and a look the walk_again() of 0.56 judges as this one
+	# does: the parent no longer lists the name and its lstat answers ENOENT (nothing); it lists the name and its lstat answers ENOENT (a FUSE,
+	# CIFS or NTFS mount's name trouble), EIO or EACCES ('Could not walk', held); it lists the name and its lstat answers a link (nothing: no
+	# folder to watch)
+	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
+	fake_pool.leave(inner, 'b')
+	watcher = _AnInnerPoolsWatcher(monitor, monkeypatch)
+	fake_pool.come_back(inner, 'b')
+	inotify = _InnerWatches(watcher.queue, {inner: errno.ENOENT})
+	link = os.path.join(str(tmp_path), 'a_link')
+	os.symlink(str(tmp_path), link)
+	errors = {'gone': errno.ENOENT, 'ENOENT on a listed name': errno.ENOENT, 'EIO': errno.EIO, 'EACCES': errno.EACCES}
+	# the looks at the folder once its watch failed (inotify.asked holds that watch): its parent's listing by path ( folder_gone() ) and its
+	# lstat ( quiet_look() ), each recorded
+	listings, lstats = [], []
+	real_scandir, real_lstat = os.scandir, os.lstat
+	def scandir(name='.'):
+		listing = real_scandir(name)
+		if inotify.asked and not isinstance(name, int) and os.path.abspath(os.fsdecode(name)).rstrip('/') == monitor:
+			listings.append(name)
+			if case in ('the race', 'gone'):
+				return _ListingWithout(listing, 'inner')
+		return listing
+	def lstat(path, *args, **kwargs):
+		if inotify.asked and os.fspath(path).rstrip('/') == inner:
+			lstats.append(path)
+			if case in errors:
+				raise OSError(errors[case], os.strerror(errors[case]), path)
+			if case == 'a file or a link':
+				return real_lstat(link, *args, **kwargs)
+		return real_lstat(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'scandir', scandir)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	assert watcher.follow(inotify) == 1
+	assert watcher.queued() == [('scan', inner)]
+	# the walk was made and its own watch failed, and the folder was looked at after it
+	assert [path for path, _ in inotify.asked] == [inner] and listings + lstats
+	held = case not in ('gone', 'a file or a link')
+	says = [(f'Could not walk {inner} for watches: its folders stay unwatched, and are tried again at the backups that reach them', 'error')]
+	assert [line for line in watcher.lines if line[1] == 'error'] == (says if held else []), watcher.lines
+	assert watcher.unwatched == ({inner} if held else set())
+	if case == 'the race':
+		# gone by the next take: its look, the one retry_unwatched() makes, answers so, and the take forgets it
+		shutil.rmtree(inner)
+		assert rv.quiet_look(inner, listings={}) == 'gone'
+
+
 # ---- round 0.56, spec §13 (Task 8): a mergerfs pool mounted inside the monitored tree joins the batch's waits and guard (Q72 (a), the user's
 # answer: "The whole job waits"). A disk taken out of such a pool's list hides what it holds with no event, and a batch that compares the pool's
 # folder would record it deleted: each batch lists the inner pools it follows ( batch_inner_pools() ), waits for each at its real mount point as
