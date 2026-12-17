@@ -5000,7 +5000,9 @@ def test_a_held_name_moved_to_another_refused_name_stops_and_the_way_out_leaves_
 
 
 def test_a_held_folder_renamed_to_another_refused_name(job, fake_pool, name_limited_vault, capsys):
-	# pin: as on 0.55.9 (VM N4's baseline, 2026-12-09; run on 68ffb80's reverberator.py). V0 holds the folder d\xff with x beside a.txt, on a
+	# pin: as on 0.55.9 (run on 68ffb80's reverberator.py). Each run cited for what it ran: VM N4's baseline (2026-12-09, on 0.55.9) ran a
+	# held file whose name is not UTF-8 and a 200-byte name, each moved to another refused name (docs/limitations.md), no folder; the held
+	# folder's move ran in the container by this pin, and in the test VM on the branch (round 0.56's Task 24). V0 holds the folder d\xff with x beside a.txt, on a
 	# pool whose first disk is then ntfs3 (held_on_a_pool()), with nothing refusing a write (the daemon's own name rule alone, as the way out's
 	# change of the pool's order is modelled here): its move to e\xff, another name the rules refuse, is the delete of d\xff and e\xff left out whole, with one line: the
 	# newest version holds neither name, the version before d\xff with x

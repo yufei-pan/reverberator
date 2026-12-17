@@ -9953,8 +9953,11 @@ def remove_mixed_names(previous:str, tree:str, guard:PoolGuard) -> None:
 	roll-forward can make at the tree's name, can abort it (2.42.0, docs/deps.md), where a name that leaves through the pool leaves no node behind. A rename
 	that fails raises its OSError, which fails the scan, nothing removed: the names renamed before it stay in staging for the next scan's empty_staging(), and
 	the one it failed on stays in the tree, where a failure logged and passed over would leave it for the put-back to work on through the pool. A rename that
-	moves only some disks' parts leaves a name of one kind on two branches (with three or more, the parts it left can still be of two
-	kinds, which nothing here looks at: prune_version() looks after its own renames), which the repair after it works on as any other. A removal that fails is logged, naming both
+	moves only some disks' parts leaves, on two disks, one part of one kind at each name (the tree's and the staged one), which the repair after it
+	works on as any other; on three or more the parts left at a name can still be of two kinds, which nothing here looks at (prune_version() looks
+	after its own renames). What keeps the scan from meeting a rename policy that splits them is the job vault's wait on a pool
+	(vault_pool_keeps_paths()): a setting under which a rename moves one disk's part alone holds the job before it writes, so such a split comes
+	only from a setting changed within the scan's seconds (round 0.56.1 spec §9 and §14, c4 F2). A removal that fails is logged, naming both
 	paths (Cannot remove <staged>, what is left of <the tree's path>, for now: <cause>), and the next scan's empty_staging() removes what is left. Off a pool
 	there is nothing to do. Raises OSError or PoolNotReady.
 	'''
@@ -12694,7 +12697,7 @@ class VaultNames:
 	asked this batch (probe()); disk, unstoring()'s answer once disks_read.
 	reserved (round 0.56, spec 3): whether a name of a class NTFS refuses on a mount with windows_names (WINDOWS_RESERVED) is asked of the vault,
 	by one probe a batch for its class: off a pool, where the mount holding the job vault in mount_table, the batch's (do_backup()'s), is of a type
-	of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's shows), as the option is not in the table for ntfs-3g and the probe tells whether it is set.
+	of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's on a block device shows), as the option is not in the table for ntfs-3g and the probe tells whether it is set.
 	Never on a pool, where the probe would land where the create policy puts it. Decided once, here: no table (None: the doctests' and the tests'
 	constructions), or one that could not be read (current_mount_table()'s []), which holds no mount, turns it off for the batch, as before.
 	slashes (round 0.56.1, spec §3) [Q102]: (mount point, type) of the first mount, of a type of BACKSLASH_AS_SLASH (ntfs3), that reads a backslash
