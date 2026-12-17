@@ -812,7 +812,11 @@ class Pool:
 		return f'mergerfs exited with {self.mergerfs.returncode} before its umount, the pool gone for every program on it: {said or "it said nothing"}'
 
 	def stop(self) -> None:
-		gone = not self.stopped and self.mergerfs.poll() is not None
+		if self.stopped:
+			# stopped already: a stop that timed out (below) has left the mount detached, and a second one, by the exit of a pool whose power_back()
+			# raised it, would run umount -l on a path that is no mount and replace the timeout in flight with its failure
+			return
+		gone = self.mergerfs.poll() is not None
 		subprocess.run(['umount', '-l', self.vault], check=True)
 		try:
 			self.mergerfs.wait(self.STOP_SECONDS)
@@ -1175,16 +1179,18 @@ def in_workers(jobs: list) -> list:
 		reader, writer = os.pipe()
 		pid = os.fork()
 		if pid == 0:
-			os.close(reader)
-			failure = b''
+			# every path of the forked worker ends in os._exit(): one that returned would run on as a second pytest session
 			try:
-				private_mounts()
-				# the plugin reads every version before the batch, through the pool, which no daemon does before its scan: what it finds is not reported from a child
-				rv.do_backup = REAL_DO_BACKUP
-				job()
-			except BaseException:
-				failure = traceback.format_exc().encode()
-			try:
+				os.close(reader)
+				failure = b''
+				try:
+					private_mounts()
+					# the plugin reads every version before the batch, through the pool, which no daemon does before its scan: what it finds is not reported from a child
+					rv.do_backup = REAL_DO_BACKUP
+					job()
+				except BaseException:
+					# backslashreplace: a text naming a path of bytes that are no UTF-8 (BAD_NAME) holds a lone surrogate, which a strict encode() raises on
+					failure = traceback.format_exc().encode(errors='backslashreplace')
 				os.write(writer, failure)
 			finally:
 				os._exit(0)
@@ -1204,7 +1210,8 @@ def worker_failure(pid: int, reader: int) -> bytes:
 	What the worker pid wrote on its pipe (reader is the read end), read until the worker has exited and the pipe holds no more, not to the pipe's
 	end: a crash child forked inside the worker holds the worker's write end, and one stuck in a FUSE request mergerfs has taken (a kill does not
 	end it: crash_child.in_child()) would keep the end from coming, for good and silently. A text of any size is read while the worker is still
-	writing it: a write past the pipe's 64 KiB waits for the reader.
+	writing it: a write past the pipe's 64 KiB waits for the reader. The wait for the worker's own exit has no bound: a worker stalled in a FUSE
+	call of its own would stall it for good, silently (not the spec's case, a crash child; bounding it is deferred).
 	'''
 	exited = os.pidfd_open(pid)
 	waiting = select.poll()
@@ -1212,8 +1219,15 @@ def worker_failure(pid: int, reader: int) -> bytes:
 	waiting.register(exited, select.POLLIN)
 	failure = b''
 	try:
-		# the pipe is ready while it holds data, and at its end; the worker's exit alone, with the pipe drained, ends the read
-		while reader in dict(waiting.poll()):
+		while True:
+			# the pipe is ready while it holds data, and at its end
+			ready = dict(waiting.poll())
+			if reader not in ready:
+				# only the worker's exit is ready, and its last write may have come between the poll's look at the pipe and at the pidfd: a write
+				# precedes the exit, so a second look finds all that is there, and nothing more can come
+				ready = dict(waiting.poll(0))
+				if reader not in ready:
+					break
 			chunk = os.read(reader, 1 << 16)
 			if not chunk:
 				break
@@ -1271,7 +1285,8 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 					try:
 						lines = runner(shape, work, kill, tuple(cuts), cut_fault, retry_fault)
 					except Exception:
-						# the rig failed (a mount, an image), which is the test's own and no run gone wrong: kept apart from the wrong ones
+						# the rig failed (a mount, an image, or a crash child that gave no answer or outlived its kill, which in_child() raises for), which is
+						# the test's own and no run gone wrong: kept apart from the wrong ones
 						lines, rig = [], traceback.format_exc()
 					f.write(json.dumps({'shape': shape.name, 'kill': kill, 'cuts': cuts, 'wrong': lines[:8], 'rig': rig, 'seconds': round(time.monotonic() - started, 3)}) + '\n')
 					f.flush()
@@ -1292,8 +1307,8 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 						rigs.append(row)
 			os.remove(f'{results}.{number}')
 	shutil.rmtree(os.path.join(shape.base, 'work'), ignore_errors=True)
-	assert not rigs, (f'the rig failed (a mount or an image, before any reading of the vault) in {len(rigs)} of {len(runs)} runs; '
-		f'the first, run {rigs[0]["kill"]} {rigs[0]["cuts"]}, ended with {rigs[0]["rig"].strip().splitlines()[-1]}:\n{rigs[0]["rig"]}')
+	assert not rigs, (f'the rig failed (a mount or an image, before any reading of the vault; or a crash child that gave no answer or was still there after its kill) '
+		f'in {len(rigs)} of {len(runs)} runs; the first, run {rigs[0]["kill"]} {rigs[0]["cuts"]}, ended with {rigs[0]["rig"].strip().splitlines()[-1]}:\n{rigs[0]["rig"]}')
 	return wrong
 
 

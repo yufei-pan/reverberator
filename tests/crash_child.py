@@ -194,9 +194,9 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	then is killed with its process group and the call fails naming it, where a stuck child would stall the session for good,
 	silently (round 0.56.1 spec section 14, t19 P3). With none the read waits for the child however long it takes. A child with no
 	answer writes no CHILD_SECONDS line: the seconds go in the record only for an answer.
-	The kill is not waited on. The child is reaped by polling, and one still there KILLED_GONE_SECONDS after its end or its kill fails
-	the call too, naming it and the kernel function it waits in (/proc/<pid>/wchan, when readable): a child waiting for a FUSE request
-	its filesystem has taken is not ended by SIGKILL (the kernel waits such a request out: from its source, not run), and a blocking
+	The kill is not waited on blocking. The child is waited for on its pidfd, and one still there KILLED_GONE_SECONDS after its end or its
+	kill fails the call too, naming it and the kernel function it waits in (/proc/<pid>/wchan, when readable): a child waiting for a FUSE
+	request its filesystem has taken is not ended by SIGKILL (the kernel waits such a request out: from its source, not run), and a blocking
 	waitpid() would stall for good, silently, as the read did. What ends such a child is the filesystem's own end, which closes /dev/fuse
 	(test_pool_cut.py's Pool.stop() kills its mergerfs); a caller that owns one does that after the failure.
 	'''
@@ -249,16 +249,20 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 		note_child_seconds(time.monotonic() - started, kind)
 	else:
 		os.killpg(pid, signal.SIGKILL)
-	# polled, not waited for: waitpid() blocks for good on a child the kill does not end (see the docstring), and the call would stall silently
-	gone_by = time.monotonic() + KILLED_GONE_SECONDS
-	while True:
-		reaped, status = os.waitpid(pid, os.WNOHANG)
-		if reaped:
-			break
-		if time.monotonic() >= gone_by:
-			raise AssertionError(f'{named} {"ended" if answered else f"was killed for giving no answer within {deadline} s"} and is still there {KILLED_GONE_SECONDS} s '
-				f'later, in the kernel at {kernel_wait_of(pid)}: a FUSE request its filesystem has taken is waited out whatever the signal, so the filesystem has to end first')
-		time.sleep(0.001)
+	# waited for on the child's pidfd, which poll() answers at its exit, and only then reaped: a bare waitpid() blocks for good on a child the kill does
+	# not end (see the docstring), and the call would stall silently
+	exited = os.pidfd_open(pid)
+	try:
+		waiting = select.poll()
+		waiting.register(exited, select.POLLIN)
+		gone = bool(waiting.poll(KILLED_GONE_SECONDS * 1000))
+	finally:
+		os.close(exited)
+	if not gone:
+		raise AssertionError(f'{named} {"ended" if answered else f"was killed for giving no answer within {deadline} s"} and is still there {KILLED_GONE_SECONDS} s '
+			f'later, in the kernel at {kernel_wait_of(pid)}: most likely a FUSE request its filesystem has taken, which is waited out whatever the signal, '
+			'so the filesystem has to end first')
+	_, status = os.waitpid(pid, 0)
 	# until the group is gone: its cp or rm could still be writing into the vault
 	gone_by = time.monotonic() + KILLED_GONE_SECONDS
 	while True:

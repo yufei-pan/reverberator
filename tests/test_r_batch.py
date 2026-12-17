@@ -5,12 +5,14 @@ the batch whole, each version read by the independent oracle (tests/vault_oracle
 import errno
 import os
 import resource
+import select
 import shutil
 import signal
 import stat
 import subprocess
 import threading
 import time
+import types
 from collections import deque, OrderedDict
 import pytest
 
@@ -1097,18 +1099,19 @@ def test_a_child_that_never_answers_is_killed_and_named_within_its_deadline(r_jo
 
 
 def test_a_child_that_outlives_its_kill_is_named_and_not_waited_for(r_job, tmp_path, monkeypatch):
-	# FAILS: on fc3b9d6 in_child() reaps the child after the deadline's kill with a blocking os.waitpid(pid, 0), which the stand-in below fails at:
-	# on a child its kill does not end that wait would stall the call for good, silently.
+	# FAILS: on 9aabd8b in_child() reaps the child with waitpid(WNOHANG) polls and no pidfd, and the first of them fails at the stand-in below (on
+	# fc3b9d6 it waited with a blocking os.waitpid(pid, 0), which on a child its kill does not end would stall the call for good, silently).
 	# A child SIGKILL does not end is one waiting in the kernel for a FUSE request its filesystem has taken: the kernel waits such a request out
-	# whatever the signal (fs/fuse/dev.c request_wait_answer(), from the kernel's source, not run). A container cannot make one, so os.waitpid is
-	# stood in for: a poll with WNOHANG answers that the child still runs, a blocking wait fails the test, and the child, really killed, is reaped
-	# here at the end
+	# whatever the signal (fs/fuse/dev.c request_wait_answer(), from the kernel's source, not run). A container cannot make one, so the child's
+	# pidfd is stood in for by the read end of a pipe nothing writes to, which never turns ready as that child's never does; any waitpid() fails
+	# the test (in_child() has no business reaping a child its pidfd has not shown ended), and the child, really killed, is reaped here at the end
 	real_waitpid = os.waitpid
 	def waitpid(pid, flags):
-		if not flags & os.WNOHANG:
-			pytest.fail('in_child() waited for the child with a blocking waitpid(), which stalls for good on a child its kill does not end')
-		return 0, 0
+		pytest.fail('in_child() waited for the child with waitpid(), which stalls for good on a child its kill does not end')
 	monkeypatch.setattr(os, 'waitpid', waitpid)
+	never_ready, held_open = os.pipe()
+	# in_child() closes the descriptor it is given
+	monkeypatch.setattr(os, 'pidfd_open', lambda pid: never_ready)
 	# 1 s for the child's end after its kill, as for the deadline: a unit test's, in place of the harness's 30 s (raising=False: fc3b9d6 has no such
 	# name, and the test is to fail there at the blocking wait)
 	monkeypatch.setattr(crash_child, 'KILLED_GONE_SECONDS', 1, raising=False)
@@ -1118,14 +1121,17 @@ def test_a_child_that_outlives_its_kill_is_named_and_not_waited_for(r_job, tmp_p
 			f.write(str(os.getpid()))
 		threading.Event().wait()
 	begun = time.monotonic()
-	with pytest.raises(AssertionError) as failed:
-		in_child(r_job, None, work, deadline=1)
+	try:
+		with pytest.raises(AssertionError) as failed:
+			in_child(r_job, None, work, deadline=1)
+	finally:
+		os.close(held_open)
 	took = time.monotonic() - begun
 	with open(started) as f:
 		child = int(f.read())
 	# the call names the child and says it is still there, not that it gave no answer alone
 	assert f'the crash child {child} (direct, ' in str(failed.value) and 'is still there 1 s later' in str(failed.value), failed.value
-	# the deadline, then the bound: 2 s, and no more than twice that (the polls and the kill take milliseconds, the rest is a busy host's margin)
+	# the deadline, then the bound: 2 s, and no more than twice that (the kill takes milliseconds, the rest is a busy host's margin)
 	assert 2 <= took < 4, took
 	# the kill was sent: the child ended by SIGKILL, which in_child() never reaped
 	_, status = real_waitpid(child, 0)
@@ -1186,6 +1192,56 @@ def test_a_worker_failure_larger_than_a_pipe_is_read_whole(pool_cut):
 	assert 'x' * 300_000 in failure
 
 
+def test_a_worker_that_wrote_before_its_exit_has_its_text_read_when_the_poll_saw_the_exit_alone(pool_cut, monkeypatch):
+	# FAILS: on 9aabd8b worker_failure() ends its read at an answer of poll() that holds the worker's exit and not its pipe, and what the worker
+	# wrote before it is lost: the call gives b'' and the worker is reported as ended well.
+	# poll() looks at the descriptors one after the other, so a worker that writes and exits between its look at the pipe and its look at the
+	# pidfd gives an answer of the pidfd alone. A test cannot time that, so the worker has exited before the call, and the first answer of the
+	# poll has the pipe's event taken out
+	reader, writer = os.pipe()
+	pid = os.fork()
+	if pid == 0:
+		os.write(writer, b'its last words')
+		os._exit(0)
+	os.close(writer)
+	# until it has exited, and not reaped: worker_failure() opens its pidfd
+	os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+	class PollThatMissesThePipeOnce:
+		def __init__(self):
+			self.polled = select.poll()
+			self.answers = 0
+		def register(self, descriptor, events):
+			self.polled.register(descriptor, events)
+		def poll(self, *timeout):
+			ready = self.polled.poll(*timeout)
+			self.answers += 1
+			return [(descriptor, events) for descriptor, events in ready if descriptor != reader] if self.answers == 1 else ready
+	monkeypatch.setattr(pool_cut, 'select', types.SimpleNamespace(poll=PollThatMissesThePipeOnce, POLLIN=select.POLLIN))
+	try:
+		assert pool_cut.worker_failure(pid, reader) == b'its last words'
+	finally:
+		os.close(reader)
+		os.waitpid(pid, 0)
+
+
+def test_a_worker_failure_that_names_bytes_that_are_no_utf8_is_given_back_and_no_second_session_runs_on(pool_cut):
+	# FAILS: on 9aabd8b the worker encodes its failure text outside its try and finally: a lone surrogate (what a path of bytes that are no UTF-8
+	# becomes as a name, BAD_NAME's b'bad\xff.txt' among them) makes encode() raise UnicodeEncodeError, the forked worker returns into the test
+	# session and runs on as a second pytest, and the parent has no text (here the worker is ended at the call, with status 3, which the parent
+	# reports in place of the text).
+	# The guard below is the test's own: a worker that comes back here is ended, and never runs the rest of the session
+	parent = os.getpid()
+	def job():
+		# what os.fsdecode(b'bad\xff.txt') gives under UTF-8, spelt out so the test holds under any file system encoding
+		raise AssertionError('bad\udcff.txt')
+	try:
+		[failure] = pool_cut.in_workers([job])
+	finally:
+		if os.getpid() != parent:
+			os._exit(3)
+	assert 'AssertionError: bad\\udcff.txt' in failure, failure
+
+
 def test_a_mergerfs_that_outlives_its_lazy_unmount_is_killed_and_reported(tmp_path, monkeypatch, pool_cut):
 	# FAILS: on fc3b9d6 Pool.stop() waits 30 s, raises TimeoutExpired and leaves mergerfs running (its poll() is None); STOP_SECONDS does not
 	# exist there, so the wait below is the 30 s.
@@ -1202,6 +1258,32 @@ def test_a_mergerfs_that_outlives_its_lazy_unmount_is_killed_and_reported(tmp_pa
 		with pytest.raises(subprocess.TimeoutExpired):
 			pool.stop()
 		assert pool.mergerfs.poll() == -signal.SIGKILL and pool.stopped
+	finally:
+		if pool.mergerfs.poll() is None:
+			pool.mergerfs.kill()
+			pool.mergerfs.wait()
+
+
+def test_a_second_stop_of_a_pool_whose_first_stop_timed_out_unmounts_nothing(tmp_path, monkeypatch, pool_cut):
+	# FAILS: on 9aabd8b the second stop() runs umount -l again on the path the first has detached, which fails (the stand-in answers as umount
+	# does for a path that is no mount, 32), and its CalledProcessError is what comes out, in place of the timeout in flight.
+	# What Pool.__exit__() does when power_back() raised that timeout: it stops the pool once more. A sleep stands in for the mergerfs that outlives
+	# its lazy unmount (as above), and the umount is a stand-in that counts its calls
+	calls = []
+	def umount(command, **kwargs):
+		calls.append(command)
+		if len(calls) > 1:
+			raise subprocess.CalledProcessError(32, command)
+	monkeypatch.setattr(subprocess, 'run', umount)
+	monkeypatch.setattr(pool_cut.Pool, 'STOP_SECONDS', 1, raising=False)
+	pool = pool_cut.Pool(str(tmp_path), str(tmp_path), 2)
+	pool.mergerfs = subprocess.Popen(['sleep', '3600'])
+	pool.stopped = False
+	try:
+		with pytest.raises(subprocess.TimeoutExpired):
+			pool.stop()
+		pool.stop()
+		assert len(calls) == 1, calls
 	finally:
 		if pool.mergerfs.poll() is None:
 			pool.mergerfs.kill()
