@@ -583,11 +583,14 @@ def _kernel_watches(inotify_obj):
 		return sum(line.startswith('inotify wd:') for line in f)
 
 
-def _fail_open(monkeypatch, folder, code=errno.EIO):
-	'''Every open of folder for a listing fails with code (on_folder_open()) until the stop() returned is called.'''
+def _fail_open(monkeypatch, folder, code=errno.EIO, reached=None):
+	'''Every open of folder for a listing fails with code (on_folder_open()) until the stop() returned is called. Each failure is appended
+	to reached, when given: a test that works through this stand-in asserts that list is not empty.'''
 	failing = {'on': True}
 	def fail():
 		if failing['on']:
+			if reached is not None:
+				reached.append(folder)
 			raise OSError(code, os.strerror(code), folder)
 	on_folder_open(monkeypatch, folder, fail)
 	return lambda: failing.update(on=False)
@@ -1832,7 +1835,10 @@ def test_a_retried_top_whose_listing_failed_beside_an_enospc_starts_the_next_tak
 	seed_monitor(job, {'t/s/x.txt': 'x', 'u/y.txt': 'y'})
 	t, u = os.path.join(job.monitor, 't'), os.path.join(job.monitor, 'u')
 	s = os.path.join(t, 's')
-	_fail_open(monkeypatch, u)
+	# u's stand-in is reached by the start's walk alone (no take looks at u on the fix): without that open u is watched, never a top, and the
+	# test would pass on 0.56 too
+	u_failed = []
+	_fail_open(monkeypatch, u, reached=u_failed)
 	looks, looking = _looks(monkeypatch)
 	failed = []
 	listed, t_real = os.scandir, os.path.realpath(t)
@@ -1847,6 +1853,7 @@ def test_a_retried_top_whose_listing_failed_beside_an_enospc_starts_the_next_tak
 		# the start's walk tried t, then s in it, and t's listing failed after s; take 1 looked at t, which read, and walked it: its watch worked
 		# again, s's was refused, and t's listing failed after s
 		_wait_watch_ready(job, to_process, lock)
+		assert u_failed, 'the start did not open u: u is no top'
 		assert tries == [t, s, t, s], tries
 		assert looks == [t] and len(failed) == 2, (looks, failed)
 		mark = len(looks)

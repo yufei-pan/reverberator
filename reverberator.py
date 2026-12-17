@@ -4304,8 +4304,9 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 			# could not list. Judged by the look the retry makes, in one call ( quiet_look() ): not for a path gone (its parent no longer lists it,
 			# asked after an ENOENT or ENOTDIR only), or a file or a link now (an inner mount unmounted whose mount point a file or a link took: its
 			# watch fails with ENOTDIR, which is gone as a folder, and the look says 'other'): nothing is there to watch, and no error line says it
-			# could not be walked. A name its parent no longer lists while its lstat still answers is not gone to the look: the line comes, and the
-			# folder stays unwatched until a take's look finds it gone
+			# could not be walked. A name its parent no longer lists is gone to the look only where its lstat (a stat that follows a link, at the
+			# monitored root's relist) answers ENOENT or ENOTDIR; where it answers a folder, EIO or EACCES the line comes, and the folder stays
+			# unwatched until a take's look finds it gone, or walks it once it reads as a folder; held while its look keeps failing
 			normalized = folder.rstrip('/') or '/'
 			if normalized not in unwatched:
 				watcherTeeLogToTl(monitor_path,f'Could not walk {folder} for watches: its folders stay unwatched, and are tried again at the backups that reach them',error=True)
