@@ -6656,18 +6656,30 @@ def drop_entries_under(backup_entries:dict, folder_paths:list) -> int:
 	Drop the backup entries at or under any of folder_paths (absolute, ending with /), whose vault entries a comparison
 	of that folder, or its pause, decides instead; returns how many went. A move out of such a folder copies its
 	destination instead, as the vault entry it would take stays the folder's, and a move into one deletes its source.
+	folder_paths is read once, into a set, and each path takes one set lookup per level: the path with a / after it (a
+	folder's own path, which a file or a link in its place has), and each part of it that ends at a / (the path itself
+	where it ends with one, a folder entry's key). So E entries cost E times their depth, not E times the folder paths,
+	which are one per file compared alone (compare_scanned_folders()).
 
 	Examples:
 		>>> entries = OrderedDict((path, BackupEntryValues('t', event, source)) for path, event, source in [
 		...     ('/m/d/', 'attrib', None), ('/m/d/f', 'modify', None), ('/m/d', 'create', None), ('/m/dx', 'modify', None),
-		...     ('/m/out/', 'move', '/m/d/sub/'), ('/m/d/in', 'move', '/m/src'), ('/m/e/in', 'move', '/m/d/x')])
+		...     ('/m/d/s/f', 'modify', None), ('/m/out/', 'move', '/m/d/sub/'), ('/m/d/in', 'move', '/m/src'), ('/m/e/in', 'move', '/m/d/x')])
 		>>> drop_entries_under(entries, ['/m/d/', '/m/e/'])
-		5
+		6
 		>>> [(path, values.event) for path, values in entries.items()]
 		[('/m/dx', 'modify'), ('/m/out/', 'create'), ('/m/src', 'delete')]
 	'''
+	folders = set(folder_paths)
 	def under(path):
-		return any(path == folder[:-1] or path.startswith(folder) for folder in folder_paths)
+		if path + '/' in folders:
+			return True
+		end = path.find('/')
+		while end != -1:
+			if path[:end + 1] in folders:
+				return True
+			end = path.find('/', end + 1)
+		return False
 	dropped = [path for path in backup_entries if under(path)]
 	for path, values in list(backup_entries.items()):
 		if values.event == 'move' and not under(path) and under(values.source_path):

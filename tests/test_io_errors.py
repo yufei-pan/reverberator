@@ -6328,6 +6328,38 @@ def test_a_file_read_again_unchanged_says_compared_paths_match_the_vault(job, po
 	assert committed_versions(job) == versions
 
 
+def test_drop_entries_under_reads_its_folder_paths_once():
+	# FAILS: the base reads its folder paths once per entry and move check (read: its under() is an any() over them), E × m in all. 5,000
+	# folder paths, one per file, as compare_scanned_folders() passes the files it compares alone (spec §16), in a list that counts its
+	# iterations, and 5,000 entries, half at those files and half elsewhere: the paths are read once, and the entries at the files go
+	class Counted(list):
+		iterations = 0
+		def __iter__(self):
+			self.iterations += 1
+			return super().__iter__()
+	folders = Counted(f'/m/d/f{i}/' for i in range(5000))
+	entries = OrderedDict((path, rv.BackupEntryValues('t', 'modify', None)) for i in range(2500) for path in (f'/m/d/f{i}', f'/m/e/g{i}'))
+	assert rv.drop_entries_under(entries, folders) == 2500
+	iterations = folders.iterations
+	assert iterations == 1
+	assert list(entries) == [f'/m/e/g{i}' for i in range(2500)]
+
+
+def test_drop_entries_under_edge_cases():
+	# pin: the same answers as the base's any() over the folder paths (each ending with /, as every caller passes them). Under /m/d/: the folder's
+	# path without the slash (/m/d, a file or a link in its place), the folder entry itself (/m/d/) and a path two levels down (/m/d/s/f); not
+	# /m/dx, nor the parent's own entry (/m/). A move out of a folder becomes a create of its target (/m/out, and /m/ex from /m/e, the folder's
+	# path without the slash), a move into one from outside a delete of its source (/m/src), a move inside a folder or from one into another goes
+	# with no delete
+	entries = OrderedDict((path, rv.BackupEntryValues('t', event, source)) for path, event, source in [
+		('/m/d', 'create', None), ('/m/d/', 'attrib', None), ('/m/dx', 'modify', None), ('/m/', 'attrib', None), ('/m/d/s/f', 'modify', None),
+		('/m/out', 'move', '/m/d/s/a'), ('/m/d/in', 'move', '/m/src'), ('/m/d/s/b', 'move', '/m/d/c'), ('/m/e/x', 'move', '/m/d/y'),
+		('/m/ex', 'move', '/m/e')])
+	assert rv.drop_entries_under(entries, ['/m/d/', '/m/e/']) == 6
+	assert [(path, values.event, values.source_path) for path, values in entries.items()] == [
+		('/m/dx', 'modify', None), ('/m/', 'attrib', None), ('/m/out', 'create', None), ('/m/ex', 'create', None), ('/m/src', 'delete', None)]
+
+
 # ---- a daemon not run as root (spec section 15, Q68 (a), a known limitation in docs/limitations.md): a version keeps a monitored
 # folder's mode, so its copy of a folder of mode 0644 or 000 shuts out the daemon that wrote it. As root it reads, so these skip there
 
