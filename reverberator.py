@@ -19842,8 +19842,10 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	   committed since has its list and so is not one of the listing's folders with none. A database that cannot be read (a lock past the
 	   wait, a hot journal, a file that is no database) is a problem of its own, as such a cut cannot then be told, with the way out where it
 	   is a hot journal (a write was cut and left its journal, which the daemon rolls back at its next open of the vault once its disk takes
-	   writes); one whose named folder is not there is the scan's refusal (T-B), whose own text says that the versions before read short where
-	   they led into the missing folder, and says nothing here (silent in a refused state, as on 0.56); and a
+	   writes); one whose named folder is not there, where the named version is above the newest listed one (finish_r_commit() raises T-B
+	   only there; at or below it nothing is raised, and a list of it that names no folder, not below the oldest version, is refused by read_job_vault()'s own line), is
+	   the scan's refusal (T-B), whose own text says that the versions before read short where they led into the missing folder, and says
+	   nothing here (silent in a refused state, as on 0.56); and a
 	   job vault past SQLite's path limit says nothing for the database: the daemon fails every backup of it at the database's open, before
 	   any write, so no commit can be cut there and the database is never warned of; a hand-over or a record cut that was left in its
 	   staging folder before the vault moved past the limit is warned of there as anywhere.

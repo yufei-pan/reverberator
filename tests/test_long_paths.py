@@ -6104,11 +6104,13 @@ def test_a_source_whose_first_look_failed_is_read_back_after_its_copy(job, name_
 	# FAILS: [link] on 4561a54 cp_af_copy_path() takes a source whose lstat failed (EIO, a FUSE or network error) for no known link, so its copy is
 	# never read back: l is placed in V0 reading x/y, with no line, though the vault gave back otherwise the text it was given (the final review,
 	# Astra 5; 0.56 slashed every such link too, so it is no regression).
-	# pin: [file] passes on 4561a54 too: a regular file whose first look failed is read back as a link would be, its source's readlink answering
-	# EINVAL, which finish_copies() takes as nothing to check; the copy is placed, no line, no failure.
+	# pin: [file] passes on 4561a54 too, as nothing is read back there for a source whose look failed; on the branch a regular file whose first
+	# look failed is taken for a link, its source's readlink answering EINVAL, which finish_copies() takes as nothing to check, so the pin
+	# guards that path: the copy is placed, no line, no failure.
 	# Off a pool, readlink_slashes on (ntfs3's read-back), V0 of ok and l (a link x\y, or a file): a stand-in os.lstat fails once for l, only
 	# where monitored_stat() looks for cp_af_copy_path() (asserted reached). [link] V0 holds ok alone, l's line is LINK_READ_BACK_LINE and no
-	# partial file is left, as when the lstat worked; the one extra readlink is the source's (and the copy's, reading x/y: the stand-in's).
+	# partial file is left, as when the lstat worked; [link] makes two readlinks on the branch (the source's, then the copy's, reading x/y: the
+	# stand-in's) and none on 4561a54, [file] one (the source's, EINVAL), and no assertion counts them.
 	# [file] V0 holds ok and l, reading as written
 	seed_monitor(job, {'ok': 'ok'})
 	l, = in_monitor(job, 'l')

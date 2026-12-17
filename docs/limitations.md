@@ -2129,9 +2129,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   link: ...`), and so does a folder rename that leaves a part behind (`a disk of the pool left part of <folder> behind
   ...`); no committed version is wrong: the new one stays cut, with no change list, and what is left in staging, a link or a
   folder, is removed by the next attempt's scan; and the next attempt waits. An action policy of the pool that acts on one
-  disk (`category.action` listing anything but `all` or `epall`; `erofs` acts on none, it refuses the change itself: a rename or a
-  removal fails the attempt there, and a mode, owner or time change it refuses is logged and retried at the next comparison, the
-  batch committing; reasoned, the rename run), set after the job vault's wait passed, fails the attempt at
+  disk (`category.action` listing anything but `all` or `epall`), set after the job vault's wait passed, fails the attempt at
   the first folder rename it splits of those the backup's writer, its prune and its hand-over make (each looked at after it;
   the scan's own renames are not: its repair's finish renames run on each disk itself, not through the pool, and the two it
   makes through the pool, clearing staging and the repair of a name that is a folder on one disk and something else on another,
@@ -2139,7 +2137,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   attempt waits for it; a folder the backup removes under such a policy can keep a part on one disk as it was, which the
   version committed holds unless the batch's sweep of what no row tracks meets it, and a folder it changes (a mode, an owner
   or a time, through the pool) keeps the old attributes on the other disks' parts, which no sweep meets, as the sweep takes
-  only entries no row tracks (reasoned, not run; the sweep not traced). Run in the test VM on a pool kept under epmfs from
+  only entries no row tracks (reasoned, not run; the sweep not traced). The policy `erofs` acts on no disk, it refuses the change
+  itself, and set after the job vault's wait passed it does this: a rename it refuses falls back to a delete and a copy, and the
+  delete's `rm`, refused too, fails the attempt, as does any removal it refuses; a mode, owner or time change of a file or a folder
+  that it refuses is logged and retried at the next comparison, the batch committing; a symlink's own time change that it refuses
+  is logged and not retried (its owner is); what it does to a link, a truncate or an attribute write is not listed here. Run in the
+  test VM on mergerfs 2.42.0: the `EROFS` refusal of a rename; what the backup does with each refusal is reasoned from the code,
+  not run. Run in the test VM on a pool kept under epmfs from
   its start (round 0.55.9's code, before round 0.56's wait existed, mergerfs 2.42.0) for the copy, the WARNING and the record's failure; a setting
   changed during a backup is reasoned from the code. Where the entry kept across the disks is a folder
   holding a file whose name a version holds past the limit of a pool whose limit fell ("On a mergerfs pool, a name a version
@@ -2765,8 +2769,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   or replaced by an older copy, before that scan runs (the daemon stopped, or waiting), the commands have no version to read in it:
   `history` of a file only that version holds says the file was "never backed up" and exits 0, and `restore` of its path exits 2
   with the same words, neither with a warning. The next scan places the list over such a database (`place_lone_private_list()`,
-  Q105 (a)) and the version reads whole again. The state needs a cut at those steps, then a lost or older database, then a command
-  run before the next scan; read from the code, not run.
+  Q105 (a)) and the version reads whole again: off a pool, or over an older copy of the database, the scan runs at the daemon's next
+  attempt; on a pool where the database is lost, not replaced, the layout check refuses every attempt (the fifth text) before any
+  scan, so the list is placed only once a person has made the empty file that text names. The state needs a cut at those steps,
+  then a lost or older database, then a command run before the next scan; read from the code, not run.
 - **Why:** the commands' warning for a commit cut after its commit point (`cut_backup_problems()`, rule 3) reads the version the
   database names, and a lost or older database names none above the newest kept version; no rule looks at the private folders,
   which are the record the scan places from. The planned fix: a fourth rule with the placement's own gate (the database names no
@@ -2776,18 +2782,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   and nothing on an idle daemon. Not in round 0.56.1, which keeps its warning to the states the database names.
 - **Revisit when:** the round after 0.56.1 starts, or such a state is met.
 
-### On a pool, a first backup cut before its commit stops the job after the vault was started over by hand
+### On a pool, a first backup cut before its list was written stops the job after the vault was started over by hand
 
 - **Kind:** deferred.
 - **What the operator sees:** on a mergerfs pool, a vault whose versions and change lists were removed by hand is refused with the
   sixth text ("no version folder on a pool"), whose way out moves the vault database aside and makes an empty file in its place
   (the same empty file the fifth text and T-B's pool form give). The scan that follows leaves `current_version` (unless the person
   removed it too) naming the version that is gone, where off a pool it removes it with a WARNING. If the first backup after that
-  is cut before its commit (a restart or a power cut during a long first backup, the likeliest), the next scan finds V0's folder
+  is cut before its list was written (a restart or a power cut during a long first backup, the likeliest; a cut after the whole list
+  is in its private folder has the scan place it, with no refusal), the next scan finds V0's folder
   with no change list, the database naming no version and the link naming another: T-C refuses it ("neither the vault database
   nor current_version says it is a backup cut off", variant (iv)), and the job stops until a person moves V0 out of the job
   vault, keeping it, as the text says; 0.56 removed that V0 and made it again by itself. No data is lost and no version is wrong.
-  Read from the code, not run, and no test covers the pool form of the started-over step.
+  Read from the code, not run, and no test covers the state where the link is left naming the gone version (the pool way-out is run by
+  `test_a_pool_vault_whose_database_records_a_version_that_no_folder_shows_is_refused`, which takes `current_version` away with the
+  folders).
 - **Why:** the started-over step removes `current_version` before it forgets the version only off a pool (`read_job_vault_r()`),
   and the pool branches (the sixth text's way out, T-B's no-version pool form) leave the link, so the cut first backup's V0 meets a
   link that names a version no folder shows. The planned fix, as the final review wrote it: name the removal of `current_version`
