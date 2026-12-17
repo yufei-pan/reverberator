@@ -793,7 +793,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   reversed by "show me the three corrected limitation entries before they merge". The pool clause (from round 0.56.1 as off a pool), the link read on each disk: chief's decision, 2026-12-15 (Q106 (a);
   its condition, VM test 1, held in the test VM on 2026-12-16), reversed by "do not read current_version on a pool".
   The partial list of a release before 0.56.1 where `current_version` names its folder: chief's decision, 2026-12-16 (Q108 (a)),
-  reversed by "name an older release's private list in T-C only with a warning that it may be partial".
+  reversed by "name an older release's private list in T-C only with a warning that it may be partial"; widened on 2026-12-17 to
+  0.56 or an older release (0.55.9 by its code), to a vault database replaced by an older copy as well as a lost one, and to the
+  version before's list left under the name its own commit measured (so a size limit counts it at its size, as the newest, until
+  it is pruned): chief's decision, 2026-12-17, the same undo words.
 
 ### A monitored tree on a pool: a clone's folder time comes with no event
 
@@ -2519,8 +2522,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   extensions, 2026-12-17: a time read back cut to 100 ns, the type cifs in the mount table; that SMB carries times in 100-ns
   units, so no CIFS mount keeps finer, is from the protocol, not run on other versions); a share whose server keeps coarser
   times is copied again at each full comparison, as below (by the code, not run), and smb3, the type `mount -t smb3` shows
-  (from memory, not checked), was not measured and is not recognised. Whether the limit above also holds on CIFS waits on Q110
-  (docs/progress.md), and no clause says so until it is answered. A filesystem typed other than ntfs3, fuseblk or cifs that
+  (from memory, not checked), was not measured and is not recognised. So too on a CIFS share: a change made with no event that
+  keeps the size and the last 64 KiB and moves the time inside one 100-ns unit is not found by a full comparison, where before
+  0.56.1 every full comparison copied such a file again (by the code, not run on a share). On ntfs-3g a file time before 1970
+  that is not a whole second reads back toward zero, to the second (its `ntfs2timespec()`, read from its source; measured in
+  the test VM, 2026-12-17, with one value: a time of -0.123456789 s read back as 0, which a clamp of every such time to 0 would
+  give too), so on an ntfs-3g vault such a file is copied again at every full comparison, a version each that changes nothing,
+  as on 0.56 (the same run: one version at each of three full comparisons), and its versions, and a restore from them, give it
+  a time up to 1 s later; ntfs3 reads it back floored to 100 ns and makes no version (the same run). A filesystem typed other than ntfs3, fuseblk or cifs that
   keeps coarser times is not recognised: ext2 and ext4 made with 128-byte inodes keep whole seconds (measured in the test VM,
   2026-12-17; with 256-byte inodes ext2 and ext4 keep ns there, on the test VM's kernel). On such
   a vault a time differing below its unit is copied again at each full comparison, a version each that changes nothing, as on
@@ -2532,8 +2541,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   possible" (2026-11-03): a probe of the unit, a write every batch, or a comparison at 100 ns on every vault, which would give
   every vault this limit; all for a change with no event inside 100 ns that keeps the size and the tail (the approved "A
   rewrite made while down that keeps size and mtime" is the same class).
-- **Revisit when:** a vault goes on a filesystem with coarser times, or such a change is found missed.
-- **Approved:** chief's decision, 2026-12-15 (Q96 (a)), reversed by "probe the vault's time unit once a batch".
+- **Revisit when:** a vault goes on a filesystem with coarser times, or such a change is found missed; for the time before 1970,
+  a vault goes on ntfs-3g with such files, or an ntfs-3g release reads such a time back floored.
+- **Approved:** chief's decision, 2026-12-15 (Q96 (a)), reversed by "probe the vault's time unit once a batch". The CIFS
+  clause: chief's decision, 2026-12-17 (Q110 (a)), reversed by "take CIFS out of the time-unit table". The time before 1970 on
+  ntfs-3g: chief's decision, 2026-12-17 (Q109 (a)), reversed by "on a fuseblk vault compare a time before 1970 at the second,
+  toward zero".
 
 ### On a vault on ntfs3, the driver's own attributes make versions that change nothing
 

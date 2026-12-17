@@ -891,7 +891,7 @@ def test_a_held_reserved_name_off_a_pool_and_its_way_out(tmp_path, capsys, drive
 # batch is the deferred entry "On a vault on ntfs3, the driver's own attributes make versions that change nothing" (docs/limitations.md): the
 # steps that show it (V-N1's listing of the attribute names, the move into a new folder, the full comparison after a batch in its two cases) and
 # the ntfs-3g case of the pre-1970 test print what they find and assert only their premise: they are recorded, not asserted, so a pass of one
-# says nothing of a version (the ntfs3 states are the ones to be fixed in the round after 0.56.1, the ntfs-3g one waits on Q109), and they do
+# says nothing of a version (the ntfs3 states are the ones to be fixed in the round after 0.56.1, the ntfs-3g one a known limitation, Q109 (a)), and they do
 # not fail on 0.56 either
 
 # V-N1's vaults, as (E1_PROBE_FILESYSTEMS' key, mount options past loop): ntfs3 with and without windows_names, ntfs-3g with permissions (without
@@ -994,8 +994,9 @@ def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsy
 	# ntfs2timespec(), read from the source, not run: the run's one value, 0, would fit a clamp of every such time to 0 too), so old's copy reads
 	# back 0 and each full comparison makes a version, as 0.56 did (measured in the test VM, 2026-12-17: 0, and one version at each of three full
 	# comparisons);
-	# until the user answers whether that is a known limitation or gets a rule in times_differ() (docs/progress.md, Q109), this case prints the
-	# read-back and the versions each full comparison made, and asserts that old is in V0
+	# a known limitation (Q109 (a), chief's decision, 2026-12-17; docs/limitations.md, "On a vault on NTFS, a change inside one 100-ns unit is
+	# not found"); this case prints the read-back and the versions each full comparison made, and asserts that old is in V0 (asserting the
+	# measured read-back and versions waits for the test VM session of the round after 0.56.1)
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, vault, 'old') as job:
 		l1_tree(job, {'old': 'o'}, mtime_ns=-123456789)
