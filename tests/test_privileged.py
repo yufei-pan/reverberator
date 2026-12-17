@@ -1071,8 +1071,8 @@ def test_a_whole_job_restore_from_ntfs_3g_gives_the_roots_record(tmp_path, capsy
 
 
 # ---- round 0.56.1, spec section 6 [Q99 (a), chief's decision of 2026-12-15]: off a pool, exchange_in() asks the batch's name rule before its
-# first rename, so route A of the held-name entry's clause stops with the plain line and nothing renamed. The VM gate's (Task 19), not run in the
-# container, where tests/test_long_paths.py runs the same steps with a stand-in for ntfs3
+# first rename, so route A of the held-name entry's clause stops with the plain line and that folder not renamed. The VM gate's (Task 19), not
+# run in the container, where tests/test_long_paths.py runs the same steps with a stand-in for ntfs3
 
 @pytest.mark.parametrize('name', ['CON', 'a.'])
 def test_route_a_on_real_ntfs3_stops_before_any_rename(tmp_path, capsys, monkeypatch, name):
@@ -1081,11 +1081,12 @@ def test_route_a_on_real_ntfs3_stops_before_any_rename(tmp_path, capsys, monkeyp
 	# mkfs.ntfs, mounted through ntfs3 without windows_names as the vault (ntfs3 answers RENAME_EXCHANGE with EINVAL, so the writer takes two
 	# renames), the monitored folder on the VM's own disk: V0 holds p/s and p/<name>/x (a device name, and a name with a last dot) beside a.txt; a
 	# batch changing p/s is cut right after unfold('p') (V0's p a real folder of forward links); the vault mounted again with windows_names (the
-	# premise: typed ntfs3), p deleted: the attempt stops with the plain line naming p/<name>, V0/p/<name> still its forward link and no link in
-	# staging; mounted again without the option, the next attempt commits, V0 whole and the newest version without p. check_vault() and
-	# wrong_lists() give no line
+	# premise: typed ntfs3), p deleted: the attempt stops with the plain line naming p/<name>, V0/p/<name> still its forward link, which is read
+	# (readlink) and listed (version_names()), and no link in staging; of the renames the stopped attempt made (record_renames()) none onto V0/p/<name>
+	# or into staging, only the sibling p/s's record at most; mounted again without the option, the next attempt commits, V0 whole and the newest
+	# version without p. check_vault() and wrong_lists() give no line
 	from tests import version_view_ground_truth as view_truth
-	from tests.test_long_paths import an_attempt, cut_after_unfold, staged_links, stopped_with
+	from tests.test_long_paths import an_attempt, cut_after_unfold, record_renames, staged_links, stopped_with
 	from tests.vault_oracle import check_vault, snapshot_tree
 	mkfs, fstype, size_mib, _ = E1_PROBE_FILESYSTEMS['ntfs3']
 	lacking = q60_lacking('ntfs3')
@@ -1114,9 +1115,15 @@ def test_route_a_on_real_ntfs3_stops_before_any_rename(tmp_path, capsys, monkeyp
 		n1('ntfs3', f'route A {name}', 'vault type', os.fsdecode(vault_type))
 		assert vault_type == Q60_TYPES['ntfs3']
 		shutil.rmtree(os.path.join(job.monitor, 'p'))
+		renames = record_renames(monkeypatch)
 		stopped_with(job, capsys, f'p/{name}')
-		n1('ntfs3', f'route A {name}', 'stopped; V0 link kept:', os.path.islink(kept), 'staged links:', staged_links(job))
+		# no rename of the folder or of its link (they would land in staging or on V0/p/<name>): the sibling p/s's record may be the only one
+		landed = {os.path.relpath(dest, previous) for _, dest in renames}
+		n1('ntfs3', f'route A {name}', 'stopped; V0 link kept:', os.path.islink(kept), 'staged links:', staged_links(job), 'renamed onto:', sorted(landed))
+		assert landed <= {'p/s'}, renames
 		assert os.path.islink(kept) and os.readlink(kept) == link and staged_links(job) == []
+		# the version before read whole, as the oracle reads it: p/<name> there still
+		assert version_names(job, 0) == names
 		mounted('')
 		reason, out, _ = an_attempt(job, capsys)
 		assert reason is None, out[-4000:]

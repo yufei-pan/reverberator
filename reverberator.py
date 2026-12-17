@@ -16780,21 +16780,26 @@ class TreeWriter:
 		(empty_staging()). Any other error is raised as it is: one of the look, or of the first rename back (what reached rel to staging), leaves what moved
 		at rel; only a failing rename back of the link leaves the cut the put-backs mend.
 
-		Off a pool, where the writer has the batch's name rule (vault_names; round 0.56.1, spec section 6), the rule is asked of rel before
-		anything is tried, the exchange too: a name it refuses (a name the previous version holds that the vault's rules now refuse, as when a cut
+		Off a pool, where the writer has the batch's name rule (vault_names; round 0.56.1, spec section 6), the rule is asked before anything is
+		tried, the exchange too, of the name the rename writes, the last name of rel (the folders above it are real in the previous version
+		already, written by nothing here): a name it refuses (a name the previous version holds that the vault's rules now refuse, as when a cut
 		attempt left its parent real there and windows_names was turned on before this one) raises the OSError the second rename would give, with
-		holder and the kept name as its two names, and nothing renamed: ENAMETOOLONG where a name in rel is past the rule's threshold
+		holder and the kept name as its two names, and that folder not renamed: ENAMETOOLONG where the name is past the rule's threshold
 		(vault_name_too_long()), else EINVAL, the errnos held_name_line() reads for its plain line. The previous version keeps its link, where the
 		second rename and its undo would both be refused and leave it without that folder. No held is asked, as off a pool it changes no rule. On
 		a pool nothing is asked: the pool's limit would refuse a held name past a fallen limit that a delete renames in here, which the disk
 		holding it takes, and the class rule is not asked there; a refused undo on a pool, and a cut between the two renames with the name refused
-		at the next attempt, stay (docs/limitations.md, "Two routes can still leave the version before without a held name's folder"). Cost: one
-		refused() a folder renamed in, its fast path for nearly every name.
+		at the next attempt, stay (docs/limitations.md, "A cut can leave the version before without a held name's folder until the name can be
+		written"). Cost: one refused() a folder renamed in, its fast path for nearly every name.
 		'''
 		kept = self.kept_path(rel)
-		if not self.pooled and self.vault_names is not None and self.vault_names.refused(rel) is not None:
-			code = errno.ENAMETOOLONG if vault_name_too_long(rel, self.vault_names.threshold) else errno.EINVAL
-			raise OSError(code, os.strerror(code), holder, None, kept)
+		if not self.pooled and self.vault_names is not None:
+			# the rename writes the last name of rel only: the folders above it are real in the previous version already (record()'s
+			# ensure_real(), unfold()'s rel under a real folder), so a name of them that the rule refuses is written by nothing here
+			name = rel.rpartition('/')[2]
+			if self.vault_names.refused(name) is not None:
+				code = errno.ENAMETOOLONG if vault_name_too_long(name, self.vault_names.threshold) else errno.EINVAL
+				raise OSError(code, os.strerror(code), holder, None, kept)
 		link = holder
 		if self.two_renames or not exchanged(holder, kept):
 			self.two_renames = True
