@@ -489,7 +489,7 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   re-read's two points: the layout query opens with no lock wait, so a lock or a hot journal at that moment leaves both warnings
   silent with no line (the trade against Ruling G's 1-s wait); and T-B's rule is the same under (b), so (b) reads the key on every
   command too. Waits on it: §12 alone, built after the answer. It narrows no word of the user's.
-- **Q116** (the round after 0.56.1, spec §1's Calls to confirm 4; for chief, a known limitation under the user's "Support pools
+- **Q116** (ON HOLD, chief need not answer: it rests on the main session's ruling R62-2, withdrawn on 2026-12-17 as going against the user's "kept as it was made"; a design check of §1 now decides whether this route exists) (the round after 0.56.1, spec §1's Calls to confirm 4; for chief, a known limitation under the user's "Support pools
   with a limitation", 2026-11-04): under the user's "Finish, never undo" (Q113 (a), Q114 (a)), where two whole lists of a cut
   folder wait and both records say it was a cut, the scan rolls the tree forward and removes both, as 0.56.1 does (the main
   session's call, so that no refusal waits for a person). If one of the two removals then fails (not for the pool's trouble) and
