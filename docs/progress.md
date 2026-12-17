@@ -273,7 +273,7 @@ tests run in Task 19. The review found ntfs3 lists its own attributes ($LXUID an
 daemon compares as the entry's own, so on ntfs3 the fix is partial (moves copied, attribute-only versions where an attribute compare
 runs): the main session's ruling, deferred to the round after 0.56.1 with its entry and a VM probe first; whole on ntfs-3g with
 `permissions`. For chief to see: that deferral; the approved Q96 entry rewritten to say so (and an attrib event's touch, the pool case,
-fuseblk without a subtype); the Q76 entry's clause for a time a mount keeps to its own unit; Q109 below. Next: Task 10. Q75, Q77 and Q80 decided by chief (2026-12-13:
+fuseblk without a subtype); the Q76 entry's clause for a time a mount keeps to its own unit; Q109 below. Task 10 (a whole-job restore reads the top folder's record by its name, not by the listing, on a pool from each mounted disk's place, the first that decodes; spec §4; the VM's red R2 and its entry closed) done (6a2836b, 2026-12-16): reviewed, approved, its test premises and wording deferred (its VM tests run in Task 19); one gap deferred to Task 18's edit of the pool-check entry: on a pool of folders on mounted disks the record is read from no disk (the main session's call, with the pool record planned there). Next: Task 11. Q75, Q77 and Q80 decided by chief (2026-12-13:
 Closed); Q76 (a) and Q79 (a) answered by the user (2026-12-14: Closed), built as Task 26 (Q79's two conditions and the
 approved entry's states, Q76's entry and README line; e11e197, reviewed: spec met, needs fixes, which join the fix wave; Q85, Closed) beside the final review, which read a frozen copy of the branch at 8361724. Two entries wait for upstream fixes. Behind it: a deferral is planned work; the user's pick 2026-11-14,
 "Fixes round (Recommended)".
@@ -422,7 +422,7 @@ when it's done", with their pick 2026-11-06, "Accept them (Recommended)", on two
 rollout. State: two readings on 2026-11-14: 95 s after the start's last commit, anonymous 104.8 MB, none of it in
 swap, peak 158 MB; at 14 hours (15:20), anonymous 91.2 MB (18.5 MB in memory, 72.7 MB in swap), resident 30.9 MB, peak
 158 MB. Next: read again at two days' uptime, about 2026-11-16, against 0.55.4's 163 MB anonymous (18 MB in memory,
-145 MB swapped) and 150 MB peak. The README (line 90) says idle memory stays near 35 MB, which the tests measured: live,
+145 MB swapped) and 150 MB peak. The README (line 113) says idle memory stays near 35 MB, which the tests measured: live,
 only the resident part is near it, as swap holds the rest. If the anonymous total stays far above it, find what holds
 the memory and correct the line. A reading at 45 hours (2026-11-15 23:01 PST, 20 minutes after a 19,731-entry batch, so not idle): resident 86 MB
 (74 MB of it anonymous), 39 MB in swap, peak 158 MB. housekeepd takes the reading (case 572, from 2026-11-16, the user's pick "Leave housekeepd a note (Recommended)"). 0.55.6 replaced 0.55.5
