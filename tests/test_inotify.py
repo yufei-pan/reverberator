@@ -2254,10 +2254,21 @@ def _root_looks(job, monkeypatch, monitor=None, answers=None):
 	watcher takes and finds no difference at (its follow_inner_mounts() call, once it returns; a table that finds one returns before it, so it
 	gets no 'table') as 'table', in the list returned, in order. answers (a list) stands in for the next stats' answers, in turn: an errno,
 	raised as an OSError, or 'another', the folder's own stat with another device and inode; the real stat answers once it is empty.
+	The stand-ins go in while the watcher runs, so a table may meet them half in: follow_inner_mounts() is patched first and os.stat() after
+	it, so each stat recorded has its table recorded too, and a table is recorded only once a stat is (seen starts with one), so a table
+	past its stat when os.stat() was patched is not.
 	'''
 	m = job.monitor if monitor is None else monitor
 	name = f'{job.job_name} watcher'
 	seen = []
+	real_follow = rv.follow_inner_mounts
+	def follow_inner_mounts(*args, **kwargs):
+		queued = real_follow(*args, **kwargs)
+		if seen and threading.current_thread().name == name:
+			# once it returned, so a wait for the mark ( _passes() ) ends only with what the table queued in the queue
+			seen.append('table')
+		return queued
+	monkeypatch.setattr(rv, 'follow_inner_mounts', follow_inner_mounts)
 	real_stat = os.stat
 	def stat(path, *args, **kwargs):
 		if path == m and threading.current_thread().name == name:
@@ -2272,14 +2283,6 @@ def _root_looks(job, monkeypatch, monitor=None, answers=None):
 				return os.stat_result(fields)
 		return real_stat(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'stat', stat)
-	real_follow = rv.follow_inner_mounts
-	def follow_inner_mounts(*args, **kwargs):
-		queued = real_follow(*args, **kwargs)
-		if threading.current_thread().name == name:
-			# once it returned, so a wait for the mark ( _passes() ) ends only with what the table queued in the queue
-			seen.append('table')
-		return queued
-	monkeypatch.setattr(rv, 'follow_inner_mounts', follow_inner_mounts)
 	return seen
 
 
@@ -2334,6 +2337,48 @@ def test_an_idle_job_stats_its_monitored_folder_once_per_table(job, poll_fast, m
 		seen = _root_looks(job, monkeypatch)
 		_passes(seen, 3)
 		assert seen.count('table') >= 3 and seen == ['stat', 'table'] * seen.count('table'), seen
+
+
+@pytest.mark.parametrize('window', ['a', 'b'])
+def test_root_looks_records_a_stat_before_its_table_in_both_windows(job, monkeypatch, window):
+	# FAILS: [a] [b] (round 0.56.1 spec §13, reasoned) _root_looks() puts its two stand-ins in while the watcher runs, and a watcher round
+	# (root_difference()'s os.stat() of the monitored folder, then follow_inner_mounts()) can meet them half in. A stand-in monkeypatch runs one
+	# round's parts on a thread named as the job's watcher at the worst point, by the count of the helper's setattr calls: [a] the stat before
+	# the first call applies and the follow after the second (the stat before the helper, the follow after both patches); [b] the stat and the
+	# follow after the first call applies (both between the two patches); then one whole round. Each window's round ran (its stat and its
+	# follow counted: one whole round alone gives ['stat', 'table'] on 0.56 too, so a window that never ran would pass), and seen is
+	# ['stat', 'table']. 0.56's helper, which patched os.stat first and recorded every table, gave ['table', 'stat', 'table'] for [a], a table
+	# with no stat, and ['stat', 'stat', 'table'] for [b], a stat whose table went to the follow not patched yet
+	monkeypatch.setattr(rv, 'follow_inner_mounts', lambda *args, **kwargs: 0)
+	ran = {'stat': 0, 'follow': 0}
+	def a_round(*parts):
+		def run():
+			for part in parts:
+				if part == 'stat':
+					os.stat(job.monitor)
+				else:
+					rv.follow_inner_mounts()
+				ran[part] += 1
+		thread = threading.Thread(target=run, name=f'{job.job_name} watcher')
+		thread.start()
+		thread.join()
+	class Patching:
+		'''The helper's monkeypatch: each setattr counted, the window's round run around the one it falls at.'''
+		calls = 0
+		def setattr(self, target, name, value):
+			self.calls += 1
+			if window == 'a' and self.calls == 1:
+				a_round('stat')
+			monkeypatch.setattr(target, name, value)
+			if (window, self.calls) == ('a', 2):
+				a_round('follow')
+			elif (window, self.calls) == ('b', 1):
+				a_round('stat', 'follow')
+	patching = Patching()
+	seen = _root_looks(job, patching)
+	assert patching.calls == 2 and ran == {'stat': 1, 'follow': 1}, (patching.calls, ran)
+	a_round('stat', 'follow')
+	assert seen == ['stat', 'table']
 
 
 def test_a_root_answering_another_device_and_inode_once_is_watched_afresh_and_compared_once(job, poll_fast, monkeypatch):
