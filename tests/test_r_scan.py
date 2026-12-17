@@ -3573,9 +3573,9 @@ def cut_once_its_list_has_its_name(job, first=False):
 	return expected, path
 
 
-def rolls_forward_exact(job, expected, tree):
-	"""The scan returns tree, a cut batch's, for its roll-forward, every version of expected but the newest listed, and the next attempt commits it: every version of expected exact."""
-	info = rv.get_vault_info(job.job_vault)
+def rolls_forward_exact(job, expected, tree, info=None):
+	"""The scan returns tree, a cut batch's, for its roll-forward, every version of expected but the newest listed, and the next attempt commits it: every version of expected exact. info: the scan's answer, already made (by the test), else made here."""
+	info = rv.get_vault_info(job.job_vault) if info is None else info
 	assert info.tree == tree and list(info.vault_info_dict) == sorted(expected)[:-1], (info.tree, list(info.vault_info_dict))
 	_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info,
 		matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
@@ -4105,6 +4105,57 @@ def test_a_disk_dropped_and_back_during_the_stops_removal_is_the_pools_trouble_n
 	assert untouched(tree) == before and os.listdir(folder) == held
 	rolls_forward_exact(r_job, expected, tree)
 	assert privates(r_job) == []
+
+
+@pytest.mark.parametrize('pooled', [True, False], ids=['pool', 'no_pool'])
+def test_a_stale_private_folders_removal_is_flushed_on_a_pool_before_the_tree_is_rolled_forward(r_job, root_records, fake_pool, monkeypatch, pooled):
+	# FAILS: [pool] on 4561a54 the removal is not flushed: the next flush of the job vault's folder (fsync_vault_folder()) is inside the
+	# roll-forward, after its first change (the final review, Astra 3), so the events after the removal are ('roll-forward',) first, where
+	# ('flush', True) is wanted. Spec Q105 (a)'s cost 1 on a pool: remove_unfinished_change_lists() removes the stale private folder on the
+	# disk that held it, and the roll-forward reverts the tree on any disk, with no flush between, so after a power cut the stale list can be on
+	# one disk and the half-reverted tree on another, and a later scan over a lost database places that list over it, a version that never was.
+	# pin: [no_pool] passes on 4561a54 too: off a pool one filesystem's journal keeps the order, and no flush is added there.
+	# V3's batch cut once its list has its name in its private folder and before its commit point (cut_once_its_list_has_its_name(): the
+	# database names V2, and the cut rule returns the tree), on the stand-in pool or off one. The scan's events are noted in order, from the
+	# removal of the private folder on (a shutil.rmtree() stand-in, a fsync_vault_folder() stand-in that notes whether the tree is still as it
+	# was, every entry's lstat, and a prepare_roll_forward() stand-in for the roll-forward's entry): [pool] the removal, the flush of the job
+	# vault's folder with the tree untouched, the roll-forward's entry; [no_pool] the removal, the roll-forward's entry. The scan returns the
+	# tree, which rolls forward exact, the folder gone
+	vault = r_job.job_vault
+	if pooled:
+		branches = fake_pool.add(r_job.vault, ['a', 'b'])
+		for branch in branches:
+			os.makedirs(os.path.join(branch, r_job.job_name))
+	expected, _ = cut_once_its_list_has_its_name(r_job)
+	[private] = privates(r_job)
+	folder = os.path.join(vault, private)
+	tree = folder_of(r_job, 3)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	before = untouched(tree)
+	events = []
+	real_rmtree, real_flush, real_prepare = shutil.rmtree, rv.fsync_vault_folder, rv.prepare_roll_forward
+	def rmtree(path, *args, **kwargs):
+		result = real_rmtree(path, *args, **kwargs)
+		if os.fspath(path) == folder:
+			events.append(('removal',))
+		return result
+	def flush(path, *args, **kwargs):
+		events.append(('flush', untouched(tree) == before))
+		return real_flush(path, *args, **kwargs)
+	def prepare(*args, **kwargs):
+		events.append(('roll-forward',))
+		return real_prepare(*args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.shutil, 'rmtree', rmtree)
+		patched.setattr(rv, 'fsync_vault_folder', flush)
+		patched.setattr(rv, 'prepare_roll_forward', prepare)
+		info = rv.get_vault_info(vault)
+	assert ('removal',) in events, events
+	wanted = [('removal',), ('flush', True), ('roll-forward',)] if pooled else [('removal',), ('roll-forward',)]
+	at = events.index(('removal',))
+	assert events[at:at + len(wanted)] == wanted, events
+	assert privates(r_job) == []
+	rolls_forward_exact(r_job, expected, tree, info)
 
 
 def test_a_disk_out_of_the_pools_list_during_the_previous_lists_measure_stops_the_placement_before_its_rename(r_job, root_records, fake_pool, monkeypatch):

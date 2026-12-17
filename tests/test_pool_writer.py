@@ -1728,15 +1728,20 @@ def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over():
 		kept = [branch for branch in pool.branches if there_on_disk(on_branch(job, branch, name))]
 		assert len(kept) == 1 and os.listdir(v0) and committed_versions(job) == [v0], kept
 		# the ground truth's lines: V0's entries the pool no longer shows there, each on the disk that renamed its part, and maybe a folder on
-		# both disks that the pool now shows from the kept disk, with that disk's attributes
+		# both disks that the pool now shows from the kept disk, with that disk's attributes (the version's root record among them). Every
+		# other entry V0 still shows, a file or a link of the kept disk, reads as before, so a line for one is a kept entry that reads wrong
+		# in the cut window (the final review, Haiku s-37 #1: the bound was every entry V0 had, which no line can leave): the test fails
+		# on it, and only the lines vouched for are taken out. Judged by reading, as the VM runs it
 		after = read_view(job.job_vault, name)
 		gone = sorted(rel for rel in before if rel not in after)
 		moved = [branch for branch in pool.branches if branch not in kept]
 		assert gone and all(there_on_disk(on_branch(job, moved[0], os.path.basename(v1), rel)) for rel in gone), gone
+		folders = sorted(rel for rel in before if rel in after and after[rel].kind in ('d', 'root'))
+		vouched = {f'{name}:{rel!r}' for rel in gone + folders}
 		lost = [line for line in view_truth.WRONG if line.startswith(f'{name}:')]
 		named = {line.split(': read ', 1)[0] for line in lost}
-		assert not view_truth.ENABLED or {f'{name}:{rel!r}' for rel in gone} <= named <= {f'{name}:{rel!r}' for rel in before}, (lost, gone)
-		view_truth.WRONG[:] = [line for line in view_truth.WRONG if line not in lost]
+		assert not view_truth.ENABLED or {f'{name}:{rel!r}' for rel in gone} <= named <= vouched, (lost, gone, folders)
+		view_truth.WRONG[:] = [line for line in view_truth.WRONG if line.split(': read ', 1)[0] not in vouched]
 		# the next attempt: its scan, which leaves V0 the skeleton's links, then its first batch, the roll-forward
 		rv.get_vault_info(job.job_vault)
 		assert sorted(os.listdir(v0)) == sorted(os.listdir(v1)) and all(os.path.islink(os.path.join(v0, entry)) for entry in os.listdir(v0))

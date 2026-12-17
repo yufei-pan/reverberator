@@ -260,7 +260,7 @@ def sweep(only_sync, tmp_name, flush_step=None, filesystem='f2fs'):
 			state = state_after(job.job_vault, old_list)
 			states[state] += 1
 			again = retry(job, fault=flushing_for_real, options=options)
-			if (point <= total and not cut.killed) or again.error is not None or again.committed is not True:
+			if cut.error is not None or (point <= total and not cut.killed) or again.error is not None or again.committed is not True:
 				wrong.append((point, state, cut, again))
 				continue
 			problems = (check_vault(job.job_vault, after_retries(job.job_vault, vault.expected), {3}, free_file_meta=only_sync) + view_truth.wrong_lists(job.job_vault)

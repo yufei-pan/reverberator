@@ -1085,9 +1085,13 @@ def test_a_child_that_never_answers_is_killed_and_named_within_its_deadline(r_jo
 	with pytest.raises(AssertionError) as failed:
 		in_child(r_job, None, work, deadline=2)
 	took = time.monotonic() - begun
-	# the stand-in was reached, and the call names its child
-	with open(started) as f:
-		child, group = map(int, f.read().split())
+	# the stand-in was reached (a child that never got as far as writing its file leaves the call's own verdict to the assert, which names it:
+	# no answer in 2 s on a busy host), and the call names its child
+	child = group = None
+	with contextlib.suppress(FileNotFoundError, ValueError):
+		with open(started) as f:
+			child, group = map(int, f.read().split())
+	assert child is not None, f'the stand-in never wrote its file: {failed.value}'
 	assert f'the crash child {child} (direct, ' in str(failed.value), failed.value
 	# it waited out its deadline and no longer than twice it: the kill and its group's end take milliseconds, the rest is a busy host's margin
 	assert 2 <= took < 4, took
@@ -1167,8 +1171,12 @@ def test_a_child_that_outlives_its_kill_is_named_and_not_waited_for(r_job, tmp_p
 	finally:
 		os.close(held_open)
 	took = time.monotonic() - begun
-	with open(started) as f:
-		child = int(f.read())
+	# a child that never got as far as writing its file leaves the call's own verdict to the assert, which names it (no answer in 1 s on a busy host)
+	child = None
+	with contextlib.suppress(FileNotFoundError, ValueError):
+		with open(started) as f:
+			child = int(f.read())
+	assert child is not None, f'the stand-in never wrote its file: {failed.value}'
 	# the call names the child and says it is still there, not that it gave no answer alone
 	assert f'the crash child {child} (direct, ' in str(failed.value) and 'is still there 1 s later' in str(failed.value), failed.value
 	# the deadline, then the bound: 2 s, and no more than twice that (the kill takes milliseconds, the rest is a busy host's margin)
@@ -1187,7 +1195,13 @@ def test_a_child_whose_end_is_already_there_when_the_deadline_passes_is_not_take
 	def fork_and_wait_for_the_end():
 		pid = real_fork()
 		if pid:
-			os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+			# polled, not blocked on: a child that never ended (its answer is True, which ends it in milliseconds) would hold the test for good; 30 s
+			# is the harness's own bound for a child's end (KILLED_GONE_SECONDS), far past a busy host's margin
+			limit = time.monotonic() + crash_child.KILLED_GONE_SECONDS
+			while os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
+				if time.monotonic() > limit:
+					pytest.fail(f'the stand-in child {pid} did not end in {crash_child.KILLED_GONE_SECONDS} s')
+				time.sleep(0.01)
 		return pid
 	monkeypatch.setattr(os, 'fork', fork_and_wait_for_the_end)
 	outcome = in_child(r_job, None, lambda: True, deadline=0)

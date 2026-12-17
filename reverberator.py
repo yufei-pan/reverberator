@@ -1157,8 +1157,8 @@ ManifestRecord = namedtuple('ManifestRecord', MANIFEST_RECORD_HEADER)
 # since round 0.56, spec section 17 )
 META_RETRY_MODE = -1
 # a copy queued on an executor, which finish_copies() puts in place. link: whether its source was a symlink when cp_af_copy_path() looked at
-# it, so finish_copies() reads back the copy of one whose text holds a backslash (spec section 3); False for TreeWriter.link_kept()'s hard
-# links, already made, and by default
+# it, or the look failed (EIO: the copy was tried, and the read-back finds out what it was), so finish_copies() reads back the copy of one
+# whose text holds a backslash (spec section 3); False for TreeWriter.link_kept()'s hard links, already made, and by default
 PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link'], defaults=(False,))
 
 # by defualt, set the max backup threads to 2* the number of cores
@@ -9560,18 +9560,24 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, gua
 	and the removal's error, before the roll-forward changes anything of the tree, as no tree is worked on while a list the placement could take
 	waits in a private folder: a later scan over a database lost then would place that stale list, short of the attempt's changes, by its
 	folder's name (spec Q105 (a)'s cost 1). Each attempt tries the removal again, so the stop ends once it works or a person moves the folder
-	out; a look at the private folders that fails raises VaultScanError too, as it is no evidence of an absence. A folder that went passes on a
+	out; a look at the private folders that fails raises VaultScanError too, as it is no evidence of an absence. On a pool, where a folder of
+	the write's mark was removed and a tree is to be rolled forward, the job vault's folder is flushed on each disk before this returns
+	(fsync_vault_folder(): PoolNotReady for a problem of the pool, VaultScanError for a flush that failed), so no disk can keep the folder while
+	another has the tree's first renames. A folder that went passes on a
 	mergerfs pool as well, and a disk out of the pool's list makes a folder go: the caller checks the pool right after this
 	(read_job_vault_r()). guard, the scan's: where a list is still there after the look, the pool is asked before the stop refuses, as a
 	removal that failed while a disk left the pool's list or was mounted again is the pool's trouble (PoolNotReady: wait for the pool), and
 	the stop's text would send a person to move a folder out. Off a pool the check is a no-op.
 	'''
 	failed = {}
+	marked = False
 	for path in listing.unfinished:
 		name = os.path.basename(path)
 		folder = name.startswith(CHANGE_LIST_FOLDER_PREFIX)
 		what = 'change list' if folder else 'inner mount points file'
 		backuperTeeLogToTl(job_vault_path, f'Removing unfinished {what}: {path}', error=True)
+		# a removal tried, whatever came of it: a partial one took the list and may not have the folder
+		marked = marked or name.startswith(WHOLE_LIST_FOLDER_PREFIX)
 		try:
 			shutil.rmtree(path) if folder else os.remove(path)
 		except OSError as e:
@@ -9590,6 +9596,16 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, gua
 		folder = os.path.dirname(left[0])
 		error = failed.get(folder, 'it is still there')
 		raise VaultScanError(f'cannot remove {folder}, which holds a change list of {name} ({error}): {name} is not rolled forward while a list of it waits there. Move {folder} out of the job vault, keeping it, and the job goes on')
+	if marked and guard.covers(job_vault_path):
+		# [Q105] (a), its cost 1, on a pool: the removal above is on the disk that held the folder, and the roll-forward's first renames may be
+		# on another, whose journal keeps no order with it: a power cut could keep the stale list on the one disk and the tree half reverted on
+		# the other, and a later scan over a lost database place that list over it (a version that never was, silently). So the removal is
+		# flushed on each disk before the roll-forward changes anything. Off a pool one filesystem's journal keeps the order, and a scan with
+		# no tree to roll forward changes nothing after it
+		try:
+			fsync_vault_folder(job_vault_path)
+		except OSError as e:
+			raise VaultScanError(f'cannot flush {job_vault_path} after removing the private folders of {name}: {e}; {name} is not rolled forward before it is, and the job goes on once the flush works')
 
 def move_current_version_forward(job_vault_path:str, listing:VaultListing) -> None:
 	'''
@@ -13045,9 +13061,10 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	PendingCopy and its task returned; finish_copies() puts it in place. The PendingCopy's link says whether the source was a symlink, from the
 	one lstat this makes of it (monitored_stat()), so finish_copies() reads back the copy of a symlink whose text holds a backslash (spec
 	section 3): every copy of the monitored tree into a version is queued here (V0's walk, TreeWriter.copy()). A restore's copies carry it too,
-	and finish_restore_copies() does not read it. Returns False when nothing is copied: its source is gone (ENOENT
-	or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it was, and is no known link),
-	or dest_path exists and is '/' or, not being a link, a subpath of the source. A version's replay comes through TreeWriter.copy(), which has
+	and finish_restore_copies() does not read it. A source whose look failed (EIO) counts as a link: its copy is tried, and finish_copies() reads
+	the source's text, which a source that is no link answers with EINVAL (the copy placed as any other). Returns False when nothing is copied:
+	its source is gone (ENOENT or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it
+	was), or dest_path exists and is '/' or, not being a link, a subpath of the source. A version's replay comes through TreeWriter.copy(), which has
 	made dest_path's folders; only V0 and a restore can find them missing.
 	'''
 	global DEBUG
@@ -13062,8 +13079,9 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 		# and dropping it would lose that reference for nothing
 		backuperTeeLogToTl(path=source_path,error=True,message=f'Not copying {source_path} to {dest_path}: source no longer exists')
 		return False
-	# only after the return above, as False has no st_mode: a source whose look failed (True) is no known link
-	link = seen is not True and stat.S_ISLNK(seen.st_mode)
+	# only after the return above, as False has no st_mode: a source whose look failed (True) may be a link, which finish_copies() reads back
+	# (one readlink where the look failed; a source that is no link answers EINVAL there, and its copy is placed as before)
+	link = seen is True or stat.S_ISLNK(seen.st_mode)
 	held = look(dest_path)
 	if held is not None:
 		if dest_path == '/':
@@ -13323,7 +13341,7 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	is left out of the version, as a delete leaves an entry
 	out (TreeWriter.remove_now(), so the previous version keeps what it held there), its row goes, and a line says so
 	(once per backup, with reported). So is a copied symlink whose text the vault's filesystem reads back otherwise (spec section 3, LINK_READ_BACK):
-	a copy that succeeded of a source that was a link (its PendingCopy's link) has the source's text read (one readlink), and where that
+	a copy that succeeded of a source that was a link, or whose look failed (its PendingCopy's link) has the source's text read (one readlink), and where that
 	holds a backslash the copy's (one more); where the copy reads back as the source's text with each backslash a slash, as ntfs3 gives it
 	back, its partial link is removed and it is left out as above. Any other difference, a source gone (ENOENT, ENOTDIR) or no longer a link
 	(EINVAL), or a copy that is no link (EINVAL), is a source changed since its copy, placed as now; its event backs it up at the next batch.

@@ -6099,6 +6099,44 @@ def test_a_failed_look_at_a_links_source_fails_the_attempt_and_a_change_of_it_pl
 	assert [partial_files(version) for version in now] == [[], []]
 
 
+@pytest.mark.parametrize('kind', ['link', 'file'])
+def test_a_source_whose_first_look_failed_is_read_back_after_its_copy(job, name_limited_vault, monkeypatch, capsys, kind):
+	# FAILS: [link] on 4561a54 cp_af_copy_path() takes a source whose lstat failed (EIO, a FUSE or network error) for no known link, so its copy is
+	# never read back: l is placed in V0 reading x/y, with no line, though the vault gave back otherwise the text it was given (the final review,
+	# Astra 5; 0.56 slashed every such link too, so it is no regression).
+	# pin: [file] passes on 4561a54 too: a regular file whose first look failed is read back as a link would be, its source's readlink answering
+	# EINVAL, which finish_copies() takes as nothing to check; the copy is placed, no line, no failure.
+	# Off a pool, readlink_slashes on (ntfs3's read-back), V0 of ok and l (a link x\y, or a file): a stand-in os.lstat fails once for l, only
+	# where monitored_stat() looks for cp_af_copy_path() (asserted reached). [link] V0 holds ok alone, l's line is LINK_READ_BACK_LINE and no
+	# partial file is left, as when the lstat worked; the one extra readlink is the source's (and the copy's, reading x/y: the stand-in's).
+	# [file] V0 holds ok and l, reading as written
+	seed_monitor(job, {'ok': 'ok'})
+	l, = in_monitor(job, 'l')
+	if kind == 'link':
+		os.symlink('x\\y', l)
+	else:
+		write(l, 'l')
+	name_limited_vault.readlink_slashes = True
+	failed, current = [], os.lstat
+	def lstat(path, *args, **kwargs):
+		if (not failed and isinstance(path, str) and path == l and sys._getframe(1).f_code.co_name == 'monitored_stat'
+				and sys._getframe(2).f_code.co_name == 'cp_af_copy_path'):
+			failed.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return current(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	capsys.readouterr()
+	versions = shown_failure(run_backup, job)
+	assert failed == [l]
+	assert [partial_files(version) for version in versions] == [[]]
+	if kind == 'file':
+		assert version_names(job, 0) == ['l', 'ok'] and read(os.path.join(versions[0], 'l')) == 'l'
+		assert name_lines(capsys, name_limited_vault) == {}
+		return
+	assert version_names(job, 0) == ['ok']
+	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
+
+
 def test_a_cifs_vault_has_a_unit_of_100_ns_and_a_time_inside_it_is_equal():
 	# FAILS: on fc3b9d6 vault_time_unit() answers 1 for cifs (b'cifs' is not in TIME_UNITS), and times_differ() then takes the cut time for a change.
 	# A mount table typing the vault's mount cifs (the type the test VM's mountinfo gave a share, 2026-12-17) gives 100; smb3, the type mount -t smb3
