@@ -3433,6 +3433,10 @@ def cannot_store_line(code) -> str:
 BACKSLASH_LINE = "a name in its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links"
 BACKSLASH_END = ("the vault keeps what it holds of it, and this version adds nothing of it; renamed without a backslash, or on a vault whose "
 	"filesystem keeps it, it is backed up at its next change or the next full comparison")
+# round 0.56.1 (spec section 3, the link read-back, Q102 (a)): the cause in the NOT BACKED UP line of a symlink whose text the vault's filesystem
+# gives back otherwise (ntfs3 reads a backslash in a link's text back as a slash), before its end "; left out of this version"; written from
+# the spec, never read from rv
+LINK_READ_BACK_LINE = "a symlink whose text the vault's filesystem reads back otherwise (a backslash as a slash)"
 
 
 def shown_failure(call, *args, **kwargs):
@@ -5873,3 +5877,97 @@ def test_a_held_name_renamed_inside_a_held_backslash_folder_is_in_the_newest_ver
 	assert lines == {rv.shown(y): [f'{BACKSLASH_LINE}; {BACKSLASH_END}']}
 	assert probes(name_limited_vault) == ['a:b']
 	read_slashed_folder(versions)
+
+
+# ---- round 0.56.1, spec section 3, the link read-back (the user's answer of 2026-12-15, Q102 (a); every option of Q102 keeps it): a copied symlink
+# whose text holds a backslash is read back, on any vault, and one the vault's filesystem gives back otherwise (ntfs3 reads each backslash as a
+# slash, with and without windows_names, V-R1) is left out with its line (LINK_READ_BACK_LINE), its partial link removed; off a pool the
+# drop-out probe reads its probe link back too, so a full comparison meeting only such a link makes no version. name_limited_vault()'s
+# readlink_slashes stands for ntfs3's read-back
+
+
+def vault_link_reads(monkeypatch, vault) -> list:
+	'''
+	The texts os.readlink() answers in the job vault of vault (name_limited_vault()'s) for a partial copy (a name ending with PARTIAL_COPY_SUFFIX)
+	and for the drop-out probe's link in staging (.link-probe-...), as ('copy', text) and ('probe', text), in the order read: a stand-in
+	wrapping the os.readlink() current at its setup (name_limited_vault()'s, with readlink_slashes), which changes no answer.
+	'''
+	reads, current = [], os.readlink
+	def readlink(path, *args, **kwargs):
+		text = current(path, *args, **kwargs)
+		if isinstance(path, (str, bytes, os.PathLike)):
+			at = os.path.abspath(os.fsdecode(path))
+			name = os.path.basename(at)
+			if at.startswith(vault.job_vault + '/') and name.endswith(rv.PARTIAL_COPY_SUFFIX):
+				reads.append(('copy', text))
+			elif at.startswith(vault.job_vault + '/') and name.startswith('.link-probe-'):
+				reads.append(('probe', text))
+		return text
+	monkeypatch.setattr(os, 'readlink', readlink)
+	return reads
+
+
+def partial_files(version) -> list:
+	'''The paths in the version folder whose name ends with PARTIAL_COPY_SUFFIX: a copy's partial file left behind.'''
+	return [os.path.join(root, name) for root, folders, files in os.walk(version) for name in folders + files if name.endswith(rv.PARTIAL_COPY_SUFFIX)]
+
+
+@pytest.mark.parametrize('typed', ['ntfs3', 'xfs'])
+def test_a_link_whose_text_reads_back_otherwise_is_left_out(job, fake_pool, name_limited_vault, monkeypatch, capsys, typed):
+	# FAILS: 0.56 places l, reading x/y, and makes a version at each full comparison (V-R1's state, the stand-in's read-back). Off a pool, typed
+	# by fake_pool.add_mount() (no type gate: the read-back alone decides), readlink_slashes on: V0 of ok, l -> x\y and m -> x/y holds ok and m
+	# (reading x/y) and no l, l's line LINK_READ_BACK_LINE, no partial file left in V0; an os.readlink counter on V0's partial files (reached,
+	# its one read answered slashed: the stand-in's) counts one read, l's copy's (m's text holds no backslash: no read-back); then a full
+	# comparison makes no version (the drop-out probe reads its probe link back, answered slashed), l's line again
+	fake_pool.add_mount(job.vault, typed)
+	name_limited_vault.readlink_slashes = True
+	seed_monitor(job, {'ok': 'ok'})
+	l, m = in_monitor(job, 'l', 'm')
+	os.symlink('x\\y', l)
+	os.symlink('x/y', m)
+	reads = vault_link_reads(monkeypatch, name_limited_vault)
+	capsys.readouterr()
+	versions = shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['m', 'ok'] and os.readlink(os.path.join(versions[0], 'm')) == 'x/y'
+	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
+	assert partial_files(versions[0]) == []
+	assert reads == [('copy', 'x/y')]
+	reads.clear()
+	assert shown_failure(run_backup, job) == versions
+	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
+	assert reads == [('probe', 'x/y')]
+
+
+@pytest.mark.parametrize('first', ['xfs', 'ntfs3'])
+def test_on_a_pool_a_links_read_back_is_its_copys_disks(job, fake_pool, name_limited_vault, monkeypatch, capsys, first):
+	# FAILS: [ntfs3] 0.56 places l, reading x/y.
+	# pin: [xfs] passes on 0.56: l kept, reading x\y, on both.
+	# A fake pool of the two types, first one first (pool_of_types()), category.create ff (every copy lands on the first disk), readlink_slashes
+	# on where first is ntfs3 (the fake's writes land in the vault's own folder, so the stand-in stands for the first disk's answer): [xfs] V0
+	# holds l, reading x\y, no line; [ntfs3] V0 without l, no partial file left, its line LINK_READ_BACK_LINE, the read-back reached (one read
+	# of l's copy, answered slashed), and a full comparison then makes a version that changes nothing, with l's line again and the copy read
+	# back again (the approved "A batch whose only changes are left out can still commit a version": a link on a pool counts a change, with no
+	# probe)
+	other = 'ntfs3' if first == 'xfs' else 'xfs'
+	pool_of_types(job, fake_pool, name_limited_vault, first, other)
+	fake_pool.set_option(job.vault, 'category.create', 'ff')
+	name_limited_vault.readlink_slashes = first == 'ntfs3'
+	seed_monitor(job, {'ok': 'ok'})
+	l, = in_monitor(job, 'l')
+	os.symlink('x\\y', l)
+	reads = vault_link_reads(monkeypatch, name_limited_vault)
+	capsys.readouterr()
+	versions = shown_failure(run_backup, job)
+	if first == 'xfs':
+		assert version_names(job, 0) == ['l', 'ok'] and os.readlink(os.path.join(versions[0], 'l')) == 'x\\y'
+		assert name_lines(capsys, name_limited_vault) == {}
+		return
+	assert version_names(job, 0) == ['ok'] and partial_files(versions[0]) == []
+	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
+	assert reads == [('copy', 'x/y')]
+	reads.clear()
+	now = shown_failure(run_backup, job)
+	assert len(now) == 2 and version_names(job, 1) == ['ok'] and version_names(job, 0) == ['ok'] and read(os.path.join(now[-1], 'ok')) == 'ok'
+	assert partial_files(now[-1]) == []
+	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
+	assert reads == [('copy', 'x/y')]

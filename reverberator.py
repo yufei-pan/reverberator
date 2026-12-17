@@ -1156,8 +1156,10 @@ ManifestRecord = namedtuple('ManifestRecord', MANIFEST_RECORD_HEADER)
 # A release that knows no mark reads it the same way, as a mode that differs, and copies the entry once ( [Q69]: file and 'o' rows
 # since round 0.56, spec section 17 )
 META_RETRY_MODE = -1
-# a copy queued on an executor, which finish_copies() puts in place
-PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path'])
+# a copy queued on an executor, which finish_copies() puts in place. link: whether its source was a symlink when cp_af_copy_path() looked at
+# it, so finish_copies() reads back the copy of one whose text holds a backslash (spec section 3); False for TreeWriter.link_kept()'s hard
+# links, already made, and by default
+PendingCopy = namedtuple('PendingCopy', ['task', 'source_path', 'temp_path', 'dest_path', 'link'], defaults=(False,))
 
 # by defualt, set the max backup threads to 2* the number of cores
 BACKUP_SEMAPHORE = threading.Semaphore(2*os.cpu_count())
@@ -11510,7 +11512,8 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
 	The NOT BACKED UP line of path, a symlink the vault refuses (link_refused_by_vault(), link_refused_by_copy(): LINK_TOO_LONG,
-	LINK_UNSTORED), once per batch through reported (None: always), by the key ('refused link', path), never the plain path: a link is
+	LINK_UNSTORED), or whose text it reads back otherwise (link_refused_by_vault(), finish_copies(): LINK_READ_BACK), once per batch through
+	reported (None: always), by the key ('refused link', path), never the plain path: a link is
 	no file the comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. A
 	link is skipped by the extended-attribute read the held time bounds, so holding it would only cost every later full comparison.
 
@@ -11521,6 +11524,8 @@ def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None'
 		>>> report_link_refused('job', '/m/l', LINK_TOO_LONG, reported)
 		>>> reported, unreadable_reported(reported)
 		({('refused link', '/m/l')}, False)
+		>>> report_link_refused('job', '/m/k', LINK_READ_BACK, reported)  # doctest: +ELLIPSIS
+		[ERROR] ... NOT BACKED UP: /m/k: a symlink whose text the vault's filesystem reads back otherwise (a backslash as a slash); left out of this version
 	'''
 	key = ('refused link', path)
 	if reported is not None:
@@ -11590,13 +11595,34 @@ def textless_link(path:str) -> bool:
 		raise
 	return False
 
+def monitored_stat(path:str) -> 'os.stat_result | bool':
+	'''
+	os.lstat() of path in the monitored tree, as given (a folder's trailing / kept: a link to a folder is followed by it, a file or a link to one
+	is no folder, as os.path.lexists() answers): its result; False only when nothing is there (ENOENT, ENOTDIR); True when the look failed
+	otherwise (EACCES, EIO), so the copy is tried, and its own failure says what it was (monitored_there()). cp_af_copy_path() takes the kind of
+	its source from the result, so a copy costs the one lstat it always made.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     open(os.path.join(folder, 'f'), 'w').close()
+		...     os.symlink('f', os.path.join(folder, 'l'))
+		...     [stat.S_ISLNK(monitored_stat(os.path.join(folder, name)).st_mode) for name in ('f', 'l')], [monitored_stat(os.path.join(folder, name)) for name in ('gone', 'f/x')]
+		([False, True], [False, False])
+	'''
+	try:
+		return os.lstat(path)
+	except (FileNotFoundError, NotADirectoryError):
+		return False
+	except OSError:
+		# no answer: the copy is tried
+		return True
+
 def monitored_there(path:str) -> bool:
 	'''
-	Whether something is at path in the monitored tree, by os.lstat() of path as given (a folder's trailing / kept: a link to a folder is
-	followed by it, a file or a link to one is no folder, as os.path.lexists() answers): False only when nothing is there (ENOENT, ENOTDIR).
-	A look that fails otherwise (EACCES, EIO) answers True, so the copy is tried, and its own failure keeps the last copy with its UNREADABLE
-	line (finish_copies(), copy_failure_side()), never a row left as if the entry were gone (spec 7). A copy's source in the vault, a
-	restore's, is looked at the same way: an error there is the copy's to report.
+	Whether something is at path in the monitored tree, by os.lstat() of path as given (monitored_stat()): False only when nothing is there
+	(ENOENT, ENOTDIR). A look that fails otherwise (EACCES, EIO) answers True, so the copy is tried, and its own failure keeps the last copy with
+	its UNREADABLE line (finish_copies(), copy_failure_side()), never a row left as if the entry were gone (spec 7). A copy's source in the vault,
+	a restore's, is looked at the same way: an error there is the copy's to report.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -11604,14 +11630,7 @@ def monitored_there(path:str) -> bool:
 		...     [monitored_there(os.path.join(folder, name)) for name in ('f', 'f/', 'gone', 'f/x', '')]
 		[True, False, False, False, True]
 	'''
-	try:
-		os.lstat(path)
-	except (FileNotFoundError, NotADirectoryError):
-		return False
-	except OSError:
-		# no answer: the copy is tried
-		pass
-	return True
+	return monitored_stat(path) is not False
 
 class VersionLookError(JobFailure):
 	'''
@@ -11969,7 +11988,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   out (copy_path() returns at its monitored_there() check first);
 	3. only when every entry is still in doubt, each symlink: it changes the version when newest_path, the newest version
 	   (the tree before the hand-over), holds an entry at its place, as leaving the link out removes that entry, and otherwise
-	   unless the vault refuses its text (link_refused_by_vault()). On a pool (pool_guard.covers(job_vault)) a symlink always
+	   unless the vault refuses its text, or reads one holding a backslash back otherwise (link_refused_by_vault()). On a pool (pool_guard.covers(job_vault)) a symlink always
 	   counts as a change and is never probed, as on 0.55.4: the probe sits in staging, on the branch staging is on, and a pool
 	   of mixed filesystems may copy the link onto another disk, which refuses a text the probe's disk takes, or takes one it
 	   refuses.
@@ -12254,18 +12273,29 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	return True
 
 # the causes of the NOT BACKED UP line of a symlink the vault's filesystem refuses, before its end "; left out of this version": its text or
-# path too long (ENAMETOOLONG), and [Q60] its text not UTF-8, which NTFS cannot store
+# path too long (ENAMETOOLONG), [Q60] its text not UTF-8, which NTFS cannot store, and its text given back otherwise than it was given, read
+# back where it holds a backslash (finish_copies(), link_refused_by_vault()): ntfs3 reads a backslash in a link's text back as a slash, with and
+# without windows_names (V-R1, the test VM, 2026-12-15: a\b, ../V1--x/a\b and x\\y\z read back a/b, ../V1--x/a/b and x//y/z; ntfs-3g kept each
+# text), so a version would hold another link than the tree's. The read-back is exact on any filesystem, so no type is listed for it
 LINK_TOO_LONG = "a symlink whose text or path is longer than the vault's filesystem takes"
 LINK_UNSTORED = "a symlink whose text the vault's filesystem cannot store (its bytes are not UTF-8)"
+LINK_READ_BACK = "a symlink whose text the vault's filesystem reads back otherwise (a backslash as a slash)"
 
 def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 	'''
 	Why the vault's filesystem refuses a symlink of text, asked of it by doing: a link of text made in the job vault's staging folder (made
 	when it is not there) and unlinked at once. LINK_TOO_LONG for ENAMETOOLONG, and [Q60] LINK_UNSTORED for EINVAL or EILSEQ where text
 	holds a byte that is not UTF-8 (UNDECODED_BYTE: NTFS keeps a link's text in UTF-16, as it keeps a name; the same errors for any other text
-	are another failure's); None when the link is made. For a vault on one filesystem only, not a pool's (entries_all_drop_out() leaves a
-	link on a pool alone). Any other error is None, as would a copy of it be tried, which says what it is; a probe a cut leaves behind is a
-	leftover of staging, which the scan empties.
+	are another failure's); LINK_READ_BACK when the link is made, text holds a backslash and the probe reads back otherwise (one readlink of it,
+	before its unlink: ntfs3 reads a backslash back as a slash, as finish_copies() reads a copy back); None otherwise, so a text with no
+	backslash costs no read. For a vault on one filesystem only, not a pool's (entries_all_drop_out() leaves a link on a pool alone). Any other
+	error, the probe's readlink's too, is None, as would a copy of it be tried, which says what it is. The probe is unlinked on every path once
+	made; one a cut leaves behind is a leftover of staging, which the scan empties.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as job_vault:
+		...     [link_refused_by_vault(text, job_vault) for text in ('a/b', 'a\\\\b')], os.listdir(staging_path(job_vault))
+		([None, None], [])
 	'''
 	staging = staging_path(job_vault)
 	probe = os.path.join(staging, f'.link-probe-{uuid.uuid4().hex}')
@@ -12276,8 +12306,16 @@ def link_refused_by_vault(text:str, job_vault:str) -> 'str | None':
 		if e.errno == errno.ENAMETOOLONG:
 			return LINK_TOO_LONG
 		return LINK_UNSTORED if name_unstored(e, text) else None
-	with contextlib.suppress(OSError):
-		os.unlink(probe)
+	try:
+		# the read-back before the unlink, which follows on every path: a probe left would wait for the scan
+		if '\\' in text and os.readlink(probe) != text:
+			return LINK_READ_BACK
+	except OSError:
+		# no answer: the copy is tried, which says what it is
+		pass
+	finally:
+		with contextlib.suppress(OSError):
+			os.unlink(probe)
 	return None
 
 # the end of the NOT BACKED UP line of an entry the name rule leaves out ( VaultNames ), on UNREADABLE_END's model: true whether or
@@ -12973,23 +13011,30 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	kind_at(), whose error a restore takes as that entry's failure, or kind_in_version() for the version a backup writes
 	(TreeWriter.copy()): a look that fails is never taken for nothing there.
 
-	Without mcae the copy runs now, takes dest_path's place (TreeWriter.place(), on dest_path's folder) when it succeeded, and its exit code is returned. On mcae it is queued, appended to pending as a
-	PendingCopy and its task returned; finish_copies() puts it in place. Returns False when nothing is copied: its source is gone (ENOENT
-	or ENOTDIR, monitored_there(): a look at it that fails otherwise tries the copy, whose own failure says what it was), or dest_path
-	exists and is '/' or, not being a link, a subpath of the source. A version's replay comes through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore
-	can find them missing.
+	Without mcae the copy runs now, takes dest_path's place (TreeWriter.place(), on dest_path's folder) when it succeeded, and its exit code is
+	returned, with nothing read back (no production caller copies so: the tests' harness alone). On mcae it is queued, appended to pending as a
+	PendingCopy and its task returned; finish_copies() puts it in place. The PendingCopy's link says whether the source was a symlink, from the
+	one lstat this makes of it (monitored_stat()), so finish_copies() reads back the copy of a symlink whose text holds a backslash (spec
+	section 3): every copy of the monitored tree into a version is queued here (V0's walk, TreeWriter.copy()). A restore's copies carry it too,
+	and finish_restore_copies() does not read it. Returns False when nothing is copied: its source is gone (ENOENT
+	or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it was, and is no known link),
+	or dest_path exists and is '/' or, not being a link, a subpath of the source. A version's replay comes through TreeWriter.copy(), which has
+	made dest_path's folders; only V0 and a restore can find them missing.
 	'''
 	global DEBUG
 	if mcae is not ... and pending is None:
 		raise ValueError(f'copying {source_path} on an executor needs a pending list to finish the copy from')
 	# a source that cannot be looked at ( EACCES, EIO ) is tried: its failure is the copy's to say
-	if not monitored_there(source_path):
+	seen = monitored_stat(source_path)
+	if seen is False:
 		# the source vanished between its event and this copy, which short lived
 		# files such as git's index.stash.<pid> do routinely. dest is left alone:
 		# an inherited link there still references the previous version's copy,
 		# and dropping it would lose that reference for nothing
 		backuperTeeLogToTl(path=source_path,error=True,message=f'Not copying {source_path} to {dest_path}: source no longer exists')
 		return False
+	# only after the return above, as False has no st_mode: a source whose look failed (True) is no known link
+	link = seen is not True and stat.S_ISLNK(seen.st_mode)
 	held = look(dest_path)
 	if held is not None:
 		if dest_path == '/':
@@ -13011,7 +13056,7 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	command = copy_command(source_path,temp_path)
 	if mcae is not ...:
 		task = mcae.run_command(command)
-		pending.append(PendingCopy(task, source_path, temp_path, dest_path))
+		pending.append(PendingCopy(task, source_path, temp_path, dest_path, link))
 		return task
 	writer = TreeWriter(os.path.dirname(dest_path))
 	try:
@@ -13248,8 +13293,13 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 	vault's filesystem refuses as too long, or whose text it cannot store, its bytes not being UTF-8 (link_refused_by_copy(), [Q60]): it
 	is left out of the version, as a delete leaves an entry
 	out (TreeWriter.remove_now(), so the previous version keeps what it held there), its row goes, and a line says so
-	(once per backup, with reported). A look at the version that fails otherwise than as an absence raises VersionLookError at once
-	(spec 7), the copies not reached discarded as below. writer is the version's TreeWriter, by default one on version_path.
+	(once per backup, with reported). So is a copied symlink whose text the vault's filesystem reads back otherwise (spec section 3, LINK_READ_BACK):
+	a copy that succeeded of a source that was a link (its PendingCopy's link) has the source's text read (one readlink), and where that
+	holds a backslash the copy's (one more); where the copy reads back as the source's text with each backslash a slash, as ntfs3 gives it
+	back, its partial link is removed and it is left out as above. Any other difference, a source gone or no longer a link, or a copy that is
+	no link (EINVAL), is a source changed since its copy, placed as now; its event backs it up at the next batch. A look at the version that
+	fails otherwise than as an absence (the copy's readlink too) raises VersionLookError at once (spec 7), the copies not reached discarded as
+	below. writer is the version's TreeWriter, by default one on version_path.
 	'''
 	if writer is None:
 		writer = TreeWriter(version_path)
@@ -13279,8 +13329,42 @@ def finish_copies(pending:list, manifest:'VaultManifest', version_path:str, job_
 				manifest.discard(os.path.relpath(copy.dest_path, version_path))
 				backuperTeeLogToTl(path=copy.source_path,error=True,message=f'Not putting the copy of {copy.source_path} in place at {copy.dest_path}: a folder above it in the version is not a real folder; not tracking it')
 			elif succeeded:
-				writer.place(copy.temp_path, os.path.relpath(copy.dest_path, version_path))
-				copied.append(os.path.relpath(copy.dest_path, version_path))
+				rel = os.path.relpath(copy.dest_path, version_path)
+				# a symlink whose text holds a backslash is read back (spec section 3): one readlink a link copied, one more of the copy for
+				# such a text. the text the copy took is the source's now, read after the copy
+				text = back = None
+				if copy.link:
+					try:
+						text = os.readlink(copy.source_path)
+					except OSError:
+						# the source changed since its copy (gone, or no longer a link): the copy is placed as now, its event the next batch's
+						pass
+				if text is not None and '\\' in text:
+					try:
+						back = os.readlink(copy.temp_path)
+					except OSError as e:
+						# EINVAL: the copy is no link, as the source changed its kind before cp read it; placed as now. any other is no
+						# answer from the version, which fails the attempt ( VersionLookError, spec 7 )
+						if e.errno != errno.EINVAL:
+							raise VersionLookError(copy.temp_path, e) from e
+				if back is not None and back == text.replace('\\', '/'):
+					# the vault gave back otherwise the text it was given (ntfs3: each backslash a slash): left out as a refused link is,
+					# its folders just found real above. any other difference is a source changed since its copy, placed as now, its
+					# event backing it up at the next batch. the partial link goes, else it would be committed under its partial name
+					writer.discard_temp(copy.temp_path)
+					try:
+						if kind_in_version(copy.dest_path) is not None:
+							# what the tree held there is the version before's: recorded there, and gone from this one
+							writer.remove_now(rel)
+					except OSError as e:
+						if failure is None:
+							failure = JobFailure(f'removing {copy.dest_path} from the version failed: {e}')
+					manifest.discard(rel)
+					report_link_refused(job_name, copy.source_path, LINK_READ_BACK, reported)
+					done += 1
+					continue
+				writer.place(copy.temp_path, rel)
+				copied.append(rel)
 			else:
 				# the folders of its partial file are its destination's
 				real = real_folders_to(version_path, os.path.relpath(copy.temp_path, version_path), missing_ok=True, strict=True)

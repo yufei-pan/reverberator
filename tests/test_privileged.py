@@ -18,7 +18,7 @@ from tests.harness import (JobPaths, a_mode_other_than, write_committed_version,
 	reads_the_file_before, write_rule, write_tree)
 from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS
 from tests.test_long_paths import (cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write,
-	BACKSLASH_LINE, L1_MTIME_NS, changes, l1_tree, writes_to_the_version)
+	BACKSLASH_LINE, L1_MTIME_NS, LINK_READ_BACK_LINE, changes, l1_tree, writes_to_the_version)
 from tests.vault_oracle import landing
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
@@ -770,6 +770,49 @@ def test_a_backslash_name_on_a_real_pool_with_an_ntfs3_disk_is_left_out_naming_i
 			q60(label, 'passed')
 		finally:
 			subprocess.run(['fusermount3', '-u', '-z', pool], check=True)
+
+
+@pytest.mark.parametrize('windows', ['windows_names', 'no_option'])
+@pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
+def test_a_link_whose_text_holds_a_backslash_on_real_ntfs(tmp_path, capsys, driver, windows):
+	# FAILS: [ntfs3-*] 0.56 keeps l reading x/y and makes a version at each full comparison (V-R1, measured).
+	# pin: [ntfs-3g-*] passes on 0.56: ntfs-3g keeps a link's text with and without windows_names (V-R1).
+	# Round 0.56.1, spec section 3, the link read-back [Q102 (a)]. A 64 MiB NTFS image made by mkfs.ntfs, mounted through driver with
+	# windows_names or with no option as the vault (ntfs-3g on a loop device, so the table names its mount fuseblk: the premise, printed and
+	# asserted), the monitored folder on the VM's own disk: V0 of ok and l -> x\y. On ntfs3, with the option and without, V0 holds ok alone, l
+	# left out with LINK_READ_BACK_LINE, and a full comparison then makes no version (the drop-out probe reads its probe link back), l's line
+	# again; on ntfs-3g V0's l reads x\y, no line (no full comparison asserted there: without -o permissions it makes a version by Q97 (a)'s
+	# limitation, "On ntfs-3g mounted without permissions, a mode or an owner is not kept"). Every [ERROR] line of a step is a NOT BACKED UP
+	# line. Each step prints a Q60 line
+	mkfs, fstype, size_mib, default = E1_PROBE_FILESYSTEMS[driver]
+	label = f'{driver} {windows}, a link whose text holds a backslash'
+	lacking = q60_lacking(driver)
+	if lacking:
+		q60(label, f'not run: the VM has no {", ".join(lacking)}')
+		pytest.skip(f'needs {", ".join(lacking)}')
+	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib, 'windows_names' if windows == 'windows_names' else default) as vault_disk:
+		mounted = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]
+		q60(label, 'vault type', os.fsdecode(mounted))
+		assert mounted == Q60_TYPES[driver]
+		job = e1_job(str(tmp_path), vault_disk, 'r1link')
+		link = os.path.join(job.monitor, 'l')
+		seed_monitor(job, {'ok': 'ok'})
+		os.symlink('x\\y', link)
+		capsys.readouterr()
+		versions = full_comparison(job)
+		lines = name_lines(capsys, strict=True)
+		copy = os.path.join(versions[0], 'l')
+		q60(label, 'V0', version_names(job, 0), lines, os.readlink(copy) if os.path.lexists(copy) else None)
+		if driver == 'ntfs-3g':
+			assert version_names(job, 0) == ['l', 'ok'] and os.readlink(copy) == 'x\\y' and lines == {}
+			q60(label, 'passed')
+			return
+		assert version_names(job, 0) == ['ok'] and lines == {rv.shown(link): LINK_READ_BACK_LINE}
+		now = full_comparison(job)
+		lines = name_lines(capsys, strict=True)
+		q60(label, 'full comparison', len(now) - len(versions), 'versions', lines)
+		assert now == versions and lines == {rv.shown(link): LINK_READ_BACK_LINE}
+		q60(label, 'passed')
 
 
 # ---- round 0.56, spec section 4 (Q66 (d), the user's answer of 2026-12-09, and Q65 (iii), chief's decision): off a pool, a name of a class NTFS
