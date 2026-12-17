@@ -2687,7 +2687,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   run; the pool record below keeps folder branches' disks and would not judge a bind branch, which is a mount root, so that fix's design
   check must take bind branches in). `history` and `restore` on a vault on such a pool warn of those disks and exit 1, and a whole-job restore from it gives
   the top folder the version folder's own owner, mode and times, as the record is read only from the disks judged mounted
-  (round 0.56.1's spec §4). Read from the code; the line was run on a real pool over two f2fs disks' folders, with
+  (round 0.56.1's spec §4); so too where the record sits only on a disk the check takes for not mounted though it is, an f2fs disk
+  whose checkpoint reports an error or one whose statx fails, which a whole-job restore with `--accept` then passes over (read from
+  the code, not run; the final review's re-read of the gate's fix). Read from the code; the line was run on a real pool over two f2fs disks' folders, with
   /etc/fstab naming the disks and not (the design's probe pool-P2). And a mount at exactly the job's place on a pool's disk,
   below the disk's root, and that /etc/fstab does not name, is not judged, so its disk leaving can record deletes (also for
   plain disks, where the fstab rule of `vault_disk_problem()` waits only for a mount point /etc/fstab names). No vault of the
