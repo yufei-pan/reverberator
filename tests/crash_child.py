@@ -165,7 +165,8 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	'enospc:<n>' makes the n-th link, symlink or mkdir under the job vault fail with ENOSPC. before_kill runs in the child
 	just before it dies, flush_at as KillPoints has it. points, when given, counts in place of a KillPoints made of those.
 	The seconds from the fork to the child's answer (the end of its pipe, as it ends or is killed) go in the session's record
-	(conftest.py's CHILD_SECONDS), whose slowest sets the bound of that read (round 0.56.1 spec section 14, t19 P3).
+	(conftest.py's CHILD_SECONDS) with the test module that ran the child; the pool-cut module's slowest sets the bound of that read
+	(round 0.56.1 spec section 14, t19 P3).
 	'''
 	# a real syncfs would flush the live filesystem under /tmp: only isolated_runtime()'s fixture makes a fork safe
 	assert rv.sync_vault_filesystems is not REAL_SYNC_VAULT_FILESYSTEMS, 'a kill run outside isolated_runtime()'

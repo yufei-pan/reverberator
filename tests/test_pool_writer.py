@@ -1955,9 +1955,12 @@ def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_after_the_held_names_way_out_a_whole_job_restore_of_v0_gives_the_roots_record(tmp_path, capsys, driver, kind):
-	# FAILS: 0.56 gives the top folder root:root 0755 (ntfs3) or 0777 (ntfs-3g) and the version folder's own times, exit 0, no line (round 0.56's VM
-	# run V-R2): after the way out V0's part on the ext4 disk holds no record, the pool shows that part, and 0.56 reads the record only where the
-	# version folder's listing names it. Not run here: the VM gate's (round 0.56.1, spec §4). The monitored root at 0750 and 65534:65534 before V0,
+	# FAILS (reasoned until Task 19 has run this test in the VM; the figures are V-R2's, round 0.56's VM run of the way out, not this test's): 0.56
+	# gives the top folder root:root 0755 (ntfs3) or 0777 (ntfs-3g) and the version folder's own times, exit 0, no line. With the ext4 disk first the
+	# pool shows ext4's part, so the 0777 of ntfs-3g, which is the NTFS disk's mode, may read otherwise here; the test fails on 0.56 at the mode,
+	# owner and times asserts whatever the figure. After the way out V0's part on the ext4 disk holds no record, the pool shows that part, and 0.56
+	# reads the record only where the version folder's listing names it. Where the record is on each part is printed (an N1 line), before the
+	# premise's assert. Not run here: the VM gate's (round 0.56.1, spec §4). The monitored root at 0750 and 65534:65534 before V0,
 	# which holds a held name below p (held_layout()); the stop with the NTFS disk first, then the way out (the held name's delete) with the ext4
 	# disk first, which commits, leaving V0's part on the ext4 disk with no record (ENODATA, asserted: the premise); then, the ext4 disk still
 	# first, a whole-job restore of V0 gives the top folder that mode and owner and the record's mtime (the monitored root's as V0 read it),
@@ -1976,11 +1979,20 @@ def test_after_the_held_names_way_out_a_whole_job_restore_of_v0_gives_the_roots_
 		remove(os.path.join(job.monitor, rel))
 		reason, _, _ = an_attempt(job, capsys)
 		assert reason is None, reason
-		# the premise, V-R2's state: V0's part on the ext4 disk, which the pool shows, holds no record
+		# the premise, V-R2's state: V0's part on the ext4 disk, which the pool shows, holds no record. Where the record is on each part, the
+		# ext4 disk's and the NTFS disk's, is printed first (an N1 line: the record's size in bytes, or the errno name where the read fails),
+		# so a premise that fails still tells where it is, and the restore's result below can be read against it
+		from tests.test_privileged import n1
 		v0 = committed_versions(job)[0]
-		with pytest.raises(OSError) as no_record:
-			os.getxattr(os.path.join(pool.ext4, os.path.relpath(os.path.realpath(v0), os.path.realpath(job.vault))), rv.ROOT_META_XATTR)
-		assert no_record.value.errno == errno.ENODATA
+		inside = os.path.relpath(os.path.realpath(v0), os.path.realpath(job.vault))
+		record_on = {}
+		for disk, mount in (('ext4', pool.ext4), ('ntfs', pool.ntfs)):
+			try:
+				record_on[disk] = len(os.getxattr(os.path.join(mount, inside), rv.ROOT_META_XATTR))
+			except OSError as e:
+				record_on[disk] = errno.errorcode.get(e.errno, e.errno)
+		n1(driver, f'way out of a held {kind}', "V0's record by part (bytes, or the errno):", record_on)
+		assert record_on['ext4'] == 'ENODATA', record_on
 		write_rule(job)
 		out = os.path.join(str(tmp_path), 'out')
 		os.mkdir(out)

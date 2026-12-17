@@ -2815,6 +2815,9 @@ def _the_outside_changes_lines(version:str, shape):
 	from tests import version_view_ground_truth as view_truth
 	lines = list(view_truth.WRONG)
 	view_truth.WRONG.clear()
+	# with the oracle off (REVERB_VIEW_GROUND_TRUTH=0) it writes no line, so there is nothing to shape-check, as every other reader of WRONG
+	if not view_truth.ENABLED:
+		return
 	if shape is None:
 		assert lines == [], lines
 		return

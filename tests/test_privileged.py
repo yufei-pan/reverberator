@@ -945,7 +945,8 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 	# loop device, Only Sync Attributes on and off: V0, then five full comparisons make no version. V0's read-back time of a and owner of b are
 	# printed, and so are each copy's owner, group and mode, asserted equal to its monitored entry's (a premise); every [ERROR] line is a NOT
 	# BACKED UP line. The attribute names V0's a and d list, the monitored entry's and the copy's, are printed too (recorded, not asserted: the
-	# deferred entry's premise, that ntfs3 lists names of its own and ntfs-3g with permissions none, is measured by this line). No
+	# deferred entry's premise, that ntfs3 lists names of its own and ntfs-3g with permissions none, is measured by this line, printed before
+	# the time's and the owner's premise asserts, so a premise that fails still records the names). No
 	# batch runs between the comparisons: this pins the time, and ntfs3's own attributes, which a batch before a full comparison shows (the
 	# deferred entry), are the printed step of test_a_full_comparison_after_a_batch_on_real_ntfs3_prints_its_rows
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
@@ -956,6 +957,15 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 		versions = full_comparison(job, only_sync_attributes=osa)
 		a, b = (os.lstat(os.path.join(versions[0], rel)) for rel in ('a', 'b'))
 		t9(vault, osa, 'V0: a read back', a.st_mtime_ns, 'monitored', L1_MTIME_NS, 'b owned by', b.st_uid, b.st_gid)
+		# recorded, not asserted (Task 19 keeps the line), and before any premise's assert, so a premise that fails still leaves the names: the
+		# extended attribute names listed for a and d, the monitored entry's then V0's copy's (an OSError's errno name where the listing is refused)
+		def listed(path):
+			try:
+				return sorted(os.listxattr(path, follow_symlinks=False))
+			except OSError as e:
+				return errno.errorcode.get(e.errno, e.errno)
+		t9(vault, osa, 'V0: extended attribute names listed, monitored then copy:',
+			{rel: [listed(os.path.join(top, rel)) for top in (job.monitor, versions[0])] for rel in ('a', 'd')})
 		# the premise: NTFS cuts the copy's time to 100 ns (L1), the control keeps it
 		assert a.st_mtime_ns == (L1_MTIME_NS if vault == 'ext4' else L1_MTIME_NS // 100 * 100)
 		# the premise too: each copy holds its monitored entry's owner and mode (a root's, b nobody's, d and d/c), as a copy that lost either
@@ -964,15 +974,6 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 			for rel in ('a', 'b', 'd', 'd/c')}
 		t9(vault, osa, 'V0: owner, group and mode, monitored then copy:', own)
 		assert all(monitored == copy for monitored, copy in own.values()), own
-		# recorded, not asserted (Task 19 keeps the line): the extended attribute names listed for a and d, the monitored entry's then V0's copy's
-		# (an OSError's errno name where the listing is refused)
-		def listed(path):
-			try:
-				return sorted(os.listxattr(path, follow_symlinks=False))
-			except OSError as e:
-				return errno.errorcode.get(e.errno, e.errno)
-		t9(vault, osa, 'V0: extended attribute names listed, monitored then copy:',
-			{rel: [listed(os.path.join(top, rel)) for top in (job.monitor, versions[0])] for rel in ('a', 'd')})
 		for n in range(1, 6):
 			now = full_comparison(job, only_sync_attributes=osa)
 			t9(vault, osa, f'full comparison {n}:', len(now) - len(versions), 'versions', changes(now[-1]) if now != versions else [])
@@ -1150,12 +1151,24 @@ def test_a_whole_job_restore_from_ntfs_3g_gives_the_roots_record(tmp_path, capsy
 	# name, though a read by its name finds it. [ntfs-3g_permissions] the same with the version folder's own mode and owner, the daemon's (reasoned,
 	# not run). Not run here: the VM gate's (round 0.56.1, spec §4). The vault on an NTFS image mounted by ntfs-3g (t9_vault(): fuseblk, the
 	# premise), off a pool; the monitored root, on the VM's own disk, at 0750 and 65534:65534 before V0: a whole-job restore of V0 gives the top
-	# folder that mode and owner and the record's mtime (the root's as V0 read it), exit 0, with no warning
+	# folder that mode and owner and the record's mtime (the root's as V0 read it), exit 0, with no warning. The premise, printed (a T9 line)
+	# and asserted before the restore, as the test would pass on 0.56 without it: ntfs-3g's listing of V0's folder leaves the record out, and a
+	# getxattr by its name finds it ([ntfs-3g_permissions]: the same driver's, reasoned, so a failure there is a measurement)
 	with t9_vault(tmp_path, vault, 'r2') as job:
 		write_tree(job.monitor, {'a.txt': 'a'})
 		os.chown(job.monitor, NOBODY, NOBODY)
 		os.chmod(job.monitor, 0o750)
-		run_backup(job)
+		v0 = run_backup(job)[-1]
+		try:
+			listed = sorted(os.listxattr(v0, follow_symlinks=False))
+		except OSError as e:
+			listed = errno.errorcode.get(e.errno, e.errno)
+		try:
+			by_name = os.getxattr(v0, rv.ROOT_META_XATTR, follow_symlinks=False)
+		except OSError as e:
+			by_name = errno.errorcode.get(e.errno, e.errno)
+		t9(vault, "V0's folder: extended attribute names listed", listed, 'the record by its name:', 'found' if isinstance(by_name, bytes) else by_name)
+		assert rv.ROOT_META_XATTR not in listed and isinstance(by_name, bytes), (listed, by_name)
 		root = os.lstat(job.monitor)
 		write_rule(job)
 		out = os.path.join(str(tmp_path), 'out')
@@ -1230,6 +1243,63 @@ def test_route_a_on_real_ntfs3_stops_before_any_rename(tmp_path, capsys, monkeyp
 		rv.get_vault_info(job.job_vault)
 		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
 		n1('ntfs3', f'route A {name}', 'passed')
+
+
+@pytest.mark.parametrize('name', ['CON', 'a.'])
+def test_a_held_name_above_the_renamed_folder_is_not_asked_on_real_ntfs3(tmp_path, capsys, monkeypatch, name):
+	# pin: the VM twin of tests/test_long_paths.py's test_a_held_name_above_the_renamed_folder_is_not_asked (round 0.56.1, Task 11's review, N4):
+	# it commits on 0.56 and on the branch (reasoned from the container's twin, not run), and measures its premise, which no run has measured:
+	# ntfs3 with windows_names takes a rename onto a name it accepts (q) inside a held reserved folder (p/<name>), as the stand-in models, which asks
+	# the path's last name alone (N1 measured the name that is made, V-Q86 a rename out of a held name). Where it does not, the fix of Task 11
+	# turns 8d5a20b's stop back into 0.56's loss one level down: V0 without p/<name>/q, its link left in staging, the attempt failing with the
+	# plain line, so this test fails at its commit. Not run here: the VM gate's. A 64 MiB NTFS image made by mkfs.ntfs, mounted through ntfs3
+	# without windows_names as the vault (ntfs3 answers RENAME_EXCHANGE with EINVAL, so the writer takes two renames), the monitored folder on the
+	# VM's own disk: V0 holds p/s, p/<name>/x and p/<name>/q/y (a device name, and a name with a last dot) beside a.txt; a batch changing
+	# p/<name>/x is cut right after unfold('p/<name>') (V0's p and p/<name> real folders, p/<name>/q a link); the vault mounted again with
+	# windows_names (the premise: typed ntfs3), p deleted: the next attempt's record of p's entries renames the folder of q in onto p/<name>/q (a
+	# rename onto a valid name inside the held folder, asserted from the renames the attempt made, record_renames()) and commits, V0 whole and the
+	# newest version without p. check_vault() and wrong_lists() give no line
+	from tests import version_view_ground_truth as view_truth
+	from tests.test_long_paths import an_attempt, cut_after_unfold, record_renames
+	from tests.vault_oracle import check_vault, snapshot_tree
+	mkfs, fstype, size_mib, _ = E1_PROBE_FILESYSTEMS['ntfs3']
+	lacking = q60_lacking('ntfs3')
+	if lacking:
+		n1('ntfs3', f'not run: the VM has no {", ".join(lacking)}')
+		pytest.skip(f'needs {", ".join(lacking)}')
+	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib) as vault_disk:
+		image = os.path.join(str(tmp_path), 'vault.img')
+		def mounted(options):
+			# the same image mounted again on its loop device, with options or none; the cut batch's handles closed first, so it unmounts
+			gc.collect()
+			subprocess.run(['umount', vault_disk], check=True)
+			subprocess.run(['mount', '-t', fstype, '-o', f'loop,{options}' if options else 'loop', image, vault_disk], check=True)
+		job = e1_job(str(tmp_path), vault_disk, 'route_a_deeper')
+		seed_monitor(job, {'p/s': 's', f'p/{name}/x': 'x', f'p/{name}/q/y': 'y', 'a.txt': 'a'})
+		shown_failure(run_backup, job)
+		names = version_names(job, 0)
+		assert f'p/{name}/q/y' in names
+		expected = {0: snapshot_tree(job.monitor)}
+		write(os.path.join(job.monitor, 'p', name, 'x'), 'x2')
+		previous = cut_after_unfold(job, monkeypatch, f'p/{name}', ('modify', f'p/{name}/x'))
+		q = os.path.join(previous, 'p', name, 'q')
+		assert os.path.islink(q)
+		mounted('windows_names')
+		vault_type = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]
+		n1('ntfs3', f'route A deeper {name}', 'vault type', os.fsdecode(vault_type))
+		assert vault_type == Q60_TYPES['ntfs3']
+		shutil.rmtree(os.path.join(job.monitor, 'p'))
+		renames = record_renames(monkeypatch)
+		reason, out, _ = an_attempt(job, capsys)
+		onto_q = os.path.normpath(q) in [os.path.normpath(dest) for _, dest in renames]
+		n1('ntfs3', f'route A deeper {name}', 'attempt:', 'committed' if reason is None else reason, 'renamed onto V0/p/<name>/q:', onto_q)
+		assert reason is None, out[-4000:]
+		assert onto_q, renames
+		expected[1] = snapshot_tree(job.monitor)
+		assert version_names(job, 0) == names and version_names(job, 1) == ['a.txt']
+		rv.get_vault_info(job.job_vault)
+		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		n1('ntfs3', f'route A deeper {name}', 'passed')
 
 
 # ---- round 0.55.9, spec section 14 (Task 9): a monitored folder that is itself the mount point of a disk mounted outside fstab, with an N/A
@@ -1547,8 +1617,9 @@ def test_a_new_folder_and_a_setfattr_with_a_big_xattr_are_retried_once(tmp_path,
 	# FAILS: on 0.55.9 a version per full comparison: the batch whose copy was refused holds the matched time back (the first assert to fail
 	# there was the time's, before this test gave the entry a mode of its own; with it, the mode-and-time assert, which comes before the
 	# mark's and the time's, fails first, on a copy left at its creation mode where the refused attribute ended copystat() before its mode:
-	# small-1 ran it in the test VM, 3 passed on 70e0d66 under umask 022 and 027, and with 0a4281d's reverberator.py (0.55.9's) the [folder]
-	# and [file] cases fail at the mode-and-time assert under both (round 0.56.1 spec section 18). For the file the mark's comes
+	# small-1 ran it in the test VM with the pin beside it (-k big_xattr matched three tests: these two cases and the pin
+	# test_a_created_file_with_a_big_xattr_is_left_quietly): 3 passed on 70e0d66 under umask 022 and 027, and with 0a4281d's reverberator.py
+	# (0.55.9's) the [folder] and [file] cases fail at the mode-and-time assert under both (round 0.56.1 spec section 18). For the file the mark's comes
 	# before the time's, as 0.55.9 marks no file row), so each full comparison reads the entry's
 	# extended attributes again, finds user.big missing from its copy and copies it again, refused again, for good. Margin 0. On a vault on
 	# ext4 without ea_inode, user.big (6,000 bytes) refused with ENOSPC through copy_file_meta()'s copystat(): (folder) a batch creating d

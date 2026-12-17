@@ -2633,8 +2633,9 @@ def name_limited_vault(job, monkeypatch):
 	a name that is not UTF-8 (NTFS keeps a link's text in UTF-16, VM probes 2; a text holding a reserved name is taken, N1, and a text is no
 	name a length limit counts), which raises with the text as filename and the link's path as filename2, as os.symlink() reports them, and,
 	off a pool (disks empty), a link onto the name, which the vault's own filesystem makes (no run measured a link to a name that is not UTF-8
-	on NTFS; the daemon links no refused name off a pool, held names being a pool's). So the stand-in is at least as strict as a disk, and a
-	later test that reaches either cannot pass falsely (round 0.56.1 spec section 14). Every look and removal passes, and so do an rm command,
+	on NTFS; the daemon links no refused name off a pool, held names being a pool's). So for a create, a cp's destination and a link off a pool
+	the stand-in is at least as strict as a disk, and a later test that reaches one of them cannot pass falsely (round 0.56.1 spec section 14);
+	a rename or a replace onto a refused name is not among them, as below. Every look and removal passes, and so do an rm command,
 	a cp's source, a link on a pool (the fake's model of a pool's link, which lands on the source's disk, the one holding the name:
 	test_a_held_name_past_a_fallen_limit's pin rests on it), and a rename or a replace, but for
 	rename_onto: None, or a list of errnos, one for each rename or replace onto a

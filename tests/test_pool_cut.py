@@ -1570,8 +1570,9 @@ def test_a_cut_at_the_tree_rename_with_an_outside_look_aborts_nothing(name, requ
 	try:
 		wrong = run_all(shape, runs, held, '-tree-rename-looked-into', retry_fault=noting_the_tree_rename(reached_in), runner=functools.partial(one_run, look=previous))
 		reached = 0
-		for name in os.listdir(reached_in):
-			with open(os.path.join(reached_in, name)) as f:
+		# not `name`: the case's name is the result line's label below
+		for pid_file in os.listdir(reached_in):
+			with open(os.path.join(reached_in, pid_file)) as f:
 				reached += len(f.readlines())
 	finally:
 		shutil.rmtree(reached_in, ignore_errors=True)

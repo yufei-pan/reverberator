@@ -213,12 +213,25 @@ def entry_view(path: str) -> EntryView:
 	return EntryView(kind, data, mode, st.st_uid, st.st_gid, st.st_mtime_ns, xattrs_of(path))
 
 
+def mounted_branches(branches: list, table: list) -> list:
+	'''
+	The branches, in their order, whose real path is a mount point of table (mounts()' form): a branch that is not one is a bare folder
+	of the disk above, where a batch's hidden writes can sit, and the daemon's restore does not read it (version_root_record()).
+
+	Examples:
+		>>> mounted_branches(['/', '/not/a/mount', '/proc'], [('/', 'ext4'), ('/proc', 'proc')])
+		['/', '/proc']
+	'''
+	points = {point for point, _ in table}
+	return [branch for branch in branches if os.path.realpath(branch) in points]
+
+
 def record_places(version_path: str) -> list:
 	'''
 	Where a whole-job restore reads the version's record of the monitored root, in its order: off a mergerfs pool the version folder
-	itself; on one, its place on each disk of the pool's list (user.mergerfs.srcmounts, read as ntfs_holder() reads it), the first disk
-	first, as the pool can show a part of the folder that holds no record where another disk's part holds it. The version folder itself
-	where the mount table or the pool's list cannot be read.
+	itself; on one, its place on each mounted disk of the pool's list (user.mergerfs.srcmounts, read as ntfs_holder() reads it;
+	mounted_branches(): the restore reads those alone), the first disk first, as the pool can show a part of the folder that holds no
+	record where another disk's part holds it. The version folder itself where the mount table or the pool's list cannot be read.
 
 	Examples:
 		>>> import tempfile
@@ -227,13 +240,14 @@ def record_places(version_path: str) -> list:
 	'''
 	try:
 		with open('/proc/self/mountinfo', errors='surrogateescape') as f:
-			point, fstype = mount_of(os.path.realpath(version_path), mounts(f.read()))
+			table = mounts(f.read())
+		point, fstype = mount_of(os.path.realpath(version_path), table)
 		if fstype != 'fuse.mergerfs':
 			return [version_path]
 		branches = [branch for branch in os.fsdecode(os.getxattr(os.path.join(point, '.mergerfs'), 'user.mergerfs.srcmounts')).split(':') if branch]
 	except OSError:
 		return [version_path]
-	return [os.path.join(branch, os.path.relpath(os.path.realpath(version_path), point)) for branch in branches]
+	return [os.path.join(branch, os.path.relpath(os.path.realpath(version_path), point)) for branch in mounted_branches(branches, table)]
 
 
 def root_record_view(version_path: str) -> EntryView:
@@ -249,7 +263,7 @@ def root_record_view(version_path: str) -> EntryView:
 			return EntryView('root', None, record['mode'], record['uid'], record['gid'], record['mtime_ns'], xattrs)
 		except (OSError, ValueError, KeyError, TypeError) as e:
 			failure = failure or e
-	return EntryView('root', f'no record: {failure}', None, None, None, None, ())
+	return EntryView('root', f'no record: {failure or "no mounted disk of the pool"}', None, None, None, None, ())
 
 
 def read_view(job_vault: str, folder_name: str, inodes: dict = None, ntfs: dict = None) -> dict:
