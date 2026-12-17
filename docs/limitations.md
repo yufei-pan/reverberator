@@ -876,7 +876,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
     run; the failure's own text names the entry). While the vault may be incomplete (a disk of its pool missing, failed or
     out of its list), a folder restore with any of these failures keeps its marker and a private target instead, whatever
-    it failed, and offers a run again (README line 130). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
+    it failed, and offers a run again (README line 129). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
     user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
     stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
     below, not a restore onto them).
@@ -2492,29 +2492,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Why:** the fix shape is on the vault's type: on an ntfs3-typed vault (and an ntfs3 disk in a pool, judged by its type) a
   backslash in a symlink's text, or in a name a forward link would hold, counts as a text the vault cannot store, decided by
   one probe a batch (a link `a\b` made in staging and read back), and such entries are left out with the NOT BACKED UP line, as
-  Q60's are. It is planned for the round after 0.56, in one group with the next entry and the fix of a full comparison on an NTFS
-  vault (round 0.56.1's spec §2, built: "On a vault on NTFS, a change inside one 100-ns unit is not found") (the final review's R1).
+  Q60's are. It is planned for the round after 0.56, in one group with the fix of a full comparison on an NTFS vault (round
+  0.56.1's spec §2, built: "On a vault on NTFS, a change inside one 100-ns unit is not found") and a whole-job restore's read of
+  the top folder's record by its name (spec §4, built) (the final review's R1).
 - **Revisit when:** the round after 0.56 starts, or a vault goes on ntfs3 before.
-
-### An older version's ext4 part keeps no record of the top folder after the held-name way out, and a whole-job restore can skip the record without a line
-
-- **Kind:** deferred.
-- **What the operator sees:** on a mergerfs pool of an ext4 disk and an NTFS disk, after the way out of a held name (above: a disk
-  that stores the name first in the pool's list, and `category.create=ff` for that backup), with the ext4 disk first, the ext4 part of an older
-  version's folder holds no `trusted.reverberator.root`, the record of the monitored folder's own owner, mode, times and
-  attributes, while the NTFS part holds it; the pool shows the first disk's part, so reading the record through the pool answers
-  ENODATA, for good (run in the test VM, 2026-12-14, through three more attempts, which commit with no line; a scan reads only
-  the newest version's record). A whole-job restore reads the record only where the version folder lists the name
-  (`restore_folder_meta()`), and the pool lists the ext4 part's names, so the record is not read and nothing warns (read from
-  the code, not run): the restored top folder gets the version folder's own owner, mode and times (root's, 0755) and its own
-  attributes in place of the monitored folder's, with no line. On ntfs-3g, which answers the name by `getxattr` but does not list
-  `trusted.*` names, a whole-job restore never reads the record, on a pool or off one.
-- **Why:** the fix shape: the restore reads the record by `getxattr` of the name, not gated on `listxattr`, and on a pool,
-  where the pool's view answers ENODATA, asks each listed disk's part behind the pool and takes the first that holds the
-  record: no write and no new state. It touches only the top folder of a whole-job restore. It is planned for the round after
-  0.56, in one NTFS group with the entry above and the fix of a full comparison on an NTFS vault (round 0.56.1's spec §2, built)
-  (the final review's R2 and F2).
-- **Revisit when:** the round after 0.56 starts, or a whole-job restore from a pool of such disks is met.
 
 ### A prune cut after its rename leaves the oldest version short, with no warning, until the next attempt prunes it
 

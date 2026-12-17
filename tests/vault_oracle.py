@@ -213,14 +213,43 @@ def entry_view(path: str) -> EntryView:
 	return EntryView(kind, data, mode, st.st_uid, st.st_gid, st.st_mtime_ns, xattrs_of(path))
 
 
-def root_record_view(version_path: str) -> EntryView:
-	'''What the version's record of the monitored root says, in the form snapshot_tree() gives the root.'''
+def record_places(version_path: str) -> list:
+	'''
+	Where a whole-job restore reads the version's record of the monitored root, in its order: off a mergerfs pool the version folder
+	itself; on one, its place on each disk of the pool's list (user.mergerfs.srcmounts, read as ntfs_holder() reads it), the first disk
+	first, as the pool can show a part of the folder that holds no record where another disk's part holds it. The version folder itself
+	where the mount table or the pool's list cannot be read.
+
+	Examples:
+		>>> import tempfile
+		>>> record_places(tempfile.gettempdir()) == [tempfile.gettempdir()]
+		True
+	'''
 	try:
-		record = json.loads(os.getxattr(version_path, ROOT_RECORD, follow_symlinks=False))
-		xattrs = tuple(sorted((name, base64.b64decode(value)) for name, value in record['xattrs'].items()))
-		return EntryView('root', None, record['mode'], record['uid'], record['gid'], record['mtime_ns'], xattrs)
-	except (OSError, ValueError, KeyError, TypeError) as e:
-		return EntryView('root', f'no record: {e}', None, None, None, None, ())
+		with open('/proc/self/mountinfo', errors='surrogateescape') as f:
+			point, fstype = mount_of(os.path.realpath(version_path), mounts(f.read()))
+		if fstype != 'fuse.mergerfs':
+			return [version_path]
+		branches = [branch for branch in os.fsdecode(os.getxattr(os.path.join(point, '.mergerfs'), 'user.mergerfs.srcmounts')).split(':') if branch]
+	except OSError:
+		return [version_path]
+	return [os.path.join(branch, os.path.relpath(os.path.realpath(version_path), point)) for branch in branches]
+
+
+def root_record_view(version_path: str) -> EntryView:
+	'''
+	What the version's record of the monitored root says, in the form snapshot_tree() gives the root: read by its name where a whole-job
+	restore reads it (record_places()), the first that decodes; with none, the first error, as a view no expected one equals.
+	'''
+	failure = None
+	for place in record_places(version_path):
+		try:
+			record = json.loads(os.getxattr(place, ROOT_RECORD, follow_symlinks=False))
+			xattrs = tuple(sorted((name, base64.b64decode(value)) for name, value in record['xattrs'].items()))
+			return EntryView('root', None, record['mode'], record['uid'], record['gid'], record['mtime_ns'], xattrs)
+		except (OSError, ValueError, KeyError, TypeError) as e:
+			failure = failure or e
+	return EntryView('root', f'no record: {failure}', None, None, None, None, ())
 
 
 def read_view(job_vault: str, folder_name: str, inodes: dict = None, ntfs: dict = None) -> dict:

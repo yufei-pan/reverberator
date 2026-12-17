@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 import reverberator as rv
 from tests.harness import (JobPaths, a_mode_other_than, write_committed_version, wait_until, committed_versions, run_backup, seed_monitor, event_entry,
-	reads_the_file_before, write_tree)
+	reads_the_file_before, write_rule, write_tree)
 from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS
 from tests.test_long_paths import (cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write,
 	L1_MTIME_NS, changes, l1_tree, writes_to_the_version)
@@ -1042,6 +1042,31 @@ def test_ntfs_3g_without_permissions_keeps_the_mounts_mode_and_owner_and_says_no
 		named = [line for line in text.splitlines() if re.search(r'owner|\bmode\b|permission', line, re.IGNORECASE)]
 		t9('ntfs-3g', 'lines naming a mode, an owner or permissions', named)
 		assert named == [] and 'Traceback' not in text and [line for line in text.splitlines() if '[ERROR]' in line] == []
+
+
+@pytest.mark.parametrize('vault', ['ntfs-3g', 'ntfs-3g_permissions'])
+def test_a_whole_job_restore_from_ntfs_3g_gives_the_roots_record(tmp_path, capsys, vault):
+	# FAILS: [ntfs-3g] 0.56 gives the top folder 0777 root:root, which ntfs-3g shows for the version folder, and the version folder's own times, exit
+	# 0, no line (round 0.56's VM run V-R2): 0.56 reads the record only where the version folder's listing names it, and ntfs-3g lists no trusted.*
+	# name, though a read by its name finds it. [ntfs-3g_permissions] the same with the version folder's own mode and owner, the daemon's (reasoned,
+	# not run). Not run here: the VM gate's (round 0.56.1, spec §4). The vault on an NTFS image mounted by ntfs-3g (t9_vault(): fuseblk, the
+	# premise), off a pool; the monitored root, on the VM's own disk, at 0750 and 65534:65534 before V0: a whole-job restore of V0 gives the top
+	# folder that mode and owner and the record's mtime (the root's as V0 read it), exit 0, with no warning
+	with t9_vault(tmp_path, vault, 'r2') as job:
+		write_tree(job.monitor, {'a.txt': 'a'})
+		os.chown(job.monitor, NOBODY, NOBODY)
+		os.chmod(job.monitor, 0o750)
+		run_backup(job)
+		root = os.lstat(job.monitor)
+		write_rule(job)
+		out = os.path.join(str(tmp_path), 'out')
+		os.mkdir(out)
+		capsys.readouterr()
+		code = rv.run_command(['restore', job.monitor + '/', out, '--version', '0', '--rule', job.rule_path, '--state_dir', os.path.join(str(tmp_path), 'state')])
+		err = capsys.readouterr().err
+		st = os.lstat(os.path.join(out, os.path.basename(job.monitor)))
+		assert (code, st.st_mode & 0o7777, st.st_uid, st.st_gid, st.st_mtime_ns) == (0, 0o750, NOBODY, NOBODY, root.st_mtime_ns), err
+		assert 'cannot be read' not in err, err
 
 
 # ---- round 0.55.9, spec section 14 (Task 9): a monitored folder that is itself the mount point of a disk mounted outside fstab, with an N/A

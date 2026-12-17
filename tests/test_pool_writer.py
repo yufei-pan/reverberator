@@ -1954,6 +1954,49 @@ def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
 @needs_a_mergerfs_pool
 @pytest.mark.parametrize('kind', ['file', 'folder'])
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
+def test_after_the_held_names_way_out_a_whole_job_restore_of_v0_gives_the_roots_record(tmp_path, capsys, driver, kind):
+	# FAILS: 0.56 gives the top folder root:root 0755 (ntfs3) or 0777 (ntfs-3g) and the version folder's own times, exit 0, no line (round 0.56's VM
+	# run V-R2): after the way out V0's part on the ext4 disk holds no record, the pool shows that part, and 0.56 reads the record only where the
+	# version folder's listing names it. Not run here: the VM gate's (round 0.56.1, spec §4). The monitored root at 0750 and 65534:65534 before V0,
+	# which holds a held name below p (held_layout()); the stop with the NTFS disk first, then the way out (the held name's delete) with the ext4
+	# disk first, which commits, leaving V0's part on the ext4 disk with no record (ENODATA, asserted: the premise); then, the ext4 disk still
+	# first, a whole-job restore of V0 gives the top folder that mode and owner and the record's mtime (the monitored root's as V0 read it),
+	# exit 0, with no warning
+	from tests.test_long_paths import an_attempt, remove
+	with ext4_and_ntfs_pool(tmp_path, driver) as pool:
+		job = pool.job
+		os.chown(job.monitor, 65534, 65534)
+		os.chmod(job.monitor, 0o750)
+		rel, expected = held_layout(job, kind, 'below')
+		ntfs_listed(pool, first=True)
+		put_text(job.monitor, 'p/s', 'changed')
+		reason, _, _ = an_attempt(job, capsys)
+		assert reason is not None, 'the attempt with the NTFS disk first did not stop'
+		ntfs_listed(pool, first=False)
+		remove(os.path.join(job.monitor, rel))
+		reason, _, _ = an_attempt(job, capsys)
+		assert reason is None, reason
+		# the premise, V-R2's state: V0's part on the ext4 disk, which the pool shows, holds no record
+		v0 = committed_versions(job)[0]
+		with pytest.raises(OSError) as no_record:
+			os.getxattr(os.path.join(pool.ext4, os.path.relpath(os.path.realpath(v0), os.path.realpath(job.vault))), rv.ROOT_META_XATTR)
+		assert no_record.value.errno == errno.ENODATA
+		write_rule(job)
+		out = os.path.join(str(tmp_path), 'out')
+		os.mkdir(out)
+		code = rv.run_command(['restore', job.monitor + '/', out, '--version', '0', '--rule', job.rule_path, '--state_dir', os.path.join(job.root, 'state')])
+		err = capsys.readouterr().err
+		st = os.lstat(os.path.join(out, os.path.basename(job.monitor)))
+		root = expected[0]['']
+		assert (root.mode, root.uid, root.gid) == (0o750, 65534, 65534)
+		assert (code, st.st_mode & 0o7777, st.st_uid, st.st_gid, st.st_mtime_ns) == (0, 0o750, 65534, 65534, root.mtime_ns), err
+		assert 'cannot be read' not in err, err
+
+
+@pytest.mark.privileged
+@needs_a_mergerfs_pool
+@pytest.mark.parametrize('kind', ['file', 'folder'])
+@pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_the_held_names_way_out_from_pfrd(tmp_path, capsys, driver, kind):
 	# pin: the way out under pfrd (the default since mergerfs 2.41.0), where the order of the list decides nothing, reasoned, run here first; it commits on
 	# 0.55.9 too. Not run here: the VM gate's. A pool of the ext4 disk alone under pfrd: V0 holds the held name at the top beside a.txt; the

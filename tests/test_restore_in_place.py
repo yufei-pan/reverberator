@@ -1279,6 +1279,110 @@ def test_a_record_that_cannot_be_read_warns(tmp_path, monkeypatch):
 	assert os.lstat(dest).st_uid == os.lstat(source).st_uid
 
 
+def record_reads(monkeypatch, listed=True):
+	'''
+	The paths os.getxattr is asked ROOT_META_XATTR of, in order, through a wrapper of the os.getxattr current at its setup; with listed False,
+	os.listxattr (wrapped alike) leaves that name out, as ntfs-3g's listing leaves out the trusted.* names a read by name finds (round 0.56's
+	VM run V-R2). Returns (the reads, the paths listed).
+	'''
+	reads, listings = [], []
+	getxattr, listxattr = os.getxattr, os.listxattr
+	def reading(path, name, *args, **kwargs):
+		if name == rv.ROOT_META_XATTR:
+			reads.append(path)
+		return getxattr(path, name, *args, **kwargs)
+	def listing(path, *args, **kwargs):
+		listings.append(path)
+		return [name for name in listxattr(path, *args, **kwargs) if name != rv.ROOT_META_XATTR]
+	monkeypatch.setattr(os, 'getxattr', reading)
+	if not listed:
+		monkeypatch.setattr(os, 'listxattr', listing)
+	return reads, listings
+
+
+def given(path):
+	'''What a restore gives a folder, its atime among it: mode bits, owner, group, atime, mtime.'''
+	st = os.lstat(path)
+	return stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, st.st_atime_ns, st.st_mtime_ns
+
+
+@root_only
+def test_a_record_the_listing_leaves_out_is_read_by_its_name(tmp_path, monkeypatch):
+	# FAILS: 0.56 gives the folder its own mode and times (probed): it reads the record only where the version folder's listing names it, and
+	# ntfs-3g's leaves trusted.* names out (round 0.56's VM run V-R2, on a pool and off one). The version folder (0755, root's, today's times)
+	# holds a record of 65534:65534 0700 and times 5 and 6, which os.listxattr leaves out: the top folder gets the record's, with no warning, the
+	# record read by its name from the version folder
+	source, dest = tmp_path / 'held', tmp_path / 'made'
+	source.mkdir()
+	dest.mkdir()
+	os.chmod(source, 0o755)
+	os.setxattr(source, rv.ROOT_META_XATTR, rv.encode_root_meta(rv.RootMeta(OTHER, OTHER, 0o700, 5, 6, {})))
+	reads, listings = record_reads(monkeypatch, listed=False)
+	why = []
+	assert rv.restore_folder_meta(str(source), str(dest), top=True, warn=why.append) is None
+	assert given(dest) == (0o700, OTHER, OTHER, 5, 6) and why == []
+	assert reads == [str(source)] and listings
+
+
+@root_only
+def test_on_a_pool_the_first_disk_whose_record_decodes_wins_with_no_warning(tmp_path, monkeypatch):
+	# FAILS on 0.56: the top folder gets the version folder's own (0755, root's, today's times): 0.56 reads the record only where the pool's listing
+	# names it, and the pool can show a part that holds none (an older version's ext4 part after the held-name way out, V-R2). A stand-in pool
+	# (rv.pool_state) whose disks are plain folders, each holding V0's part: the first not mounted (no mount id), so a bare folder of the disk
+	# above, holding a record of 0711 that must not count; the second an undecodable record; the third a record of 65534:65534 0700, times 5 and 6.
+	# V0 as the pool shows it holds none, and the listing leaves the name out alike: the top folder gets the third's, with no warning, the
+	# mounted disks read in the pool's order and the one not mounted not at all
+	real = os.path.realpath(tmp_path)
+	pool, disks = os.path.join(real, 'pool'), [os.path.join(real, f'disk{n}') for n in (1, 2, 3)]
+	for folder in [pool] + disks:
+		os.makedirs(os.path.join(folder, 'V0'), mode=0o755)
+	os.setxattr(os.path.join(disks[0], 'V0'), rv.ROOT_META_XATTR, rv.encode_root_meta(rv.RootMeta(OTHER, OTHER, 0o711, 7, 8, {})))
+	os.setxattr(os.path.join(disks[1], 'V0'), rv.ROOT_META_XATTR, b'{"v":1,"uid":0')
+	os.setxattr(os.path.join(disks[2], 'V0'), rv.ROOT_META_XATTR, rv.encode_root_meta(rv.RootMeta(OTHER, OTHER, 0o700, 5, 6, {})))
+	state = rv.PoolState(pool, ((disks[0], None), (disks[1], '7'), (disks[2], '8')), f'disk {disks[0]} of pool {pool} is not mounted', '9')
+	looks = []
+	monkeypatch.setattr(rv, 'pool_state', lambda path, *args, **kwargs: (looks.append(path), state)[1])
+	reads, listings = record_reads(monkeypatch, listed=False)
+	source, dest = os.path.join(pool, 'V0'), tmp_path / 'made'
+	dest.mkdir()
+	why = []
+	assert rv.restore_folder_meta(source, str(dest), top=True, warn=why.append) is None
+	assert given(dest) == (0o700, OTHER, OTHER, 5, 6) and why == []
+	assert looks == [source] and reads == [os.path.join(disks[1], 'V0'), os.path.join(disks[2], 'V0')] and listings
+
+
+@root_only
+def test_no_record_gives_the_folders_own_with_no_warning(tmp_path):
+	# pin: a version folder that holds no record (a version from before records, a filesystem without extended attributes) gives the top folder its
+	# own mode, owner and times, with no warning, on 0.56 (which finds no record in the listing) as here (where the read by its name finds none)
+	source, dest = tmp_path / 'held', tmp_path / 'made'
+	source.mkdir()
+	dest.mkdir()
+	os.chown(source, OTHER, OTHER)
+	os.chmod(source, 0o751)
+	os.utime(source, ns=(5, 6))
+	why = []
+	assert rv.restore_folder_meta(str(source), str(dest), top=True, warn=why.append) is None
+	assert given(dest) == (0o751, OTHER, OTHER, 5, 6) and why == []
+
+
+@root_only
+def test_an_undecodable_record_warns_once(tmp_path):
+	# pin: a version folder whose record cannot be decoded, its listing left alone (root's names it): one warning, and the top folder gets the version
+	# folder's own mode, owner and times, on 0.56 (which reads the record as listed) as here (which reads it by its name)
+	source, dest = tmp_path / 'held', tmp_path / 'made'
+	source.mkdir()
+	dest.mkdir()
+	os.setxattr(source, rv.ROOT_META_XATTR, b'{"v":1,"uid":0')
+	os.chown(source, OTHER, OTHER)
+	os.chmod(source, 0o751)
+	os.utime(source, ns=(5, 6))
+	why = []
+	assert rv.restore_folder_meta(str(source), str(dest), top=True, warn=why.append) is None
+	assert len(why) == 1 and why[0].startswith("its version folder's record of the monitored root cannot be read: ") and why[0].endswith("; it gets the version folder's own")
+	assert given(dest) == (0o751, OTHER, OTHER, 5, 6)
+
+
 def test_a_record_of_a_root_dated_before_1970_encodes_and_decodes(tmp_path):
 	meta = rv.RootMeta(1, 2, 0o750, -315619200 * 10 ** 9, -315619200 * 10 ** 9 + 7, {'user.a': b'b'})
 	assert rv.decode_root_meta(rv.encode_root_meta(meta)) == meta

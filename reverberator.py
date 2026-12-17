@@ -16054,6 +16054,46 @@ def load_root_meta(version_path:str) -> RootMeta:
 	'''The monitored root's metadata version_path holds (record_root_meta()); OSError when it cannot be read, ValueError (or UnicodeDecodeError) when it is not a record.'''
 	return decode_root_meta(os.getxattr(version_path, ROOT_META_XATTR, follow_symlinks=False))
 
+def version_root_record(folder:str, warn) -> 'RootMeta | None':
+	'''
+	The record of the monitored root (load_root_meta()) that folder, a version folder, holds, for a whole-job restore of it
+	(restore_folder_meta()): read by its name, never looked for in the folder's listing, which ntfs-3g leaves trusted.* names out of.
+	Off a mergerfs pool from folder itself. On one from folder's place on each disk the pool lists whose disk is mounted (pool_places(),
+	in the pool's order; a disk with no mount id is a bare folder of the disk above, where a batch's hidden writes can sit), the first
+	record that reads and decodes winning: the pool shows one disk's part, which can hold none where another disk's holds it (an older
+	version's ext4 part after the held-name way out, as run in the test VM). Where the pool's disks are not known, from folder through
+	the pool, the only source then. A read that finds nothing (ENOENT, ENOTDIR, ENODATA: no record there, or a reader that is not root, as
+	Linux answers for trusted.*; ENOTSUP, EINVAL: a filesystem without extended attributes) is passed over; so is a record that cannot be
+	decoded or read otherwise, the first of those, in the pool's order, told to warn(why) (warn None: told to none) only where no place
+	gives a record. None where none does. Costs one pool_state() (off a pool, a read of the mount table alone) and one getxattr, on a
+	pool one per mounted disk at most, once per whole-job restore.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     version_root_record(folder, print) is None
+		True
+	'''
+	real = os.path.realpath(folder)
+	pool = pool_state(real)
+	if pool is None or not pool.ids:
+		places = [folder]
+	else:
+		places = [place for place, (_, mount_id) in zip(pool_places(real, pool), pool.ids) if mount_id is not None]
+	first = None
+	for place in places:
+		try:
+			return load_root_meta(place)
+		except OSError as e:
+			# ENOTSUP is EOPNOTSUPP on Linux
+			if e.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ENODATA, errno.ENOTSUP, errno.EINVAL) and first is None:
+				first = e
+		except ValueError as e:
+			if first is None:
+				first = e
+	if first is not None and warn is not None:
+		warn(f"its version folder's record of the monitored root cannot be read: {first}; it gets the version folder's own")
+	return None
+
 # the jobs whose last record_root_meta() did not keep all: (monitored path, the job's vault folder) -> 'failed' or 'trimmed' (the
 # root's extended attributes left out), so batch after batch that cannot keep it logs the first and nothing more, a change between
 # them logs the new one, and one line says when it works again. Two rows backing up one folder to two vaults are two jobs
@@ -20187,9 +20227,11 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 	'''
 	Give dest, a folder a restore made, the vault folder source's extended attributes, mode and times, then its owner
 	as the very last step: its own, all of them as it holds them. With top, dest is a whole job's top folder and source
-	its version folder, which holds the monitored root's metadata (load_root_meta()): that is given instead, and none of
-	the daemon's trusted.reverberator.* names; source's own when it holds no record. A record that is listed and cannot be
-	read or decoded is told to warn(why), once, before that fallback. Any other folder of a restore is a monitored
+	its version folder, which holds the monitored root's metadata: that is given instead, and none of the daemon's
+	trusted.reverberator.* names; source's own when it holds no record. The record is read by its name, not looked for in
+	source's listing, which ntfs-3g leaves it out of, and on a mergerfs pool from source's place on each mounted disk, the first
+	that decodes (version_root_record()); one that cannot be read or decoded, where no place gives one, is told to warn(why),
+	once, before that fallback. Any other folder of a restore is a monitored
 	folder's own and gets all its names, a copy of a vault inside the monitored tree included. All of it is done on dest as
 	opened, not followed if it is a symlink: once another user owns the folder they could rename it and put a symlink in
 	its place, and nothing may reach through that. None once all of it is done, else the first error, for the warning (one of a call
@@ -20225,14 +20267,8 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 			if e.errno not in (errno.ENOTSUP, errno.ENODATA, errno.EINVAL):
 				return str(e)
 			names = []
-		meta = None
-		# only root lists trusted.* names
-		if top and ROOT_META_XATTR in names:
-			try:
-				meta = load_root_meta(source)
-			except (OSError, ValueError) as e:
-				if warn is not None:
-					warn(f"its version folder's record of the monitored root cannot be read: {e}; it gets the version folder's own")
+		# the record by its name, on a pool from each disk's place: ntfs-3g leaves it out of the listing, and a pool can show a part without it
+		meta = version_root_record(source, warn) if top else None
 		if meta is None:
 			meta = RootMeta(held.st_uid, held.st_gid, stat.S_IMODE(held.st_mode), held.st_atime_ns, held.st_mtime_ns, None)
 		for name in names if meta.xattrs is None else meta.xattrs:
