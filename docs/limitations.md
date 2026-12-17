@@ -2473,15 +2473,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** from round 0.56.1 a monitored file's or folder's time is compared with the time the vault keeps
   at the unit of the vault's filesystem type, as the batch's mount table names it: 100 ns on ntfs3, and on fuseblk, as ntfs-3g's
   mount of a block device shows (both drivers cut a copy's time to 100 ns: the test VM's run of 2026-12-14), so a full
-  comparison that finds nothing makes no version there (run in the container against a stand-in for the cut; the test VM's run
-  on each driver is still to come). On ntfs3 that holds unless a full comparison compares an entry's extended attributes, which
-  it does for an entry changed since the time recorded as matched, less 10 s: a committed batch records its read time (a quiet
+  comparison that finds nothing makes no version there (run in the container against a stand-in for the cut, and in the test
+  VM, 2026-12-17: no version in five full comparisons on ntfs3, with and without `windows_names`, and on ntfs-3g with
+  `permissions`, Only Sync Attributes on and off, the copy's time read back cut to 100 ns on both drivers). On ntfs3 that
+  holds unless a full comparison compares an entry's extended attributes, which it does for an entry changed since the time
+  recorded as matched, less 10 s: a committed batch records its read time (a quiet
   batch is taken once the minimum snapshot delay, 60 s by default, has passed with no event, so its entries are older), so
   only an entry changed within 10 s of a batch's read or after it counts, and after a batch that records none (a path it could
   not read, a folder not watched, a paused inner mount) every entry changed since the earlier time does (after a lost root,
   every entry). ntfs3's copy lists attributes of its own that the monitored file lacks, so such an entry commits attribute rows,
   which the deferred entry "On a vault on ntfs3, the driver's own attributes make versions that change nothing" describes
-  (reasoned from the code, not run; the test VM's run of this round prints both cases). So on an NTFS vault, or a mergerfs pool
+  (run in the test VM, 2026-12-17: after a batch that recorded its read time a full comparison made no version, after one
+  that carried the earlier time it made one of attribute rows for the file the batch changed). So on an NTFS vault, or a mergerfs pool
   with an NTFS disk at the vault's place (then for every file of the job), a change inside one 100-ns unit that keeps the size
   and the last 64 KiB is not found: a change made with no event (while reverberator was down, or through a mapping) by a full
   comparison; and a touch that moves the mtime inside one unit, nothing else changed, which an attrib event alone reports, makes
@@ -2492,8 +2495,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   on that copy (the new time is found there; an NTFS copy takes the cut one; reasoned from the code, not run). So too on any
   other vault whose mount shows as fuseblk (the type a FUSE mount from a block device shows when it sets no subtype, reasoned,
   not run; one that sets a subtype may show otherwise, from memory of the kernel, not checked; only ntfs-3g was measured). A
-  filesystem typed other than ntfs3 or fuseblk that keeps coarser times is not recognised (not measured, and none is
-  named here): every full comparison would still make a version that changes nothing there. An ntfs-3g mount made straight on an image file shows as `fuse` (its type run in
+  filesystem typed other than ntfs3 or fuseblk that keeps coarser times is not recognised: ext2 and ext4 made with 128-byte
+  inodes keep whole seconds, and CIFS keeps 100 ns (each measured in the test VM, 2026-12-17; ext2 and ext4 with 256-byte
+  inodes keep ns). On such a vault a time differing below its unit is copied again at each full comparison, a version each
+  that changes nothing, as on NTFS before this round (by the code, not run). An ntfs-3g mount made straight on an image file shows as `fuse` (its type run in
   the test VM) and is not recognised either, as in the name entries above: by the code every full comparison there makes a
   version holding every file as modified, as round 0.56 did on every NTFS vault (that result is not run).
 - **Why:** the vault cannot hold the finer time, and every other route costs every vault, against "as light and as fast as
@@ -2507,10 +2512,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** ntfs3 keeps an entry's owner and mode in extended attributes of its own (`$LXUID`, `$LXGID`,
-  `$LXMOD`, `$LXDEV`) and lists them (the test VM's run of 2026-12-14, the oracle of round 0.56), and the daemon compares a vault
-  entry's listed attributes as the entry's own, so round 0.56.1's fix of the time ("On a vault on NTFS, a change inside one
-  100-ns unit is not found") is partial on a vault on ntfs3. Reasoned from that listing and the code, not run (the test VM's
-  run of round 0.56.1 prints the third, in both of its cases, and the attribute names listed):
+  `$LXMOD`, `$LXDEV`) and lists them (the test VM's run of 2026-12-14, the oracle of round 0.56; and on this round's code,
+  2026-12-17: `$LXGID`, `$LXMOD`, `$LXUID` listed on the copy's file and folder, none on the monitored entry), and the daemon
+  compares a vault entry's listed attributes as the entry's own, so round 0.56.1's fix of the time ("On a vault on NTFS, a
+  change inside one 100-ns unit is not found") is partial on a vault on ntfs3. Measured on this round's code too, in the test
+  VM, 2026-12-17: (1), with Only Sync Attributes on and off, and (3) in both of its cases (no version where the batch
+  recorded its read time, a version of attribute rows for the changed file where it carried the earlier time); (2) and (4)
+  reasoned from that listing and the code, not run:
   (1) a file moved into a folder made in the same batch is copied whole, not linked from the version before, so the no-copy
   move's saving is lost; (2) a file moved into a folder the version already holds, whose bytes match, has its attributes
   synced (Only Sync Attributes on) or is copied whole (off), for nothing; (3) a full comparison commits a version of attribute
@@ -2526,9 +2534,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   two entries' attribute lists differ, which they do on ntfs3 (on ntfs-3g with `permissions` and on a pool's disk that keeps
   ns the check drops it, and no version is made). Under Keep N Versions each version of (3) and (4) pushes an older one out.
   This is no worse than round 0.56, which copied every file at every full comparison there. The names are ntfs3's: ntfs-3g
-  mounted with `permissions` (fuseblk) is not known to list any (not measured; the test VM's run of round 0.56.1 prints the
-  attribute names listed for V0's a and d on each of its four vaults, in the step that pins the time). README line 75 names this
-  entry.
+  mounted with `permissions` (fuseblk) lists none, on the monitored entry or the copy (measured in the test VM, 2026-12-17,
+  for V0's a and d, in the step that pins the time). README line 75 names this entry.
 - **Why:** the fix is a by-type set of the vault's own attribute names beside `TIME_UNITS`, left out of the vault side of
   the comparisons of an entry's attributes and of `drop_xattrs_missing_from()`, which would otherwise remove them at a
   sync; it needs ntfs3's answers to the removal and the setting of those names first (a probe in the test VM), and a design
@@ -2546,10 +2553,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** on a vault on ntfs-3g mounted without `-o permissions` (its default), chown and chmod answer
   success and keep nothing (probed in the test VM, 2026-12-15: chmod, chown and `chown -h`), and every entry shows the mount's
   mode and owner, 0777 root:root (the test VM's runs of 2026-12-14 and 2026-12-15). So every full comparison makes a version
-  with an attribute row for each entry whose mode or owner is not the mount's (reasoned from the code, not run: the test VM's
-  run of round 0.56.1 checks it): a link owned by a user other than root among them, which loses its owner (the test VM's run
-  of 2026-12-14; ntfs3 keeps the owner). Under Keep N Versions each such version pushes an older one out, so history shrinks to
-  the last N full comparisons. Versions and restores give the mount's mode and owner, with no line (reasoned the same way). The
+  with an attribute row for each entry whose mode or owner is not the mount's (run in the test VM on round 0.56.1's code,
+  2026-12-17: three full comparisons, each a version holding that entry's attribute row alone): a link owned by a user other
+  than root among them, which loses its owner (the test VM's run of 2026-12-14; ntfs3 keeps the owner). Under Keep N Versions
+  each such version pushes an older one out, so history shrinks to the last N full comparisons. Versions and restores give the
+  mount's mode and owner, with no line (the versions run in the same test: 0777 root:root in every version, no line naming a
+  mode, an owner or permissions; the restores reasoned from the code, not run). The
   step: mount ntfs-3g with `-o permissions`, which keeps owners and modes, across a remount too (so the probe of 2026-12-15
   reported; its output is not kept here, and the remount is not run again); README line 75 says so.
 - **Why:** the fix is a mount option the operator sets; the other routes cost a write every batch (a probe once a batch on a
@@ -2653,7 +2662,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   mounted inside its monitored tree, which round 0.55.9 backed up. That wait does not end as the user's pick for a disk an
   inner pool loses says (Q72 (a), 2026-12-09: "The wait ends when the disk is listed again, or when you remount the inner
   pool without it, which then records its files as deleted"), as the pool lists those folders all along: the way out is
-  to give mergerfs the disks' mount points as its branches (README line 77). `history` and `restore` on a vault on such a pool warn of those disks and exit 1, and a whole-job restore from it gives
+  to give mergerfs the disks' mount points as its branches, or bind mounts of those folders, each checked as a mounted
+  disk, as statx sees a bind mount's root as a mount root (run in the test VM, 2026-12-17: such a pool does not wait, and a
+  bind mount lazily unmounted and left so is waited for until it is mounted again) (README line 77). `history` and `restore` on a vault on such a pool warn of those disks and exit 1, and a whole-job restore from it gives
   the top folder the version folder's own owner, mode and times, as the record is read only from the disks judged mounted
   (round 0.56.1's spec §4). Read from the code; the line was run on a real pool over two f2fs disks' folders, with
   /etc/fstab naming the disks and not (the design's probe pool-P2). And a mount at exactly the job's place on a pool's disk,
@@ -2689,7 +2700,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     mounted with windows_names). The next attempt's record renames the folder onto the name, the disk refuses that rename and its
     undo, and the version before reads without that folder until the name can be written, as in 0.56 (reasoned from the code,
     not run). Off a pool round 0.56.1 asks the name rule first and stops with the line, that folder not renamed (run in the
-    container with a stand-in for ntfs3; its run on ntfs3 in the test VM is the round's VM gate); on a pool that question is not
+    container with a stand-in for ntfs3, and on ntfs3 in the test VM, 2026-12-17); on a pool that question is not
     asked, as the pool's limit would refuse a held name the disk holding it takes, and the class rule is not asked there.
 - **Why:** route B is the stop chosen for held names (Q66 (d), the user's answer of 2026-12-09), and its way out puts the folder
   back. Route A on a pool needs the class rule where the disk a name lands on is not known before the write. Each needs a cut and
@@ -2712,9 +2723,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   under each of thirteen such rename policies, an lstat finding the old name at once). The restore's mkdir of its folder
   then finds that name taken and stops, nothing restored: `<target> was taken meanwhile, right after what was there was
   moved aside to <aside>: nothing was restored; run the restore again to move that aside too`. Run again as it says, the
-  restore moves the part left behind aside under a second such name and restores, so what was there is kept in two folders
-  moved aside (more where more disks held part of it, a run again for each), neither whole, and nothing says they were one
-  folder (reasoned from pool-P1's split and the code, not run as a restore). The wait on the action policies (README line
+  restore moves the part left behind aside under a second name, the first's with `-1`, and restores, so what was there is kept
+  in two folders moved aside, neither whole, and nothing says they were one folder (run as a restore in the test VM,
+  2026-12-17, on a pool of two f2fs disks under `func.rename=epmfs`: the first restore exited 1 with that line, one disk's part
+  moved aside; the second exited 0 and restored, and each moved-aside folder held part of what was there; more folders where
+  more disks held part of it, a run again for each: reasoned). The wait on the action policies (README line
   62) is the daemon's, for the job vault's pool before a backup writes; a restore reads no policy, and none of its looks
   follows this rename. Meanwhile, set the pool's action policies to `epall` (README line 62 gives both ways) before such a
   restore.

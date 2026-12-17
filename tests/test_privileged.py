@@ -691,8 +691,8 @@ def test_n1s_names_are_left_out_on_ntfs_with_windows_names(tmp_path, capsys, mon
 
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_without_windows_names_every_name_but_a_backslash_on_ntfs3_is_backed_up(tmp_path, capsys, monkeypatch, driver):
-	# FAILS: [ntfs3] 0.56 backs a\b up, with no line, at step (a) (round 0.56's VM red R1: ntfs3 reads a backslash in the vault's own links back
-	# as a slash, measured 3 of 3; reasoned for this test, not run on 0.56).
+	# FAILS: [ntfs3] 0.56 backs a\b up at step (a) (this test run on 0.56 in the test VM, 2026-12-17: a\b in V0), with no line (reasoned; round
+	# 0.56's VM red R1: ntfs3 reads a backslash in the vault's own links back as a slash, measured 3 of 3).
 	# pin: [ntfs-3g] passes on 0.56, which backs every name up, as here: ntfs-3g keeps a link's text (V-R1).
 	# Round 0.56.1, spec section 3 [Q102 (a)]; this test was test_without_windows_names_every_name_is_backed_up, whose run on 0.55.9 (Task 24's
 	# VM session, 2026-12-14) failed at step (a) on the first-version line alone, logged at error level there. N1 found both drivers taking
@@ -737,8 +737,8 @@ def test_without_windows_names_every_name_but_a_backslash_on_ntfs3_is_backed_up(
 @pytest.mark.skipif(not shutil.which('mergerfs') or not shutil.which('mkfs.ext4') or not shutil.which('fusermount3') or not os.path.exists('/dev/fuse'),
 	reason='needs mergerfs, mkfs.ext4, fusermount3 and /dev/fuse')
 def test_a_backslash_name_on_a_real_pool_with_an_ntfs3_disk_is_left_out_naming_it(tmp_path, capsys):
-	# FAILS: 0.56 backs a\b up on the ntfs3 disk, first under ff, with no line (reasoned from its code, not run: round 0.56's VM red R1
-	# measured the read-back off a pool).
+	# FAILS: 0.56 backs a\b up on the ntfs3 disk, first under ff (run on 0.56 in the test VM, 2026-12-17: V0 held a.txt and a\b), with no line
+	# (reasoned from its code; round 0.56's VM red R1 measured the read-back off a pool).
 	# Round 0.56.1, spec section 3 [Q102 (a)]: a mergerfs pool (2.42.0) of an ntfs3 disk, first, and an ext4 disk, under category.create=ff, so
 	# every new name lands on the ntfs3 disk, made as test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk makes it; the job's vault on
 	# the pool, the monitored folder on the VM's own disk. The premise: the mount table types the first disk ntfs3, printed and asserted. V0 of
@@ -920,8 +920,8 @@ def t9_vault(tmp_path, label, name):
 		pytest.skip(f'needs {", ".join(lacking)}')
 	mkfs, fstype, size_mib, default = E1_PROBE_FILESYSTEMS[filesystem]
 	if filesystem == 'ext4':
-		# the control keeps ns: 256-byte inodes, as an older mke2fs gives an image this small 128-byte ones, which keep whole seconds (from
-		# memory, not checked; V-N1 asserts the read-back time)
+		# the control keeps ns: 256-byte inodes, as an older mke2fs gives an image this small 128-byte ones (from memory, not checked), which
+		# keep whole seconds (measured in the test VM, 2026-12-17, on ext2 and ext4 made with -I 128; V-N1 asserts the read-back time)
 		mkfs = [*mkfs, '-I', '256']
 	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib, ','.join(option for option in (default, options) if option)) as vault_disk:
 		mounted = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]
@@ -988,12 +988,12 @@ def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsy
 	# its premise, below: a pass of that case is no claim that no version is made, and it does not fail on 0.56 either.
 	# Review Focus 3 on each driver: one file, old, its mtime -123456789 ns. Its copy's read-back time is printed: a floor cut gives -123456800,
 	# which times_differ() keeps in the monitored time's unit, as the container's stand-in cuts it; a cut toward zero, -123456700, would make a
-	# version at each full comparison. [ntfs3]: V0, then three full comparisons make no version (the floor is reasoned from ntfs3's conversion
-	# of a normalized timespec, tv_nsec never negative, not measured before this test). [ntfs-3g_permissions]: ntfs-3g reads a time before 1970
-	# that is not a whole second back toward zero, to the second (its ntfs2timespec(), read from the source, not run), so old's copy would read
-	# back 0 and each full comparison make a version, as 0.56 did; until the user answers whether that is a known limitation or gets a rule in
-	# times_differ() (docs/progress.md, Q109), this case prints the read-back and the versions each full comparison made, and asserts that old
-	# is in V0
+	# version at each full comparison. [ntfs3]: V0, then three full comparisons make no version (the floor measured in the test VM, 2026-12-17:
+	# old's copy read back -123456800, ntfs3's conversion of a normalized timespec, tv_nsec never negative). [ntfs-3g_permissions]: ntfs-3g reads
+	# a time before 1970 that is not a whole second back toward zero, to the second (its ntfs2timespec()), so old's copy reads back 0 and each
+	# full comparison makes a version, as 0.56 did (measured in the test VM, 2026-12-17: 0, and one version at each of three full comparisons);
+	# until the user answers whether that is a known limitation or gets a rule in times_differ() (docs/progress.md, Q109), this case prints the
+	# read-back and the versions each full comparison made, and asserts that old is in V0
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, vault, 'old') as job:
 		l1_tree(job, {'old': 'o'}, mtime_ns=-123456789)
@@ -1057,9 +1057,10 @@ def test_only_sync_attributes_on_real_ntfs3_keeps_the_inode_at_a_chmod(tmp_path,
 @pytest.mark.parametrize('osa', [True, False], ids=['osa', 'no_osa'])
 def test_a_move_into_a_new_folder_on_real_ntfs3_prints_what_is_linked(tmp_path, monkeypatch, osa):
 	# Prints, asserts only its premise (V1 is made): the state of the deferred entry "On a vault on ntfs3, the driver's own attributes make
-	# versions that change nothing" (docs/limitations.md), not a pin of it. Reasoned from the code, not run: the vault entry's own attributes
-	# ($LXUID, $LXGID, $LXMOD, $LXDEV, which ntfs3 lists) differ from the monitored file's, so same_file() never matches and n/a is copied, though
-	# the time compares equal at 100 ns; a fix in the round after 0.56.1 turns this step into an assertion that it is linked.
+	# versions that change nothing" (docs/limitations.md), not a pin of it. Run in the test VM, 2026-12-17: n/a copied, not linked, with Only
+	# Sync Attributes on and off; why, reasoned from the code: the vault entry's own attributes ($LXUID, $LXGID, $LXMOD, $LXDEV, which ntfs3
+	# lists) differ from the monitored file's, so same_file() never matches, though the time compares equal at 100 ns; a fix in the round after
+	# 0.56.1 turns this step into an assertion that it is linked.
 	# Test 6 on a real ntfs3 vault, Only Sync Attributes on and off: V0 of a (5,000 bytes, its mtime ending ...123456789), then mkdir n; mv a n/a,
 	# seen as a delete and a create (the watcher's events of a move into a folder made in the batch). Printed: whether V1's n/a is V0's a by
 	# inode, and the files copied or synced (the spy sees TreeWriter.copy() and file_meta() only, not a folder's)
@@ -1080,15 +1081,16 @@ def test_a_move_into_a_new_folder_on_real_ntfs3_prints_what_is_linked(tmp_path, 
 @pytest.mark.parametrize('recorded', [True, False], ids=['matched_time_recorded', 'matched_time_carried'])
 def test_a_full_comparison_after_a_batch_on_real_ntfs3_prints_its_rows(tmp_path, monkeypatch, recorded):
 	# Prints, asserts only its premise (the batch makes V1): the third state of the deferred entry "On a vault on ntfs3, the driver's own
-	# attributes make versions that change nothing" (docs/limitations.md), which is reasoned from the code and not run. A full comparison
+	# attributes make versions that change nothing" (docs/limitations.md), run in its two cases in the test VM, 2026-12-17. A full comparison
 	# compares the extended attributes of an entry whose ctime is at or after the recorded matched time less VERIFY_CTIME_MARGIN_SECONDS (0
 	# here, 10 s in the daemon), and ntfs3 lists attributes of its own that the monitored file lacks, so the comparison of such an entry
 	# commits a version of attribute rows. V-N1 has no batch between its full comparisons and so cannot show it. Two cases, both recorded, not
 	# asserted: [matched_time_recorded] the batch passes matched_since, the wall time after its write, as the backuper passes the read time of
 	# a batch that read all it watches: a's ctime is before the matched time, so the full comparison compares none of a's attributes
-	# (expected: no version; reasoned from compare_entry(), not run); [matched_time_carried] the batch passes none, as one that records none
-	# does (a path it could not read, a folder not watched, a paused inner mount; watched()'s default), so V0's matched time is carried over
-	# and a's ctime is after it (expected: a version of attribute rows for a, a sync with Only Sync Attributes; as the entry says, not run)
+	# (no version: run in the test VM, 2026-12-17); [matched_time_carried] the batch passes none, as one that records none does (a path it
+	# could not read, a folder not watched, a paused inner mount; watched()'s default), so V0's matched time is carried over and a's ctime is
+	# after it (a version of attribute rows for a, its one row an attrib of a: run in the test VM, 2026-12-17; a sync with Only Sync
+	# Attributes, as the entry says, reasoned)
 	# V0 of L1's shape, then one batch changing a (a modify, V1), then a full comparison at margin 0: the versions it made and their change
 	# list's rows are printed
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
@@ -1148,12 +1150,12 @@ def test_ntfs_3g_without_permissions_keeps_the_mounts_mode_and_owner_and_says_no
 def test_a_whole_job_restore_from_ntfs_3g_gives_the_roots_record(tmp_path, capsys, vault):
 	# FAILS: [ntfs-3g] 0.56 gives the top folder 0777 root:root, which ntfs-3g shows for the version folder, and the version folder's own times, exit
 	# 0, no line (round 0.56's VM run V-R2): 0.56 reads the record only where the version folder's listing names it, and ntfs-3g lists no trusted.*
-	# name, though a read by its name finds it. [ntfs-3g_permissions] the same with the version folder's own mode and owner, the daemon's (reasoned,
-	# not run). Not run here: the VM gate's (round 0.56.1, spec §4). The vault on an NTFS image mounted by ntfs-3g (t9_vault(): fuseblk, the
+	# name, though a read by its name finds it. [ntfs-3g_permissions] the same with the version folder's own mode and owner, the daemon's: 0755
+	# (measured on 0.56 in the test VM, 2026-12-17, against the root's 0750). Not run here: the VM gate's (round 0.56.1, spec §4). The vault on an NTFS image mounted by ntfs-3g (t9_vault(): fuseblk, the
 	# premise), off a pool; the monitored root, on the VM's own disk, at 0750 and 65534:65534 before V0: a whole-job restore of V0 gives the top
 	# folder that mode and owner and the record's mtime (the root's as V0 read it), exit 0, with no warning. The premise, printed (a T9 line)
 	# and asserted before the restore, as the test would pass on 0.56 without it: ntfs-3g's listing of V0's folder leaves the record out, and a
-	# getxattr by its name finds it ([ntfs-3g_permissions]: the same driver's, reasoned, so a failure there is a measurement)
+	# getxattr by its name finds it (measured on both cases in the test VM, 2026-12-17: the listing empty, the record found by its name)
 	with t9_vault(tmp_path, vault, 'r2') as job:
 		write_tree(job.monitor, {'a.txt': 'a'})
 		os.chown(job.monitor, NOBODY, NOBODY)
@@ -1249,7 +1251,7 @@ def test_route_a_on_real_ntfs3_stops_before_any_rename(tmp_path, capsys, monkeyp
 @pytest.mark.parametrize('name', ['CON', 'a.'])
 def test_a_held_name_above_the_renamed_folder_is_not_asked_on_real_ntfs3(tmp_path, capsys, monkeypatch, name):
 	# pin: the VM twin of tests/test_long_paths.py's test_a_held_name_above_the_renamed_folder_is_not_asked (round 0.56.1, Task 11's review, N4):
-	# it commits on 0.56 and on the branch (reasoned from the container's twin, not run), and measures its premise, which no run has measured:
+	# it commits on 0.56 and on the branch (run in the test VM, 2026-12-17, both names), and measures its premise (measured there: it holds):
 	# ntfs3 with windows_names takes a rename onto a name it accepts (q) inside a held reserved folder (p/<name>), as the stand-in models, which asks
 	# the path's last name alone (N1 measured the name that is made, V-Q86 a rename out of a held name). Where it does not, the fix of Task 11
 	# turns 8d5a20b's stop back into 0.56's loss one level down: V0 without p/<name>/q, its link left in staging, the attempt failing with the

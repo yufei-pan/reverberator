@@ -318,8 +318,11 @@ def list_rows(path):
 @pytest.mark.parametrize('filesystem', FILESYSTEMS)
 def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesystem):
 	# FAILS on the base (Task 4): where the remount left the list at its name, the retry over the lost database rolls the tree forward, V3's list
-	# a new file (not the private one's inode), where this expects the private list placed; on 0.56's write a checkpoint inside the write keeps
-	# part of a list at its name (reasoned: the write's design check's power-cut rows), which the placement would take. Spec 1, VM test 6
+	# a new file (not the private one's inode), where this expects the private list placed. Run in the test VM, 2026-12-17: on 0.56 it fails
+	# first at an AttributeError, rv.WHOLE_LIST_FOLDER_PREFIX, a name 0.56 lacks; with that name and CHANGE_LIST_TEMP_NAME added to a scratch
+	# copy of 0.56 it fails so on f2fs, ext4 and XFS, 1 of 4 kill points wrong (the commit's), the list at its name not placed. On 0.56's write
+	# a checkpoint inside the write keeps part of a list at its name (reasoned: the write's design check's power-cut rows; not seen in that
+	# run), which the placement would take. On the branch: 6 kill points, 0 wrong, on each of the three. Spec 1, VM test 6
 	# (Q105's write on the real filesystems; Task 19 step 18): batch 3 cut at each kill point from its change list's private folder's mkdir to
 	# its commit point (both found by what the step does, in an uncut run's trace), the filesystem checkpointed just before it (flush_at at the
 	# step before the kill's, as sweep()'s just_before: fsync is no kill point and the commit is, so at the commit's kill point the checkpoint

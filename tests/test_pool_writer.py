@@ -1688,9 +1688,10 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys
 @needs_mergerfs
 def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over():
 	# FAILS: 0.56 has no look after the hand-over's renames, so under func.rename=epmfs the tree's rename moves one disk's part of V0 and answers
-	# done, and the attempt goes on past the part kept at V0: it commits a split V0 (pytest.raises(JobFailure): DID NOT RAISE), or, where the
-	# skeleton's part sits on the disk that kept its part, the skeleton's rename is refused beside it (ENOTEMPTY, an OSError); reasoned from
-	# pool-P1's split, not run on 0.56. VM (10) of round 0.56.1's spec, section 9: a pool over two f2fs disks, create policy pfrd, V0's folder
+	# done, and the attempt goes on past the part kept at V0. Run on 0.56 in the test VM, 2026-12-17: it fails through unfold()'s JobFailure
+	# ("recording d0 in <V0> failed: [Errno 21] Is a directory", exchange_in()'s rename after epmfs left a part), which the ground truth's wrapper
+	# (checking_do_backup) then meets as an EIO read of V0, the OSError the test sees; not by the split V0 committed (DID NOT RAISE) or the
+	# skeleton's ENOTEMPTY this line reasoned from pool-P1's split before that run. VM (10) of round 0.56.1's spec, section 9: a pool over two f2fs disks, create policy pfrd, V0's folder
 	# with entries on both (read_only_shape()); func.rename=epmfs set at runtime right before the batch, where a hook right after the job
 	# vault's wait would set it (do_backup() runs no wait). The tree's rename moves the part of the disk with the most free space and leaves the
 	# other's at V0: the look fails the attempt with its text, nothing committed, the kept part listed at V0 through the pool, and V0 reading
@@ -1956,8 +1957,9 @@ def test_the_held_names_way_out(tmp_path, capsys, driver, kind, where, way):
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
 def test_after_the_held_names_way_out_a_whole_job_restore_of_v0_gives_the_roots_record(tmp_path, capsys, driver, kind):
 	# FAILS (the figures are V-R2's, measured on 0.56 in the VM on these steps, with the ext4 disk first for the way out and the restore, for a
-	# held file; the held folder's are reasoned from them, and this test's own run is Task 19's): 0.56 gives the top folder root:root 0755 (ntfs3)
-	# or 0777 (ntfs-3g) and the version folder's own times, exit 0, no line; the test fails on 0.56 at the mode, owner and times asserts. After
+	# held file; this test's own run on 0.56 in the test VM, 2026-12-17, measured the modes for a held file and a held folder alike): 0.56
+	# gives the top folder root:root 0755 (ntfs3) or 0777 (ntfs-3g) and the version folder's own times, exit 0, no line; the test fails on
+	# 0.56 at the mode, owner and times asserts. After
 	# the way out V0's part on the ext4 disk holds no record, the pool shows that part, and 0.56 reads the record only where the version
 	# folder's listing names it. Where the record is on each part is printed (an N1 line), before the premise's assert. Not run here: the VM
 	# gate's (round 0.56.1, spec §4). The monitored root at 0750 and 65534:65534 before V0,
