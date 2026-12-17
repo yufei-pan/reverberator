@@ -476,15 +476,19 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   back floored. Chief, 2026-12-17: once that run has filled the placeholder and the steps ran as written, one line to chief, who then
   reads the draft and takes that exact text to the user.
 - **Q115** (the round after 0.56.1, spec §12; for chief under (a) or (b), both fixes; (c) would be a known limitation of a wrong read,
-  the user's): while the daemon refuses every attempt with T-B (the vault database names a version whose folder does not show) or T-C
-  (a folder with no change list that neither record vouches for), `history` and `restore` say nothing and exit 0, on 0.56.1 as on
-  0.56: under T-B the versions before read short wherever they led into the missing folder; under T-C a committed version whose list is
-  lost is not shown, and a file only it holds reads "never backed up". The daemon's FAILED line names the state and its step. The final
-  review of 0.56.1 declined a warning and left it to this round. (a) Warn in both (recommended), each by a rule that reads what the
-  scan reads: one database read per command where nothing stands with no list, one readlink beside such a folder; nothing on the
-  daemon. (b) T-B only (its short read is certain; T-C's only where the folder is a committed version). (c) Neither: a known
-  limitation, one README line, revisit when such a refusal is met. Waits on it: §12 alone (built on (a), merged after the answer). It
-  narrows no word of the user's.
+  the user's). **Being revised: chief need not answer before the spec's next pass** (its re-read of 2026-12-17 found two more points
+  on its cost, below). While the daemon refuses every attempt with T-B (the vault database names a version whose folder does not
+  show) or T-C (a folder with no change list that neither record vouches for), `history` says nothing and exits 0, and a restore of a
+  path only that version holds says it was never backed up and exits 2, on 0.56.1 as on 0.56: under T-B the versions before read short
+  wherever they led into the missing folder; under T-C a committed version whose list is lost is not shown. The daemon's FAILED line
+  names the state and its step. The final review of 0.56.1 declined a warning and left it to this round. (a) Warn in both (recommended
+  by the spec), each by a rule that reads what the scan reads: every history and every restore then reads the vault database's
+  version key (round 0.56.1's Ruling G read it only beside a folder with no list, for its cost), folded into the one layout query each
+  command already makes, so no second open and no lock wait; beside a folder with no list, one readlink of `current_version` more.
+  (b) T-B's warning, and T-C's only where `current_version` names the folder. (c) Neither: a known limitation, one README line. The
+  re-read's two points: the layout query opens with no lock wait, so a lock or a hot journal at that moment leaves both warnings
+  silent with no line (the trade against Ruling G's 1-s wait); and T-B's rule is the same under (b), so (b) reads the key on every
+  command too. Waits on it: §12 alone, built after the answer. It narrows no word of the user's.
 - **Q116** (the round after 0.56.1, spec §1's Calls to confirm 4; for chief, a known limitation under the user's "Support pools
   with a limitation", 2026-11-04): under the user's "Finish, never undo" (Q113 (a), Q114 (a)), where two whole lists of a cut
   folder wait and both records say it was a cut, the scan rolls the tree forward and removes both, as 0.56.1 does (the main
