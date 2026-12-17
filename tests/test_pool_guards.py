@@ -836,9 +836,18 @@ def test_a_whole_job_restored_in_place_with_a_disk_out_of_the_list_is_held(job, 
 	b, problem = b_out_of_the_list(job, fake_pool, monkeypatch)
 	version = rv.list_versions(job.job_vault)[0]
 	try:
-		own = rv.load_root_meta(version.path).mode
+		record = os.getxattr(version.path, rv.ROOT_META_XATTR, follow_symlinks=False)
 	except OSError:
 		own = stat.S_IMODE(os.lstat(version.path).st_mode)
+	else:
+		own = rv.decode_root_meta(record).mode
+		# the release gate's red on 9a8071e (the code was right, the stand-in was not): FakePool has no union, so V0 is in the pool's view alone and
+		# its disks hold nothing, where a real pool shows only what some disk holds. A whole-job restore reads the record from the version folder's
+		# place on each mounted disk of the list, never through the pool's view (version_root_record(), round 0.56.1 spec 4; a fallback to the
+		# view after the disks' "no" is a second route no real pool needs), so disk a, the list's first, holds V0's part with its record
+		part = os.path.join(fake_pool.branch_path('a'), os.path.relpath(os.path.realpath(version.path), os.path.realpath(job.vault)))
+		os.makedirs(part)
+		os.setxattr(part, rv.ROOT_META_XATTR, record)
 	shutil.rmtree(job.monitor)
 	os.mkdir(job.monitor, 0o755)
 	root = job.monitor
