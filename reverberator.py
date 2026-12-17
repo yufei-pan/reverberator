@@ -12584,12 +12584,12 @@ def held_name_line(error:BaseException, job_vault:str) -> 'str | None':
 
 def unstoring_disk(mount_table:list, places:list, types:frozenset = NAMES_AS_UTF16) -> 'tuple | None':
 	'''
-	[Q60] The first disk of a mergerfs pool that cannot store a name whose bytes are not UTF-8: (its mount point, its filesystem type) of the
-	mount holding the first of places (pool_places() of the job vault, in the pool's order) whose type is one of types, NAMES_AS_UTF16 unless
-	given; None when none is. The mount holding a place is the deepest at or above it (mount_fingerprint()), so a disk mounted under a branch at
-	or above the job vault's place on it, which a write there reaches, counts, and one mounted beside it does not. mount_table is
-	parse_mount_table()'s. [Q102] With types BACKSLASH_AS_SLASH, the first whose type reads a backslash in a link's text back as a slash
-	(VaultNames.slashes: on a pool its disks' places, off one the job vault's own path, whose mount it names the same way).
+	[Q60] The first disk of a mergerfs pool that cannot store a name whose bytes are not UTF-8 or, with types BACKSLASH_AS_SLASH [Q102], the
+	first mount that reads a backslash in a link's text back as a slash, on a pool or off one (VaultNames.slashes: a pool's disks' places, or the
+	job vault's own path alone, whose mount it names the same way): (its mount point, its filesystem type) of the mount holding the first of
+	places (pool_places() of the job vault, in the pool's order) whose type is one of types, NAMES_AS_UTF16 unless given; None when none is. The
+	mount holding a place is the deepest at or above it (mount_fingerprint()), so a disk mounted under a branch at or above the job vault's
+	place on it, which a write there reaches, counts, and one mounted beside it does not. mount_table is parse_mount_table()'s.
 
 	Examples:
 		>>> table = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')), ('/mnt/disk1', (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs')),
