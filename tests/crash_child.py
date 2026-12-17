@@ -11,6 +11,7 @@ import errno
 import itertools
 import json
 import os
+import select
 import signal
 import sys
 import threading
@@ -33,6 +34,14 @@ MUTATING_EVENTS = {'os.rename': ('rename', 1), 'os.mkdir': ('mkdir', 0), 'os.sym
 # the argument naming the folder a path is relative to, for the events that take one (shutil.rmtree removes by it)
 DIR_FD_ARGUMENT = {'os.rename': 3, 'os.mkdir': 2, 'os.symlink': 2, 'os.link': 3, 'os.remove': 1, 'os.rmdir': 1, 'os.chmod': 2, 'os.chown': 3, 'os.utime': 3}
 WRITING_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+# the seconds from a crash child's fork to its answer where its caller gives in_child() this deadline (round 0.56.1 spec section 14, t19 P3):
+# twice 1.704 s, the slowest answer of tests/test_pool_cut.py's crash children (by retry; by direct 1.542 s), measured in the test VM on
+# c122ac6, 2026-12-17 (round 0.56.1's VM session, Task 19 step 13), the pool-cut module run whole and alone. Every kill_run and retry line of
+# the other modules, and the direct lines of tests/test_crash_harness.py and tests/test_crash_power_loss.py, were checked against it in one
+# 16-worker session of that VM: the slowest 0.915 s (tests/test_pool_writer.py by retry); the direct lines of tests/test_pool_writer.py
+# (0.284 s) and tests/test_tree_writer.py (0.013 s), recorded in that session, are under it too. tests/test_history_recheck.py's Lockstep
+# passes none: its child waits at every vault change for its reader, which bounds each wait itself (STEP_SECONDS there)
+CHILD_ANSWER_SECONDS = 3.408
 
 
 def kill_own_group() -> None:
@@ -158,7 +167,7 @@ def reset_module_state() -> None:
 	rv.BACKUP_SEMAPHORE = threading.Semaphore(2 * os.cpu_count())
 
 
-def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, points=None, kind='direct') -> Outcome:
+def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, points=None, kind='direct', deadline:float = None) -> Outcome:
 	'''
 	Run work(), which gives do_backup's committed answer, in a forked child that dies before its kill_at-th mutating call
 	under the job vault. fault, when given, is called in the child with the module, to patch what the run must meet;
@@ -166,9 +175,10 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	just before it dies, flush_at as KillPoints has it. points, when given, counts in place of a KillPoints made of those.
 	The seconds from the fork to the child's answer (the end of its pipe, as it ends or is killed) go in the session's record
 	(conftest.py's CHILD_SECONDS) with the test module that ran the child and its kind: 'kill_run' and 'retry' as those two
-	helpers pass it, 'direct' for a test's own call (test_pool_cut.py's sweep, test_history_recheck.py's Lockstep). The bound of that
-	read is twice the pool-cut module's slowest, and the figures of the kill_run and retry kinds are checked against it
-	(round 0.56.1 spec section 14, t19 P3).
+	helpers pass it, 'direct' for a test's own call (test_pool_cut.py's sweep, test_history_recheck.py's Lockstep).
+	deadline, when given (CHILD_ANSWER_SECONDS, twice the pool-cut module's slowest), bounds that read: a child with no answer by
+	then is killed with its process group and the call fails naming it, where a stuck child would stall the session for good,
+	silently (round 0.56.1 spec section 14, t19 P3). With none the read waits for the child however long it takes.
 	'''
 	# a real syncfs would flush the live filesystem under /tmp: only isolated_runtime()'s fixture makes a fork safe
 	assert rv.sync_vault_filesystems is not REAL_SYNC_VAULT_FILESYSTEMS, 'a kill run outside isolated_runtime()'
@@ -206,11 +216,15 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			os._exit(0)
 	os.close(writer)
 	with os.fdopen(reader, 'rb') as f:
-		written = f.read()
-	note_child_seconds(time.monotonic() - started, kind)
+		answered = deadline is None or select.select([f], [], [], deadline)[0] != []
+		written = f.read() if answered else b''
+	if answered:
+		note_child_seconds(time.monotonic() - started, kind)
+	else:
+		os.killpg(pid, signal.SIGKILL)
 	_, status = os.waitpid(pid, 0)
 	# until the group is gone: its cp or rm could still be writing into the vault
-	deadline = time.monotonic() + 30
+	gone_by = time.monotonic() + 30
 	while True:
 		try:
 			os.killpg(pid, 0)
@@ -218,8 +232,11 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			break
 		except PermissionError:
 			break
-		assert time.monotonic() < deadline, f'the process group of the crash child {pid} is still there'
+		assert time.monotonic() < gone_by, f'the process group of the crash child {pid} is still there'
 		time.sleep(0.001)
+	# before the branch below, which would take the deadline's SIGKILL for a kill point reached, and a sweep would pass with its child stuck
+	if not answered:
+		raise AssertionError(f'the crash child {pid} ({kind}, {getattr(work, "__qualname__", work)}) gave no answer within {deadline} s: killed with its process group')
 	if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL:
 		return Outcome(True, None, None, {}, None)
 	if not written:
@@ -239,9 +256,10 @@ def kill_run(job, kill_at=None, fault=None, options=None, before_kill=None, flus
 	def work():
 		entries, touched = batch3_of(job)
 		return run_do_backup(job, entries, options, touched=touched, matched_since=time.time_ns())
-	return in_child(job, kill_at, work, fault, before_kill, flush_at, kind='kill_run')
+	return in_child(job, kill_at, work, fault, before_kill, flush_at, kind='kill_run', deadline=CHILD_ANSWER_SECONDS)
 
 
 def retry(job, kill_at=None, fault=None, options=None, points=None) -> Outcome:
 	'''What the daemon's restart runs: the scan, then a full comparison and a backup of what differs. points, when given, counts in place of a KillPoints, as in_child() has it.'''
-	return in_child(job, kill_at, lambda: run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns()), fault, points=points, kind='retry')
+	return in_child(job, kill_at, lambda: run_do_backup(job, OrderedDict(), options, matched_since=time.time_ns()), fault, points=points, kind='retry',
+		deadline=CHILD_ANSWER_SECONDS)

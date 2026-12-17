@@ -16,7 +16,7 @@ import pytest
 
 import reverberator as rv
 from tests import vault_oracle
-from tests.crash_child import in_child
+from tests.crash_child import CHILD_ANSWER_SECONDS, in_child
 from tests.harness import copy_now, link_text_limit
 from tests.scratch_images import SCRATCH, f2fs_mount, needs_f2fs
 from tests.vault_oracle import landing, read_view, snapshot_tree
@@ -250,7 +250,7 @@ def test_hand_over_leaves_no_moment_without_the_tree(tmp_path):
 	def attempt(kill_at, number):
 		job_vault, newest = a_vault(str(tmp_path / str(number)), {'x': 'the contents', 'y': 'y', 'd/z': 'z'})
 		job = SimpleNamespace(job_vault=job_vault)
-		outcome = in_child(job, kill_at, lambda: rv.hand_over(job_vault, newest, os.path.join(job_vault, V2)) is not None)
+		outcome = in_child(job, kill_at, lambda: rv.hand_over(job_vault, newest, os.path.join(job_vault, V2)) is not None, deadline=CHILD_ANSWER_SECONDS)
 		assert outcome.error is None
 		with open(os.path.join(newest, 'x')) as f:
 			assert f.read() == 'the contents', kill_at

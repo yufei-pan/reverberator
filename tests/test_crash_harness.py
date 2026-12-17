@@ -30,7 +30,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, backup_events, batch3_of, build_base, expected_of, OPTIONS, prepare, put_text, raw_events, restore, restore_monitor, UNREADABLE
-from tests.crash_child import failing_copy_command, in_child, kill_run, retry, run_do_backup
+from tests.crash_child import CHILD_ANSWER_SECONDS, failing_copy_command, in_child, kill_run, retry, run_do_backup
 from tests.harness import create_job
 from tests.vault_oracle import check_vault, compared, entry_view, forward_text, read_view, rows_match_vault, sizes_by_newest_holder, snapshot_tree, version_number
 
@@ -246,7 +246,7 @@ def test_free_file_meta_loosens_the_newest_listed_version_while_a_tree_is_cut(tm
 	for point in range(1, 100):
 		shutil.rmtree(job.vault)
 		subprocess.run(['cp', '-a', template, job.vault], check=True)
-		if not in_child(job, point, work).killed:
+		if not in_child(job, point, work, deadline=CHILD_ANSWER_SECONDS).killed:
 			break
 		if rv.get_vault_info(job.job_vault).tree is None:
 			continue
@@ -966,7 +966,7 @@ def test_a_cut_batch_is_rolled_forward_by_the_next_starts_comparison(tmp_path, s
 		canonical_monitor(job.monitor)
 		change(job.monitor)
 		raw = raw_events(job.monitor, events)
-		cut = in_child(job, point, work)
+		cut = in_child(job, point, work, deadline=CHILD_ANSWER_SECONDS)
 		if cut.error is not None:
 			wrong.append((point, cut))
 			continue
@@ -976,7 +976,7 @@ def test_a_cut_batch_is_rolled_forward_by_the_next_starts_comparison(tmp_path, s
 		if info.tree is None:
 			continue
 		after(job.monitor)
-		again = in_child(job, None, lambda: run_do_backup(job, OrderedDict(), matched_since=time.time_ns()))
+		again = in_child(job, None, lambda: run_do_backup(job, OrderedDict(), matched_since=time.time_ns()), deadline=CHILD_ANSWER_SECONDS)
 		rolled += 1
 		if again.error is not None or again.committed is not True:
 			wrong.append((point, again))
@@ -1279,7 +1279,7 @@ def test_a_cut_at_each_step_of_the_growth_scans_leave_out_rolls_forward(tmp_path
 	def restore_vault():
 		shutil.rmtree(job.vault)
 		subprocess.run(['cp', '-a', template, job.vault], check=True)
-	uncut = in_child(job, None, work)
+	uncut = in_child(job, None, work, deadline=CHILD_ANSWER_SECONDS)
 	assert uncut.error is None and uncut.committed is True, uncut
 	assert check_vault(job.job_vault, expected, set()) == []
 	total = uncut.steps
@@ -1288,7 +1288,7 @@ def test_a_cut_at_each_step_of_the_growth_scans_leave_out_rolls_forward(tmp_path
 	points = kill_points(total)
 	for point in points:
 		restore_vault()
-		cut = in_child(job, point, work)
+		cut = in_child(job, point, work, deadline=CHILD_ANSWER_SECONDS)
 		if cut.error is not None or (point <= total and not cut.killed):
 			wrong.append((point, 'the cut run', cut))
 			continue
@@ -1353,7 +1353,7 @@ def test_a_cut_at_each_step_of_a_longer_renames_leave_out_rolls_forward(tmp_path
 	def restore_vault():
 		shutil.rmtree(job.vault)
 		subprocess.run(['cp', '-a', template, job.vault], check=True)
-	uncut = in_child(job, None, work)
+	uncut = in_child(job, None, work, deadline=CHILD_ANSWER_SECONDS)
 	assert uncut.error is None and uncut.committed is True, uncut
 	assert check_vault(job.job_vault, expected, set()) == []
 	total = uncut.steps
@@ -1362,7 +1362,7 @@ def test_a_cut_at_each_step_of_a_longer_renames_leave_out_rolls_forward(tmp_path
 	points = kill_points(total)
 	for point in points:
 		restore_vault()
-		cut = in_child(job, point, work)
+		cut = in_child(job, point, work, deadline=CHILD_ANSWER_SECONDS)
 		if cut.error is not None or (point <= total and not cut.killed):
 			wrong.append((point, 'the cut run', cut))
 			continue

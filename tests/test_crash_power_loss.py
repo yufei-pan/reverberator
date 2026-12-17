@@ -27,7 +27,7 @@ import reverberator as rv
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests import scratch_images, version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, batch3_of, build_base, prepare, raw_events, restore
-from tests.crash_child import in_child, kill_own_group, kill_run, KillPoints, retry, run_do_backup
+from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kill_own_group, kill_run, KillPoints, retry, run_do_backup
 from tests.harness import committed_versions, create_job
 from tests.scratch_images import flush_scratch, LoopImage, needs_ext4, needs_f2fs, needs_xfs, NotOurLoopImage, our_mount_point, SCRATCH, shut_down_scratch
 from tests.test_crash_harness import kill_points, lose_the_manifest
@@ -347,7 +347,7 @@ def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesyst
 			finally:
 				with open(trace, 'w') as f:
 					json.dump(points.trace, f)
-		uncut = in_child(job, None, traced, fault=flushing_for_real, points=points)
+		uncut = in_child(job, None, traced, fault=flushing_for_real, points=points, deadline=CHILD_ANSWER_SECONDS)
 		assert uncut.error is None and uncut.committed is True, uncut
 		with open(trace) as f:
 			steps = json.load(f)
@@ -554,7 +554,7 @@ def test_a_committed_copy_survives_a_power_cut():
 		flush_scratch(root)
 		def batch():
 			return run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
-		cut = in_child(job, None, batch, flushing_for_real)
+		cut = in_child(job, None, batch, flushing_for_real, deadline=CHILD_ANSWER_SECONDS)
 		assert cut.error is None and cut.committed is True, cut
 		shut_down_scratch(image.mount_point)
 		image.remount()
@@ -596,12 +596,12 @@ def test_a_cut_after_the_change_list_is_written_keeps_every_copy_right():
 		raw = raw_events(job.monitor, [(False, 'create', rel, None)])
 		def batch(raw):
 			return lambda: run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
-		first = in_child(job, None, batch(raw), flushing_for_real)
+		first = in_child(job, None, batch(raw), flushing_for_real, deadline=CHILD_ANSWER_SECONDS)
 		assert first.committed is True, first
 		os.chmod(path, 0o640)
 		raw = raw_events(job.monitor, [(False, 'attrib', rel, None)])
 		flush_scratch(root)
-		cut = in_child(job, None, batch(raw), power_goes_after_the_list(image.mount_point))
+		cut = in_child(job, None, batch(raw), power_goes_after_the_list(image.mount_point), deadline=CHILD_ANSWER_SECONDS)
 		assert cut.killed, cut
 		image.remount()
 		again = retry(job, fault=flushing_for_real, options=options)
@@ -652,12 +652,12 @@ def test_a_power_cut_after_a_checkpoint_before_the_commit_flush_copies_an_attrib
 		raw = raw_events(job.monitor, [(False, 'create', rel, None)])
 		def batch(raw):
 			return lambda: run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
-		first = in_child(job, None, batch(raw), flushing_for_real)
+		first = in_child(job, None, batch(raw), flushing_for_real, deadline=CHILD_ANSWER_SECONDS)
 		assert first.committed is True, first
 		os.chmod(path, 0o640)
 		raw = raw_events(job.monitor, [(False, 'attrib', rel, None)])
 		flush_scratch(root)
-		cut = in_child(job, None, batch(raw), power_goes_before_the_flush(job.job_vault, image.mount_point, rel))
+		cut = in_child(job, None, batch(raw), power_goes_before_the_flush(job.job_vault, image.mount_point, rel), deadline=CHILD_ANSWER_SECONDS)
 		assert cut.killed, cut
 		image.remount()
 		again = retry(job, fault=flushing_for_real, options=options)
@@ -703,12 +703,12 @@ def test_a_power_cut_before_the_flush_under_a_paused_mount_keeps_version_ns_byte
 		raw = raw_events(job.monitor, [(True, 'create', 'disk', None), (False, 'create', rel, None)])
 		def batch(raw):
 			return lambda: run_do_backup(job, rv.change_events_to_backup_entries(deque(raw), job.monitor), options, touched=rv.touched_scopes(raw, job.monitor), matched_since=time.time_ns())
-		first = in_child(job, None, batch(raw), flushing_for_real)
+		first = in_child(job, None, batch(raw), flushing_for_real, deadline=CHILD_ANSWER_SECONDS)
 		assert first.committed is True, first
 		os.chmod(path, 0o640)
 		raw = raw_events(job.monitor, [(False, 'attrib', rel, None)])
 		flush_scratch(root)
-		cut = in_child(job, None, batch(raw), power_goes_before_the_flush(job.job_vault, image.mount_point, rel))
+		cut = in_child(job, None, batch(raw), power_goes_before_the_flush(job.job_vault, image.mount_point, rel), deadline=CHILD_ANSWER_SECONDS)
 		assert cut.killed, cut
 		image.remount()
 		# the inner disk is not mounted when the daemon comes back: its folder is the empty one it leaves

@@ -6,6 +6,8 @@ import errno
 import os
 import shutil
 import stat
+import subprocess
+import threading
 import time
 from collections import deque, OrderedDict
 import pytest
@@ -13,7 +15,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import (BAD_NAME, NEWLINE_NAME, OPTIONS, UNREADABLE, apply_batch3, backup_events, batch3_of, build_base, expected_of, put_text, raw_events)
-from tests.crash_child import failing_copy_command
+from tests.crash_child import failing_copy_command, in_child
 from tests.harness import a_mode_other_than, create_job, event_entry, long_rel, put_long, run_backup
 from tests.test_r_scan import hand_made_054, not_on_r
 from tests.vault_oracle import check_vault, forward_text, linked_place, read_view, snapshot_tree, version_number
@@ -1062,3 +1064,31 @@ def test_a_record_made_by_a_copy_in_a_move_is_flushed(r_job, commit_steps, no_ha
 	# commit flush's
 	backup_events(r_job, item(r_job.monitor), **KEPT)
 	assert commit_steps == ['flush', 'list', 'commit']
+
+
+# --- the crash child's answer, read with a deadline (round 0.56.1 spec section 14, t19 P3)
+
+def test_a_child_that_never_answers_is_killed_and_named_within_its_deadline(r_job, tmp_path):
+	# FAILS: on 0.56 in_child() takes no deadline (TypeError), and called without one it would wait on such a child for good
+	started = str(tmp_path / 'started')
+	def work():
+		# a stand-in child that never answers, with a process of its own in its group, as a batch's cp is
+		sleeper = subprocess.Popen(['sleep', '3600'])
+		with open(started, 'w') as f:
+			f.write(f'{os.getpid()} {os.getpgid(sleeper.pid)}')
+		threading.Event().wait()
+	begun = time.monotonic()
+	# 2 s: long past the stand-in's start (its fork, its sleep and its file take milliseconds), and short for a unit test
+	with pytest.raises(AssertionError) as failed:
+		in_child(r_job, None, work, deadline=2)
+	took = time.monotonic() - begun
+	# the stand-in was reached, and the call names its child
+	with open(started) as f:
+		child, group = map(int, f.read().split())
+	assert f'the crash child {child} (direct, ' in str(failed.value), failed.value
+	# it waited out its deadline and no longer than twice it: the kill and its group's end take milliseconds, the rest is a busy host's margin
+	assert 2 <= took < 4, took
+	# the child and every process of its group are gone, the sleep among them (it was in the group)
+	assert group == child, (group, child)
+	with pytest.raises(ProcessLookupError):
+		os.killpg(child, 0)

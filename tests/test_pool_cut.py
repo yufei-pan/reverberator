@@ -39,7 +39,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
-from tests.crash_child import in_child, kill_own_group, KillPoints, MUTATING_EVENTS, retry, run_do_backup
+from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kill_own_group, KillPoints, MUTATING_EVENTS, retry, run_do_backup
 from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_until, write_rule
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
@@ -939,7 +939,7 @@ class Shape:
 			with open(os.path.join(work, 'read.json'), 'w') as f:
 				json.dump(lines, f, ensure_ascii=True)
 			return True
-		outcome = in_child(job, None, read)
+		outcome = in_child(job, None, read, deadline=CHILD_ANSWER_SECONDS)
 		if outcome.error is not None:
 			return [f'the read through the commands: {outcome.error}']
 		with open(os.path.join(work, 'read.json')) as f:
@@ -1069,7 +1069,7 @@ def run_uncut(shape: Shape, work: str, cut_fault=None) -> tuple:
 			real_flushes(points)(module)
 			if cut_fault is not None:
 				cut_fault(module)
-		outcome = in_child(job, None, batch, fault, points=points)
+		outcome = in_child(job, None, batch, fault, points=points, deadline=CHILD_ANSWER_SECONDS)
 		assert outcome.error is None and outcome.committed is True, outcome.error
 		assert pool.broken() == [], pool.broken()[:4]
 		held = sum(os.stat(image.image).st_blocks * 512 for image in pool.images)
@@ -1125,7 +1125,7 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 			real_flushes(points)(module)
 			if cut_fault is not None:
 				cut_fault(module)
-		cut = in_child(job, None, lambda: shape.work(job, points), fault, points=points)
+		cut = in_child(job, None, lambda: shape.work(job, points), fault, points=points, deadline=CHILD_ANSWER_SECONDS)
 		if not cut.killed:
 			lines.append(f'the cut run: {cut.error or "it was not cut"}')
 		pool.power_back()
@@ -1602,7 +1602,7 @@ def a_start_losing_a_disk(shape: Shape, work: str, kill: int, when: str) -> dict
 		lost = os.path.join(work, 'lost')
 		os.makedirs(away, exist_ok=True)
 		points = CutPoints(job.job_vault, pool, kill, {kill: pool.branches})
-		cut = in_child(job, None, lambda: shape.work(job, points), real_flushes(points), points=points)
+		cut = in_child(job, None, lambda: shape.work(job, points), real_flushes(points), points=points, deadline=CHILD_ANSWER_SECONDS)
 		found['cut'] = cut.killed
 		pool.power_back()
 		def lose():
@@ -1624,7 +1624,7 @@ def a_start_losing_a_disk(shape: Shape, work: str, kill: int, when: str) -> dict
 			rv.get_vault_info(job.job_vault)
 			return True
 		try:
-			scan = in_child(job, None, start, fault, points=CutPoints(job.job_vault, pool))
+			scan = in_child(job, None, start, fault, points=CutPoints(job.job_vault, pool), deadline=CHILD_ANSWER_SECONDS)
 		finally:
 			if os.path.ismount(away):
 				subprocess.run(['mount', '--move', away, gone], check=True)

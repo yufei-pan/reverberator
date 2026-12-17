@@ -26,7 +26,7 @@ import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_batches import after_retries, backup_events, batch3_of, OPTIONS, past_inline, prepare, put_text, restore
-from tests.crash_child import in_child, kill_run, KillPoints, retry, run_do_backup
+from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kill_run, KillPoints, retry, run_do_backup
 from tests.harness import committed_versions, create_job, event_entry, recording_renames, renames_noted, run_backup, seed_monitor, skeleton_on_the_disks, wait_for_committed_count, wait_until, write_fstab, write_rule
 from tests.scratch_images import LoopImage, missing, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
@@ -183,7 +183,7 @@ def test_a_roll_forward_finds_out_at_its_first_exchange(plain_vault, tmp_path):
 	def batch():
 		entries, touched = batch3_of(job)
 		return run_do_backup(job, entries, plain_vault.options, touched=touched, matched_since=time.time_ns())
-	uncut = in_child(job, None, batch, points=StepKinds(job.job_vault, kinds))
+	uncut = in_child(job, None, batch, points=StepKinds(job.job_vault, kinds), deadline=CHILD_ANSWER_SECONDS)
 	assert uncut.error is None and uncut.committed is True, uncut.error
 	with open(kinds) as f:
 		exchange = min(int(number) for number, kind in map(str.split, f) if kind == 'exchange')
