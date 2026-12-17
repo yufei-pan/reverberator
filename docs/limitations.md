@@ -770,16 +770,26 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   placed), with `no change list: ...`, whose way out is to move the version folders out of the job vault, keeping them, and
   to restart reverberator if it has been running since it last listed them, and the start then backs up a new V0 (run on a
   stand-in pool).
+  From round 0.56.1, on a pool or off one, where `current_version` names that refused folder and the one list of it in a private
+  folder is in a folder a release before 0.56.1 left (`.reverberator-change-list-`, with no `w-`), the line's step moves that list
+  to its name, which keeps a whole list in the likelier state (a commit cut between its link's swap and its list's placement, the
+  database then lost, the upgrade before 0.56's next scan); but where 0.56 rolled that folder forward over the lost database (it
+  rolls a cut tree forward whatever the link names) and was cut inside that list's write (a kill or a power loss), then the
+  upgrade, that list is part of one, and the person who moves it as the line says gets that version with part of its rows, the
+  last possibly cut, with no line: the link tells that a commit of the folder passed its commit point, not that this list is that
+  commit's, and telling part of a list from a whole one needs a check of its contents (reasoned from 0.56's code, not run).
 - **Why:** a fix would need staged links that carry their path, a new format for a layout no vault here uses. Over a lost
   database on a pool the start cannot tell what the cut backup made from an entry of a version whose record is on
   another disk (the split above), so it removes neither, and a copy it keeps is copied again only when its source reads.
-- **Revisit when:** a vault goes back on a pool.
+- **Revisit when:** a vault goes back on a pool; for the partial list of a release before 0.56.1, such a list met.
 - **Approved:** 2026-11-06, "Accept (Recommended)"; widened to the cut copy kept over a lost database on a pool:
   chief's decision, 2026-11-15, on the user's words "Support pools with a limitation" (2026-11-04). The off-pool sentence
   corrected to round 0.56.1's code (off a pool the start goes on over a lost database only where `current_version` names the version
   before the cut tree; the placement clause: Q105 (a), chief's decision, 2026-12-15): chief's decision, 2026-12-15 (spec Call 13),
   reversed by "show me the three corrected limitation entries before they merge". The pool clause (from round 0.56.1 as off a pool), the link read on each disk: chief's decision, 2026-12-15 (Q106 (a);
   its condition, VM test 1, held in the test VM on 2026-12-16), reversed by "do not read current_version on a pool".
+  The partial list of a release before 0.56.1 where `current_version` names its folder: chief's decision, 2026-12-16 (Q108 (a)),
+  reversed by "name an older release's private list in T-C only with a warning that it may be partial".
 
 ### A monitored tree on a pool: a clone's folder time comes with no event
 
