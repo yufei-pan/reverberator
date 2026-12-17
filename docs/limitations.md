@@ -876,7 +876,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
     run; the failure's own text names the entry). While the vault may be incomplete (a disk of its pool missing, failed or
     out of its list), a folder restore with any of these failures keeps its marker and a private target instead, whatever
-    it failed, and offers a run again (README line 129). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
+    it failed, and offers a run again (README line 130). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
     user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
     stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
     below, not a restore onto them).
@@ -1078,6 +1078,20 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     name the vault takes, while the option is on, records the target and keeps the source, its delete refused as above, so
     the newest version holds both names until a backup made with the option off records the source's delete (reasoned
     from the code, not run), as the delete of a held name stays in it until the option is off. Chief's decision, 2026-12-15 (Q86).
+  - On a vault the mount table types ntfs3, whatever its options, and on a mergerfs pool with an ntfs3 disk at the job vault's
+    place (by the disks' types, with nothing written), a name holding a backslash, which Linux allows, is left out too, a folder
+    with all under it, once every other rule above let it through (off a pool after the class rule, so with `windows_names` a
+    backslash, of the reserved-character class, gets the cannot-store line above, `(Invalid argument)`; no class is asked on a
+    pool, whose ntfs3 disk gives this line whatever its options), with `reverberator job <name> NOT BACKED UP: <path>: a name in
+    its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links[, on the pool's
+    disk <disk>]; the vault keeps what it holds of it, and this version adds nothing of it; renamed without a backslash, or on a
+    vault whose filesystem keeps it, it is backed up at its next change or the next full comparison`. Why: ntfs3 stores such a
+    name, but reads a backslash in the vault's own links to it (the hand-over's forward link, an unfold's, the scan's put-backs)
+    back as a slash (round 0.56's VM red R1, 3 of 3; with and without the option, V-R1, 2026-12-15), so a version holding it
+    would not read as it was backed up once handed over; the line has its own end, as the name can be stored. ntfs-3g keeps the
+    text, so a fuseblk vault backs such a name up; 0.56 and before backed it up on ntfs3 too. One a version already holds is "On
+    an ntfs3 vault, or a pool with an ntfs3 disk at its place, a name holding a backslash that a version already holds keeps its
+    last copy, and the versions before read it slashed".
   - A restore onto a target that cannot store a name (NTFS, for a name whose bytes are not UTF-8) is in "A symlink the vault
     can't hold is left out".
 - **Why:** a version holds an entry by its own name, browsable with plain tools, so a name the vault's filesystem refuses
@@ -1093,7 +1107,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   most, and one search of each path for the four (about 1 µs for a path of 56 bytes, measured in a container in round
   0.56's build).
 - **Revisit when:** a NOT BACKED UP alert names a name that a monitored tree holds and its vault cannot, or a job's attempt
-  fails at such a name (Q65's cases above).
+  fails at such a name (Q65's cases above), or ntfs3 keeps a link's backslash.
 - **Approved:** Widened to an entry with a name longer than the limit the vault's filesystem reports, a folder with all
   under it, as the deferred entry "A name longer than the vault's filesystem takes is not left out" planned for the round
   after 0.55.7 under the user's pick of 2026-11-09 ("Accept: leave it out, warn (Recommended)") for an entry the vault
@@ -1104,7 +1118,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a)). A name the vault's filesystem
   cannot store left out with its NOT BACKED UP line, the job going on: the user's answer, 2026-12-08 (through chief, a
   dialog pick), "Leave it out, warn (Recommended)" (Q60 (a)), whose text read "such a name is left out with its NOT BACKED
-  UP line (the vault's filesystem cannot store the name) and the job goes on".
+  UP line (the vault's filesystem cannot store the name) and the job goes on"; widened: the user's answer, 2026-12-15 (Q102 (a),
+  "Leave them out, with the line (Recommended)"), whose text was "On an ntfs3 vault every new name holding a backslash is left
+  out with its NOT BACKED UP line (for a folder, everything below it). 0.56 backed these up. A version then always reads as it
+  was backed up."; it narrows their pick of 2026-11-09 and Q60 (a), said of a name the vault cannot hold or store, to cover
+  names the vault's own links misread, which the vault can store (the question said so).
   Q65's three cases, a name of a class NTFS refuses with windows_names whose write fails the attempt where the class rule
   does not reach: chief's decision, 2026-12-09 (Q65 (a)), reversed by "read ntfs3's windows_names option on a pool".
   The state of a held reserved name's move to a name the vault takes, with the option on, keeping both names in the newest
@@ -1379,7 +1397,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   holds both names until a backup with the option off records the source's delete (chief's decision, 2026-12-15 (Q86 (2)); reasoned from the code, not run; Q65's
   case (iii) keeps a held name's delete in the newest version the same way, but names no move to a name the vault takes:
   chief's decision, 2026-12-15 (Q86 (2))), and a move to another such name recorded with the option off gives the newest version the
-  new name, held again (Q65's case (iii) in "A name the vault's filesystem can't hold is left out").
+  new name, held again (Q65's case (iii) in "A name the vault's filesystem can't hold is left out"). On an ntfs3 vault, or a
+  pool with an ntfs3 disk at its place, a held name holding a backslash moved to another such name is the same case: "On an
+  ntfs3 vault, or a pool with an ntfs3 disk at its place, a name holding a backslash that a version already holds keeps its
+  last copy, and the versions before read it slashed" gives it.
 - **Why:** C-ah took the held name out of the name rule for a delete and a move's source, and left the target to the rules
   as for any new name, so `renamed_in_place()` still takes a refused target out of the rename (the check's pass 1 counts
   such a move a change at its tracked source, looking at no target). A rename in the version works on the disk that holds
@@ -2502,18 +2523,50 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### On an ntfs3 vault a backslash in a link's text reads back as a slash
 
 - **Kind:** deferred.
-- **What the operator sees:** on a vault whose disk is ntfs3 and mounted without `windows_names` (with it, a name holding a
-  backslash is refused and the entry left out, above), a symlink whose text holds a backslash reads back with a slash in its
-  place: V0's link `a\b` read back as `../V1--.../a/b` (3 of 3 runs in the test VM, 2026-12-14; ntfs-3g keeps it). A restore
-  gives a wrong link, and in the versions before, an entry whose name holds a backslash, reached by a link of the vault's
-  whose text holds it, reads as a link to another path. Round 0.55.9 does the same.
-- **Why:** the fix shape is on the vault's type: on an ntfs3-typed vault (and an ntfs3 disk in a pool, judged by its type) a
-  backslash in a symlink's text, or in a name a forward link would hold, counts as a text the vault cannot store, decided by
-  one probe a batch (a link `a\b` made in staging and read back), and such entries are left out with the NOT BACKED UP line, as
-  Q60's are. It is planned for the round after 0.56, in one group with the fix of a full comparison on an NTFS vault (round
+- **What the operator sees:** on a vault whose disk is ntfs3, with or without `windows_names` (V-R1, 2026-12-15: the option
+  judges names, not a link's text), a symlink whose text holds a backslash reads back with a slash in its place: V0's link
+  `a\b` read back as `../V1--.../a/b` (3 of 3 runs in the test VM, 2026-12-14; ntfs-3g keeps it). A restore gives a wrong
+  link. Round 0.55.9 does the same. A name holding a backslash, which the vault's own links misread the same way, is left out
+  since round 0.56.1 ("A name the vault's filesystem can't hold is left out"), and one a version already holds is the next
+  entry's.
+- **Why:** the fix shape, for a symlink's own text: such a link's copy is read back, and one whose text the vault gave back
+  otherwise is left out with the NOT BACKED UP line, as Q60's are (round 0.56.1's spec §3; its name half, the name rule by the
+  vault's type with no probe, is built). It is planned for the round after 0.56, in one group with the fix of a full comparison on an NTFS vault (round
   0.56.1's spec §2, built: "On a vault on NTFS, a change inside one 100-ns unit is not found") and a whole-job restore's read of
   the top folder's record by its name (spec §4, built) (the final review's R1).
 - **Revisit when:** the round after 0.56 starts, or a vault goes on ntfs3 before.
+
+### On an ntfs3 vault, or a pool with an ntfs3 disk at its place, a name holding a backslash that a version already holds keeps its last copy, and the versions before read it slashed
+
+- **Kind:** known limitation.
+- **What the operator sees:** on a vault the mount table types ntfs3, or a mergerfs pool with an ntfs3 disk at the job vault's
+  place, mounted without `windows_names`, a name holding a backslash that a version already holds (backed up by 0.56 or before,
+  or while the vault's disk was of another type) is kept as it is: its changes are left out with the line `NOT BACKED UP:
+  <path>: a name in its path holds a backslash, ...` ("A name the vault's filesystem can't hold is left out") at each backup
+  that meets them, and the job goes on (0.56 backed them up). Its delete is backed up, and so is its rename to a name with no
+  backslash, or its folder's: the newest version then holds it under that name, or not at all. The vault's own links to it
+  still read back slashed (the hand-over's forward link, an unfold's), so every version before the newest reads that entry as
+  the slashed path: a dangling link, or another entry there (round 0.56's VM red R1, 3 of 3, for the link; the held name's
+  change, delete and rename run in the container, with a stand-in that reads a link's backslash back as a slash; not run in
+  the test VM). The step: rename or remove such names in the monitored tree (README line 76). Such a name moved to another
+  name holding a backslash, or renamed inside a held folder whose name holds one (`mv 'd\e/x' 'd\e/y'`), is in the newest
+  version under neither name: the source's removal is backed up and the target left out with its line, as "A held name moved
+  to a name the rules refuse is in the newest version under neither name" says of a pool (a file moved so run in the container
+  with that stand-in; a rename inside such a folder reasoned from the code, not run); rename it, or that folder, to a name with
+  no backslash to keep it. With `windows_names`, off a pool, such a name is the held reserved name of "A name the vault's
+  filesystem can't hold is left out" (Q65 (iii), Q86), whose way out is README line 64's (a backup with the option off), so
+  the job going on holds without the option.
+- **Why:** a stop protects nothing here: ntfs3 reads a link's backslash back as a slash whatever its options (probed, V-R1), so
+  no option turned off for one start is a way out. Q66 (c)'s hard link at each hand-over would keep a file right in the version
+  before, but it is a second path, for files alone (one link per such file per hand-over, not measured), while a folder stays
+  wrong under every option; one rule and a README line saying to rename or remove such names is the simpler route.
+- **Revisit when:** a vault on ntfs3 holds such names.
+- **Approved:** the user's answer, 2026-12-15 (Q98 (a), "The job goes on (Recommended)"), whose text was "A known limitation:
+  the name's changes are left out with the line; the README says to rename or remove such names."; it goes against their Q66
+  (d) pick of 2026-12-09 ("A plain line and the stop") for these names, as the question said. Such a name moved to another
+  name holding a backslash, or renamed inside a held folder whose name holds one, in the newest version under neither name:
+  chief's decision, 2026-12-15 (Q98 (a) read with Q102 (a)), reversed by "keep a held backslash name's source when its move's
+  target is left out".
 
 ### A prune cut after its rename leaves the oldest version short, with no warning, until the next attempt prunes it
 
@@ -2559,7 +2612,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     renames, its link there moved to staging first. A kill or power cut between them, then the name refused before the next
     start (windows_names turned on, say): each start's scan puts the link back, the vault refuses it, and every attempt fails
     with that entry's line. The version before reads without that folder meanwhile, and history and restore warn of the cut
-    (README line 134). That entry's way out (off a pool, the vault mounted without the option for one start) puts the link back
+    (README line 135). That entry's way out (off a pool, the vault mounted without the option for one start) puts the link back
     and the attempt commits (run off a pool in the container with a stand-in for ntfs3, on this round's code; on ntfs3 in the
     test VM the design's probe V-Q86 ran it on 0.56's code, and no VM test of this round's code runs it).
   - Route A on a pool: a cut attempt that left the held name's parent a real folder in the version before while the name could

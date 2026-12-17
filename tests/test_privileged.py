@@ -18,7 +18,7 @@ from tests.harness import (JobPaths, a_mode_other_than, write_committed_version,
 	reads_the_file_before, write_rule, write_tree)
 from tests.scratch_images import attach_loop, missing, MKFS, MOUNT_OPTIONS
 from tests.test_long_paths import (cannot_store_line, name_lines, probe_folders_left, read, shown_failure, unstored_on_disk_line, version_names, watched, write,
-	L1_MTIME_NS, changes, l1_tree, writes_to_the_version)
+	BACKSLASH_LINE, L1_MTIME_NS, changes, l1_tree, writes_to_the_version)
 from tests.vault_oracle import landing
 from tests.test_pool_writer import MERGERFS_OPTIONS, needs_mergerfs, real_pool
 
@@ -686,16 +686,17 @@ def test_n1s_names_are_left_out_on_ntfs_with_windows_names(tmp_path, capsys, mon
 
 
 @pytest.mark.parametrize('driver', ['ntfs3', 'ntfs-3g'])
-def test_without_windows_names_every_name_is_backed_up(tmp_path, capsys, monkeypatch, driver):
-	# FAILS on 0.55.9 (round 0.56's VM run, Task 24) and, by the code, on Task 18's base 0fc82a6, which was not run: at step (a), on the
-	# first-version line alone ('Failed to get any version for ..., treating the vault as new.', at error level there); its names all pass. N1 found both drivers taking every name
-	# without the option (Step 0 ran ntfs3 so again); 0.55.9 asks nothing of these names and the branch asks each class once, taken, so both
-	# back every name up (the final review, t18 and t30-2: this was labelled a pin, which passes on both). The same image and driver as above, mounted with no option: a first
-	# version of N1_REFUSED, N1_TAKEN and ok holds them all, with no line; a batch changing ok, a:b and con.txt holds the three changes, with no
-	# line. The probes asked are printed, not asserted (0.55.9 asks none). Every [ERROR] line of a step is a NOT BACKED UP line, the first
-	# version's too since round 0.56's spec section 20 (a fresh vault's first-version line at the default level): on 0.55.9 (run in Task 24's
-	# VM session, 2026-12-14) and on Task 18's base 0fc82a6 (read from its code, line 7916: not run), which log that line at error level,
-	# step (a) fails on it alone
+def test_without_windows_names_every_name_but_a_backslash_on_ntfs3_is_backed_up(tmp_path, capsys, monkeypatch, driver):
+	# FAILS: [ntfs3] 0.56 backs a\b up, with no line, at step (a) (round 0.56's VM red R1: ntfs3 reads a backslash in the vault's own links back
+	# as a slash, measured 3 of 3; reasoned for this test, not run on 0.56).
+	# pin: [ntfs-3g] passes on 0.56, which backs every name up, as here: ntfs-3g keeps a link's text (V-R1).
+	# Round 0.56.1, spec section 3 [Q102 (a)]; this test was test_without_windows_names_every_name_is_backed_up, whose run on 0.55.9 (Task 24's
+	# VM session, 2026-12-14) failed at step (a) on the first-version line alone, logged at error level there. N1 found both drivers taking
+	# every name without the option (Step 0 ran ntfs3 so again). The same image and driver as above, mounted with no option: (a) a first
+	# version of N1_REFUSED, N1_TAKEN and ok holds them all but, on ntfs3, a\b (of N1_REFUSED), left out with the backslash line (its class's
+	# probe taken first), and no other line; (b) a batch changing ok, a:b and con.txt (a\b is not among them) holds the three changes, with no
+	# line. The probes asked are printed, not asserted. Every [ERROR] line of a step is a NOT BACKED UP line (a fresh vault's first-version line
+	# is at the default level since round 0.56's spec section 20)
 	mkfs, fstype, size_mib, options = E1_PROBE_FILESYSTEMS[driver]
 	lacking = q60_lacking(driver)
 	if lacking:
@@ -711,12 +712,15 @@ def test_without_windows_names_every_name_is_backed_up(tmp_path, capsys, monkeyp
 		job = e1_job(str(tmp_path), vault_disk, 'n1')
 		at = lambda rel: os.path.join(job.monitor, rel)
 		every = N1_REFUSED + N1_TAKEN + ['ok']
+		# what ntfs3 reads back slashed in the vault's links (round 0.56's VM red R1), as a literal: never read from the code under test
+		left_out = ['a\\b'] if driver == 'ntfs3' else []
 		seed_monitor(job, {name: name for name in every})
 		capsys.readouterr()
 		shown_failure(run_backup, job)
 		lines = name_lines(capsys, strict=True)
 		n1(label, '(a)', len(version_names(job, 0)), sorted(lines), asked)
-		assert version_names(job, 0) == sorted(every) and lines == {}
+		assert version_names(job, 0) == sorted(set(every) - set(left_out))
+		assert lines == {rv.shown(at(name)): BACKSLASH_LINE for name in left_out}
 		for name in ('ok', 'a:b', 'con.txt'):
 			write(at(name), name + '2')
 		versions = shown_failure(watched, job, *(('modify', at(name)) for name in ('ok', 'a:b', 'con.txt')))
@@ -724,6 +728,48 @@ def test_without_windows_names_every_name_is_backed_up(tmp_path, capsys, monkeyp
 		n1(label, '(b)', len(versions), sorted(lines), asked)
 		assert len(versions) == 2 and all(read(os.path.join(versions[-1], name)) == name + '2' for name in ('ok', 'a:b', 'con.txt')) and lines == {}
 		n1(label, 'passed')
+
+
+@pytest.mark.skipif(not shutil.which('mergerfs') or not shutil.which('mkfs.ext4') or not shutil.which('fusermount3') or not os.path.exists('/dev/fuse'),
+	reason='needs mergerfs, mkfs.ext4, fusermount3 and /dev/fuse')
+def test_a_backslash_name_on_a_real_pool_with_an_ntfs3_disk_is_left_out_naming_it(tmp_path, capsys):
+	# FAILS: 0.56 backs a\b up on the ntfs3 disk, first under ff, with no line (reasoned from its code, not run: round 0.56's VM red R1
+	# measured the read-back off a pool).
+	# Round 0.56.1, spec section 3 [Q102 (a)]: a mergerfs pool (2.42.0) of an ntfs3 disk, first, and an ext4 disk, under category.create=ff, so
+	# every new name lands on the ntfs3 disk, made as test_q60_a_name_that_is_not_utf8_on_a_pool_with_an_ntfs_disk makes it; the job's vault on
+	# the pool, the monitored folder on the VM's own disk. The premise: the mount table types the first disk ntfs3, printed and asserted. V0 of
+	# a.txt and a\b holds a.txt alone, a\b left out with the backslash line naming the ntfs3 disk; every [ERROR] line is a NOT BACKED UP line,
+	# and no entry of a probe's name is on either disk (nothing is written to ask). Each step prints a Q60 line
+	lacking = q60_lacking('ntfs3')
+	label = 'pool ntfs3+ext4, a backslash'
+	if lacking:
+		q60(label, f'not run: the VM has no {", ".join(lacking)}')
+		pytest.skip(f'needs {", ".join(lacking)}')
+	base, pool = str(tmp_path), os.path.join(str(tmp_path), 'pool')
+	with loop_filesystem(base, 'a', *E1_PROBE_FILESYSTEMS['ntfs3']) as a, loop_filesystem(base, 'b', *E1_FILESYSTEMS['ext4']) as b:
+		first = os.path.realpath(a)
+		fstype = rv.mount_fingerprint(rv.read_mount_table(), first)[4]
+		q60(label, 'first disk', first, 'type', os.fsdecode(fstype))
+		assert fstype == b'ntfs3'
+		os.makedirs(pool)
+		subprocess.run(['mergerfs', f'{a}:{b}', pool, '-o', MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=ff')], check=True)
+		try:
+			job = e1_job(base, pool, 'r1pool')
+			at = lambda rel: os.path.join(job.monitor, rel)
+			seed_monitor(job, {'a.txt': 'a', 'a\\b': 'b'})
+			capsys.readouterr()
+			try:
+				shown_failure(run_backup, job)
+			except AssertionError as failure:
+				q60(label, '(a) first version failed:', str(failure))
+				raise
+			lines = name_lines(capsys, strict=True)
+			q60(label, '(a)', version_names(job, 0), lines)
+			assert version_names(job, 0) == ['a.txt'] and lines == {rv.shown(at('a\\b')): f"{BACKSLASH_LINE}, on the pool's disk {first}"}
+			assert probe_entries(a, b) == []
+			q60(label, 'passed')
+		finally:
+			subprocess.run(['fusermount3', '-u', '-z', pool], check=True)
 
 
 # ---- round 0.56, spec section 4 (Q66 (d), the user's answer of 2026-12-09, and Q65 (iii), chief's decision): off a pool, a name of a class NTFS

@@ -8031,7 +8031,9 @@ def do_backup(backup_entries:dict,
 			mount_table = current_mount_table()
 		# the name rule of the batch ( spec 5 ): what the vault's filesystem takes, read once, inside this try, so a read that fails leaves
 		# nothing open; on a pool, its disks' filesystem types are read once too, at the batch's first name whose bytes are not UTF-8; off one,
-		# whether the classes of name NTFS reserves are asked, from the type of the vault's mount in the batch's table (round 0.56, spec 3)
+		# whether the classes of name NTFS reserves are asked, from the type of the vault's mount in the batch's table (round 0.56, spec 3); and
+		# from the same table, off a pool and on one, the mount whose type reads a backslash in a link back as a slash ( VaultNames.slashes,
+		# round 0.56.1, spec §3 [Q102] )
 		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table)
 		# the vault's time unit (round 0.56.1, spec §2), by the type of the mount holding the vault in the same table (on a pool, of the mounts of
 		# its disks at the vault's place: the pool's own mount, fuse.mergerfs, names no unit): every comparison of the batch takes a monitored
@@ -11460,7 +11462,9 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 	comparison could not read, so it does not hold the matched time.
 	With name, the answer of VaultNames.refused() for an entry the name rule leaves out (spec 5), the line is that rule's, keyed
 	('name too long', path), whatever kept says: its text is true whether or not a version holds the entry, and its callers pass
-	kept False. It ends NAME_REFUSED_END, or NAME_UNSTORED_END after a name the vault cannot store [Q60], where a shorter name would not do.
+	kept False. It ends NAME_REFUSED_END, or NAME_UNSTORED_END after a name the vault cannot store [Q60], where a shorter name would not do, or
+	NAME_BACKSLASH_END after a name holding a backslash on a vault that reads one back as a slash in its links [Q102], which it can store; the
+	end is chosen by the cause's start (NAME_UNSTORED, NAME_BACKSLASH).
 
 	Examples:
 		>>> reported = set()
@@ -11476,12 +11480,20 @@ def report_path_too_long(job_name:str, path:str, reported:set, kept:bool, past:b
 		([('name too long', '/m/f'), ('too long', '/m/f'), ('too long', '/m/g')], False)
 		>>> report_path_too_long('job', '/m/h', reported, False, name="the vault's filesystem cannot store a name in its path (Invalid argument)")  # doctest: +ELLIPSIS
 		[ERROR] ... NOT BACKED UP: /m/h: the vault's filesystem cannot store a name in its path (Invalid argument); the vault keeps what it holds of it, and this version adds nothing of it; with a name the vault's filesystem can store, or on a vault whose filesystem takes it, ...
+		>>> report_path_too_long('job', '/m/a\\\\b', reported, False, name="a name in its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links")  # doctest: +ELLIPSIS
+		[ERROR] ... NOT BACKED UP: /m/a\\b: a name in its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links; the vault keeps what it holds of it, and this version adds nothing of it; renamed without a backslash, or on a vault whose filesystem keeps it, it is backed up at its next change or the next full comparison
 	'''
 	if name is not None:
 		key = ('name too long', path)
 		if key not in reported:
 			reported.add(key)
-			job_log(job_name, f'NOT BACKED UP: {path}: {name}; {NAME_UNSTORED_END if name.startswith(NAME_UNSTORED) else NAME_REFUSED_END}')
+			ending = NAME_REFUSED_END
+			if name.startswith(NAME_UNSTORED):
+				ending = NAME_UNSTORED_END
+			elif name.startswith(NAME_BACKSLASH):
+				# [Q102] the name can be stored; only the vault's links to it read back wrong
+				ending = NAME_BACKSLASH_END
+			job_log(job_name, f'NOT BACKED UP: {path}: {name}; {ending}')
 		return
 	key = ('too long', path)
 	if key in reported:
@@ -11888,8 +11900,8 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   newest_path, and for a delete, a move's source's among them, in the one it writes, one number after, where its removal
 	   reaches the entry now; and a pool's surplus: length_rule_bytes()), with no syscall for an entry (on a pool one realpath of
 	   the vault for each of the two counts; a move asks the manifest
-	   once, tracks(), and, on a pool, once more for a source the name rule would refuse (refused()'s held; a delete of such a name asks
-	   once), and a source past the limit whose target is gone one lstat; off a pool a name the name rule asks the vault
+	   once, tracks(), and, on a pool, once more for a source the name rule would refuse, off a pool for one its backslash step would
+	   (refused()'s held; a delete of such a name asks once), and a source past the limit whose target is gone one lstat; off a pool a name the name rule asks the vault
 	   about costs its probe, once a batch, VaultNames.probe(), and on a pool the batch's first name whose bytes are not UTF-8 one read
 	   of the mount table, VaultNames.unstoring()), on the entries the replay takes: what a folder create above an entry copies
 	   is pruned as the replay prunes it (prune_entries_covered_by_dir_creates()), so a folder left out is one line, not one
@@ -11909,7 +11921,7 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   kept as one past the limit is, its target then taken as that branch takes it, by either rule. On a pool a delete and a move's
 	   source that the manifest tracks, names the version holds, are not held back by it ( refused(), asked with the manifest's
 	   tracks() ): a delete of a held name that the rule would refuse changes the version there, as for any name, which only the length
-	   rule's path judges;
+	   rule's path judges; off a pool they pass its backslash step alone [Q98], every other rule judging them as any name;
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
 	   folder's attrib changes it (a folder's create or modify: below), as does a regular file that opens and reads, and an entry
 	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for the attrib of a regular file or of a
@@ -12278,6 +12290,13 @@ NAME_REFUSED_END = ("the vault keeps what it holds of it, and this version adds 
 NAME_UNSTORED = "the vault's filesystem cannot store a name in its path"
 NAME_UNSTORED_END = ("the vault keeps what it holds of it, and this version adds nothing of it; with a name the vault's filesystem can store, or "
 	"on a vault whose filesystem takes it, it is backed up at its next change or the next full comparison")
+# [Q102] the start of the cause of the line of a name holding a backslash on a vault of a type of BACKSLASH_AS_SLASH ( VaultNames.refused(), the
+# type and, on a pool, the disk after it ), by which report_path_too_long() chooses the line's end, and that end: its own, as the vault's
+# filesystem stores such a name and only the vault's own links to it read back wrong (a slash in the backslash's place), so NAME_UNSTORED_END's
+# "with a name the vault's filesystem can store" would promise nothing, and NAME_REFUSED_END's shorter name would not do
+NAME_BACKSLASH = 'a name in its path holds a backslash'
+NAME_BACKSLASH_END = ("the vault keeps what it holds of it, and this version adds nothing of it; renamed without a backslash, or on a vault whose "
+	"filesystem keeps it, it is backed up at its next change or the next full comparison")
 # [Q60] what a create answers for a name the vault's filesystem cannot store, which VaultNames.probe() takes as its answer for the name: NTFS
 # answers so for a name whose bytes are not UTF-8, ntfs3 EINVAL and ntfs-3g EILSEQ (the test VM, 2026-12-08: for a name of 8 bytes, the Q60 test's
 # step (a), and of 300, E1's probe), as do vfat (EINVAL) and exFAT (EILSEQ) for the one of 300 bytes, which also answer EINVAL for a character
@@ -12292,6 +12311,12 @@ NAME_UNSTORED_ERRORS = (errno.EINVAL, errno.EILSEQ)
 # checked), so a fuseblk disk counts, whatever it holds. Not listed: vfat and exFAT, which hold no symlinks, so no vault's disk is
 # one; hfsplus, not run; ntfs, the kernel's older name for a read-only driver (from memory, not checked)
 NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
+# [Q102] the filesystem types, as the mount table names them, that read a '\' in a link's text back as '/', so that the vault's own links to a
+# name holding one (the hand-over's forward link, an unfold's, the scan's put-backs) would lead elsewhere: a name holding one is left out
+# there ( VaultNames.slashes ), judged by the type with no write. ntfs3 does so with and without windows_names (V-R1, and round 0.56's VM red
+# R1, 3 of 3: the link a\b read back as a/b, ../V1--x/a\b as ../V1--x/a/b); not fuseblk, as ntfs-3g kept every text with and without it
+# (V-R1). A type joins once its read-back is measured, as types join NAMES_AS_UTF16
+BACKSLASH_AS_SLASH = frozenset({b'ntfs3'})
 # the time unit, in ns, of each filesystem type (as the mount table names it) that keeps a copy's times coarser than a monitored file's (round
 # 0.56.1, spec §2): NTFS keeps them in 100-ns units, and both drivers cut a copy's time to one (L1, the test VM's run of 2026-12-14: the monitored
 # 1797234351784360917, the copy's ...900, on ntfs3 and on ntfs-3g, whose mount on a block device shows as fuseblk). A type joins once its cut is
@@ -12557,12 +12582,14 @@ def held_name_line(error:BaseException, job_vault:str) -> 'str | None':
 		# total: the raw line stays
 		return None
 
-def unstoring_disk(mount_table:list, places:list) -> 'tuple | None':
+def unstoring_disk(mount_table:list, places:list, types:frozenset = NAMES_AS_UTF16) -> 'tuple | None':
 	'''
 	[Q60] The first disk of a mergerfs pool that cannot store a name whose bytes are not UTF-8: (its mount point, its filesystem type) of the
-	mount holding the first of places (pool_places() of the job vault, in the pool's order) whose type is one of NAMES_AS_UTF16; None when none
-	is. The mount holding a place is the deepest at or above it (mount_fingerprint()), so a disk mounted under a branch at or above the job
-	vault's place on it, which a write there reaches, counts, and one mounted beside it does not. mount_table is parse_mount_table()'s.
+	mount holding the first of places (pool_places() of the job vault, in the pool's order) whose type is one of types, NAMES_AS_UTF16 unless
+	given; None when none is. The mount holding a place is the deepest at or above it (mount_fingerprint()), so a disk mounted under a branch at
+	or above the job vault's place on it, which a write there reaches, counts, and one mounted beside it does not. mount_table is
+	parse_mount_table()'s. [Q102] With types BACKSLASH_AS_SLASH, the first whose type reads a backslash in a link's text back as a slash
+	(VaultNames.slashes: on a pool its disks' places, off one the job vault's own path, whose mount it names the same way).
 
 	Examples:
 		>>> table = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')), ('/mnt/disk1', (b'2', b'8:17', b'/', b'/dev/sdb1', b'xfs')),
@@ -12571,10 +12598,15 @@ def unstoring_disk(mount_table:list, places:list) -> 'tuple | None':
 		(('/mnt/disk2', 'ntfs3'), ('/mnt/disk1/vaults', 'fuseblk'))
 		>>> unstoring_disk(table, ['/mnt/disk1/job', '/mnt/disk1/vaultsx/job']) is None, unstoring_disk(table, []) is None
 		(True, True)
+		>>> # the ntfs3 disk named, the fuseblk one passed over, as ntfs-3g keeps a link's backslash
+		>>> unstoring_disk(table, ['/mnt/disk1/vaults/job', '/mnt/disk2/vaults/job'], types=BACKSLASH_AS_SLASH)
+		('/mnt/disk2', 'ntfs3')
 	'''
 	for place in places:
 		fingerprint = mount_fingerprint(mount_table, place)
-		if fingerprint is not None and fingerprint[4] in NAMES_AS_UTF16:
+		# [Q102] the types asked, NAMES_AS_UTF16's or BACKSLASH_AS_SLASH's; the type read as VaultNames.reserved reads it (fingerprint[4:5]: a
+		# fingerprint the table gives names its type fifth)
+		if fingerprint is not None and not types.isdisjoint(fingerprint[4:5]):
 			# the mount id makes a fingerprint the one of a single mount
 			return next(point for point, mount in mount_table if mount == fingerprint), os.fsdecode(fingerprint[4])
 	return None
@@ -12599,7 +12631,8 @@ class VaultNames:
 	nothing [Q55], as the limit a filesystem reports can be wrong either way; and about a name whose bytes are not UTF-8, at any length, which
 	NTFS cannot store [Q60]. On a pool such a name is judged by the filesystem types of the pool's disks (unstoring()), as the encoding is each
 	disk's filesystem's: left out where one cannot store it, else judged by the limit as any name; but a name the version holds that the
-	batch removes (a delete, a move's source) is judged by neither, only by the path rule the caller asks (refused() held). Nothing is
+	batch removes (a delete, a move's source) is judged by neither, only by the path rule the caller asks (refused() held), and off a pool
+	such a name passes the backslash step below (slashes) alone, every other rule judging it as any name [Q98]. Nothing is
 	written on a pool's disks to ask: a write behind mergerfs lands on a disk and makes what it needs there, folders that stay. answers: the vault's answer for each name
 	asked this batch (probe()); disk, unstoring()'s answer once disks_read.
 	reserved (round 0.56, spec 3): whether a name of a class NTFS refuses on a mount with windows_names (WINDOWS_RESERVED) is asked of the vault,
@@ -12607,14 +12640,32 @@ class VaultNames:
 	of NAMES_AS_UTF16 (ntfs3, or fuseblk, as ntfs-3g's shows), as the option is not in the table for ntfs-3g and the probe tells whether it is set.
 	Never on a pool, where the probe would land where the create policy puts it. Decided once, here: no table (None: the doctests' and the tests'
 	constructions), or one that could not be read (current_mount_table()'s []), which holds no mount, turns it off for the batch, as before.
+	slashes (round 0.56.1, spec §3) [Q102]: (mount point, type) of the first mount, of a type of BACKSLASH_AS_SLASH (ntfs3), that reads a backslash
+	in the text of the vault's own links (the hand-over's forward link, an unfold's, the scan's put-backs) back as a slash, so that a name holding
+	one, which such a vault stores, would be reached by a link to another path: off a pool the mount holding the job vault's real path (the one
+	reserved's fingerprint reads), on a pool the first disk of such a type at the job vault's place (pool_places() of the guard's state of the
+	pool, as the step took it: nothing is read from the disks), by one unstoring_disk() call either way; None where it is no such type, and where
+	no table is given (the doctests' and the tests' constructions), the table is empty (unreadable), or on a pool no guard or no state of the
+	job vault is given or no disk is listed (the step's own pool check fails such a batch before a write). Decided once, here, from the batch's
+	table, with no read of its own. Where it is set, refused() leaves out a name holding a backslash with a cause of its own (NAME_BACKSLASH),
+	after every other rule let that name through, judged by the type with no write: off a pool after the class probes, so windows_names keeps
+	its "(Invalid argument)".
 	'''
 	def __init__(self, job_vault:str, pooled:bool, guard:'PoolGuard | None' = None, *, mount_table:list = None):
 		self.job_vault = job_vault
 		self.pooled = pooled
 		self.guard = guard
+		root = os.path.realpath(job_vault) if mount_table else None
 		# the type read as the pool checks read it (fingerprint[4:5]): a fingerprint the table gives names its type fifth
-		fingerprint = None if pooled or mount_table is None else mount_fingerprint(mount_table, os.path.realpath(job_vault))
+		fingerprint = None if pooled or root is None else mount_fingerprint(mount_table, root)
 		self.reserved = fingerprint is not None and not NAMES_AS_UTF16.isdisjoint(fingerprint[4:5])
+		# [Q102] the mount whose type reads a link's backslash back as a slash: off a pool the vault's own, on a pool the first such disk at
+		# the job vault's place, from the step's state of the pool (state_of() None, which pool_places() cannot take, lists no place)
+		self.slashes = None
+		if root is not None:
+			state = None if not pooled or guard is None else guard.state_of(job_vault)
+			places = [root] if not pooled else [] if state is None else pool_places(root, state)
+			self.slashes = unstoring_disk(mount_table, places, types=BACKSLASH_AS_SLASH)
 		try:
 			limit = os.pathconf(job_vault, 'PC_NAME_MAX')
 		except OSError as e:
@@ -12648,13 +12699,25 @@ class VaultNames:
 		path rule alone judges it, so a held name past a pool's fallen limit can be deleted or renamed out of the version, and the way out
 		of its entry works [C-ag, C-ah]. One the version does not hold stays refused: nothing of it is there to remove, and its source has
 		nothing to rename. Asked only for a name a rule would refuse, once a rel. Off a pool the vault is asked as for any name, whatever
-		held is.
+		held is, and held passes there the backslash step alone (below) [Q98].
 		Where reserved (round 0.56, spec 3: off a pool, on an NTFS-typed vault), a name of a class NTFS refuses with windows_names
 		(WINDOWS_RESERVED) is looked at too, whatever its length (WINDOWS_RESERVED_ANY, one search of rel): a name past threshold or not UTF-8
 		keeps its own probe's answer, which is of its own bytes: taken, it is taken whatever its class, and refused, for its class or for its
 		length (ENAMETOOLONG), it is refused with that answer's words; any other is asked of its
 		class, each class it is of, by one probe a batch of the class's own name (answers keeps it), and is refused, with the error's words, as a
 		name the vault cannot store [Q60] where one of them is refused. A class's answer only ever adds a refusal.
+		Where slashes is set (round 0.56.1, spec §3 [Q102]: an ntfs3 vault, or a pool with an ntfs3 disk at the job vault's place), a name holding a
+		backslash is refused, with NAME_BACKSLASH's cause naming the type and, on a pool, the disk, once every other rule of that part let it
+		through, in rel's order: after the class probes, so windows_names keeps its "(Invalid argument)"; after the vault's answer None for a name
+		past threshold or not UTF-8, as ntfs3 takes CJK names of up to 765 bytes; on a pool after its disks' rule. The vault stores such a name, but
+		its own links to it (the hand-over's forward link, an unfold's, the scan's put-backs) read back with a slash in the backslash's place, so a
+		version would not read as it was backed up; judged by the type, nothing is written to ask. held: off a pool too, a name the version holds
+		that the batch removes (a delete, a move's source) passes this step alone [Q98], every other rule judging it as above: the newest version
+		drops it, and the version before keeps its slashed link, as on such a vault the hand-over's link to it already reads back slashed, so
+		record() finds no forward link of that text (forwards() matches a link by its exact text) and records nothing into it (a known limitation:
+		docs/limitations.md, "On an ntfs3 vault, or a pool with an ntfs3 disk at its place, a name holding a backslash that a version already
+		holds keeps its last copy, and the versions before read it slashed"). held is asked once a rel, only where this step would refuse. Cost:
+		one substring test a rel where slashes is set.
 
 		Examples:
 			>>> names = VaultNames(tempfile.gettempdir(), True)
@@ -12699,6 +12762,12 @@ class VaultNames:
 			>>> table = [('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4')), (os.path.realpath(tempfile.gettempdir()), (b'2', b'8:17', b'/', b'/dev/sdb1', b'ntfs3'))]
 			>>> [VaultNames(tempfile.gettempdir(), pooled, mount_table=given).reserved for pooled, given in ((False, table), (True, table), (False, []), (False, None))]
 			[True, False, False, False]
+			>>> # [Q102] slashes from the same table: off a pool the vault's own mount, typed ntfs3; None on a pool with no guard given (no state of
+			>>> # its disks), with an empty table or none
+			>>> VaultNames(tempfile.gettempdir(), False, mount_table=table).slashes == (table[1][0], 'ntfs3')
+			True
+			>>> [VaultNames(tempfile.gettempdir(), pooled, mount_table=given).slashes for pooled, given in ((True, table), (False, []), (False, None))]
+			[None, None, None]
 			>>> # the classes of a name (WINDOWS_RESERVED's order: a reserved character, a control character, a last space or dot, a device name)
 			>>> [''.join('x' if pattern.search(name) else '-' for pattern, _ in WINDOWS_RESERVED) for name in ('a:b', 'Icon\\r', 'a. ', 'lpt9.x', 'CON.a:b',
 			...     'COM0', 'CONx', 'x-CON', 'a.con', ' a', '.a', 'COM¹', 'CONIN$')]
@@ -12727,11 +12796,33 @@ class VaultNames:
 			>>> names.limit, names.threshold, names.answers[b'c:' + b'x' * 299] = 300, 255, None
 			>>> names.refused('c:' + 'x' * 299), len(names.answers)
 			(None, 5)
+			>>> # [Q102] where slashes is set (given here, as the batch's table would have it: off a pool the vault's own mount, typed ntfs3), a name
+			>>> # holding a backslash is refused with its own cause, a folder with all under it; a rel with none, ASCII, answers None at the first
+			>>> # test, and nothing is asked
+			>>> names = VaultNames(tempfile.gettempdir(), False)
+			>>> names.slashes = ('/mnt/ntfs', 'ntfs3')
+			>>> names.refused('a\\\\b'), names.refused('d\\\\e/f') == names.refused('a\\\\b'), names.refused('ok'), names.refused('d/e/f'), names.answers
+			("a name in its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links", True, None, None, {})
+			>>> # [Q98] off a pool too, a name the batch removes that the version holds (held) passes it; one it does not hold is refused
+			>>> yes, no = (lambda rel: True), (lambda rel: False)
+			>>> names.refused('a\\\\b', yes), names.refused('d\\\\e/f', no) == names.refused('a\\\\b')
+			(None, True)
+			>>> # where reserved, the class probe of the reserved character comes first: refused there (windows_names), its answer is the line's, held or not
+			>>> names.reserved, names.answers = True, {b'a:b': errno.EINVAL}
+			>>> names.refused('a\\\\b'), names.refused('a\\\\b', yes) == names.refused('a\\\\b')
+			("the vault's filesystem cannot store a name in its path (Invalid argument)", True)
+			>>> # on a pool the cause names the disk; a held name passes every rule there, as before
+			>>> names = VaultNames(tempfile.gettempdir(), True)
+			>>> names.slashes = ('/mnt/disk2', 'ntfs3')
+			>>> names.refused('d\\\\e/f'), names.refused('d\\\\e/f', yes)
+			("a name in its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links, on the pool's disk /mnt/disk2", None)
 		'''
 		# [Q60] whether rel holds a name whose bytes are not UTF-8, where such a name is looked at: off a pool asked of the vault, on a pool
 		# judged by its disks' filesystem types
 		undecoded = (self.asks or self.pooled) and not rel.isascii() and UNDECODED_BYTE.search(rel) is not None
-		if not undecoded and not vault_name_too_long(rel, self.threshold) and not (self.reserved and WINDOWS_RESERVED_ANY.search(rel)):
+		# [Q102] whether rel holds a backslash where the vault reads one back as a slash in its links: one substring test a rel
+		slashed = self.slashes is not None and '\\' in rel
+		if not undecoded and not vault_name_too_long(rel, self.threshold) and not (self.reserved and WINDOWS_RESERVED_ANY.search(rel)) and not slashed:
 			return None
 		if held is not None and self.pooled and held(rel.rstrip('/')):
 			# [C-ag, C-ah] on a pool a name the batch removes that the version holds is asked of no name rule, the encoding's or the limit's,
@@ -12739,6 +12830,8 @@ class VaultNames:
 			# that holds it, where the pool's look, link, rename and unlink of it were run (the limit's fall and non-UTF-8 names), so the
 			# version drops what the tree no longer holds
 			return None
+		# [Q98] whether held says the version holds rel, asked once a rel, only where the backslash step would refuse; on a pool held said no above
+		holds = None if held is not None and not self.pooled else False
 		for part in rel.rstrip('/').split('/'):
 			name = os.fsencode(part)
 			unstorable = undecoded and UNDECODED_BYTE.search(part) is not None
@@ -12753,27 +12846,34 @@ class VaultNames:
 							if answer is not None:
 								# [Q60] a name it cannot store
 								return f'{NAME_UNSTORED} ({os.strerror(answer)})'
-				continue
-			answer = errno.ENAMETOOLONG
-			if self.asks:
-				# [Q48] [Q55] [Q60] off a pool, the vault's own answer
-				answer = self.probe(name)
-				if answer is None:
-					continue
-			elif unstorable:
-				# [Q60] on a pool, the first disk of a type that cannot store it; with none, the limit as for any name
-				disk = self.unstoring()
-				if disk is not None:
-					return f'{NAME_UNSTORED} (its bytes are not UTF-8, which {disk[1]} on the pool\'s disk {disk[0]} does not store)'
-				if within:
-					continue
-			if answer != errno.ENAMETOOLONG:
-				# [Q60] a name it cannot store
-				return f'{NAME_UNSTORED} ({os.strerror(answer)})'
-			if self.limit is not None and len(name) > self.limit:
-				return f"a name in its path is longer than the limit of {self.limit} the vault's filesystem reports"
-			# [Q48] [Q55] refused within the limit it reports, or with none reported
-			return f"the vault's filesystem refused a name in its path ({os.strerror(errno.ENAMETOOLONG)})"
+			else:
+				answer = errno.ENAMETOOLONG
+				if self.asks:
+					# [Q48] [Q55] [Q60] off a pool, the vault's own answer: None, taken
+					answer = self.probe(name)
+				elif unstorable:
+					# [Q60] on a pool, the first disk of a type that cannot store it; with none, the limit as for any name
+					disk = self.unstoring()
+					if disk is not None:
+						return f'{NAME_UNSTORED} (its bytes are not UTF-8, which {disk[1]} on the pool\'s disk {disk[0]} does not store)'
+					if within:
+						answer = None
+				if answer is not None:
+					if answer != errno.ENAMETOOLONG:
+						# [Q60] a name it cannot store
+						return f'{NAME_UNSTORED} ({os.strerror(answer)})'
+					if self.limit is not None and len(name) > self.limit:
+						return f"a name in its path is longer than the limit of {self.limit} the vault's filesystem reports"
+					# [Q48] [Q55] refused within the limit it reports, or with none reported
+					return f"the vault's filesystem refused a name in its path ({os.strerror(errno.ENAMETOOLONG)})"
+			# [Q102] every other rule of the part let it through (the class probes, the vault's answer, a pool's disks): one holding a backslash
+			# is refused where the vault reads it back as a slash in its links, but [Q98] for a rel held says the version holds
+			if slashed and '\\' in part:
+				if holds is None:
+					holds = held(rel.rstrip('/'))
+				if not holds:
+					return (f"{NAME_BACKSLASH}, which the vault's filesystem ({self.slashes[1]}) reads back as a slash in the vault's links"
+						+ (f", on the pool's disk {self.slashes[0]}" if self.pooled else ''))
 		return None
 
 	def unstoring(self) -> 'tuple | None':
@@ -16786,7 +16886,9 @@ class TreeWriter:
 		attempt left its parent real there and windows_names was turned on before this one) raises the OSError the second rename would give, with
 		holder and the kept name as its two names, and that folder not renamed: ENAMETOOLONG where the name is past the rule's threshold
 		(vault_name_too_long()), else EINVAL, the errnos held_name_line() reads for its plain line. The previous version keeps its link, where the
-		second rename and its undo would both be refused and leave it without that folder. No held is asked, as off a pool it changes no rule. On
+		second rename and its undo would both be refused and leave it without that folder. No held is asked: off a pool held passes the backslash
+		step alone (round 0.56.1, spec §3 [Q98]), and on a vault that step judges (ntfs3) no name holding a backslash comes here, as the previous
+		version's link to it reads back slashed there, so record() finds no forward link of its text (forwards()) and exchanges nothing in. On
 		a pool nothing is asked: the pool's limit would refuse a held name past a fallen limit that a delete renames in here, which the disk
 		holding it takes, and the class rule is not asked there; a refused undo on a pool, and a cut between the two renames with the name refused
 		at the next attempt, stay (docs/limitations.md, "A cut can leave the version before without a held name's folder until the name can be
@@ -17330,7 +17432,7 @@ def replay_ops(entries:dict, monitor_path:str, only_sync_attributes:bool, versio
 	reach the entry now ( do_reverb_backup()'s kept_bytes ). What vault_names, the batch's name rule (spec 5; None: none), refuses is
 	never written either, whatever version_bytes is: it records nothing, and a move is renamed only where neither name is refused. With held
 	(the manifest's tracks(); None: none), a delete and a move's source that it says the version holds are not held back by the pool's
-	name rule ( VaultNames.refused() held ): the delete is recorded and replayed as for any name.
+	name rule, nor off a pool by its backslash step [Q98] ( VaultNames.refused() held ): the delete is recorded and replayed as for any name.
 
 	Examples:
 		>>> entries = OrderedDict([('/m/d/', BackupEntryValues('t', 'attrib', None)), ('/m/f', BackupEntryValues('t', 'attrib', None)),
@@ -17434,7 +17536,9 @@ def do_reverb_backup(backup_entries:dict,backup_folder:str,only_sync_attributes:
 	not UTF-8 or past a limit that fell, VaultNames.refused() held): a delete writes no new name (the record renames the entry on the disk that holds
 	it), so the version drops what the tree no longer holds. One it does not hold stays refused: nothing of it is there to remove, and a
 	move's source has nothing to rename (a look at a name on no disk of a pool answers ENOENT: run through mergerfs 2.42.0 with names
-	that are not UTF-8, the calls through the pool, not this delete).
+	that are not UTF-8, the calls through the pool, not this delete). Off a pool too, such a delete or source passes the name rule's
+	backslash step alone (a name holding a backslash on an ntfs3 vault, spec §3) [Q98]: its delete, and its move to a name with no
+	backslash, are backed up, the newest version dropping it, while the version before keeps its link, which reads back slashed.
 	When the version's path grows (growth_due(): the next number gains a digit, the vault is moved or spelled longer, a disk with a longer
 	path joins the vault's pool, or no count or an older release's is recorded), the growth scan runs first, in the manifest's transaction
 	(growth_selection()): growth is its selection with nothing deleted, from the check before the batch wrote anything (growth_check(),

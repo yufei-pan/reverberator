@@ -2639,10 +2639,15 @@ def name_limited_vault(job, monkeypatch):
 	undo, a rename onto the same name, through; [EINVAL, EINVAL] refuses both). link_reserved, False at the start: a link onto a name windows
 	refuses answers EINVAL, as N1 measured. no_exchange, False at the start: rv.rename_exchange() answers EINVAL for a path at or under the job
 	vault or a disk of a fake pool (held() takes both), as ntfs3 does (exchanged() reads it as no such call, and the writer takes two renames).
+	readlink_slashes, False at the start and settable (round 0.56.1, spec section 3): with it, os.readlink() of a path at or under the job vault
+	answers its text with each backslash as a slash, as ntfs3 reads a link's text back, with and without windows_names (V-R1: three texts
+	holding backslashes, one of the forward form ../V1--x/a then a backslash then b, each read back with slashes in their place), so the
+	vault's own link to a name holding a backslash (the hand-over's forward link, an unfold's) no longer reads as its forward text. It wraps
+	the os.readlink() current once the stand-ins above are set (this fixture's own among them), and changes no other call.
 	'''
 	top = os.path.abspath(job.job_vault)
 	vault = SimpleNamespace(reported=100, refuse_over=100, not_utf8=None, windows=False, disks=[], on_disks=[], refused=[], creates=[], job_vault=top,
-		writes_only=False, rename_onto=None, link_reserved=False, no_exchange=False)
+		writes_only=False, rename_onto=None, link_reserved=False, no_exchange=False, readlink_slashes=False)
 	real_readlink = os.readlink
 
 	def held(path, dir_fd=None):
@@ -2729,6 +2734,16 @@ def name_limited_vault(job, monkeypatch):
 		one_path(name)
 	for name in TWO_PATHS:
 		two_paths(name)
+	current_readlink = os.readlink
+	def readlink(path, *args, **kwargs):
+		# with readlink_slashes, a text read at or under the job vault as ntfs3 gives it back: each backslash a slash
+		text = current_readlink(path, *args, **kwargs)
+		if vault.readlink_slashes:
+			at = held(path, kwargs.get('dir_fd'))
+			if at is not None and (at == top or at.startswith(top + '/')):
+				return text.replace(b'\\', b'/') if isinstance(text, bytes) else text.replace('\\', '/')
+		return text
+	monkeypatch.setattr(os, 'readlink', readlink)
 	real_symlink = os.symlink
 	def symlink(src, dst, *args, **kwargs):
 		# the link's own path: its text is no path the vault looks up; with writes_only, its text too where not_utf8 refuses it
@@ -3410,6 +3425,14 @@ CANNOT_STORE = [errno.EINVAL, errno.EILSEQ]
 def cannot_store_line(code) -> str:
 	'''The cause in the NOT BACKED UP line of a name the vault's filesystem answered code for when asked: it cannot store it.'''
 	return f"the vault's filesystem cannot store a name in its path ({os.strerror(code)})"
+
+
+# round 0.56.1 (spec section 3, Q102 (a)): the cause in the NOT BACKED UP line of a name holding a backslash on a vault typed ntfs3, which reads
+# a backslash in the vault's own links back as a slash (on a pool, ", on the pool's disk <disk>" after it), and that line's end; written from
+# the spec, never read from rv, which the tests would then check against itself
+BACKSLASH_LINE = "a name in its path holds a backslash, which the vault's filesystem (ntfs3) reads back as a slash in the vault's links"
+BACKSLASH_END = ("the vault keeps what it holds of it, and this version adds nothing of it; renamed without a backslash, or on a vault whose "
+	"filesystem keeps it, it is backed up at its next change or the next full comparison")
 
 
 def shown_failure(call, *args, **kwargs):
@@ -5570,3 +5593,179 @@ def test_on_a_pool_a_held_folder_past_a_fallen_limit_is_deleted(job, fake_pool, 
 	versions = committed_versions(job)
 	assert len(versions) == 2 and version_names(job, 0) == names and f'q/{long}' not in version_names(job, 1)
 	assert read(os.path.join(versions[-1], 'q', 's')) == 's2'
+
+
+# ---- round 0.56.1, spec section 3, the name rule (the user's answers of 2026-12-15: Q102 (a), Q98 (a)): on a vault the mount table types ntfs3,
+# whatever its options, and on a mergerfs pool with an ntfs3 disk at the job vault's place, a name holding a backslash is left out with a line of
+# its own (BACKSLASH_LINE, ending BACKSLASH_END), a folder with all under it, once every other rule of its part let it through (off a pool after
+# the class probes, so windows_names keeps "(Invalid argument)"), judged by the type with no write: ntfs3 stores such a name, but reads a
+# backslash in the vault's own links back as a slash (V-R1), so a version would not read as it was backed up. One a version already holds is
+# kept, its changes left out with the line, the job going on; its delete and its rename to a name with no backslash are backed up (Q98 (a))
+
+
+def backslash_lines(capsys, vault) -> dict:
+	'''
+	not_backed_up_in() of what was logged since the last read, each line's whole rest (its cause and its end, where name_lines() keeps the cause
+	alone), after name_lines()'s checks made on the same text and on vault (name_limited_vault()'s): no traceback, no UNREADABLE line, no
+	"cannot look at" line, no write the vault refused and no probe folder left; and one more, no held name's line (cannot write <entry> anew:
+	...), as the job goes on [Q98].
+	'''
+	out = capsys.readouterr()
+	text = out.out + out.err
+	assert 'Traceback' not in text and 'UNREADABLE' not in text and 'cannot look at' not in text.lower() and ' anew: ' not in text, rv.shown(text)
+	assert writes_refused(vault) == [] and probe_folders_left(vault) == []
+	return not_backed_up_in(text)
+
+
+def read_slashed(versions) -> None:
+	'''
+	[Q98] The ground truth's line of the batch that made versions[-1] (tests/version_view_ground_truth.py): the version before it, versions[-2],
+	reads a\\b as the slashed path, a link to a/b in the newest version, where it read the entry itself before the batch, as the hand-over's
+	forward link of a\\b reads back slashed (the known limitation of docs/limitations.md, "On an ntfs3 vault, or a pool with an ntfs3 disk at
+	its place, a name holding a backslash that a version already holds keeps its last copy, and the versions before read it slashed"). It
+	is the batch's only line; looked at, it is taken out of WRONG.
+	'''
+	previous, newest = (os.path.basename(path) for path in versions[-2:])
+	rel = 'a\\b'
+	wrong = list(view_truth.WRONG)
+	assert len(wrong) == 1 and wrong[0].startswith(f'{previous}:{rel!r}: ') and f"kind='l', data='../{newest}/a/b'" in wrong[0], [rv.shown(line) for line in wrong]
+	view_truth.WRONG.clear()
+
+
+def test_a_backslash_name_on_an_ntfs3_vault_is_left_out_with_its_line(job, fake_pool, name_limited_vault, capsys):
+	# FAILS: 0.56 backs a\b and d\e/f up, with no line (round 0.56's VM red R1, here by the type alone). Typed ntfs3, windows off (ntfs3's
+	# default): V0 of a\b, d\e/f and ok holds ok alone; two lines, a\b's and the folder d\e's, each BACKSLASH_LINE, each line's end BACKSLASH_END;
+	# probes == ['a:b'] (the character class asked once and taken: the backslash step comes after it). A batch changing a\b and ok: ok's change
+	# committed, a\b's line again, no version holds a\b. The ends are read here, by backslash_lines(), which makes name_lines()'s other checks on
+	# the same text and the vault by hand (name_lines() keeps only the cause, and consumes capsys)
+	ntfs_typed(job, fake_pool, name_limited_vault, False)
+	seed_monitor(job, {'a\\b': 'a', 'd\\e/f': 'f', 'ok': 'ok'})
+	a_b, d_e, ok = in_monitor(job, 'a\\b', 'd\\e', 'ok')
+	whole = f'{BACKSLASH_LINE}; {BACKSLASH_END}'
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['ok']
+	assert backslash_lines(capsys, name_limited_vault) == {rv.shown(a_b): [whole], rv.shown(d_e): [whole]}
+	assert probes(name_limited_vault) == ['a:b']
+	write(a_b, 'a2')
+	write(ok, 'ok2')
+	versions = shown_failure(watched, job, ('modify', a_b), ('modify', ok))
+	assert len(versions) == 2 and version_names(job, 1) == ['ok'] and version_names(job, 0) == ['ok'] and read(os.path.join(versions[-1], 'ok')) == 'ok2'
+	assert backslash_lines(capsys, name_limited_vault) == {rv.shown(a_b): [whole]}
+	assert probes(name_limited_vault) == ['a:b']
+
+
+@pytest.mark.parametrize('typed', ['fuseblk', 'xfs'])
+def test_a_backslash_name_on_a_vault_that_keeps_it_is_backed_up(job, fake_pool, name_limited_vault, capsys, typed):
+	# pin: passes on 0.56. ntfs-3g (fuseblk) keeps a link's text (V-R1), and an xfs vault every text: V0 of a\b, d\e/f and ok holds all three,
+	# with no line; [fuseblk] the character class asked once and taken (probes == ['a:b']), as on 0.56; [xfs] nothing asked
+	fake_pool.add_mount(job.vault, typed)
+	seed_monitor(job, {'a\\b': 'a', 'd\\e/f': 'f', 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == sorted(['a\\b', 'd\\e', 'd\\e/f', 'ok']) and name_lines(capsys, name_limited_vault) == {}
+	assert probes(name_limited_vault) == (['a:b'] if typed == 'fuseblk' else [])
+
+
+def test_with_windows_names_a_backslash_name_keeps_the_invalid_argument_line(job, fake_pool, name_limited_vault, capsys):
+	# pin: passes on 0.56. Typed ntfs3, the stand-in's windows on (windows_names): a\b is left out with the class probe's answer,
+	# cannot_store_line(EINVAL), not BACKSLASH_LINE, as the backslash step comes after the class probes; ok backed up; the class asked once
+	ntfs_typed(job, fake_pool, name_limited_vault, True)
+	seed_monitor(job, {'a\\b': 'a', 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['ok']
+	assert name_lines(capsys, name_limited_vault) == lines_of(*in_monitor(job, 'a\\b'), cause=cannot_store_line(errno.EINVAL))
+	assert probes(name_limited_vault) == ['a:b']
+
+
+@pytest.mark.parametrize('removal', ['deleted', 'renamed_out', 'renamed_to_a_backslash'])
+def test_a_backslash_name_a_version_holds_is_kept_until_its_delete_or_rename(job, fake_pool, name_limited_vault, capsys, removal):
+	# FAILS: [each] at its first batch: 0.56 backs a\b's change up, with no line. Review Focus 6 (the rename README line 76 gives as the way out,
+	# beside the delete). V0 of a\b and ok on a vault typed xfs, then typed ntfs3 (retyped()) with readlink_slashes on (the hand-over's forward
+	# link of a\b reads back slashed, as on ntfs3). A batch changing a\b and ok: ok's change committed, a\b's left out with BACKSLASH_LINE, the
+	# newest version's a\b V0's bytes, no traceback and no held name's line (the job goes on). Then [deleted] its delete: committed, the newest
+	# version without a\b, no line; [renamed_out] mv a\b ab: committed, the newest version holding ab with the monitored bytes and no a\b, no
+	# line; [renamed_to_a_backslash] mv a\b c\d (chief's decision of 2026-12-15, the plan's Calls to confirm 35 (a)): committed, the newest version
+	# under neither name, the source's removal backed up and c\d left out with its line. After each batch the version before reads a\b as the
+	# slashed path (read_slashed(): the ground truth's one line, the known limitation). Every batch runs through watched(), the daemon's door:
+	# only there are the places the batch touched verified, which is what compares ab with the monitored file and copies its bytes (the rename
+	# alone keeps V0's)
+	fake_pool.add_mount(job.vault, 'xfs')
+	seed_monitor(job, {'a\\b': 'v0', 'ok': 'ok'})
+	a_b, ab, c_d, ok = in_monitor(job, 'a\\b', 'ab', 'c\\d', 'ok')
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['a\\b', 'ok']
+	retyped(fake_pool, name_limited_vault, job.vault, 'ntfs3')
+	name_limited_vault.readlink_slashes = True
+	capsys.readouterr()
+	write(a_b, 'v1')
+	write(ok, 'ok2')
+	versions = shown_failure(watched, job, ('modify', a_b), ('modify', ok))
+	assert len(versions) == 2 and read(os.path.join(versions[-1], 'ok')) == 'ok2' and read(os.path.join(versions[-1], 'a\\b')) == 'v0'
+	assert backslash_lines(capsys, name_limited_vault) == {rv.shown(a_b): [f'{BACKSLASH_LINE}; {BACKSLASH_END}']}
+	read_slashed(versions)
+	lines = {}
+	if removal == 'deleted':
+		os.remove(a_b)
+		versions = shown_failure(watched, job, ('delete', a_b))
+		assert len(versions) == 3 and version_names(job, 2) == ['ok']
+	elif removal == 'renamed_out':
+		os.rename(a_b, ab)
+		versions = shown_failure(watched, job, ('move', ab, a_b))
+		assert len(versions) == 3 and version_names(job, 2) == ['ab', 'ok'] and read(os.path.join(versions[-1], 'ab')) == 'v1'
+	else:
+		os.rename(a_b, c_d)
+		versions = shown_failure(watched, job, ('move', c_d, a_b))
+		assert len(versions) == 3 and version_names(job, 2) == ['ok']
+		lines = {rv.shown(c_d): [f'{BACKSLASH_LINE}; {BACKSLASH_END}']}
+	assert backslash_lines(capsys, name_limited_vault) == lines
+	read_slashed(versions)
+
+
+def test_on_a_pool_with_an_ntfs3_disk_a_backslash_name_is_left_out_naming_it(job, fake_pool, name_limited_vault, monkeypatch, capsys):
+	# FAILS: 0.56 backs a\b up, with no line. A fake pool of an xfs disk and an ntfs3 one (pool_of_types()): V0 of a\b and ok holds ok alone,
+	# a\b's line BACKSLASH_LINE naming the ntfs3 disk; nothing probed, nothing written on a disk, and the rule reads no mount table of its own:
+	# every rv.read_mount_table() call of the batch is counted by a stand-in of this test's, wrapping the function current, that walks the
+	# stack from its caller up and notes any frame of a VaultNames method (a read through current_mount_table() from VaultNames.__init__() has
+	# current_mount_table() as its caller, which rule_reads, keyed on the immediate caller, would miss; this walk covers unstoring()'s reads
+	# too, so rule_reads is not asked here); it was reached (do_backup() reads the batch's table) and met none, as slashes comes from the
+	# batch's table
+	disks = pool_of_types(job, fake_pool, name_limited_vault, 'xfs', 'ntfs3')
+	methods = {function.__code__ for function in vars(rv.VaultNames).values() if hasattr(function, '__code__')}
+	reads, by_the_rule, current = [], [], rv.read_mount_table
+	def read_mount_table():
+		reads.append(None)
+		frame = sys._getframe(1)
+		while frame is not None:
+			if frame.f_code in methods:
+				by_the_rule.append(frame.f_code.co_name)
+			frame = frame.f_back
+		return current()
+	monkeypatch.setattr(rv, 'read_mount_table', read_mount_table)
+	seed_monitor(job, {'a\\b': 'a', 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['ok']
+	assert name_lines(capsys, name_limited_vault) == lines_of(*in_monitor(job, 'a\\b'), cause=f"{BACKSLASH_LINE}, on the pool's disk {disks[1]}")
+	assert probes(name_limited_vault) == [] and disk_writes(name_limited_vault, disks) == []
+	assert len(reads) > 0 and by_the_rule == []
+
+
+def test_a_long_backslash_name_the_vault_takes_when_asked_is_left_out_all_the_same(job, fake_pool, name_limited_vault, capsys):
+	# FAILS: 0.56 backs the name up, with no line. The fixture's reported 100, so the threshold is 100 (the monitored tree is a real folder, and the
+	# container holds no name past 255 bytes), and refuse_over 765, so the vault, asked, takes what it is asked, as ntfs3 takes CJK names of up to
+	# 765 bytes (the probe's own create is of a name within the real filesystem's 255); typed ntfs3 off a pool, so a part past 100 bytes is
+	# asked of the vault: V0 of the name, 40 CJK characters and a backslash (121 bytes), and ok holds ok alone, the name left out with
+	# BACKSLASH_LINE, and the vault asked once, of that name (taken, and then refused: the backslash step follows the vault's answer None too, the
+	# loop's second point of a part let through; no class probe, the part being past the threshold)
+	name_limited_vault.refuse_over = 765
+	ntfs_typed(job, fake_pool, name_limited_vault, False)
+	name = '中' * 40 + '\\'
+	assert len(os.fsencode(name)) == 121
+	seed_monitor(job, {name: 'x', 'ok': 'ok'})
+	capsys.readouterr()
+	shown_failure(run_backup, job)
+	assert version_names(job, 0) == ['ok']
+	assert name_lines(capsys, name_limited_vault) == lines_of(*in_monitor(job, name), cause=BACKSLASH_LINE)
+	assert probes(name_limited_vault) == [name]
