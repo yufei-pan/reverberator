@@ -1687,14 +1687,17 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over():
-	# FAILS: 0.56 has no look after the hand-over's renames, so under func.rename=epmfs the tree's rename moves one disk's part of V0 and answers
-	# done, and the attempt goes on past the part kept at V0. Run on 0.56 in the test VM, 2026-12-17: it fails through unfold()'s JobFailure
-	# ("recording d0 in <V0> failed: [Errno 21] Is a directory", exchange_in()'s rename after epmfs left a part), which the ground truth's wrapper
-	# (checking_do_backup) then meets as an EIO read of V0, the OSError the test sees; not by the split V0 committed (DID NOT RAISE) or the
-	# skeleton's ENOTEMPTY this line reasoned from pool-P1's split before that run. VM (10) of round 0.56.1's spec, section 9: a pool over two f2fs disks, create policy pfrd, V0's folder
-	# with entries on both (read_only_shape()); func.rename=epmfs set at runtime right before the batch, where a hook right after the job
-	# vault's wait would set it (do_backup() runs no wait). The tree's rename moves the part of the disk with the most free space and leaves the
-	# other's at V0: the look fails the attempt with its text, nothing committed, the kept part listed at V0 through the pool, and V0 reading
+	# FAILS: 0.56 has no look after its renames through the pool, so under func.rename=epmfs such a rename of V0's folder moves one disk's part
+	# and answers done, and the attempt goes on past the part kept at V0. Run on 0.56 in the test VM, 2026-12-17: the first such rename is the
+	# record step's exchange_in() (reached through ensure_real() and unfold()), whose rename after epmfs left a part raised IsADirectoryError
+	# ([Errno 21]), which unfold() re-raised as JobFailure ("recording d0 in <V0> failed: [Errno 21] Is a directory"); the ground truth's wrapper
+	# (checking_do_backup) then met that as an EIO read of V0, the OSError the test sees, and the hand-over's tree rename was not reached. Not by
+	# the split V0 committed (DID NOT RAISE) or the skeleton's ENOTEMPTY, which this line reasoned from pool-P1's split before that run, and which
+	# the hand-over's rename would give where reached (reasoned, not run on 0.56). VM (10) of round 0.56.1's spec, section 9: a pool over two f2fs
+	# disks, create policy pfrd, V0's folder with entries on both (read_only_shape()); func.rename=epmfs set at runtime right before the batch,
+	# where a hook right after the job vault's wait would set it (do_backup() runs no wait). On the branch the tree's rename moves the part of
+	# the disk with the most free space and leaves the other's at V0: the look fails the attempt with its text, nothing committed, the kept
+	# part listed at V0 through the pool, and V0 reading
 	# short until the next scan (the ground truth's lines, taken out once looked at). The next attempt waits while epmfs stays: a poll of its
 	# job vault's wait gives the action policies' reason, category.action listing epmfs (on 0.56, which reads no category.action, it gives
 	# none). With epall again the wait ends, the next attempt's scan finishes the rename on the disks themselves (finish_tree_rename(),
@@ -1961,8 +1964,9 @@ def test_after_the_held_names_way_out_a_whole_job_restore_of_v0_gives_the_roots_
 	# gives the top folder root:root 0755 (ntfs3) or 0777 (ntfs-3g) and the version folder's own times, exit 0, no line; the test fails on
 	# 0.56 at the mode, owner and times asserts. After
 	# the way out V0's part on the ext4 disk holds no record, the pool shows that part, and 0.56 reads the record only where the version
-	# folder's listing names it. Where the record is on each part is printed (an N1 line), before the premise's assert. Not run here: the VM
-	# gate's (round 0.56.1, spec §4). The monitored root at 0750 and 65534:65534 before V0,
+	# folder's listing names it. Where the record is on each part is printed (an N1 line), before the premise's assert. Run on 0.56 and on the
+	# branch in the test VM, 2026-12-17 (c122ac6); its run on the final code is the VM gate's (Task 21; round 0.56.1, spec §4). The monitored
+	# root at 0750 and 65534:65534 before V0,
 	# which holds a held name below p (held_layout()); the stop with the NTFS disk first, then the way out (the held name's delete) with the ext4
 	# disk first, which commits, leaving V0's part on the ext4 disk with no record (ENODATA, asserted: the premise); then, the ext4 disk still
 	# first, a whole-job restore of V0 gives the top folder that mode and owner and the record's mtime (the monitored root's as V0 read it),
