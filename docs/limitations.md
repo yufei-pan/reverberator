@@ -2139,10 +2139,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   or a time, through the pool) keeps the old attributes on the other disks' parts, which no sweep meets, as the sweep takes
   only entries no row tracks (reasoned, not run; the sweep not traced). The policy `erofs` acts on no disk: by mergerfs's docs it
   refuses the write itself. Set after the job vault's wait passed, most writes of a backup it refuses fail the attempt, and the next
-  attempt waits on the setting as above; a few go on with an error line (the prune keeps the oldest version, the scan's clean-up
-  leaves what it could not remove), and a mode, owner or time it refuses on a monitored entry's copy under Only Sync Attributes
-  (the default) is logged and retried at the next comparison that meets the entry, the batch committing (a folder's time at the
-  next full comparison; a symlink's time is not retried). Run in the test VM on mergerfs 2.42.0 (pool-P1): the `EROFS` refusal of
+  attempt waits on the setting as above; a few go on with an error line (the prune keeps the oldest version; the scan keeps a
+  staging folder it could not clear), and a mode, owner or time it refuses on a monitored entry's copy is logged and retried at a
+  later comparison, the batch committing (a symlink's time is not retried). Run in the test VM on mergerfs 2.42.0 (pool-P1): the `EROFS` refusal of
   a rename; the rest is reasoned from mergerfs's docs and the code, not run. Run in the test VM on a pool kept under epmfs from
   its start (round 0.55.9's code, before round 0.56's wait existed, mergerfs 2.42.0) for the copy, the WARNING and the record's failure; a setting
   changed during a backup is reasoned from the code. Where the entry kept across the disks is a folder
