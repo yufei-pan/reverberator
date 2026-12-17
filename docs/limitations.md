@@ -13,10 +13,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   not tested. Once a job is converted, its versions are plain trees and no link is judged by its text.
 - **Why:** a 0.54 vault holds nothing that tells such a link from the daemon's own. Telling it would need a new
   per-version record for a format that is going away.
-- **Revisit when:** the refusal's way out no longer names 0.55.9 (no 0.54 vault is left to convert); this entry goes
-  with it.
+- **Revisit when:** a change to the layout check needs the refusal changed, or the user says no 0.54 vault is left anywhere.
 - **Approved:** 2026-10-22, "Leave it (Recommended)"; 2026-11-04, "Accept for the conversion"; 2026-11-06, "Accept
-  (Recommended)" for reading a vault before its conversion.
+  (Recommended)" for reading a vault before its conversion; its Revisit: the user's answer, 2026-12-15 (Q95 (a), "Keep the
+  refusal (Recommended)"), whose text was "Nothing changes: a 0.54 vault is refused, its way out naming 0.55.9. The refusal
+  stays until a change to the layout check needs it changed, or you say no 0.54 vault is left anywhere."; it keeps the
+  refusal past their "Keep it one release" of 2026-11-04, as the question said.
 
 ### World-readable vault database and change lists
 
@@ -1161,9 +1163,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** known limitation.
 - **What the operator sees:** on a vault on a mergerfs pool, an entry with a name in its path that the pool's rule below
-  refuses is left out of the version written (a version that held it keeps it). Each backup that meets one logs its NOT
-  BACKED UP line once, which alerts, and the rest of the batch is backed up, but for the second bullet's case, where a write
-  fails the attempt with no such line; a batch or full comparison that meets only such entries makes no version.
+  refuses is left out of the version written (a version that held it keeps it), and so is a symlink whose text is not UTF-8
+  where cp's copy onto the disk the create policy picks is refused (below). Each backup that meets one logs its NOT BACKED UP
+  line once, which alerts, and the rest of the batch is backed up, but for the second bullet's case, where a write fails the
+  attempt with no such line; a batch or full comparison that meets only such files and folders makes no version; a symlink
+  left out so makes one that changes nothing ("A batch whose only changes are left out can still commit a version").
   - On a mergerfs pool the reported limit decides alone for a name of valid UTF-8, as the try's create would land on the
     disk the pool's create policy picks, not where a name is held: so on a pool of disks that count names in UTF-16 units
     (NTFS), names past the 255 bytes they report are left out too, though the disks could hold them; and a pool with a disk
@@ -1357,8 +1361,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Nothing records the limit the versions were written under, so a pool's limit that falls is not seen as a fall; a name held
   past it is kept and named at every backup that meets it rather than stopping the job, which would hold back every backup
   for a copy kept and named, and only a write of that name anew on the shorter disk fails, loudly.
-- **Revisit when:** a vault is on such a pool, or a pool gains a disk with a shorter name limit, or an operator meets the
-  line and the way out does not serve, or mergerfs can be told to put a name only where it can be stored.
+- **Revisit when:** a vault goes on NTFS mounted with windows_names, or on a mergerfs pool with an NTFS disk; a pool holding a
+  vault gains a disk with a shorter name limit; an operator meets the line and the way out does not serve; or mergerfs can be
+  told to put a name only where it can be stored.
 - **Approved:** the user's answer of 2026-12-09, "take 1 for all reverberator questions here", whose first option for Q66
   was (d): "A plain line and the stop (recommended). The traceback becomes one line naming the entry and the way out. The
   job stays stopped until you do a manual step: put a disk that accepts the name first in the pool for one backup that
@@ -2133,7 +2138,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   attempt waits for it; a folder the backup removes under such a policy can keep a part on one disk as it was, which the
   version committed holds unless the batch's sweep of what no row tracks meets it, and a folder it changes (a mode, an owner
   or a time, through the pool) keeps the old attributes on the other disks' parts, which no sweep meets, as the sweep takes
-  only entries no row tracks (reasoned, not run; the sweep not traced). Run in the test VM on a pool kept under epmfs from
+  only entries no row tracks (reasoned, not run; the sweep not traced). Where the entry kept across the disks is a folder
+  holding a file whose name a version holds past the limit of a pool whose limit fell ("On a mergerfs pool, a name a version
+  holds that the rules now refuse is kept as it is, except its delete and its move to a name the rules accept"), kept entry
+  by entry, or where a scan puts such a file back into a cut batch's tree, the file's hard link answers EXDEV and it is
+  copied, and the copy fails on a disk of shorter names: `Job failed: keeping <source> by a copy, as it cannot be hard
+  linked ([Errno 18] Invalid cross-device link: ...), failed`, the raw line, not the held-name line, which passes over an
+  EXDEV error (read from the code, not run); the name left the monitored tree with its folder, so the held-name entry's way
+  out does not apply: the next attempt waits on the pool's setting, as this entry says, and once the pool keeps no path its
+  roll-forward records the folder again (reasoned). Run in the test VM on a pool kept under epmfs from
   its start (round 0.55.9's code, before round 0.56's wait existed, mergerfs 2.42.0) for the copy, the WARNING and the record's failure; a setting
   changed during a backup is reasoned from the code. With `link-exdev` or `rename-exdev` at anything but `passthrough`
   as well, a pool so set during a backup breaks on mergerfs 2.42.0: the
@@ -2177,7 +2190,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   inode, as `link_kept()` does for its own link, in `link_or_copy()`, which `keep_entry()` calls for every record link), or a vault's pool is
   seen set to keep paths, or given an action policy that acts on one disk, during a backup.
 - **Approved:** chief's decision, 2026-12-07 (Q50 (a)); widened: chief's decision, 2026-12-15 (Q94 (a)), reversed by "check
-  the pool's options at every sync".
+  the pool's options at every sync"; widened: chief's decision, 2026-12-15 (Q100 (a)), reversed by "give a held file's failed
+  copy on a pool the held-name line".
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
   Narrowed to a pool set to keep paths during a backup, with the copies, the WARNING and the record's failure it then
   meets (from "A copy made where the vault refused a hard link" and the deferred entry "A record across a pool's disks
@@ -2633,16 +2647,29 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** `pool_state()` takes a pool disk that is not the root of a mount as not mounted, so a mergerfs pool
-  over folders on mounted disks (`/mnt/disk1/media:/mnt/disk2/media`, a common layout) holds the job: one whose vault or
+  over folders on mounted disks (`/mnt/disk1/media:/mnt/disk2/media`, a common layout) holds the job with `disks
+  /mnt/disk1/media, /mnt/disk2/media of pool <pool> are not mounted`, though both disks are mounted: one whose vault or
   monitored path is on such a pool waits for good, as in earlier releases, and, from round 0.56, so does one with such a pool
-  mounted inside its monitored tree, which round 0.55.9 backed up (read from the code, not run). And a mount at exactly the
-  job's place on a pool's disk, below the disk's root, and that /etc/fstab does not name, is not judged, so its disk leaving can
-  record deletes (also for plain disks, where the fstab rule of `vault_disk_problem()` waits only for a mount point
-  /etc/fstab names). No vault of the user's is on a pool, and no job of the user's monitors a tree holding a mergerfs pool (checked
-  2026-12-15, before go-live).
-- **Why:** the fix is at source, in the pool check: judge a folder branch by the mount holding it (and its fstab rule), for
-  every pool. It touches every pool's wait, so it is planned for the round after 0.56 (the Task 8 review's F1).
-- **Revisit when:** the round after 0.56 starts, or a pool of folders on mounted disks is met.
+  mounted inside its monitored tree, which round 0.55.9 backed up. That wait does not end as the user's pick for a disk an
+  inner pool loses says (Q72 (a), 2026-12-09: "The wait ends when the disk is listed again, or when you remount the inner
+  pool without it, which then records its files as deleted"), as the pool lists those folders all along: the way out is
+  to give mergerfs the disks' mount points as its branches (README line 77). `history` and `restore` on a vault on such a pool warn of those disks and exit 1, and a whole-job restore from it gives
+  the top folder the version folder's own owner, mode and times, as the record is read only from the disks judged mounted
+  (round 0.56.1's spec §4). Read from the code; the line was run on a real pool over two f2fs disks' folders, with
+  /etc/fstab naming the disks and not (the design's probe pool-P2). And a mount at exactly the job's place on a pool's disk,
+  below the disk's root, and that /etc/fstab does not name, is not judged, so its disk leaving can record deletes (also for
+  plain disks, where the fstab rule of `vault_disk_problem()` waits only for a mount point /etc/fstab names). No vault of the
+  user's is on a pool, and no job of the user's monitors a tree holding a mergerfs pool (checked 2026-12-15, before go-live).
+- **Why:** no rule from the mount table and /etc/fstab of the moment tells a folder branch from the bare mount point a disk
+  leaves when it is out, which a pool writes into, hidden once the disk is back: judged by the mount holding it, such a point
+  is a folder of the disk above it (pool-P2: a stale folder there read as `/`'s, and a write through the pool landed in it);
+  judged by the longest /etc/fstab point at or above it, a branch that is the mount point of a disk mounted outside
+  /etc/fstab under a disk it names reads as a folder of that disk (reasoned). 0.56's check, which waits in both states,
+  stays. The planned fix is the pool record: pool-disks.json keeps each folder branch's disk as first listed (a field 0.56
+  passes over) and judges the branch by it afterwards, /etc/fstab alone at a boot's first look; it also tells a mount at the
+  job's place on a disk. A design check first, then the fix, in the round after 0.56.1. Deferred: chief's decision,
+  2026-12-15 (Q103 (a)), reversed by "build the pool record for folder branches in this round".
+- **Revisit when:** the round after 0.56.1 starts, or such a pool is met.
 
 ### A cut can leave the version before without a held name's folder until the name can be written
 
@@ -2654,7 +2681,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     renames, its link there moved to staging first. A kill or power cut between them, then the name refused before the next
     start (windows_names turned on, say): each start's scan puts the link back, the vault refuses it, and every attempt fails
     with that entry's line. The version before reads without that folder meanwhile, and history and restore warn of the cut
-    (README line 136). That entry's way out (off a pool, the vault mounted without the option for one start) puts the link back
+    (README line 137). That entry's way out (off a pool, the vault mounted without the option for one start) puts the link back
     and the attempt commits (run off a pool in the container with a stand-in for ntfs3, on this round's code; on ntfs3 in the
     test VM the design's probe V-Q86 ran it on 0.56's code, and no VM test of this round's code runs it).
   - Route A on a pool: a cut attempt that left the held name's parent a real folder in the version before while the name could
@@ -2673,3 +2700,25 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   asked of each disk a name may land on (route A), then the fix it gives, in the round after 0.56.1. Deferred: chief's decision,
   2026-12-15 (Q99 (a)), reversed by "run the design check of the two cut routes in this round".
 - **Revisit when:** either route is met.
+
+### A restore --in-place onto a pool whose rename policy picks one disk keeps what it moved aside in two parts
+
+- **Kind:** deferred.
+- **What the operator sees:** `restore --in-place` of a folder on a mergerfs pool (a monitored tree on a pool, or a pool
+  mounted inside one) first renames what is there to `<name>.before-restore-<timestamp>` beside it (`move_target_aside()`).
+  Under an action policy that renames on one disk (`func.rename=epmfs`, say, after which `category.action` reads
+  `epall,epmfs`: anything but `all` or `epall`), where that folder has parts on two disks, the rename moves one disk's part
+  and answers done, the other part staying under the folder's name (pool-P1's split: run in the test VM on mergerfs 2.42.0
+  under each of thirteen such rename policies, an lstat finding the old name at once). The restore's mkdir of its folder
+  then finds that name taken and stops, nothing restored: `<target> was taken meanwhile, right after what was there was
+  moved aside to <aside>: nothing was restored; run the restore again to move that aside too`. Run again as it says, the
+  restore moves the part left behind aside under a second such name and restores, so what was there is kept in two folders
+  moved aside (more where more disks held part of it, a run again for each), neither whole, and nothing says they were one
+  folder (reasoned from pool-P1's split and the code, not run as a restore). The wait on the action policies (README line
+  62) is the daemon's, for the job vault's pool before a backup writes; a restore reads no policy, and none of its looks
+  follows this rename. Meanwhile, set the pool's action policies to `epall` (README line 62 gives both ways) before such a
+  restore.
+- **Why:** its planned fix: one lstat of the old name after `move_target_aside()`'s rename, as the backup's look after each
+  folder rename (round 0.56.1's spec §9), failing the restore with a line that names the part left behind, before its mkdir
+  meets it; planned for the round after 0.56.1.
+- **Revisit when:** the round after 0.56.1 starts, or such a restore is met.
