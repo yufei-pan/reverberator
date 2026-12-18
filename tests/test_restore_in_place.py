@@ -3048,10 +3048,15 @@ def test_an_attempt_that_ends_with_no_version_logs_no_line_of_a_changed_root(job
 	assert lines.count(ROOT_CHANGED) == 1 and change_rows(versions(job)[-1]) == [('attrib', job.monitor + '/')]
 
 
-def test_a_commit_that_fails_logs_no_line_of_a_changed_root(job, monkeypatch, poll_fast):
-	# fails on c169d14 (the line came with the record's write, before the commit): a chmod of the root and a file's write in one batch, and
-	# the manifest's commit of the version fails (JobFailure, a stand-in for a cut at the commit point): the attempt makes no version, so
-	# it logs no line. The next attempt rolls the cut batch's tree forward and its version names the root, once, with its line
+def test_a_commit_that_fails_once_its_list_has_its_name_is_placed_with_no_line_of_a_changed_root(job, monkeypatch, poll_fast):
+	# FAILS: 0.56.1 rolls V1 forward ('Rolling forward ' logged, ROOT_CHANGED once): its database names V0, the newest listed version, so its
+	# gate is shut. Turned round from test_a_commit_that_fails_logs_no_line_of_a_changed_root (fails on c169d14: the line came with the record's
+	# write, before the commit) by round 0.56.2's spec 1, test 2 (Q113 (a), "Finish, never undo"): a chmod of the root and a file's write in
+	# one batch, and the manifest's commit of the version fails (JobFailure, a stand-in for a cut at the commit point): the attempt makes no
+	# version, so it logs no line, and its change list is whole at its name in its private folder. The next run_backup()'s scan places V1 as
+	# the batch made it (a 'Placing the change list of V1--' line), with no 'Rolling forward ' line, and ROOT_CHANGED is never logged (a
+	# placement writes none of the batch's own lines); V1's rows are the batch's, the root's attrib among them; a further run_backup() makes
+	# no version
 	from tests.test_restore_lock import _logged_lines
 	store, writes = root_meta_store(monkeypatch)
 	seed_monitor(job, {'a.txt': 'a'})
@@ -3072,10 +3077,12 @@ def test_a_commit_that_fails_logs_no_line_of_a_changed_root(job, monkeypatch, po
 			run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]))
 	assert len(hits) == 1
 	assert len(versions(job)) == 1 and ROOT_CHANGED not in lines
-	assert len(run_backup(job)) == 2 and any(line.startswith('Rolling forward ') for line in lines)
-	assert lines.count(ROOT_CHANGED) == 1
+	assert len(run_backup(job)) == 2
+	assert not any(line.startswith('Rolling forward ') for line in lines), lines
+	assert [line for line in lines if line.startswith('Placing the change list of V1--')], lines
+	assert ROOT_CHANGED not in lines
 	assert change_rows(versions(job)[-1]) == [('modify', job.monitor + '/a.txt'), ('attrib', job.monitor + '/')]
-	assert len(run_backup(job)) == 2 and lines.count(ROOT_CHANGED) == 1
+	assert len(run_backup(job)) == 2 and ROOT_CHANGED not in lines
 
 
 def failing_root_reads(monkeypatch, job, failing):

@@ -12,6 +12,7 @@ from tests.crash_batches import backup_events
 from tests.harness import a_mode_other_than, reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version
 from tests import version_view_ground_truth as view_truth
 from tests.test_long_paths import deep_folder, rel_of, spelled_longer
+from tests.test_r_scan import cut_once_its_list_has_its_name, root_records  # noqa: F401 (root_records: a fixture)
 
 pytestmark = pytest.mark.unit
 
@@ -2016,3 +2017,35 @@ def test_a_change_list_that_a_disk_out_of_the_pools_list_holds_is_told_with_both
 	assert code == rv.EXIT_COMMAND_FAILED and out.split('\n')[1].startswith('V0 ')
 	assert err == cut_warning(job, committed_unplaced(1))
 	assert 'a backup cut after its commit' in err and "a disk of the vault's pool, out of its list, that holds it" in err and 'or says how' in err
+
+
+def test_history_and_restore_read_a_placed_version_before_the_next_batch(job, tmp_path, capsys, root_records):  # Review Focus 1
+	# FAILS: on 0.56.1 V3 is a tree, not a version: the scan lists versions 0 to 2 (history's newest change of a/x.txt is then V1, and a
+	# restore of V3 exits 2). The plan's Review
+	# Focus 1 (round 0.56.2, spec 1): a person checking a backup after a power cut, before any batch has rebuilt the database. V3 changing
+	# a/x.txt cut once its list had its name (cut_once_its_list_has_its_name()), the database naming V2; rv.get_vault_info() places V3 (the
+	# daemon's scan); write_rule(); history of <monitor>/a/x.txt lists V3 first, no 'Warning:' on stderr, exit 0; restore of it with
+	# --version 3 to a new path exits 0 and the restored file's bytes, read back from it, are V3's ('changed in 3', not V1's)
+	cut_once_its_list_has_its_name(job)
+	v3 = next(name for name in os.listdir(job.job_vault) if rv.vault_version_number(name) == 3 and os.path.isdir(os.path.join(job.job_vault, name)))
+	manifest = rv.VaultManifest(job.job_vault)
+	try:
+		assert rv.vault_version_number(manifest.recorded_version()) == 2
+	finally:
+		manifest.close()
+	rv.VAULTS_WITH_VERSIONS.clear()
+	info = rv.get_vault_info(job.job_vault)
+	assert list(info.vault_info_dict) == [0, 1, 2, 3] and info.tree is None
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a/x.txt')
+	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V3 '), (code, out, err)
+	restored = tmp_path / 'restored'
+	restored.mkdir()
+	capsys.readouterr()
+	code = rv.run_command(['restore', f'{job.monitor}/a/x.txt', str(restored), '--version', '3', '--rule', str(tmp_path / 'rule.tsv'),
+		'--state_dir', state_dir(tmp_path)])
+	err = capsys.readouterr().err
+	assert (code, err) == (0, ''), err
+	with open(restored / 'x.txt', 'rb') as f:
+		assert f.read() == b'changed in 3'
+	assert v3 in os.listdir(job.job_vault)

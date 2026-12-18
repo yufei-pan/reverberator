@@ -316,7 +316,13 @@ def list_rows(path):
 
 @pytest.mark.privileged
 @pytest.mark.parametrize('filesystem', FILESYSTEMS)
-def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesystem):
+@pytest.mark.parametrize('database', ['removed', 'kept'])
+def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesystem, database):
+	# FAILS: [kept] on 0.56.1 (e4b2801): where the remount left the list at its name, the retry over the database the remount left (naming V2,
+	# as the kill comes before the commit) rolls that state forward, V3's list a new file (not the private one's inode), where round 0.56.2
+	# places the list whatever the database names (spec 1, the user's answer of 2026-12-17, Q113 (a); the gates' run, Task 19 step 18 selects
+	# these with -k "change_lists_write and kept"). pin: [removed] passes on 0.56.1, as run in the test VM on c122ac6 (below), and here.
+	# [removed] is round 0.56.1's case, as it was written:
 	# FAILS on the base (Task 4): where the remount left the list at its name, the retry over the lost database rolls the tree forward, V3's list
 	# a new file (not the private one's inode), where this expects the private list placed. Run in the test VM on c122ac6, 2026-12-17: on 0.56 it fails
 	# first at an AttributeError, rv.WHOLE_LIST_FOLDER_PREFIX, a name 0.56 lacks; with the two names the test reads added to a scratch copy of
@@ -333,7 +339,8 @@ def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesyst
 	# uncut run's list (path, event and source), and one shows at the commit's kill point, past the private folder's flush; then the database
 	# removed (its journal with it) and a retry: where the remount left the list at its name, that file placed (V3's list then has its inode);
 	# where it left only the temporary name or nothing, the tree rolled forward; no private folder left; each exact (check_vault,
-	# rows_match_vault, every list by the oracle's count, the links' shape)
+	# rows_match_vault, every list by the oracle's count, the links' shape). [kept] the same, with the retry over the database as the remount
+	# left it, not removed
 	from tests.crash_batches import link_shape_wrong
 	with LoopImage(os.path.join(SCRATCH, 'power-loss-list'), IMAGE_MIB, filesystem=filesystem) as image:
 		root = tempfile.mkdtemp(prefix='reverb-crash-', dir=image.mount_point)
@@ -385,7 +392,8 @@ def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesyst
 				wrong.append((point, 'no list at its name past the private folder\'s flush', state))
 				continue
 			inode = os.lstat(listed[0]).st_ino if listed else None
-			lose_the_manifest(job)
+			if database == 'removed':
+				lose_the_manifest(job)
 			again = retry(job, fault=flushing_for_real)
 			if again.error is not None or again.committed is not True:
 				wrong.append((point, state, 'the retry', again))
@@ -401,7 +409,7 @@ def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesyst
 				+ [f'a private folder left: {name}' for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)])
 			if problems:
 				wrong.append((point, state, problems[:8]))
-		print(f'the change list\'s write on {filesystem}: {committed - made + 1} kill points from step {made} to {committed}, {len(wrong)} wrong; what the remount left: {dict(states)}')
+		print(f'the change list\'s write on {filesystem}, the database {database}: {committed - made + 1} kill points from step {made} to {committed}, {len(wrong)} wrong; what the remount left: {dict(states)}')
 		assert not wrong, f'{len(wrong)} of {committed - made + 1} kill points wrong: {wrong[:4]}'
 
 

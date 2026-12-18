@@ -17,6 +17,7 @@ import contextlib
 import errno
 import functools
 import gc
+import itertools
 import json
 import os
 import pickle
@@ -68,6 +69,8 @@ CONTROL_TEMPLATES = 12
 BUILT = set()
 # the one path an rm behind the pool may name, below the job vault's place on a disk: a name in staging used once (rv.once_only_name())
 ONCE_ONLY = re.compile(re.escape(rv.STAGING_NAME) + '/[0-9a-f]{32}')
+# the file a run's retry makes in the run's work folder where its scan logged a placement of a change list (one_run()), which run_all() counts
+PLACED_MARK = 'placed'
 
 
 # --- the steps of a batch ---
@@ -218,6 +221,32 @@ def planned_runs(trace: list, disks: int) -> list:
 		sampled.append((kill, *(sampler.randint(f, kill) for _ in range(disks))))
 	# one run may repeat another: the pool places each new entry on a disk at random, so it is another run
 	return sorted(runs) + sampled
+
+
+def listed_before_its_commit(trace: list) -> int:
+	'''
+	The position of a batch's change list's rename to its own name in its private folder of the write's mark (prepare_change_list()), its last
+	step before the commit point: the commit's step (VaultManifest.commit(), counted before it runs: crash_child.in_child()) comes next, as an
+	uncut batch's trace showed in the container off a pool (Task 1 of round 0.56.2, 2026-12-17), which this asserts, so a run killed there (K)
+	is cut before its commit.
+	'''
+	[number] = [number for number, step in enumerate(trace, 1) if step[0] == 'rename' and len(step) == 3 and step[2].startswith(rv.WHOLE_LIST_FOLDER_PREFIX)
+		and os.path.basename(step[2]) != rv.CHANGE_LIST_TEMP_NAME]
+	assert trace[number][0] == 'commit', trace[number - 2:number + 2]
+	return number
+
+
+def window_runs(trace: list, disks: int) -> list:
+	'''
+	The runs killed between a batch's change list's rename to its name and its commit point (listed_before_its_commit()), each disk put back at
+	the interval's last flush or at the kill: planned_runs() kills only at an interval's end (before a flush, or at the batch's last step), so
+	none of its planned runs is cut there, and its seeded sample is about once in as many runs as the batch has steps. There the list is whole at
+	its name and the vault database names the version before: round 0.56.2's scan places it whatever the database names (spec section 1, the
+	user's answer of 2026-12-17, Q113 (a)), where 0.56.1 rolled the tree forward over a database kept. The last run puts every disk back at the kill.
+	'''
+	kill = listed_before_its_commit(trace)
+	flushed = max(position for position in flushes_of(trace) if position <= kill)
+	return [(kill, *cuts) for cuts in itertools.product((flushed, kill), repeat=disks)]
 
 
 # the kinds of step whose paths are the call's own, an audit event's: a flush, the end, a commit and an exchange carry the last event's
@@ -883,6 +912,8 @@ class Shape:
 	'''A batch on a pool of so many disks: its template, built once, what a run does and what it must find. Its paths are the same in each worker.'''
 	# how the pool places a new entry; a shape may force it
 	mergerfs_options = MERGERFS_OPTIONS
+	# the vault database the retry meets, for the sweep's count of placements: as the cut left it
+	database = 'kept'
 
 	def __init__(self, disks: int, options: dict = None):
 		self.disks = disks
@@ -897,8 +928,8 @@ class Shape:
 		return create_job(self.root)
 
 	def planned(self, trace: list) -> list:
-		'''The runs the sweep takes of a batch of these steps.'''
-		return planned_runs(trace, self.disks)
+		'''The runs the sweep takes of a batch of these steps: planned_runs()'s and window_runs()'s.'''
+		return planned_runs(trace, self.disks) + window_runs(trace, self.disks)
 
 	def refused_as_planned(self, job, outcome) -> 'list | None':
 		'''For a retry that did not commit (outcome): None where the shape plans no such refusal, else what is wrong with it, as lines (none: it passes).'''
@@ -1025,6 +1056,7 @@ class MixedBatchManifestLost(MixedBatch):
 	'''
 	batch = 'mixed-manifest-lost'
 	folder_times = False
+	database = 'lost'
 	# T-C's opening and its variant (i) for several lists, after the folder's name and the job vault's
 	REFUSED = 'has no change list, and neither the vault database nor current_version says it is a backup cut off; private folders hold '
 
@@ -1152,6 +1184,13 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 		flushing = real_flushes()
 		def fault_after(module):
 			flushing(module)
+			# a retry whose scan places a change list makes PLACED_MARK in the work folder, which run_all() counts
+			logged = module.backuperTeeLogToTl
+			def log(path, message, *args, **kwargs):
+				if str(message).startswith('Placing the change list of '):
+					open(os.path.join(work, PLACED_MARK), 'a').close()
+				return logged(path, message, *args, **kwargs)
+			module.backuperTeeLogToTl = log
 			if retry_fault is not None:
 				retry_fault(module)
 		again = shape.again(job, fault_after, CutPoints(job.job_vault, pool))
@@ -1259,13 +1298,17 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 				for kill, *cuts in runs[number::count]:
 					started = time.monotonic()
 					rig = None
+					placed = os.path.join(work, PLACED_MARK)
+					with contextlib.suppress(FileNotFoundError):
+						os.remove(placed)
 					try:
 						lines = runner(shape, work, kill, tuple(cuts), cut_fault, retry_fault)
 					except Exception:
 						# the rig failed (a mount, an image, or a crash child that gave no answer, did not end after its answer or outlived its kill, which in_child() raises for), which is
 						# the test's own and no run gone wrong: kept apart from the wrong ones
 						lines, rig = [], traceback.format_exc()
-					f.write(json.dumps({'shape': shape.name, 'kill': kill, 'cuts': cuts, 'wrong': lines[:8], 'rig': rig, 'seconds': round(time.monotonic() - started, 3)}) + '\n')
+					f.write(json.dumps({'shape': shape.name, 'kill': kill, 'cuts': cuts, 'wrong': lines[:8], 'rig': rig, 'seconds': round(time.monotonic() - started, 3),
+						'placed': os.path.exists(placed)}) + '\n')
 					f.flush()
 		return job
 	failures = in_workers([worker(number) for number in range(count)])
@@ -1339,7 +1382,9 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 	runs = shape.planned(trace)
 	total = len(runs)
 	if not FULL:
-		runs = random.Random(SEED).sample(runs, -(-SAMPLE_RUNS // len(SHAPES)))
+		# with the window's run that puts every disk back at its kill, so every run of the gate reaches the cut between the change list's rename
+		# and the commit point (window_runs(); round 0.56.2, spec 1)
+		runs = random.Random(SEED).sample(runs, -(-SAMPLE_RUNS // len(SHAPES))) + window_runs(trace, shape.disks)[-1:]
 	with open(os.path.join(shape.base, f'{shape.name}.jsonl'), 'w') as f:
 		f.write(json.dumps({'shape': shape.name, 'seed': SEED, 'steps': len(trace), 'flushes': flushes_of(trace), 'boundaries': sorted(boundaries(trace)), 'planned': total, 'running': len(runs)}) + '\n')
 	# the runs a shape plans to be refused (refused_as_planned()) count themselves here: T-C (i) over a lost manifest where several lists of the
@@ -1352,6 +1397,11 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 		with open(refused) as f:
 			print(f'{shape.name}: {len(f.readlines())} of {len(runs)} runs refused with T-C as planned, nothing the cut left removed')
 	print(f'{shape.name}: {len(runs)} of {total} runs on {len(trace)} steps in {time.monotonic() - started:.0f} s; {len(wrong)} wrong')
+	# the runs whose retry's scan placed a change list (PLACED_MARK): above 0 with the database kept from round 0.56.2 on (the window's runs; 0 on
+	# 0.56.1, which rolls those states forward), and over a lost database on both
+	with open(os.path.join(shape.base, f'{shape.name}.jsonl')) as f:
+		placed = sum(1 for line in f if json.loads(line).get('placed'))
+	print(f'{shape.name}, database {shape.database}: placed in {placed} of {len(runs)} runs')
 	assert not wrong, f'{len(wrong)} of {len(runs)} runs wrong: {wrong[:3]}'
 
 

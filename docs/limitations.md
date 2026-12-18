@@ -745,11 +745,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   new, whose source cannot be read at the retry, keeps the cut copy as its backed-up copy, wrong bytes if the cut
   damaged it, until the file changes again; its UNREADABLE line ends "keeping the copy a cut backup made of it, which
   may be damaged". Run on a stand-in pool. Off a pool the start goes on over a lost database where `current_version`
-  names the version before the cut tree, as the cut left it (from round 0.56.1; where exactly one private folder of that backup's write
-  holds its change list, a cut from that list's rename on, and the database names no version or an older one (emptied, or lost where
-  another version's list shows at its name, the open then making an empty one), the start places that list instead, whatever
-  `current_version` names, the version as that backup made it and the version before's list (if there is one) renamed to the size it
-  measures (several such lists: the scan refuses, naming each); otherwise, with `current_version` removed too, or naming
+  names the version before the cut tree, as the cut left it (from round 0.56.1; where a private folder of that backup's write holds its
+  change list, a cut from that list's rename on, the start places that list instead, whatever `current_version` or, from round 0.56.2,
+  the database names, the version as that backup made it and the version before's list (if there is one) renamed to the size it
+  measures; otherwise, with `current_version` removed too, or naming
   anything else, the tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault
   database nor current_version says it is a backup cut off ...` and a step that keeps it; a first backup's lone V0 over a database
   removed outright, with no other version's list at its name, is refused before the scan with `no change list: ...`, as below), and
@@ -759,9 +758,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   path, as the line says (a file there that is no database moved aside first, keeping it), lets the start read the vault over a
   database that names no version, which 0.56 went on over, rolling the cut tree forward (run on a stand-in pool); from round 0.56.1
   it goes on as off a pool, with `current_version` read on each disk of the pool, the highest version number taken (a disk out of
-  the pool's list when a backup moved it keeps the older one, which the pool can show): where exactly one private folder of that backup's
-  write holds its change list, that list is placed as above, over the empty file, a database that names no version (several such lists:
-  the scan refuses, naming each); otherwise the cut
+  the pool's list when a backup moved it keeps the older one, which the pool can show): where a private folder of that backup's
+  write holds its change list, that list is placed as above, over the empty file, a database that names no version; otherwise the cut
   tree is rolled forward where it
   names the version before the tree, the cut copy above kept, and with `current_version` naming anything else, or on no disk, the
   tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault database nor
@@ -798,6 +796,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   before's list left under the name its own commit measured (so a size limit counts it at its size, as the newest, until it is
   pruned): chief's decision, 2026-12-17 (Q108 (a)), reversed by "name an older release's private list in T-C only with a warning
   that it may be partial".
+  The placement whatever the vault database names: the user's answer, 2026-12-17 (Q113 (a), "Finish, never undo (Recommended)").
 
 ### A monitored tree on a pool: a clone's folder time comes with no event
 
@@ -2064,6 +2063,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     an unfinished attempt's, and the version keeps the empty list for good, with the same `history`. Nothing in the tree is lost,
     only that version's rows (both reasoned from the code, not run). Fixing it at its root needs a record of a pool's disks kept across
     boots (the Why below). Chief's decision, 2026-12-15 (Q90 (1) and Q107 (a)).
+  - What stays from round 0.56.2, Q114's clause: from round 0.56.2, on a vault on a pool, a backup cut between its change list's rename
+    to its name and its commit point is kept as it was made (the next scan places its list, whatever the vault database names). The
+    user's words: "after such a cut, if the disk holding the list is not in the pool's list when the daemon starts and is listed again
+    while the roll-forward runs, the next start places the list over the half-reverted tree, and that version reads as a mix, with no
+    line." This entry's own account of it: the scan, not seeing the list, reverts the tree for a roll-forward; the pool's check fails
+    that attempt once the disk is listed again; the next attempt's scan places the list beside the tree the roll-forward began, at the
+    size one walk of the version folder gives (run in the container on the tests' stand-in pool, the private folder moved out of the
+    pool's view and the roll-forward cut by a stand-in at its first replay, where the pool's check would fail it: placed, and the next
+    version exact). No line that says so: the placement's WARNING is printed, as at any placement.
   - The vault database on it and the newest version's change list on a listed disk: from the release after 0.55.9 on, every
     attempt is refused with the `no vault database on a pool` line above, nothing is written and no second database is made,
     until the disk is listed again (run in the container on the tests' fake pool: the database and its journal moved away,
@@ -2130,6 +2138,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   The empty file made before every disk is listed, under What stays (round 0.56.1): chief's decisions, 2026-12-15, Q90 (1), reversed
   by "keep the pool's disk list across boots", and Q107 (a), reversed by "keep a private folder whose list an empty list at its name
   could stand for".
+  Q114's clause: the user's answer, 2026-12-17 13:11 PST (Q114 (a), "Finish, never undo (Recommended)").
 
 ### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
 

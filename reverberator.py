@@ -2412,8 +2412,8 @@ def flush_vault_disks(job_vault:str, job_name:str) -> list:
 # the list's write [Q105]). From round 0.56.1 on its name
 # begins with WHOLE_LIST_FOLDER_PREFIX, which begins with this prefix: every look by this prefix (the scan's removal, finish_r_commit()'s
 # look for a list the database names, the naming of a version's private lists by T-A and T-B) takes both kinds, an older release's too;
-# T-C's naming takes the marked kind alone, and the older kind only where current_version names the folder (read_job_vault_r()); the
-# placement of a lone list by its folder's name takes the marked kind alone (place_lone_private_list())
+# T-C's naming takes both kinds only where current_version names the folder, and none elsewhere, as the placement of a whole list by its
+# folder's name, whatever the records name, takes the marked kind first (place_lone_private_list(), read_job_vault_r(); round 0.56.2)
 CHANGE_LIST_FOLDER_PREFIX = '.reverberator-change-list-'
 # [Q105] the name a change list is written under in its private folder, before its fsync and its rename to the list's own name
 # (prepare_change_list()). It ends in the list's extension, as tsvz takes its separator from the file's name (.nsv NUL, .csv a comma, .psv a
@@ -2438,9 +2438,9 @@ def prepare_change_list(content_file_name:str, rows:list, pool:bool, private:str
 	reads no mount table; on a mergerfs pool (pool, required, so no caller flushes it through the pool, whose folder fsync is ENOSYS, which the
 	kernel then takes for done) by fsync_target_folder(), on each disk holding it. A cut before the rename leaves only the temporary name, which
 	no look reads as a list and the next scan removes with its folder. Returns the list's path in its private folder, for place_change_list()
-	(or discard_change_list()). A crash before the manifest's commit leaves the private folder, which the job's next scan removes where the
-	database then names the newest listed version (the version before this attempt's), and over a database that names no version (a first backup's, or a lost
-	or emptied one) or an older one places the list at its name there, the only one of its version, instead (place_lone_private_list());
+	(or discard_change_list()). A crash before the manifest's commit leaves the private folder: before the rename, with only the temporary
+	name, the job's next scan removes it and rolls the tree forward; from the rename on, it places the list, whatever the database then names
+	(place_lone_private_list(), round 0.56.2's spec section 1, Q113 (a)), the version kept as this attempt made it;
 	after it the scan places the list found at that name, the one the version's rows give, whatever the version's number, and refuses where none is
 	(finish_r_commit(): T-A, or T-B where the version's folder does not show). Any error fails the step: the private folder is discarded
 	(discard_change_list() of the list's own path, so both names go, whichever step failed), and the error raised, so nothing is committed.
@@ -2477,8 +2477,8 @@ def place_change_list(content_file_name:str, list_path:str, sync:bool = True) ->
 	point is the manifest's commit, spec section 2.6): one prepare_change_list() made whole and on the disk there before that point [Q105],
 	or one finish_r_commit() found at the name the database gives (a list of an older release's private folder too, which flushed it before
 	the commit point; whole but for a 0-byte one that 0.56's failed header write left, which it committed with no rows: docs/deps.md's tsvz
-	entry), or the lone list of a folder with no list that place_lone_private_list() takes from a private folder of the write's mark over a
-	database naming no version or an older one [Q105] (a). Then, with sync, the job vault fsynced, and the private folder removed, with or without sync. The folder's flush asks the pool's own
+	entry), or the whole list of a folder with no list that place_lone_private_list() takes from a private folder of the write's mark whatever
+	the database names [Q105] (a), at the name one walk of that folder gives (round 0.56.2, Q113 (a)). Then, with sync, the job vault fsynced, and the private folder removed, with or without sync. The folder's flush asks the pool's own
 	check (fsync_vault_folder()), and flushes each disk it listed and each disk out of the list still mounted; as the version is committed by then, a pool not whole is the next wait's (committed=True):
 	a failed sync of the folder, or a disk of the pool the flush could not reach (one unmounted then, where a power cut can
 	lose the placement: docs/limitations.md, "A power cut right after a backup hides its version until the next start"; or one
@@ -8580,9 +8580,9 @@ def do_backup(backup_entries:dict,
 			keep_inner_mounts_file(job_vault,remember)
 			# the change list's rows, written whole in its private folder under a temporary name, synced, renamed to its name there and the
 			# folder flushed (prepare_change_list()): the slow part, before the manifest names this version, so a cut there leaves its
-			# private folder and the tree: where the manifest names the newest listed version (the version before this attempt's), the next scan removes the
-			# folder and hands the tree to the next attempt's roll-forward; over a manifest that names no version (a first version's) or an
-			# older one, a list already at its name in the folder is placed by the next scan instead (place_lone_private_list() [Q105] (a)).
+			# private folder and the tree: with only the temporary name there, the next scan removes the folder and hands the tree to the next
+			# attempt's roll-forward; a list already at its name in the folder is placed by the next scan, whatever the manifest names, the
+			# version kept as this attempt made it (place_lone_private_list() [Q105] (a); round 0.56.2, Q113 (a)).
 			# then the commit point, the manifest's commit (spec section 2.6): from it the version is committed, and what
 			# follows it (current_version, the previous list's rename, this list's placement) is finished by the next scan if a cut stops it
 			# (finish_r_commit()), with no disk of the vault missing. the scan finds this list by the name its rows give,
@@ -8653,10 +8653,9 @@ def do_backup(backup_entries:dict,
 			# [Q105] the change list's private folder removed while it is empty, as a failure before prepare_change_list() took it leaves it (the
 			# flush of the copies, the first pool check, the file of inner mount points): rmdir() fails on one that holds the list and on one
 			# already discarded, and either is left alone. a list left in it by a failure before the commit point (outside the inner try:
-			# set_previous_list(), record_matched(), set_rule_count(), set_layout() or the commit itself) is removed by the next scan where
-			# the database names the newest listed version (the version before this attempt's: the tree is then rolled forward), and placed by it over a
-			# database that names no version (a first version's) or an older one (place_lone_private_list() [Q105] (a)); one left by a
-			# failure after the commit point is placed by the next scan (finish_r_commit(); over a database since lost, as above)
+			# set_previous_list(), record_matched(), set_rule_count(), set_layout() or the commit itself) is placed by the next scan, whatever
+			# the database names, the version kept as this attempt made it (place_lone_private_list() [Q105] (a); round 0.56.2, Q113 (a)); one
+			# left by a failure after the commit point is placed by the next scan (finish_r_commit(); over a database since lost, as above)
 			with contextlib.suppress(OSError):
 				os.rmdir(private_folder)
 		if opened_manifest:
@@ -9227,7 +9226,8 @@ def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'st
 	version, would be rolled forward as a cut batch's from the monitored tree as it is now (what changed there since reads wrong in it); a first
 	backup's V0 cut so, before its swap, over an emptied database, which would be removed and made again. Those four never reach this rule
 	while the version's list waits in its private folder, which they always leave: the scan places it first (place_lone_private_list() [Q105]
-	(a)). Left: a committed lone V0 whose list is lost (or V0 with no list beside a named V1 that is gone), the database emptied and the link
+	(a)), as it places any whole list of the folder in a private folder of the write's mark, whatever the records name (round 0.56.2's spec
+	section 1, Q113 (a)), so this rule judges only a folder with no such list. Left: a committed lone V0 whose list is lost (or V0 with no list beside a named V1 that is gone), the database emptied and the link
 	removed by hand, which is removed as a first backup's cut. The link vouches as the commit's own record, and a person's removal of it is not one.
 
 	Examples:
@@ -9249,21 +9249,24 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	T-C (spec section 1.1 step 3): the refusal of the version folder named folder in job_vault, which has no change list and which neither the
 	vault database nor current_version vouches for as a backup cut off (orphan_is_cut()): a version whose list is lost and a backup cut off look
 	alike there, so the scan removes and rolls forward nothing, and the step keeps the folder under every reading the records leave open. Its
-	variant, by the first that holds: (i) private (the paths of the lists of it in private folders: those of the write's mark, whose list at
-	its name is whole and on the disk, and, only where link_names_it, those of 0.56's prefix too, as the commit's own swap of the link comes
-	after its commit point, which every release flushed its list before, but for 0.56 or an older release rolling the folder forward with
-	the link already naming it and cut inside that list's write, which leaves part of one, a known limitation [Q108] (a);
-	private_change_lists(whole=not link_names_it) [Q105]) holds one: it is moved
-	to its name in the job vault (a list in a folder of 0.56's prefix, which may be part of one, is not named where current_version does
-	not name the folder, and it then reads by (iii) or (iv) as if no list showed); several are each named, and their folders moved out,
-	keeping them, by the step of the variant below (whose opening, "its change list is lost" where no list shows, says "is not at its name"
-	where lists are named); (ii) link_names_it: current_version names it, so it was committed:
+	variant, by the first that holds: (i) private (the paths of the lists of it in private folders, named only where link_names_it: those of
+	0.56's prefix, as the commit's own swap of the link comes after its commit point, which every release flushed its list before, but for 0.56
+	or an older release rolling the folder forward with the link already naming it and cut inside that list's write, which leaves part of
+	one, a known limitation [Q108] (a); the scan placed any whole list of the write's mark before this rule (place_lone_private_list(), round
+	0.56.2's spec section 1, Q113 (a)), so one of that mark is named only where a disk of a mergerfs pool was listed again between the guard's
+	check after the per-disk read of current_version and this rule's look (read_job_vault_r()); private_change_lists() [Q105]) holds one: it is
+	moved to its name in the job vault (a list in a folder of 0.56's prefix, which may be part of one, is not named where current_version does
+	not name the folder, and it then reads by (iii) or (iv) as if no list showed); several (lists of 0.56's prefix) are each named, and their
+	folders moved out, keeping them, by the step of the variant below (whose opening, "its change list is lost" where no list shows, says "is
+	not at its name" where lists are named); (ii) link_names_it: current_version names it, so it was committed:
 	an empty file at its zero name (change_list_path() of 0 bytes and 0 inodes, at its path in job_vault: 0.56's 0_B-0_ino form reads alike)
 	keeps it as the version it is, reading as 0 until the next version's commit renames that list to the size that commit measures; (iii)
 	skeleton (empty, or only links naming their own place: nothing reads through it): moved out; (iv) otherwise: moved out unless the log proves
-	its commit (the versions before short wherever they led into it, where tree: versions show), else the empty file. Each step keeps the
-	private lists the opening names (else the next scan's removal of the private folders takes them); a list it does not name, one in a
-	folder of 0.56's prefix where current_version does not name the folder, goes with its folder at that removal. pool: job_vault is on a
+	its commit or its change list's placement by the scan (Created new backup at <V>, or Placing the change list of <V>: either makes it a
+	version, which the empty file keeps once its list is lost) (the versions before short wherever they led into it, where tree: versions
+	show), else the empty file. Each step keeps the private lists the opening names (else the next scan's removal of the private folders takes
+	them); a list it does not name, one in a folder of 0.56's prefix where current_version does not name the folder, goes with its folder at
+	that removal. pool: job_vault is on a
 	mergerfs pool, where every step is taken once every disk is listed; current_version, read there on each disk
 	(current_version_on_disks()), is a record as off a pool, so the opening is the same [Q106] (a).
 	'''
@@ -9287,11 +9290,14 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 		step = 'move it out of the job vault, keeping it, and the job goes on'
 	else:
 		# the log line comes after the placement, so a commit cut after its commit point logs none: the move-out is the step where both
-		# readings stand, and the empty file only where the log proves the commit (it would keep a cut batch's tree unfinished)
+		# readings stand, and the empty file only where the log proves the commit or the scan's placement of its list (either makes the folder a
+		# version, which the empty file keeps once its list is lost; it would keep a cut batch's tree unfinished). The placement's line proves a
+		# placement, not a commit: the scan places only where the database does not name the folder
 		text += f': it is a version whose change list {lost}, or a backup cut off, and nothing in the vault tells which.'
-		step = (f'unless you know it was committed (the log holds Created new backup at {os.path.join(job_vault, folder)}), move it out of the job vault, '
-			'keeping it, and the next backup makes that version again' + ('; the versions before read short wherever they led into it' if tree else '')
-			+ f'; where it was committed, make an empty file {zero} instead, which keeps it as the version it is, and the job goes on')
+		step = (f'unless you know it was committed or its change list placed (the log holds Created new backup at {os.path.join(job_vault, folder)}, or '
+			f'Placing the change list of {folder}), move it out of the job vault, keeping it, and the next backup makes that version again'
+			+ ('; the versions before read short wherever they led into it' if tree else '')
+			+ f'; where it was, make an empty file {zero} instead, which keeps it as the version it is, and the job goes on')
 	step = first + step
 	return f'{text} {step[0].upper()}{step[1:]}'
 
@@ -9321,10 +9327,8 @@ def private_change_lists(unfinished:list, folder_name:str, whole:bool = False) -
 	The paths, sorted, of every regular file in a private folder of unfinished (one whose name begins with CHANGE_LIST_FOLDER_PREFIX, not an
 	inner mount points' temp) whose name change_list_names() reads as a change list of the version folder folder_name, under any record:
 	what the refusals name for a person to keep. With whole, only those in a private folder of WHOLE_LIST_FOLDER_PREFIX, whose list at its
-	name is whole [Q105]: where no record names the version (T-C with current_version not naming its folder, the placement of a lone
-	private list, place_lone_private_list(), which takes a list by its folder's name alone, and the stop of the roll-forward,
-	remove_unfinished_change_lists(), for a list of the tree that a later scan over a lost database could place, which it would take by its
-	folder's name alone too), a list a folder of 0.56's
+	name is whole [Q105]: where no record names the version (the placement of a private list, place_lone_private_list(), which takes a list
+	by its folder's name alone, whatever the records name: round 0.56.2, Q113 (a)), a list a folder of 0.56's
 	prefix holds at its name may be part of one (a kill inside 0.56's write), and counts for none; where a record names the version (the
 	database for T-A and T-B, current_version for T-C), a list of either kind is whole, as 0.56 too flushed it before its commit point
 	(its write leaves one case: a 0-byte list, where its header write failed, which 0.56 committed with no rows: docs/deps.md's tsvz entry),
@@ -9555,7 +9559,7 @@ def remove_orphan(job_vault_path:str, path:str) -> 'str | None':
 	backuperTeeLogToTl(job_vault_path, f'Failed to remove the orphan {path}' + (f': {cause}' if cause else ''), error=True)
 	return cause or 'it is still there'
 
-def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, guard:'PoolGuard', tree:'str | None' = None) -> None:
+def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing) -> None:
 	'''
 	Remove listing.unfinished, what a crash cut off, from a listing read_job_vault() made whole: the private folders of
 	change lists, real folders whose names begin with CHANGE_LIST_FOLDER_PREFIX (WHOLE_LIST_FOLDER_PREFIX's among them [Q105]), which no
@@ -9566,27 +9570,16 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, gua
 	name its rows give has been placed first (finish_r_commit()), and what is left of that version in a private folder, a list of it
 	under another name, is an earlier attempt's; a refusal of that state (T-A, T-B) raises before this, naming each such list for a person
 	to keep, as T-B does off a pool where no version shows (the named version is not forgotten then), and T-C for a folder with no list that no
-	record vouches for, naming its lists in private folders of the write's mark; and over a database that names no version or an older one,
-	a lone list of the folder with no list in a folder of the write's mark has been placed first (place_lone_private_list() [Q105]). A failure
-	is logged, and leaves it. tree: the folder the scan hands to the roll-forward, None with none [Q105]. Then a list of it still in a private
-	folder of the write's mark (WHOLE_LIST_FOLDER_PREFIX, the one kind place_lone_private_list() takes by its folder's name: private_change_lists(
-	whole=True); one of 0.56's prefix alone is logged and left as 0.56 had it, as nothing places its list) after the removals (one whose removal
-	failed; a folder that went passes, and so does one whose list went and not the folder) stops the scan with VaultScanError naming that folder
-	and the removal's error, before the roll-forward changes anything of the tree, as no tree is worked on while a list the placement could take
-	waits in a private folder: a later scan over a database lost then would place that stale list, short of the attempt's changes, by its
-	folder's name (spec Q105 (a)'s cost 1). Each attempt tries the removal again, so the stop ends once it works or a person moves the folder
-	out; a look at the private folders that fails raises VaultScanError too, as it is no evidence of an absence. On a pool, where a tree is to be
-	rolled forward, the job vault's folder is flushed on each disk before this returns, whether this attempt's listing shows a folder of the
-	write's mark or not (an earlier attempt's flush that failed after its removal leaves a listing without it)
-	(fsync_vault_folder() raises PoolNotReady for a problem of the pool, or the OSError it kept for a flush that failed, which this function
-	raises as VaultScanError), so no disk can keep the folder while
-	another has the tree's first renames. A folder that went passes on a
-	mergerfs pool as well, and a disk out of the pool's list makes a folder go: where a tree is to be rolled forward the caller checks the pool
-	right after this (read_job_vault_r()). guard, the scan's: where a list is still there after the look, the pool is asked before the stop refuses, as a
-	removal that failed while a disk left the pool's list or was mounted again is the pool's trouble (PoolNotReady: wait for the pool), and
-	the stop's text would send a person to move a folder out. Off a pool the check is a no-op.
+	record vouches for, naming its lists in private folders of 0.56's prefix where current_version names it; and a whole list of the folder
+	with no list in a folder of the write's mark has been placed first, whatever the database names (place_lone_private_list() [Q105], round
+	0.56.2's spec section 1, Q113 (a)), so no whole list of a folder that stands with no list is left here: what a folder of the write's mark
+	holds is then a temporary name, a list of a listed version (another attempt's beside the one placed), or a list whose folder does not
+	show (wholly on a disk out of the pool's list at the first look) [Q117]. Each failure is logged and leaves its folder or file, as 0.56 had
+	it, and each attempt tries again; the tree is rolled forward all the same, as no list of it is left to place. Never raises. A folder that
+	goes passes on a mergerfs pool as well, and a disk out of the pool's list makes a folder go: where a tree is to be rolled forward the
+	caller checks the pool right after this (read_job_vault_r()).
 	'''
-	failed = {}
+	# [Q117] (c) for (ii) would keep, on a pool, a whole list whose folder does not show, and refuse as T-A refuses
 	for path in listing.unfinished:
 		name = os.path.basename(path)
 		folder = name.startswith(CHANGE_LIST_FOLDER_PREFIX)
@@ -9596,32 +9589,6 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing, gua
 			shutil.rmtree(path) if folder else os.remove(path)
 		except OSError as e:
 			backuperTeeLogToTl(job_vault_path, f'Failed to remove unfinished {what} {path}: {e}', error=True)
-			failed[path] = e
-	if tree is None:
-		return
-	# [Q105] (a), its cost 1: the tree is not rolled forward while a list of it waits in a private folder (0.56 logged the failure and went on)
-	name = os.path.basename(tree)
-	try:
-		left = private_change_lists(listing.unfinished, name, whole=True)
-	except OSError as e:
-		raise VaultScanError(f'cannot look in the private folders of {job_vault_path} for a change list of {name}: {e}')
-	if left:
-		guard.require()
-		folder = os.path.dirname(left[0])
-		error = failed.get(folder, 'it is still there')
-		raise VaultScanError(f'cannot remove {folder}, which holds a change list of {name} ({error}): {name} is not rolled forward while a list of it waits there. Move {folder} out of the job vault, keeping it, and the job goes on')
-	if guard.covers(job_vault_path):
-		# [Q105] (a), its cost 1, on a pool: the removal above is on the disk that held the folder, and the roll-forward's first renames may be
-		# on another, whose journal keeps no order with it: a power cut could keep the stale list on the one disk and the tree half reverted on
-		# the other, and a later scan over a lost database place that list over it (a version that never was, silently). So the removal is
-		# flushed on each disk before the roll-forward changes anything: wherever a tree is to be rolled forward, not only where this listing
-		# shows a folder, as an attempt whose flush failed after the removal leaves the next one a listing without it. Off a pool one
-		# filesystem's journal keeps the order. A scan with no tree to roll forward still removes a skeleton and empties staging (and, off a
-		# pool only, removes stale lists: on one they are kept), but no roll-forward follows it, so nothing needs the order
-		try:
-			fsync_vault_folder(job_vault_path)
-		except OSError as e:
-			raise VaultScanError(f'cannot flush {job_vault_path} after the removal of its unfinished private folders and temp file, if it held any: {e}; {name} is not rolled forward until the removal is flushed, and the job goes on once the flush works')
 
 def move_current_version_forward(job_vault_path:str, listing:VaultListing) -> None:
 	'''
@@ -10369,79 +10336,73 @@ def measure_previous(previous:str, tree:str) -> tuple:
 					shared.add(entry.stat(follow_symlinks=False).st_ino)
 	return measure_version(previous, shared)
 
-# [Q105] (a): a lone change list of the one version folder with no list, in a private folder of the write's mark, placed by its folder's name
+# [Q105] (a), Q113 (a): a whole change list of the one version folder with no list, in a private folder of the write's mark, placed by its
+# folder's name whatever the vault database names, at the name one walk of that folder gives
 def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, manifest:'VaultManifest', guard:PoolGuard) -> bool:
 	'''
 	Whether the scan placed the change list of orphan, the one version folder with no list that the count rule lets stand (refused_orphans():
 	the one after the newest listed version, or a lone V0), from a private folder (spec section 1.1 step 3's bracket; Q105 (a), chief's
-	decision of 2026-12-15, on the write of Q105 (a2)). Only over a vault database that cannot name a newer attempt's list: one that names no
-	version (lost or emptied: the open of a lost one makes an empty one), a name with no version number (as finish_r_commit() reads one), or a
-	version below the newest listed; and only where exactly one private folder of the write's mark (WHOLE_LIST_FOLDER_PREFIX) holds a list of
-	orphan, at its name (private_change_lists(whole=True)): the write gives a list its name there only once it is whole and fsynced (the folder's flush follows the rename, and makes it durable), before
-	the commit point (prepare_change_list()), so it describes the tree whether the commit happened or not; its temporary name is no list. A list
-	in a folder of 0.56's prefix alone may be part of one (0.56 wrote it at its name: a kill inside that write) and counts for none here; the
-	rule that follows (orphan_is_cut(), T-C) meets it as before, and the scan's removal takes its folder. False where the gate is shut or no
-	such list shows. Several such lists: which is orphan's own cannot be told, so VaultScanError with T-C (i) naming each (folder_not_vouched(),
-	its other variant read from current_version as the orphan rule reads it: on a pool on each disk, the guard asked after), nothing placed or
-	removed, before the cut rule could roll the tree forward or remove V0 and the private folders with every list.
+	decision of 2026-12-15, on the write of Q105 (a2); round 0.56.2's spec section 1, the user's answer of 2026-12-17, Q113 (a) with Q114
+	(a), "Finish, never undo"), whatever the vault database or current_version names: a database naming a version above the newest listed
+	was finish_r_commit()'s, first; one naming the newest listed or an older one, or none, lags a backup cut from its list's rename on, before
+	its commit point, or whose database write failed at the commit, which is kept as it made it, never undone and redone from the tree as it
+	is at the retry. Where a private folder of the write's mark (WHOLE_LIST_FOLDER_PREFIX) holds a list of orphan at its name
+	(private_change_lists(whole=True)): the write gives a list its name there only once it is whole and fsynced (the folder's flush follows
+	the rename, and makes it durable), before the commit point (prepare_change_list()), so it describes the tree whether the commit happened
+	or not; its temporary name is no list. A list in a folder of 0.56's prefix alone may be part of one (0.56 wrote it at its name: a kill
+	inside that write) and counts for none here; the rule that follows (orphan_is_cut(), T-C) meets it as before, and the scan's removal
+	takes its folder. False where no such list shows. Several such lists (a disk out of the pool's list at an earlier start hid the first
+	while a roll-forward wrote the second, Q114's state one cut further; off a pool only a person's copy, with the same rows): the first by
+	path is placed (the paths come sorted; no time is read), as no list then describes the tree better on a pool (what the first attempt
+	wrote on the disk that was out was never reverted) and a copy has the same rows; the WARNING says how many, and the others' folders,
+	leftovers of a listed version then, go at the scan's removal (remove_unfinished_change_lists()).
 	The placement, in the commit's own order (finish_r_commit()'s), after the pool's guard (guard.require()) and one WARNING line: current_version
 	made to name orphan where it is absent or names a version below it (swap_current_version(), then fsync_vault_folder(), the commit's own two
 	steps; a link already naming it is not swapped again, and a text that names no version, or a higher one, is left, as
-	move_current_version_forward() leaves it); the newest listed version's list renamed to the name its measured size gives
-	(measure_previous() of it against orphan, as a roll-forward measures it: the database's names for it are lost; the guard asked right after
-	that walk, before the rename, as a disk out of the pool's list meanwhile would put a short size into the name; a list already at that name
-	is left); then the list renamed into the job vault (place_change_list()). Each step can be cut and done again by the next scan. True:
-	the caller reads the listing again and runs its orphan step from it, as the placed version then counts as listed. Raises VaultScanError
-	where a look or a step fails (cannot place the change list of <V>), or PoolNotReady, unwrapped, from the guard or the flush after
-	current_version.
+	move_current_version_forward() leaves it); one walk of orphan, as the rows count it (measure_version(), from no inode seen), and, where a
+	version is listed, of the newest listed version against it (measure_previous(), as a roll-forward measures it: the database's names for
+	it may be lost or another attempt's); the guard asked right after those walks, before any rename, as a disk out of the pool's list meanwhile
+	would put a short size into a name (a first backup's V0 too); the newest listed version's list renamed to the name its measured size gives
+	(a list already at that name is left); then the list renamed into the job vault at the name the walk of orphan gives (place_change_list()),
+	so no size an attempt measured before a roll-forward changed the tree stays in its name. Each step can be cut and done again by the next
+	scan. True: the caller reads the listing again and runs its orphan step from it, as the placed version then counts as listed. Raises
+	VaultScanError where a look or a step fails (cannot place the change list of <V>), its database transaction rolled back, or PoolNotReady,
+	unwrapped, from the guard or the flush after current_version.
 	'''
 	name = os.path.basename(orphan)
-	recorded = manifest.recorded_version()
-	number = None if recorded is None else vault_version_number(recorded)
 	newest = max(listing.versions) if listing.versions else None
-	# a database that names the newest listed version leaves this folder to the orphan rules (the roll-forward, T-C); one that names a version above
-	# it was placed or refused by finish_r_commit(). The placement is for a database that names none or an older version
-	if number is not None and (newest is None or number >= newest):
-		return False
 	try:
 		lists = private_change_lists(listing.unfinished, name, whole=True)
 	except OSError as e:
 		raise VaultScanError(f'cannot read a private folder of {job_vault}, nothing in the vault is removed: {e}')
 	if not lists:
 		return False
-	pooled = guard.covers(job_vault)
-	if len(lists) > 1:
-		# the variant after the opening, and a list of 0.56's prefix among those named, are read as the orphan rule reads them (T-C)
-		link = current_version_on_disks(job_vault) if pooled else current_version_name(job_vault)
-		guard.require()
-		try:
-			skeleton = is_skeleton(orphan)
-		except OSError as e:
-			raise VaultScanError(f'cannot read {orphan}, nothing in the vault is removed: {e}')
-		try:
-			private = private_change_lists(listing.unfinished, name, whole=link != name)
-		except OSError as e:
-			raise VaultScanError(f'cannot read a private folder of {job_vault}, nothing in the vault is removed: {e}')
-		raise VaultScanError(folder_not_vouched(job_vault, name, private=private, link_names_it=link == name, skeleton=skeleton,
-			tree=not skeleton and newest is not None, pool=pooled))
-	[private] = lists
+	# several: the first by path, as they come sorted
+	private = lists[0]
 	guard.require()
-	backuperTeeLogToTl(job_vault, f'Placing the change list of {name} from {os.path.dirname(private)}: the vault database does not name {name}, and that folder holds its only list', warning=True)
+	if len(lists) == 1:
+		held = 'and that folder holds a whole list of it'
+	else:
+		held = (f"and private folders hold {len(lists)} whole lists of it, which a disk out of the pool's list at an earlier start leaves (or a copy "
+			f'made by hand): one is placed, and {name} may read as a mix of the backups that wrote them')
+	backuperTeeLogToTl(job_vault, f'Placing the change list of {name} from {os.path.dirname(private)}: the vault database does not name {name}, {held}', warning=True)
 	try:
 		link = current_version_name(job_vault)
 		linked = None if link is None else vault_version_number(link)
 		if link is None or (linked is not None and linked < vault_version_number(name)):
 			swap_current_version(job_vault, name)
 			fsync_vault_folder(job_vault)
+		size, inodes = measure_version(orphan, set())
 		if newest is not None:
 			previous = listing.versions[newest].path
 			measured = change_list_path(previous, *measure_previous(previous, orphan))
-			# the walk decides the rename: a disk out of the pool's list meanwhile would put a short size into the name
-			guard.require()
-			if os.path.basename(listing.change_lists[newest]) != os.path.basename(measured):
-				os.rename(listing.change_lists[newest], measured)
-		place_change_list(os.path.join(job_vault, os.path.basename(private)), private)
-	except OSError as e:
+		# the walks decide the names: a disk out of the pool's list meanwhile would put a short size into one
+		guard.require()
+		if newest is not None and os.path.basename(listing.change_lists[newest]) != os.path.basename(measured):
+			os.rename(listing.change_lists[newest], measured)
+		place_change_list(change_list_path(orphan, size, inodes), private)
+	except (OSError, sqlite3.Error) as e:
+		manifest.rollback()
 		raise VaultScanError(f'cannot place the change list of {name}: {e}')
 	return True
 
@@ -10607,11 +10568,12 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	entry's only record, and a disk gone or a cut can make a scan judge it wrong or stop it half way; once the tree is committed, after the
 	roll-forward's flush, the next scan removes it. A tree found is given that link back when it is made ready (prepare_roll_forward()): by
 	the manifest's rows, or, over a manifest that does not describe the newest version, as a lost one, by the link's text. Of the one orphan
-	there may be (the count rule, refused_orphans(): at the one after the newest version, or a lone V0), its list is placed first where the
-	manifest cannot name a newer attempt's (it names no version, lost or emptied, or one below the newest listed) and exactly one private folder
-	of the write's mark holds a list of it, which the write names only once whole and on the disk (place_lone_private_list() [Q105] (a)): the
-	listing is then read again and this step run again from it, the placed version listed; several such lists are refused with T-C (i) naming
-	each, nothing placed or removed. Otherwise it is a backup cut off only where
+	there may be (the count rule, refused_orphans(): at the one after the newest version, or a lone V0), its list is placed first, whatever the
+	manifest or current_version names, where a private folder of the write's mark holds a list of it, which the write names only once whole
+	and on the disk (place_lone_private_list() [Q105] (a), round 0.56.2's spec section 1, Q113 (a): a backup cut from its list's rename on is
+	kept as it made it, never undone): the listing is then read again and this step run again from it, the placed version listed; of several
+	such lists the first by path is placed, with a WARNING saying how many, and the others' folders go at the removal below. Otherwise it is a
+	backup cut off only where
 	the records say so (orphan_is_cut(), spec section 1.1 step 3; round 0.56.1): the manifest or current_version names the newest version, and
 	current_version does not name the orphan; a lone V0 only where the vault has no current_version. On a mergerfs pool current_version is read
 	there on each listed disk, the highest number taken (current_version_on_disks() [Q106] (a): through the pool it can show a stale copy), and
@@ -10622,20 +10584,20 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	keeping it, as a version whose list is lost and a backup cut off can look alike: a lost manifest names nothing, so a cut tree is rolled
 	forward over it only where current_version names the version before it. On a pool the scan
 	checks the pool before each act that a listing through it decides, as a disk gone makes an absence true: the staging repair's renames
-	(repair_pool_vault(), for any vault with leftovers in staging), the placement of a lone private list, right before its first act and
-	after the walk that measures the previous version's list (place_lone_private_list() [Q105] (a)), the look that follows the private
-	folders' removal where a tree is to be rolled forward (a folder hidden by a disk out of the list passes it as gone), the skeleton's removal,
+	(repair_pool_vault(), for any vault with leftovers in staging), the placement of a private list, right before its first act and after the
+	walks that measure the placed version and the previous version's list (place_lone_private_list() [Q105] (a)), the private folders'
+	removal where a tree is to be rolled forward, right after it (a disk that left the pool's list during it would hide its part of the tree
+	from the repair), the skeleton's removal,
 	right before it (which covers the judgement and the walk that gives the folder times back) and right after, and the tree's repair (its links
 	given back are checked before the first is written), whose last check is at the end of prepare_roll_forward(): a batch that reuses the
 	scan, with a guard of its own made once every disk is back, never gets the view of a scan taken with a disk gone. What goes by its name
 	alone (the private list folders, staging once
 	repaired, those links aside) is removed once the scan's refusals have passed, unchecked, the named version's list placed first where the
-	database names one (finish_r_commit()), and a lone private list where it names none or an older one (above); each refusal's step keeps the
-	version's private list it names (T-A, T-B, T-C), as the removal would take it; T-C names a list of a folder of 0.56's prefix only where
-	current_version names the folder, so one elsewhere goes with its folder at that removal (round 0.56.1, [Q105]). Where a private folder of the
-	write's mark holding a list of the tree to be rolled forward cannot be removed, the scan stops with VaultScanError naming that folder and the
-	error, the tree untouched (remove_unfinished_change_lists() [Q105] (a), its cost 1: 0.56 logged the failure and went on; it still does for a
-	folder of 0.56's prefix alone, whose list nothing places), after the pool is asked (PoolNotReady first, where a disk left the pool's list or was mounted again).
+	database names one above the newest listed (finish_r_commit()), and a whole private list of the orphan whatever it names (above); each
+	refusal's step keeps the version's private list it names (T-A, T-B, T-C), as the removal would take it; T-C names a list of a folder of
+	0.56's prefix only where current_version names the folder, so one elsewhere goes with its folder at that removal (round 0.56.1, [Q105]). A
+	removal that fails is logged and its folder left, the tree rolled forward all the same, as 0.56 had it (remove_unfinished_change_lists():
+	no whole list of the orphan is left there to place, round 0.56.2).
 	Any other orphan is an error, before anything is removed.
 	Then a stale list below the oldest version goes (off a pool; on one it is kept, read_job_vault()) and current_version moves
 	forward. A vault with no version and no orphan is one started over (round 0.56.1, spec section 1.1 step 4): off a pool, whatever the
@@ -10713,9 +10675,10 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		reads = is_version_folder_name(f'{first}--{stamp}') and change_list_record(record) is not None
 		because = 'another folder carries its number' if reads else 'its name does not say it is the change list of a version gone'
 		backuperTeeLogToTl(job_name, f'Keeping {name}: it names no folder there, and {because}', error=True)
-	# the orphan step, from the newest listed version on. Where it places a lone private list [Q105], the listing is read again and the step
-	# run again from it, carrying nothing over from the pass before, whose newest and orphan are the old listing's (a first backup's newest of
-	# None would take the placed V0 for a skeleton and remove it, its list left behind): the placed version is listed then, with its list
+	# the orphan step, from the newest listed version on. Where it places a private list [Q105], whatever the database names (Q113 (a)), the
+	# listing is read again and the step run again from it, carrying nothing over from the pass before, whose newest and orphan are the old
+	# listing's (a first backup's newest of None would take the placed V0 for a skeleton and remove it, its list left behind): the placed
+	# version is listed then, with its list
 	while True:
 		newest = max(listing.versions) if listing.versions else None
 		if not listing.orphans:
@@ -10725,8 +10688,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		# the count rule, whose refusals T-A and T-B name by the same function (finish_r_commit())
 		if refused_orphans(listing.orphans, 0 if newest is None else newest + 1):
 			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is there, move what is wrong out of the job vault, keeping it, and the job goes on)')
-		# [Q105] (a): over a database that names no version or an older one, the orphan's one list in a private folder of the write's mark is
-		# placed (several: T-C (i) naming each), before the rule below could roll it forward, or remove it, and the list with its folder
+		# [Q105] (a), Q113 (a): whatever the database names, a whole list of the orphan in a private folder of the write's mark is placed (of
+		# several, the first by path), before the rule below could roll it forward, or remove it, and the list with its folder
 		if not place_lone_private_list(job_vault, listing, orphan, manifest, guard):
 			break
 		listing = read_vault_whole(job_vault, guard)
@@ -10750,12 +10713,14 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			raise VaultScanError(f'cannot read {orphan}, nothing in the vault is removed: {e}')
 		if not cut:
 			try:
-				# [Q105] T-C names a list of the write's marked folders, and a list of a folder of 0.56's prefix alone (which may hold part of one,
-				# a kill inside its write) only where current_version names the folder: the commit's own swap of the link comes after its commit
-				# point, which every release flushed its list before, the evidence T-A and T-B take through the database; but where 0.56 or an
-				# older release rolled the folder forward with the link already naming it and was cut inside that list's write, the list named is
-				# part of one: a known limitation [Q108] (a)
-				private = private_change_lists(listing.unfinished, orphan_name, whole=link != orphan_name)
+				# [Q105] T-C names a list of a folder of 0.56's prefix alone (which may hold part of one, a kill inside its write) only where
+				# current_version names the folder: the commit's own swap of the link comes after its commit point, which every release flushed its
+				# list before, the evidence T-A and T-B take through the database; but where 0.56 or an older release rolled the folder forward
+				# with the link already naming it and was cut inside that list's write, the list named is part of one: a known limitation [Q108]
+				# (a). A whole list of the write's mark was placed above, whatever the records name (Q113 (a)), so where the link does not name the
+				# folder no list is left to name; where it does, one of the write's mark shows here only where a pool's disk was listed again
+				# between the guard's check after the per-disk read and this look
+				private = private_change_lists(listing.unfinished, orphan_name) if link == orphan_name else []
 			except OSError as e:
 				raise VaultScanError(f'cannot read a private folder of {job_vault}, nothing in the vault is removed: {e}')
 			raise VaultScanError(folder_not_vouched(job_vault, orphan_name, private=private, link_names_it=link == orphan_name, skeleton=bare,
@@ -10764,11 +10729,10 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			skeleton = orphan
 		else:
 			tree = orphan
-	# [Q105] (a), its cost 1: no tree is rolled forward while a list of it waits in a private folder the removal could not take
-	remove_unfinished_change_lists(job_vault, listing, guard, tree)
+	remove_unfinished_change_lists(job_vault, listing)
 	if tree is not None:
-		# the look it made passes a folder whose listing says gone, as one hidden by a disk out of the pool's list does, so a removal that
-		# failed there reads as done: the pool is checked right after it, before anything of the tree changes
+		# the revert's: a disk that left the pool's list during the removal would hide its part of the tree from the roll-forward's repair, so
+		# the pool is checked right after it, before anything of the tree changes
 		guard.require()
 	# a link such a cut left stays while its orphan does, the tree or what read as a skeleton, whatever was judged of it: a disk gone since
 	# the whole read can make the tree read as a skeleton, or its link not due, and a later check of this scan then fails it
@@ -10869,11 +10833,13 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	listing read again, whose own refusals (the gap line among them) then judge what shows; where that list is at its name nowhere, or the
 	version's folder does not show, it raises VaultScanError (T-A, T-B) with nothing changed. Off a pool, where no version and no folder with
 	no list shows, current_version is removed and the version the database names forgotten, or, where a private folder holds a list of that
-	version, T-B raised. Over a database naming no version or an older one, a version folder with no list gets the one list a private folder
-	of the write's mark holds of it placed (place_lone_private_list() [Q105] (a); several: T-C (i), naming each). A version folder with no list
+	version, T-B raised. Whatever the database or current_version names, a version folder with no list gets a whole list a private folder of
+	the write's mark holds of it placed, at the name one walk of the folder gives (place_lone_private_list() [Q105] (a); round 0.56.2's spec
+	section 1, Q113 (a): a backup cut from its list's rename on is kept as it made it; of several, the first by path, with a WARNING saying
+	how many). A version folder with no list
 	that the database or current_version (on a mergerfs pool read on each listed disk: current_version_on_disks()) does not vouch for as a
-	backup cut off (orphan_is_cut(), round 0.56.1) raises VaultScanError (T-C) with nothing changed; and a cut tree whose list a private folder
-	still holds after the removals is not rolled forward (VaultScanError, nothing of it changed). A raise
+	backup cut off (orphan_is_cut(), round 0.56.1) raises VaultScanError (T-C) with nothing changed; a private folder whose removal fails is
+	logged and left, as on 0.56. A raise
 	before the scan's removals has deleted nothing; a later one (read_job_vault_r()) has deleted at most what goes by its name alone (the unfinished
 	change-list folders and inner mount points' temps, and staging's garbage), the one incomplete version it found (a skeleton, or a lone V0
 	that is a first backup's cut: it goes after those and before the stale lists, and one that fails, or a disk that leaves right after it,
