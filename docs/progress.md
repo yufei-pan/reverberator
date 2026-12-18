@@ -544,7 +544,8 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   (a disk mounted outside fstab at a point on another fstab disk, when out, taken for a folder of that disk). (c) The record as
   planned:
   that wrong result only at a boot's first look, a stored field and a second source (the check advises against it). (d) Build nothing:
-  the deferred entry becomes a known limitation as it reads. Its VM probes (V-A1 to V-A9) run before the part is built.
+  the deferred entry becomes a known limitation as it reads. Its VM probes: V-A1, V-A2's first half, V-A3 and V-A9 (ii) before the part is built (on 0.56.1);
+  V-A2's batch half, V-A9 (i) and V-A4 to V-A8 once its marker rule is built (0.56.1 waits for good on a pool of folders), before its docs.
 - **Q119** (under Q118 (a); a known limitation, chief's decision under "Support pools with a limitation" (2026-11-04) where chief
   judges the user would take it nine times in ten, else the user's OK): "A pool's folder counts as a disk only with mergerfs's branch
   marker". Sees: an unmarked folder branch holds its jobs; a marker in the folder a disk leaves when it is out (its bare mount point),
