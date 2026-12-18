@@ -2693,7 +2693,7 @@ def not_vouched(vault, folder, pooled, private=(), link_names_it=False, skeleton
 		step = (f'unless you know it was committed or its change list placed (the log holds Created new backup at {os.path.join(vault, folder)}, or '
 			f'Placing the change list of {folder}), move it out of the job vault, keeping it, and the next backup makes that version again'
 			+ ('; the versions before read short wherever they led into it' if tree else '')
-			+ f'; where it was, make an empty file {os.path.join(vault, zero_list(folder))} instead, which keeps it as the version it is, and the job goes on')
+			+ f'; where it was committed or placed, make an empty file {os.path.join(vault, zero_list(folder))} instead, which keeps it as the version it is, and the job goes on')
 	step = first + step
 	return f'{text} {step[0].upper()}{step[1:]}'
 
@@ -3426,6 +3426,42 @@ def test_a_list_in_a_private_folder_of_0_56s_prefix_counts_in_t_c_only_where_cur
 		assert check_vault(vault, expected, set()) == []
 
 
+def test_t_c_names_each_of_two_lists_of_0_56s_prefix_of_the_folder_the_link_names(r_job, root_records, tmp_path):
+	# pin: passes on 0.56.1 too (run there: e4b2801's reverberator.py with this file), as nothing of this round changes T-C (i)'s several-lists
+	# text ('private folders hold N lists of it, ...'). It has no other test since round 0.56.2 removed
+	# test_two_private_lists_of_a_folder_with_no_list_are_each_named, which reached it with lists of the write's mark (now placed, one of
+	# several, by place_lone_private_list()); it is still reachable off a pool where current_version names the folder and two lists of
+	# 0.56's prefix wait (a list of an older release's folder is placed by no scan: it may be part of one, Q108 (a)). V3's commit cut at
+	# place_change_list() (the link naming V3), its private folder renamed to a name 0.56's mkdtemp() could give and its list copied
+	# whole into a second such folder, the database emptied: T-C (i) names both lists, sorted, nothing changed, each folder still holding
+	# its list; the printed step (move both folders out of the job vault, keeping them; make the empty file) then keeps V3 as the version
+	# it is, listed with no rows, V0 to V2 exact
+	vault = r_job.job_vault
+	expected, name = cut_third_batch(r_job)
+	[private] = privates(r_job)
+	first, second = (rv.CHANGE_LIST_FOLDER_PREFIX + tag for tag in ('k2p_9x7q', 'm3r_4y8t'))
+	os.rename(os.path.join(vault, private), os.path.join(vault, first))
+	os.mkdir(os.path.join(vault, second))
+	shutil.copyfile(os.path.join(vault, first, name), os.path.join(vault, second, name))
+	v3 = os.path.basename(folder_of(r_job, 3))
+	assert os.readlink(os.path.join(vault, 'current_version')) == v3
+	empty_manifest(r_job)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	refused_once_over_its_open(r_job, not_vouched(vault, v3, False, private=[os.path.join(vault, folder, name) for folder in (first, second)],
+		link_names_it=True, tree=True))
+	assert sorted(privates(r_job)) == [first, second]
+	assert all(os.listdir(os.path.join(vault, folder)) == [name] for folder in (first, second))
+	kept = tmp_path / 'kept'
+	kept.mkdir()
+	for folder in (first, second):
+		os.rename(os.path.join(vault, folder), kept / folder)
+	open(os.path.join(vault, zero_list(v3)), 'x').close()
+	info = rv.get_vault_info(vault)
+	assert list(info.vault_info_dict) == [0, 1, 2, 3] and info.tree is None and privates(r_job) == []
+	assert (info.vault_info_dict[3].size, info.vault_info_dict[3].inode) == (0, 0)
+	assert kept_versions_wrong(r_job, {number: expected[number] for number in (0, 1, 2)}) == []
+
+
 def cut_in_its_lists_write(job, first=False):
 	"""
 	A backup killed inside its change list's write (commit_hooks(kill_at='writing'): a header and the first row written, under the name the
@@ -3719,7 +3755,8 @@ def test_a_private_folder_the_scan_cannot_remove_is_logged_and_its_tree_rolled_f
 	# [a_list_of_0_56s_prefix] passes on 0.56.1 too (it fails on 9d41a0d, whose stop took a folder of 0.56's prefix too). Renamed from
 	# test_a_private_list_of_the_tree_that_cannot_be_removed_stops_its_roll_forward, whose cases [its_list] and [its_look_fails] went with
 	# the stop (round 0.56.2, spec 1, What goes 3 and 5: the user's answer of 2026-12-17, Q113 (a), "Finish, never undo"): a whole list of
-	# the tree in a marked folder is placed now, never removed, so no removal of one can fail before a roll-forward. The removal is its loop
+	# the tree in a marked folder is placed now (where several wait, one is placed and the others' folders are the removal's, test 7), so no
+	# removal can fail on the one list the tree is read from before a roll-forward. The removal is its loop
 	# alone, each failure logged and left (remove_unfinished_change_lists()). [only_the_temporary_name] V3's batch killed inside its list's
 	# write (cut_in_its_lists_write(): its private folder holds only the temporary name, the database naming V2), a shutil.rmtree stand-in
 	# raising EACCES for that private folder (asserted reached; a stand-in, not a mode, so it holds as root too): 'Failed to remove
@@ -4030,7 +4067,7 @@ def test_a_disk_out_of_the_pools_list_during_the_previous_lists_measure_stops_th
 
 
 # ---- round 0.56.2, spec 1 (Q113 (a), Q114 (a), "Finish, never undo"): a whole change list of the one folder with no list placed whatever the
-# vault database names, its name from one walk of that folder; no whole list of that folder removed
+# vault database names, its name from one walk of that folder; no whole list of that folder removed but the others of several, one being placed
 
 def walked_name(folder):
 	"""The name the placement gives the change list of the version folder at folder: change_list_path() of one walk of it (measure_version())."""
@@ -4187,14 +4224,16 @@ REMOVAL_STATES = SWEEP_STATES + [('the window', 'kept', 'kept'), ('two lists', '
 @pytest.mark.parametrize('state', REMOVAL_STATES, ids=['-'.join((shape, f'database_{database}', f'link_{link}')).replace(', ', '_').replace(' ', '_')
 	for shape, database, link in REMOVAL_STATES])
 def test_the_scan_removes_no_whole_list_of_a_folder_that_has_no_list(r_job, root_records, monkeypatch, state):  # test 3
-	# FAILS: [the window] [two lists, kept] 0.56.1 removes a whole list of V3 with its folder. pin: SWEEP_STATES, read alike; [two lists,
-	# emptied] 0.56.1 refuses it with T-C (i) before any removal, so the stand-in records nothing.
-	# Spec 1, test 3 (Q113 (a): the scan never removes a whole change list of the one folder with no list that the count rule lets stand). Each
-	# state built (sweep_state() for the sweep's), then a scan (get_vault_info(), a refusal let through): a shutil.rmtree stand-in records each
-	# private folder it removes, with its listing and the job vault's version folders with no list at that moment
-	# (version_folders_without_list()); no recorded name '<F>--<record>' (CHANGE_LIST_RECORD reads <record>) whose <F> is one of them. A list
-	# whose folder does not show counts for none here (the removal takes it by design: Q117 (ii)). The stand-in is asserted reached where the
-	# scan must remove a private folder whatever it places, the two-list states it does not refuse
+	# FAILS: [the window] [two lists, kept] 0.56.1 removes a whole list of V3 with its folder; [two lists, emptied] 0.56.1 refuses it with T-C
+	# (i) before any removal (the assertion that the scan did not refuse). pin: SWEEP_STATES, read alike.
+	# Spec 1, test 3 (Q113 (a): the scan never removes a whole change list of the one folder with no list that the count rule lets stand,
+	# but the others of several, one being placed). Each state built (sweep_state() for the sweep's), then a scan (get_vault_info(), a refusal
+	# let through): a shutil.rmtree stand-in records each private folder it removes, with its listing and the job vault's version folders
+	# with no list at that moment (version_folders_without_list()); no recorded name '<F>--<record>' (CHANGE_LIST_RECORD reads <record>)
+	# whose <F> is one of them. A list whose folder does not show counts for none here (the removal takes it by design: Q117 (ii)). The
+	# three states of this round's own are placed on the branch, so the scan is asserted not to refuse there (a refusal removes nothing and
+	# would pass for nothing); the stand-in is asserted reached where the scan must remove a private folder whatever it places, the two-list
+	# states
 	shape, database, _ = state
 	vault = r_job.job_vault
 	if shape == 'the window':
@@ -4218,9 +4257,12 @@ def test_the_scan_removes_no_whole_list_of_a_folder_that_has_no_list(r_job, root
 			rv.get_vault_info(vault)
 		except rv.VaultScanError as e:
 			refused = e.reason
-	if shape == 'two lists' and refused is None:
+	if shape in ('the window', 'two lists'):
+		# the branch places these (one of two lists, the other's folder removed): a scan that refused would leave `whole` empty for nothing
+		assert refused is None, refused
+	if shape == 'two lists':
 		assert removed
-	whole = [(path, name) for path, held, without in removed for name in held
+	whole =[(path, name) for path, held, without in removed for name in held
 		if name.rpartition('--')[0] in without and rv.CHANGE_LIST_RECORD.fullmatch(name.rpartition('--')[2])]
 	assert whole == [], (whole, refused)
 
@@ -4333,17 +4375,21 @@ def test_of_several_whole_lists_one_is_placed(r_job, root_records, fake_pool, ca
 
 
 def test_a_private_folder_that_cannot_be_removed_beside_the_placed_list_is_left_and_removed_later(r_job, root_records):  # test 8
-	# FAILS: 0.56.1 returns the tree and its stop refuses ('cannot remove <folder>, which holds a change list of V3'). Spec 1, test 8 (What goes
+	# FAILS: 0.56.1's stop raises VaultScanError ('cannot remove <folder>, which holds a change list of V3'), no tree returned. Spec 1, test 8 (What goes
 	# 3: the removal's loop alone, each failure logged and left, as 0.56 had it). Test 7's state (two_whole_lists()), the database naming V2,
 	# the two private folders renamed so that the one to be left sorts second (the first by path is the one placed, as test 7 forces it, never
 	# mkdtemp()'s draw); that folder's removal failing by a shutil.rmtree stand-in raising EACCES for it (asserted reached; probe S6 used mode
-	# 0555, which root ignores, so a mode would fail at the gates' whole suite): V3 placed, its 'Failed to remove unfinished change list' line,
+	# 0555, which root ignores, so a mode would fail at the gates' whole suite): V3 placed (its rows the first by path's, read before the scan),
+	# its 'Failed to remove unfinished change list' line,
 	# the folder left, the next backup exact; the stand-in gone, the next scan removes the folder
 	vault = r_job.job_vault
 	expected, earlier, later = two_whole_lists(r_job)
 	placed, left = ordered_privates(r_job, earlier, later)
 	folder = os.path.dirname(left)
 	v3 = folder_of(r_job, 3)
+	# the rows of the first by path, read before the scan: the placed list's, which V3 then reads
+	placed_rows = list(rv.iter_change_list(placed))
+	assert placed_rows and placed_rows != list(rv.iter_change_list(left))
 	reached, lines = [], []
 	real_rmtree, real_log = shutil.rmtree, rv.backuperTeeLogToTl
 	def rmtree(path, *args, **kwargs):
@@ -4361,7 +4407,7 @@ def test_a_private_folder_that_cannot_be_removed_beside_the_placed_list_is_left_
 		info = rv.get_vault_info(vault)
 		assert reached
 		assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2, 3], (info.tree, list(info.vault_info_dict))
-		assert list_of(r_job, 3) == walked_name(v3) and rows_of(r_job, 3) == list(rv.iter_change_list(os.path.join(vault, list_of(r_job, 3))))
+		assert list_of(r_job, 3) == walked_name(v3) and rows_of(r_job, 3) == placed_rows
 		assert f'Failed to remove unfinished change list {folder}: {OSError(errno.EACCES, os.strerror(errno.EACCES), folder)}' in lines
 		assert privates(r_job) == [os.path.basename(folder)] and os.listdir(folder) == [os.path.basename(left)]
 		# the versions read through the oracle's view (check_vault() names the folder left over in the job vault, which is this state)
@@ -4428,9 +4474,10 @@ def test_a_list_on_a_disk_out_at_the_first_look_is_placed_over_the_tree_a_roll_f
 	branches = fake_pool.add(r_job.vault, ['a', 'b'])
 	for branch in branches:
 		os.makedirs(os.path.join(branch, r_job.job_name))
+	assert rv.PoolGuard([vault]).covers(vault)
 	expected, path = cut_once_its_list_has_its_name(r_job)
 	[private] = privates(r_job)
-	on_b = os.path.join(branches[1], r_job.job_name, private)
+	on_b =os.path.join(branches[1], r_job.job_name, private)
 	shutil.move(os.path.join(vault, private), on_b)
 	fake_pool.leave(r_job.vault, branches[1])
 	monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches())
@@ -4457,6 +4504,7 @@ def test_a_list_on_a_disk_out_at_the_first_look_is_placed_over_the_tree_a_roll_f
 	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2, 3], (info.tree, list(info.vault_info_dict))
 	assert placed_warnings(out) == [placing(vault, os.path.basename(tree), os.path.join(vault, private))]
 	assert list_of(r_job, 3) == walked_name(tree) and privates(r_job) == []
+	assert kept_versions_wrong(r_job, {number: expected[number] for number in (0, 1, 2)}) == []
 	want = snapshot_tree(r_job.monitor)
 	run_backup(r_job)
 	assert kept_versions_wrong(r_job, {4: want}) == []
@@ -4478,6 +4526,7 @@ def test_a_disk_out_of_the_pools_list_during_the_placed_folders_walk_fails_the_a
 	branches = fake_pool.add(r_job.vault, ['a', 'b'])
 	for branch in branches:
 		os.makedirs(os.path.join(branch, r_job.job_name))
+	assert rv.PoolGuard([vault]).covers(vault)
 	if version == 'v3':
 		expected, name = cut_third_batch(r_job, at='swap_current_version')
 		number = 3

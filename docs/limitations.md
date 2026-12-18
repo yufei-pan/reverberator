@@ -2063,9 +2063,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     an unfinished attempt's, and the version keeps the empty list for good, with the same `history`. Nothing in the tree is lost,
     only that version's rows (both reasoned from the code, not run). Fixing it at its root needs a record of a pool's disks kept across
     boots (the Why below). Chief's decision, 2026-12-15 (Q90 (1) and Q107 (a)).
-  - What stays from round 0.56.2, Q114's clause: from round 0.56.2, on a vault on a pool, a backup cut between its change list's rename
-    to its name and its commit point is kept as it was made (the next scan places its list, whatever the vault database names). The
-    user's words: "after such a cut, if the disk holding the list is not in the pool's list when the daemon starts and is listed again
+  - What stays from round 0.56.2, Q114's clause: from round 0.56.2 a backup cut between its change list's rename to its name and its
+    commit point is kept as it was made, on any vault (the next scan places its list, whatever the vault database names); the price
+    of it is on a pool only. The user's words: "after such a cut, if the disk holding the list is not in the pool's list when the daemon starts and is listed again
     while the roll-forward runs, the next start places the list over the half-reverted tree, and that version reads as a mix, with no
     line." This entry's own account of it: the scan, not seeing the list, reverts the tree for a roll-forward; the pool's check fails
     that attempt once the disk is listed again; the next attempt's scan places the list beside the tree the roll-forward began, at the

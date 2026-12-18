@@ -69,7 +69,8 @@ CONTROL_TEMPLATES = 12
 BUILT = set()
 # the one path an rm behind the pool may name, below the job vault's place on a disk: a name in staging used once (rv.once_only_name())
 ONCE_ONLY = re.compile(re.escape(rv.STAGING_NAME) + '/[0-9a-f]{32}')
-# the file a run's retry makes in the run's work folder where its scan logged a placement of a change list (one_run()), which run_all() counts
+# the file a run's retry makes in the run's work folder where its scan logged the placement's WARNING of a change list (one_run(); a placement
+# that then failed counts too), which run_all() counts
 PLACED_MARK = 'placed'
 
 
@@ -239,8 +240,8 @@ def listed_before_its_commit(trace: list) -> int:
 def window_runs(trace: list, disks: int) -> list:
 	'''
 	The runs killed between a batch's change list's rename to its name and its commit point (listed_before_its_commit()), each disk put back at
-	the interval's last flush or at the kill: planned_runs() kills only at an interval's end (before a flush, or at the batch's last step), so
-	none of its planned runs is cut there, and its seeded sample is about once in as many runs as the batch has steps. There the list is whole at
+	the interval's last flush or at the kill: planned_runs()'s deterministic runs kill only at an interval's end (before a flush, or at the
+	batch's last step), so none of them is cut there, and its seeded sample is about once in as many runs as the batch has steps. There the list is whole at
 	its name and the vault database names the version before: round 0.56.2's scan places it whatever the database names (spec section 1, the
 	user's answer of 2026-12-17, Q113 (a)), where 0.56.1 rolled the tree forward over a database kept. The last run puts every disk back at the kill.
 	'''
@@ -912,7 +913,7 @@ class Shape:
 	'''A batch on a pool of so many disks: its template, built once, what a run does and what it must find. Its paths are the same in each worker.'''
 	# how the pool places a new entry; a shape may force it
 	mergerfs_options = MERGERFS_OPTIONS
-	# the vault database the retry meets, for the sweep's count of placements: as the cut left it
+	# the vault database the retry meets, for the sweep's count of placements: 'kept' as the cut left it, 'lost' where again() empties it
 	database = 'kept'
 
 	def __init__(self, disks: int, options: dict = None):
@@ -1184,7 +1185,8 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 		flushing = real_flushes()
 		def fault_after(module):
 			flushing(module)
-			# a retry whose scan places a change list makes PLACED_MARK in the work folder, which run_all() counts
+			# a retry whose scan logs the placement's WARNING (before the placement's steps, so a placement that then failed counts too) makes
+			# PLACED_MARK in the work folder, which run_all() counts
 			logged = module.backuperTeeLogToTl
 			def log(path, message, *args, **kwargs):
 				if str(message).startswith('Placing the change list of '):
@@ -1382,8 +1384,8 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 	runs = shape.planned(trace)
 	total = len(runs)
 	if not FULL:
-		# with the window's run that puts every disk back at its kill, so every run of the gate reaches the cut between the change list's rename
-		# and the commit point (window_runs(); round 0.56.2, spec 1)
+		# with the window's run that puts every disk back at its kill, so at least that one run of the gate is cut between the change list's
+		# rename and the commit point (window_runs(); round 0.56.2, spec 1)
 		runs = random.Random(SEED).sample(runs, -(-SAMPLE_RUNS // len(SHAPES))) + window_runs(trace, shape.disks)[-1:]
 	with open(os.path.join(shape.base, f'{shape.name}.jsonl'), 'w') as f:
 		f.write(json.dumps({'shape': shape.name, 'seed': SEED, 'steps': len(trace), 'flushes': flushes_of(trace), 'boundaries': sorted(boundaries(trace)), 'planned': total, 'running': len(runs)}) + '\n')
@@ -1397,12 +1399,15 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 		with open(refused) as f:
 			print(f'{shape.name}: {len(f.readlines())} of {len(runs)} runs refused with T-C as planned, nothing the cut left removed')
 	print(f'{shape.name}: {len(runs)} of {total} runs on {len(trace)} steps in {time.monotonic() - started:.0f} s; {len(wrong)} wrong')
-	# the runs whose retry's scan placed a change list (PLACED_MARK): above 0 with the database kept from round 0.56.2 on (the window's runs; 0 on
-	# 0.56.1, which rolls those states forward), and over a lost database on both
+	# the runs whose retry's scan logged the placement's WARNING (PLACED_MARK; one whose placement then failed counts too): above 0 with the
+	# database kept from round 0.56.2 on (the window's runs; 0 on 0.56.1, which rolls those states forward), and over a lost database on both
 	with open(os.path.join(shape.base, f'{shape.name}.jsonl')) as f:
 		placed = sum(1 for line in f if json.loads(line).get('placed'))
 	print(f'{shape.name}, database {shape.database}: placed in {placed} of {len(runs)} runs')
 	assert not wrong, f'{len(wrong)} of {len(runs)} runs wrong: {wrong[:3]}'
+	# the window's run is cut between the change list's rename and the commit point, whichever database the retry meets, so a gate in which the
+	# window is never reached (the kill beyond it, or the trace's shape changed) fails here instead of passing every run it did make
+	assert placed > 0, f'{shape.name}, database {shape.database}: no retry of its {len(runs)} runs logged a placement, though the window run is cut before the commit'
 
 
 # --- the controls: the test must see what it claims to ---
