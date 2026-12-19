@@ -2064,7 +2064,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     only that version's rows (both reasoned from the code, not run). Fixing it at its root needs a record of a pool's disks kept across
     boots (the Why below). Chief's decision, 2026-12-15 (Q90 (1) and Q107 (a)).
   - What stays from round 0.56.2, Q114's clause: from round 0.56.2 a backup cut between its change list's rename to its name and its
-    commit point, or whose database write failed at the commit, is kept as it was made, on any vault (the next scan places its list, whatever the vault database names); the price
+    commit point, or whose database write failed at the commit, is kept as it was made, on any vault (the next scan places its list, whatever the vault database names;
+    a power cut between the rename and its private folder's flush can lose the rename, and the list is then at its temporary name,
+    removed with its folder, the cut undone as one before the rename: the tree rolled forward, or, where the folder is a first
+    backup's lone V0 or holds nothing but links to itself, the folder removed and that version made again by the next backup); the price
     of it is on a pool only. The option the user picked, as they saw it: "after such a cut, if the disk holding the list is not in the pool's list when the daemon starts and is listed again
     while the roll-forward runs, the next start places the list over the half-reverted tree, and that version reads as a mix, with no
     line." This entry's own account of it: the scan, not seeing the list, reverts the tree for a roll-forward; the pool's check fails

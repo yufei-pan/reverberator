@@ -2442,8 +2442,11 @@ def prepare_change_list(content_file_name:str, rows:list, pool:bool, private:str
 	no look reads as a list and the next scan removes with its folder. Returns the list's path in its private folder, for place_change_list()
 	(or discard_change_list()). A crash before the manifest's commit leaves the private folder: before the rename, with only the temporary
 	name, the job's next scan removes it and rolls the tree forward (but a first backup's V0, with no version before, is no tree to roll
-	forward: the scan removes the version as a first backup's cut, and the next backup makes it again); from the rename on, it places the list, whatever the database then names
-	(place_lone_private_list(), round 0.56.2's spec section 1, Q113 (a)), the version kept as this attempt made it;
+	forward: the scan removes the version as a first backup's cut, and the next backup makes it again; it removes a folder holding nothing but
+	links to its own place too, is_skeleton()); from the rename on, it places the list, whatever the database then names
+	(place_lone_private_list(), round 0.56.2's spec section 1, Q113 (a)), the version kept as this attempt made it, but where a power cut
+	lost the rename, which is on the disk only once the folder's flush after it is: the list is then at its temporary name, and the cut is
+	undone as one before the rename;
 	after it the scan places the list found at that name, the one the version's rows give, whatever the version's number, and refuses where none is
 	(finish_r_commit(): T-A, or T-B where the version's folder does not show). Any error fails the step: the private folder is discarded
 	(discard_change_list() of the list's own path, so both names go, whichever step failed), and the error raised, so nothing is committed.
@@ -9580,11 +9583,15 @@ def remove_unfinished_change_lists(job_vault_path:str, listing:VaultListing) -> 
 	with no list in a folder of the write's mark has been placed first, whatever the database names (place_lone_private_list() [Q105], round
 	0.56.2's spec section 1, Q113 (a)), so no whole list of a folder that stands with no list is left here: what a folder of the write's mark
 	holds is then a temporary name, a list of a listed version (another attempt's beside the one placed), or a list whose folder does not
-	show (wholly on a disk out of the pool's list at the first look) [Q117]. In the window from the placement's look to the guard after
-	read_job_vault_r()'s per-disk read of current_version, a disk listed again can show a whole list that nothing places, which this removal
-	then takes, the tree rolled forward: inside the approved entry "A disk already out of a pool's list when the daemon first looks is not
-	seen" (docs/limitations.md), no entry of its own. Each failure is logged and leaves its folder or file, as 0.56 had
-	it, and each attempt tries again; the tree is rolled forward all the same, as no list of it is left to place. Never raises. A folder that
+	show (wholly on a disk out of the pool's list at the first look) [Q117]. A disk listed again between the scan's last check of the pool
+	before this removal and its rmtree (where a folder with no list shows, that check is the one after read_job_vault_r()'s per-disk read of
+	current_version, which fails the scan for a disk listed again at any time before it since the scan began) can show a whole list in a
+	private folder that showed in part through a listed disk: nothing places it, and the rmtree through the pool takes it with that folder's
+	part on the disk listed again, so the cut is undone, as 0.56.1 undid it, and no version reads as a mix: inside the approved entry "A
+	disk already out of a pool's list when the daemon first looks is not seen" (docs/limitations.md), no entry of its own. Each failure is
+	logged and leaves its folder or file, as 0.56 had it, and each attempt tries again; the tree is rolled forward all the same (where the
+	folder is bare, a skeleton or a first backup's lone V0, it is removed instead: read_job_vault_r()), as no list of it is left to place.
+	Never raises. A folder that
 	goes passes on a mergerfs pool as well, and a disk out of the pool's list makes a folder go: where a tree is to be rolled forward the
 	caller checks the pool right after this (read_job_vault_r()).
 	'''
@@ -10370,7 +10377,7 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 	steps; a link already naming it is not swapped again, and a text that names no version, or a higher one, is left, as
 	move_current_version_forward() leaves it); one walk of orphan, as the rows count it (measure_version(), from no inode seen), and, where a
 	version is listed, of the newest listed version against it (measure_previous(), as a roll-forward measures it: the database's names for
-	it may be lost or another attempt's); the guard asked right after those walks, before any rename, as a disk out of the pool's list meanwhile
+	it may be lost or another attempt's); the guard asked right after those walks, before the lists' renames, as a disk out of the pool's list meanwhile
 	would put a short size into a name (a first backup's V0 too); the newest listed version's list renamed to the name its measured size gives
 	(a list already at that name is left); then the list renamed into the job vault at the name the walk of orphan gives (place_change_list()),
 	so no size an attempt measured before a roll-forward changed the tree stays in its name. Each step can be cut and done again by the next
@@ -10728,10 +10735,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 				# with the link already naming it and was cut inside that list's write, the list named is part of one: a known limitation [Q108]
 				# (a). A whole list of the write's mark was placed above, whatever the records name (Q113 (a)), so where the link does not name the
 				# folder no list is left to name; where it does, one of the write's mark shows here only where a pool's disk was listed again
-				# between the placement's own look (place_lone_private_list()) and this one. In that window, from the placement's look to the
-				# guard after the per-disk read of current_version above, a disk listed again can show a whole list that nothing places, which
-				# the removal below then takes, the tree rolled forward: it lies inside the approved entry "A disk already out of a pool's list
-				# when the daemon first looks is not seen" (docs/limitations.md), and has no entry of its own
+				# after the guard above (which fails the scan for one listed again before it) and before this look: T-C names it then, and its
+				# step keeps it. This branch always refuses, so it never reaches the removal below (whose window is in its docstring,
+				# remove_unfinished_change_lists())
 				private = private_change_lists(listing.unfinished, orphan_name) if link == orphan_name else []
 			except OSError as e:
 				raise VaultScanError(f'cannot read a private folder of {job_vault}, nothing in the vault is removed: {e}')

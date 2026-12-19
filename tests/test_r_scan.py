@@ -4258,7 +4258,7 @@ def test_the_scan_removes_no_whole_list_of_a_folder_that_has_no_list(r_job, root
 		except rv.VaultScanError as e:
 			refused = e.reason
 	if shape in ('the window', 'two lists'):
-		# the branch places these ('the window': its one list, and nothing is removed; 'two lists': one of the two, the other's folder removed): a
+		# the branch places these ('the window': its one list, and the scan's removal takes no private folder; 'two lists': one of the two, the other's folder removed): a
 		# scan that refused would leave `whole` empty for nothing
 		assert refused is None, refused
 	if shape == 'two lists':
