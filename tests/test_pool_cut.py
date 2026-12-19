@@ -70,7 +70,7 @@ BUILT = set()
 # the one path an rm behind the pool may name, below the job vault's place on a disk: a name in staging used once (rv.once_only_name())
 ONCE_ONLY = re.compile(re.escape(rv.STAGING_NAME) + '/[0-9a-f]{32}')
 # the file a run's retry makes in the run's work folder where its scan logged the placement's WARNING of a change list (one_run(); a placement
-# that then failed counts too), which run_all() counts
+# that then failed counts too), which run_all() records
 PLACED_MARK = 'placed'
 
 
@@ -1186,7 +1186,7 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 		def fault_after(module):
 			flushing(module)
 			# a retry whose scan logs the placement's WARNING (before the placement's steps, so a placement that then failed counts too) makes
-			# PLACED_MARK in the work folder, which run_all() counts
+			# PLACED_MARK in the work folder, which run_all() records
 			logged = module.backuperTeeLogToTl
 			def log(path, message, *args, **kwargs):
 				if str(message).startswith('Placing the change list of '):

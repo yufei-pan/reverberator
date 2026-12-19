@@ -2064,14 +2064,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     only that version's rows (both reasoned from the code, not run). Fixing it at its root needs a record of a pool's disks kept across
     boots (the Why below). Chief's decision, 2026-12-15 (Q90 (1) and Q107 (a)).
   - What stays from round 0.56.2, Q114's clause: from round 0.56.2 a backup cut between its change list's rename to its name and its
-    commit point is kept as it was made, on any vault (the next scan places its list, whatever the vault database names); the price
-    of it is on a pool only. The user's words: "after such a cut, if the disk holding the list is not in the pool's list when the daemon starts and is listed again
+    commit point, or whose database write failed at the commit, is kept as it was made, on any vault (the next scan places its list, whatever the vault database names); the price
+    of it is on a pool only. The option the user picked, as they saw it: "after such a cut, if the disk holding the list is not in the pool's list when the daemon starts and is listed again
     while the roll-forward runs, the next start places the list over the half-reverted tree, and that version reads as a mix, with no
     line." This entry's own account of it: the scan, not seeing the list, reverts the tree for a roll-forward; the pool's check fails
     that attempt once the disk is listed again; the next attempt's scan places the list beside the tree the roll-forward began, at the
     size one walk of the version folder gives (run in the container on the tests' stand-in pool, the private folder moved out of the
     pool's view and the roll-forward cut by a stand-in at its first replay, where the pool's check would fail it: placed, and the next
-    version exact). No line that says so: the placement's WARNING is printed, as at any placement.
+    version exact). No line that says so: the placement's WARNING is printed, as at the scan's placement of a list the vault database does not name.
   - The vault database on it and the newest version's change list on a listed disk: from the release after 0.55.9 on, every
     attempt is refused with the `no vault database on a pool` line above, nothing is written and no second database is made,
     until the disk is listed again (run in the container on the tests' fake pool: the database and its journal moved away,

@@ -4258,11 +4258,12 @@ def test_the_scan_removes_no_whole_list_of_a_folder_that_has_no_list(r_job, root
 		except rv.VaultScanError as e:
 			refused = e.reason
 	if shape in ('the window', 'two lists'):
-		# the branch places these (one of two lists, the other's folder removed): a scan that refused would leave `whole` empty for nothing
+		# the branch places these ('the window': its one list, and nothing is removed; 'two lists': one of the two, the other's folder removed): a
+		# scan that refused would leave `whole` empty for nothing
 		assert refused is None, refused
 	if shape == 'two lists':
 		assert removed
-	whole =[(path, name) for path, held, without in removed for name in held
+	whole = [(path, name) for path, held, without in removed for name in held
 		if name.rpartition('--')[0] in without and rv.CHANGE_LIST_RECORD.fullmatch(name.rpartition('--')[2])]
 	assert whole == [], (whole, refused)
 
@@ -4477,7 +4478,7 @@ def test_a_list_on_a_disk_out_at_the_first_look_is_placed_over_the_tree_a_roll_f
 	assert rv.PoolGuard([vault]).covers(vault)
 	expected, path = cut_once_its_list_has_its_name(r_job)
 	[private] = privates(r_job)
-	on_b =os.path.join(branches[1], r_job.job_name, private)
+	on_b = os.path.join(branches[1], r_job.job_name, private)
 	shutil.move(os.path.join(vault, private), on_b)
 	fake_pool.leave(r_job.vault, branches[1])
 	monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches())
