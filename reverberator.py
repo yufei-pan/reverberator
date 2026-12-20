@@ -11082,13 +11082,16 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		# removes nothing, and the link is as it was for versions that come back) and right before the private folders' removal. Read on each
 		# listed disk, as the orphan rule reads it (current_version_on_disks()), the pool checked right after that read: a disk out of the list
 		# meanwhile may hold versions, and on_vault_branches() lists the disks once, at its start. Removed on each listed disk directly
-		# (through the pool a disk's copy could stay), the pool told right after, as after every other change the scan makes on a pool's disks,
-		# though the removal failed on one disk and went on the others (until it is told, a look through the pool shows the link for about a
-		# second, and the next commit's swap renames onto a name vacated behind the pool, the shape docs/deps.md records aborting mergerfs:
-		# reasoned, not run), then checked again: a disk that left the list meanwhile keeps its link. The WARNING says only what shows, as a
-		# disk out of the pool's list at the daemon's first look can hide versions (the approved first-look entry's third state). Nothing
-		# between the step's look above and here reads or changes the link: with no version and no folder with no list showing, the orphan
-		# loop has no orphan, and move_current_version_forward() no version
+		# (through the pool a disk's copy could stay), the pool told right after (forget_pool_cache()), as after the scan's repairs made
+		# directly on a disk (the tree's and the skeleton's renames, remove_shadowed_links()), since the next commit's swap renames onto this
+		# same name (staging's removals need none: a name used once, once_only_name(), is never named again), though the removal failed on one
+		# disk and went on the others (until it is told, a look through the pool shows the link for about a second, and that swap renames onto
+		# a name vacated behind the pool, the shape docs/deps.md records aborting mergerfs: reasoned, not run), then checked again, which fails
+		# the attempt for any change of the pool's list during the removal: a disk that left it before on_vault_branches() listed the disks
+		# keeps its link, one that left after has its link removed all the same, and one that joined is not reached. The WARNING says only
+		# what shows, as a disk out of the pool's list at the daemon's first look can hide versions (the approved first-look entry's third
+		# state). Nothing between the step's look above and here reads or changes the link: with no version and no folder with no list
+		# showing, the orphan loop has no orphan (move_current_version_forward() comes after this step)
 		link = current_version_on_disks(job_vault)
 		guard.require()
 		if link is not None:
