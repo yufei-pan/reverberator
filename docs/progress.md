@@ -61,7 +61,7 @@ by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, f
 `specs/2026-12-17-r0562-design.md`, plan `plans/2026-12-17-r0562.md` (Tasks 1 to 20, with 1b and 3b), its ledger the git-ignored
 `.superpowers/sdd/2026-12-17-r0562/progress.md` there, its record `docs/progress/r0562.md`; the user's answers Q113 (a) and Q114 (a),
 "Finish, never undo (Recommended)" (2026-12-17), and chief's decisions on Q115, Q117 to Q121 and Q123 (Q122 Not an issue; all Closed) behind it. Where it stands
-(2026-12-19): Task 1 done (a42c252, f79dbdf, its wording passes 701dc35 and 6bb2975); Task 1b built (6d1728f), in review; the first VM
+(2026-12-19): Task 1 done (a42c252, f79dbdf, its wording passes 701dc35 and 6bb2975); Task 1b built (6d1728f), reviewed (approved; the second opinions found a refusal that came after a database was written where the database is hidden too, and the way out's order), its fix round 1 running; Q127 below from its review; the first VM
 session (Task 2) run, both parts; §7's design written from it (e900b16), its fresh reader next, with Q126's part; Q124 to Q126 below
 with chief. Next: Task 1b's review, then Task 3, Task 3b, §7's reader and task, and Tasks 4 to 20 in the plan's order. The row's history
 (rounds 0.55.6 to 0.56.1, and this round to 2026-12-19), word for word: `docs/progress/p1.md`; each round's record beside it.
@@ -161,6 +161,20 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
   in §7's task, a Call to confirm): ntfs-3g with `permissions` reports a device node's size as 24, so every full comparison makes a
   version of `modify` rows for each device node; a character or block device node's size is not compared (no filesystem gives one a
   size that means anything).
+- **Q127** (round 0.56.2, spec §1, Task 1b's review, 2026-12-19, for chief): Q117 (ii) (c) for a cut one step earlier. Chief's (c)
+  keeps a whole change list whose folder does not show on a pool and refuses with "list every disk of the pool" (Task 1b, built). The
+  builder and the reviewer found the same outcome V-S1-c showed for a cut inside the list's write (the list still at its temporary
+  name), the more likely of the two cuts, as the write takes longer than the step from the rename to the commit point: on a pool, with
+  the cut version's folder wholly on a disk out of the pool's list at the daemon's first look, the scan removes the private folder as an
+  unfinished attempt's, the next batch makes a second folder of that number and leaves out what the version before reached through the
+  hidden one (silently for some files), and once the disk is back every start refuses on two folders of one number. The user's answer
+  undoes such a cut (it is before the rename); the undo needs the folder to show. (a) Widen (c): on a pool, a marked private folder
+  holding the temporary name, with no folder showing at the number after the newest listed version, makes the scan refuse with the same
+  step; once the disk is listed the folder shows and the scan undoes the cut as at any cut before the rename (recommended: the same
+  rule and text, a few lines in the same branch; it ends a silent short version; a hand-made private folder holding that name is the
+  only other way to reach it). (b) Leave it: a clause of the first-look entry, as for 0.56.1. Waits on it: one small change in Task 1b's
+  branch; nothing else. Words it bears on: the user's "the stop (a refusal that waits for a person, where 0.56 went on) ... go"
+  (2026-12-17); (a) adds a state to chief's refusal, as (c) did.
 
 ## Candidates, never agreed
 
