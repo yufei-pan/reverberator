@@ -1840,7 +1840,8 @@ def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over(capsys)
 def test_a_rename_onto_a_name_one_disk_refuses_is_a_failed_attempt(tmp_path, monkeypatch, driver, first):
 	# FAILS: on 0.56.1 (e4b2801) at the reason: there the staged folder's first rename is the one onto V0's d\xff, made after V0's link of
 	# d\xff left for staging, so the look after it gives its own line (a disk of the pool left part of <holder> behind when it was renamed onto
-	# <V0>/d\xff ...: the version before is put back as it was) and V0's link was moved out and back (reasoned from the code, not run; on
+	# <V0>/d\xff ...: the version before is put back as it was) and V0's link was moved out and back (run in the test VM, 2026-12-20, all
+	# four cases failing at the reason; the link's move out and back read from the line, not asserted, as the test stops at the reason first; on
 	# 0.55.9, 68ffb80, which looked at nothing after that rename, VM P1 ran: the record returned, V0's d\xff holding a alone, short of b,
 	# silently). Round 0.56.2 (spec section 10, prototype R: VM P1's pin rewritten for it): a pool of an ext4 disk and an NTFS one (ntfs3 or
 	# ntfs-3g), category.create=ff, the NTFS disk first or last in its list. V0 holds the folder d\xff (bytes not UTF-8, which NTFS cannot
@@ -2239,7 +2240,7 @@ def test_route_b_on_a_real_pool_stops_until_the_ntfs_disk_is_mounted_without_the
 			# row's time, which the first backup read back from the NTFS disk; unfold() hands exchange_in() the time of the tree's p/CON, an
 			# lstat of that folder on the NTFS disk, for the new folder. No step has the monitored folder's exact ns to give, so these two are
 			# told to the oracle as the NTFS disk stored them (the test VM, 2026-12-20: before this, the test failed here alone in 21 of 21
-			# runs, every behaviour assert before it holding, and each held time the record keeps, of the 20 runs of a loop and of one run
+			# runs, every behaviour assert before it holding, and each held time the test VM's log of those runs shows, of the 20 runs of a loop and of one run
 			# alone with the full diff, was the monitor's cut to a multiple of 100 ns; with it, 21 of 21 passed)
 			for rel in ('p', 'p/CON'):
 				expected[0][rel] = expected[0][rel]._replace(mtime_ns=expected[0][rel].mtime_ns // 100 * 100)

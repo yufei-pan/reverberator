@@ -98,12 +98,13 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   through the pool first), answered on 2.42.0, under `ff` with either disk first and under `pfrd`, the same in every run (VM probe V-B2, the
   test VM, 2026-12-19, round 0.56.2): with the refusing disk's part the bare folder, done, that part removed by mergerfs (the rename's second
   removal, above) and a look at the old name through the pool ENOENT; with its part holding a folder, done, that part left under the old
-  name and the look finding it, with no cached answer (and so with its part holding only a file, the test VM, 2026-12-20); with the folder
+  name and the look finding it, with no cached answer; the same with its part holding only a file (the test VM, 2026-12-20); with the folder
   whole on the refusing disk, its error (EINVAL, ENAMETOOLONG) and nothing moved (the disk that holds no part may gain an empty `w`). For a
   name every disk takes (ext4 with ntfs3, and two ext4 disks; a part holding a file or a folder; `ff` either way and `pfrd`;
   `category.action=epall` as in V-B2; the test VM, 2026-12-20) every disk's part moved, wherever `w` was: on a disk without `w` the rename
-  answers ENOENT, and mergerfs makes `w` there (mkdir, lchown, utimensat, by strace) and renames again; where that disk refuses the name,
-  the retry's EINVAL leaves its part, where it holds an entry, and the `w` it made. So from round 0.56.2 (spec §10)
+  answers ENOENT, and mergerfs makes `w` there (mkdir, lchown, utimensat, by strace) and renames again. Where a disk without `w` refuses the
+  name (`CON` on the NTFS disk), the retry answers EINVAL and that disk keeps its part, where it holds an entry, and the `w` mergerfs
+  made (by strace, the test VM, 2026-12-20). So from round 0.56.2 (spec §10)
   `TreeWriter.exchange_in()` renames a folder on its way into the version before onto its own name inside staging first, on a pool, and
   looks at the old name after it: the disks the rename onto the version before lands on are asked by that same call where nothing of the
   version before has moved. Its cost a folder exchanged in: five calls, the staged name's look, the mkdir, the rename, the lstat and the rmdir; the mkdir, rename, lstat and rmdir took
