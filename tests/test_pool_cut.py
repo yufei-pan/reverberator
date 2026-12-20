@@ -2687,5 +2687,7 @@ def test_a_whole_list_whose_folder_is_on_a_disk_out_at_the_first_look_is_kept_an
 		assert check_vault(vault, expected, set()) == []
 		put_text(job.monitor, 'c.txt', 'changed in 4')
 		expected[4] = snapshot_tree(job.monitor)
-		run_backup(job, OrderedDict([event_entry(job, 'c.txt', 'modify')]))
+		# a whole-tree batch, as a daemon's attempt makes first (a batch of named entries alone would name V4's list from the database's
+		# rows, which still describe V2)
+		run_backup(job)
 		assert check_vault(vault, expected, set()) == []
