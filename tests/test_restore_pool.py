@@ -286,7 +286,8 @@ def test_in_place_onto_a_pool_goes_on_where_nothing_is_read_only_or_split(job, t
 
 
 def test_in_place_onto_a_pool_below_an_fstab_mount_point_that_is_not_mounted_is_refused_before_the_move(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# a pin (Task 14's review, tests-restore-pool-2 1: passes on 2086fe7; the refusal asks fstab_disk_problem() of the target's resolved path, so a
+	# a pin of behaviour (Task 14's review, tests-restore-pool-2 1: on 2086fe7 it fails at the refusal's frame alone, which that review's commit
+	# changed, and passes in behaviour, the reason and nothing moved; the refusal asks fstab_disk_problem() of the target's resolved path, so a
 	# point ABOVE it counts, where break_pool()'s case names the folder's own place). fstab names pool/proj, a disk not mounted, and the target
 	# is pool/proj/sub: a pool's disks hold parts of the folder under their own proj, which a bare mount point's folder would hide once the disk
 	# is mounted. Refused with the wait's first rule's text in the frame, no rename through the pool, every part where it was; then fstab with
@@ -312,7 +313,8 @@ def test_in_place_onto_a_pool_below_an_fstab_mount_point_that_is_not_mounted_is_
 
 
 def test_in_place_onto_a_pool_of_a_folder_wholly_on_one_disk_under_a_one_disk_action_policy_is_refused(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# a pin (Task 14's review, tests-restore-pool-2 3, the re-review's O1: passes on 2086fe7), the case spec section 5 keeps refused though its
+	# a pin of behaviour (Task 14's review, tests-restore-pool-2 3, the re-review's O1: on 2086fe7 it fails at the refusal's frame alone, which
+	# that review's commit changed, and passes in behaviour), the case spec section 5 keeps refused though its
 	# rename would be whole: the folder's parts all sit on disk a, and category.action lists a policy that acts on one disk (epall,epmfs), so
 	# the restore's own chmod, chown and times of the folder it makes face that policy: refused for the action policies, nothing moved; then
 	# the policies set to epall, the same restore exits 0 with one folder moved aside holding all

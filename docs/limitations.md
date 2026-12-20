@@ -2897,16 +2897,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (`POOL_DISKS_FILE_NAME` in the state folder, which the wait asks in the daemon). A disk taken out of the pool's list through its
   control file while still mounted is not seen: the restore moves the listed disks' parts aside, and that disk's part, under the old
   name, merges with the restored folder when the disk is listed again (reasoned from the code, not run). Where the job vault is on
-  the same pool, the command's pool warning does name such a disk (`vault_pool_warning()`, which reads that record): the move goes
-  on after it, a folder's version is then held private (the vault may be incomplete) and the restore exits 1, as README line 137
-  says, and a single entry other than a folder is placed and exits 1; elsewhere the restore writes the version and exits 0.
+  the same pool and the daemon's record names that disk (from kernel 6.8, a disk the daemon saw the pool list in this boot), the
+  command's pool warning names it (`vault_pool_warning()`, which reads that record): the move goes on after it, a folder's version is
+  then held private (the vault may be incomplete) and the restore exits 1, as README line 138 says, and a single entry other than a
+  folder is placed and exits 1; elsewhere (the job vault off that pool, a kernel before 6.8, or a disk the record never held) no line
+  is printed, the restore writes the version and exits 0.
 - **Why:** passing the command's read-only copy of the record into the look is more than plumbing: that copy gives a read-only
   disk's reason in the command's voice, which speaks of a backup a split leaves short, wrong in a restore's refusal; a record file
   the restoring user cannot read is already a problem of the pool where the job vault is on it (`vault_pool_warning()` loads the
-  record, and the restore warns and exits 1 there), and asked in the look it would refuse, before the move, every restore onto a
-  pool by such a user, the job vault's pool or not; and the daemon writes no record before kernel 6.8 (no unique mount ids). The
-  state needs a disk taken out of the pool's list by hand while still mounted, and any writer to the pool meets it alike (Task 13's
-  re-review, its step back).
+  record, and the restore warns and exits 1 there), and asked in the look it would refuse, before the move, every in-place restore
+  of anything but a regular file onto a pool by such a user, the job vault's pool or not; and the daemon writes no record before
+  kernel 6.8 (no unique mount ids). The state needs a disk taken out of the pool's list by hand while still mounted, and any writer
+  to the pool meets it alike (Task 13's re-review, its step back).
 - **Revisit when:** the round after 0.56.2 starts, or such a restore is met.
 
 ### restore --in-place of a symlink on a pool asks about its folder
@@ -2917,7 +2919,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (pfrd) a link sits on one disk, so two states are refused where the move would be whole: a read-only disk that holds the folder but
   not the link (`disk <b> of pool <pool> is read-only and holds part of <folder>: waiting for it to be writable (...)`, the wait's
   words with the folder named), and a link on one disk under a policy that acts on one disk (the action policies' text). Nothing was
-  moved, exit 1; the text is true and its way out works (the remount, or the setfattr), after which the same restore goes on. Both
+  moved, exit 1; the text is true and its way out works (the setfattr, run on 0.56.1's code in the test VM for a folder; the remount,
+  reasoned), after which the same restore goes on. Both
   states are rare: a member disk read-only, or an action policy other than all or epall (reasoned from the code, and the stand-in
   pool's tests, not run on a real pool).
 - **Why:** `pool_state()`'s `realpath`, `mergerfs_mount()` and the `statvfs` of the place all follow a link, so a look of the link

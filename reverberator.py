@@ -1463,7 +1463,7 @@ Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signatur
 # the vault) or the scan refuses before it with a line of its own: a lone V0 over a vault database removed outright, and on a pool any missing
 # database, are refused by the layout check, and a vault database that names a version whose folder does not show, above the newest listed
 # one or with none listed, by the scan. Otherwise such a directory is acted on
-# at startup only where the vault's own records say a backup was cut: then one that holds nothing but links to themselves or with no text, or the one that is
+# at startup only where the vault's own records say a backup was cut: then one that is empty, or holds nothing but links to themselves or with no text, or the one that is
 # V0 of a vault with no other version and no current_version (a first backup's cut, which goes whatever it holds), is removed, and any other is
 # the tree the cut backup was writing, which the job's next attempt finishes. Where the records do not say so, the job refuses each attempt
 # with a FAILED line that says what to do about it, until the vault is put right by hand (the README, "The vault scan never deletes on a guess").
@@ -12241,8 +12241,9 @@ class VersionLookError(JobFailure):
 	A look at the version a backup writes (or at the previous one it records into) that failed otherwise than as an absence: EACCES,
 	EIO, or a path the kernel refuses as too long. The version cannot be trusted there, so the step that asked never takes it for
 	"not there" (a row dropped, a delete passed over): the attempt fails (spec 7). A JobFailure, so a step that turns another error into
-	a fallback (the move's delete & copy) lets it through. The line ends as the steps of the layout check and the vault scan do, "and the
-	next attempt goes on, or names what is next" (round 0.56.2, Task 14's review): the scan's put-back raises this class too, and where
+	a fallback (the move's delete & copy) lets it through. The line ends as the T-A, T-B and T-C refusals and the scan's other steps that
+	name what is next do, "and the next attempt goes on, or names what is next" (round 0.56.2, Task 14's review; the scan's looks that fail,
+	such as "cannot read <folder>, nothing in the vault is removed", name nothing next): the scan's put-back raises this class too, and where
 	another refusal can come first the next attempt names it, in the batch as in the scan; a look that may work then (EACCES, EIO) goes on.
 	For a path the kernel refuses as too long (ENAMETOOLONG) no attempt can look at it, and the line says
 	that and what lets the job go on, naming the path once (the error's own text would repeat a path of 4,000 bytes). Which of two things
@@ -21389,14 +21390,15 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 	only reported metadata it could not keep (a warning says so); one that failed leaves no partial file and is a
 	failure saying what cp said, or for a symlink the target's filesystem refuses as too long (link_too_long()) a
 	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or the rename into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. The report's target itself, a restored file or symlink in a folder anyone may write
-	in, does not replace what appeared there meanwhile (place_new_entry(): a hard link, which finds the name taken; where the filesystem has none
-	its fallback is a rename after a look, which leaves a window); what is inside a folder target, which only this restore can write in
-	(its own mkdir, mode 0700), takes its destination's place (replace_entry()).
+	in, does not replace what appeared there meanwhile where it is put in place by a hard link (place_new_entry(), which finds the name taken;
+	where the filesystem has none its fallback is a rename after a look, which leaves a window); what is inside a folder target, where no other
+	user can write (mode 0700: its own mkdir's, or, for a folder it did not make, the whole job's empty monitored path restored into or a run
+	resumed, claim_restore_target()'s fchmod), takes its destination's place (replace_entry()).
 	A symlink's copy that succeeded (its PendingCopy's link) is read back before it is placed (link_read_back_slashed(); round 0.56.2,
 	spec section 6): where the target's filesystem gives a backslash of its text back as a slash, its partial copy goes and the entry fails
 	with LINK_SLASHED_ON_RESTORE, which no run again fixes; a readlink that fails otherwise than as the source gone or no link, or the copy
 	no link, fails the entry with the path it failed on and its error, a run again offered. Neither counts as restored, nothing is put at its
-	place, and the restore goes on. One readlink a symlink restored, and one a source whose first look failed (it counts as a possible link,
+	place, and the restore goes on. One readlink a symlink restored, and one a source whose first look failed and whose copy succeeded (it counts as a possible link,
 	cp_af_copy_path()), one more where its text holds a backslash; nothing for a file or a folder that was looked at.
 	'''
 	done = 0
@@ -22583,8 +22585,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			except OSError as e:
 				report.fail(rel, str(e), error=e)
 		else:
-			# private until it is complete: nobody else can look in, nor put anything in for the copies to write through;
-			# and this run's alone
+			# private until it is complete (mode 0700, by the mkdir below or claim_restore_target()'s fchmod): no other user can look
+			# in, nor put anything in for the copies to write through; and this run's alone (its lock)
 			try:
 				if not resume:
 					# made by this restore alone
@@ -23105,7 +23107,8 @@ def move_target_aside(target:str):
 	holding it; a symlink, a FIFO or a device node a create policy of all or epall made is on every disk holding its folder (mergerfs's docs: its
 	mkdir, mknod and symlink go to every such disk), and its rename splits the same way. A regular file is asked nothing: it sits whole on one
 	disk (mergerfs's create of a file takes one disk under every policy), so its rename moves it or fails with its own error.
-	Nothing looks at the old name between the move and the restore's next step, which does not write over a name that shows at the target,
+	Nothing looks at the old name between the move and the restore's next step, which does not write over a name that shows at the target
+	where it puts the entry by a mkdir or a hard link (not by the rename after a look that stands in for a hard link, below),
 	whatever kept it there (another program making it meanwhile, a disk turned read-only in the moment between the look and the move, a disk
 	that refused the rename by its own error): a folder's mkdir says it was taken meanwhile, right after what was there was moved aside to the
 	aside, and to run the restore again, which asks the pool again and moves what shows aside under a name that does not show; anything else
@@ -23141,7 +23144,8 @@ def pool_splits_move_aside(target:str, link:bool = False) -> 'str | None':
 	first build printed once the name still showed after the move; its third fix round and Task 13's leftovers). A symlink is asked by its
 	folder's path: the look resolves the path it is given, which would follow the link, and a disk holding the link holds its folder (a
 	read-only disk's reason then names that folder). So a read-only disk that holds the folder but not the link, or a link on one disk under
-	a policy that acts on one disk, is refused where the move would be whole (the text is true and its way out works; deferred,
+	a policy that acts on one disk, is refused where the move would be whole (the text is true and its way out works: the setfattr, run on
+	0.56.1's code in the test VM for a folder, and the remount, reasoned; deferred,
 	docs/limitations.md, "restore --in-place of a symlink on a pool asks about its folder").
 	First a mount at target's own place on a disk of the pool (pool_places(), against the mount table: a disk mounted there, a bind or a
 	tmpfs, or a disk of the pool's own list nested there; at a pool's root, whose places are its disks' own roots, none is asked), which

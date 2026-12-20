@@ -3,7 +3,9 @@ The independent oracle of the crash runs: what a vault's kept versions hold, rea
 own. Its reading imports nothing from reverberator, so a wrong rule there cannot hide here, but for two definitions it takes where it
 reads them: the row oracle, rows_match_vault(), uses the daemon's name rules, and xattrs_of() and root_record_view() keep an extended
 attribute only where its name starts with one of the kernel's namespaces (rv.XATTR_NAMESPACES, round 0.56.2, spec §7: one definition, as
-a name without one is a driver's own, ntfs3's $LXUID, $LXGID, $LXMOD and $LXDEV, which the daemon neither compares, records nor removes).
+a name without one is a driver's own, ntfs3's $LXUID, $LXGID, $LXMOD and $LXDEV, which the daemon neither compares, records nor removes),
+read as the code under test defines it (namespaced()): 0.56.1's code, which a VM test of this round runs first, has none and copies every
+name, so every name is kept there, and such a test fails at the behaviour it names, not at a name 0.56.1 lacks.
 
 A version is read through the daemon link of design R, by its exact text and nothing looser: the forward link
 ('../'*(depth) + next version's folder name + '/' + its own path). Any other link is a user's link and is read as a link,
@@ -12,7 +14,7 @@ with no staging folder: with staging there, a command reads it as R).
 
 rows_match_vault(), the row oracle, reads the rows' names and tail hashes with the daemon's own functions, as those are in
 its formats; nothing else here calls one, and the one other thing taken from the daemon is rv.XATTR_NAMESPACES, which xattrs_of()
-and root_record_view() read (above).
+and root_record_view() read through namespaced() (above).
 '''
 import base64
 import errno
@@ -177,15 +179,25 @@ def landing(job_vault: str, folder_name: str, rel: str):
 			return folder_name, rel
 
 
+def namespaced(name: str) -> bool:
+	'''
+	Whether the daemon under test keeps an extended attribute of this name: one starting with one of the kernel's namespaces
+	(rv.XATTR_NAMESPACES, the daemon's one definition, round 0.56.2); every name where the code under test has no such definition, as
+	0.56.1's (e4b2801), which this round's VM tests run first, copies every name.
+	'''
+	import reverberator as rv
+	namespaces = getattr(rv, 'XATTR_NAMESPACES', None)
+	return namespaces is None or name.startswith(namespaces)
+
+
 def xattrs_of(path: str, skip_prefix: str = None) -> tuple:
 	'''
 	The extended attributes of path itself, never followed, sorted: those whose name starts with one of the kernel's namespaces
-	(rv.XATTR_NAMESPACES, the daemon's one definition) and not with skip_prefix. A name without a namespace is a driver's own (ntfs3's
+	(namespaced(): rv.XATTR_NAMESPACES, the daemon's one definition) and not with skip_prefix. A name without a namespace is a driver's own (ntfs3's
 	$LXUID, $LXGID, $LXMOD and $LXDEV, its records of an entry's owner, group, mode and device number), which a version neither holds nor is judged by. A filesystem without
 	them (ENOTSUP, which a mergerfs pool with xattr=nosys gives too, as the kernel's FUSE answers it for mergerfs's ENOSYS; or ENOSYS) has
 	none, as reverberator's xattr_names() reads it; any other error of the list is raised, so a list that cannot be read never reads as none.
 	'''
-	import reverberator as rv
 	try:
 		names = os.listxattr(path, follow_symlinks=False)
 	except OSError as e:
@@ -193,7 +205,7 @@ def xattrs_of(path: str, skip_prefix: str = None) -> tuple:
 			raise
 		return ()
 	return tuple(sorted((name, os.getxattr(path, name, follow_symlinks=False)) for name in names
-		if name.startswith(rv.XATTR_NAMESPACES) and (skip_prefix is None or not name.startswith(skip_prefix))))
+		if namespaced(name) and (skip_prefix is None or not name.startswith(skip_prefix))))
 
 
 def sha256_of(path: str) -> str:
@@ -264,16 +276,15 @@ def record_places(version_path: str) -> list:
 def root_record_view(version_path: str) -> EntryView:
 	'''
 	What the version's record of the monitored root says, in the form snapshot_tree() gives the root: read by its name where a whole-job
-	restore reads it (record_places()), the first that decodes, its extended attributes those of the kernel's namespaces (rv.XATTR_NAMESPACES:
+	restore reads it (record_places()), the first that decodes, its extended attributes those of the kernel's namespaces (namespaced():
 	a record 0.56.1 wrote of a root on ntfs3 holds ntfs3's own names, which the daemon reads it without); with none, the first error, as a
 	view no expected one equals.
 	'''
-	import reverberator as rv
 	failure = None
 	for place in record_places(version_path):
 		try:
 			record = json.loads(os.getxattr(place, ROOT_RECORD, follow_symlinks=False))
-			xattrs = tuple(sorted((name, base64.b64decode(value)) for name, value in record['xattrs'].items() if name.startswith(rv.XATTR_NAMESPACES)))
+			xattrs = tuple(sorted((name, base64.b64decode(value)) for name, value in record['xattrs'].items() if namespaced(name)))
 			return EntryView('root', None, record['mode'], record['uid'], record['gid'], record['mtime_ns'], xattrs)
 		except (OSError, ValueError, KeyError, TypeError) as e:
 			failure = failure or e

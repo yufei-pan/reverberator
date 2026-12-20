@@ -6548,8 +6548,9 @@ def test_a_restore_onto_a_target_that_slashes_a_backslash_link_fails_that_entry(
 	# asked; past it the restore places the link as the vault holds it, counted restored, exit 0 (on a real ntfs3 target it reads back slashed).
 	# On the branch: [inside_a_restored_folder] proj restored into a destination, [as_the_target_itself] proj/l restored into one (its copy staged
 	# beside the target): the stand-in answers the copy's read slashed, as ntfs3 does, and the entry fails with FAILED proj/l and
-	# LINK_SLASHED_ON_RESTORE, no run again offered (final), exit 1, nothing at its place and no partial file; in the first the rest (proj/ok)
-	# is restored, in the second nothing else is (only proj/l is the target), so the destination holds nothing
+	# LINK_SLASHED_ON_RESTORE, no run again offered, exit 1, nothing at its place and no partial file; in the first the rest (proj/ok)
+	# is restored and the restore is final, no marker left (asserted by this case alone: a link as the target writes no marker, so no
+	# run-again line prints there either way); in the second nothing else is (only proj/l is the target), so the destination holds nothing
 	l = a_backslash_link_in_v0(job)
 	out = str(tmp_path / 'out')
 	os.mkdir(out)
@@ -6583,11 +6584,12 @@ def test_a_restored_link_with_no_backslash_is_placed_as_before(job, tmp_path, ca
 @pytest.mark.parametrize('copy_reads', ['the_text_kept', 'other_text'])
 def test_a_restored_link_the_target_gives_back_as_it_is_or_as_another_text_is_placed(job, tmp_path, capsys, monkeypatch, copy_reads):
 	# pin: passes on 2086fe7 (Task 14's commit; tests-links 1 and 2 of its review's slices), where the new code puts the link at its place
-	# unless the copy reads back as the source's text with each backslash a slash. On 0.56.1 it passes past the reached-assertion, which fails
-	# there (no restored link is read back). [the_text_kept] a target that keeps the backslash (ntfs-3g, ext4: the container's own filesystem,
+	# unless the copy reads back as the source's text with each backslash a slash. On 0.56.1 it fails at the reached-assertion (no restored
+	# link is read back there), its outcome past it the same. [the_text_kept] a target that keeps the backslash (ntfs-3g, ext4: the container's own filesystem,
 	# no stand-in rewriting the text, which only records the two reads): the link placed with its text a\b, exit 0, nothing on stderr, and
 	# both reads made (the source's, then the copy's). [other_text] the copy read back as a text that is not the source's slashed (x/y, as
 	# a filesystem that rewrites in another way): placed as the vault holds it, as the backup's read-back places it, exit 0, the copy read
+	# back as the second of the two reads
 	def answer(where, path, text):
 		return 'x/y' if where == 'copy' and copy_reads == 'other_text' else text
 	a_backslash_link_in_v0(job)
