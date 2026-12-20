@@ -3436,6 +3436,9 @@ def not_vouched(vault, folder, pooled, private=(), link_names_it=False, skeleton
 		# after it recorded the deletion of the whole tree leaves it empty on and off a pool
 		deleted = 'a backup cut after it recorded the deletion of the whole tree'
 		cause = f'a backup cut off before it began, or {deleted},' if pooled else f'a backup cut off before it began, a hand-over cut before its exchange, or {deleted},'
+		if folder.startswith('V0--'):
+			# a lone V0 has no version before it: no deletion is recorded against one and no hand-over starts from one (Task 13's review)
+			cause = 'a backup cut off before it began'
 		text += f'; it holds nothing a version needs, as {cause} leaves it.'
 		step = 'move it out of the job vault, keeping it, and the job goes on'
 	else:
@@ -3655,7 +3658,8 @@ def test_a_cut_tree_over_a_lost_database_rolls_forward_only_where_the_link_vouch
 
 
 @pytest.mark.parametrize('case', ['committed_link_names_it', 'first_backup_cut', 'first_backup_cut_on_the_stand_in_pool', 'beside_a_named_v1_gone',
-	'private_list_link_removed', 'skeleton_link_removed', 'skeleton_link_removed_on_the_stand_in_pool', 'after_t_b_the_named_v4_gone'])
+	'private_list_link_removed', 'skeleton_link_removed', 'skeleton_link_removed_on_the_stand_in_pool', 'after_t_b_the_named_v4_gone',
+	'an_empty_lone_v0_link_names_a_gone_version'])
 def test_a_folder_with_no_list_and_no_record_that_vouches(r_job, root_records, fake_pool, monkeypatch, capsys, case):
 	# FAILS: [committed_link_names_it] a lone V0, committed, its list lost, the database emptied, current_version naming it: 0.56 removes V0
 	# (run): T-C (ii), V0 kept; its empty file keeps it, exact. [beside_a_named_v1_gone] V0 and V1, both lists and V1's folder removed by hand,
@@ -3745,6 +3749,24 @@ def test_a_folder_with_no_list_and_no_record_that_vouches(r_job, root_records, f
 		moved_out_reads_as_said(r_job, v0, [], {})
 		out = capsys.readouterr()
 		assert (out.out + out.err).count(f'Removing {current}: it names {v1}, and {vault} holds no version') == 1
+		return
+	if case == 'an_empty_lone_v0_link_names_a_gone_version':
+		# FAILS on cbc816e: T-C (iii)'s cause for a lone V0 named a hand-over cut before its exchange and a backup cut after it recorded the deletion of
+		# the whole tree, which no V0 can be left by (no version before it); only a backup cut off before it began can. V0 and V1, both lists and V1's
+		# folder removed by hand, V0's entries too, the database emptied, current_version naming V1: not vouched for, and a skeleton (empty), so
+		# the scan refuses it with T-C (iii) and that cause alone (asserted reached: the text is the refusal's)
+		two_versions(r_job)
+		v0, v1 = (os.path.basename(folder_of(r_job, number)) for number in (0, 1))
+		for number in (0, 1):
+			os.remove(os.path.join(vault, list_of(r_job, number)))
+		shutil.rmtree(folder_of(r_job, 1))
+		for name in os.listdir(os.path.join(vault, v0)):
+			path = os.path.join(vault, v0, name)
+			shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+		empty_manifest(r_job)
+		assert os.readlink(current) == v1 and os.listdir(os.path.join(vault, v0)) == []
+		rv.VAULTS_WITH_VERSIONS.clear()
+		refused_once_over_its_open(r_job, not_vouched(vault, v0, False, skeleton=True))
 		return
 	if case == 'private_list_link_removed':
 		expected, name = cut_third_batch(r_job)

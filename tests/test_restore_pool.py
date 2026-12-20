@@ -94,9 +94,10 @@ def test_commands_off_any_pool_print_no_warning(tmp_path, capsys):
 def in_place_on_the_pool(job, fake_pool):
 	'''
 	V0 of proj/a.txt and proj/b.txt, then a.txt changed and new.txt made; after the backup the monitored folder is made a stand-in pool of
-	disks a and b (tests/test_pool_guards.py does the same), proj's parts put on the disks as Task 2 item 2's run had them: a.txt on a, b.txt
-	and new.txt on b (FakePool has no union: its view, the monitored folder itself, holds all three, as written through the pool). The disks'
-	real paths, and the target as the restore builds it, on its folder's real path.
+	disks a and b (tests/test_pool_guards.py does the same), proj's parts put on the disks as the first of Task 2 item 2's four scenarios had
+	them, the one whose way out the README gives: a.txt on a, b.txt and new.txt on b (pfrd put new.txt on either disk in the others; FakePool
+	has no union: its view, the monitored folder itself, holds all three, as written through the pool). The disks' real paths, and the target
+	as the restore builds it, on its folder's real path.
 	'''
 	seed_monitor(job, {'proj/a.txt': 'a-v0', 'proj/b.txt': 'b-v0'})
 	run_backup(job)
@@ -125,11 +126,13 @@ def test_in_place_onto_a_pool_whose_rename_picks_one_disk_fails_with_the_line(jo
 	_, through = recording_renames(monkeypatch, job.monitor, [a, b], through='one disk')
 	code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
 	[aside] = moved_aside(target)
-	assert err == (f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (an action policy "
-		"that renames on one disk, in the pool's category.action), or another program made it meanwhile; nothing was restored. Where the "
-		f"pool's rename policy picks one disk, set its action policies to epall (setfattr -n user.mergerfs.category.action -v epall "
-		f"{pool}/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's "
-		f"default), then move what is left at {target} to {aside} (mv -T {target} {aside}); and run the restore again\n")
+	assert err == (f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (a disk of the pool "
+		"read-only, by its mount or by its mode in the pool's branch list, or an action policy that renames on one disk, in the pool's "
+		"category.action), or another program made it meanwhile; nothing was restored. Where a disk of the pool is read-only, make it writable "
+		"(mount -o remount,rw on its mount point, or its mode set back to RW in user.mergerfs.branches); where the pool's rename policy picks "
+		f"one disk, set its action policies to epall (setfattr -n user.mergerfs.category.action -v epall {pool}/.mergerfs, and "
+		"category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default); then move "
+		f"what is left at {target} to {aside} (mv -T {target} {aside}); and run the restore again\n")
 	# no Moved line: the move is said by the line itself
 	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
 	# the stand-in's split was reached: one rename through the pool, the target's onto the aside, which moved disk a's part alone
@@ -140,10 +143,14 @@ def test_in_place_onto_a_pool_whose_rename_picks_one_disk_fails_with_the_line(jo
 
 
 def test_in_place_whose_look_after_the_move_fails_restores_nothing(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS: 0.56.1 makes no look. An os.lstat stand-in raising EIO for the target only once move_aside() has renamed it (a flag set by a
-	# rv.move_aside stand-in after the real call: move_target_aside() looks at the target before the move too) (asserted reached): the
-	# line `... was moved aside to ..., but cannot be looked at now: ...`, exit 1. On the stand-in pool, the move aside taking each disk's
-	# part (mergerfs under epall): the look fails before the pool is asked of, and nothing is made at the target
+	# FAILS: 0.56.1 makes no look whose error it takes: the one lstat of the target after the move that its path meets is the non-strict
+	# os.path.realpath() of vault_disks() (open_restore_disks(), once the folder is made), which swallows the error: the restore goes on and
+	# exits 0 (a probe with this stand-in on e3c4336, whose restore code is 0.56.1's, 2026-12-20). An os.lstat stand-in raising EIO for the
+	# target only once move_aside() has renamed it (a flag set by a rv.move_aside stand-in after the real call: move_target_aside() looks at
+	# the target before the move too; the stand-in is reached on the parent as well, so the assert on looked proves nothing but the stand-in
+	# and the stderr line below, which has one source, proves the look): the line `... was moved aside to ..., but cannot be looked at now:
+	# ...`, exit 1. On the stand-in pool, the move aside taking each disk's part (mergerfs under epall): the look fails before the pool
+	# is asked of, and nothing is made at the target
 	a, b, target = in_place_on_the_pool(job, fake_pool)
 	recording_renames(monkeypatch, job.monitor, [a, b], through='disks')
 	moved, looked = [], []

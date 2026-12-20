@@ -3084,6 +3084,17 @@ def test_a_vault_started_over_by_hand_on_a_real_pool_loses_current_version_on_ea
 		assert os.readlink(places[0]) == v1 and [untouched(os.path.join(disk, job.job_name)) for disk in disks] == before
 
 
+def in_place_pool_line(target, aside, control):
+	"""The line a restore --in-place stops with where its target still shows on a pool after the move aside (move_target_aside(), spec section 5)."""
+	return (f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (a disk of the pool "
+		"read-only, by its mount or by its mode in the pool's branch list, or an action policy that renames on one disk, in the pool's "
+		"category.action), or another program made it meanwhile; nothing was restored. Where a disk of the pool is read-only, make it writable "
+		"(mount -o remount,rw on its mount point, or its mode set back to RW in user.mergerfs.branches); where the pool's rename policy picks "
+		f"one disk, set its action policies to epall (setfattr -n user.mergerfs.category.action -v epall {control}, and "
+		"category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default); then move "
+		f"what is left at {target} to {aside} (mv -T {target} {aside}); and run the restore again\n")
+
+
 @pytest.mark.privileged
 @needs_mergerfs
 def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_path, capsys):
@@ -3113,17 +3124,63 @@ def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_
 		code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
 		[name] = asides()
 		aside = os.path.join(os.path.dirname(target), name)
-		assert err == (f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (an action policy "
-			"that renames on one disk, in the pool's category.action), or another program made it meanwhile; nothing was restored. Where the "
-			f"pool's rename policy picks one disk, set its action policies to epall (setfattr -n user.mergerfs.category.action -v epall {control}, "
-			"and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default), then "
-			f"move what is left at {target} to {aside} (mv -T {target} {aside}); and run the restore again\n")
+		assert err == in_place_pool_line(target, aside, control)
 		assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
 		# the split: each name holds a part, neither whole, the two together all of what was there
 		left, moved = tree(target), tree(aside)
 		assert left and moved and not set(left) & set(moved) and {**left, **moved} == there, (left, moved)
 		# the way out, as the line gives it
 		subprocess.run(['setfattr', '-n', 'user.mergerfs.category.action', '-v', 'epall', control], check=True)
+		subprocess.run(['mv', '-T', target, aside], check=True)
+		assert not os.path.lexists(target) and tree(aside) == there
+		code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
+		assert (code, out, err) == (0, f'Restored 3 entries (8 B) from V0 to {target}\n', '')
+		assert asides() == [name] and tree(aside) == there and tree(target) == {'a.txt': 'a-v0', 'b.txt': 'b-v0'}
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('how', ['remount', 'mode'], ids=['by_remount', 'by_mode'])
+def test_in_place_restore_on_a_real_pool_with_a_read_only_disk(how, tmp_path, capsys):
+	# FAILS: on cbc816e, whose line names only an action policy as the cause and gives its way out for a rename policy alone: the assert on
+	# the line (the restore's behaviour is the same, which the review of Task 13 showed from docs/deps.md's run of 2.42.0: every action policy
+	# passes over a disk mounted read-only or listed RO, so under the default epall the rename moves the writable disks' parts and answers
+	# done; a person who reads category.action as epall runs the restore again, which meets "Cannot move <target> aside: Read-only file
+	# system", reasoned, and once the disk is writable leaves two folders moved aside, neither whole). Round 0.56.2, spec section 5, that
+	# state: the monitored folder mon/proj on a pool under mergerfs's default action policies (epall), a.txt written on disk a and b.txt on disk
+	# b, V0 backed up from the pool, then a.txt changed and new.txt made through it (pfrd puts new.txt on either disk), then disk b made
+	# read-only by a remount, or by its mode RO in the pool's list. The restore --in-place of V0 moves disk a's part aside and stops before it
+	# makes anything, with the line naming the pool and, first, the disk made writable; the way out as the line gives it (the disk writable
+	# again: no setfattr, the policy being epall already; then mv -T); then the same restore exits 0 with no Moved line, one folder moved aside
+	# holding all of what was there. Not run in the container: Task 19 step 3 runs it in the test VM
+	from tests.test_restore import restore as run_restore, tree
+	with exdev_pool() as pool:
+		a, b = pool.branches
+		job = create_job(str(tmp_path))._replace(monitor=os.path.join(pool.vault, 'mon'))
+		for disk, name, text in ((a, 'a.txt', 'a-v0'), (b, 'b.txt', 'b-v0')):
+			os.makedirs(os.path.join(disk, 'mon', 'proj'), exist_ok=True)
+			with open(os.path.join(disk, 'mon', 'proj', name), 'w') as f:
+				f.write(text)
+		run_backup(job)
+		write_rule(job)
+		put_text(job.monitor, 'proj/a.txt', 'a-now')
+		put_text(job.monitor, 'proj/new.txt', 'new-now')
+		there = {'a.txt': 'a-now', 'b.txt': 'b-v0', 'new.txt': 'new-now'}
+		target = os.path.join(os.path.realpath(job.monitor), 'proj')
+		control = os.path.join(os.path.realpath(pool.vault), rv.MERGERFS_CONTROL_FILE)
+		def asides():
+			return sorted(name for name in os.listdir(os.path.dirname(target)) if name.startswith('proj.before-restore-'))
+		make_read_only(pool, b, how)
+		code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
+		[name] = asides()
+		aside = os.path.join(os.path.dirname(target), name)
+		assert err == in_place_pool_line(target, aside, control)
+		assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
+		# the split: disk a's part moved, disk b's, which every action policy passed over, left; the two together all of what was there
+		left, moved = tree(target), tree(aside)
+		assert left and moved and not set(left) & set(moved) and {**left, **moved} == there, (left, moved)
+		# the way out, as the line gives it: the disk writable first (the policy reads epall already), then mv -T
+		make_read_only(pool, b, how, False)
 		subprocess.run(['mv', '-T', target, aside], check=True)
 		assert not os.path.lexists(target) and tree(aside) == there
 		code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')

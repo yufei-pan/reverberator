@@ -1461,8 +1461,9 @@ Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signatur
 # one that holds nothing but links to themselves, or the one that is V0 of a vault with no other version and no current_version (a first
 # backup's cut, which goes whatever it holds), is removed, and any other is the tree the cut backup was writing, which the job's next
 # attempt finishes. Where the records do not say so, the job refuses each attempt with a FAILED line that says what to do about it, until the
-# vault is put right by hand (the README, "The vault scan never deletes on a guess"). A whole change list that a cut backup left in a
-# private folder is placed first, whatever the records say.
+# vault is put right by hand (the README, "The vault scan never deletes on a guess"). Where a private .reverberator-change-list-w-* folder of
+# the vault holds, at its name, a whole change list of the one incomplete directory that can be a cut backup's (the one after the newest
+# version, or a lone V0), that list is placed first and the directory kept as the cut backup made it, whatever the records say.
 #_defaults_#		/var/reverbs/	auto	60	86400	True	True	0	5%,i5%	auto	
 '''
 
@@ -9546,7 +9547,9 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	not at its name" where lists are named); (ii) link_names_it: current_version names it, so it was committed:
 	an empty file at its zero name (change_list_path() of 0 bytes and 0 inodes, at its path in job_vault: 0.56's 0_B-0_ino form reads alike)
 	keeps it as the version it is, reading as 0 until the next version's commit renames that list to the size that commit measures; (iii)
-	skeleton (empty, or only links naming their own place: nothing reads through it): moved out; (iv) otherwise: moved out unless the log shows
+	skeleton (empty, or only links naming their own place: nothing reads through it): moved out, its cause as is_skeleton() lists the ways
+	to leave one, but for a lone V0, which only a backup cut off before it began leaves empty (no version before it for a deletion to be
+	recorded against, or for a hand-over to start from); (iv) otherwise: moved out unless the log shows
 	its commit (Created new backup at <V>) or that the scan found a whole list of it and began to place it (Placing the change list of <V>,
 	logged before the placement's steps, so it shows that the list was whole, the batch's tree complete, not that the steps finished): either
 	makes it a version, which the empty file keeps once its list is lost (the versions before short wherever they led into it, where tree:
@@ -9576,8 +9579,14 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 		# a backup cut after it recorded the deletion of the whole tree leaves it empty on and off a pool (is_skeleton()), and reaches this
 		# rule as a backup cut off before it began does, where the records that vouch for both are lost
 		deleted = 'a backup cut after it recorded the deletion of the whole tree'
-		cause = (f'a backup cut off before it began, or {deleted},' if pool else
-			f'a backup cut off before it began, a hand-over cut before its exchange, or {deleted},')
+		if vault_version_number(folder) == 0:
+			# a lone V0 (the count rule lets no other V0 stand): nothing is recorded as deleted in the first version, which has none before
+			# it, and no hand-over makes it, so only a backup cut off before it began can have left it empty
+			cause = 'a backup cut off before it began'
+		elif pool:
+			cause = f'a backup cut off before it began, or {deleted},'
+		else:
+			cause = f'a backup cut off before it began, a hand-over cut before its exchange, or {deleted},'
 		text += f'; it holds nothing a version needs, as {cause} leaves it.'
 		step = 'move it out of the job vault, keeping it, and the job goes on'
 	else:
@@ -15178,7 +15187,7 @@ def read_command_version(job_vault:str) -> 'str | None':
 	daemon too, recorded_version() returning it as None; a BLOB the daemon does not read as naming no version: where a version folder or a
 	folder with no change list shows, its scan raises TypeError on it where it reads the version's number (finish_r_commit()'s
 	vault_version_number()), failing each attempt; where neither shows, on a pool it refuses with the text for no version folder, and off a
-	pool its no-version step raises TypeError where a private folder holds a file (private_change_lists() names a list by it), and
+	pool its no-version step raises TypeError where a private folder holds any entry (private_change_lists() reads every name by it, before it looks at the entry's kind), and
 	otherwise removes current_version and forgets the key before finish_r_commit() reads it, the vault then starting at V0. So the
 	command's silence there leaves out no backup cut after its commit whose list or tree the daemon would place, the cut the key tells the
 	commands of (rule (3), cut_backup_problems()); the scan's first step, repair_pool_vault(), runs before any of that and can finish a cut
@@ -17374,7 +17383,8 @@ def is_skeleton(path:str) -> bool:
 	Whether the version folder at path holds nothing a kept version can need: it is empty, or holds only links naming their
 	own place in it. A hand-over cut before its exchange leaves that off a pool (on a pool the skeleton is built in staging and
 	renamed in only onto the version before's name, where its links name the new version), and a batch cut after a whole deleted tree
-	was recorded leaves it, on a pool too (T-C (iii)'s cause names each, folder_not_vouched()): by the invariant no forward link leads to
+	was recorded leaves it, on a pool too (T-C (iii)'s cause names each, folder_not_vouched(), but for a lone V0, which has no version before
+	it for either to start from: a backup cut off before it began leaves that one empty): by the invariant no forward link leads to
 	an entry the tree does not hold, so what went is whole in the previous version. A link with no text says nothing against that, and any real entry still makes the folder no skeleton.
 	Raises OSError when it cannot be read.
 
@@ -22997,12 +23007,16 @@ def move_target_aside(target:str):
 	Right after the move target is looked at, once (round 0.56.2, spec section 5), before anything is made or said: gone, as a rename
 	leaves it, the restore goes on. Still there on a mergerfs pool (mergerfs_mount() of the mount table, read only then, asked of target's
 	folder, so a symlink left at target is not followed; a table that cannot be read names no pool), a CommandError with the way out: a disk
-	of the pool may have kept its part under an action policy that renames on one disk, which moves one disk's part and answers done (run
-	in the test VM, 2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two disks, where the way out ran from that state: the action
-	policies set to epall, the part left moved onto the aside's name with mv -T, which each disk renames its own part to, and the restore
-	again), or another program made it meanwhile, where the way out is the restore run again. Off a pool, nothing here: the restore's
-	mkdir then says it was taken meanwhile, another program being the only cause there. A look that fails otherwise (EIO, EACCES) is a
-	CommandError too, as nothing can be said of what is there.
+	of the pool may have kept its part, under an action policy that renames on one disk or because it is read-only (by its mount, or by its
+	mode in the pool's branch list: every action policy passes over such a disk, docs/deps.md), and the rename then moves the other disks'
+	parts and answers done (run in the test VM, 2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two disks, where the way out ran from
+	that state: the action policies set to epall, the part left moved onto the aside's name with mv -T, which each disk renames its own part
+	to, and the restore again; with a read-only disk the way out is the disk made writable first, the same steps then, in the test VM's
+	gate, not run yet), or another program made it meanwhile, where the way out is the restore run again. Off a pool, nothing here: a
+	folder's mkdir then says it was taken meanwhile, another program being the only cause there; a file or symlink has no mkdir, and its
+	copy, put in place by place_new_entry(), never replaces what shows then, so that entry fails with "appeared while restoring; left
+	untouched" (read from restore_entry() and finish_restore_copies()). A look that fails otherwise (EIO, EACCES) is a CommandError too,
+	as nothing can be said of what is there.
 	'''
 	lock = None
 	try:
@@ -23024,9 +23038,11 @@ def move_target_aside(target:str):
 	else:
 		pool = mergerfs_mount(current_mount_table(), os.path.dirname(target))
 		if pool is not None:
-			raise CommandError(f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (an action policy "
-				"that renames on one disk, in the pool's category.action), or another program made it meanwhile; nothing was restored. Where the pool's "
-				f"rename policy picks one disk, set its action policies to epall ({action_policies_way_out(pool)}), then move what is left at {target} "
+			raise CommandError(f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (a disk of the pool "
+				"read-only, by its mount or by its mode in the pool's branch list, or an action policy that renames on one disk, in the pool's "
+				"category.action), or another program made it meanwhile; nothing was restored. Where a disk of the pool is read-only, make it writable "
+				"(mount -o remount,rw on its mount point, or its mode set back to RW in user.mergerfs.branches); where the pool's rename policy picks "
+				f"one disk, set its action policies to epall ({action_policies_way_out(pool)}); then move what is left at {target} "
 				f'to {aside} (mv -T {target} {aside}); and run the restore again', EXIT_COMMAND_FAILED)
 	print(shown(f'Moved {target} aside to {aside}'), flush=True)
 	return aside
