@@ -13643,7 +13643,8 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	PendingCopy and its task returned; finish_copies() puts it in place. The PendingCopy's link says whether the source was a symlink, from the
 	one lstat this makes of it (monitored_stat()), so finish_copies() reads back the copy of a symlink whose text holds a backslash (spec
 	section 3): every copy of the monitored tree into a version is queued here (V0's walk, TreeWriter.copy()). A restore's copies carry it too,
-	and finish_restore_copies() does not read it. A source whose look failed (EIO) counts as a link: its copy is tried, and finish_copies() reads
+	which finish_restore_copies() reads back the same way (link_read_back_slashed(), round 0.56.2, spec section 6). A source whose look failed
+	(EIO) counts as a link: its copy is tried, and finish_copies() (or link_read_back_slashed()) reads
 	the source's text, which a source that is no link answers with EINVAL (the copy placed as any other). Returns False when nothing is copied:
 	its source is gone (ENOENT or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it
 	was), or dest_path exists and is '/' or, not being a link, a subpath of the source. A version's replay comes through TreeWriter.copy(), which has
@@ -21343,6 +21344,42 @@ def place_new_entry(temp_path:str, dest_path:str):
 			raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dest_path)
 		os.rename(temp_path, dest_path)
 
+# a restore's FAILED text for a symlink whose text holds a backslash that the target's filesystem reads back as a slash (ntfs3, with or without
+# windows_names: V-R1, the test VM's read-back), link_read_back_slashed(): round 0.56.2, spec section 6
+LINK_SLASHED_ON_RESTORE = "not restored: the target's filesystem reads a backslash in a link's text back as a slash"
+
+def link_read_back_slashed(source:str, temp:str) -> bool:
+	r'''
+	Whether the target's filesystem reads back temp, a restore's copy of the vault's symlink source, with each backslash of the source's text
+	a slash, as ntfs3 does with and without windows_names (V-R1, the test VM's read-back; round 0.56.2, spec section 6): one readlink of
+	source, and where its text holds a backslash one of temp, as finish_copies() reads a backup's copy back. False where source's readlink
+	says it is gone or no link (ENOENT, ENOTDIR, EINVAL: a source whose first look failed is copied as a possible link, cp_af_copy_path()),
+	or temp's that it is no link (EINVAL), as the backup's rule takes them, and where temp reads back otherwise (no rewrite of this kind):
+	the copy is placed as any other. Any other OSError is raised, its filename the path it failed on.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     source, copy, other = (os.path.join(folder, name) for name in ('source', 'copy', 'other'))
+		...     os.symlink('a\\b', source); os.symlink('a/b', copy); os.symlink('a\\b', other)
+		...     [link_read_back_slashed(*pair) for pair in ((source, copy), (source, other), (copy, source), (os.path.join(folder, 'gone'), copy))]
+		[True, False, False, False]
+	'''
+	try:
+		text = os.readlink(source)
+	except OSError as e:
+		if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL):
+			return False
+		raise
+	if '\\' not in text:
+		return False
+	try:
+		back = os.readlink(temp)
+	except OSError as e:
+		if e.errno == errno.EINVAL:
+			return False
+		raise
+	return back == text.replace('\\', '/')
+
 def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 	'''
 	Put the copies of pending in place once the executor has finished them, as finish_copies() does for a backup, and
@@ -21352,6 +21389,12 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or the rename into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. The report's target itself, a restored file or symlink in a folder anyone may write
 	in, never replaces what appeared there meanwhile (place_new_entry()); what is inside a folder target, which only
 	this restore can write in, takes its destination's place.
+	A symlink's copy that succeeded (its PendingCopy's link) is read back before it is placed (link_read_back_slashed(); round 0.56.2,
+	spec section 6): where the target's filesystem gives a backslash of its text back as a slash, its partial copy goes and the entry fails
+	with LINK_SLASHED_ON_RESTORE, which no run again fixes; a readlink that fails otherwise than as the source gone or no link, or the copy
+	no link, fails the entry with the path it failed on and its error, a run again offered. Neither counts as restored, nothing is put at its
+	place, and the restore goes on. One readlink a symlink restored, one more where its text holds a backslash; nothing for files and
+	folders.
 	'''
 	done = 0
 	try:
@@ -21367,6 +21410,22 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 				report.warn(rel, f'copied without all of its metadata: {error}')
 				report.note_unset(rel)
 				succeeded = True
+			if succeeded and copy.link:
+				# read back before it is placed (place_new_entry() and replace_entry() move the temporary copy away): neither failure below sets
+				# succeeded, which would fail the same copy again as cp's exit 0 in the last branch, so each skips the placement and goes on
+				try:
+					slashed = link_read_back_slashed(copy.source_path, copy.temp_path)
+				except OSError as e:
+					discard_copies([copy])
+					report.fail(rel, f'reading {e.filename} back failed: {e.strerror or e}', rerun=True)
+					done += 1
+					continue
+				if slashed:
+					discard_copies([copy])
+					# [Q123] (a): the entry fails, and no run again fixes it; under (b) report.warn(rel, LINK_SLASHED_ON_RESTORE) here
+					report.fail(rel, LINK_SLASHED_ON_RESTORE, rerun=False)
+					done += 1
+					continue
 			if succeeded:
 				try:
 					if copy.dest_path == report.target:

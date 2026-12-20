@@ -918,9 +918,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     judged by the pool's limit and its disks' filesystem types" says). Run in the container
     with a stand-in that reads a backslash in a link's text under the job vault back as a slash (off a pool typed ntfs3 and
     xfs; a fake pool of xfs and ntfs3 under ff, each first); on real ntfs3 and ntfs-3g, the test VM's (written, not run yet). A
-    restore onto an ntfs3 target is "A restore onto an ntfs3 target writes a backslash in a link's text as a slash", and a link
-    the vault copies between a pool's disks "A link the vault copies inside a pool onto an ntfs3 disk reads back slashed in an
-    older version" (both deferred).
+    restore reads such a link back too (round 0.56.2): a symlink of the vault whose text holds a backslash, restored onto a
+    target whose filesystem gives each backslash back as a slash (ntfs3, with and without `windows_names`, as V-R1 measured
+    for the vault's own links), is named (`FAILED <rel>: not restored: the target's filesystem reads a backslash in a link's
+    text back as a slash`), its partial copy removed and nothing put at its place, and the restore finishes without it and
+    exits 1, asking for no run again, as for a link too long; a readlink of the vault's link or of its copy that fails (but
+    the vault's link gone or no link, or the copy no link, which are placed as before) names the entry with the path and the
+    error, a run again offered (one readlink a link restored, one more of its copy where its text holds a backslash; run in the
+    container with a stand-in for the target's read-back; onto a real ntfs3 target, the test VM's, written, not run yet). A link
+    the vault copies between a pool's disks is "A link the vault copies inside a pool onto an ntfs3 disk reads back slashed in an
+    older version" (deferred).
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
   another way (its text in a file with a marker) would add code, and browsing would show a file where the link was. Before
   0.55.2 such a link stopped every backup of the job until it was gone.
@@ -936,7 +943,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   version that compares it, older versions keeping the slashed copy; on a pool such a link makes a version that changes nothing
   at each full comparison".
   The main session's calls in the body above (a restore's) and the rest of round 0.55.9's clauses: chief's decision,
-  2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
+  2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries"). A restore of a link whose text holds a
+  backslash onto a target that reads it back as a slash failing that entry, with no run again asked (the clause above, round
+  0.56.2): chief's decision, 2026-12-17 (Q123 (a)).
 
 ### A path the vault can't hold is left out
 
@@ -2755,20 +2764,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   name holding a backslash, or renamed inside a held folder whose name holds one, in the newest version under neither name:
   chief's decision, 2026-12-15 (Q98 (a) read with Q102 (a)); undo words: "keep a held backslash name's source when its move's
   target is left out".
-
-### A restore onto an ntfs3 target writes a backslash in a link's text as a slash
-
-- **Kind:** deferred.
-- **What the operator sees:** a user's symlink whose text holds a backslash (`\`, which Linux allows), restored onto a target
-  on ntfs3, with or without `windows_names`, reads back there with a slash in its place, and the restore counts it restored,
-  with no line (reasoned from V-R1, the test VM's read-back of 2026-12-15, as a restore's target is not the vault; not run). A
-  backup leaves such a link out with its line from round 0.56.1 ("A symlink the vault can't hold is left out"), so a vault
-  holds one only on a filesystem that keeps its text (any but ntfs3; ntfs-3g keeps it). A restore run again onto such a
-  target, which copies such a link again as its text there differs from the vault's (`already_restored()`), is no part of
-  this (round 0.56.1's spec §3: not an issue).
-- **Why:** its planned fix: the restore reads such a link back, one readlink of its copy where its text holds a backslash, and
-  fails that entry with its cause, as the backup's copy does (`finish_copies()`); planned for the round after 0.56.1.
-- **Revisit when:** the round after 0.56.1 starts, or such a restore is met.
 
 ### A link the vault copies inside a pool onto an ntfs3 disk reads back slashed in an older version
 

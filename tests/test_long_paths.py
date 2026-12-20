@@ -27,7 +27,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.harness import (a_mode_other_than, change_list_of, committed_versions, event_entry, header_counter, on_folder_open, reads_the_file_before,
-	run_backup, seed_monitor, wait_until)
+	run_backup, seed_monitor, wait_until, write_rule)
 from tests.test_r_scan import root_records
 from tests.vault_oracle import read_view
 
@@ -6491,6 +6491,128 @@ def test_a_source_whose_first_look_failed_is_read_back_after_its_copy(job, name_
 		return
 	assert version_names(job, 0) == ['ok']
 	assert name_lines(capsys, name_limited_vault) == lines_of(l, cause=LINK_READ_BACK_LINE)
+
+
+# round 0.56.2, spec section 6 (Q123 (a), chief's decision of 2026-12-17): a restore reads back a symlink whose text holds a backslash before it
+# places it, one readlink of the vault's link and one of its copy, as the backup reads its copy back (finish_copies()), and fails that entry,
+# final, where the target's filesystem reads the text back with each backslash a slash, as ntfs3 does (V-R1: with and without windows_names).
+# The vault here keeps the text (the container's filesystem), as round 0.56.1's tests make one: V0 holds proj/l -> a\b beside proj/ok
+
+def restore_command(job, capsys, path, *extra):
+	'''The restore command of path for job, its rule written: (exit code, stdout, stderr).'''
+	write_rule(job)
+	capsys.readouterr()
+	code = rv.run_command(['restore', path, *extra, '--rule', job.rule_path, '--state_dir', os.path.join(job.root, 'state')])
+	captured = capsys.readouterr()
+	return code, captured.out, captured.err
+
+
+def a_backslash_link_in_v0(job, text='a\\b'):
+	'''V0 of proj/ok and proj/l, a link of text, on a vault that keeps the text; the link's monitored path.'''
+	seed_monitor(job, {'proj/ok': 'ok'})
+	l, = in_monitor(job, 'proj/l')
+	os.symlink(text, l)
+	versions = run_backup(job)
+	assert len(versions) == 1 and os.readlink(os.path.join(versions[0], 'proj', 'l')) == text
+	return l
+
+
+def target_reads(monkeypatch, job, answer):
+	'''
+	A target-side stand-in for os.readlink, wrapping the function current here, for the reads the restore's read-back makes (its direct caller,
+	link_read_back_slashed(), by its frame's name: the backup's finish_copies() never matches). answer(where, path, text) gives what such a read
+	answers: where 'source' for a path in the job vault, 'copy' for the copy's staged name in the target's folder, text the real read's answer
+	(None where it failed, its OSError then raised as is, unless answer raises its own). Returns the list of (where, path) of each read it was
+	asked, to assert it reached.
+	'''
+	current, reached = os.readlink, []
+	vault = os.path.realpath(job.job_vault) + '/'
+	def readlink(path, *args, **kwargs):
+		if sys._getframe(1).f_code.co_name != 'link_read_back_slashed':
+			return current(path, *args, **kwargs)
+		where = 'source' if os.path.join(os.path.realpath(os.path.dirname(os.fsdecode(path))), '').startswith(vault) else 'copy'
+		reached.append((where, os.fsdecode(path)))
+		return answer(where, path, current(path, *args, **kwargs))
+	monkeypatch.setattr(os, 'readlink', readlink)
+	return reached
+
+
+def slashed_by_the_target(where, path, text):
+	'''ntfs3's read-back: a link's text read in the target's folder with each backslash a slash.'''
+	return text.replace('\\', '/') if where == 'copy' else text
+
+
+@pytest.mark.parametrize('how', ['inside_a_restored_folder', 'as_the_target_itself'])
+def test_a_restore_onto_a_target_that_slashes_a_backslash_link_fails_that_entry(job, tmp_path, capsys, monkeypatch, how):
+	# FAILS: on 0.56.1 (and on this branch before Task 14) at the reached-assertion: no restored link is read back there, so the stand-in is never
+	# asked; past it the restore places the link as the vault holds it, counted restored, exit 0 (on a real ntfs3 target it reads back slashed).
+	# On the branch: [inside_a_restored_folder] proj restored into a destination, [as_the_target_itself] proj/l restored into one (its copy staged
+	# beside the target): the stand-in answers the copy's read slashed, as ntfs3 does, and the entry fails with FAILED proj/l and
+	# LINK_SLASHED_ON_RESTORE, no run again offered (final), exit 1, nothing at its place and no partial file, the rest (proj/ok) restored
+	l = a_backslash_link_in_v0(job)
+	out = str(tmp_path / 'out')
+	os.mkdir(out)
+	reached = target_reads(monkeypatch, job, slashed_by_the_target)
+	path = os.path.join(job.monitor, 'proj') if how == 'inside_a_restored_folder' else l
+	code, stdout, stderr = restore_command(job, capsys, path, out, '--version', '0')
+	assert [where for where, _ in reached] == ['source', 'copy'], reached
+	line = f'FAILED proj/l: {rv.LINK_SLASHED_ON_RESTORE}'
+	assert code == rv.EXIT_COMMAND_FAILED, (stdout, stderr)
+	assert line in stdout.splitlines() and line in stderr.splitlines()
+	assert 'run the same restore again' not in stdout + stderr
+	if how == 'inside_a_restored_folder':
+		# finished: no marker left, as no failure is one a run again fixes
+		target = os.path.join(out, 'proj')
+		assert sorted(os.listdir(target)) == ['ok'] and read(os.path.join(target, 'ok')) == 'ok'
+	else:
+		assert os.listdir(out) == []
+
+
+def test_a_restored_link_with_no_backslash_is_placed_as_before(job, tmp_path, capsys):
+	# pin: asserts the outcome only (no stand-in, no count of readlink calls, which differ from 0.56.1's): proj restored into a destination, its
+	# link a/b placed as the vault holds it, exit 0
+	a_backslash_link_in_v0(job, 'a/b')
+	out = str(tmp_path / 'out')
+	os.mkdir(out)
+	code, stdout, stderr = restore_command(job, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
+	assert (code, stderr) == (0, ''), (code, stdout, stderr)
+	assert os.readlink(os.path.join(out, 'proj', 'l')) == 'a/b' and read(os.path.join(out, 'proj', 'ok')) == 'ok'
+
+
+@pytest.mark.parametrize('failure', ['source_ENOENT', 'source_ENOTDIR', 'source_EINVAL', 'copy_EINVAL', 'source_EIO', 'source_EACCES', 'copy_EIO', 'copy_EACCES'])
+def test_each_readlink_failure_of_a_restored_links_read_back(job, tmp_path, capsys, monkeypatch, failure):
+	# FAILS: [all] on 0.56.1 (and on this branch before Task 14) the stand-in is never reached (no link is read back), at the reached-assertion.
+	# Past it: [source_ENOENT] [source_ENOTDIR] [source_EINVAL] [copy_EINVAL] placed as now, which the branch keeps (the vault's link gone or no
+	# link, a source whose first look failed copied as a possible link; the copy no link), as the backup's rule takes them; [source_EIO]
+	# [source_EACCES] [copy_EIO] [copy_EACCES] 0.56.1 places it, the branch fails the entry with 'reading <path> back failed: <error>', a run
+	# again offered, exit 1, nothing at its place. proj restored into a destination, the stand-in failing the one read failure names (the
+	# source's: a path in the job vault; the copy's: its staged name), with OSError(errno, message, path); the copy's read is asked only past
+	# a source read that answered a text with a backslash
+	where, name = failure.split('_')
+	err = getattr(errno, name)
+	def failing(asked, path, text):
+		if asked == where:
+			raise OSError(err, os.strerror(err), path)
+		return text
+	a_backslash_link_in_v0(job)
+	out = str(tmp_path / 'out')
+	os.mkdir(out)
+	reached = target_reads(monkeypatch, job, failing)
+	code, stdout, stderr = restore_command(job, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
+	assert [asked for asked, _ in reached] == (['source'] if where == 'source' else ['source', 'copy']), reached
+	target = os.path.join(out, 'proj')
+	assert read(os.path.join(target, 'ok')) == 'ok'
+	assert [name for name in os.listdir(target) if name.endswith(rv.PARTIAL_COPY_SUFFIX)] == []
+	if err in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL):
+		assert (code, stderr) == (0, ''), (code, stdout, stderr)
+		assert os.readlink(os.path.join(target, 'l')) == 'a\\b'
+		return
+	path = [path for asked, path in reached if asked == where][0]
+	line = f'FAILED proj/l: reading {path} back failed: {os.strerror(err)}'
+	assert code == rv.EXIT_COMMAND_FAILED, (stdout, stderr)
+	assert rv.shown(line) in stdout.splitlines() and rv.shown(line) in stderr.splitlines()
+	assert '1 failed: run the same restore again to retry them' in stdout
+	assert sorted(os.listdir(target)) == sorted(['ok', rv.RESTORE_MARKER_NAME])
 
 
 def test_a_cifs_vault_has_a_unit_of_100_ns_and_a_time_inside_it_is_equal():

@@ -1372,6 +1372,40 @@ def test_a_restore_run_again_onto_or_from_real_ntfs3_keeps_what_it_restored(tmp_
 		assert (code, after) == (0, before) and 'keeping 2 already there' in out and os.path.isfile(os.path.join(target, 'b.txt')), out
 
 
+@pytest.mark.parametrize('label', ['ntfs3', 'ntfs3_windows_names'])
+@pytest.mark.parametrize('how', ['inside_a_restored_folder', 'as_the_target_itself'])
+def test_a_restore_onto_real_ntfs3_of_a_link_holding_a_backslash(tmp_path, capsys, how, label):
+	# FAILS: 0.56.1 restores the link slashed: exit 0, counted restored, the target's l reading a/b (V-R1: ntfs3 reads a backslash in a link's
+	# text back as a slash, with and without windows_names, measured on the vault's own links, 2026-12-15; a restore's target reasoned from it).
+	# Round 0.56.2, spec section 6 (Q123 (a), chief's decision of 2026-12-17): a job whose vault is on an ext4 image (which keeps the text) and
+	# the restore's target on an ntfs3 one, with the option or without (t9_disks()), the monitored folder on the VM's own disk: V0 of proj/ok and
+	# proj/l -> a\b. [inside_a_restored_folder] proj restored into the target's disk, [as_the_target_itself] proj/l: exit 1 with FAILED proj/l
+	# and rv.LINK_SLASHED_ON_RESTORE, no run again offered, nothing at l's place, ok restored where proj was. Run in the test VM, Task 19 step 4
+	with t9_disks(tmp_path, vault='ext4', target=label) as disks:
+		job = e1_job(str(tmp_path), disks['vault'], 'q123')
+		os.makedirs(os.path.join(job.monitor, 'proj'))
+		write(os.path.join(job.monitor, 'proj', 'ok'), 'ok')
+		os.symlink('a\\b', os.path.join(job.monitor, 'proj', 'l'))
+		v0 = run_backup(job)[-1]
+		assert os.readlink(os.path.join(v0, 'proj', 'l')) == 'a\\b'
+		write_rule(job)
+		path = os.path.join(job.monitor, 'proj') if how == 'inside_a_restored_folder' else os.path.join(job.monitor, 'proj', 'l')
+		capsys.readouterr()
+		code = rv.run_command(['restore', path, disks['target'], '--version', '0', '--rule', job.rule_path, '--state_dir', os.path.join(str(tmp_path), 'state')])
+		out, err = capsys.readouterr()
+		placed = os.path.join(disks['target'], 'proj', 'l') if how == 'inside_a_restored_folder' else os.path.join(disks['target'], 'l')
+		t9(label, how, 'restore', code, out.strip().splitlines()[-1:], 'l there', os.path.lexists(placed))
+		line = f'FAILED proj/l: {rv.LINK_SLASHED_ON_RESTORE}'
+		assert code == rv.EXIT_COMMAND_FAILED and line in out.splitlines() and line in err.splitlines(), (code, out, err)
+		assert 'run the same restore again' not in out + err
+		assert not os.path.lexists(placed)
+		if how == 'inside_a_restored_folder':
+			assert read(os.path.join(disks['target'], 'proj', 'ok')) == 'ok'
+			assert not os.path.lexists(os.path.join(disks['target'], 'proj', rv.RESTORE_MARKER_NAME))
+		else:
+			assert [name for name in os.listdir(disks['target']) if name not in ('lost+found', '$RECYCLE.BIN', 'System Volume Information')] == []
+
+
 def test_a_root_record_0_56_1_wrote_of_real_ntfs3_makes_no_version_after_the_upgrade(tmp_path, monkeypatch):
 	# pin: passes on 0.56.1 too, whose record of the root and reading of it both hold ntfs3's names, as on the branch, which reads both without them.
 	# V5, spec section 7's point (a): a job whose monitored folder is a folder on an ntfs3 image (chowned 1000:1000, 0750, so ntfs3 lists its three
