@@ -2108,9 +2108,10 @@ def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_trace
 
 def test_a_version_key_that_is_not_text_names_no_version(job, tmp_path, capsys):
 	# FAILS: 5af96ce returns a BLOB's bytes from read_command_version(), and is_version_folder_name() raises a TypeError on them: history ends in
-	# a traceback. The column is TEXT, so only a damaged or hand-made database holds one. The daemon does not read it as naming no version: its
-	# scan reads the version's number from it (finish_r_commit()'s vault_version_number()), which raises TypeError on bytes, failing each attempt
-	# with nothing written, so the command's None leaves out no cut the daemon would finish. Beside a version folder with no change list (the state in which the check
+	# a traceback. The column is TEXT, so only a damaged or hand-made database holds one. A NULL key reads as no version on both sides
+	# (recorded_version() returns None); the daemon does not read a BLOB as naming no version: its scan raises TypeError on bytes where it reads
+	# the version's number (finish_r_commit()'s vault_version_number()), failing each attempt, after the scan's first step, repair_pool_vault(),
+	# which can finish a cut rename, so the command's None leaves out no cut the daemon would finish. Beside a version folder with no change list (the state in which the check
 	# reads the database), the version key a BLOB holding the name of that very folder (as text it would be rule (3)'s problem, the folder standing
 	# with no list): read_command_version() answers None, and history says nothing, exit 0, as for a key that is not there
 	cut_shape(job)
@@ -2130,8 +2131,8 @@ def test_a_version_key_that_is_not_text_names_no_version(job, tmp_path, capsys):
 @pytest.mark.parametrize('pooled', [False, True], ids=['no_pool', 'pool'])
 def test_a_change_list_not_in_place_names_the_pools_cause_only_on_a_pool(job, tmp_path, capsys, request, pooled):
 	# FAILS: [no_pool] on this change's parent (1d7a2ac), whose text names a disk of the vault's pool, out of its list, as a cause off a pool,
-	# where no disk can be out of a list. pin: [pool] both causes, as since 5af96ce (which said "a backup was cut after it committed V1 ...",
-	# though no backup was cut). Renamed from test_a_change_list_that_a_disk_out_of_the_pools_list_holds_is_told_with_both_causes (round 0.56.2,
+	# where no disk can be out of a list. pin: [pool] both causes, as since fe3ed0e (before it, 5af96ce said "a backup was cut after it committed V1
+	# ...", though no backup was cut). Renamed from test_a_change_list_that_a_disk_out_of_the_pools_list_holds_is_told_with_both_causes (round 0.56.2,
 	# spec section 17). The state a disk of the vault's pool, out of the pool's list since the daemon's first look, leaves (the approved entry
 	# "A disk already out of a pool's list when the daemon first looks is not seen", its first case), made by hand: the vault database, on a
 	# listed disk, names the newest version, V1; V1's folder shows from a listed disk; its change list, on the disk that is out, is not in the

@@ -1153,8 +1153,10 @@ class MixedBatchManifestLostChanged(MixedBatchManifestLost):
 		wanted = {number: views[number] for number in range(max(1, newest - KEEP + 1), newest + 1)}
 		lines = (check_vault(job_vault, wanted, set(), folder_times=self.folder_times, free_file_meta=bool(self.options.get('only_sync_attributes')))
 			+ view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault))
-		if newest <= 3:
-			# a retry that never saw the changed tree makes no version above 3, and V1 to V3 alone would read right: the state is not reached
+		if self.changed is not None and newest <= 3:
+			# a retry that never saw the changed tree makes no version above 3, and V1 to V3 alone would read right: the state is not reached.
+			# self.changed is set by again() alone: run_uncut() asks this method for a batch with no retry, whose newest is 3 and which holds
+			# no changed tree to look for
 			lines.append(f'no version above 3 (the newest {newest}): the retry made none from the tree changed before it')
 		return lines, wanted
 

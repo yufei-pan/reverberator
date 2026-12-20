@@ -1327,9 +1327,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     same refusal, so the version before reads without that folder until the name can be written. Off a pool that route (route A:
     a cut attempt that left the held name's parent real in the version before while the name could still be written,
     windows_names off, then the option turned on before the next attempt, which carries the cut tree on) stops before the
-    folder's rename since round 0.56.1 (the records the stopped attempt made before it stand, a sibling's say, each a staged copy
-    renamed onto a name the vault takes, which reads the same; run in the container with a stand-in for ntfs3, for a device name and a last dot; its
-    run on ntfs3 in the test VM is round 0.56.1's VM gate, not run yet); a fresh attempt writes the name first, in staging,
+    folder's rename since round 0.56.1 (nothing is renamed at the held name; the records the attempt made before it stopped stand, those of
+    its siblings and of the batch's other entries, each a staged copy renamed into the version before onto a name the vault takes, which
+    reads the same as the forward link it replaced; run in the container with a stand-in for ntfs3, for a device name and a last dot, and
+    on ntfs3 in the test VM, 2026-12-17, with windows_names, for CON and a.: it stopped before any rename); a fresh attempt writes the name first, in staging,
     and is refused there (run in the container with the same stand-in); on ntfs3 with windows_names, a rename out of such a
     name goes and one onto it is refused (the test VM, on 0.56's code, the design's probe V-Q86). Two routes still leave the
     version before without that folder, deferred ("A cut can leave the version before without a held name's folder until the
@@ -1934,7 +1935,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   `history` and `restore` warn of such a disk of the job vault's pool (not of a monitored or an inner pool's) as the daemon's pool-disks.json holds it. A disk already out of the list at
   the daemon's first look after a reboot, or at its first start after the upgrade to 0.55.7, is in no record: the daemon
   does not wait for it, and the commands do not warn of it: `history` exits 0 with nothing said of the disk, as does `restore` of a
-  folder from the newest version (each except in the first case below, from round 0.56.1), and both read what the pool shows, so a file whose copies are on it is "never backed up":
+  folder from the newest version (each except, from round 0.56.1, in the first case below where the vault database is on a listed disk and the version's folder shows: there they warn and exit 1), and both read what the pool shows, so a file whose copies are on it is "never backed up":
   `history` says so, and `restore` of that file, or of a folder no kept version shows, prints its "was never backed up" line and
   exits 2; from an older version, a folder's forward link into a copy on that disk reads as missing, that entry's FAILED line,
   and the restore exits 1 (the cases below; the exit codes are read from the code, not run). Meanwhile backups run on
@@ -2098,29 +2099,32 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     that attempt once the disk is listed again; the next attempt's scan places the list beside the tree the roll-forward began, at the
     size one walk of the version folder gives (run in the container on the tests' stand-in pool, the private folder moved out of the
     pool's view and the roll-forward cut by a stand-in at its first replay, where the pool's check would fail it: placed, and the next
-    version exact). Run on a real pool too (the test VM, 2026-12-19, on this round's code, Task 3b: mergerfs 2.42.0 over two f2fs disks;
-    the roll-forward killed at its first replay, and the daemon's own attempt failing as the pool's check met the disk listed again): the
-    list was placed over the half-reverted tree, the version reading neither backup's state where the revert had reached (a file the
-    backup changed at the version before's content, a file it made absent), and the next version exact. So the version is not reached
-    with no line, as the option's words put it: the placement prints its one WARNING, `Placing the change list of <version> from
-    <private folder>: the vault database does not name <version>, and that folder holds a whole list of it`, as at the scan's placement
-    of a list the vault database does not name, and no line says that the tree was half-reverted or that the version reads as a mix.
+    version exact). Run on a real pool too (the test VM, 2026-12-19, on this round's code at 89c2371, Task 3b: mergerfs 2.42.0 over two
+    f2fs disks; the roll-forward killed at its first replay, and the daemon's own attempt failing as the pool's check met the disk
+    listed again): the list was placed over the half-reverted tree, the version reading neither backup's state where the revert had
+    reached (a file the backup changed, at the version before's content, and a file new in the tree since, absent, as the roll-forward had
+    not made it yet), and the next version exact. So the version reads as a mix, as the option's words put it, but not with no line: the
+    placement prints its one WARNING, `Placing the change list of <version> from <private folder>: the vault database does not name
+    <version>, and that folder holds a whole list of it`, as at the scan's placement of a list the vault database does not name, and no
+    line says that the tree was half-reverted or that the version reads as a mix.
   - What stays from round 0.56.2, Q117 (i)'s clause, Q114's state one cut further: where the roll-forward that began while that disk was
     out was itself cut once its own change list had its name (before its commit point or after it), and the disk is listed again only
     then, two change lists of that version wait. The next start places one of them (the first by its private folder's name) and removes
     the other, with the removal's line, and its WARNING says that several waited (`Placing the change list of <version> from <private
     folder>: the vault database does not name <version>, and private folders hold 2 whole lists of it, which a disk out of the pool's list
     at an earlier start leaves (or a copy made by hand): one is placed, and <version> may read as a mix of the backups that wrote them`).
-    That version then reads as a mix of the two backups wherever the disk that was out holds a file the first of them wrote that
-    changed again before the second, and that disk comes before the disk holding the second's copy in the pool's order (the pool shows
-    the first listed disk's copy: mergerfs's default search policy, `ff`); where that disk comes after it, or holds no such file, every
-    file reads as the second backup made it, whichever list is placed. Run in the test VM on this round's code (probe V-S1-b, 2026-12-19:
+    That version then reads as a mix of the two backups wherever the disk that was out holds a file the first of them wrote that the
+    tree then removed (whatever the pool's order, as the roll-forward's revert and comparison act on what the pool shows, so the second
+    backup's delete never reaches that disk and no other disk holds the file: reasoned from the code, not run), or that changed again
+    before the second, where that disk comes before the disk holding the second's copy in the pool's order (the pool shows the first
+    listed disk's copy: mergerfs's default search policy, `ff`; run); otherwise every file reads as the second backup made it,
+    whichever list is placed. Run in the test VM on this round's code at 89c2371 (probe V-S1-b, 2026-12-19:
     mergerfs 2.42.0 over two f2fs disks, `category.create=ff`, the two private folders' order forced both ways): with the disk holding the
     list alone, listed again at the end (not run at the front), every file read as the second backup made it; with it also holding the first backup's copy of a file changed again, that
     file read as the second backup made it where the disk was listed again at the end, and as the first backup wrote it where it was listed
     again at the front, the version's top folder and that file's folder then carrying the first backup's times; the version after exact
-    in every run, with no refusal and no other line. Not run: a file removed, not changed, before the second backup (reasoned to read the
-    same way), another search policy, the create policy pfrd, a third disk, a power cut, and `history` of that version, whose rows are
+    in every run, with no refusal and no other line. Not run: a file removed, not changed, before the second backup, another search
+    policy, the create policy pfrd, a third disk, a power cut, and `history` of that version, whose rows are
     the placed list's own, so that `history` of a folder may count the first backup's changes for that version (reasoned). And where a
     later attempt got past its write of the job vault's file of inner mount points (`.reverberator_inner_mounts`), in this state or in
     Q114's one-list state above where the roll-forward wrote that file and stopped before its own list had its name, an inner disk that
@@ -2807,8 +2811,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   whose checkpoint reports an error or one whose statx fails, which a whole-job restore then reports and exits 1 for
   (`vault_pool_warning()`), whatever `--accept` says, `version_root_record()` passing that disk over and the restored folder getting
   the version folder's own record (read from the code, not run; the final review's re-read of the gate's fix, corrected in round
-  0.56.2). Read from the code; the line was run on a real pool over two f2fs disks' folders, with
-  /etc/fstab naming the disks and not (the design's probe pool-P2). And a mount at exactly the job's place on a pool's disk,
+  0.56.2). Read from the code; the pool check's `are not mounted` line was run on a real pool over two f2fs disks' folders, with
+  /etc/fstab naming the disks and not (the design's probe pool-P2, round 0.56.1's spec §8). And a mount at exactly the job's place on a pool's disk,
   below the disk's root, and that /etc/fstab does not name, is not judged: when its disk leaves, the batch records the files there as deleted (also for
   plain disks, where the fstab rule of `vault_disk_problem()` waits only for a mount point /etc/fstab names). No vault of the
   user's is on a pool, and no job of the user's monitors a tree holding a mergerfs pool (checked 2026-12-15, before go-live).
@@ -2903,13 +2907,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### The pool-cut sweep waits for its workers with no time limit
 
 - **Kind:** deferred.
-- **What the operator sees:** the VM's pool-cut sweep (tests/test_pool_cut.py, `in_workers()`) forks its workers, one a core as far as
-  the scratch folder allows (fewer under memory pressure: `run_all()`), and reaps each with `os.waitpid(pid, 0)`, which has no bound: a
+- **What the operator sees:** the VM's pool-cut sweep (tests/test_pool_cut.py, `in_workers()`) forks its workers, one worker per core, as far as
+  the scratch folder allows, fewer under memory pressure (`worker_count()`, which `run_all()` calls), and reaps each with `os.waitpid(pid, 0)`, which has no bound: a
   worker stalled in a FUSE call of its own (a mount that never answers it) holds the sweep, and the gates' run with it, until a person
   stops it, where the sweep's other waits end within 30 s and name what they waited for (a crash child stuck in the kernel among them,
   which `in_child()` bounds).
 - **Why:** a bound needs a number with a reason, and nothing has measured how long a healthy worker runs. From round 0.56.2 each
-  worker's seconds from its fork to its reap are recorded beside the other bounded waits (`note_wait_seconds(..., 'in_workers')`, printed
+  worker's seconds from its fork to its reap are recorded beside the other bounded waits (`note_wait_seconds(seconds, 'in_workers', None)`, printed
   as "unbounded waits of <module> by in_workers" at the run's end), so the gates' VM run gives the number to bound it from.
 - **Revisit when:** the round after 0.56.2 starts (its bound sized from the gates' recorded times, about twice the slowest), or a sweep
   hangs.

@@ -3432,7 +3432,9 @@ def not_vouched(vault, folder, pooled, private=(), link_names_it=False, skeleton
 		step = (f'make an empty file {os.path.join(vault, zero_list(folder))}, which keeps it as the version it is, and the job goes on (history then shows of {folder} only '
 			'what the version folders tell)')
 	elif skeleton:
-		text += '; it holds nothing a version needs, as a backup cut off before it began, or a hand-over cut before its exchange, leaves it.'
+		# a hand-over cut before its exchange leaves such a folder off a pool only: on a pool it builds the skeleton in staging
+		cause = 'a backup cut off before it began' if pooled else 'a backup cut off before it began, or a hand-over cut before its exchange,'
+		text += f'; it holds nothing a version needs, as {cause} leaves it.'
 		step = 'move it out of the job vault, keeping it, and the job goes on'
 	else:
 		# (iv)'s proof names both lines, each for what it proves (round 0.56.2, spec 1): a commit, or the scan's placement of its list
@@ -3651,7 +3653,7 @@ def test_a_cut_tree_over_a_lost_database_rolls_forward_only_where_the_link_vouch
 
 
 @pytest.mark.parametrize('case', ['committed_link_names_it', 'first_backup_cut', 'first_backup_cut_on_the_stand_in_pool', 'beside_a_named_v1_gone',
-	'private_list_link_removed', 'skeleton_link_removed', 'after_t_b_the_named_v4_gone'])
+	'private_list_link_removed', 'skeleton_link_removed', 'skeleton_link_removed_on_the_stand_in_pool', 'after_t_b_the_named_v4_gone'])
 def test_a_folder_with_no_list_and_no_record_that_vouches(r_job, root_records, fake_pool, monkeypatch, capsys, case):
 	# FAILS: [committed_link_names_it] a lone V0, committed, its list lost, the database emptied, current_version naming it: 0.56 removes V0
 	# (run): T-C (ii), V0 kept; its empty file keeps it, exact. [beside_a_named_v1_gone] V0 and V1, both lists and V1's folder removed by hand,
@@ -3763,7 +3765,11 @@ def test_a_folder_with_no_list_and_no_record_that_vouches(r_job, root_records, f
 		run_backup(r_job)
 		assert check_vault(vault, expected, set()) == []
 		return
-	# skeleton_link_removed
+	# skeleton_link_removed, and on the stand-in pool (FAILS on 20c61b5 there: T-C (iii)'s cause named a hand-over cut before its exchange, which
+	# on a pool builds its skeleton in staging and leaves none at a version's name, hand_over())
+	pooled = case.endswith('stand_in_pool')
+	if pooled:
+		fake_pool.add(r_job.vault, ['a', 'b'])
 	expected = two_versions(r_job)
 	put_text(r_job.monitor, 'b/y.txt', 'changed in 2')
 	expected[2] = snapshot_tree(r_job.monitor)
@@ -3774,7 +3780,7 @@ def test_a_folder_with_no_list_and_no_record_that_vouches(r_job, root_records, f
 	empty_manifest(r_job)
 	os.remove(current)
 	rv.VAULTS_WITH_VERSIONS.clear()
-	refused_once_over_its_open(r_job, not_vouched(vault, os.path.basename(skeleton), False, skeleton=True))
+	refused_once_over_its_open(r_job, not_vouched(vault, os.path.basename(skeleton), pooled, skeleton=True))
 	kept = os.path.join(r_job.root, 'kept')
 	os.makedirs(kept)
 	shutil.move(skeleton, os.path.join(kept, os.path.basename(skeleton)))
@@ -4457,7 +4463,7 @@ def test_a_list_in_a_private_folder_of_0_56s_prefix_counts_in_t_c_only_where_cur
 	# it was committed and its change list is lost'), the list not named, which the person's step then loses (the next scan's removal takes the
 	# private folder with the version's whole rows). 0.56 wrote a list at its own name in its private folder, so a folder it left from a kill
 	# inside that write (0.56's prefix alone, with no mark) can hold part of a list there: such a list is named by T-C only where current_version
-	# names the folder, as the commit's own swap of the link comes after its commit point, which every release flushed its list before (but for
+	# names the folder, as the commit's own swap of the link comes after its commit point, which every release from 0.44 on fsynced its list before (but for
 	# 0.56 or an older release rolling the folder forward with the link already naming it and cut inside that list's write: part of one, a
 	# known limitation, Q108 (a)); anywhere else the folder reads by (iii) or (iv) as if no list showed (spec 1.1, T-C (i); the main session's
 	# call of 2026-12-15, with ruling T4-1 of 2026-12-16).
@@ -5050,8 +5056,9 @@ def test_a_disks_current_version_that_cannot_vouch(r_job, root_records, fake_poo
 @pytest.mark.parametrize('folder', ['of_0_56s_prefix', 'of_the_writes_mark'])
 def test_a_disk_out_of_the_pools_list_after_the_whole_read_stops_the_orphan_rule_before_it_judges(r_job, root_records, fake_pool, monkeypatch, folder):
 	# FAILS: [of_0_56s_prefix] with the guard.require() that read_job_vault_r() makes right after the orphan rule's per-disk read of
-	# current_version [Q106] (a) taken out (a guard's pin: round 0.56.1's Task 3 builder ran it so once on that task's commit, where the
-	# folder was of the one prefix, then put the check back; no run of this round's takes it out): V3's commit
+	# current_version [Q106] (a) taken out (a guard's pin: run so in round 0.56.1's Task 3 fix round, the line commented out and restored
+	# (t3-fix-report.md), and on a scratch copy in its Task 5 (task-5-report.md), both in that round's git-ignored build folder; no run of
+	# this round's takes it out): V3's commit
 	# cut after the link's swap and before its list's placement (at place_change_list, so V3's list, its only one, waits in a private folder,
 	# renamed here to a name of 0.56's prefix alone, which the placement of a lone list never takes [Q105] (a), so the orphan rule meets it),
 	# the database emptied; disk b holds V3's link, disk a a stale link naming V2 (the stand-in's own view, the job vault's link, names
@@ -5061,8 +5068,8 @@ def test_a_disk_out_of_the_pools_list_after_the_whole_read_stops_the_orphan_rule
 	# of the private folders, which no check comes before, takes V3's list. With the check after the read the scan raises PoolNotReady, the
 	# private folder and V3 left as they were (what the asserts read); once b is listed again the read sees V3's link: T-C (i), naming that list (one
 	# of 0.56's prefix, named as current_version names V3), as at the scan's first look (nothing changed but the database the open makes).
-	# [of_the_writes_mark] with the guard.require() that place_lone_private_list() makes before it acts taken out (run so once, then put
-	# back): the same state, the private folder of the write's mark as the commit made it, so the scan places V3's list (spec Q105 (a)); with
+	# [of_the_writes_mark] with the guard.require() that place_lone_private_list() makes before it acts taken out (run so on a scratch copy in
+	# round 0.56.1's Task 5: task-5-report.md of that round's git-ignored build folder; no run of this round's takes it out): the same state, the private folder of the write's mark as the commit made it, so the scan places V3's list (spec Q105 (a)); with
 	# b out, the placement takes the private folder away while a disk is out of the pool's list. With the check the scan raises PoolNotReady,
 	# nothing placed or removed; once b is listed again the list is placed: versions 0 to 3, every one exact, no private folder left
 	vault = r_job.job_vault

@@ -2135,7 +2135,7 @@ def test_a_relists_walk_that_could_not_start_logs_and_holds_the_folder_unless_it
 	inotify = _InnerWatches(watcher.queue, {inner: errno.ENOENT})
 	link = os.path.join(str(tmp_path), 'a_link')
 	os.symlink(str(tmp_path), link)
-	# what its lstat answers, as an error (the race's folder and a link are answered below), for every case, listed or not; the cases whose parent's listing leaves the name out are unlisted's
+	# what its lstat answers, as an error (the race's folder and a link are answered below), for every case, listed or not; the cases whose parent's listing leaves the name out are those of `unlisted`
 	errors = {'the race, EIO': errno.EIO, 'the race, EACCES': errno.EACCES, 'gone': errno.ENOENT, 'ENOENT on a listed name': errno.ENOENT,
 		'EIO': errno.EIO, 'EACCES': errno.EACCES}
 	unlisted = ('the race, a folder', 'the race, EIO', 'the race, EACCES', 'gone')

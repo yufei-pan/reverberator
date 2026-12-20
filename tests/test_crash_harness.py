@@ -1146,7 +1146,7 @@ def test_a_lost_manifest_in_a_cut_batch_finishes_it(plain_r_vault, share):
 	job_vault = vault.job.job_vault
 	total = cut_batch(vault).steps
 	restore(vault)
-	# round 0.56.1: total // 3 and total // 2 lie in the batch's copy and hand-over steps (round 19's spec counts 249 steps for this batch, which its sweep ran as 251 kill points, two past the end; the count now not run),
+	# round 0.56.1: total // 3 and total // 2 lie in the batch's copy and hand-over steps (round 19's spec counts 249 kill points; kill_points() now runs two past the batch's steps; the count not run again),
 	# long before the commit's few last calls (the database's commit, then current_version's swap and the two list renames), so the link
 	# still names V2, which vouches for the tree: no T-C here (the kills past the swap are test_every_kill_point_on_r[manifest_lost]'s)
 	assert cut_batch(vault, total // share).killed

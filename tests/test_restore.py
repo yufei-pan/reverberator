@@ -1858,7 +1858,7 @@ def test_a_hot_journal_a_killed_write_left_says_nothing_where_no_version_folder_
 @pytest.mark.parametrize('pooled', [False, True], ids=['no_pool', 'pool'])
 def test_a_restore_warns_of_a_change_list_not_in_place_naming_the_pools_cause_only_on_a_pool(job, tmp_path, capsys, request, pooled):
 	# FAILS: [no_pool] on this change's parent (1d7a2ac), whose text names a disk of the vault's pool, out of its list, as a cause off a pool.
-	# pin: [pool] both causes, as since 5af96ce (which said "a backup was cut after it committed V1 ...", though no backup was cut). Renamed
+	# pin: [pool] both causes, as since fe3ed0e (before it, 5af96ce said "a backup was cut after it committed V1 ...", though no backup was cut). Renamed
 	# from test_a_restore_warns_of_a_change_list_that_a_disk_out_of_the_pools_list_holds_with_both_causes (round 0.56.2, spec section 17):
 	# the state of tests/test_history.py's test_a_change_list_not_in_place_names_the_pools_cause_only_on_a_pool (the database names V1, whose folder shows, its change list, on a disk out of the pool's
 	# list, not in the job vault's listing: moved out of it here; [pool] the stand-in pool then put at the Vault Path, every disk listed). A

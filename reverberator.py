@@ -1457,10 +1457,11 @@ SAMPLE_REVERB_RULE_FILE = '''
 Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signature	Minium snapshot interval	Maximum snapshot interval	Keep 1 Compelete Backup	Only Sync Attributes (permissions) 	Keep N versions	Backup Size Limit	Vault File System Signature	Skip List File	Full Comparison Interval	Chain Length	Copy threads
 # The name for the Job, will store in folder with this name 	The path to monitor file changes 	The Path to store the version history vault 	The UUID > Label > Device Name for the monitoring path	The minimum amount of time the script will wait before backup. 	The maximum amount of time the script will wait after IO before backup.	From 0.55 always True: the first version is a complete copy, and False is read as True with one line at start	Do not backup file content upon attr change	How many max versions of the file to keep in vault 	Keep purging old versions until 1 left if vault size exceed this limit. Use comma (,) to seperate multiple rules. Stricter (smaller) limits take precedence	The UUID > Label > path for the vault file system	A gitignore style list of paths not to back up, matched relative to the monitored path	How often the whole tree is compared with the vault, as 1d, 12h, 30m or 45s (a plain number is seconds)
 # need to be unique for path distinction	Please use absolute path 	Please use absolute path	will auto record if not set, use string literal N/A if does not care about FS ( can be inefficient ) 	Will only backup upon X seconds of inactivity 	Will backup even if the content is still buzy after X seconds.	The first backup copies the whole monitoring path, so it can take long, or fail if backup space is small 	If true, file attr change will get synced to the most recent file backup 	set to 0 for infinity	Maybe inaccurate on CoW File systems. Use 0 for infinity, % numbers refer to disk usage %, use leading i to represent inodes	Will auto record if not set, use string literal N/A if does not care about FS	Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything	Blank or 0 for never. Catches writes no event reports, such as through mmap
-# Incomplete V* directories (no .modified_contents.nsv) are removed on startup only when they hold nothing but links to themselves, or when
-# the one is V0 of a vault with no other version and no current_version, a first backup's cut, which goes whatever it holds.
-# Any other is finished or removed only where the vault's own records say it is a cut backup's tree; else the job stops with a FAILED line that
-# says what to do about it (the README, "The vault scan never deletes on a guess").
+# Incomplete V* directories (no .modified_contents.nsv) are acted on at startup only where the vault's own records say a backup was cut: then
+# one that holds nothing but links to themselves, or the one that is V0 of a vault with no other version and no current_version (a first
+# backup's cut, which goes whatever it holds), is removed, and any other is the tree the cut backup was writing, which the job's next
+# attempt finishes. Where the records do not say so, the job stops with a FAILED line that says what to do about it (the README, "The vault
+# scan never deletes on a guess"). A whole change list that a cut backup left in a private folder is placed first.
 #_defaults_#		/var/reverbs/	auto	60	86400	True	True	0	5%,i5%	auto	
 '''
 
@@ -9556,7 +9557,9 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 		text += f', but current_version names it, so it was committed and its change list {lost}.'
 		step = f'make an empty file {zero}, which keeps it as the version it is, and the job goes on (history then shows of {folder} only what the version folders tell)'
 	elif skeleton:
-		text += '; it holds nothing a version needs, as a backup cut off before it began, or a hand-over cut before its exchange, leaves it.'
+		# a hand-over cut before its exchange leaves such a folder off a pool only: on a pool it builds its skeleton in staging (hand_over())
+		cause = 'a backup cut off before it began' if pool else 'a backup cut off before it began, or a hand-over cut before its exchange,'
+		text += f'; it holds nothing a version needs, as {cause} leaves it.'
 		step = 'move it out of the job vault, keeping it, and the job goes on'
 	else:
 		# the log line comes after the placement, so a commit cut after its commit point logs none: the move-out is the step where both
@@ -15152,9 +15155,11 @@ def read_command_version(job_vault:str) -> 'str | None':
 	it: opened as read_command_layout() opens it, read-only (so a hot journal a killed write left, which a read-only open cannot roll back,
 	fails it: SQLITE_READONLY_ROLLBACK, until the daemon next opens the vault, once its disk takes writes), but waiting up to 1 s for a lock. None where the database is
 	not there (one lstat first), is an empty file (an empty database, as a way out makes one, which the daemon reads as naming no version)
-	or has no key, or whose value is not text (a damaged or hand-made database, which the daemon does not read as naming no version: its scan
-	reads the version's number from the value, finish_r_commit()'s vault_version_number(), which raises TypeError on one that is not text,
-	failing each attempt with nothing written, so the command's silence there leaves out no cut the daemon would finish); else the stored
+	or has no key, or whose value is not text (a damaged or hand-made database, as the column is TEXT: a NULL is read as no version by the
+	daemon too, recorded_version() returning it as None; a BLOB the daemon does not read as naming no version: its scan raises TypeError on
+	it where it reads the version's number, finish_r_commit()'s vault_version_number(), failing each attempt, after the scan's first
+	step, repair_pool_vault(), which can finish a cut rename, so the command's silence there leaves out no cut the daemon would
+	finish); else the stored
 	text, whatever it says. Any other failure raises its sqlite3.Error or OSError (a
 	lock past the wait, a file that is no database), as a key that could not be read says nothing of a cut.
 	'''
@@ -17344,7 +17349,8 @@ def staged_forward_rel(text:str, tree_name:str) -> 'str | None':
 def is_skeleton(path:str) -> bool:
 	'''
 	Whether the version folder at path holds nothing a kept version can need: it is empty, or holds only links naming their
-	own place in it. A hand-over cut before its exchange leaves that, and so does a batch cut after a whole deleted tree
+	own place in it. A hand-over cut before its exchange leaves that off a pool (on a pool the skeleton is built in staging and
+	renamed in only onto the version before's name, where its links name the new version), and so does a batch cut after a whole deleted tree
 	was recorded: by the invariant no forward link leads to an entry the tree does not hold, so what went is whole in the
 	previous version. A link with no text says nothing against that, and any real entry still makes the folder no skeleton.
 	Raises OSError when it cannot be read.

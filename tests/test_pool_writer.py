@@ -1578,7 +1578,8 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 	# The attempt fails with a JobFailure (the look's; or the error of the link's rename back, raised in its place, where the link sat on the
 	# disk set RO: the put-backs give it back at the next scan). The mode back to RW, the next attempt commits, and check_vault() and
 	# wrong_lists() give no line. pfrd places each part: where the folder had a part on one disk only (about 1 in 128 for 8 entries, were each
-	# placed by a coin: 2 x (1/2)^8, not measured) the test says so and fails; run it again.
+	# placed by a coin: 2 x (1/2)^8; for 'record' the holder's mkdir is drawn too, so 2 x (1/2)^9, about 1 in 256; not measured) the test says
+	# so and fails; run it again.
 	# Round 0.56.1 (spec section 7): with the disk writable again, before the next scan, history and a restore of the changed file (for 'move',
 	# of a file of the moved folder at its old path, from V0). 'record', where the link's rename back failed: the link stays in staging and V0
 	# shows nothing at the folder, nor the changed file: each warns of the cut record naming the folder, history exits 1 and the restore 2
@@ -1646,8 +1647,8 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 			source_path, target_path = os.path.abspath(os.fsdecode(source)), os.path.abspath(os.fsdecode(target))
 			if at == 'record' and not links and source_path == os.path.join(previous, folder) and os.path.dirname(target_path) == staging:
 				links.append([branch for branch in pool.branches if os.path.islink(on_branch(job, branch, os.path.basename(previous), folder))])
-			# the first such rename, exchange_in()'s of the holder onto the version before's folder: the undo of 'record' renames the link from
-			# staging onto the same target after it
+			# for 'record', the first such rename is exchange_in()'s of the holder onto the version before's folder (the undo renames the link from
+			# staging onto the same target after it); for 'move' and 'prune', reached() matches the move's and the prune's own rename
 			if not hooked and reached(source_path, target_path):
 				holding = parts_on_disks(pool, job, source_path)
 				hooked.append((source_path, holding))
