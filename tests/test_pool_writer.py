@@ -2943,3 +2943,60 @@ def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkey
 		with open(os.path.join(before, 'archive', 'foo', 'build', *chain, 'f')) as f:
 			assert f.read() == 'x'
 		assert errors == []
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_vault_started_over_by_hand_on_a_real_pool_loses_current_version_on_each_disk(monkeypatch):
+	# FAILS: on 0.56.1 (and on round 0.56.2 before spec 3) the link stays on the disk the commit's swap wrote, with no line: the WARNING's
+	# count, 0, is the first failure; the second state's refusal is not raised there either ('DID NOT RAISE'). Spec 3, the VM test, P2's
+	# shape on a real mergerfs pool (real_pool(): two f2fs disks, pfrd): V0 and V1 backed up, current_version on exactly one disk (the
+	# commit's own swap, asserted); every version folder and change list removed by hand through the pool, current_version left; a fresh
+	# daemon. The scan refuses with the sixth text, both disks' job folders as they were (the database aside); its way out taken (the vault
+	# database moved aside, keeping it, and an empty file made in its place): the scan reads no version, logs the pool's WARNING once
+	# ("Removing <job vault>/current_version: it names V1..., and no version of <job vault> shows, which a disk out of the pool's list can
+	# hide"), and leaves no current_version on either disk nor through the pool. Then a second state: a link naming V1 made on the first disk
+	# and a regular file named current_version on the second (the pool shows the first's): the scan refuses with no_link_error()'s line naming
+	# the second disk's path, the first disk's link untouched. Root and mergerfs only: the VM gate runs it
+	from tests.test_r_scan import folder_of, no_version_folder_on_a_pool, two_versions as two_backed_up, untouched
+	with real_pool() as root:
+		job = create_job(root)
+		vault = job.job_vault
+		disks = rv.read_pool_branches(job.vault)
+		two_backed_up(job)
+		v1 = os.path.basename(folder_of(job, 1))
+		places = [os.path.join(disk, job.job_name, 'current_version') for disk in disks]
+		assert [os.path.lexists(place) for place in places].count(True) == 1 and os.readlink(os.path.join(vault, 'current_version')) == v1
+		for name in os.listdir(vault):
+			path = os.path.join(vault, name)
+			if name.startswith('V'):
+				shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
+		rv.VAULTS_WITH_VERSIONS.clear()
+		def but_the_database(disk):
+			folder = os.path.join(disk, job.job_name)
+			return {rel: seen for rel, seen in untouched(folder).items() if rel and not rel.startswith(rv.MANIFEST_FILE_NAME)} if os.path.isdir(folder) else None
+		before = [but_the_database(disk) for disk in disks]
+		with pytest.raises(rv.VaultScanError) as refused:
+			rv.get_vault_info(vault)
+		assert refused.value.reason == no_version_folder_on_a_pool(vault, v1) and not refused.value.permanent
+		assert [but_the_database(disk) for disk in disks] == before
+		database = os.path.join(vault, rv.MANIFEST_FILE_NAME)
+		shutil.move(database, os.path.join(root, 'kept database'))
+		open(database, 'x').close()
+		lines = logged(monkeypatch)
+		info = rv.get_vault_info(vault)
+		warning = f"Removing {os.path.join(vault, 'current_version')}: it names {v1}, and no version of {vault} shows, which a disk out of the pool's list can hide"
+		assert lines.count(warning) == 1, lines
+		assert info.vault_info_dict == {} and info.tree is None
+		assert not any(os.path.lexists(place) for place in places) and not os.path.lexists(os.path.join(vault, 'current_version'))
+		# the second state, made on the disks
+		for disk in disks:
+			os.makedirs(os.path.join(disk, job.job_name), exist_ok=True)
+		os.symlink(v1, places[0])
+		with open(places[1], 'x') as f:
+			f.write(v1)
+		before = [untouched(os.path.join(disk, job.job_name)) for disk in disks]
+		with pytest.raises(rv.VaultScanError) as refused:
+			rv.get_vault_info(vault)
+		assert refused.value.reason == f"{places[1]} is no link, which the daemon's own never is: it is left as it is (move it away and the job goes on)"
+		assert os.readlink(places[0]) == v1 and [untouched(os.path.join(disk, job.job_name)) for disk in disks] == before

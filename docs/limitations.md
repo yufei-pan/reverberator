@@ -2841,28 +2841,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   meets it; planned for the round after 0.56.1.
 - **Revisit when:** the round after 0.56.1 starts, or such a restore is met.
 
-### On a pool, a first backup cut before its list was written stops the job after the vault was started over by hand
-
-- **Kind:** deferred.
-- **What the operator sees:** on a mergerfs pool, a vault whose versions and change lists were removed by hand is refused with the
-  sixth text ("no version folder on a pool"), whose way out moves the vault database aside and makes an empty file in its place
-  (the same empty file the fifth text and T-B's pool form give). The scan that follows leaves `current_version` (unless the person
-  removed it too) naming the version that is gone, where off a pool it removes it with a WARNING. If the first backup after that
-  is cut before its list was written (a restart or a power cut during a long first backup, the likeliest; a cut after the whole list
-  is in its private folder has the scan place it, with no refusal), the next scan finds V0's folder
-  with no change list, the database naming no version and the link naming another: T-C refuses it ("neither the vault database
-  nor current_version says it is a backup cut off", variant (iv)), and the job stops until a person moves V0 out of the job
-  vault, keeping it, as the text says; 0.56 removed that V0 and made it again by itself. No data is lost and no version is wrong.
-  Read from the code, not run, and no test covers the state where the link is left naming the gone version (the pool way-out is run by
-  `test_a_pool_vault_whose_database_records_a_version_that_no_folder_shows_is_refused`, which takes `current_version` away with the
-  folders).
-- **Why:** the started-over step removes `current_version` before it forgets the version only off a pool (`read_job_vault_r()`),
-  and the pool branches (the sixth text's way out, T-B's no-version pool form) leave the link, so the cut first backup's V0 meets a
-  link that names a version no folder shows. The planned fix, as the final review wrote it: name the removal of `current_version`
-  in the sixth text's step and in T-B's pool form, or remove the link in the pool branch where the database names no version,
-  after the pool check, as the off-pool branch does, with a test of the pool form. Not in round 0.56.1.
-- **Revisit when:** the round after 0.56.1 starts, or such a stop is met.
-
 ### Off a pool, the newest version folder removed by hand makes the next version leave out what the version before reached through it
 
 - **Kind:** deferred.

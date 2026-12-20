@@ -3583,6 +3583,160 @@ def test_a_vault_started_over_off_a_pool_drops_its_link(r_job, root_records, mon
 	assert check_vault(second.job_vault, {0: want}, set()) == [] and os.listdir(os.path.join(kept, private)) == [name]
 
 
+def started_over_on_the_stand_in_pool(job, fake_pool, texts=(None,)):
+	"""
+	The stand-in pool of two disks, each with the job's folder; V0 and V1 backed up; current_version on each disk's place that texts gives
+	(one a disk, in order: None the text the pool's view shows, as a real pool keeps the link on the one disk its swap wrote; a string, a
+	link of it; False, nothing) by link_on_a_disk(); then every version folder, list and the view's current_version removed by hand
+	(start_over()), a fresh daemon. The stand-in's view is a folder of its own, not the disks' union, so its copy of the link goes with the
+	versions: what a removal on each disk takes on a real pool. The disks' real paths, the name of V1 (which the database and the links name)
+	and each disk's place of current_version.
+	"""
+	branches = fake_pool.add(job.vault, ['a', 'b'])
+	for branch in branches:
+		os.makedirs(os.path.join(branch, job.job_name))
+	assert rv.PoolGuard([job.job_vault]).covers(job.job_vault)
+	two_versions(job)
+	named = os.path.basename(folder_of(job, 1))
+	places = [os.path.join(branch, job.job_name, 'current_version') for branch in branches]
+	for branch, text in zip(branches, texts):
+		if text is not False:
+			link_on_a_disk(job, branch, text)
+	start_over(job)
+	return branches, named, places
+
+
+def the_way_out_of_the_sixth_text(job):
+	"""The sixth text's way out: the vault database moved aside, keeping it, and an empty file made in its place. The kept copy's path."""
+	aside = os.path.join(job.root, 'kept database')
+	shutil.move(os.path.join(job.job_vault, MANIFEST), aside)
+	open(os.path.join(job.job_vault, MANIFEST), 'x').close()
+	return aside
+
+
+def a_place(path):
+	"""path with its folder's symlinks resolved and its last part kept (a link's own place, not where it leads)."""
+	return os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+
+
+@pytest.mark.parametrize('where', ['pool', 'off_a_pool'])
+def test_a_vault_started_over_by_hand_loses_current_version_and_backs_up_a_cut_v0_again(r_job, root_records, fake_pool, capsys, where):
+	# FAILS: [pool] 0.56.1 (and this task's parent) leaves the link on the disk's place, with no line (the WARNING's count, 0, is the first
+	# failure); the first backup, cut before its list, then leaves V0 that the next scan refuses with T-C (iv), the job stopped until a person
+	# moves V0 out (run: P2). pin: [off_a_pool] P3's shape, 0.56.1's WARNING. Spec 3: V0 and V1 made, every version folder and list removed
+	# by hand. [pool] on the stand-in pool (asserted), current_version left on the first disk's place by link_on_a_disk()
+	# (started_over_on_the_stand_in_pool()); the scan refuses with the sixth text at both doors, twice, nothing changed (the disks' job
+	# folders, the link among them, too); its way out taken (the database moved aside, an empty file in its place). [off_a_pool] current_version
+	# left in the job vault, and the same way out taken, which off a pool no refusal asks for (the scan would forget the version itself), so
+	# both read one state. The scan after the way out: no version, no tree, the WARNING once in its form (on a pool what shows: "no version of
+	# <job vault> shows, which a disk out of the pool's list can hide"; off a pool 0.56.1's "<job vault> holds no version"), and no
+	# current_version on any disk's place nor in the job vault; V0 cut by a kill as prepare_change_list() starts (a stand-in raising Cut at its
+	# entry, asserted reached, as sweep_shape()'s 'lone V0, first backup cut' makes it: commit_hooks() has no kill point there), so V0 shows
+	# with no list and no link anywhere; a fresh daemon's scan removes V0 as a first backup's cut; the next backup makes V0, exact
+	vault = r_job.job_vault
+	current = os.path.join(vault, 'current_version')
+	pooled = where == 'pool'
+	if pooled:
+		branches, named, places = started_over_on_the_stand_in_pool(r_job, fake_pool)
+		assert [os.path.islink(place) for place in places] == [True, False] and os.readlink(places[0]) == named
+		refused_at_both_doors(r_job, no_version_folder_on_a_pool(vault, named), branches)
+		warning = f"Removing {current}: it names {named}, and no version of {vault} shows, which a disk out of the pool's list can hide"
+	else:
+		branches, places = [], []
+		two_versions(r_job)
+		named = os.path.basename(folder_of(r_job, 1))
+		start_over(r_job, link=True)
+		assert not rv.PoolGuard([vault]).covers(vault) and os.readlink(current) == named
+		warning = f'Removing {current}: it names {named}, and {vault} holds no version'
+	aside = the_way_out_of_the_sixth_text(r_job)
+	capsys.readouterr()
+	info = rv.get_vault_info(vault)
+	out = capsys.readouterr()
+	assert (out.out + out.err).count(warning) == 1, out.out + out.err
+	assert info.vault_info_dict == {} and info.tree is None
+	assert not any(os.path.lexists(place) for place in places + [current])
+	assert recorded_version_of(r_job) is None and os.path.isfile(aside)
+	put_text(r_job.monitor, 'c.txt', 'changed after')
+	want = snapshot_tree(r_job.monitor)
+	reached = []
+	def cut(*args, **kwargs):
+		reached.append(args)
+		raise Cut()
+	with pytest.MonkeyPatch.context() as patched:
+		patched.setattr(rv, 'prepare_change_list', cut)
+		with pytest.raises(Cut):
+			run_backup(r_job)
+	assert len(reached) == 1
+	v0 = os.path.basename(folder_of(r_job, 0))
+	assert list_of(r_job, 0) is None and not any(os.path.lexists(place) for place in places + [current])
+	rv.VAULTS_WITH_VERSIONS.clear()
+	info = rv.get_vault_info(vault)
+	assert info.vault_info_dict == {} and info.tree is None and not os.path.lexists(os.path.join(vault, v0))
+	run_backup(r_job)
+	assert check_vault(vault, {0: want}, set()) == []
+
+
+def test_a_started_over_links_removal_that_fails_on_one_disk_names_that_path(r_job, root_records, fake_pool, monkeypatch):
+	# FAILS: 0.56.1 (and this task's parent) makes no removal on a pool, so no line ('DID NOT RAISE'). Spec 3: the stand-in pool,
+	# current_version on both disks' places (started_over_on_the_stand_in_pool()), the sixth text's way out taken and the empty file opened
+	# once (its schema written, so the scan's own open writes nothing more). An os.remove stand-in, wrapping the one current at its setup,
+	# raises OSError(EROFS, os.strerror(EROFS), <the path it was given>) for the first disk's link (asserted reached, at that place): the scan
+	# raises VaultScanError 'cannot remove <that path>: Read-only file system', not permanent, after its WARNING; the second disk's link is
+	# gone, and nothing else changed (the job vault, and each disk's job folder but that link and the second folder's own times and size,
+	# which its removal moves, as they were)
+	vault = r_job.job_vault
+	branches, named, places = started_over_on_the_stand_in_pool(r_job, fake_pool, (None, None))
+	the_way_out_of_the_sixth_text(r_job)
+	assert recorded_version_of(r_job) is None
+	before = untouched(vault)
+	disks = [untouched(os.path.join(branch, r_job.job_name)) for branch in branches]
+	real = os.remove
+	reached = []
+	def remove(path, *args, **kwargs):
+		if a_place(os.fsdecode(path)) == a_place(places[0]):
+			reached.append(os.fsdecode(path))
+			raise OSError(errno.EROFS, os.strerror(errno.EROFS), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'remove', remove)
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.get_vault_info(vault)
+	monkeypatch.setattr(os, 'remove', real)
+	assert len(reached) == 1
+	assert refused.value.reason == f'cannot remove {reached[0]}: Read-only file system' and not refused.value.permanent
+	assert os.path.islink(places[0]) and not os.path.lexists(places[1])
+	assert untouched(vault) == before
+	after = [untouched(os.path.join(branch, r_job.job_name)) for branch in branches]
+	assert after[0] == disks[0]
+	assert {rel: seen for rel, seen in after[1].items() if rel} == {rel: seen for rel, seen in disks[1].items() if rel not in ('', 'current_version')}
+
+
+def test_a_started_over_disks_current_version_that_is_a_regular_file_is_refused_naming_it(r_job, root_records, fake_pool):
+	# FAILS: 0.56.1 (and this task's parent) reads no link there, so no refusal ('DID NOT RAISE'). Spec 3: the stand-in pool, a regular file
+	# named current_version on the second disk's place and none on the first (started_over_on_the_stand_in_pool()), the sixth text's way out
+	# taken and the empty file opened once: at both doors, twice, no_link_error()'s line naming that disk's path, nothing changed (the job vault
+	# and each disk's job folder as they were). A stand-in case only: on a real pool the scan's first read refuses a regular file the pool shows,
+	# naming the job vault's path, on 0.56.1 too; the VM test (tests/test_pool_writer.py) covers the disk's own path, with a link on the first
+	# disk and a regular file on the second, which the pool does not show
+	vault = r_job.job_vault
+	branches, named, places = started_over_on_the_stand_in_pool(r_job, fake_pool, (False, False))
+	with open(places[1], 'x') as f:
+		f.write(named)
+	the_way_out_of_the_sixth_text(r_job)
+	assert recorded_version_of(r_job) is None
+	refused_at_both_doors(r_job, f"{places[1]} is no link, which the daemon's own never is: it is left as it is (move it away and the job goes on)", branches)
+	assert os.path.isfile(places[1]) and not os.path.lexists(places[0])
+
+
+def test_a_started_over_pool_vault_whose_database_names_a_version_gets_the_sixth_text(r_job, root_records, fake_pool):
+	# pin: the sixth text, nothing written, as on 0.56.1 (and this task's parent). Spec 3: the stand-in pool, current_version left on the
+	# first disk's place (started_over_on_the_stand_in_pool()), the vault database naming V1: at both doors, twice, the sixth text, the job
+	# vault and each disk's job folder (the link among them) as they were, the version not forgotten
+	vault = r_job.job_vault
+	branches, named, places = started_over_on_the_stand_in_pool(r_job, fake_pool)
+	refused_at_both_doors(r_job, no_version_folder_on_a_pool(vault, named), branches)
+	assert os.readlink(places[0]) == named and recorded_version_of(r_job) == named
+
+
 @pytest.mark.parametrize('text', ['V2--<ts>', 'V2--<ts>/', './V2--<ts>', '<job vault>/V2--<ts>/', 'no_such_folder'])
 def test_a_current_version_made_by_hand_vouches_by_its_folder_name(r_job, root_records, capsys, text):
 	# FAILS: [no_such_folder] 0.56 reads no link and rolls the tree forward (here no refusal, 'DID NOT RAISE'): a link that names no version
