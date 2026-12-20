@@ -2219,7 +2219,8 @@ def test_each_action_policy(job, fake_pool, grace, board, output, tmp_path, valu
 	# holds under them as under any policy but all and epall), or a list holding one, erofs beside it or not: the job waits with the one-disk
 	# reason, nothing written.
 	# FAILS: [erofs] [epall,erofs] the same on 0.56; here the wait holds with erofs's own reason, as erofs is the only policy outside all and epall,
-	# alone or beside them (pool-P1: erofs refused a rename, EROFS; its refusing a removal and a mode or owner change is reasoned): no policy there
+	# alone or beside them (pool-P1: erofs refused a rename, EROFS; its refusing a link, a removal, or a change of a mode, an owner, times or
+	# extended attributes is reasoned, from mergerfs's docs): no policy there
 	# acts on one disk, so the one-disk text would name a cause that is not there, and the job waits all the same.
 	# pin: [epall] [all] the two policies that moved both parts in pool-P1: no wait, no waiting line, and the batch commits, on 0.56 and now
 	# (the options read are test_a_policy_without_paths_is_no_wait_and_two_options_read's: a read of category.action fails on 0.56, so

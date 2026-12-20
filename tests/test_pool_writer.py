@@ -1031,16 +1031,17 @@ def goes_on_line(job):
 def actions_reason(pool, value, erofs=False):
 	'''
 	The job vault's wait's reason while the action policies of the pool at pool (its real path) read value, not every one all or epall (round
-	0.56.1's spec §9, word for word): erofs, the text for a value whose only policy outside all and epall is erofs (alone, or beside all or
-	epall); else the text for one that may act on one disk.
+	0.56.1's spec §9, word for word, its acts named as round 0.56.2's spec §16 names them: a link, times and extended attributes too): erofs,
+	the text for a value whose only policy outside all and epall is erofs (alone, or beside all or epall); else the text for one that may act
+	on one disk.
 	'''
 	way_out = (f"setfattr -n user.mergerfs.category.action -v epall {pool}/.mergerfs, and category.action=epall in the pool's mount options, "
 		"after any func. option of that category; epall is mergerfs's default")
+	acts = 'a rename, a link, a removal, or a change of a mode, an owner, times or extended attributes'
 	if erofs:
-		return (f'the action policies of pool {pool} are {value}, and erofs refuses a rename, a removal or a mode or owner change where it is set: '
-			f'waiting for it ({way_out})')
-	return (f"the action policies of pool {pool} are {value}, of which one may act on a folder's part on one disk only (a rename, a removal, a "
-		f"mode or owner change): waiting for it ({way_out})")
+		return f'the action policies of pool {pool} are {value}, and erofs refuses {acts} where it is set: waiting for it ({way_out})'
+	return (f"the action policies of pool {pool} are {value}, of which one may act on a folder's part on one disk only ({acts}): waiting for it "
+		f'({way_out})')
 
 
 def job_vault_wait_reason(job):

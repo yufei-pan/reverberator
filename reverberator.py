@@ -5727,8 +5727,9 @@ def vault_pool_keeps_paths(path:str, mount_table:list) -> 'str | None':
 	2.42.0), and a folder held on two disks and renamed into one only one disk holds moves only that disk's part, answering done; with
 	ignorepponrename true, or under a policy that keeps no path, mergerfs makes what such a link or rename needs on the source's disk. And
 	under an action policy that picks one disk (func.rename=epmfs, say), a rename of a folder with parts on two disks moves one disk's part
-	and answers done (pool-P1, 2.42.0), and a removal or a mode or owner change can act on one part alone (mergerfs's docs). So the job waits
-	before it writes until the create check passes and every action policy takes every disk's part. None off a pool (mergerfs_mount() of
+	and answers done (pool-P1, 2.42.0), and a link, a removal, or a change of a mode, an owner, times or extended attributes can act on one
+	part alone (mergerfs's docs; round 0.56.2, spec §16, names the link, the times and the attributes too). So the job waits before it
+	writes until the create check passes and every action policy takes every disk's part. None off a pool (mergerfs_mount() of
 	mount_table). On one the create policy (category.create) is read (read_pool_option()) and judged by our own rule: a policy in
 	MERGERFS_POLICIES_WITHOUT_PATHS passes, ignorepponrename not read; any other (an ep or msp policy, a list, a name the rule does not know,
 	or none given: a mergerfs too old for it) may keep paths, so ignorepponrename is read, and exactly true passes; else kept_paths_reason().
@@ -5806,9 +5807,12 @@ def action_policies_reason(pool:str, value:'str | None') -> 'str | None':
 	rename, rmdir, setxattr, truncate, unlink, utimens), each once, comma-joined; None where mergerfs gives none (ENODATA, a mergerfs too old
 	for it). None where every policy it lists (split on commas, stripped) is in MERGERFS_ALL_DISK_ACTIONS. Where erofs is the only policy it
 	lists outside those two (alone, or beside all or epall: no policy there acts on one disk), that is the reason: erofs refuses the changes of
-	the functions it is set for, a rename (pool-P1: EROFS) and, by mergerfs's docs, a removal and a mode or owner change (reasoned), so such a
-	list holds the job as any other. Any other list has a policy that "may" act on one disk's part (pool-P1 ran thirteen rename policies, not
-	lup, an msp policy nor a list), one beside erofs included. Both ways out: the setfattr at runtime, and the mount option, as a value set at
+	the functions it is set for, a rename (pool-P1: EROFS) and, by mergerfs's docs, a link, a removal, and a change of a mode, an owner, times
+	or extended attributes (reasoned), so such a list holds the job as any other. Any other list has a policy that "may" act on one disk's
+	part (pool-P1 ran thirteen rename policies, not lup, an msp policy nor a list), one beside erofs included. Both texts name the same acts:
+	each the daemon makes through a pool that the category governs (round 0.56.2, spec §16: link for a hard link, utimens for times,
+	setxattr and removexattr for extended attributes, chmod and chown, rename, and rmdir and unlink for a removal; truncate is not named,
+	as the spec reads the daemon as making none through a pool). Both ways out: the setfattr at runtime, and the mount option, as a value set at
 	runtime is lost when the pool is mounted again, placed after any func. option of the category, as a later mount option overrides an
 	earlier one. Where mergerfs gives none, whether a change takes every disk's part is not known, so the job waits and says so, with no way
 	out but a newer mergerfs. The value is mergerfs's, so shown().
@@ -5819,13 +5823,13 @@ def action_policies_reason(pool:str, value:'str | None') -> 'str | None':
 		>>> action_policies_reason('/mnt/pool', 'all, epall') is None
 		True
 		>>> print(action_policies_reason('/mnt/pool', 'epall,epmfs'))
-		the action policies of pool /mnt/pool are epall,epmfs, of which one may act on a folder's part on one disk only (a rename, a removal, a mode or owner change): waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
+		the action policies of pool /mnt/pool are epall,epmfs, of which one may act on a folder's part on one disk only (a rename, a link, a removal, or a change of a mode, an owner, times or extended attributes): waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
 		>>> print(action_policies_reason('/mnt/pool', 'erofs'))
-		the action policies of pool /mnt/pool are erofs, and erofs refuses a rename, a removal or a mode or owner change where it is set: waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
+		the action policies of pool /mnt/pool are erofs, and erofs refuses a rename, a link, a removal, or a change of a mode, an owner, times or extended attributes where it is set: waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
 		>>> print(action_policies_reason('/mnt/pool', 'epall,erofs'))
-		the action policies of pool /mnt/pool are epall,erofs, and erofs refuses a rename, a removal or a mode or owner change where it is set: waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
+		the action policies of pool /mnt/pool are epall,erofs, and erofs refuses a rename, a link, a removal, or a change of a mode, an owner, times or extended attributes where it is set: waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
 		>>> print(action_policies_reason('/mnt/pool', 'epmfs,erofs'))
-		the action policies of pool /mnt/pool are epmfs,erofs, of which one may act on a folder's part on one disk only (a rename, a removal, a mode or owner change): waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
+		the action policies of pool /mnt/pool are epmfs,erofs, of which one may act on a folder's part on one disk only (a rename, a link, a removal, or a change of a mode, an owner, times or extended attributes): waiting for it (setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default)
 		>>> print(action_policies_reason('/mnt/pool', None))
 		pool /mnt/pool does not answer category.action (a mergerfs too old for it), so whether a change takes every disk's part is not known: waiting
 	'''
@@ -5836,11 +5840,12 @@ def action_policies_reason(pool:str, value:'str | None') -> 'str | None':
 		return None
 	way_out = (f'setfattr -n user.mergerfs.category.action -v epall {os.path.join(pool, MERGERFS_CONTROL_FILE)}, and category.action=epall in '
 		"the pool's mount options, after any func. option of that category; epall is mergerfs's default")
+	# round 0.56.2 (spec §16): each act of ours the category governs, by mergerfs's docs, in both texts
+	acts = 'a rename, a link, a removal, or a change of a mode, an owner, times or extended attributes'
 	if policies - MERGERFS_ALL_DISK_ACTIONS == {'erofs'}:
-		return (f'the action policies of pool {pool} are {shown(value)}, and erofs refuses a rename, a removal or a mode or owner change where it '
-			f'is set: waiting for it ({way_out})')
-	return (f"the action policies of pool {pool} are {shown(value)}, of which one may act on a folder's part on one disk only (a rename, a removal, "
-		f'a mode or owner change): waiting for it ({way_out})')
+		return f'the action policies of pool {pool} are {shown(value)}, and erofs refuses {acts} where it is set: waiting for it ({way_out})'
+	return (f"the action policies of pool {pool} are {shown(value)}, of which one may act on a folder's part on one disk only ({acts}): waiting for "
+		f'it ({way_out})')
 
 def unmounted_fstab_point(real:str, mount_table:list, points:list) -> 'str | None':
 	'''
@@ -7108,9 +7113,10 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# for it as for any disk, instead of failing its scan and retrying; it waits the same while a file stands at that place.
 			# the folder is made once its disk is there, like the Vault Path. Its wait also holds the job while the folder's mergerfs pool
 			# has a create policy that may keep paths and ignorepponrename not true, where a record's rename across the pool's disks fails
-			# every attempt (spec §8), and while an action policy of that pool is not all or epall, where a folder's rename, removal or mode
-			# change can take one disk's part alone and answer done (round 0.56.1, spec §9): at each attempt's start, before its scan, before
-			# every batch's first write, and in the idle wait while the vault's flag is down
+			# every attempt (spec §8), and while an action policy of that pool is not all or epall, where a rename, a link, a removal, or a
+			# change of a mode, an owner, times or extended attributes can take one disk's part alone and answer done (round 0.56.1, spec §9;
+			# the acts as round 0.56.2's spec §16 names them): at each attempt's start, before its scan, before every batch's first write, and
+			# in the idle wait while the vault's flag is down
 			wait_for_path(job, flag, vault_path, 'vault filesystem not ready', table=table)
 			wait_for_path(job, None, job_vault, 'job vault not made yet', create=True, table=table, vault=True)
 		# made once its disk is there, never under a bare mount point (a bare folder there is not the disk's, so this
