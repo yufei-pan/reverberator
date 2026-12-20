@@ -61,7 +61,7 @@ by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, f
 `specs/2026-12-17-r0562-design.md`, plan `plans/2026-12-17-r0562.md` (Tasks 1 to 20, with 1b and 3b), its ledger the git-ignored
 `.superpowers/sdd/2026-12-17-r0562/progress.md` there, its record `docs/progress/r0562.md`; the user's answers Q113 (a) and Q114 (a),
 "Finish, never undo (Recommended)" (2026-12-17), and chief's decisions on Q115, Q117 to Q121 and Q123 (Q122 Not an issue; all Closed) behind it. Where it stands
-(2026-12-20, 10:38 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
+(2026-12-20, 12:23 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
 what the refusal tells the person to do, a design check (the agent rules' step back, `.superpowers/design-checks/t1b-wayout-report.md`)
 redesigned that part, built in round 3 and re-reviewed (the design holds). Task 14b (spec §7, without its Q126 device part) built out of
 the plan's order while Task 1b waited, reviewed and fixed (267bcdc, 6f77c51; DONE but its device part). Task 3 (the companion) built (cc502e9, 89c2371), reviewed
@@ -85,8 +85,15 @@ first, which redesigned it: the restore asks the target's pool before moving a f
 there with the wait's own reason, in place of a line printed after the split; the last re-review approved, and its step back stopped the
 part there). Task 14 (spec §6, chief's decision Q123 (a): a restore reads back a link whose text holds a backslash and fails that entry
 where the target reads it back slashed) DONE (d97dc5e with Task 13's leftovers, 2086fe7; one fix round, 83377fa; re-review approved but
-wording, which goes into Task 15's first commit); its real-ntfs3 VM test runs in Task 19. Task 15 (spec §9) next, its first commit Task
-14's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
+wording, which goes into Task 15's first commit); its real-ntfs3 VM test runs in Task 19. Task 15 (spec §9, chief's decision Q118 (a):
+a pool's folder branch counts as its disk while it carries mergerfs's branch marker, read at every look) code DONE (cf0d75a with Task
+14's leftovers, 6c49e2c; one fix round, 64d30dc; re-review approved); its VM tests V-A4 to V-A8 ran in the test VM (fail at the wait on
+0.56.1, pass on the branch, each 20 of 20 after the fix), with V-A2's batch half (neither marker form makes a version or an error line;
+the file is backed up as a file of the tree, the attribute never reaches a version) and V-A9 (i) (a marked folder left on another disk
+at an out disk's place is taken for the disk, and what the pool writes there is hidden once the disk is back), the record
+`.superpowers/sdd/2026-12-17-r0562/t15-vm-report.md` and `t15f-vm-report.md` in the worktree; its docs commit (README line 77, the deps
+entry, Q119's and Q120's entries, the lessons) waits on Q125. Task 16 (spec §10, Q121 (a): route A on a pool is prototype R, V-B2 held)
+next, its first commit Task 15's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
 on a real pool: the gate held, V4 exact in every run) run in the test VM (the record). For chief to see, the main session's calls: Task
 14b's reorder; R-W1 (the layout check's Q79 (a) text names a private folder's list) and that text's clause order (the file that is no
 database first); R7-4 (every attribute name a filesystem takes copied; a driver's names left out only where compared, recorded or
@@ -114,8 +121,12 @@ deferred entry, its fix a no-follow look in the pool check, not a known limitati
 pool's disks (a deferred entry); the refusal's frame "The problem, as the job vault's wait words it: ... once that is put right, run the
 restore again", "<place> is a mount point", the scan's shared look error and the prune's two texts given the one ending, the restore's two
 new FAILED lines, the approved symlink entry's restore clause and its Approved field gaining chief's decision of 2026-12-17 (Q123 (a)), one
-quotation in an approved entry made to match. Q124 to Q127 below with chief. Next: Task 15, then Tasks 16 to 20 in the
-plan's order (Task 14b's device part on Q126's answer). The row's history
+quotation in an approved entry made to match; and from Task 15: on a pool of marked folders a disk its mount makes read-only is named
+by its folder and its remount by the disk's mount point (a printed way out 0.56.1 never gave for a folder), a whole-job restore's new
+line "a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own" (shown in
+practice only with `--accept`, as a disk not read already holds a folder restore), the oracle of the tests judging marked folders on its
+own reading, and README to name both marker forms (V-A2's batch half). Q124 to Q127 below with chief. Next: Task 16, then Tasks 17 to 20
+in the plan's order, Task 15's docs commit on Q125's answer (Task 14b's device part on Q126's answer). The row's history
 (rounds 0.55.6 to 0.56.1, and this round to 2026-12-19), word for word: `docs/progress/p1.md`; each round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
