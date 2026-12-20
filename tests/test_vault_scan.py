@@ -681,7 +681,7 @@ def test_a_gap_in_the_committed_versions_fails_the_scan(tmp_path):
 	# off a pool the text gives the way out at once (final review, Task 26's item 2): the versions below the gap, folders and lists, out of the
 	# job vault, keeping them. It is run here: the scan then reads the one version left
 	assert failure.value.reason == (f'versions are missing in {job.job_vault} between the committed versions 0 and 3, of which 3 are there. Move the '
-		'versions numbered below 2 (their folders and change lists) out of the job vault, keeping them, and the job goes on')
+		'versions numbered below 2 (their folders and change lists) out of the job vault, keeping them, and the next attempt goes on, or names what is next')
 	assert_nothing_done(job, before, backup_keeping_two(job))
 	assert os.path.isdir(v0.path) and os.path.isfile(v0.change_list)
 	kept = os.path.join(job.root, 'kept')
@@ -1313,9 +1313,9 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 	rv.VAULTS_WITH_VERSIONS.clear()
 	text = (f'{", ".join(folders)} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it '
 		f'is still refused once every disk of the vault is there, move {", ".join(held)}, which {"holds a change list" if len(held) == 1 else "hold change lists"} '
-		'of them, and what is wrong out of the job vault, keeping them, and the job goes on)')
+		'of them, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)')
 	if refused == 'two_folders':
-		assert f'move {held[0]}, {held[1]}, which hold change lists of them, and what is wrong out of the job vault, keeping them, and the job goes on)' in text
+		assert f'move {held[0]}, {held[1]}, which hold change lists of them, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)' in text
 	for attempt in range(2):
 		with pytest.raises(rv.VaultScanError) as raised:
 			rv.get_vault_info(vault)

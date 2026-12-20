@@ -1668,7 +1668,7 @@ def no_change_list(job_vault, privates=()):
 	return (f'no change list: {job_vault} holds version folders but no change list, and its vault database is not there or gives no layout, '
 		'so which versions were committed cannot be told. Nothing in the vault is changed. If it is still refused once every disk of the vault '
 		f'is there, move {moved} out of the job vault, keeping them, and restart reverberator if it has been running since it last '
-		'listed them, and the job goes on')
+		'listed them, and the next attempt goes on, or names what is next')
 
 
 def read_by_links(job_vault, database):
@@ -1688,7 +1688,7 @@ def no_database_on_a_pool(job_vault):
 	return (f"no vault database on a pool: {job_vault} is on a mergerfs pool and holds versions but no vault database, which a disk out of the "
 		"pool's list can hide with the newest version's change list. Nothing in the vault is changed. List every disk of the pool; if it is "
 		f'still refused with every disk listed, make an empty file {os.path.join(job_vault, MANIFEST)} (a file there that is no database: move it '
-		'aside first, keeping it) and the job goes on')
+		'aside first, keeping it), and the next attempt goes on, or names what is next')
 
 
 def chain_text(rel, number):
@@ -2368,7 +2368,7 @@ def no_version_folder_on_a_pool(job_vault, named, privates=()):
 	return (f"no version folder on a pool: the vault database of {job_vault} records {named} as committed, but no version folder shows, which a "
 		"disk out of the pool's list can hide. Nothing in the vault is removed. List every disk of the pool; if it is still refused with every "
 		f'disk listed and the versions and their change lists were removed by hand, or the disk holding them is lost for good, move {moved}{MANIFEST} '
-		'in the job vault aside, keeping it, and make an empty file in its place, which lets the job start at V0')
+		'in the job vault aside, keeping it, and make an empty file in its place, and the next attempt goes on, or names what is next')
 
 
 SIXTH_CASES = ('the versions hidden', 'the versions removed by hand', 'the versions removed by hand after they showed again', 'the folders removed, their change lists left')
@@ -2501,7 +2501,7 @@ def test_on_a_pool_the_scan_keeps_a_list_below_the_oldest_whose_folder_does_not_
 	# the text gives the way out the test takes below (final review, Task 26's item 2): the versions below the gap, kept
 	assert refused.value.reason == (f'versions are missing in {vault} between the committed versions 0 and 3, of which 3 are there. List every disk of '
 		'the pool first, as one out of its list can hide a version; if it is still refused, move the versions numbered below 1 (their folders and '
-		'change lists) out of the job vault, keeping them, and the job goes on')
+		'change lists) out of the job vault, keeping them, and the next attempt goes on, or names what is next')
 	assert sorted(os.listdir(vault)) == before and untouched(folder_of(job, 0)) == kept_v0
 	# the way out: V0's folder and, where it shows, its list moved out of the job vault, keeping them
 	kept = os.path.join(job.root, 'kept')
@@ -2529,8 +2529,8 @@ def no_version_folder_with_lists_on_a_pool(job_vault, privates=()):
 	return (f"change lists with no version folder on a pool: {job_vault} is on a mergerfs pool and holds change lists{where} but no version folder "
 		"and no vault database, which a disk out of the pool's list can hide. Nothing in the vault is changed. List every disk of the pool; if "
 		f'it is still refused with every disk listed, move a file at {os.path.join(job_vault, MANIFEST)} that is no database first, then its '
-		'change lists, out of the job vault, keeping them, which lets the job start at V0 (restart reverberator '
-		'too, if it has made or listed versions in this vault since it started)')
+		'change lists, out of the job vault, keeping them (restart reverberator too, if it has made or listed versions in this vault since it '
+		'started), and the next attempt goes on, or names what is next')
 
 
 LISTS_ONLY_CASES = ('staging hidden', 'staging showing', 'the versions gone for good')
@@ -2742,7 +2742,7 @@ def test_the_advice_where_the_named_version_does_not_show_gives_every_folder_the
 	with pytest.raises(rv.VaultScanError) as refused:
 		rv.finish_r_commit(vault, Manifest(), shown, pooled)
 	assert refused.value.reason == folder_not_shown(vault, named, pooled, listless=orphans), refused.value.reason
-	assert refused.value.reason.endswith(', and the job starts at V0')
+	assert refused.value.reason.endswith(', and the next attempt goes on, or names what is next')
 	# V2 shows with its list, so the one after the newest is V3
 	with_versions = rv.VaultListing([2], {}, [os.path.join(vault, name) for name in orphans], [], [], [])
 	with pytest.raises(rv.VaultScanError) as refused:
@@ -3065,8 +3065,8 @@ def folder_not_shown(vault, named, pooled, private=(), listless=None, strays=(),
 	if pooled:
 		text += f', and make an empty file at {database}'
 	if listless is None:
-		return text + f', and the job goes on from the newest version that shows (the versions that show read short wherever they led into {named})'
-	return text + ', and the job starts at V0'
+		return text + f' (the versions that show read short wherever they led into {named}), and the next attempt goes on, or names what is next'
+	return text + ', and the next attempt goes on, or names what is next'
 
 
 @pytest.mark.parametrize('where', ['off_a_pool', 'stand_in_pool'])
@@ -3434,16 +3434,16 @@ def not_vouched(vault, folder, pooled, private=(), link_names_it=False, skeleton
 	elif skeleton:
 		# what the folder holds and no cause, whatever the folder (a lone V0 or not, on a pool or off it): each round of reviews found one more
 		# way to leave it, so the text names none (round 0.56.2, Task 13's second fix round)
-		text += '; it holds nothing a version needs: nothing, or only links to its own place.'
+		text += '; it holds nothing a version needs: nothing, or only links to its own place or with no text.'
 		step = 'move it out of the job vault, keeping it, and the next attempt goes on, or names what is next'
 	else:
 		# (iv)'s proof names both lines, each for what it proves (round 0.56.2, spec 1): a commit, or the scan's placement of its list
 		text += f': it is a version whose change list {lost}, or a backup cut off, and nothing in the vault tells which.'
 		step = (f'unless you know it was committed or its change list placed (the log holds Created new backup at {os.path.join(vault, folder)}, or '
-			f'Placing the change list of {folder}), move it out of the job vault, keeping it, and the next backup makes that version again'
-			+ ('; the versions before read short wherever they led into it' if tree else '')
-			+ f'; where it was committed or placed, make an empty file {os.path.join(vault, zero_list(folder))} instead, which keeps it as the version it is, and the next '
-			'attempt goes on, or names what is next')
+			f'Placing the change list of {folder}), move it out of the job vault, keeping it'
+			+ (' (the versions before read short wherever they led into it)' if tree else '')
+			+ f', and the next attempt goes on, or names what is next; where it was committed or placed, make an empty file {os.path.join(vault, zero_list(folder))} '
+			'instead, which keeps it as the version it is, and the next attempt goes on, or names what is next')
 	step = first + step
 	return f'{text} {step[0].upper()}{step[1:]}'
 
@@ -4263,7 +4263,7 @@ def test_a_started_over_disks_current_version_that_is_a_regular_file_is_refused_
 		f.write(named)
 	the_way_out_of_the_sixth_text(r_job)
 	assert recorded_version_of(r_job) is None
-	refused_at_both_doors(r_job, f"{places[1]} is no link, which the daemon's own never is: it is left as it is (move it away and the job goes on)", branches)
+	refused_at_both_doors(r_job, f"{places[1]} is no link, which the daemon's own never is: it is left as it is (move it away, and the next attempt goes on, or names what is next)", branches)
 	assert os.path.isfile(places[1]) and not os.path.lexists(places[0])
 
 
@@ -5045,7 +5045,7 @@ def test_a_disks_current_version_that_cannot_vouch(r_job, root_records, fake_poo
 		with open(on_a, 'w') as f:
 			f.write('no link')
 		link_on_a_disk(r_job, branches[1])
-		text = f"{on_a} is no link, which the daemon's own never is: it is left as it is (move it away and the job goes on)"
+		text = f"{on_a} is no link, which the daemon's own never is: it is left as it is (move it away, and the next attempt goes on, or names what is next)"
 	elif trouble == 'eio_on_one_disk':
 		link_on_a_disk(r_job, branches[0], v1)
 		link_on_a_disk(r_job, branches[1])
@@ -5694,10 +5694,9 @@ def folder_of_its_list_not_shown(vault, private, folder, listed=True):
 	text = (f"{private} in {vault} holds a whole change list of {folder}, whose folder does not show. A disk out of the pool's list can hide its "
 		'folder: list every disk of the pool; if it is still refused with every disk listed, move')
 	if not listed:
-		return text + ' that private folder out of the job vault, keeping it, and the job starts at V0'
+		return text + ' that private folder out of the job vault, keeping it, and the next attempt goes on, or names what is next'
 	return text + (f' {database} out of the job vault, keeping it, and make an empty file at {database}; then move that private folder out of '
-		'the job vault, keeping it, and the job goes on from the newest version that shows (the versions that show read short wherever they led '
-		'into it)')
+		'the job vault, keeping it (the versions that show read short wherever they led into it), and the next attempt goes on, or names what is next')
 
 
 def folders_of_their_lists_not_shown(vault, privates, versions, listed=True):
@@ -5711,10 +5710,9 @@ def folders_of_their_lists_not_shown(vault, privates, versions, listed=True):
 		f"{'does' if one else 'do'} not show. A disk out of the pool's list can hide {'its folder' if one else 'their folders'}: list every disk "
 		'of the pool; if it is still refused with every disk listed, move')
 	if not listed:
-		return text + ' those private folders out of the job vault, keeping them, and the job starts at V0'
+		return text + ' those private folders out of the job vault, keeping them, and the next attempt goes on, or names what is next'
 	return text + (f' {database} out of the job vault, keeping it, and make an empty file at {database}; then move those private folders out of '
-		f'the job vault, keeping them, and the job goes on from the newest version that shows (the versions that show read short wherever they '
-		f'led into {"it" if one else "them"})')
+		f'the job vault, keeping them (the versions that show read short wherever they led into {"it" if one else "them"}), and the next attempt goes on, or names what is next')
 
 
 def cut_with_its_folder_hidden(job, hidden, temporary=False, first=False):

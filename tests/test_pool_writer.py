@@ -3080,7 +3080,7 @@ def test_a_vault_started_over_by_hand_on_a_real_pool_loses_current_version_on_ea
 		before = [untouched(os.path.join(disk, job.job_name)) for disk in disks]
 		with pytest.raises(rv.VaultScanError) as refused:
 			rv.get_vault_info(vault)
-		assert refused.value.reason == f"{places[1]} is no link, which the daemon's own never is: it is left as it is (move it away and the job goes on)"
+		assert refused.value.reason == f"{places[1]} is no link, which the daemon's own never is: it is left as it is (move it away, and the next attempt goes on, or names what is next)"
 		assert os.readlink(places[0]) == v1 and [untouched(os.path.join(disk, job.job_name)) for disk in disks] == before
 
 
@@ -3088,8 +3088,9 @@ def in_place_on_a_real_pool(pool, tmp_path):
 	"""
 	Round 0.56.2, spec section 5, Task 2 item 2's shape: a folder mon/proj on the pool, a.txt written on disk a and b.txt on disk b, V0 backed up
 	from the pool, then a.txt changed and new.txt made through it (pfrd puts new.txt on either disk). The restore --in-place of V0 would move one
-	disk's part aside, or the writable disks' parts, and answer done, where the pool's rename policy picks one disk or a disk is read-only. What
-	run_restore() runs, the folder as the restore builds its target, and what is there. The monitored folder is on the pool, the vault off it.
+	disk's part aside, or the writable disks' parts, and answer done, where the pool's rename policy picks one disk or a disk is read-only. The
+	monitored folder is on the pool, the vault off it. Returns (the job, whose monitored folder is mon on the pool; the folder the restore
+	builds as its target, mon/proj on the pool's real path; what is there, {name: text} as the pool shows it).
 	"""
 	job = create_job(str(tmp_path))._replace(monitor=os.path.join(pool.vault, 'mon'))
 	for disk, name, text in ((pool.branches[0], 'a.txt', 'a-v0'), (pool.branches[1], 'b.txt', 'b-v0')):
@@ -3113,6 +3114,8 @@ def refused_then_restored_whole(job, target, there, tmp_path, capsys, refusal, f
 	def asides():
 		return sorted(name for name in os.listdir(os.path.dirname(target)) if name.startswith('proj.before-restore-'))
 	parts = [tree(os.path.join(disk, 'mon', 'proj')) for disk in job_branches(job)]
+	# the disks hold the folder's three files between them (tree() of a folder that is not there is {}, which would make the comparison below pass for any state)
+	assert sorted(name for part in parts for name in part) == sorted(there)
 	code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
 	assert err == refusal
 	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
@@ -3137,9 +3140,10 @@ def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_
 	# FAILS: 0.56.1 says "taken meanwhile" (<target> was taken meanwhile, right after what was there was moved aside to <aside>: ...), as
 	# Task 2 item 2's run showed in the test VM (2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two f2fs disks), and run again it leaves
 	# two folders moved aside, neither whole; 9e8215c moves one disk's part and says its long line after it. From the design check of that
-	# line, the restore asks the pool's action policies before it moves the folder: refused with the line naming the pool and its way out,
-	# nothing moved; the way out as the line gives it (the setfattr); then the same restore exits 0 with one folder moved aside holding all
-	# of what was there. Not run in the container: Task 19 step 3 runs it in the test VM
+	# line, the restore asks the pool before it moves the folder, as the job vault's wait does (pool_splits_move_aside()): the action policies
+	# are the wait's reason, in the restore's frame, naming the pool and its way out; nothing moved; the way out as the line gives it (the
+	# setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there (run with epall set before the first
+	# restore: docs/progress/r0562.md). Not run in the container: Task 19 step 3 runs it in the test VM
 	from tests.test_restore_pool import action_policies_refusal
 	with exdev_pool(f'{MERGERFS_OPTIONS},func.rename=epmfs') as pool:
 		job, target, there = in_place_on_a_real_pool(pool, tmp_path)
@@ -3155,14 +3159,15 @@ def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_
 @needs_mergerfs
 @pytest.mark.parametrize('how', ['remount', 'mode'], ids=['by_remount', 'by_mode'])
 def test_in_place_restore_on_a_real_pool_with_a_read_only_disk(how, tmp_path, capsys):
-	# FAILS: on 0.56.1, whose restore moves disk a's part aside (every action policy passes over a disk mounted read-only or listed RO, so
-	# under the default epall the rename moves the writable disks' parts and answers done: docs/deps.md, run on 2.42.0 for the daemon's renames)
-	# and says "taken meanwhile" (reasoned from that run and the epmfs one, not run for a restore), and on 9e8215c, which says its long line after
-	# the move, naming no disk. Round 0.56.2, spec section 5: the monitored folder mon/proj on a pool under mergerfs's default action
-	# policies (epall), disk b made read-only by a remount, or by its mode RO in the pool's list. The restore --in-place of V0 asks the pool
-	# first (pool_state() with vault, the job vault's wait's look): refused with the line naming disk b and its way out, nothing moved; b
-	# writable again (the policy being epall already: no setfattr); then the same restore exits 0 with one folder moved aside holding all of
-	# what was there. Not run in the container: Task 19 step 3 runs it in the test VM
+	# FAILS: on 0.56.1, whose restore moves disk a's part aside (mergerfs's action policies pass over a disk mounted read-only, under the
+	# default epall the rename then moves the writable disks' parts and answers done: docs/deps.md, run on 2.42.0 for the daemon's renames with
+	# a remounted disk; a disk listed RO is passed over by mergerfs's docs, not run) and says "taken meanwhile" (reasoned from that run and the
+	# epmfs one, not run for a restore), and on 9e8215c, which says its long line after the move, naming no disk. Round 0.56.2, spec section 5:
+	# the monitored folder mon/proj on a pool under mergerfs's default action policies (epall), disk b made read-only by a remount, or by its
+	# mode RO in the pool's list. The restore --in-place of V0 asks the pool first (pool_state() with vault, the job vault's wait's look): refused
+	# with the wait's reason for disk b in the restore's frame, with its way out, nothing moved; b writable again (the policy being epall
+	# already: no setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there. Not run in the container:
+	# Task 19 step 3 runs it in the test VM
 	from tests.test_restore_pool import read_only_refusal
 	with exdev_pool() as pool:
 		job, target, there = in_place_on_a_real_pool(pool, tmp_path)

@@ -2012,8 +2012,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     until it restarts; run in the container on the tests' fake pool). Where a whole change list of a backup cut after its list had its
     name, of any version, also waits in a private `.reverberator-change-list-w-*` folder, the sixth text names that folder, first
     among what it moves out (from round 0.56.2: `... move <private folder>, which holds a whole change list, out of the job vault,
-    keeping it, and move <database> in the job vault aside, keeping it, and make an empty file in its place, which lets the job start at
-    V0`, with no such clause where no private folder holds one), and the job then starts at V0 exact with no second refusal (run in the
+    keeping it, and move <database> in the job vault aside, keeping it, and make an empty file in its place, and the next attempt goes
+    on, or names what is next`, with no such clause where no private folder holds one), and the job then starts at V0 exact with no second refusal (run in the
     container on the tests' fake pool); where the database is moved aside and the empty file made first, that way out is followed
     by the refusal of Q117 (ii)'s clause below (`<private folder> in <job vault> holds a whole change list of <version>, whose
     folder does not show ...`), in its form for no version showing: its step, that private folder moved out of the job vault, keeping
@@ -2055,7 +2055,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
       which removes the oldest version that shows, the one the hidden version's links lead into: once the disk is listed again the
       scan refuses the vault for the gap, `versions are missing in <job vault> between the committed versions <n> and <m>, of which
       <k> are there. List every disk of the pool first, as one out of its list can hide a version; if it is still refused, move the
-      versions numbered below <g> (their folders and change lists) out of the job vault, keeping them, and the job goes on` (<g> the
+      versions numbered below <g> (their folders and change lists) out of the job vault, keeping them, and the next attempt goes on, or
+      names what is next` (<g> the
       last missing number; off a pool the line starts `Move the versions numbered below <g>`), removing nothing (the repair of a cut rename before it may have renamed a staged skeleton), until a person does
       (run in the container on the tests' fake pool, on both sides of the pool: the versions below the gap moved out, the scan reads
       the rest). What that version shared with the pruned one is gone with it, as the prune would have taken the older version
@@ -2143,10 +2144,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     holds a whole change list of <version>, whose folder does not show. A disk out of the pool's list can hide its folder: list every disk
     of the pool; if it is still refused with every disk listed, move <job vault>/.reverberator_manifest.sqlite out of the job vault,
     keeping it, and make an empty file at <job vault>/.reverberator_manifest.sqlite; then move that private folder out of the job vault,
-    keeping it, and the job goes on from the newest version that shows (the versions that show read short wherever they led into it)`.
+    keeping it (the versions that show read short wherever they led into it), and the next attempt goes on, or names what is next`.
     Where no version shows (a first backup's V0 hidden so, the database naming none, or the database moved aside by the sixth text's way
-    out, which leads here), the step is the private folder alone, `move that private folder out of the job vault, keeping it, and the job
-    starts at V0`: the database has no rows to set aside. Where the vault database and every version folder are on the disk out too (a
+    out, which leads here), the step is the private folder alone, `move that private folder out of the job vault, keeping it, and the next
+    attempt goes on, or names what is next`: the database has no rows to set aside. Where the vault database and every version folder are on the disk out too (a
     create policy that keeps paths can place them all there), so that no version and no database show, the refusal comes from the layout
     check before the database is opened, writing nothing but the rollback of a hot journal beside a file at the database's path that is no database, which its look opens read-write (reasoned from the code, not run; else the open would make a second database and its journal on a listed disk,
     which once that disk is listed again could shadow the real one), and it is the `change lists with no version folder on a pool:` line
