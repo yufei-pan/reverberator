@@ -20,7 +20,8 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   removexattr, rename, rmdir, setxattr, truncate, unlink, utimens) once, comma-joined: `epall` by default, `epall,epmfs` after
   `func.rename=epmfs` alone (pool-P1, 2.42.0); a mergerfs that does not know it answers ENODATA, as for any name;
 - written: the forget command `user.mergerfs.cmd.invalidate-all-nodes`, after a change made directly on a disk of a pool vault
-  by the scan's repairs (`forget_pool_cache()`: the shadowed links' removal, `remove_shadowed_links()`, and the tree's and the skeleton's renames), and
+  by the scan's repairs (`forget_pool_cache()`: the shadowed links' removal, `remove_shadowed_links()`, the tree's and the skeleton's renames, and, from round 0.56.2,
+  the removal of `current_version` on each listed disk of a vault started over by hand, `read_job_vault_r()`), and
   after the put-backs once anything changed (they write through the pool, not on a disk), whose old entries the pool and the kernel would otherwise answer for
   about a second; the mixed-name repair (`remove_mixed_names()`) writes
   none, as its rename goes through the pool to a name used once and its removals leave a name nothing names again;
