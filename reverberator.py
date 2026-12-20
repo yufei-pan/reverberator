@@ -1147,8 +1147,9 @@ VaultEntry = namedtuple('VaultEntry', VAULT_ENTRY_HEADER)
 # recorded: what that batch recorded in the previous version before it changed the tree (real folders ending with /, files and links),
 # of which the roll-forward copies again each that is a regular file in the monitored tree now (prepare_roll_forward()).
 # cut_prune: the folder name of the oldest kept version whose prune a cut left unfinished after its rename (round 0.56.2, spec section 4),
-# which the scan could not finish (a history or restore reading the vault put it off, or it is the only version kept): each batch passes it on
-# while it names the oldest version (carried_prune()), and its retention step finishes it while another version is kept; None with none
+# which the scan did not finish (a history or restore reading the vault put it off, it is the only version kept, or the finish's rename
+# failed, prune_tree_version()'s line): each batch passes it on while it names the oldest version (carried_prune()), and its retention step
+# finishes it while another version is kept; None with none
 VaultInfo = namedtuple('VaultInfo', VAULT_INFO_HEADER, defaults=[None, (), None])
 ManifestRecord = namedtuple('ManifestRecord', MANIFEST_RECORD_HEADER)
 # the mode of a folder, file or 'o' row whose own metadata copy failed ( VaultManifest.mark_meta_retry(); a link's row is never marked ):
@@ -8025,9 +8026,11 @@ def do_backup(backup_entries:dict,
 	# compares the whole tree and always commits (spec section 3, plan S4); it is the first batch of an attempt, the start's full
 	# comparison, and the entries given are not used (roll_forward_entries())
 	# a vaultInfo with a cut_prune (round 0.56.2, spec section 4: a prune cut after its rename that the scan did not finish, put off by a
-	# history or restore reading the vault, or of the only version kept) has it finished, once, by the retention step of a later version,
-	# whatever the limits say, while another version is kept; each VaultInfo returned passes it on while it names the oldest version
-	# (carried_prune()). A batch that commits nothing never reaches that step, so a put-off finish waits for the next batch that commits
+	# history or restore reading the vault, of the only version kept, or whose finish's rename failed) has it finished, once, by the retention
+	# step of a later version, whatever the limits say, while another version is kept, the part the cut moved removed with it; each VaultInfo
+	# returned passes it on while it names the oldest version (carried_prune()). A batch with nothing to commit (no_differences()), or one
+	# that ends before the locks are taken, never reaches that step, so a put-off finish waits for the next batch that does; one that returns
+	# uncommitted after the step (its version folder's name taken, or the backup cut part way) has run the finish
 	global DEBUG
 	global BACKUP_SEMAPHORE
 	global BACKUP_JOURNAL_HEADER
@@ -8454,10 +8457,16 @@ def do_backup(backup_entries:dict,
 			backuperTeeLogToTl(job_name,f'Calculated backup size limit {backup_limit_size} and backup inode limit {backup_limit_inode}')
 			backuperTeeLogToTl(job_name,f'Vault size {vault_size} and vault inodes {vault_inodes}')
 			# round 0.56.2 (spec section 4): a prune cut after its rename that the scan did not finish (a history or restore reading the vault
-			# put it off, or the version was the only one kept) is finished here, once, whatever the limits say, while another version is
-			# kept (prune_tree_version() never prunes the last); put off again, it stays carried in the VaultInfo this batch returns
+			# put it off, the version was the only one kept, or the finish's rename failed, prune_tree_version()'s line) is finished here,
+			# once, whatever the limits say, while another version is kept (prune_tree_version() never prunes the last), said first as the
+			# limits' reasons are (cut_prune_line()); put off again, or its rename failing again, it stays carried in the VaultInfo this batch
+			# returns. Once the version is gone the part the cut moved goes too (remove_cut_prunes_part()), so its space, which the size limit
+			# counts freed, is given back now and not at the next scan
 			if carried_prune(vaultInfo.cut_prune,vault_info_dict) is not None and len(vault_info_dict) > 1:
-				remove_oldest()
+				carried_path = vault_info_dict[next(iter(vault_info_dict))].path
+				backuperTeeLogToTl(job_name,cut_prune_line(carried_path))
+				if remove_oldest():
+					remove_cut_prunes_part(carried_path,on_pool)
 			if backup_limit_size:
 				while vault_size + estimated_backup_size > backup_limit_size:
 					backuperTeeLogToTl(job_name,f'Vault size {vault_size} + estimated backup size {estimated_backup_size} exceeds backup size limit {backup_limit_size}')
@@ -9976,8 +9985,8 @@ def cut_prune_named(job_vault:str, listing:VaultListing) -> 'str | None':
 	'''
 	The folder name of the oldest version listing lists where a name at staging's top holds it as a prune staged it (staged_prune_folder()):
 	a prune of it cut after its rename (prune_version()'s look found part of the folder left behind), which the scan finishes
-	(read_job_vault_r()); else None. One listing of staging; one that fails (any OSError) is None, as empty_staging()'s own line says it right
-	after (Cannot empty <staging> for now: ...).
+	(read_job_vault_r()); else None. One listing of staging; one that fails (any OSError) is None: staging not there holds no cut prune, and
+	any other failure empty_staging()'s own line says right after (Cannot empty <staging> for now: ...), where its listing fails too.
 	'''
 	if not listing.versions:
 		return None
@@ -10045,10 +10054,11 @@ def empty_staging(job_vault:str, keep_for:'str | None' = None, pooled:bool = Tru
 	rm. pooled: whether job_vault is on a pool, as the caller has it (the scan's guard, PoolGuard.covers()): off a pool no leftover is
 	renamed or reads the mount table. The default, True, is the answer that is right on
 	a pool and costs one rename off it, for a caller that does not know. kept: the folder names of the versions the scan keeps (round 0.56.2,
-	spec section 4), whose prune's staged name (staged_prune_folder()) is passed over, ahead of and whatever the keep_for check: only a prune
-	cut after its rename whose finish was put off, or waits for a newer version, leaves one (read_job_vault_r()), and removing the part it
-	moved would leave that version short for good with no warning. Once the version is gone the name is a leftover like any other. None (the
-	default) passes over nothing, as 0.56.1 did, for the callers that pass none.
+	spec section 4), whose prune's staged name (staged_prune_folder()) is passed over, ahead of and whatever the keep_for check: a prune cut
+	after its rename that the scan did not finish leaves one (read_job_vault_r(): put off, waiting for a newer version, its finish's rename
+	failed, or the finish's own listing of staging failed where this one reads), and removing the part it moved would leave that version
+	short for good with no warning. Once the version is gone the name is a leftover like any other (a batch that finishes a carried prune
+	removes it itself, remove_cut_prunes_part()). None (the default) passes over nothing, as 0.56.1 did, for the callers that pass none.
 	'''
 	staging = staging_path(job_vault)
 	try:
@@ -10962,7 +10972,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	('cannot remove <its path on that disk>: <error>') once every disk was tried, the other disks' links gone.
 	After the private folders' removal and before staging is emptied (round 0.56.2, spec section 4), a prune cut after its rename, its staged
 	name in staging holding the oldest listed version's folder name (cut_prune_named(): one listing of staging), is finished whatever the
-	job's limits say now, as a batch prunes (prune_oldest(), the history lock's check included: a history or restore reading the vault puts
+	job's limits say now, said first in one line (cut_prune_line(): 'A prune of the oldest version <V> was cut after its rename, part of it in
+	<staging>: it goes whatever the limits now say'), as a batch prunes (prune_oldest(), the history lock's check included: a history or restore reading the vault puts
 	it off with the batch's own Postponing line; PoolNotReady and JobFailure fail the attempt, a disk keeping its part again among them), and
 	the listing read again; where that version is the only one listed, nothing is asked. A finish not made (put off, the only version
 	listed, or a rename that failed, prune_tree_version()'s line) is carried, VaultInfo.cut_prune, for the batches to make (do_backup()),
@@ -11149,7 +11160,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		# directly on a disk (the tree's and the skeleton's renames, remove_shadowed_links()), since the next commit's swap renames onto this
 		# same name (staging's removals need none: a name used once, once_only_name(), is never named again), though the removal failed on one
 		# disk and went on the others (until it is told, a look through the pool shows the link for about a second, and that swap renames onto
-		# a name vacated behind the pool, the shape docs/deps.md records aborting mergerfs: reasoned, not run), then checked again, which fails
+		# a name vacated behind the pool, a shape like the one docs/deps.md records aborting mergerfs, there for a folder with nodes under it,
+		# here a link: reasoned, not run), then checked again, which fails
 		# the attempt for any change of the pool's list during the removal: a disk that left it before on_vault_branches() listed the disks
 		# keeps its link, one that left after has its link removed all the same, and one that joined is not reached. The WARNING says only
 		# what shows, as a disk out of the pool's list at the daemon's first look can hide versions (the approved first-look entry's third
@@ -11180,11 +11192,13 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	# removes nothing), after the started-over step (which runs only with no version listed, so the two never meet) and the private folders'
 	# removal; its rename goes through the pool and its removal by a name used once (remove_staged()), so the pool needs no forget. The only
 	# version listed is never pruned (prune_tree_version()), and asking the lock for it would say a postponement of a prune that cannot
-	# happen: it is carried, and finished by the batch after the one that makes a newer version
+	# happen: it is carried, and finished by the batch after the one that makes a newer version. The finish is said first, as the limits'
+	# reasons are (cut_prune_line()), so a version that goes whatever the limits now say goes with a line
 	carried = cut_prune_named(job_vault, listing)
 	if carried is not None and len(listing.versions) > 1:
 		versions = OrderedDict(sorted(listing.versions.items()))
 		oldest = next(iter(versions))
+		backuperTeeLogToTl(job_name, cut_prune_line(versions[oldest].path))
 		prune_oldest(versions, job_name, pool_guard=guard)
 		if oldest not in versions:
 			# as after finish_r_commit(): what follows reads the listing as the vault holds it now
@@ -11328,7 +11342,9 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	version, where a prune of it was cut after its rename (its staged name in staging holds its folder name, round 0.56.2, spec section 4): the
 	scan finishes that prune after the unfinished change-list folders and before staging is emptied, whatever the job's limits say, as a batch
 	prunes (a history or restore reading the vault puts it off, and the only version kept is never pruned: either is carried to the batches,
-	VaultInfo.cut_prune), and a prune that fails again fails the attempt there; and where a cut batch's tree shows (the one orphan at the number after the newest
+	VaultInfo.cut_prune), and a prune that fails again fails the attempt there (a disk keeping its part again, a flush, a pool's disk gone:
+	what prune_tree_version() lets through), but for a rename that fails with an OSError, which prune_tree_version() logs, the version then
+	kept and carried alike; and where a cut batch's tree shows (the one orphan at the number after the newest
 	version, if it is no skeleton, the records vouching for it), that tree is rolled forward, in part (prepare_roll_forward(): links put back or removed, mixed names removed, and what the batch
 	made in the tree replaced by version n's entries), before a flush or a guard check of the roll-forward, or an OSError, a sqlite3 error or a VersionLookError of one of
 	its steps (read_job_vault_r() wraps them: 'cannot make the tree ... ready for its roll-forward'), can raise: its own steps, which the next scan goes on with. The caller's job then fails its attempt, with its FAILED marker: no backup prunes or writes on a partial view. A disk of the vault's mergerfs pool missing or read-only
@@ -16632,6 +16648,43 @@ def carried_prune(cut_prune:'str | None', vault_info_dict:OrderedDict) -> 'str |
 	if cut_prune is None or not vault_info_dict:
 		return None
 	return cut_prune if os.path.basename(os.path.normpath(vault_info_dict[next(iter(vault_info_dict))].path)) == cut_prune else None
+
+def cut_prune_line(path:str) -> str:
+	'''
+	The line logged right before a cut prune's finish is asked for (round 0.56.2, spec section 4: the scan's, read_job_vault_r(), and a
+	batch's carried one, do_backup()), path the version's folder, in the voice of the limits' reasons (Vault has <n> versions, exceeding
+	keep n versions <k>): why the version goes, true whatever the finish then does (done; put off, with prune_oldest()'s Postponing line
+	after it; its rename failing, with prune_tree_version()'s), so a person who raised Keep N sees why it went.
+	'''
+	return (f'A prune of the oldest version {path} was cut after its rename, part of it in {staging_path(os.path.dirname(os.path.normpath(path)))}: '
+		'it goes whatever the limits now say')
+
+def remove_cut_prunes_part(path:str, pooled:bool) -> None:
+	'''
+	The rest of a cut prune's finish made by a batch (do_backup()'s retention step, round 0.56.2, spec section 4, from Task 6's review), once
+	path, the version's folder, is gone: the part the cut moved, under each name at staging's top that staged_prune_folder() reads as path's
+	folder name, removed by remove_staged() with pooled (a name used once: on a pool behind the pool directly, as prune_version() removes its
+	own), so the space the size limit counted freed is given back then, not at the next scan (weeks on a healthy daemon). One listing of
+	staging, made only after such a finish. A listing that fails is logged (Cannot remove what is left of <path> in <staging> for now:
+	<error>; staging not there holds nothing, with no line), and a removal that fails in the prune's own form (Cannot remove <name>, what is
+	left of <path>, for now: <cause>); either leaves the name to the next scan, which removes it as a leftover, its version gone
+	(empty_staging()). The scan's own finish needs none of this: its empty_staging() comes right after. Never raises.
+	'''
+	job_vault, folder = os.path.split(os.path.normpath(path))
+	staging = staging_path(job_vault)
+	try:
+		names = os.listdir(staging)
+	except FileNotFoundError:
+		return
+	except OSError as e:
+		backuperTeeLogToTl(job_vault, f'Cannot remove what is left of {path} in {staging} for now: {e}', error=True)
+		return
+	for name in names:
+		if staged_prune_folder(name) == folder:
+			staged = os.path.join(staging, name)
+			cause = remove_staged(staged, pooled)
+			if cause is not None:
+				backuperTeeLogToTl(job_vault, f'Cannot remove {staged}, what is left of {path}, for now: {cause}', error=True)
 
 # the errors of os.link() that say the filesystem (or this pair of folders on it) cannot hard link: link_or_copy() then copies
 # instead. ENOSYS is sshfs's without its hard link extension, and rclone's

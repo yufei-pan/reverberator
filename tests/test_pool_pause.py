@@ -3005,12 +3005,13 @@ def test_a_folder_move_that_leaves_a_part_fails_and_is_redone(job, fake_pool, mo
 
 @pytest.mark.unit
 def test_a_prune_rename_that_leaves_a_part_keeps_the_list(job, fake_pool, monkeypatch):
-	# FAILS: the base looks at nothing after the prune's rename, so it removes what reached staging, then V0's change list, leaving part of
-	# V0 under its name with no list. On the pool, three versions; the prune of V0 renames its folder into staging, and the stand-in leaves
-	# part of it under V0's name. The look finds it: a JobFailure before any removal, V0's change list kept. From round 0.56.2 (spec section
-	# 4) the next scan finishes that prune, the name it staged V0's moved part under holding V0's folder name: V0 gone with its list, staging
-	# empty, and every version left reads right (0.56.1's scan removed what reached staging and found V0 again as the oldest version, short,
-	# until the next prune removed it)
+	# FAILS: on bbb48ff (round 0.56.2's Task 6's parent, 0.56.1's behaviour here) at the assert on the versions after the next scan,
+	# [0, 1, 2] == [1, 2]: that scan removes the staged name as any leftover, and V0 stays listed, short, until the next prune removes it
+	# (run in the container). It was first written against a base that looked at nothing after the prune's rename (0.55.9,
+	# round 0.56's base), which removed what reached staging, then V0's change list, leaving part of V0 under its name with no list. On the pool, three
+	# versions; the prune of V0 renames its folder into staging, and the stand-in leaves part of it under V0's name. The look finds it: a
+	# JobFailure before any removal, V0's change list kept. From round 0.56.2 (spec section 4) the next scan finishes that prune, the name it
+	# staged V0's moved part under holding V0's folder name: V0 gone with its list, staging empty, and every version left reads right
 	previous, expected = _folder_on_a_pool(job, fake_pool)
 	for number, rel in ((1, 'top.txt'), (2, 'd/a.txt')):
 		put_text(job.monitor, rel, f'{rel} {number}')

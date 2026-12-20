@@ -930,17 +930,29 @@ def next_batch(job, info):
 	return info
 
 
+def finishing_line(job, name):
+	'''
+	The line logged before a cut prune's finish of the version folder named name, the scan's and a batch's (from Task 6's leftovers, its
+	review's M1: the limits' reasons say why a version goes, and this one goes whatever they now say).
+	'''
+	return (f'A prune of the oldest version {os.path.join(job.job_vault, name)} was cut after its rename, part of it in {rv.staging_path(job.job_vault)}: '
+		'it goes whatever the limits now say')
+
+
 def test_a_prune_cut_after_its_rename_is_finished_by_the_next_scan_whatever_the_limits(r_job, root_records, fake_pool, monkeypatch):
 	# FAILS: 0.56.1 (and this task's parent) removes the staged name at the next scan as any leftover, and V0 stays listed, short (the first
 	# failure is the assert on the versions listed, [0, 1, 2]), until a batch's limits call for a prune, which Keep N raised never does. Spec
 	# 4 step 2: the cut of a_prune_cut_after_its_rename(); then, the disks' renames carried as a rename that keeps no path makes them
 	# (recording_renames()'s 'disks'), the next scan (get_vault_info(), which takes no limits: the prune was decided) finishes the prune: the
 	# versions from V1, V0's list gone, staging empty through the pool and on each disk (neither the cut prune's name nor the finish's left),
-	# no part of V0 on any disk's place, every version kept reading right
+	# no part of V0 on any disk's place, every version kept reading right. From Task 6's leftovers (its review's M1) the scan says the finish
+	# first, once (finishing_line()): on d567ab8 the first failure is the assert on that line's count, 0
 	branches, expected, name, staged = a_prune_cut_after_its_rename(r_job, fake_pool, monkeypatch)
 	recording_renames(monkeypatch, r_job.vault, branches, through='disks')
+	lines = logged_lines(monkeypatch)
 	info = rv.get_vault_info(r_job.job_vault)
 	assert list(info.vault_info_dict) == [1, 2]
+	assert lines.count(finishing_line(r_job, name)) == 1, lines
 	assert not any(entry.startswith(name) for entry in os.listdir(r_job.job_vault))
 	assert os.listdir(rv.staging_path(r_job.job_vault)) == [] and left_on_the_disks(r_job, branches, name) == []
 	del expected[0]
@@ -954,25 +966,31 @@ def test_a_cut_prunes_finish_put_off_by_the_history_lock_is_carried_to_the_batch
 	# (held_history_lock()): the next scan keeps the name in staging and V0 listed, logs the batch's own 'Postponing removal of the oldest
 	# version: history or a restore is reading the vault' once, and carries V0's folder name (VaultInfo.cut_prune); the daemon's next batch
 	# given that VaultInfo (next_batch(): no scan, Keep N raised past the versions kept, 0, no limit), the lock still held: the line again,
-	# V0 still listed, the name kept, V0 carried on; the lock let go, the next batch prunes V0 whatever the limits and carries nothing, the
-	# cut prune's name still in staging (the scan's to remove); the next scan removes it: staging empty through the pool and on each disk, no
-	# part of V0 on any disk's place, every version kept reading right. Each batch changes a monitored file, so each commits (a batch with
-	# nothing to commit never reaches the retention step)
+	# V0 still listed, the name kept, V0 carried on; the lock let go, the next batch prunes V0 whatever the limits and carries nothing; the
+	# next scan finds nothing more: staging empty through the pool and on each disk, no part of V0 on any disk's place, every version kept
+	# reading right. Each batch changes a monitored file, so each commits (a batch with nothing to commit never reaches the retention step).
+	# From Task 6's leftovers (its review's M1 and M2): each finish asked for, the scan's and each batch's, is said first, once
+	# (finishing_line(), right before the Postponing line where one follows), and the batch that finishes the prune removes the part the cut
+	# moved itself, staging then empty through the pool and on each disk, where d567ab8 left the cut prune's name for the next scan. On
+	# d567ab8 the first failure is the assert on the finishing line's count after the scan, 0
 	branches, expected, name, staged = a_prune_cut_after_its_rename(r_job, fake_pool, monkeypatch)
 	recording_renames(monkeypatch, r_job.vault, branches, through='disks')
 	staging = rv.staging_path(r_job.job_vault)
 	lines = logged_lines(monkeypatch)
 	postponing = 'Postponing removal of the oldest version: history or a restore is reading the vault'
+	finishing = finishing_line(r_job, name)
 	fd = held_history_lock(r_job)
 	try:
 		info = rv.get_vault_info(r_job.job_vault)
 		assert os.listdir(staging) == [staged]
 		assert lines.count(postponing) == 1 and list(info.vault_info_dict) == [0, 1, 2] and info.cut_prune == name
+		assert lines.count(finishing) == 1, lines
 		put_text(r_job.monitor, 'c.txt', 'c3')
 		expected[3] = snapshot_tree(r_job.monitor)
 		info = next_batch(r_job, info)
 		assert lines.count(postponing) == 2 and list(info.vault_info_dict) == [0, 1, 2, 3] and info.cut_prune == name
 		assert os.listdir(staging) == [staged] and os.listdir(folder_of(r_job, 0)) == ['D']
+		assert lines.count(finishing) == 2
 		short_list_line_taken_out(name)
 	finally:
 		os.close(fd)
@@ -980,7 +998,9 @@ def test_a_cut_prunes_finish_put_off_by_the_history_lock_is_carried_to_the_batch
 	expected[4] = snapshot_tree(r_job.monitor)
 	info = next_batch(r_job, info)
 	assert lines.count(postponing) == 2 and list(info.vault_info_dict) == [1, 2, 3, 4] and info.cut_prune is None
-	assert os.listdir(staging) == [staged] and not any(entry.startswith(name) for entry in os.listdir(r_job.job_vault))
+	assert [line for line in lines if line in (finishing, postponing)] == [finishing, postponing, finishing, postponing, finishing]
+	assert os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
+	assert not any(entry.startswith(name) for entry in os.listdir(r_job.job_vault))
 	info = rv.get_vault_info(r_job.job_vault)
 	assert list(info.vault_info_dict) == [1, 2, 3, 4] and info.cut_prune is None
 	assert os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
@@ -997,8 +1017,11 @@ def test_a_cut_prune_of_the_only_version_kept_is_finished_by_the_batch_after_the
 	# with T-B before the finish, named_folder_not_shown()). The history lock held at the next scan: no 'Postponing' line (prune_tree_version()
 	# never prunes the only version, so the prune is not asked for), V0 the only version listed, the name kept, V0's folder name carried
 	# (VaultInfo.cut_prune); the lock let go, the batch that makes a newer version (V1 again, next_batch()) keeps V0 and carries it on; the
-	# batch after it (V2) prunes V0 and carries nothing; the next scan removes the name: staging empty through the pool and on each disk, no
-	# part of V0 on any disk's place, the versions made since reading right
+	# batch after it (V2) prunes V0 and carries nothing; the next scan finds nothing more: staging empty through the pool and on each disk, no
+	# part of V0 on any disk's place, the versions made since reading right. From Task 6's leftovers (its review's M1 and M2): no finishing
+	# line where no finish is asked for (the scan, the batch that makes V1), one at the batch after it (finishing_line()), and that batch
+	# removes the part the cut moved itself, staging then empty through the pool and on each disk, where d567ab8 left the cut prune's name for
+	# the next scan. On d567ab8 the first failure is the assert on staging's listing after that batch, the staged name against []
 	branches, expected, name, staged = a_prune_cut_after_its_rename(r_job, fake_pool, monkeypatch)
 	recording_renames(monkeypatch, r_job.vault, branches, through='disks')
 	vault = r_job.job_vault
@@ -1022,14 +1045,18 @@ def test_a_cut_prune_of_the_only_version_kept_is_finished_by_the_batch_after_the
 	finally:
 		os.close(fd)
 	expected = {}
+	finishing = finishing_line(r_job, name)
 	put_text(r_job.monitor, 'c.txt', 'c1')
 	expected[1] = snapshot_tree(r_job.monitor)
 	info = next_batch(r_job, info)
 	assert list(info.vault_info_dict) == [0, 1] and info.cut_prune == name and os.listdir(staging) == [staged]
+	assert finishing not in lines
 	put_text(r_job.monitor, 'c.txt', 'c2')
 	expected[2] = snapshot_tree(r_job.monitor)
 	info = next_batch(r_job, info)
-	assert list(info.vault_info_dict) == [1, 2] and info.cut_prune is None and os.listdir(staging) == [staged]
+	assert list(info.vault_info_dict) == [1, 2] and info.cut_prune is None
+	assert os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
+	assert lines.count(finishing) == 1, lines
 	info = rv.get_vault_info(vault)
 	assert list(info.vault_info_dict) == [1, 2] and os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
 	assert check_vault(vault, expected, set()) == []
@@ -4038,7 +4065,8 @@ def test_a_started_over_pool_links_removal_is_followed_by_the_pools_forget(r_job
 	# (round 0.56.2, Task 5's review, I-1): the stand-in pool (started_over_on_the_stand_in_pool()), the sixth text's way out taken and the
 	# empty file opened once; [removed] a link on each disk's place: the scan removes both, its WARNING logged once, one forget written, to
 	# the pool's control file; [failed_on_one_disk] the first disk's removal an os.remove stand-in raising EROFS (asserted reached): the scan
-	# raises VaultScanError after its WARNING, the second disk's link is gone, and one forget is written all the same (what the other disk's
+	# raises VaultScanError after its WARNING, its text 'cannot remove <that disk's link>: Read-only file system' (from Task 6's leftovers, as
+	# spec 3's Tests have it), the second disk's link is gone, and one forget is written all the same (what the other disk's
 	# removal changed behind the pool is to be dropped); [no_link_to_remove] no link on either disk: no removal, no WARNING (no line opening
 	# 'Removing <job vault>/current_version'), no forget
 	from tests.test_pool_writer import forgets_written
@@ -4061,9 +4089,10 @@ def test_a_started_over_pool_links_removal_is_followed_by_the_pools_forget(r_job
 			return real(path, *args, **kwargs)
 		with monkeypatch.context() as patched:
 			patched.setattr(os, 'remove', remove)
-			with pytest.raises(rv.VaultScanError):
+			with pytest.raises(rv.VaultScanError) as failed:
 				rv.get_vault_info(vault)
 		assert len(reached) == 1 and os.path.islink(places[0]) and not os.path.lexists(places[1])
+		assert failed.value.reason == f'cannot remove {reached[0]}: {os.strerror(errno.EROFS)}'
 	else:
 		rv.get_vault_info(vault)
 		assert not any(os.path.lexists(place) for place in places)
