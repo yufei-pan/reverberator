@@ -6298,6 +6298,10 @@ def inner_mounts_to_remember(monitor_path:str, remembered:list, paused:set, *mou
 # /, as storable_name() writes it]}. Out of the version's root-meta record, whose room the set would take from the root's own
 # extended attributes ( spec section 4.1 ). Fields may be added under "v": 1
 INNER_MOUNTS_FILE_NAME = '.reverberator_inner_mounts'
+# the way out of a lost or unreadable set, said after the file's path, by remembered_inner_mounts() and by the scan's placement of a cut
+# backup's list, which takes the set from the file (place_lone_private_list()): with every inner disk mounted, an empty set pauses none,
+# and each is remembered again as it is seen
+INNER_MOUNTS_WAY_OUT = 'which inner disks are unmounted cannot be told; mount the job\'s inner disks, then write {"v": 1, "inner_mounts": []} into it to go on'
 # what a temp the file is written in before it is renamed into place has after INNER_MOUNTS_FILE_NAME, then random hex; the job's
 # vault scan removes one a kill left ( read_job_vault() )
 INNER_MOUNTS_TEMP_INFIX = '.tmp-'
@@ -6383,7 +6387,9 @@ def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 
 def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') -> list:
 	'''
-	The inner mount points a batch remembers (folder rels ending with /): manifest's, when it has recorded them; else those its job
+	The inner mount points a batch remembers (folder rels ending with /): manifest's, when it has recorded them (a commit records them,
+	and so does the scan's placement of a cut backup's change list, from the job vault's file, so after a placement over a database that
+	names the version before they are the placed version's: place_lone_private_list()); else those its job
 	vault's INNER_MOUNTS_FILE_NAME holds (keep_inner_mounts_file()); else those the root-meta record of newest_path, the newest
 	committed version's folder, holds (record_root_meta()): the set itself in a record 0.55.6 wrote, and none in one from 0.55.7 on
 	(it has xattrs_left_out), which leaves the set to the file. So a manifest lost or removed while an inner disk is unmounted
@@ -6399,12 +6405,10 @@ def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') 
 	if remembered is not None:
 		return remembered
 	path = os.path.join(os.path.dirname(manifest.path), INNER_MOUNTS_FILE_NAME)
-	# the way out of a lost set: with every inner disk mounted, an empty set pauses none, and each is remembered again as it is seen
-	way_out = 'which inner disks are unmounted cannot be told; mount the job\'s inner disks, then write {"v": 1, "inner_mounts": []} into it to go on'
 	try:
 		remembered = read_inner_mounts_file(os.path.dirname(manifest.path))
 	except (OSError, ValueError) as e:
-		raise JobFailure(f'{path} cannot be read ({e}) and the vault database lost the inner mount points it held: {way_out}')
+		raise JobFailure(f'{path} cannot be read ({e}) and the vault database lost the inner mount points it held: {INNER_MOUNTS_WAY_OUT}')
 	if remembered is not None:
 		return remembered
 	if newest_path is None:
@@ -6417,7 +6421,7 @@ def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') 
 		raise JobFailure(f'cannot read the inner mount points the vault database lost and {newest_path} remembers ({ROOT_META_XATTR}): {e}; with the database gone nothing else says which inner disks are unmounted, so no backup is made until it reads (removing the attribute, setfattr -x {ROOT_META_XATTR} {newest_path}, lets the backup go on without them)')
 	if meta.xattrs_left_out is None:
 		return [] if meta.inner_mounts is None else meta.inner_mounts
-	raise JobFailure(f'{path} is not there and the vault database lost the inner mount points it held: {way_out}')
+	raise JobFailure(f'{path} is not there and the vault database lost the inner mount points it held: {INNER_MOUNTS_WAY_OUT}')
 
 def skip_paused(skip, paused:set):
 	'''
@@ -10468,7 +10472,16 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 	path is placed (the paths come sorted; no time is read), as no list then describes the tree better on a pool (what the first attempt
 	wrote on the disk that was out was never reverted) and a copy has the same rows; the WARNING says how many, and the others' folders,
 	leftovers of a listed version then, go at the scan's removal (remove_unfinished_change_lists()).
-	The placement, in the commit's own order (finish_r_commit()'s), after the pool's guard (guard.require()) and one WARNING line: current_version
+	The placement, in the commit's own order (finish_r_commit()'s), after the pool's guard (guard.require()) and one WARNING line: first the
+	commit's record of inner mount points, finished from the job vault's file (read_inner_mounts_file()), as the commit had it ready: the file
+	is written before the list's rename (keep_inner_mounts_file(), right before prepare_change_list()), so wherever the list has its name the
+	file holds the set of the attempt whose tree was complete, while a database naming the version before holds that version's set, which
+	leaves out an inner disk the placed version first remembered: unmounted at the next comparison, its folder would read as emptied, its
+	files out of the next version, with no line (round 0.56.2's spec section 1, the companion). Where the file reads, its set is written into
+	the database and committed (set_inner_mounts(), written only where it differs, _set_meta(): nearly every placement writes nothing); a file
+	not there leaves the database's set, with no line; one that cannot be read (OSError) or is no record (ValueError) fails the placement
+	before anything is begun, naming the file and the error (where it is no record, with remembered_inner_mounts()'s way out,
+	INNER_MOUNTS_WAY_OUT), and the next attempt tries again. Then current_version
 	made to name orphan where it is absent or names a version below it (swap_current_version(), then fsync_vault_folder(), the commit's own two
 	steps; a link already naming it is not swapped again, and a text that names no version, or a higher one, is left, as
 	move_current_version_forward() leaves it); one walk of orphan, as the rows count it (measure_version(), from no inode seen), and, where a
@@ -10499,6 +10512,19 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 			f'made by hand): one is placed, and {name} may read as a mix of the backups that wrote them')
 	backuperTeeLogToTl(job_vault, f'Placing the change list of {name} from {os.path.dirname(private)}: the vault database does not name {name}, {held}', warning=True)
 	try:
+		# the companion (round 0.56.2's spec section 1): the commit's record of inner mount points, which the job vault's file holds wherever
+		# the list has its name, finished first, as the commit would have recorded it. A read that fails fails the placement here, nothing
+		# begun yet and nothing changed, and the next attempt reads again; a database error of the write is the handler's, rolled back
+		try:
+			mounts = read_inner_mounts_file(job_vault)
+		except OSError as e:
+			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read: {e.strerror or e}') from e
+		except ValueError as e:
+			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read ({e}): {INNER_MOUNTS_WAY_OUT}') from e
+		if mounts is not None:
+			manifest.begin()
+			manifest.set_inner_mounts(mounts)
+			manifest.commit()
 		link = current_version_name(job_vault)
 		linked = None if link is None else vault_version_number(link)
 		if link is None or (linked is not None and linked < vault_version_number(name)):
@@ -14281,7 +14307,9 @@ class VaultManifest:
 		'''
 		The inner mount points (folder rels ending with /) recorded with the last committed state, None when never recorded:
 		a database lost or removed, discarded or started over since, whose readers take the job vault's file instead, or
-		with none the newest version's record (remembered_inner_mounts()).
+		with none the newest version's record (remembered_inner_mounts()). A commit records them, and so does the scan's
+		placement of a cut backup's change list, from the job vault's file, which held the set that commit had ready
+		(place_lone_private_list()): over a database naming the version before, the placed version's set, not that version's.
 		'''
 		row = self.conn.execute("SELECT value FROM meta WHERE key = 'inner_mounts'").fetchone()
 		return None if row is None else [stored_name(rel) for rel in json.loads(row[0])]

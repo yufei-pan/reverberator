@@ -5014,15 +5014,21 @@ def test_on_a_pool_a_whole_list_of_0_56s_prefix_whose_folder_does_not_show_is_re
 	assert f'Removing unfinished change list: {os.path.join(vault, older)}' in out and privates(r_job) == []
 
 
-@pytest.mark.parametrize('cut_before', ['the_walk', 'the_previous_lists_rename', 'the_lists_placement'])
+@pytest.mark.parametrize('cut_before', ['the_links_swap', 'the_walk', 'the_previous_lists_rename', 'the_lists_placement'])
 def test_a_placement_cut_at_each_step_is_finished_by_the_next_scan(r_job, root_records, monkeypatch, cut_before):  # Review Focus 2
 	# FAILS: 0.56.1 rolls V3 forward (the database names V2): none of these steps is reached (DID NOT RAISE). The plan's Review Focus 2: a
 	# placement cut part way, by a second kill or power cut during the recovery scan. V3 cut once its list had its name
-	# (cut_once_its_list_has_its_name(), the database and the link naming V2); a stand-in raising Cut at the step (rv.measure_version for V3's
-	# folder, os.rename of V2's list, rv.place_change_list), once (asserted reached), nothing of that step done: the next scan places V3 at its
-	# walk's name, V2's list at its measured name, the link naming V3 (swapped once, by the first scan), privates() == [], V0 to V3 exact, V4 exact
+	# (cut_once_its_list_has_its_name(), the database and the link naming V2); a stand-in raising Cut at the step (rv.swap_current_version,
+	# rv.measure_version for V3's folder, os.rename of V2's list, rv.place_change_list), once (asserted reached), nothing of that step done: the
+	# next scan places V3 at its walk's name, V2's list at its measured name, the link naming V3 (swapped once: by the first scan, or
+	# [the_links_swap] by the next), privates() == [], V0 to V3 exact, V4 exact.
+	# pin: [the_links_swap] on Task 1's commit, where the cut comes before the placement's first act, so the next scan places as it always
+	# does; Task 3 (spec 1, the companion) puts the commit's record of inner mount points before it, written and committed: the job vault's
+	# file here names an inner mount the database does not (d/, no folder of the tree), so in every case the companion writes before the cut,
+	# which Task 1's code never reads (the database's set comes first), and a cut right after that commit is finished like the others
 	vault = r_job.job_vault
 	expected, path = cut_once_its_list_has_its_name(r_job)
+	rv.keep_inner_mounts_file(vault, ['d/'])
 	v2, v3 = (folder_of(r_job, number) for number in (2, 3))
 	old = os.path.join(vault, list_of(r_job, 2))
 	current = os.path.join(vault, 'current_version')
@@ -5046,12 +5052,15 @@ def test_a_placement_cut_at_each_step_is_finished_by_the_next_scan(r_job, root_r
 			patched.setattr(rv, 'measure_version', cutting(rv.measure_version, lambda walked, *rest: os.path.abspath(walked) == os.path.abspath(v3)))
 		elif cut_before == 'the_previous_lists_rename':
 			patched.setattr(rv.os, 'rename', cutting(os.rename, lambda source, *rest: os.fspath(source) == old))
+		elif cut_before == 'the_links_swap':
+			patched.setattr(rv, 'swap_current_version', cutting(rv.swap_current_version, lambda *args: True))
 		else:
 			patched.setattr(rv, 'place_change_list', cutting(rv.place_change_list, lambda *args: True))
 		with pytest.raises(Cut):
 			rv.get_vault_info(vault)
 	assert reached
-	assert os.readlink(current) == os.path.basename(v3) and list_of(r_job, 3) is None and len(privates(r_job)) == 1
+	linked = v2 if cut_before == 'the_links_swap' else v3
+	assert os.readlink(current) == os.path.basename(linked) and list_of(r_job, 3) is None and len(privates(r_job)) == 1
 	info = rv.get_vault_info(vault)
 	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2, 3], (info.tree, list(info.vault_info_dict))
 	assert os.readlink(current) == os.path.basename(v3) and len(swaps) == 1 and privates(r_job) == []

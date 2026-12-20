@@ -1,6 +1,8 @@
 import errno
+import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -8,6 +10,7 @@ import pytest
 import reverberator as rv
 from tests.conftest import stop_fs_signature_monitor
 from tests.harness import committed_versions, event_entry, on_folder_open, run_backup, seed_monitor, tracked_manifest, wait_until
+from tests.test_r_scan import cut_once_its_list_has_its_name, folder_of, privates, root_records
 from tests.test_restore_lock import _logged_lines as _lines
 
 def _privileged():
@@ -2700,3 +2703,222 @@ def test_a_monitored_path_through_a_link_finds_the_inner_pool(job, fake_pool, po
 	setup = _AnInnerPoolsJob(job._replace(monitor=link), fake_pool, monkeypatch, inner=os.path.join(d1, 'inner'))
 	_held_until_listed_again(setup)
 	assert guards and any(guard.covers(setup.inner) for guard in guards)
+
+
+# ---- round 0.56.2, spec section 1, the companion (Task 3): the scan's placement of a cut backup's change list finishes the commit's record
+# of inner mount points from the job vault's file, writing only where the set differs; a file that cannot be read fails the placement
+
+def _inner_disks(monkeypatch, job, early, late=()):
+	'''
+	The mount table a batch reads, at the source (read_mount_table(), as _fake_mounts() makes it): the real one read anew at each call (a
+	stand-in pool's table shows in it), with a fake disk at each folder rel of early, and of late too once V0 to V2 are committed (V3's batch
+	on). The list of the rels mounted from then on, which a test takes a rel out of to unmount its disk.
+	'''
+	mounted = list(early) + list(late)
+	def table():
+		rels = mounted if len(committed_versions(job)) >= 3 else list(early)
+		return _real_table() + [(os.path.join(job.monitor, rel.rstrip('/')), _fake_disk(rel)) for rel in rels]
+	monkeypatch.setattr(rv, 'read_mount_table', table)
+	return mounted
+
+
+def _cut_with_inner_disks(job, monkeypatch, early, late=()):
+	'''
+	d2/f.txt and d3/g.txt in the monitored tree, a fake inner disk at each folder of early from V0 on and of late from V3's batch on
+	(_inner_disks()); V0 to V2, then V3 changing a/x.txt cut once its list has its name (tests/test_r_scan.py's
+	cut_once_its_list_has_its_name(): the database and current_version naming V2), so the database holds V2's set and the job vault's file
+	V3's, the commit's record it had ready; a daemon's next start then (VAULTS_WITH_VERSIONS cleared). The rels mounted from then on.
+	'''
+	seed_monitor(job, {'d2/f.txt': 'f', 'd3/g.txt': 'g'})
+	mounted = _inner_disks(monkeypatch, job, early, late)
+	cut_once_its_list_has_its_name(job)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	return mounted
+
+
+def _named_and_set(job):
+	'''The version the vault database names and the inner mount points it holds (None where never recorded), read through a read-only connection of its own.'''
+	conn = sqlite3.connect(f'file:{os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)}?mode=ro', uri=True)
+	try:
+		meta = dict(conn.execute("SELECT key, value FROM meta WHERE key IN ('version', 'inner_mounts')").fetchall())
+	finally:
+		conn.close()
+	return meta.get('version'), None if 'inner_mounts' not in meta else json.loads(meta['inner_mounts'])
+
+
+def _vault_as_it_is(job):
+	'''What a placement that fails leaves as it was: current_version's text, every name in the job vault and in its private folders, and the vault database's bytes.'''
+	vault = job.job_vault
+	names = sorted(os.listdir(vault))
+	inside = {name: sorted(os.listdir(os.path.join(vault, name))) for name in names if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)}
+	with open(os.path.join(vault, rv.MANIFEST_FILE_NAME), 'rb') as f:
+		database = f.read()
+	return os.readlink(os.path.join(vault, 'current_version')), names, inside, database
+
+
+def _placed(job, info):
+	'''The scan's answer after it placed V3: no tree, versions 0 to 3, no private folder left.'''
+	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2, 3], (info.tree, list(info.vault_info_dict))
+	assert privates(job) == []
+
+
+@pytest.mark.unit
+def test_a_placement_takes_the_files_set_of_inner_mount_points(job, root_records, monkeypatch):  # test 5 (a)
+	# FAILS: on the base (Task 1's commit, which places with no companion) the database's set after the placement is V2's, ['d2/'] (0.56.1
+	# rolls V3 forward instead). Spec 1, the companion, test 5 (a), probe S4's shape: an inner disk at d2/ from V0 on, one at d3/ from V3's
+	# batch on, V3 cut once its list has its name: the database names V2 and holds its set ['d2/'], the job vault's file V3's ['d2/', 'd3/'].
+	# Placed under that database: the database holds the file's set after the placement, and after the next comparison's rebuild (read right
+	# after it, which commits the database naming V3, 'Manifest does not describe ...' logged), and after that batch's commit of V4
+	vault = job.job_vault
+	_cut_with_inner_disks(job, monkeypatch, ['d2/'], ['d3/'])
+	v2 = os.path.basename(folder_of(job, 2))
+	assert _named_and_set(job) == (v2, ['d2/']) and rv.read_inner_mounts_file(vault) == ['d2/', 'd3/']
+	_placed(job, rv.get_vault_info(vault))
+	assert _named_and_set(job) == (v2, ['d2/', 'd3/'])
+	lines = _lines(monkeypatch)
+	real, rebuilt = rv.delta_generate_backup_entries, []
+	def compared(*args, **kwargs):
+		result = real(*args, **kwargs)
+		rebuilt.append(_named_and_set(job))
+		return result
+	monkeypatch.setattr(rv, 'delta_generate_backup_entries', compared)
+	with open(os.path.join(job.monitor, 'c.txt'), 'w') as f:
+		f.write('changed in 4')
+	run_backup(job)
+	v3 = os.path.basename(folder_of(job, 3))
+	assert rebuilt == [(v3, ['d2/', 'd3/'])]
+	assert any(line.startswith('Manifest does not describe ') and v3 in line for line in lines), lines
+	assert _named_and_set(job) == (os.path.basename(folder_of(job, 4)), ['d2/', 'd3/'])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('where', ['no_pool', 'pool'])
+def test_an_inner_disk_first_remembered_by_a_placed_version_and_unmounted_is_paused(job, root_records, fake_pool, monkeypatch, where):  # test 5 (b)
+	# FAILS: on the base V3 is placed with the database's set, V2's, which has no d3/ (0.56.1 rolls V3 forward instead): the next comparison
+	# takes d3/, emptied by its disk's unmount, for a folder emptied, and V4 holds a deletion row of d3/g.txt. Spec 1, the companion, test 5
+	# (b): an inner disk at d2/ from V0 on, and one at d3/ first remembered by V3's batch (in the job vault's file, not the database), which is
+	# cut once its list has its name; [pool] the vault on the stand-in pool (asserted). The disk at d3/ then unmounted in the fake table, its
+	# folder left empty as an unmounted disk leaves it; V3 placed: the next comparison (c.txt changed) pauses d3/ ('Inner mounts not mounted,
+	# keeping their last backed-up contents: d3/'), V4 holds no deletion row under d3/ and still holds d3/g.txt
+	vault = job.job_vault
+	pooled = where == 'pool'
+	if pooled:
+		fake_pool.add(job.vault, ['a', 'b'])
+	mounted = _cut_with_inner_disks(job, monkeypatch, ['d2/'], ['d3/'])
+	assert rv.PoolGuard([vault]).covers(vault) == pooled
+	assert _named_and_set(job)[1] == ['d2/'] and rv.read_inner_mounts_file(vault) == ['d2/', 'd3/']
+	mounted.remove('d3/')
+	os.remove(os.path.join(job.monitor, 'd3', 'g.txt'))
+	_placed(job, rv.get_vault_info(vault))
+	lines = _lines(monkeypatch)
+	with open(os.path.join(job.monitor, 'c.txt'), 'w') as f:
+		f.write('changed in 4')
+	run_backup(job)
+	v4 = folder_of(job, 4)
+	deleted = [row.path for row in rv.iter_change_list(change_list_of(v4)) if row.event == 'delete']
+	assert [path for path in deleted if path.startswith(os.path.join(job.monitor, 'd3') + '/')] == [], deleted
+	assert 'Inner mounts not mounted, keeping their last backed-up contents: d3/' in lines, lines
+	assert os.path.lexists(os.path.join(v4, 'd3', 'g.txt'))
+
+
+@pytest.mark.unit
+def test_a_placement_whose_set_matches_the_database_writes_nothing(job, root_records, monkeypatch):  # test 5 (c)
+	# pin: the cost (probe S5), on the base too, whose placement writes no set: an inner disk at d2/ from V0 on, so the job vault's file holds
+	# V3's set ['d2/'], the one the database holds, V2's; V3 cut once its list has its name and placed through a vault database the test
+	# opened: its Connection.total_changes is the same after the scan as before it (the companion's begin, set and commit write nothing where
+	# the set is the database's: _set_meta()), the set still ['d2/']
+	vault = job.job_vault
+	_cut_with_inner_disks(job, monkeypatch, ['d2/'])
+	assert _named_and_set(job)[1] == ['d2/'] and rv.read_inner_mounts_file(vault) == ['d2/']
+	manifest = rv.VaultManifest(vault)
+	try:
+		before = manifest.conn.total_changes
+		_placed(job, rv.get_vault_info(vault, manifest))
+		assert manifest.conn.total_changes == before and manifest.inner_mounts == ['d2/']
+	finally:
+		manifest.close()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('file', ['absent', 'no_record', 'eio'])
+def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, monkeypatch, file):  # test 5 (d)
+	# FAILS: [no_record] [eio] on the base V3 is placed with no read of the file (0.56.1 rolls it forward): 'DID NOT RAISE'.
+	# pin: [absent] the file removed: placed, the database's set, V2's ['d2/'], left, with no line, as on the base.
+	# Spec 1, the companion, test 5 (d) [R62-30]: V3's set ['d2/', 'd3/'] in the job vault's file, V2's ['d2/'] in the database. [no_record] the
+	# file not JSON; [eio] a read_inner_mounts_file() stand-in raising OSError(EIO) once (asserted reached; the real function back before the
+	# next scan, as one raising at every call would fail that scan too): the scan fails, not permanent, with 'cannot place the change list of
+	# V3: <the file> cannot be read', then [eio] ': Input/output error', [no_record] the error in parentheses and remembered_inner_mounts()'s
+	# way out (INNER_MOUNTS_WAY_OUT); nothing changed (current_version, every list's name, the database's bytes); then [no_record] the file
+	# put right, [eio] the stand-in gone: the next scan places V3, the database's set the file's
+	vault = job.job_vault
+	_cut_with_inner_disks(job, monkeypatch, ['d2/'], ['d3/'])
+	path = os.path.join(vault, rv.INNER_MOUNTS_FILE_NAME)
+	named = os.path.basename(folder_of(job, 3))
+	if file == 'absent':
+		os.remove(path)
+		_placed(job, rv.get_vault_info(vault))
+		assert _named_and_set(job)[1] == ['d2/']
+		return
+	if file == 'no_record':
+		with open(path, 'w') as f:
+			f.write('not a record\n')
+	before = _vault_as_it_is(job)
+	reached = []
+	with monkeypatch.context() as patched:
+		if file == 'eio':
+			real = rv.read_inner_mounts_file
+			def failing(*args, **kwargs):
+				if not reached:
+					reached.append(args)
+					raise OSError(errno.EIO, os.strerror(errno.EIO))
+				return real(*args, **kwargs)
+			patched.setattr(rv, 'read_inner_mounts_file', failing)
+		with pytest.raises(rv.VaultScanError) as refused:
+			rv.get_vault_info(vault)
+	if file == 'eio':
+		assert reached == [(vault,)]
+		want = f'cannot place the change list of {named}: {path} cannot be read: {os.strerror(errno.EIO)}'
+	else:
+		with pytest.raises(ValueError) as bad:
+			rv.read_inner_mounts_file(vault)
+		want = f'cannot place the change list of {named}: {path} cannot be read ({bad.value}): {rv.INNER_MOUNTS_WAY_OUT}'
+	assert refused.value.reason == want and not refused.value.permanent
+	assert _vault_as_it_is(job) == before
+	if file == 'no_record':
+		rv.keep_inner_mounts_file(vault, ['d2/', 'd3/'])
+	_placed(job, rv.get_vault_info(vault))
+	assert _named_and_set(job)[1] == ['d2/', 'd3/']
+
+
+@pytest.mark.unit
+def test_a_placement_whose_database_write_fails_leaves_no_transaction_open(job, root_records, monkeypatch):  # test 5 (e)
+	# FAILS: on the base the stand-in is never reached, its placement writing no set (0.56.1 rolls V3 forward instead): 'DID NOT RAISE'.
+	# Spec 1, the companion, test 5 (e): V3's set ['d2/', 'd3/'] in the job vault's file, V2's ['d2/'] in the database;
+	# VaultManifest.set_inner_mounts() raising sqlite3.OperationalError once (asserted reached; the real method back before the next scan),
+	# through a vault database the test opened: the placement's failure ('cannot place the change list of V3: <the error>'), not permanent,
+	# its transaction rolled back (in_transaction False), nothing changed (current_version, every list's name, the database's bytes); the
+	# next scan places V3, the database's set the file's
+	vault = job.job_vault
+	_cut_with_inner_disks(job, monkeypatch, ['d2/'], ['d3/'])
+	named = os.path.basename(folder_of(job, 3))
+	manifest = rv.VaultManifest(vault)
+	try:
+		before = _vault_as_it_is(job)
+		reached = []
+		with monkeypatch.context() as patched:
+			real = rv.VaultManifest.set_inner_mounts
+			def failing(self, rels):
+				if not reached:
+					reached.append(rels)
+					raise sqlite3.OperationalError('disk I/O error')
+				return real(self, rels)
+			patched.setattr(rv.VaultManifest, 'set_inner_mounts', failing)
+			with pytest.raises(rv.VaultScanError) as refused:
+				rv.get_vault_info(vault, manifest)
+		assert reached == [['d2/', 'd3/']]
+		assert refused.value.reason == f'cannot place the change list of {named}: disk I/O error' and not refused.value.permanent
+		assert not manifest.in_transaction and _vault_as_it_is(job) == before
+	finally:
+		manifest.close()
+	_placed(job, rv.get_vault_info(vault))
+	assert _named_and_set(job)[1] == ['d2/', 'd3/']
