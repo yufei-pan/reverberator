@@ -148,11 +148,14 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
   only on Q118 as decided.
 - **Q126** (round 0.56.2, spec §7; the first VM session's V-LX2, 2026-12-19, for chief): device nodes on an NTFS vault. On ntfs3 every
   character or block device node reads device 0:0 once the vault is mounted again (the kernel 7.0.14 driver looks `$LXDEV` up with a
-  length one byte too long, read from its source; Linux's current master has restructured that code, not read), so a restore of a
-  version read after a remount makes `c 0:0` and `b 0:0` nodes with exit 0 and no line: a wrong result, silent; 0.56.1 compares no
-  device number. (a) On an ntfs3 vault, or a pool with an ntfs3 disk at the vault's place, a character or block device node is left
-  out with its NOT BACKED UP line (the vault cannot keep its device number), by the mount table's type, as Q102 (a) leaves out a
-  backslash name there; README and a known limitation say so; revisit when a kernel release reads `$LXDEV` back (recommended: the
+  length one byte too long, read from its source through a mirror; Linux's current master was not read past one line of xattr.c), so a
+  restore of a version read after a remount makes `c 0:0` and `b 0:0` nodes with exit 0 and no line: a wrong result, silent; 0.56.1
+  compares no `st_rdev`. The number stays on the disk in `$LXDEV`; the driver cannot read it back. A monitored tree on ntfs3 meets the
+  same: its device nodes read 0:0 after a remount, and are backed up so (§7's fresh read, 2026-12-19). (a) On an ntfs3 vault, or a pool
+  with an ntfs3 disk at the vault's place, a character or block device node is left out with its NOT BACKED UP line (the driver cannot
+  read its device number back), by the mount table's type, as Q102 (a) leaves out a backslash name there; and on a monitored ntfs3
+  tree, a character or block device node that reads 0:0 is left out with the same line (0:0 is no device); README and a known
+  limitation say so; revisit when a kernel release reads `$LXDEV` back (recommended: the
   smallest change that ends a silent wrong result, under the user's "Accept: leave it out, warn (Recommended)" of 2026-11-09; built in
   §7's task; nodes already in older versions keep 0:0, which the entry says). (b) A known limitation only: a README line that ntfs3
   loses device numbers on a remount, and ntfs-3g with `permissions` keeps them. Waits on it: §7's task's device part; nothing else. An
