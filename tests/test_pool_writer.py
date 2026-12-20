@@ -2153,8 +2153,8 @@ def test_the_held_names_way_out_from_pfrd(tmp_path, capsys, driver, kind):
 
 def ntfs_mounted_again(pool, tmp_path, options):
 	'''
-	The pool's NTFS disk (ext4_and_ntfs_pool(), ntfs3) mounted again on its loop device at its mount point, with options or none, under the
-	running pool, the cut batch's handles closed first so it unmounts: up to 20 tries of the unmount, 0.5 s apart, as VM probe V-B5's run made
+	The pool's NTFS disk (ext4_and_ntfs_pool(), ntfs3) mounted again from its image at its mount point (each `mount -o loop` attaches a new
+	loop device), with options or none, under the running pool, the cut batch's handles closed first so it unmounts: up to 20 tries of the unmount, 0.5 s apart, as VM probe V-B5's run made
 	them (mergerfs can hold a branch's file for a moment after an attempt); the option read back from the mount table.
 	'''
 	import gc
@@ -2177,8 +2177,12 @@ def ntfs_mounted_again(pool, tmp_path, options):
 @pytest.mark.parametrize('way', ['the_option_off', 'the_ext4_disk_first_then_the_option_off'])
 def test_route_b_on_a_real_pool_stops_until_the_ntfs_disk_is_mounted_without_the_option(tmp_path, capsys, monkeypatch, way):
 	# pin: route B, which no order of acts can close without RENAME_EXCHANGE (Q121 (a): no code, a clause of the held-name entry), as on 0.56.1,
-	# where VM probe V-B5 ran these steps (the test VM, 2026-12-19, mergerfs 2.42.0) and the branch changes nothing of it (R's rename inside
-	# staging comes before the link moves, so the cut leaves the same state). Not run here: the VM gate's. A pool of an ntfs3 disk without
+	# where VM probe V-B5 ran these steps (the test VM, 2026-12-19, mergerfs 2.42.0) and the branch changes nothing of its outcome: R's rename
+	# inside staging comes before the link moves, so at the cut the built folder sits at <staging>/<wrapper>/CON, one level deeper than on
+	# 0.56.1, and nothing reads that differently (the put-backs and cut_backup_problems() read staging's top, where a folder is no link, and
+	# empty_staging() removes the wrapper). On 0.56.1 every assert here held but the last (the test VM, 2026-12-20, the test as it then stood),
+	# which reads ntfs3's own attributes ($LXUID, $LXGID, $LXMOD), as the oracle does for that code (it has no namespaced()): a run on 0.56.1
+	# reads that failure as expected. Not run here: the VM gate's. A pool of an ntfs3 disk without
 	# windows_names, listed first, and an ext4 disk, category.create=ff (ext4_and_ntfs_pool()): V0 of p/s, p/CON/x and a.txt, all on the NTFS disk;
 	# a batch changing p/CON/x cut between exchange_in()'s two renames at p/CON (tests/test_long_paths.py's cut_between_the_two_renames()); the NTFS disk mounted again
 	# with windows_names under the running pool. Two attempts each fail with the plain line naming p/CON at the scan's put-back of that link,
@@ -2213,6 +2217,9 @@ def test_route_b_on_a_real_pool_stops_until_the_ntfs_disk_is_mounted_without_the
 			ntfs_listed(pool, first=False)
 			stopped_with(job, capsys, 'p/CON')
 			assert version_names(job, 0) == names
+			# where it stopped: the unfold of p/CON went through on the ext4 disk (V0's p/CON a real folder there, V-B5's log), so the stop is at
+			# a record below it, p/CON/x's: x is still the forward link the unfold made, not a failure of the unfold's own renames
+			assert os.path.isdir(kept) and not os.path.islink(kept) and os.path.islink(os.path.join(kept, 'x'))
 			history, _, _ = commands_read(job, capsys, 'a.txt', 0)
 			assert (history[0], history[2]) == (0, ''), history
 		ntfs_mounted_again(pool, tmp_path, '')
@@ -2225,6 +2232,16 @@ def test_route_b_on_a_real_pool_stops_until_the_ntfs_disk_is_mounted_without_the
 			assert f.read() == 'x2'
 		history, _, _ = commands_read(job, capsys, 'a.txt', 0)
 		assert (history[0], history[2]) == (0, ''), history
+		if way == 'the_ext4_disk_first_then_the_option_off':
+			# V0's p and p/CON are on the ext4 disk now, which the oracle judges whole (an exact time), but their times are the NTFS disk's: V0
+			# was written there and the daemon never held more of them than the 100 ns it stores. The put-back made p's path on the ext4 disk by
+			# mergerfs's clone of the NTFS part's folder, which copies its times; give_back_folder_times() gives p its row's time, which the
+			# first backup read back from the NTFS disk; unfold() hands exchange_in() the time of the tree's p/CON, read on the NTFS disk, for
+			# the new folder. No step has the monitored folder's exact ns to give, so these two are told to the oracle as the NTFS disk stored
+			# them (the test VM, 2026-12-20: each held time was the monitor's cut to a multiple of 100 ns, in 21 of 21 runs, with every
+			# behaviour assert before it holding)
+			for rel in ('p', 'p/CON'):
+				expected[0][rel] = expected[0][rel]._replace(mtime_ns=expected[0][rel].mtime_ns // 100 * 100)
 		no_wrong_line(job, expected)
 
 
@@ -2235,7 +2252,8 @@ def test_route_a_on_a_real_pool_keeps_the_version_before_whole(tmp_path, capsys,
 	# FAILS: on 0.56.1 (e4b2801) at the assertion on V0's link: the record of p's delete moves V0's link of p/<name> to staging, then mergerfs
 	# refuses the folder's rename onto p/<name> (its parts on the NTFS disk, which refuses the name) and so the undo: the attempt stops with the
 	# plain line, but V0 lists no p/<name> (design check B's probes A1 and A2 on the stand-in pool, and V-B2's answers on a real one; this test
-	# is VM probe V-B6, not run yet: if V0 is whole there, which rename mergerfs refused and how is to be named, and R's reason read again).
+	# is VM probe V-B6, run in the test VM on 2026-12-20: on 0.56.1 both cases fail there at the assertion on V0's link, "the version before
+	# lost its link", and on the branch (beb75ee) both passed in 20 of 20 runs).
 	# Not run here: the VM gate's (Task 19). A pool of an ntfs3 disk without windows_names, listed first, and an ext4 disk, category.create=ff
 	# (ext4_and_ntfs_pool()): V0 of p/s, p/<name>/x and a.txt, on the NTFS disk; a batch changing p/s cut right after unfold('p') (V0's p a
 	# real folder of forward links); the NTFS disk mounted again with windows_names; p deleted. On the branch the record of p/<name>/x unfolds
@@ -3440,7 +3458,8 @@ def waited(job, reason):
 	A backup of job (run_backup(), do_backup() as the daemon calls it) refused with PoolNotReady, its reason reason: its guard's first look,
 	at the layout check, before any version is written (the daemon's wait for the vault, on the same look, holds the batch before that). That
 	holds for a vault with no layout yet (V-A4's first backup): the layout check asks the guard only when its database does not record layout 'r',
-	so once V0 is made a backup called without the daemon's wait, with a disk out, can fail at the database's open instead (waits()).
+	or when its look or read of the database fails (check_vault_layout()'s except branch asks whatever the record), so once V0 is made a
+	backup called without the daemon's wait, with a disk out, can fail at the database's open instead (waits()).
 	'''
 	with pytest.raises(rv.PoolNotReady) as refused:
 		run_backup(job)
@@ -3451,7 +3470,8 @@ def waits(job, reason):
 	'''
 	The daemon's wait for job's vault names reason (vault_disk_problem(), the look the backuper makes before do_backup(), which holds the batch
 	there): asked through that door once V0 is made, as do_backup() called without the wait while a disk is out is not certain to reach a guard.
-	The layout check asks none for a vault whose database records 'r', and VaultManifest._open() creates the journal through the pool, where the
+	The layout check asks none for a vault whose database records 'r' and reads without a failure (a failed look or read asks it whatever the
+	record), and VaultManifest._open() creates the journal through the pool, where the
 	create policy (pfrd) may pick the disk that is out: a JobFailure at the database's open in place of PoolNotReady, by that draw.
 	'''
 	assert rv.vault_disk_problem(job.job_vault, vault=True) == reason
@@ -3567,8 +3587,8 @@ def test_a_failed_f2fs_disk_under_a_real_marked_folder_is_named():
 def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record_or_says_its_disk_is_not_read(capsys):
 	# FAILS: on 0.56.1 at its backup of V0, the first thing it runs there (run_backup(): PoolNotReady, disks <a>/media, <b>/media of pool <pool>
 	# are not mounted), so no run on 0.56.1 reaches its restore. What 0.56.1's whole-job restore would do past that is reasoned, not run: it
-	# has no wait of its own and reads the record only on a branch with a mount id, so it would give the top folder the version folder's own,
-	# exit 1 (the pool's warning). V-A7: the monitored root 0750 with times of its own, V0 backed up to the marked pool; where the record (trusted.*, root's)
+	# has no wait of its own and reads the record only on a branch with a mount id, so a whole-job restore with a disk out is held there too
+	# (exit 1, the pool's warning), and only with --accept would it give the top folder the version folder's own. V-A7: the monitored root 0750 with times of its own, V0 backed up to the marked pool; where the record (trusted.*, root's)
 	# sits on both disks' places of V0, b's is removed by hand, so a alone holds it, and V0 is given a part and its change list on b if it has
 	# none, so the pool shows V0 with a out. Restored whole into a new folder: exit 0, nothing on stderr, the top folder as recorded. a unmounted (its folder
 	# then gone from the bare mount point: not mounted): the same restore into another folder is held (exit 1, the pool's warning), and --accept

@@ -4506,7 +4506,8 @@ def test_hard_link_trees_mkdir_and_keep_entrys_link_name_the_held_part(job, fake
 
 
 def test_exchange_ins_rename_onto_a_held_name_gives_the_line(job, fake_pool, name_limited_vault, monkeypatch, capsys):
-	# FAILS: 0.55.9 names the record (recording d\xff in <V0> failed: [Errno 22] ...).
+	# FAILS: 0.55.9 names the record (recording d\xff in <V0> failed: [Errno 22] ...). 0.56.1 (c2a4378) fails at the assert on the refused
+	# renames' place (all in staging): the refused rename is V0's d\xff, not one in staging.
 	# On a pool whose first disk is then ntfs3 under ff, V0 holds the folder d\xff, empty (so its delete records the folder itself first, and not
 	# an entry below it, whose record would unfold d\xff and meet the name in a link's text, as test_unfolds_link_names_the_held_entry's 'link'
 	# does), beside a.txt, and the delete of d\xff records it by exchange_in(). From round 0.56.2 (spec section 10, prototype R) that first renames
@@ -4516,7 +4517,8 @@ def test_exchange_ins_rename_onto_a_held_name_gives_the_line(job, fake_pool, nam
 	# pfrd can place them, VM N2), else the hand-over would meet the held name first. The next attempt, which rolls the tree forward, with the
 	# rename refused again: the same. 0.56.1 refused the rename onto d\xff after V0's link of it had left for staging and renamed the link back
 	# (it fails here at the refused rename's place, V0's d\xff), and with that undo refused too left the version before without d\xff, which the
-	# put-back then could not write: that state no longer arises on a pool (test_route_a_on_a_pool_keeps_the_version_before_whole). The refusal
+	# put-back then could not write: on a pool a refused held name is now stopped by the rename inside staging before any link moves, so a
+	# refused undo cannot follow it in one attempt (route B's state stays: test_route_a_on_a_pool_keeps_the_version_before_whole). The refusal
 	# lifted, the next attempt commits, V0 whole
 	os.mkdir(os.path.join(job.monitor, HELD_FOLDER))
 	names = held_on_a_pool(job, fake_pool, name_limited_vault, {'a.txt': 'a'})
@@ -5792,9 +5794,10 @@ def test_the_oracle_takes_a_marked_folder_off_the_root_filesystem_for_its_disk(t
 # (its vault_names, the batch's VaultNames) before its first act, of the name the rename writes (the last name of the path), so a held name the
 # vault's rules now refuse stops the attempt with the plain line and that folder not renamed, where 0.56's refused rename and refused undo left
 # the version before without that folder (route A of the held-name entry's clause). Route B (a cut between exchange_in()'s two renames, then the
-# option turned on) has no code (round 0.56.2, Q121 (a): a clause of the held-name entry), and route A on a pool is stopped before the first
-# rename by exchange_in()'s rename inside staging (round 0.56.2, spec section 10: the block after this one): the tests here pin, off a pool,
-# what stays. name_limited_vault() is set as the probe d61names-probe set it: windows (windows_names, turned on after the cut),
+# option turned on) has no code (round 0.56.2, Q121 (a): a clause of the held-name entry), and route A on a pool is stopped at the first
+# rename, the one inside staging, before any rename into the version before, by exchange_in()'s rename inside staging (round 0.56.2, spec
+# section 10: the block after this one): the tests here pin, off a pool, what stays, and, on a pool, a delete past a fallen limit
+# (test_on_a_pool_a_held_folder_past_a_fallen_limit_is_deleted). name_limited_vault() is set as the probe d61names-probe set it: windows (windows_names, turned on after the cut),
 # writes_only, no_exchange (ntfs3 answers a RENAME_EXCHANGE with EINVAL, with and without the option, so the writer takes two renames) and
 # rename_onto [EINVAL, EINVAL] (a rename onto the name refused, and the undo onto it refused too)
 
@@ -6076,8 +6079,9 @@ def cut_below_p_on_a_pool(job, fake_pool, vault, monkeypatch, name) -> tuple:
 
 def moved_links(job) -> list:
 	'''
-	The symlinks at the top of the job vault's staging folder, by name: a link exchange_in() moved out of the version before (or a skeleton's);
-	the forward links of a folder an unfold built there, a leftover of a failed attempt, are below it.
+	The symlinks at the top of the job vault's staging folder, by name: a link exchange_in() moved out of the version before, or a link of the
+	tree that record() kept there (keep_entry() hard links a tree symlink into staging's top, until its rename into the version before); the
+	forward links of a folder an unfold built there, a leftover of a failed attempt, are below it, and a skeleton, a folder, is no link.
 	'''
 	staging = rv.staging_path(job.job_vault)
 	return sorted(name for name in os.listdir(staging) if os.path.islink(os.path.join(staging, name))) if os.path.isdir(staging) else []
@@ -6104,9 +6108,20 @@ def cut_between_the_two_renames(job, monkeypatch, rel, changed) -> tuple:
 		with pytest.raises(Cut):
 			watched(job, ('modify', os.path.join(job.monitor, changed)))
 	assert len(moved) == 1 and os.path.islink(moved[0]) and not os.path.lexists(kept)
-	name = os.path.basename(previous)
-	lost = [line for line in view_truth.WRONG if line.startswith((f'{name}:{rel!r}: ', f"{name}:'{rel}/", f'{name}:{os.path.dirname(rel)!r}: '))]
-	assert not view_truth.ENABLED or (lost and len(lost) == len(view_truth.WRONG)), [rv.shown(line) for line in view_truth.WRONG]
+	if view_truth.ENABLED:
+		# the ground truth's lines of the cut batch, as test_route_b_is_put_back_once_the_option_is_off() reads them: rel and what is below it
+		# read as nothing after it, and its parent only its mtime moved (by the first rename; exchange_in() gives it back once the folder is
+		# in). Looked at and taken out: any other line, or a later one, still fails the test
+		name = os.path.basename(previous)
+		lost = [line for line in view_truth.WRONG if line.startswith((f'{name}:{rel!r}: ', f"{name}:'{rel}/"))]
+		bumped = [line for line in view_truth.WRONG if line.startswith(f'{name}:{os.path.dirname(rel)!r}: ')]
+		def timeless(view):
+			head, _, tail = view.partition('mtime_ns=')
+			return head + tail.partition(',')[2]
+		was, _, now = ''.join(bumped).partition(': read ')[2].partition(' before the batch, ')
+		assert lost and all(line.endswith(' None after it') for line in lost), [rv.shown(line) for line in view_truth.WRONG]
+		assert len(bumped) == 1 and timeless(was) == timeless(now.removesuffix(' after it')), [rv.shown(line) for line in view_truth.WRONG]
+		assert len(lost) + len(bumped) == len(view_truth.WRONG), [rv.shown(line) for line in view_truth.WRONG]
 	view_truth.WRONG.clear()
 	return previous, moved[0]
 
@@ -6126,7 +6141,10 @@ def test_route_a_on_a_pool_keeps_the_version_before_whole(job, fake_pool, name_l
 	# p/<name> renames the folder built in
 	# staging onto <wrapper>/<name> first, refused there, so it stops with the plain line naming p/<name>, one refusal spent, the refused
 	# rename the one in staging; V0's link of p/<name> unchanged, no link in staging, V0 whole, no line of the ground truth. The refusal lifted
-	# (the way out, as a disk that takes the name listed first would have it), the next attempt commits, V0 whole and the newest version without p
+	# (the NTFS option turned off: the way out for CON and a., whose x sits on the refusing disk, where the later record of x still needs the
+	# refused folder there, so listing a disk that takes the name first is no way out alone, as V-B5 ran it; for the name that is not UTF-8,
+	# an empty folder with nothing below it, listing such a disk first would do too, reasoned), the next attempt commits, V0 whole and the
+	# newest version without p
 	names, previous, link = cut_below_p_on_a_pool(job, fake_pool, name_limited_vault, monkeypatch, name)
 	kept = os.path.join(previous, 'p', name)
 	stopped_with(job, capsys, f'p/{name}')

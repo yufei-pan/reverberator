@@ -1600,7 +1600,9 @@ def test_a_held_name_above_the_renamed_folder_is_not_asked_on_real_ntfs3(tmp_pat
 
 def test_route_b_on_real_ntfs3_stops_until_the_vault_is_mounted_without_the_option(tmp_path, capsys, monkeypatch):
 	# pin: route B (round 0.56.2, Q121 (a): no code, a clause of the held-name entry), as on 0.56.1, where VM probe V-B5 ran these steps (the
-	# test VM, 2026-12-19); the branch changes nothing off a pool. Not run here: the VM gate's (Task 19). A 64 MiB NTFS image made by
+	# test VM, 2026-12-19); the branch changes nothing off a pool. On 0.56.1 every assert here holds but the last (the test VM, 2026-12-20),
+	# which reads ntfs3's own attributes ($LXUID, $LXGID, $LXMOD), as the oracle does for that code (it has no namespaced()): a run on 0.56.1
+	# reads that failure as expected. Not run here: the VM gate's (Task 19). A 64 MiB NTFS image made by
 	# mkfs.ntfs, mounted through ntfs3 without windows_names as the vault (ntfs3 answers RENAME_EXCHANGE with EINVAL, so the writer takes two
 	# renames), the monitored folder on the VM's own disk: V0 holds p/s and p/CON/x beside a.txt; a batch changing p/CON/x is cut between
 	# exchange_in()'s two renames at p/CON (tests/test_long_paths.py's cut_between_the_two_renames(): V0's link of p/CON in staging, the folder

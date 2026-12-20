@@ -9255,7 +9255,8 @@ def check_vault_layout(job_vault:str, manifest:'VaultManifest' = None, guard:'Po
 	line logged, having changed nothing (but a hot journal beside the database, rolled back by recorded_layout()'s read-write open: layout_refusal()); a database past SQLite's path limit is named as such (sqlite_path_too_long()), any other error
 	reading it as one the next attempt reads again, with no advice to remove it. On a pool (guard covering job_vault) a vault whose
 	database records no 'r' has the guard asked after the answer, either answer, as a disk that left or came back meanwhile makes it
-	false, and first after a look or a read that failed, as a disk that left (a look answering ENOENT) or a dying one (EIO) can make one
+	false; and a look or a read of the database that failed has it asked first, whatever the database records (the failure gives no
+	layout), as a disk that left (a look answering ENOENT) or a dying one (EIO) can make one
 	fail: PoolNotReady, logged, having changed nothing. A vault
 	with no staging folder read as R by its links (on a pool only with its database there: layout_refusal()) has its staging folder made
 	again, as V0's start makes it, flushed, and one WARNING; an OSError of that raises, as at V0's start.
@@ -17698,7 +17699,8 @@ class TreeWriter:
 	phase's records and flushes once, and a record made inline, when the phase turned out other than foreseen, is flushed by
 	flush_if_needed() in the verb, before its change.
 
-	pooled, when given, is whether the vault is on a pool, asked once for the batch by do_backup(); a writer made alone asks. It is kept
+	pooled, when given, is whether the vault is on a pool, asked once for the batch by do_backup(); a writer made alone asks, where previous is
+	given (without previous nothing is recorded and pooled is False when not given). It is kept
 	as self.pooled, for the look after each folder rename on a pool (spec §12, part 2: exchange_in(), rename()), and for exchange_in()'s
 	rename of the folder onto its own name inside staging, made before the link leaves the previous version, so a disk that refuses the name
 	refuses it there (round 0.56.2, spec §10 [Q121]: the held-name line, or, where a disk kept its part, a disk of the pool refused the name

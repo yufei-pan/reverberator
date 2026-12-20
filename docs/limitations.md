@@ -1350,22 +1350,35 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to
     a name the rules accept", gives the way out`, the version before whole either way (run in the container with a stand-in
     pool, for a name that is not UTF-8, a device name and a last dot; VM probe V-B2 ran that rename through mergerfs 2.42.0 in
-    the test VM, 2026-12-19: an NTFS disk holding the whole folder refused it and nothing moved; holding part of it, mergerfs
-    answered done and that part stayed, which the look after it finds; the daemon's run on a real pool is the VM gate's).
+    the test VM, 2026-12-19: an NTFS disk holding the whole folder refused it and nothing moved; holding a part with entries in
+    it, mergerfs answered done and that part stayed, which the look after it finds (V-B2 (ii); a part holding only a file
+    stayed too, run in the test VM, 2026-12-20); holding a bare part, an empty folder, mergerfs removed it and the rename went
+    on, so the folder lands in the version before on the disk that took the name and the attempt goes on (V-B2 (i)); the
+    daemon on a real pool, VM probe V-B6, ran in the test VM on 2026-12-20 (beb75ee): on 0.56.1 the version before lost its
+    link, on this round's code it stayed whole in 20 of 20 runs, for CON and for a., and the VM gate runs it again on the final code).
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
     before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
     create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
-    before reads without that folder, and history and restore warn of the cut (history exits 1). The way out is the NTFS disk
-    mounted without `windows_names` until an attempt commits, which puts the folder back, the version before whole again, then
-    mounted with it again, the held name then standing as above with its own way out (run on 0.56.1's code in the test VM,
+    before reads without that folder, and history and restore warn of the cut (README line 138; history exits 1: restore's
+    warning is the same check, reasoned). The way out for a name `windows_names` refuses is the NTFS disk mounted without it
+    until an attempt commits, which puts the folder back, the version before whole again (run on 0.56.1's code in the test VM,
     2026-12-19, VM probe V-B5: off a pool, the vault on ntfs3, and on a pool of an ntfs3 disk listed first and an ext4 one under
-    `category.create=ff`). On a pool, a disk that takes the name listed first, under ff, puts the folder back (the version
-    before reads whole again, and history and restore stop warning), but is no way out alone: the attempts still fail with the
-    line above, as the cut batch's own record of an entry below that folder, staged on the NTFS disk where the batch's tree
+    `category.create=ff`, the cut made by a stand-in that raised after the link's rename, which leaves the state a kill does:
+    reasoned; also run in the container with a stand-in for ntfs3 on this round's code, and on ntfs3 in the test VM by the
+    design's probe V-Q86, on 0.56's code); then mounted with it again, the held name standing as above with its own way out
+    (reasoned, not run). On a pool, as V-B5 ran it (under ff, the NTFS disk first, the option turned on over the disk holding the
+    version before and the cut batch's tree), a disk that takes the name listed first puts the folder back (the version before
+    reads whole again, and history stops warning), but is no way out alone: the attempts still fail with the line above, as the
+    cut batch's own record of an entry below that folder, staged on the NTFS disk where the batch's tree
     is, is renamed onto its place there, which needs the folder on that disk (V-B5: three more attempts failed so, a staged
     hard link's rename onto V0's p/CON/x refused with EINVAL), until the NTFS disk is mounted without the option too, after
-    which the next attempt committed. The put-back can also land on such a disk with no act, where the create policy happens
-    to pick one, and then leaves the same failure (reasoned). Why not fix: without RENAME_EXCHANGE no order of acts leaves the
+    which the next attempt committed. A put-back landing on such a disk with no act, where the create policy happens
+    to pick one, leaves the same failure there (reasoned). Where the refusing disk does not hold the cut batch's tree (a disk of
+    shorter names listed first under ff after the cut, or an NTFS disk put first for a name that is not UTF-8, the tree's entries
+    sitting on a disk that takes the name), the NTFS option does nothing for the name, which stays refused by its length or its
+    bytes whatever the option, and the way out is a disk that takes the name first in the pool's list under
+    `category.create=ff`, for one start: it puts the folder back, and the records the attempt redoes land on that disk, so the
+    attempt commits (reasoned, not run). Why not fix: without RENAME_EXCHANGE no order of acts leaves the
     version before whole at every step, a skeleton of real folders in every version would cost every backup, and going on
     would drop the folder for good. Two states stay on a pool besides, each a stop and never a silent loss (reasoned from the
     code): a second rename that fails for another cause while the disk holding the link now refuses the name, whose undo is
@@ -1374,7 +1387,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     <path> behind when it was renamed onto <path> ...`), the version before put back whole. The undo onto a name that is not
     UTF-8 on an NTFS disk was not refused (the test VM, the night of 2026-12-13 to 12-14). Chief's decision, 2026-12-15 (Q86);
     route A off a pool stopped before the folder's rename and the two routes deferred: chief's decision, 2026-12-15 (Q99 (a));
-    undo words: "run the design check of the two cut routes in this round". Route B this clause and route A on a pool stopped
+    undo words: "run the design check of the two cut routes in this round". Route B's clause, and route A on a pool stopped
     by the rename inside staging: chief's decision, 2026-12-17 (Q121 (a)).
     Every attempt whose writes meet the name fails so: under ff with the NTFS disk first, every attempt that makes a
     version, for a name at the top level, and every one whose change meets its folder, for a name below; under pfrd
@@ -2330,7 +2343,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   subtree) are stored twice until the version before is pruned; keeping an entry in the version before across the
   disks fails the attempt (`Job failed: recording <path> in <version before> failed: [Errno 18] Invalid cross-device
   link: ...`), and so does a folder rename that leaves a part behind (`a disk of the pool left part of <folder> behind
-  ...`); no committed version is wrong: the new one stays cut, with no change list, and what is left in staging, a link or a
+  ...`, or, for the first rename of a folder going into the version before, which is inside staging, `a disk of the pool
+  refused the name of <folder> when its folder was renamed onto it in staging (or is read-only): ...`); no committed version is wrong: the new one stays cut, with no change list, and what is left in staging, a link or a
   folder, is removed by the next attempt's scan; and the next attempt waits. An action policy of the pool that acts on one
   disk (`category.action` listing anything but `all`, `epall` or `erofs`), set after the job vault's wait passed, fails the attempt at
   the first folder rename it splits of those the backup's writer, its prune and its hand-over make (each looked at after it;
@@ -2849,36 +2863,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   recommended answer reads mergerfs's own branch marker at every look instead, with Q119's and Q120's clauses for what stays.
   Deferred: chief's decision, 2026-12-15 (Q103 (a)); undo words: "build the pool record for folder branches in this round".
 - **Revisit when:** the round after 0.56.1 starts, or such a pool is met.
-
-### A cut can leave the version before without a held name's folder until the name can be written
-
-- **Kind:** deferred.
-- **What the operator sees:** a name a version holds that the vault's rules now refuse (the entry "On a mergerfs pool, a name a
-  version holds that the rules now refuse is kept as it is, except its delete and its move to a name the rules accept"), on two
-  routes:
-  - Route B: on a vault with no RENAME_EXCHANGE (ntfs3) or on a mergerfs pool, a folder goes into the version before by two
-    renames, its link there moved to staging first. A kill or power cut between them, then the name refused before the next
-    start (windows_names turned on, say): each start's scan puts the link back, the vault refuses it, and every attempt fails
-    with that entry's line. The version before reads without that folder meanwhile, and history and restore warn of the cut
-    (README line 138). That entry's way out (off a pool, the vault mounted without the option for one start) puts the link back
-    and the attempt commits (run off a pool in the container with a stand-in for ntfs3, on this round's code; on ntfs3 in the
-    test VM the design's probe V-Q86 ran it on 0.56's code, and no VM test of this round's code runs it).
-  - Route A on a pool: a cut or failed attempt that left the held name's parent a real folder in the version before while the name could
-    still be written, then the name refused before the next attempt (a name of a class NTFS reserves, say, on a disk of the pool
-    mounted with windows_names). The next attempt's record renames the folder onto the name, the disk refuses that rename and its
-    undo, and the version before reads without that folder until the name can be written, as in 0.56 (reasoned from the code,
-    not run). Off a pool round 0.56.1 asks the name rule first and stops with the line, that folder not renamed (run in the
-    container with a stand-in for ntfs3, and on ntfs3 in the test VM, 2026-12-17); on a pool that question is not
-    asked, as the pool's limit would refuse a held name the disk holding it takes, and the class rule is not asked there.
-- **Why:** route B is the stop chosen for held names (Q66 (d), the user's answer of 2026-12-09), and its way out puts the folder
-  back. Route A on a pool needs the class rule where the disk a name lands on is not known before the write. Each needs a cut and
-  then the name refused before the next start: route B, a kill in the narrow window between two renames; route A, a cut or a failed
-  attempt (a power cut, a full disk, say) at any time after the unfold of the name's parent and before its batch commits, which is
-  not a narrow window: the rest of the batch, its copies included, runs in that time. The rare part is the name becoming refused
-  before the next start. The planned fix: a design check of `exchange_in()` for a cut between its two renames (route B), and of the class rule on a pool,
-  asked of each disk a name may land on (route A), then the fix it gives, in the round after 0.56.1. Deferred: chief's decision,
-  2026-12-15 (Q99 (a)); undo words: "run the design check of the two cut routes in this round".
-- **Revisit when:** either route is met.
 
 ### Off a pool, the newest version folder removed by hand makes the next version leave out what the version before reached through it
 
