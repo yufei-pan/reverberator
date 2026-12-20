@@ -8027,7 +8027,8 @@ def do_backup(backup_entries:dict,
 	# comparison, and the entries given are not used (roll_forward_entries())
 	# a vaultInfo with a cut_prune (round 0.56.2, spec section 4: a prune cut after its rename that the scan did not finish, put off by a
 	# history or restore reading the vault, of the only version kept, or whose finish's rename failed) has it finished, once, by the retention
-	# step of a later version, whatever the limits say, while another version is kept, the part the cut moved removed with it; each VaultInfo
+	# step of a later version, whatever the limits say, while another version is kept, the part the cut moved removed with it (also where that
+	# finish is put off again and a limits loop of the same step removes the version); each VaultInfo
 	# returned passes it on while it names the oldest version (carried_prune()). A batch with nothing to commit (no_differences()), or one
 	# that ends before the locks are taken, never reaches that step, so a put-off finish waits for the next batch that does; one that returns
 	# uncommitted after the step (its version folder's name taken, or the backup cut part way) has run the finish
@@ -8276,16 +8277,25 @@ def do_backup(backup_entries:dict,
 			latest_version_info = vault_info_dict[next(reversed(vault_info_dict))]
 			# why the prunes below postponed removing a version: each loop tries again, but only the first says so
 			postponed = []
+			# round 0.56.2 (spec section 4; Task 7's leftovers, ruling R-T7-1): the folder name of the version a prune cut after its rename left,
+			# which the scan did not finish (carried_prune(), VaultInfo.cut_prune), named before the retention step: whichever prune below removes
+			# that version (the carried finish, or a limits loop once that finish was put off or its rename failed), the part the cut moved goes
+			# with it (remove_cut_prunes_part()). None on a batch that carries nothing, which then looks at nothing more
+			carried = carried_prune(vaultInfo.cut_prune,vault_info_dict)
 			def remove_oldest() -> bool:
 				# prune_oldest(), vault_size and vault_inodes kept the sums of the versions' records: whether the oldest version
 				# went, the only sign of progress, as finishing a removal cut short frees nothing more, and a removal kept
 				# can change the records too, by the links it replaced first
 				nonlocal vault_size, vault_inodes
 				oldest = next(iter(vault_info_dict))
+				oldest_path = vault_info_dict[oldest].path
 				removed_size, removed_inodes = prune_oldest(vault_info_dict,job_name,postponed,pool_guard=pool_guard)
 				vault_size -= removed_size
 				vault_inodes -= removed_inodes
-				return next(iter(vault_info_dict), None) != oldest
+				removed = next(iter(vault_info_dict), None) != oldest
+				if removed and carried is not None and os.path.basename(os.path.normpath(oldest_path)) == carried:
+					remove_cut_prunes_part(oldest_path,on_pool)
+				return removed
 			def all_drop_out() -> None:
 				# a batch whose every entry would leave the version as it holds it is dropped and goes on as one with none: compared at
 				# the places it touched when it came with entries, or committing no version when no comparison follows it (a batch of
@@ -8460,13 +8470,12 @@ def do_backup(backup_entries:dict,
 			# put it off, the version was the only one kept, or the finish's rename failed, prune_tree_version()'s line) is finished here,
 			# once, whatever the limits say, while another version is kept (prune_tree_version() never prunes the last), said first as the
 			# limits' reasons are (cut_prune_line()); put off again, or its rename failing again, it stays carried in the VaultInfo this batch
-			# returns. Once the version is gone the part the cut moved goes too (remove_cut_prunes_part()), so its space, which the size limit
-			# counts freed, is given back now and not at the next scan
-			if carried_prune(vaultInfo.cut_prune,vault_info_dict) is not None and len(vault_info_dict) > 1:
-				carried_path = vault_info_dict[next(iter(vault_info_dict))].path
-				backuperTeeLogToTl(job_name,cut_prune_line(carried_path))
-				if remove_oldest():
-					remove_cut_prunes_part(carried_path,on_pool)
+			# returns, unless a limits loop below removes the version. Once the version is gone, whichever prune removed it, the part the cut
+			# moved goes too (remove_oldest(), remove_cut_prunes_part()), so its space, which the size limit counts freed, is given back now and
+			# not at the next scan
+			if carried is not None and len(vault_info_dict) > 1:
+				backuperTeeLogToTl(job_name,cut_prune_line(vault_info_dict[next(iter(vault_info_dict))].path))
+				remove_oldest()
 			if backup_limit_size:
 				while vault_size + estimated_backup_size > backup_limit_size:
 					backuperTeeLogToTl(job_name,f'Vault size {vault_size} + estimated backup size {estimated_backup_size} exceeds backup size limit {backup_limit_size}')
@@ -16662,7 +16671,8 @@ def cut_prune_line(path:str) -> str:
 def remove_cut_prunes_part(path:str, pooled:bool) -> None:
 	'''
 	The rest of a cut prune's finish made by a batch (do_backup()'s retention step, round 0.56.2, spec section 4, from Task 6's review), once
-	path, the version's folder, is gone: the part the cut moved, under each name at staging's top that staged_prune_folder() reads as path's
+	path, the version's folder, is gone, whichever of the step's prunes removed it (the carried finish, or a limits loop where that finish
+	was put off or its rename failed; from Task 7's leftovers): the part the cut moved, under each name at staging's top that staged_prune_folder() reads as path's
 	folder name, removed by remove_staged() with pooled (a name used once: on a pool behind the pool directly, as prune_version() removes its
 	own), so the space the size limit counted freed is given back then, not at the next scan (weeks on a healthy daemon). One listing of
 	staging, made only after such a finish. A listing that fails is logged (Cannot remove what is left of <path> in <staging> for now:
@@ -20415,8 +20425,9 @@ def cut_untold(path:str, why) -> str:
 def cut_prune_problem(folder:str, only:bool) -> str:
 	'''
 	The fifth rule's problem (cut_backup_problems(), round 0.56.2, spec section 4): a prune of the version whose folder is named folder was
-	cut after its rename, which the daemon's next scan or backup finishes (read_job_vault_r(), do_backup()); with only, that version is the
-	only one kept, which the daemon never prunes (prune_tree_version()), so the prune waits for a backup to make a newer one.
+	cut after its rename, which the daemon's next scan or backup finishes (read_job_vault_r(), do_backup(): a finish a history or restore put
+	off, or whose rename failed, prune_tree_version()'s line, waits for the next of them); with only, that version is the only one kept,
+	which the daemon never prunes (prune_tree_version()), so the prune waits for a backup to make a newer one.
 
 	Examples:
 		>>> cut_prune_problem('V3--2021-01-01_00-00-00_-0800', False)
@@ -20549,10 +20560,12 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	   taken for the cut one) and whose folder still stands in the job vault's listing (history's versions are listed before its output, a
 	   batch may have finished that prune since): a prune cut after its rename (prune_version()'s look found part of the folder left
 	   behind), the version short, the part the rename moved in staging, until the daemon's next scan finishes that prune
-	   (read_job_vault_r()), or, where a history or restore put it off, a backup does (do_backup()'s retention step): one line a version
-	   (cut_prune_problem()), whatever the number of such names; where versions holds that version alone, the newer ones removed by hand,
-	   which the daemon never prunes (prune_tree_version()), the line says the prune waits for a backup to make a newer one. Its look is
-	   staging's one listing, made where no folder stands with no list too, so its lines come first, before that early return.
+	   (read_job_vault_r()), or, where a history or restore put it off or its rename failed (prune_tree_version()'s line), a scan or a
+	   backup after it does (do_backup()'s retention step): one line a version (cut_prune_problem()), whatever the number of such names;
+	   where it is the only version folder with its change list in the job vault's listing (that listing's, not versions': a version a
+	   backup committed since history listed them is in it; Task 7's leftovers), the newer ones removed by hand, which the daemon never
+	   prunes (prune_tree_version()), the line says the prune waits for a backup to make a newer one. Its look is staging's one listing,
+	   made where no folder stands with no list too, so its lines come first, before that early return.
 	Each problem is found whatever the others are: an entry that cannot be read, or a staging folder that cannot be listed, does not end the
 	look. What is listed: the job vault once here, again by handed_over_to() for each skeleton and by walk_version() for each link of rule
 	(2); staging once, whatever stands; each private folder of the write's mark once, with one lstat a list in it of a folder with no change
@@ -20576,8 +20589,11 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	# folder still stands in the listing made here, after the output (history's versions are taken before it, and a batch may have finished
 	# that prune since); one line a version, whatever the number of names holding it
 	kept_folders = {version.name for version in versions} & set(listed)
-	fifth = [cut_prune_problem(folder, len(versions) == 1) for folder in
-		sorted({staged_prune_folder(name) for name in staged} & kept_folders, key=lambda folder: (vault_version_number(folder), folder))]
+	cut_prunes = sorted({staged_prune_folder(name) for name in staged} & kept_folders, key=lambda folder: (vault_version_number(folder), folder))
+	# "the only version kept" is the listing's word too (Task 7's leftovers, ruling R-T7-3): the version folders with their change list in it,
+	# so a version a backup committed since history listed its versions counts; looked at only beside a cut prune
+	only = bool(cut_prunes) and len({name for name in listed if is_version_folder_name(name)} - unlisted) == 1
+	fifth = [cut_prune_problem(folder, only) for folder in cut_prunes]
 	if not unlisted:
 		return fifth + unlooked
 	for name in staged:
@@ -20781,6 +20797,33 @@ def restore_candidates(job_vault:str, versions:list, monitor_path:str, rel:str, 
 	else:
 		rows = file_history(job_vault, versions, monitor_path, rel, reading)
 	return [row for row in rows if row.event not in ('delete', 'moved_away')]
+
+def pick_refused(versions:list, holds, version:int = None, at:str = None) -> bool:
+	'''
+	Whether choose_version() refuses the version asked for from versions (oldest first): number version not kept, or kept and not holding
+	the path (holds(KeptVersion), as choose_version()'s), or no kept version holding it from the time at or before. A cut the daemon's next
+	scan or backup finishes can be why (a version whose list is not placed yet, a prune cut after its rename that moved the path out), so
+	restore_command() warns of one first (round 0.56.2; Task 7's leftovers for the last two). False where both or neither are given, and
+	for a time that does not parse: choose_version() refuses those for what they are, after the target is looked at.
+
+	Examples:
+		>>> kept = [KeptVersion(number, f'/v/V{number}', f'V{number}', 1000.0 * number, 0, 0, None) for number in (1, 2)]
+		>>> holds = lambda kept_version: kept_version.number == 2
+		>>> [pick_refused(kept, holds, number) for number in (0, 1, 2)], pick_refused(kept, holds), pick_refused(kept, holds, 2, 'x')
+		([True, True, False], False, False)
+		>>> [pick_refused(kept, holds, at=at) for at in ('1970-01-01_00-16-40_+0000', '1970-01-01_00-33-20_+0000', 'not a time')]
+		[True, False, False]
+	'''
+	if version is not None and at is None:
+		chosen = next((kept for kept in versions if kept.number == version), None)
+		return chosen is None or not holds(chosen)
+	if at is not None and version is None:
+		try:
+			limit = parse_at_time(at)
+		except CommandError:
+			return False
+		return not any(kept.timestamp <= limit and holds(kept) for kept in reversed(versions))
+	return False
 
 def choose_version(candidates:list, versions:list, holds, version:int = None, at:str = None, stdin = None, stderr = None) -> KeptVersion:
 	'''
@@ -22959,11 +23002,13 @@ def restore_command(args) -> int:
 	SQLite's path limit, where no commit is cut) cannot be read (cut_backup_warning(), warned once, under the restore lock, before the
 	restore's report, and held as a pool's problem is); EXIT_USAGE when it cannot start, a path no version shows among it (never backed
 	up), which is said after that warning, as the cut can be why, and after the wait for a running backup, whose versions it lists again: a
-	path that backup made shows, and is restored; likewise a version asked for with --version that is not kept ("V3 is not kept"), said
-	(by choose_version(), so after a refusal of the target, which is looked at first) after the same warning and wait, which come before
-	the target is looked at, from the versions listed again there: a version that backup committed is kept, and restored (round 0.56.2, fix
-	round 1: a cut version's number is not kept until the scan places it; Task 4's leftovers: the list taken again, and the warning before
-	the target).
+	path that backup made shows, and is restored; likewise a version asked for with --version that is not kept ("V3 is not kept"), or that
+	is kept and does not hold the path ("V0 does not hold that path; ..."), or a time --at gives that no kept version holding the path is
+	from or before (pick_refused()), said (by choose_version(), so after a refusal of the target, which is looked at first) after the same
+	warning and wait, which come before the target is looked at, from the versions listed again there: a version that backup committed is
+	kept, and restored (round 0.56.2, fix round 1: a cut version's number is not kept until the scan places it; Task 4's leftovers: the
+	list taken again, and the warning before the target; Task 7's leftovers: a version that does not hold the path, and --at, as a prune
+	cut after its rename moves the path out of a kept version).
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()
@@ -23004,21 +23049,23 @@ def restore_command(args) -> int:
 						cut_backup_warning(job_vault, versions)
 				if kind is None:
 					raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
-			if args.version is not None and args.at is None and all(kept.number != args.version for kept in versions):
-				# a version asked for that is not kept (choose_version() says so below): a cut the daemon's next scan finishes can be why (a
-				# commit's version whose list is not in place, or a whole list that waits in a private folder), so it is warned of first, under
-				# the restore lock, as for a path no version shows, before the target is looked at (waiting for a batch running); the list taken
-				# again there is the one the version is picked from, so a version the batch it waited for committed is kept, and restored.
-				# --at needs none here: the cut version is newer than every kept one, so a time no kept version holding the path is at or before
-				# is no sign of it, and a time after it is served by an older version, the cut warned of in the restore's own course below
+			holds = lambda version: read_walked(job_vault, version.number, rel, reading).kind != 'missing'
+			if pick_refused(versions, holds, args.version, args.at):
+				# a version asked for that choose_version() refuses below (pick_refused()): not kept, or not holding the path, or none holding it
+				# at or before the time --at gives. A cut the daemon's next scan or backup finishes can be why: a commit's version whose list is
+				# not in place, or a whole list that waits in a private folder (not kept yet), or a prune cut after its rename, which moved the
+				# path out of the version asked for to the staging folder (Task 7's leftovers, ruling R-T7-2: --version of a kept version and
+				# --at too). So it is warned of first, under the restore lock, as for a path no version shows, before the target is looked at
+				# (waiting for a batch running); the list taken again there is the one the version is picked from, so a version the batch it
+				# waited for committed is kept, and restored. Read there with no job, as read_walked() asks of a reader holding the restore lock
 				with command_restore_locks(rule.job_name, args.state_dir):
 					versions = list_versions(job_vault)
-					if all(kept.number != args.version for kept in versions):
+					locked = reading._replace(job=None)
+					if pick_refused(versions, lambda version: read_walked(job_vault, version.number, rel, locked).kind != 'missing', args.version, args.at):
 						cut_backup_warning(job_vault, versions)
 			# refused before a version is picked, and again once one is, as picking can take a while
 			target = restore_target(rules, dest, rel, rule.mon_path, args.dest)
 			first = check_target(target, rule.job_name, rel, args.in_place, accept=args.accept)
-			holds = lambda version: read_walked(job_vault, version.number, rel, reading).kind != 'missing'
 			# only the picker shows them, and for a whole job they come from every change list
 			picking = args.version is None and args.at is None and sys.stdin is not None and sys.stdin.isatty()
 			candidates = restore_candidates(job_vault, versions, rule.mon_path, rel, kind, reading) if picking else []

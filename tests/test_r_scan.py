@@ -940,7 +940,7 @@ def finishing_line(job, name):
 
 
 def test_a_prune_cut_after_its_rename_is_finished_by_the_next_scan_whatever_the_limits(r_job, root_records, fake_pool, monkeypatch):
-	# FAILS: 0.56.1 (and this task's parent) removes the staged name at the next scan as any leftover, and V0 stays listed, short (the first
+	# FAILS: 0.56.1 (and bbb48ff, Task 6's parent) removes the staged name at the next scan as any leftover, and V0 stays listed, short (the first
 	# failure is the assert on the versions listed, [0, 1, 2]), until a batch's limits call for a prune, which Keep N raised never does. Spec
 	# 4 step 2: the cut of a_prune_cut_after_its_rename(); then, the disks' renames carried as a rename that keeps no path makes them
 	# (recording_renames()'s 'disks'), the next scan (get_vault_info(), which takes no limits: the prune was decided) finishes the prune: the
@@ -960,7 +960,7 @@ def test_a_prune_cut_after_its_rename_is_finished_by_the_next_scan_whatever_the_
 
 
 def test_a_cut_prunes_finish_put_off_by_the_history_lock_is_carried_to_the_batches(r_job, root_records, fake_pool, monkeypatch):
-	# FAILS: 0.56.1 (and this task's parent) removes the staged name at the next scan as any leftover, with no line (the first failure is the
+	# FAILS: 0.56.1 (and bbb48ff, Task 6's parent) removes the staged name at the next scan as any leftover, with no line (the first failure is the
 	# assert on staging's listing, [] against the staged name), and V0 stays short. Spec 4 step 2: the cut of a_prune_cut_after_its_rename(),
 	# the disks' renames then carried (recording_renames()'s 'disks'). The history lock held shared, as a history or restore command holds it
 	# (held_history_lock()): the next scan keeps the name in staging and V0 listed, logs the batch's own 'Postponing removal of the oldest
@@ -1009,7 +1009,7 @@ def test_a_cut_prunes_finish_put_off_by_the_history_lock_is_carried_to_the_batch
 
 
 def test_a_cut_prune_of_the_only_version_kept_is_finished_by_the_batch_after_the_one_that_makes_a_newer(r_job, root_records, fake_pool, monkeypatch):
-	# FAILS: 0.56.1 (and this task's parent) removes the staged name at the next scan as any leftover (the first failure is the assert on
+	# FAILS: 0.56.1 (and bbb48ff, Task 6's parent) removes the staged name at the next scan as any leftover (the first failure is the assert on
 	# staging's listing, [] against the staged name), and V0 stays short. Spec 4 step 2, the only version: the cut of
 	# a_prune_cut_after_its_rename(), the disks' renames then carried (recording_renames()'s 'disks'); V1 and V2 removed by hand, folders and
 	# lists (a person's act; V0 holds its own copies, no link into them), and the vault database's record of V2 forgotten
@@ -1062,6 +1062,121 @@ def test_a_cut_prune_of_the_only_version_kept_is_finished_by_the_batch_after_the
 	assert check_vault(vault, expected, set()) == []
 
 
+def test_a_carried_prune_a_limits_loop_finishes_removes_the_part_the_cut_moved(r_job, root_records, fake_pool, monkeypatch):
+	# FAILS: e09f4d0 (Task 7's last commit, 608c052's code) removes the part the cut moved only where the carried step's own prune removed the
+	# version: a limits loop of the same batch that removes it leaves the part in staging until the next scan, its space counted freed (the
+	# first failure is the assert on staging's listing after the batch, the staged name against []). Task 7's leftovers, V1 (ruling R-T7-1):
+	# the cut of a_prune_cut_after_its_rename(), the disks' renames then carried (recording_renames()'s 'disks'); the history lock held at the
+	# next scan (held_history_lock()), which puts the finish off and carries V0's folder name (VaultInfo.cut_prune); the lock let go, the
+	# daemon's next batch given that VaultInfo under Keep N Versions 3 (a changed monitored file, so it commits), whose first prune, the
+	# carried step's, is made with the history lock held again (a stand-in of rv.prune_oldest, wrapping the function current here, holds it
+	# around its first call alone: asserted reached twice, the batch's own Postponing line once), so the finish is put off again, and the Keep
+	# N loop's prune removes V0: the batch removes the part the cut moved, staging then empty through the pool and on each disk, nothing
+	# carried, the next scan finding nothing more, every version kept reading right
+	branches, expected, name, staged = a_prune_cut_after_its_rename(r_job, fake_pool, monkeypatch)
+	recording_renames(monkeypatch, r_job.vault, branches, through='disks')
+	staging = rv.staging_path(r_job.job_vault)
+	lines = logged_lines(monkeypatch)
+	postponing = 'Postponing removal of the oldest version: history or a restore is reading the vault'
+	finishing = finishing_line(r_job, name)
+	fd = held_history_lock(r_job)
+	try:
+		info = rv.get_vault_info(r_job.job_vault)
+	finally:
+		os.close(fd)
+	assert list(info.vault_info_dict) == [0, 1, 2] and info.cut_prune == name and os.listdir(staging) == [staged]
+	assert lines.count(finishing) == 1 and lines.count(postponing) == 1, lines
+	calls, real = [], rv.prune_oldest
+	def prune_oldest(vault_info_dict, *args, **kwargs):
+		calls.append(list(vault_info_dict))
+		if len(calls) > 1:
+			return real(vault_info_dict, *args, **kwargs)
+		held = held_history_lock(r_job)
+		try:
+			return real(vault_info_dict, *args, **kwargs)
+		finally:
+			os.close(held)
+	monkeypatch.setattr(rv, 'prune_oldest', prune_oldest)
+	put_text(r_job.monitor, 'c.txt', 'c3')
+	expected[3] = snapshot_tree(r_job.monitor)
+	info, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault, vaultInfo=info,
+		matched_since=time.time_ns(), **{**OPTIONS, 'keep_n_versions': 3})
+	manifest.close()
+	assert committed is True and list(info.vault_info_dict) == [1, 2, 3] and info.cut_prune is None
+	assert calls == [[0, 1, 2], [0, 1, 2]] and lines.count(postponing) == 2 and lines.count(finishing) == 2
+	assert os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
+	assert not any(entry.startswith(name) for entry in os.listdir(r_job.job_vault))
+	info = rv.get_vault_info(r_job.job_vault)
+	assert list(info.vault_info_dict) == [1, 2, 3] and info.cut_prune is None
+	assert os.listdir(staging) == [] and left_on_the_disks(r_job, branches, name) == []
+	del expected[0]
+	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
+CUT_V0 = 'V0--2021-01-01_00-00-00_-0800'
+
+
+def staged_vault(tmp_path, *names):
+	'''A job vault under tmp_path whose staging folder holds each of names, a folder holding a file: (the job vault, its staging folder).'''
+	job_vault = tmp_path / 'vault' / 'job'
+	staging = job_vault / rv.STAGING_NAME
+	staging.mkdir(parents=True)
+	for name in names:
+		(staging / name).mkdir()
+		(staging / name / 'x').write_text('x')
+	return str(job_vault), str(staging)
+
+
+def test_the_batchs_removal_of_a_cut_prunes_part_takes_only_its_versions_names(tmp_path, monkeypatch):
+	# pin: Task 7's leftovers, V4 (its review's probe of the builder's calls 2 and 3), as on 608c052. remove_cut_prunes_part() of V0's folder:
+	# at staging's top, the name a prune of V0 staged goes; one of another version and a bare uuid stay; nothing is logged
+	ours, other, bare = '0' * 32 + '-' + CUT_V0, '1' * 32 + '-V1--2021-01-01_00-00-00_-0800', '2' * 32
+	job_vault, staging = staged_vault(tmp_path, ours, other, bare)
+	lines = logged_lines(monkeypatch)
+	rv.remove_cut_prunes_part(os.path.join(job_vault, CUT_V0), False)
+	assert sorted(os.listdir(staging)) == sorted([other, bare]) and lines == []
+
+
+def test_the_batchs_removal_of_a_cut_prunes_part_that_fails_is_logged_and_left(tmp_path, monkeypatch):
+	# pin: Task 7's leftovers, V4, as on 608c052. remove_staged() stood in to fail ('rm: boom', with the pool's flag as given): one line in
+	# the prune's own form (Cannot remove <staged>, what is left of <V0's folder>, for now: <cause>), the name kept for the next scan, no raise
+	ours = '0' * 32 + '-' + CUT_V0
+	job_vault, staging = staged_vault(tmp_path, ours)
+	lines = logged_lines(monkeypatch)
+	monkeypatch.setattr(rv, 'remove_staged', lambda path, pooled=True: 'rm: boom')
+	rv.remove_cut_prunes_part(os.path.join(job_vault, CUT_V0), True)
+	assert lines == [f'Cannot remove {os.path.join(staging, ours)}, what is left of {os.path.join(job_vault, CUT_V0)}, for now: rm: boom']
+	assert os.listdir(staging) == [ours]
+
+
+def test_the_batchs_listing_of_staging_that_fails_is_logged(tmp_path, monkeypatch):
+	# pin: Task 7's leftovers, V4, as on 608c052. An os.listdir stand-in (wrapping the function current here) answering EIO for staging alone
+	# (asserted reached): one line, Cannot remove what is left of <V0's folder> in <staging> for now: <error>, the name kept, no raise
+	ours = '0' * 32 + '-' + CUT_V0
+	job_vault, staging = staged_vault(tmp_path, ours)
+	lines = logged_lines(monkeypatch)
+	reached, real = [], os.listdir
+	def listdir(path='.'):
+		if os.fspath(path) == staging:
+			reached.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path)
+	monkeypatch.setattr(os, 'listdir', listdir)
+	rv.remove_cut_prunes_part(os.path.join(job_vault, CUT_V0), False)
+	monkeypatch.setattr(os, 'listdir', real)
+	assert reached and len(lines) == 1 and lines[0].startswith(f'Cannot remove what is left of {os.path.join(job_vault, CUT_V0)} in {staging} for now: ')
+	assert os.listdir(staging) == [ours]
+
+
+def test_the_batchs_removal_of_a_cut_prunes_part_with_no_staging_says_nothing(tmp_path, monkeypatch):
+	# pin: Task 7's leftovers, V4, as on 608c052. No staging folder holds nothing: no line, no raise
+	job_vault = tmp_path / 'vault' / 'job'
+	job_vault.mkdir(parents=True)
+	lines = logged_lines(monkeypatch)
+	rv.remove_cut_prunes_part(os.path.join(str(job_vault), CUT_V0), False)
+	assert lines == []
+
+
 def counted_prunes(monkeypatch):
 	'''Each call of rv.prune_oldest, wrapping the function current here, appended to a list (its first argument's keys), which is returned.'''
 	calls = []
@@ -1074,7 +1189,7 @@ def counted_prunes(monkeypatch):
 
 
 def test_a_started_over_vaults_new_version_beside_an_old_staged_prune_name_is_kept(r_job, root_records, monkeypatch):
-	# pin: 0.56.1 (and this task's parent) removes the name too, as any leftover. Spec 4 step 1: the staged name is keyed by the version
+	# pin: 0.56.1 (and bbb48ff, Task 6's parent) removes the name too, as any leftover. Spec 4 step 1: the staged name is keyed by the version
 	# folder's whole name, so a vault started over by hand, whose numbers begin again, never has its new V<k> taken for the cut one. V0 to V2
 	# backed up (three_versions()), then a batch under Keep N Versions 3 prunes V0 and makes V3, so V1 is the oldest (a counter of
 	# rv.prune_oldest, counted_prunes(), reached there once); a staged prune's name of an older vault's V1, '<32 hex>-V1--<another
@@ -1100,7 +1215,7 @@ def test_a_started_over_vaults_new_version_beside_an_old_staged_prune_name_is_ke
 
 @pytest.mark.parametrize('where', ['off_a_pool', 'pool'])
 def test_a_staged_prune_name_whose_version_is_gone_is_a_leftover(r_job, root_records, fake_pool, monkeypatch, where):  # Review Focus 5
-	# pin: 0.56.1 (and this task's parent) leaves its bare name and removes it alike. The plan's Review Focus 5: a prune whose removal of the
+	# pin: 0.56.1 (and bbb48ff, Task 6's parent) leaves its bare name and removes it alike. The plan's Review Focus 5: a prune whose removal of the
 	# staged folder fails part way (rm's EACCES or EIO on a folder below) leaves the staged name while the version is gone, which is no cut
 	# prune: no finish is tried, and the next scan removes the name as a leftover. V0 to V2 backed up (three_versions()); [pool] then the
 	# stand-in pool of disks a and b at the job's vault ([off_a_pool]: none, asserted); a batch of a changed b.txt under Keep N Versions 3
@@ -4066,7 +4181,7 @@ def test_a_started_over_pool_links_removal_is_followed_by_the_pools_forget(r_job
 	# empty file opened once; [removed] a link on each disk's place: the scan removes both, its WARNING logged once, one forget written, to
 	# the pool's control file; [failed_on_one_disk] the first disk's removal an os.remove stand-in raising EROFS (asserted reached): the scan
 	# raises VaultScanError after its WARNING, its text 'cannot remove <that disk's link>: Read-only file system' (from Task 6's leftovers, as
-	# spec 3's Tests have it), the second disk's link is gone, and one forget is written all the same (what the other disk's
+	# spec 3's fix words it), the second disk's link is gone, and one forget is written all the same (what the other disk's
 	# removal changed behind the pool is to be dropped); [no_link_to_remove] no link on either disk: no removal, no WARNING (no line opening
 	# 'Removing <job vault>/current_version'), no forget
 	from tests.test_pool_writer import forgets_written

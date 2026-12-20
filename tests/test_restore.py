@@ -1388,9 +1388,10 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 	assert (code, err) == (0, '')
 	read_once()
 	assert tree(os.path.join(out, 'proj')) == {'a.txt': 'a'}
-	# the check read the job vault's listing and, from round 0.56.2 (the fifth rule), staging's top, and nothing else, for each command: no
-	# read of the database (a folder here)
-	assert checked(checks) and set(checked(checks)) == set(no_folder_with_no_list_reads(job))
+	# the check read the job vault's listing and, from round 0.56.2 (the fifth rule), staging's top, and nothing else, once each for each of
+	# the six commands (counted, from Task 7's leftovers: a second listing by one command, or one that skips it, fails): no read of the
+	# database (a folder here)
+	assert checked(checks) == no_folder_with_no_list_reads(job) * 6
 
 
 def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, capsys, monkeypatch):

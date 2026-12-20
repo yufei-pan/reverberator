@@ -1765,7 +1765,8 @@ def reads_counted(monkeypatch):
 	order, what being 'listdir', 'scandir' or 'connect': the stand-ins wrap the functions current here. 0.56, which has no such function,
 	reads nothing in it. Round 0.56.1's check reads the job vault's listing first and, where no version folder stands with no change list,
 	nothing else; from round 0.56.2 (spec section 4, the fifth rule) it lists staging's top right after it, there too, for a prune cut after
-	its rename, and nothing more (no_folder_with_no_list_reads()): checked() gives what it read.
+	its rename and for a staging folder that cannot be listed (said whatever stands), and nothing more (no_folder_with_no_list_reads()):
+	checked() gives what it read.
 	'''
 	reads = []
 	def inside_the_check():
@@ -1794,7 +1795,8 @@ def checked(reads):
 def no_folder_with_no_list_reads(job):
 	'''
 	What the check reads where no version folder stands with no change list, as checked() gives it: the job vault's listing, then, from
-	round 0.56.2 (spec section 4, the fifth rule), staging's (counted whether it answers or not); 0.56.1 read the job vault's alone.
+	round 0.56.2 (spec section 4), staging's, for the fifth rule and for a staging folder that cannot be listed, said whatever stands
+	(counted whether it answers or not); 0.56.1 read the job vault's alone.
 	'''
 	return [('listdir', os.path.abspath(job.job_vault)), ('listdir', os.path.abspath(rv.staging_path(job.job_vault)))]
 
@@ -2397,3 +2399,98 @@ def test_a_started_overs_new_version_beside_an_old_staged_prune_name_gives_no_wa
 	assert (code, err) == (0, '')
 	with open(restored / 'b.txt', encoding='utf-8') as f:
 		assert f.read() == 'b.txt'
+
+
+# ---- Task 7's leftovers (round 0.56.2): a restore of a version a cut prune moved the path out of warns first; the fifth rule's form is
+# chosen from the check's own listing; its lines come first beside a version folder with no change list too
+
+def test_a_restore_of_a_version_a_cut_prune_moved_the_path_out_of_warns_before_its_refusal(job, tmp_path, capsys, fake_pool, monkeypatch, root_records):
+	# FAILS: e09f4d0 (608c052's code) refuses with no warning, exit 2 (the first failure is the assert on stderr: the refusal alone). Task 7's
+	# leftovers, V2 (ruling R-T7-2; its review's probe, M1): the cut of tests/test_r_scan.py's a_prune_cut_after_its_rename() (V0's a.txt
+	# moved into staging, its D kept), the disks' renames then carried (recording_renames()'s 'disks'); a restore of a.txt with --version 0:
+	# the fifth rule's warning first, then the refusal in its own text and exit code, 2, nothing restored
+	branches, expected, name, staged = a_prune_cut_after_its_rename(job, fake_pool, monkeypatch)
+	recording_renames(monkeypatch, job.vault, branches, through='disks')
+	write_rule(job)
+	code, err, folder = restore_file(tmp_path, capsys, f'{job.monitor}/a.txt', 0, 'out')
+	assert (code, err) == (rv.EXIT_USAGE, cut_warning(job, cut_prune(0)) + 'V0 does not hold that path; the kept versions holding it are V1-V2\n'), (code, err)
+	assert os.listdir(folder) == []
+
+
+def test_a_restore_at_a_time_only_a_version_a_cut_prune_moved_the_path_out_of_is_from_warns_before_its_refusal(job, tmp_path, capsys):
+	# FAILS: e09f4d0 (608c052's code) refuses with no warning, exit 2 (the first failure is the assert on stderr: the refusal alone). Task 7's
+	# leftovers, V2 (ruling R-T7-2), its --at half: V0 to V2 a day apart, each holding its own a.txt and b.txt (write_committed_version()),
+	# then the state a prune of V0 cut after its rename leaves, made by hand: V0's a.txt moved into staging under a name holding V0's folder
+	# name (as a rename the pool's disks split moves it), its b.txt kept. On the stand-in pool's state the versions share a second, so no time
+	# names V0 alone: hence this one. A restore of a.txt with --at V0's time, which no kept version holding a.txt is from or before: the
+	# fifth rule's warning first, then the refusal in its own text and exit code, 2, nothing restored
+	v0 = write_committed_version(job, 0, {'a.txt': 'a0', 'b.txt': 'b0'}, timestamp=T0, current=False)
+	write_committed_version(job, 1, {'a.txt': 'a1', 'b.txt': 'b1'}, timestamp=T1, current=False)
+	write_committed_version(job, 2, {'a.txt': 'a2', 'b.txt': 'b2'}, timestamp=T2)
+	staged = os.path.join(rv.staging_path(job.job_vault), '0123456789abcdef' * 2 + '-' + os.path.basename(v0))
+	os.makedirs(staged)
+	os.rename(os.path.join(v0, 'a.txt'), os.path.join(staged, 'a.txt'))
+	write_rule(job)
+	folder = tmp_path / 'out'
+	folder.mkdir()
+	capsys.readouterr()
+	code = rv.run_command(['restore', f'{job.monitor}/a.txt', str(folder), '--at', T0, '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', state_dir(tmp_path)])
+	err = capsys.readouterr().err
+	assert (code, err) == (rv.EXIT_USAGE, cut_warning(job, cut_prune(0)) + f'No kept version holding that path is from {T0} or before; the kept versions holding it are V1-V2\n'), (code, err)
+	assert os.listdir(folder) == []
+
+
+def test_a_restore_of_a_path_no_version_shows_beside_a_cut_prune_warns_then_says_never_backed_up(job, tmp_path, capsys, fake_pool, monkeypatch, root_records):
+	# pin: Task 7's leftovers, V2 (B-readme 1's case, which README's line on mergerfs pools gives as run), as on 608c052: the cut of
+	# a_prune_cut_after_its_rename(), the disks' renames then carried; a restore of a path no version shows (nothing.txt): the fifth rule's
+	# warning, then '<path> was never backed up', exit 2, nothing restored
+	branches, expected, name, staged = a_prune_cut_after_its_rename(job, fake_pool, monkeypatch)
+	recording_renames(monkeypatch, job.vault, branches, through='disks')
+	write_rule(job)
+	folder = tmp_path / 'out'
+	folder.mkdir()
+	capsys.readouterr()
+	code = rv.run_command(['restore', f'{job.monitor}/nothing.txt', str(folder), '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', state_dir(tmp_path)])
+	err = capsys.readouterr().err
+	assert (code, err) == (rv.EXIT_USAGE, cut_warning(job, cut_prune(0)) + f'{job.monitor}/nothing.txt was never backed up\n'), (code, err)
+	assert os.listdir(folder) == []
+
+
+def test_the_fifth_rules_only_version_form_is_told_by_the_checks_own_listing(job, tmp_path, capsys, monkeypatch, root_records):
+	# FAILS: e09f4d0 (608c052's code) chooses the form by history's own list, taken before its output, so a backup that commits V1 between
+	# that list and the check's listing makes the warning say V0 is the only version kept (the first failure is the assert on stderr: the
+	# second form). Task 7's leftovers, V3 (ruling R-T7-3): V0 alone backed up, a name holding V0's folder name planted at staging's top
+	# (plant_staged_prune_names()), as a cut prune of the only version leaves it; a stand-in of rv.cut_backup_problems (wrapping the function
+	# current here; asserted reached once) has a batch commit V1 (a.txt changed; its scan keeps the name, as the daemon never prunes the only
+	# version) right before the check lists the job vault: history of b.txt, which V0 holds, lists V0 and warns with the fifth rule's first
+	# form, as the listing shows V1 too, exit 1
+	seed_monitor(job, {'a.txt': 'a0', 'b.txt': 'b0'})
+	run_backup(job)
+	plant_staged_prune_names(job, os.path.basename(folder_of(job, 0)), '0123456789abcdef' * 2)
+	write_rule(job)
+	reached, real = [], rv.cut_backup_problems
+	def problems(job_vault, listed_versions):
+		if not reached:
+			reached.append([kept.number for kept in listed_versions])
+			write(job, 'a.txt', 'a1')
+			backup(job, ('a.txt', 'modify'))
+		return real(job_vault, listed_versions)
+	monkeypatch.setattr(rv, 'cut_backup_problems', problems)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert reached == [[0]] and [kept.number for kept in versions(job)] == [0, 1]
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, cut_prune(0))), (code, out, err)
+	assert out.split('\n')[1].startswith('V0 ')
+
+
+def test_the_fifth_rules_line_comes_first_beside_a_version_folder_with_no_change_list(job, tmp_path, capsys, monkeypatch, root_records):
+	# pin: Task 7's leftovers, V6, as on 608c052: the order cut_backup_problems()'s docstring gives, on the path where a version folder stands
+	# with no change list. cut_shape() (V0, V1), a commit of V2 cut before its change list was placed (a_commit_cut_before_its_placement():
+	# rule (3)'s state), then a name holding V0's folder name planted at staging's top (plant_staged_prune_names(); after the batch, whose
+	# scan would finish that prune): history of b.txt warns with the fifth rule's line first, then rule (3)'s, exit 1
+	cut_shape(job)
+	write(job, 'a.txt', 'a2')
+	a_commit_cut_before_its_placement(job, monkeypatch, ('a.txt', 'modify'))
+	plant_staged_prune_names(job, versions(job)[0].name, '0123456789abcdef' * 2)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, cut_prune(0), committed_unplaced(2))), (code, out, err)
+	assert out.split('\n')[1].startswith('V1 ')
