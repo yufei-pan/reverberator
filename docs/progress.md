@@ -61,22 +61,25 @@ by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, f
 `specs/2026-12-17-r0562-design.md`, plan `plans/2026-12-17-r0562.md` (Tasks 1 to 20, with 1b and 3b), its ledger the git-ignored
 `.superpowers/sdd/2026-12-17-r0562/progress.md` there, its record `docs/progress/r0562.md`; the user's answers Q113 (a) and Q114 (a),
 "Finish, never undo (Recommended)" (2026-12-17), and chief's decisions on Q115, Q117 to Q121 and Q123 (Q122 Not an issue; all Closed) behind it. Where it stands
-(2026-12-19, 23:38 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
+(2026-12-20, 01:18 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
 what the refusal tells the person to do, a design check (the agent rules' step back, `.superpowers/design-checks/t1b-wayout-report.md`)
 redesigned that part, built in round 3 and re-reviewed (the design holds). Task 14b (spec §7, without its Q126 device part) built out of
 the plan's order while Task 1b waited, reviewed and fixed (267bcdc, 6f77c51; DONE but its device part). Task 3 (the companion) built (cc502e9, 89c2371), reviewed
 (approved); one combined fix round of Tasks 3 and 14b (6648628, 6d8f7ef), re-reviewed: approved; Task 3 DONE. Task 4 (spec §2: history and restore warn of a whole list that waits; the refusals name the private folders to keep, and move them
 first) DONE (4e40d92, 0c5003c, 8f27ada, d541b84; one fix round). Task 5 (spec §3: on a pool a vault started over by hand loses
 current_version on each listed disk, after every refusal of the scan) DONE (23525d9 with Task 4's leftovers, 13c37c0, b9393ff, a3b472e;
-one fix round, re-review approved). Task 6 (spec §4, a prune cut after its rename finished by the next scan) building, its first commit
-Task 5's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
+one fix round, re-review approved). Task 6 (spec §4, the daemon's part: a prune cut after its rename finished by the next scan, or carried to a backup)
+DONE (bbb48ff with Task 5's leftovers, d567ab8; review approved; its way back to 0.56.1 run in the container: 0.56.1 reads what it
+leaves). Task 7 (spec §4's fifth rule: history and restore warn of such a cut) DONE (585bce5 with Task 6's leftovers, a line before each
+finish and the moved part removed by a backup's finish; 608c052; review approved). Task 8 (spec §11, the writing lock) next, its first
+commit Task 7's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
 on a real pool: the gate held, V4 exact in every run) run in the test VM (the record). For chief to see, the main session's calls: Task
 14b's reorder; R-W1 (the layout check's Q79 (a) text names a private folder's list) and that text's clause order (the file that is no
 database first); R7-4 (every attribute name a filesystem takes copied; a driver's names left out only where compared, recorded or
 removed); the approved Q96 entry's two ntfs3 clauses removed and its touch clause; Q117 (i)'s condition read as held (V-S1-b showed the
 mix the clause names, under one condition of the pool's order, nothing beyond it); Q114's clause says "with no line" where the run shows
-the placement's WARNING (which does not say the tree was half-reverted). Q124 to Q127 below with chief. Next: Task 6's review, then
-Tasks 7 to 13 and 15 to 20 in the plan's order (Task 14b's device part on Q126's answer). The row's history
+the placement's WARNING (which does not say the tree was half-reverted). Q124 to Q127 below with chief. Next: Task 8, then
+Tasks 9 to 13 and 15 to 20 in the plan's order (Task 14b's device part on Q126's answer). The row's history
 (rounds 0.55.6 to 0.56.1, and this round to 2026-12-19), word for word: `docs/progress/p1.md`; each round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
