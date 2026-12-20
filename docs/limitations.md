@@ -2901,9 +2901,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   command's pool warning names it (`vault_pool_warning()`, which reads that record): the move goes on after it, a folder's version is
   then held private (the vault may be incomplete) and the restore exits 1, as README line 138 says, and a single entry other than a
   folder is placed and exits 1; elsewhere (the job vault off that pool, a kernel before 6.8, or a disk the record never held) no line
-  about that disk is printed, and the restore writes the version and exits 0, unless the vault's own pool has another problem, which
-  still warns and exits 1 (`vault_pool_warning()`: a disk of it missing, failed or read-only holding part of the vault, or an fstab,
-  branch modes, branch list, record or mount table that cannot be read).
+  about that disk is printed, and that disk changes nothing in the exit: what else refuses the restore or makes it exit 1 is as README
+  lines 134 and 138 say (the target's own pool refusing before the move, nothing moved; the vault's pool warning, under which a folder's
+  version is held; a backup cut part way, off a pool too).
 - **Why:** passing the command's read-only copy of the record into the look is more than plumbing: that copy gives a read-only
   disk's reason in the command's voice, which speaks of a backup a split leaves short, wrong in a restore's refusal; a record file
   the restoring user cannot read is already a problem of the pool where the job vault is on it (`vault_pool_warning()` loads the

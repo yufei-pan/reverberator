@@ -3239,7 +3239,7 @@ def waited(job, reason):
 	'''
 	A backup of job (run_backup(), do_backup() as the daemon calls it) refused with PoolNotReady, its reason reason: its guard's first look,
 	at the layout check, before any version is written (the daemon's wait for the vault, on the same look, holds the batch before that). That
-	holds for a vault with no layout yet (V-A4's first backup): the layout check asks the guard of a vault whose database records no 'r' alone,
+	holds for a vault with no layout yet (V-A4's first backup): the layout check asks the guard only when its database does not record layout 'r',
 	so once V0 is made a backup called without the daemon's wait, with a disk out, can fail at the database's open instead (waits()).
 	'''
 	with pytest.raises(rv.PoolNotReady) as refused:
@@ -3267,8 +3267,8 @@ def test_a_vault_on_a_real_pool_of_marked_folders_backs_up_and_waits_for_a_disk_
 	# batches: the daemon's wait for the vault (waits(): vault_disk_problem(), asked through its own door, as a backup called without the wait
 	# is not certain to reach a guard where the vault database sits on b: waited()'s and waits()'s docstrings) names a's folder; a folder media
 	# made in a's bare mount point, with no marker, still waits (mergerfs writes into a plain folder that stands where a branch's disk was, so a
-	# file written through the pool meanwhile may land there, hidden once the disk is back: the test prints where it landed, as the probe found
-	# it, then removes the file, and the folder after it); a mounted again: V1 backed up. A batch whose guard was taken before a was unmounted
+	# file written through the pool meanwhile may land there, hidden once the disk is back: the test prints where it landed, then removes the
+	# file, and the folder after it); a mounted again: V1 backed up. A batch whose guard was taken before a was unmounted
 	# and mounted again fails once, the disk mounted again during this step, and the next commits
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='folder-pool-', dir=SCRATCH)
@@ -3365,9 +3365,10 @@ def test_a_failed_f2fs_disk_under_a_real_marked_folder_is_named():
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record_or_says_its_disk_is_not_read(capsys):
-	# FAILS: on 0.56.1 at the backup's wait (PoolNotReady: disks <a>/media, <b>/media of pool <pool> are not mounted); its whole-job restore has
-	# no wait of its own: it reads the record only on a branch with a mount id, so it gives the top folder the version folder's own, exit 1 (the
-	# pool's warning). V-A7: the monitored root 0750 with times of its own, V0 backed up to the marked pool; where the record (trusted.*, root's)
+	# FAILS: on 0.56.1 at its backup of V0, the first thing it runs there (run_backup(): PoolNotReady, disks <a>/media, <b>/media of pool <pool>
+	# are not mounted), so no run on 0.56.1 reaches its restore. What 0.56.1's whole-job restore would do past that is reasoned, not run: it
+	# has no wait of its own and reads the record only on a branch with a mount id, so it would give the top folder the version folder's own,
+	# exit 1 (the pool's warning). V-A7: the monitored root 0750 with times of its own, V0 backed up to the marked pool; where the record (trusted.*, root's)
 	# sits on both disks' places of V0, b's is removed by hand, so a alone holds it, and V0 is given a part and its change list on b if it has
 	# none, so the pool shows V0 with a out. Restored whole into a new folder: exit 0, nothing on stderr, the top folder as recorded. a unmounted (its folder
 	# then gone from the bare mount point: not mounted): the same restore into another folder is held (exit 1, the pool's warning), and --accept

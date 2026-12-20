@@ -236,8 +236,9 @@ def carries_branch_marker(folder: str) -> bool:
 	'''
 	Whether folder (a real path) carries mergerfs's branch marker, read on the folder itself, never through the pool: an entry named
 	.mergerfs.branch in it, of any kind (one lstat), or else the attribute user.mergerfs.branch on it, whatever its value (not followed). An
-	error of the reads, ENOENT, ENOTDIR, ENODATA and ENOTSUP among them, reads as no marker (the daemon words any other as a disk it cannot
-	read, which no expected view equals either: a view with no record).
+	error of the reads, ENOENT, ENOTDIR, ENODATA and ENOTSUP among them, reads as no marker. The daemon words any other as a disk it cannot
+	read (branch_mount(), pool_state()), and both pass that disk over, so the places a version's record is read from agree
+	(record_places(), the daemon's version_root_record()).
 
 	Examples:
 		>>> carries_branch_marker('/not/a/folder')
@@ -265,11 +266,12 @@ def mounted_branches(branches: list, table: list) -> list:
 	has the root's st_dev, so it is no disk, marked or not, as the daemon's major:minor rule reads it). A branch that is neither is a bare
 	folder of the disk above, where a batch's hidden writes can sit, and the daemon's restore does not read it (version_root_record()).
 	The daemon judges alike wherever every mounted branch has a statx mount id (kernel 6.8 or newer): it takes a disk of the pool's list for
-	mounted where statx gives its real path a unique mount id and the mount root flag (pool_state()'s ids, mount_id_at(), statx_mount()),
+	mounted where statx gives its real path a unique mount id and the mount root flag (pool_state()'s ids, branch_mount(), statx_mount()),
 	which a path has where the mount table lists a mount that is not hidden under a later one; before 6.8 it reads mountinfo's ids at that
 	path. This judges by the mount points of its table and by st_dev, with no ids. The two may still differ where the daemon passes over a
 	mounted disk of its own accord (one whose statx fails, or an f2fs disk whose checkpoint reports an error: reasoned, not run), and where
-	st_dev, which this reads, is not mountinfo's major:minor, which the daemon reads (reasoned alike, not run).
+	st_dev, which this reads, is not mountinfo's major:minor, which the daemon reads: a marked folder in a btrfs subvolume of the root
+	filesystem that is not mounted on its own has the subvolume's st_dev, where mountinfo gives the root's (reasoned alike, not run).
 
 	Examples:
 		>>> mounted_branches(['/', '/not/a/mount', '/proc'], [('/', 'ext4'), ('/proc', 'proc')])

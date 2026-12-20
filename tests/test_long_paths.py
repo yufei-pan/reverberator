@@ -5737,22 +5737,30 @@ def test_the_oracle_reads_no_name_without_a_namespace(tmp_path, monkeypatch):
 	assert root_record_view(str(version)).xattrs == (('user.a', b'1'),)
 
 
-@pytest.mark.parametrize('marker', ['file', 'attribute'])
+@pytest.mark.parametrize('marker', ['file', 'attribute', 'dangling_link', 'folder'])
 def test_the_oracle_takes_a_marked_folder_off_the_root_filesystem_for_its_disk(tmp_path, monkeypatch, marker):
 	# FAILS: on the base, 6c49e2c, mounted_branches() counts a mount point of its table alone, so on a pool of marked folders record_places()
-	# and root_record_view() read "no record: no mounted disk of the pool" where the daemon reads the record (the VM tests V-A4, V-A7, V-A8 of
-	# spec section 9 read a version's record through them). The oracle's own rule, as the daemon's: a branch is mounted where it is a mount
-	# point of the table, or a folder carrying the marker (the file .mergerfs.branch, or the attribute user.mergerfs.branch, any value) on a
-	# device other than the root filesystem's (os.stat() stood in for, asserted reached, to give two of the folders a device of their own
-	# and one the root's: a bind of a root-filesystem folder). A branch gone, and an unmarked folder off the root filesystem, are not mounted
+	# and root_record_view() read "no record: no mounted disk of the pool" where the daemon reads the record (the VM test V-A4 of spec section
+	# 9, tests/test_pool_writer.py, reads a version's record through them at each backup after its first: the suite's ground truth,
+	# tests/version_view_ground_truth.py, reads the views of the versions before around each backup, and a first backup has none; V-A7's only
+	# backup is a first, and V-A8's vault is on no pool). The oracle's own rule, as the daemon's: a branch is mounted where it is a mount
+	# point of the table, or a folder carrying the marker (an entry .mergerfs.branch of any kind, here a file, a dangling symlink or a folder,
+	# so a look that follows links or takes regular files alone fails it; or the attribute user.mergerfs.branch, any value) on a device other
+	# than the root filesystem's (os.stat() stood in for, asserted reached, to give two of the folders a device of their own and one the
+	# root's: a folder below a bind of one). A branch gone, and an unmarked folder off the root filesystem, are not mounted
 	from tests.vault_oracle import mounted_branches
 	marked, unmarked, on_the_root, mount_point, gone = (str(tmp_path / name) for name in ('marked', 'unmarked', 'on-the-root', 'disk', 'gone'))
 	for folder in (marked, unmarked, on_the_root, mount_point):
 		os.mkdir(folder)
 	attributed = {os.path.realpath(folder) for folder in (marked, on_the_root)} if marker == 'attribute' else set()
-	if marker == 'file':
-		for folder in (marked, on_the_root):
-			write(os.path.join(folder, '.mergerfs.branch'), '')
+	for folder in (marked, on_the_root):
+		entry = os.path.join(folder, '.mergerfs.branch')
+		if marker == 'file':
+			write(entry, '')
+		elif marker == 'dangling_link':
+			os.symlink('gone', entry)
+		elif marker == 'folder':
+			os.mkdir(entry)
 	real_stat, real_getxattr, asked = os.stat, os.getxattr, []
 	root_device = real_stat('/').st_dev
 	devices = {os.path.realpath(marked): root_device + 1, os.path.realpath(unmarked): root_device + 1, os.path.realpath(on_the_root): root_device}

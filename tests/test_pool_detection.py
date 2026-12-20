@@ -106,7 +106,7 @@ def test_an_f2fs_disk_without_its_checkpoint_status_cannot_be_told_and_is_taken_
 
 def remove_block_link(fake_pool, disk:str):
 	"""The kernel removing the device of an f2fs disk that stays mounted: its /sys/dev/block/<major:minor> link goes."""
-	major_minor = f'0:{fake_pool.mounted_as[disk][2]}'
+	major_minor = fake_pool.major_minor(disk)
 	os.remove(os.path.join(fake_pool.sys_dev_block, major_minor))
 	return major_minor
 

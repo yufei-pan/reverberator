@@ -411,7 +411,7 @@ def test_a_plain_f2fs_disk_whose_device_is_gone_is_named_even_with_its_error_fla
 	disk, status = f2fs_mount_named_by_its_device(tmp_path, fake_pool, '/dev/sdn', 'sdn')
 	vault = os.path.join(disk, 'reverb')
 	assert rv.vault_disk_problem(vault) is None
-	major_minor = f'0:{fake_pool.mounted_as[disk][2]}'
+	major_minor = fake_pool.major_minor(disk)
 	os.remove(os.path.join(fake_pool.sys_dev_block, major_minor))
 	with open(status, 'w') as f:
 		f.write(f'{fake_pool.F2FS_WHOLE | 0x8:x}\n')

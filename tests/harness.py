@@ -585,8 +585,9 @@ class FakePool:
 		# os.statvfs was asked of for each call on or below a branch of a pool of this table
 		self.read_only = set()
 		self.statvfs_reads = []
-		# real mount point -> the major:minor add_mount() was given for it, or f2fs_source() chose for an f2fs disk (0:<its mountinfo id> at its
-		# first mount), which its line keeps at every mount; any other disk gets 0:<its mountinfo id> at each mount
+		# real mount point -> the major:minor add_mount() was given for it, or f2fs_source() chose for an f2fs disk (0:<its first mountinfo
+		# id>), which its line keeps at every mount() of it, as the kernel keeps a disk's major:minor across a remount, and which outlives
+		# drop(); any other disk gets 0:<its mountinfo id> at each mount (major_minor() reads what the table shows now)
 		self.devices = {}
 		# real path of a folder -> the value of the attribute user.mergerfs.branch mark() gave it, which option_reader() answers
 		self.marker_attributes = {}
@@ -679,7 +680,8 @@ class FakePool:
 	def add_mount(self, mount_point:str, fstype:str = 'xfs', device:str = None) -> str:
 		'''
 		A plain mount (source /dev/fake, or an f2fs one's as add() makes it) at mount_point, made when missing; its real path. device: its
-		major:minor in the table, kept at every mount() of it (ROOT_DEVICE for a bind of a root-filesystem folder); 0:<its mountinfo id> by default.
+		major:minor in the table, kept at every mount() of it (ROOT_DEVICE for a bind of a root-filesystem folder). By default an f2fs disk's
+		is 0:<its first mountinfo id>, kept alike (f2fs_source()), and any other disk's 0:<its mountinfo id> at each mount.
 		'''
 		os.makedirs(mount_point, exist_ok=True)
 		real = os.path.realpath(mount_point)
@@ -720,6 +722,11 @@ class FakePool:
 		'''The mountinfo id of the topmost mount at mount_point now, as the parsed table holds it (bytes).'''
 		real = os.path.realpath(mount_point)
 		return str([mount_id for point, _, mount_id, _ in self.lines if point == real][-1]).encode()
+
+	def major_minor(self, mount_point:str) -> str:
+		'''The major:minor the line of the topmost mount at mount_point shows now, which the sysfs block link of an f2fs disk is keyed by.'''
+		real = os.path.realpath(mount_point)
+		return [line.split()[2] for point, line, _, _ in self.lines if point == real][-1]
 
 	def join(self, pool_mount:str, mount_point:str, name:str) -> str:
 		'''A new disk mounted at mount_point joins the pool at pool_mount as a branch, its folder name; the branch's real path.'''

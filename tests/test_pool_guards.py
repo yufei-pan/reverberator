@@ -1252,13 +1252,18 @@ def test_the_stand_in_pool_gives_a_folder_the_unique_id_of_the_mount_holding_it(
 
 @pytest.mark.parametrize('device', [None, '259:7'], ids=['its_own_device', 'a_given_device'])
 def test_the_stand_in_pool_finds_an_f2fs_disks_sysfs_link_by_the_device_its_table_shows(tmp_path, fake_pool, device):
-	# FAILS: [a_given_device] 6c49e2c keys the sysfs block link by 0:<id> while the table shows the device add_mount() was given, so
-	# f2fs_failed() finds no link and raises ENODEV; [its_own_device] and [a_given_device] after mount(), which gave the disk's new line a new 0:<id>
-	# where the kernel keeps a disk's major:minor across a remount. An f2fs disk, whole, then failed (fail_disk()), then mounted again: the
-	# checkpoint is read at every look
+	# FAILS: [a_given_device] at the first look: 6c49e2c's line() shows the device add_mount() was given (and keeps it at every mount()), but
+	# its f2fs_source() keys the sysfs block link by 0:<id>, so f2fs_failed() finds no link and raises ENODEV; [its_own_device] after mount(),
+	# which gave the disk's new line a new 0:<id>, the link keyed by the first, where the kernel keeps a disk's major:minor across a remount.
+	# An f2fs disk, whole, then failed (fail_disk()), then mounted again: the checkpoint is read at every look, and the table shows the same
+	# major:minor throughout, the one given where one was (so a stand-in that ignored it fails here)
 	disk = fake_pool.add_mount(str(tmp_path / 'mnt' / 'disk'), 'f2fs', device=device)
+	shown = lambda: [fields[1] for point, fields in rv.read_mount_table() if point == disk]
+	first = shown()
+	assert len(first) == 1 and (device is None or first == [device.encode()]), first
 	assert rv.f2fs_failed(rv.read_mount_table(), disk) is False
 	fake_pool.fail_disk(disk)
 	assert rv.f2fs_failed(rv.read_mount_table(), disk) is True
 	fake_pool.mount(disk)
 	assert rv.f2fs_failed(rv.read_mount_table(), disk) is True
+	assert shown() == first

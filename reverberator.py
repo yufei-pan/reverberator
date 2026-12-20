@@ -5558,7 +5558,7 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 	branch (statvfs of branch.path in its source, not run), or of the place, which a disk fstab mounts nested under the branch there answers
 	for itself and refuses its part's rename with EROFS. One that is and holds part is a problem and in read_only, named by the disk that is read-only:
 	the branch, or, where only the place's statvfs says so, the disk nested there (disk_name()), with its own remount (a folder branch, spec section 9, is named by its folder and
-remounted at its disk's mount point, which a remount takes where a folder is refused: read_only_way_out()); its text is the daemon's,
+	remounted at its disk's mount point, which a remount takes where a folder is refused: read_only_way_out()); its text is the daemon's,
 	with its wait, or for a command's record (read-only: vault_pool_warning()) what was seen and what a read shows, as left_text() gives
 	the command's voice. An error of the lstat or a statvfs is the disk's cannot-be-read problem, its mount id None, as a
 	failed statx is. [Q75] A mergerfs that gives no modes (ENODATA): a disk read-only by its mode alone is not seen, and a record that is
@@ -5894,9 +5894,10 @@ def read_only_way_out(disk:str, branch:bool, folder:str = None) -> str:
 	'''
 	The ways to make disk, a disk of a mergerfs pool that is read-only and holds part of what a step changes, writable, as pool_state()'s
 	reason gives them, which the job vault's wait waits on and a restore in place prints before it moves aside anything but a regular file (pool_splits_move_aside()):
-	the remount, and an NTFS disk that Windows left hibernated, which Linux mounts read-only, needs its hibernation ended. branch: disk is a branch of the
-	pool's list (a branch's mode in the list may be what makes it read-only: set back to RW; or the disk taken out of the list, the pool
-	mounted again), and not a disk nested below one, which the pool's list does not name. folder: the branch is a folder of disk, not its
+	the remount, and an NTFS disk that Windows left hibernated, which Linux mounts read-only, needs its hibernation ended. branch: the pool's
+	list names disk, or with folder given that folder of disk, whose mount point disk then is (a branch's mode in the list may be what makes
+	it read-only: set back to RW; or the disk taken out of the list, the pool mounted again), and not a disk nested below one, which the
+	pool's list does not name. folder: the branch is a folder of disk, not its
 	mount point (round 0.56.2, spec section 9: a folder carrying mergerfs's branch marker): the remount asks the disk's mount point, which the
 	kernel accepts where a folder's is refused (EINVAL: not a mount root), and the mode in the list is the folder's.
 
@@ -17141,8 +17142,9 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 	(restore_folder_meta()): read by its name, never looked for in the folder's listing, which ntfs-3g leaves trusted.* names out of.
 	Off a mergerfs pool from folder itself. On one from folder's place on each disk the pool lists whose disk is mounted (pool_places(),
 	in the pool's order; a disk with no mount id is passed over: not mounted (a bare folder of the disk above, where a batch's hidden writes
-	can sit), failed (an f2fs checkpoint that reports an error) or unreadable (its statx or its marker's read fails); a folder
-	branch carrying mergerfs's branch marker has the id of the mount holding it, pool_state(), [Q118]), the first
+	can sit), failed (an f2fs checkpoint that reports an error) or unreadable (its statx or its marker's read fails, or an f2fs disk's
+	checkpoint status cannot be read: its device gone, say); a folder branch carrying mergerfs's branch marker has the id of the mount
+	holding it, pool_state(), [Q118]), the first
 	record that reads and decodes winning: the pool shows one disk's part, which can hold none where another disk's holds it (an older
 	version's ext4 part after the held-name way out, as run in the test VM). Where the pool's disks are not known, from folder through
 	the pool, the only source then. A read that finds nothing (ENOENT, ENOTDIR, ENODATA: no record there, or a reader that is not root, as
