@@ -1341,17 +1341,41 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     reads the same as the forward link it replaced; run in the container with a stand-in for ntfs3, for a device name and a last dot, and
     on ntfs3 in the test VM, 2026-12-17, with windows_names, for CON and a.: it stopped before any rename); a fresh attempt writes the name first, in staging,
     and is refused there (run in the container with the same stand-in); on ntfs3 with windows_names, a rename out of such a
-    name goes and one onto it is refused (the test VM, on 0.56's code, the design's probe V-Q86). Two routes still leave the
-    version before without that folder, deferred ("A cut can leave the version before without a held name's folder until the
-    name can be written"): route A on a pool, where the rule is not asked before the rename, as the pool's limit would refuse
-    a held name the disk holding it takes, and the class rule is not asked on a pool (reasoned from the code, not run); and
-    route B, a kill or power cut between the two renames of a folder going into the version before (on ntfs3, which has no
-    RENAME_EXCHANGE, or on a pool), then the name refused before the next attempt, whose put-back of the link meets the
-    refusal (run in the container with a stand-in for ntfs3, off a pool, on this round's code; on ntfs3 in the test VM the
-    design's probe V-Q86 ran it on 0.56's code, and no VM test of this round's code runs it; on a pool reasoned from the
-    code). The undo onto a name that is not UTF-8 on an NTFS disk was not refused (the test VM, the night of 2026-12-13 to
-    12-14). Chief's decision, 2026-12-15 (Q86); route A off a pool stopped before the folder's rename and the two routes
-    deferred: chief's decision, 2026-12-15 (Q99 (a)); undo words: "run the design check of the two cut routes in this round".
+    name goes and one onto it is refused (the test VM, on 0.56's code, the design's probe V-Q86). On a pool route A stops before
+    anything of the version before moves from round 0.56.2 (spec section 10): the folder going into the version before is first
+    renamed onto its own name inside staging, which lands on the disks the rename onto the version before lands on, so a disk
+    that refuses the name refuses it there, and the attempt fails with the line above, or, where one disk took the name and
+    another kept its part, with `Job failed: a disk of the pool refused the name of <entry> when its folder was renamed onto it
+    in staging (or is read-only): the version before is as it was; for a name a version holds from before, docs/limitations.md,
+    "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to
+    a name the rules accept", gives the way out`, the version before whole either way (run in the container with a stand-in
+    pool, for a name that is not UTF-8, a device name and a last dot; VM probe V-B2 ran that rename through mergerfs 2.42.0 in
+    the test VM, 2026-12-19: an NTFS disk holding the whole folder refused it and nothing moved; holding part of it, mergerfs
+    answered done and that part stayed, which the look after it finds; the daemon's run on a real pool is the VM gate's).
+    Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
+    before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
+    create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
+    before reads without that folder, and history and restore warn of the cut (history exits 1). The way out is the NTFS disk
+    mounted without `windows_names` until an attempt commits, which puts the folder back, the version before whole again, then
+    mounted with it again, the held name then standing as above with its own way out (run on 0.56.1's code in the test VM,
+    2026-12-19, VM probe V-B5: off a pool, the vault on ntfs3, and on a pool of an ntfs3 disk listed first and an ext4 one under
+    `category.create=ff`). On a pool, a disk that takes the name listed first, under ff, puts the folder back (the version
+    before reads whole again, and history and restore stop warning), but is no way out alone: the attempts still fail with the
+    line above, as the cut batch's own record of an entry below that folder, staged on the NTFS disk where the batch's tree
+    is, is renamed onto its place there, which needs the folder on that disk (V-B5: three more attempts failed so, a staged
+    hard link's rename onto V0's p/CON/x refused with EINVAL), until the NTFS disk is mounted without the option too, after
+    which the next attempt committed. The put-back can also land on such a disk with no act, where the create policy happens
+    to pick one, and then leaves the same failure (reasoned). Why not fix: without RENAME_EXCHANGE no order of acts leaves the
+    version before whole at every step, a skeleton of real folders in every version would cost every backup, and going on
+    would drop the folder for good. Two states stay on a pool besides, each a stop and never a silent loss (reasoned from the
+    code): a second rename that fails for another cause while the disk holding the link now refuses the name, whose undo is
+    then refused, as in route B; and a held name above the folder, refused by a disk that holds part of the folder but not
+    the version before's folders above it, which fails the attempt with the look's line (`a disk of the pool left part of
+    <path> behind when it was renamed onto <path> ...`), the version before put back whole. The undo onto a name that is not
+    UTF-8 on an NTFS disk was not refused (the test VM, the night of 2026-12-13 to 12-14). Chief's decision, 2026-12-15 (Q86);
+    route A off a pool stopped before the folder's rename and the two routes deferred: chief's decision, 2026-12-15 (Q99 (a));
+    undo words: "run the design check of the two cut routes in this round". Route B this clause and route A on a pool stopped
+    by the rename inside staging: chief's decision, 2026-12-17 (Q121 (a)).
     Every attempt whose writes meet the name fails so: under ff with the NTFS disk first, every attempt that makes a
     version, for a name at the top level, and every one whose change meets its folder, for a name below; under pfrd
     (the default since mergerfs 2.41.0) those whose write lands on the NTFS disk, at random, weighted by free space. So Q60's answer, that
@@ -1422,6 +1446,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   rename (run in the container with a stand-in for ntfs3; the test VM's run is the round's gate); the two routes left (route B;
   route A on a pool) deferred, the body naming them: chief's decision, 2026-12-15 (Q99 (a)); undo words: "run the design check
   of the two cut routes in this round".
+  Route B a clause of this entry, its way out as VM probe V-B5 ran it, and route A on a pool stopped by the rename inside
+  staging (prototype R, built on VM probe V-B2's answer): chief's decision, 2026-12-17 (Q121 (a)).
 
 ### A held name moved to a name the rules refuse is in the newest version under neither name
 
