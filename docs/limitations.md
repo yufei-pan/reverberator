@@ -1353,7 +1353,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     the test VM, 2026-12-19: an NTFS disk holding the whole folder refused it and nothing moved; holding a part with entries in
     it, mergerfs answered done and that part stayed, which the look after it finds (V-B2 (ii); a part holding only a file
     stayed too, run in the test VM, 2026-12-20); holding a bare part, an empty folder, mergerfs removed it and the rename went
-    on, so the folder lands in the version before on the disk that took the name and the attempt goes on (V-B2 (i)); the
+    on (V-B2 (i)), so the folder lands in the version before on the disk that took the name and the attempt goes on (run
+    through an attempt on a disk of 60-byte names holding the bare part, a 120-byte name's delete committing, in the test VM,
+    2026-12-20, on 0.56.1 and on this round's code: VM probe V-B6's second half); the
     daemon on a real pool, VM probe V-B6, ran in the test VM on 2026-12-20 (beb75ee): on 0.56.1 the version before lost its
     link, on this round's code it stayed whole in 20 of 20 runs, for CON and for a., and the VM gate runs it again on the final code).
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
@@ -1377,8 +1379,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     shorter names listed first under ff after the cut, or an NTFS disk put first for a name that is not UTF-8, the tree's entries
     sitting on a disk that takes the name), the NTFS option does nothing for the name, which stays refused by its length or its
     bytes whatever the option, and the way out is a disk that takes the name first in the pool's list under
-    `category.create=ff`, for one start: it puts the folder back, and the records the attempt redoes land on that disk, so the
-    attempt commits (reasoned, not run). Why not fix: without RENAME_EXCHANGE no order of acts leaves the
+    `category.create=ff`, for one attempt, then the order (and the policy) put back: that attempt puts the folder back, and the
+    records it redoes land on that disk, so it commits (reasoned, not run). Why not fix: without RENAME_EXCHANGE no order of acts leaves the
     version before whole at every step, a skeleton of real folders in every version would cost every backup, and going on
     would drop the folder for good. Two states stay on a pool besides, each a stop and never a silent loss (reasoned from the
     code): a second rename that fails for another cause while the disk holding the link now refuses the name, whose undo is
@@ -2344,7 +2346,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disks fails the attempt (`Job failed: recording <path> in <version before> failed: [Errno 18] Invalid cross-device
   link: ...`), and so does a folder rename that leaves a part behind (`a disk of the pool left part of <folder> behind
   ...`, or, for the first rename of a folder going into the version before, which is inside staging, `a disk of the pool
-  refused the name of <folder> when its folder was renamed onto it in staging (or is read-only): ...`); no committed version is wrong: the new one stays cut, with no change list, and what is left in staging, a link or a
+  refused the name of <entry> when its folder was renamed onto it in staging (or is read-only): ...`); no committed version is wrong: the new one stays cut, with no change list, and what is left in staging, a link or a
   folder, is removed by the next attempt's scan; and the next attempt waits. An action policy of the pool that acts on one
   disk (`category.action` listing anything but `all`, `epall` or `erofs`), set after the job vault's wait passed, fails the attempt at
   the first folder rename it splits of those the backup's writer, its prune and its hand-over make (each looked at after it;

@@ -682,8 +682,8 @@ class FakePool:
 		'''
 		A plain mount (source /dev/fake, or an f2fs one's as add() makes it) at mount_point, made when missing; its real path. device: its
 		major:minor in the table, kept at every mount() of it (ROOT_DEVICE for a bind of a root-filesystem folder). By default an f2fs disk's
-		is 0:<its first mountinfo id>, kept alike (f2fs_source()), and any other disk's 0:<its mountinfo id> at each mount. A path keeps its
-		first device across drop(), whatever is mounted there after (but for a device add_mount() is given then).
+		is 0:<its first mountinfo id>, kept alike (f2fs_source()), and any other disk's, at a path with none kept, 0:<its mountinfo id> at each
+		mount. A path keeps its first device across drop(), whatever is mounted there after (but for a device add_mount() is given then).
 		'''
 		os.makedirs(mount_point, exist_ok=True)
 		real = os.path.realpath(mount_point)

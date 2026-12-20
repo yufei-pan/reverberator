@@ -2181,9 +2181,9 @@ def test_route_b_on_a_real_pool_stops_until_the_ntfs_disk_is_mounted_without_the
 	# inside staging comes before the link moves, so at the cut the built folder sits at <staging>/<wrapper>/CON, one level deeper than on
 	# 0.56.1, and nothing reads that differently (the put-backs and cut_backup_problems() read staging's top, where a folder is no link, and
 	# empty_staging() removes the wrapper). On 0.56.1 every assert here held but the last (the test VM, 2026-12-20, the test as it then stood),
-	# which reads ntfs3's own attributes ($LXUID, $LXGID, $LXMOD), as the oracle does for that code (it has no namespaced()): a run on 0.56.1
-	# reads that failure as expected. Not run here: the VM gate's. A pool of an ntfs3 disk without
-	# windows_names, listed first, and an ext4 disk, category.create=ff (ext4_and_ntfs_pool()): V0 of p/s, p/CON/x and a.txt, all on the NTFS disk;
+	# which reads ntfs3's own attributes ($LXUID, $LXGID, $LXMOD), as the oracle does for that code (it has no XATTR_NAMESPACES, which the
+	# oracle's namespaced() reads): a run on 0.56.1 reads that failure as expected. Not run here: the VM gate's. A pool of an ntfs3 disk
+	# without windows_names, listed first, and an ext4 disk, category.create=ff (ext4_and_ntfs_pool()): V0 of p/s, p/CON/x and a.txt, all on the NTFS disk;
 	# a batch changing p/CON/x cut between exchange_in()'s two renames at p/CON (tests/test_long_paths.py's cut_between_the_two_renames()); the NTFS disk mounted again
 	# with windows_names under the running pool. Two attempts each fail with the plain line naming p/CON at the scan's put-back of that link,
 	# refused, V0 reads without p/CON, and history of a.txt warns of the cut record and exits 1. [the_option_off] the NTFS disk mounted again
@@ -2234,12 +2234,13 @@ def test_route_b_on_a_real_pool_stops_until_the_ntfs_disk_is_mounted_without_the
 		assert (history[0], history[2]) == (0, ''), history
 		if way == 'the_ext4_disk_first_then_the_option_off':
 			# V0's p and p/CON are on the ext4 disk now, which the oracle judges whole (an exact time), but their times are the NTFS disk's: V0
-			# was written there and the daemon never held more of them than the 100 ns it stores. The put-back made p's path on the ext4 disk by
-			# mergerfs's clone of the NTFS part's folder, which copies its times; give_back_folder_times() gives p its row's time, which the
-			# first backup read back from the NTFS disk; unfold() hands exchange_in() the time of the tree's p/CON, read on the NTFS disk, for
-			# the new folder. No step has the monitored folder's exact ns to give, so these two are told to the oracle as the NTFS disk stored
-			# them (the test VM, 2026-12-20: each held time was the monitor's cut to a multiple of 100 ns, in 21 of 21 runs, with every
-			# behaviour assert before it holding)
+			# was written there and the daemon never held more of them than the 100 ns it stores. The put-back made p's path on the ext4 disk
+			# (mergerfs makes the folder there, with times no record gives, which the next step sets): give_back_folder_times() gives p its
+			# row's time, which the first backup read back from the NTFS disk; unfold() hands exchange_in() the time of the tree's p/CON, an
+			# lstat of that folder on the NTFS disk, for the new folder. No step has the monitored folder's exact ns to give, so these two are
+			# told to the oracle as the NTFS disk stored them (the test VM, 2026-12-20: before this, the test failed here alone in 21 of 21
+			# runs, every behaviour assert before it holding, and each held time the record keeps, of the 20 runs of a loop and of one run
+			# alone with the full diff, was the monitor's cut to a multiple of 100 ns; with it, 21 of 21 passed)
 			for rel in ('p', 'p/CON'):
 				expected[0][rel] = expected[0][rel]._replace(mtime_ns=expected[0][rel].mtime_ns // 100 * 100)
 		no_wrong_line(job, expected)
@@ -2295,7 +2296,8 @@ def test_route_a_on_a_real_pool_keeps_the_version_before_whole(tmp_path, capsys,
 @pytest.mark.privileged
 @needs_a_mergerfs_pool
 def test_on_a_real_pool_a_held_folder_past_a_fallen_limit_is_deleted(tmp_path, capsys, monkeypatch):
-	# pin: as on 0.56.1, by reading (not run: the VM gate's, Task 19; V-B6's second half): R's rename inside staging is the same call as the
+	# pin: as on 0.56.1 (the test VM, 2026-12-20: it passed on 0.56.1 and on the branch, there in 20 of 20 runs; the VM gate's, Task 19;
+	# V-B6's second half): R's rename inside staging is the same call as the
 	# rename onto the version before, so where the shorter disk holds only the bare staged folder, mergerfs answers it done and removes that
 	# part (VM probe V-B2's shape (i), run with this disk of 60-byte names and a 120-byte name) and the delete commits, as tests/test_long_paths.py's
 	# test_on_a_pool_a_held_folder_past_a_fallen_limit_is_deleted pins on the stand-in (Q63 (a): its delete is backed up). A pool of an ext4 disk

@@ -9255,9 +9255,9 @@ def check_vault_layout(job_vault:str, manifest:'VaultManifest' = None, guard:'Po
 	line logged, having changed nothing (but a hot journal beside the database, rolled back by recorded_layout()'s read-write open: layout_refusal()); a database past SQLite's path limit is named as such (sqlite_path_too_long()), any other error
 	reading it as one the next attempt reads again, with no advice to remove it. On a pool (guard covering job_vault) a vault whose
 	database records no 'r' has the guard asked after the answer, either answer, as a disk that left or came back meanwhile makes it
-	false; and a look or a read of the database that failed has it asked first, whatever the database records (the failure gives no
-	layout), as a disk that left (a look answering ENOENT) or a dying one (EIO) can make one
-	fail: PoolNotReady, logged, having changed nothing. A vault
+	false; and a look or a read that failed, of the database or, for a vault whose database records no 'r', of its staging folder or the
+	job vault's listing (layout_refusal()), has it asked first, whatever the database records, as a disk that left (a look answering
+	ENOENT) or a dying one (EIO) can make one fail: PoolNotReady, logged, having changed nothing. A vault
 	with no staging folder read as R by its links (on a pool only with its database there: layout_refusal()) has its staging folder made
 	again, as V0's start makes it, flushed, and one WARNING; an OSError of that raises, as at V0's start.
 	'''
