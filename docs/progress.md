@@ -61,7 +61,7 @@ by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, f
 `specs/2026-12-17-r0562-design.md`, plan `plans/2026-12-17-r0562.md` (Tasks 1 to 20, with 1b and 3b), its ledger the git-ignored
 `.superpowers/sdd/2026-12-17-r0562/progress.md` there, its record `docs/progress/r0562.md`; the user's answers Q113 (a) and Q114 (a),
 "Finish, never undo (Recommended)" (2026-12-17), and chief's decisions on Q115, Q117 to Q121 and Q123 (Q122 Not an issue; all Closed) behind it. Where it stands
-(2026-12-20, 04:12 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
+(2026-12-20, 05:46 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
 what the refusal tells the person to do, a design check (the agent rules' step back, `.superpowers/design-checks/t1b-wayout-report.md`)
 redesigned that part, built in round 3 and re-reviewed (the design holds). Task 14b (spec §7, without its Q126 device part) built out of
 the plan's order while Task 1b waited, reviewed and fixed (267bcdc, 6f77c51; DONE but its device part). Task 3 (the companion) built (cc502e9, 89c2371), reviewed
@@ -77,8 +77,10 @@ review approved; 0.56.1 run in the container beside the new lock file: it never 
 private folder alone; `orphan_is_cut()` loses a parameter; the pool-cut sweep loses a pass path) DONE (3edd201, d9da0a7). Task 10 (spec
 §16: the pool wait's reason names links, times and extended attributes) DONE (2d88e9e, 2db3a80). Task 11 (spec §15: the deferred tests
 and the crash harness's items) DONE (582a52e, f326820; its item 12 a deferred entry, c1708c9); its VM tests run in Task 19. Each review
-approved with no fix round; each task's leftovers went into the next task's first commit. Task 12 (spec §12) next, its first commit Task
-11's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
+approved with no fix round; each task's leftovers went into the next task's first commit. Task 12 (spec §17's minor items, §18's VM
+case, §8's and §9's deferred texts, and the first-look entry's clauses for Q117) DONE (1d7a2ac with Task 11's leftovers, 05ff46b, 20c61b5;
+one fix round, f4d2533: Q117 (i)'s clause for a removed file, a VM test's own check; re-review approved). Task 13 (spec §5) next, its
+first commit Task 12's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
 on a real pool: the gate held, V4 exact in every run) run in the test VM (the record). For chief to see, the main session's calls: Task
 14b's reorder; R-W1 (the layout check's Q79 (a) text names a private folder's list) and that text's clause order (the file that is no
 database first); R7-4 (every attribute name a filesystem takes copied; a driver's names left out only where compared, recorded or
@@ -87,7 +89,14 @@ mix the clause names, under one condition of the pool's order, nothing beyond it
 the placement's WARNING (which does not say the tree was half-reverted); and from Tasks 4 to 11: approved docs/limitations.md entries
 edited (their wording made true of the code, a few line numbers); printed texts, log lines and a status text changed (each with its lessons
 entry); restore refusals of a version or time that does not hold the path now wait for a running backup, to warn of a cut first; a new
-lock file per job. Q124 to Q127 below with chief. Next: Task 12, then Tasks 13 and 15 to 20 in the plan's order (Task 14b's device part on Q126's answer). The row's history
+lock file per job; and from Task 12: the first-look entry's Q117 clauses as written ((i) from V-S1-b: a file changed again reads as a mix
+only where the disk that was out comes before the disk holding the second backup's copy in the pool's order, a file removed whatever the
+order, reasoned; (iv) read as the clause alone, no sentence added to the sixth text's way out, as chief's undo words for (iv) name that
+change), Q114's clause corrected to the placement's WARNING the run printed, spec §17's three items for chief (the first-look entry's
+Approved line, the held-name entry's records, the held-moved entry's Approved as `chief's decision, 2026-12-15 (Q86 (2))`), and four
+printed texts (rule (3)'s pool cause only on a pool, T-A's ending, T-C (iii)'s cause with the hand-over named only off a pool, the sample
+rule file's comment). Q124 to Q127 below with chief. Next: Task 13, then Tasks 14 to 20 in the plan's order (Task 14, spec §6, not built
+yet: an earlier version of this row left it out; Task 14b's device part on Q126's answer). The row's history
 (rounds 0.55.6 to 0.56.1, and this round to 2026-12-19), word for word: `docs/progress/p1.md`; each round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
