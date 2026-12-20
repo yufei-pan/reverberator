@@ -85,19 +85,21 @@ def test_commands_off_any_pool_print_no_warning(tmp_path, capsys):
 	assert 'V1' in out and 'modified' in out
 
 
-# ---- round 0.56.2, spec section 5: restore --in-place looks at its target right after moving it aside. On a mergerfs pool whose rename
-# policy picks one disk (func.rename=epmfs, say), the move aside of a folder with parts on two disks moves one disk's part and answers done
-# (Task 2 item 2's run in the test VM, 2026-12-17, mergerfs 2.42.0 over two f2fs disks: 0.56.1 then said "taken meanwhile", and run again it
-# left two folders moved aside, neither whole). Off a pool test_in_place_folder_taken_right_after_the_move_aside (tests/test_restore_in_place.py)
-# pins 0.56.1's text
+# ---- round 0.56.2, spec section 5: restore --in-place asks the target's mergerfs pool before it moves a folder aside. On a pool whose rename
+# policy picks one disk (func.rename=epmfs, say), or with a disk of it read-only, the move aside of a folder with parts on two disks moves
+# the other disks' parts and answers done (Task 2 item 2's run in the test VM, 2026-12-17, mergerfs 2.42.0 over two f2fs disks: 0.56.1 then
+# said "taken meanwhile", and run again it left two folders moved aside, neither whole; the read-only disk's split was run for the daemon's
+# own renames, round 0.56's VM gate). The look is pool_state()'s with vault, and category.action's, the job vault's wait's; each refusal is
+# one cause with its way out, before anything is moved. Off a pool test_in_place_folder_taken_right_after_the_move_aside
+# (tests/test_restore_in_place.py) pins 0.56.1's text, which is also all a state the look cannot ask leaves
 
 def in_place_on_the_pool(job, fake_pool):
 	'''
 	V0 of proj/a.txt and proj/b.txt, then a.txt changed and new.txt made; after the backup the monitored folder is made a stand-in pool of
 	disks a and b (tests/test_pool_guards.py does the same), proj's parts put on the disks as the first of Task 2 item 2's four scenarios had
-	them, the one whose way out the README gives: a.txt on a, b.txt and new.txt on b (pfrd put new.txt on either disk in the others; FakePool
-	has no union: its view, the monitored folder itself, holds all three, as written through the pool). The disks' real paths, and the target
-	as the restore builds it, on its folder's real path.
+	them: a.txt on a, b.txt and new.txt on b (pfrd put new.txt on either disk in the others; FakePool has no union: its view, the monitored
+	folder itself, holds all three, as written through the pool). The disks' real paths, and the target as the restore builds it, on its
+	folder's real path.
 	'''
 	seed_monitor(job, {'proj/a.txt': 'a-v0', 'proj/b.txt': 'b-v0'})
 	run_backup(job)
@@ -118,61 +120,191 @@ def moved_aside(target):
 	return sorted(os.path.join(folder, entry) for entry in os.listdir(folder) if entry.startswith(name + '.before-restore-'))
 
 
-def test_in_place_onto_a_pool_whose_rename_picks_one_disk_fails_with_the_line(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS: 0.56.1 says '<target> was taken meanwhile, ...', and a second run leaves two folders moved aside, neither whole. A folder with
-	# parts on both disks restored --in-place: exit 1 with the line, nothing made at the target (its leftover part as it was)
+def in_place(job, tmp_path, capsys, rel='proj'):
+	return command(tmp_path, capsys, 'restore', os.path.join(job.monitor, rel), '--in-place', '--version', '0')
+
+
+# what was there, as the pool shows it and on each disk
+THERE = {'a.txt': 'a-now', 'b.txt': 'b-v0', 'new.txt': 'new-now'}
+
+
+def untouched_parts(a, b, target):
+	'''Nothing was moved: the folder whole in the pool's view, each disk's part under the folder's name, no aside anywhere.'''
+	assert tree(target) == THERE
+	assert tree(os.path.join(a, 'proj')) == {'a.txt': 'a-now'} and tree(os.path.join(b, 'proj')) == {'b.txt': 'b-v0', 'new.txt': 'new-now'}
+	assert moved_aside(target) == [] and not [name for disk in (a, b) for name in os.listdir(disk) if '.before-restore-' in name]
+
+
+def restored_whole(job, tmp_path, capsys, fake_pool, monkeypatch, a, b, target):
+	'''
+	The pool set right: the same restore, the stand-in moving each disk's part aside as mergerfs does under epall, exits 0 with one folder moved
+	aside holding all of what was there (Task 2 item 2's run: epall before the first restore).
+	'''
+	with monkeypatch.context() as patched:
+		recording_renames(patched, job.monitor, [a, b], through='disks')
+		code, out, err = in_place(job, tmp_path, capsys)
+	assert (code, err) == (0, ''), (code, out, err)
+	[aside] = moved_aside(target)
+	assert out.splitlines()[0] == f'Moved {target} aside to {aside}'
+	assert tree(aside) == THERE
+	assert tree(os.path.join(a, os.path.basename(aside))) == {'a.txt': 'a-now'} and tree(os.path.join(b, os.path.basename(aside))) == {'b.txt': 'b-v0', 'new.txt': 'new-now'}
+	assert tree(target) == {'a.txt': 'a-v0', 'b.txt': 'b-v0'}
+
+
+def action_policies_refusal(target, pool, actions):
+	return (f"{target} is on mergerfs pool {pool}, whose action policies are {actions}, and a policy other than all or epall may act on one "
+		f"disk's part of a folder only, or refuse it (erofs): moving {target} aside could then take one disk's part of it, or none. Nothing "
+		f"was moved; set every action policy to epall (setfattr -n user.mergerfs.category.action -v epall {pool}/.mergerfs, and "
+		"category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default), then run "
+		"the restore again\n")
+
+
+def read_only_refusal(target, pool, disk, branch=True):
+	way_out = (f"mount -o remount,rw {disk}, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is "
+		"mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again" if branch else
+		f'mount -o remount,rw {disk}; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation')
+	return (f"{target} is on mergerfs pool {pool}, whose disk {disk} is read-only and holds part of it: mergerfs passes over such a disk in a "
+		"rename and answers done once the other disks renamed their parts, so only those would be moved aside. Nothing was moved; make the "
+		f"disk writable ({way_out}), then run the restore again\n")
+
+
+@pytest.mark.parametrize('actions', ['epall,epmfs', 'erofs'])
+def test_in_place_onto_a_pool_whose_action_policy_acts_on_one_disk_is_refused_before_the_move(actions, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: 0.56.1 moves one disk's part aside (the stand-in splits as epmfs does) and says '<target> was taken meanwhile, ...', and its 9e8215c
+	# successor said so after the move, with the long line. A folder with parts on both disks restored --in-place: exit 1 with the line, no
+	# rename through the pool, every part where it was. Then the policies set to epall, the restore's run again exits 0 with one folder moved aside
+	# holding all
 	a, b, target = in_place_on_the_pool(job, fake_pool)
 	pool = os.path.realpath(job.monitor)
-	_, through = recording_renames(monkeypatch, job.monitor, [a, b], through='one disk')
-	code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
-	[aside] = moved_aside(target)
-	assert err == (f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (a disk of the pool "
-		"read-only, by its mount or by its mode in the pool's branch list, or an action policy that renames on one disk, in the pool's "
-		"category.action), or another program made it meanwhile; nothing was restored. Where a disk of the pool is read-only, make it writable "
-		"(mount -o remount,rw on its mount point, or its mode set back to RW in user.mergerfs.branches); where the pool's rename policy picks "
-		f"one disk, set its action policies to epall (setfattr -n user.mergerfs.category.action -v epall {pool}/.mergerfs, and "
-		"category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default); then move "
-		f"what is left at {target} to {aside} (mv -T {target} {aside}); and run the restore again\n")
-	# no Moved line: the move is said by the line itself
-	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
-	# the stand-in's split was reached: one rename through the pool, the target's onto the aside, which moved disk a's part alone
-	assert through == [(target, aside)]
-	assert tree(os.path.join(a, os.path.basename(aside))) == {'a.txt': 'a-now'} and not os.path.lexists(os.path.join(a, 'proj'))
-	# nothing made at the target: its leftover part as it was, on disk b and in the pool's view
-	assert tree(os.path.join(b, 'proj')) == {'b.txt': 'b-v0', 'new.txt': 'new-now'} == tree(target)
-
-
-def test_in_place_whose_look_after_the_move_fails_restores_nothing(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# FAILS: 0.56.1 makes no look whose error it takes: the one lstat of the target after the move that its path meets is the non-strict
-	# os.path.realpath() of vault_disks() (open_restore_disks(), once the folder is made), which swallows the error: the restore goes on and
-	# exits 0 (a probe with this stand-in on e3c4336, whose restore code is 0.56.1's, 2026-12-20). An os.lstat stand-in raising EIO for the
-	# target only once move_aside() has renamed it (a flag set by a rv.move_aside stand-in after the real call: move_target_aside() looks at
-	# the target before the move too; the stand-in is reached on the parent as well, so the assert on looked proves nothing but the stand-in
-	# and the stderr line below, which has one source, proves the look): the line `... was moved aside to ..., but cannot be looked at now:
-	# ...`, exit 1. On the stand-in pool, the move aside taking each disk's part (mergerfs under epall): the look fails before the pool
-	# is asked of, and nothing is made at the target
-	a, b, target = in_place_on_the_pool(job, fake_pool)
-	recording_renames(monkeypatch, job.monitor, [a, b], through='disks')
-	moved, looked = [], []
+	fake_pool.set_option(job.monitor, 'category.action', actions)
 	with monkeypatch.context() as patched:
-		move_aside, lstat = rv.move_aside, os.lstat
-		def moving_aside(path):
-			aside = move_aside(path)
-			moved.append(aside)
-			return aside
-		def looking(path, *args, **kwargs):
-			if moved and os.fsdecode(path) == target:
-				looked.append(path)
-				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
-			return lstat(path, *args, **kwargs)
-		patched.setattr(rv, 'move_aside', moving_aside)
-		patched.setattr(os, 'lstat', looking)
-		code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
-	assert looked, f'no look at {target} after the move aside: {code} {out!r} {err!r}'
-	[aside] = moved
-	assert err == f'{target} was moved aside to {aside}, but cannot be looked at now: {os.strerror(errno.EIO)}; nothing was restored\n'
+		_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
+		code, out, err = in_place(job, tmp_path, capsys)
+	assert err == action_policies_refusal(target, pool, actions)
 	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
-	assert moved_aside(target) == [aside] and not os.path.lexists(target)
-	assert tree(os.path.join(a, os.path.basename(aside))) == {'a.txt': 'a-now'}
-	assert tree(os.path.join(b, os.path.basename(aside))) == {'b.txt': 'b-v0', 'new.txt': 'new-now'}
-	assert not any(os.path.lexists(os.path.join(disk, 'proj')) for disk in (a, b))
+	assert through == []
+	untouched_parts(a, b, target)
+	fake_pool.set_option(job.monitor, 'category.action', 'epall')
+	restored_whole(job, tmp_path, capsys, fake_pool, monkeypatch, a, b, target)
+
+
+@pytest.mark.parametrize('how', ['mount', 'mode'])
+def test_in_place_onto_a_pool_with_a_read_only_disk_is_refused_before_the_move(how, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: 9e8215c moves disk a's part aside (the stand-in splits as a read-only disk does) and says the long line after it, naming no disk.
+	# Disk b, which holds part of the folder, read-only by its mount (statvfs's ST_RDONLY) or by its mode RO in the pool's branch list: exit 1
+	# with the line naming b, no rename through the pool, every part where it was. Then b writable again, the same restore exits 0 with one
+	# folder moved aside holding all
+	a, b, target = in_place_on_the_pool(job, fake_pool)
+	pool = os.path.realpath(job.monitor)
+	if how == 'mount':
+		fake_pool.set_read_only(b)
+	else:
+		fake_pool.set_mode(job.monitor, b, 'RO')
+	with monkeypatch.context() as patched:
+		_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
+		code, out, err = in_place(job, tmp_path, capsys)
+	assert err == read_only_refusal(target, pool, b)
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
+	assert through == []
+	untouched_parts(a, b, target)
+	if how == 'mount':
+		fake_pool.set_read_only(b, False)
+	else:
+		fake_pool.set_mode(job.monitor, b, 'RW')
+	restored_whole(job, tmp_path, capsys, fake_pool, monkeypatch, a, b, target)
+
+
+def test_in_place_onto_a_pool_with_a_read_only_disk_nested_below_a_branch_names_that_disk(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: as the one above. The disk holding the folder's part on branch b is a disk of its own mounted at b/proj (fstab and the mount table
+	# name it), read-only, where b's own mount is writable: the pool's list does not name it, so the way out is its remount alone, and the
+	# hibernation (the wait's text for such a disk)
+	a, b, target = in_place_on_the_pool(job, fake_pool)
+	pool = os.path.realpath(job.monitor)
+	nested = fake_pool.add_mount(os.path.join(b, 'proj'))
+	fake_pool.set_read_only(nested)
+	with monkeypatch.context() as patched:
+		_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
+		code, out, err = in_place(job, tmp_path, capsys)
+	assert err == read_only_refusal(target, pool, nested, branch=False)
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
+	assert through == []
+	untouched_parts(a, b, target)
+
+
+def test_in_place_onto_a_pool_goes_on_where_nothing_is_read_only_or_split(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# a pin (passes on 9e8215c, as it must): a disk that holds no part of the folder is no reason to refuse, though it is read-only by its
+	# mount and by its mode: the stand-in moves the one disk's part, and the restore goes on
+	a, b, target = in_place_on_the_pool(job, fake_pool)
+	shutil.rmtree(os.path.join(b, 'proj'))
+	fake_pool.set_read_only(b)
+	fake_pool.set_mode(job.monitor, b, 'RO')
+	with monkeypatch.context() as patched:
+		recording_renames(patched, job.monitor, [a, b], through='disks')
+		code, out, err = in_place(job, tmp_path, capsys)
+	assert (code, err) == (0, ''), (code, out, err)
+	[aside] = moved_aside(target)
+	assert out.splitlines()[0] == f'Moved {target} aside to {aside}'
+
+
+def blinded(how, job, fake_pool, monkeypatch, b):
+	'''The look made unable to answer, in a way each of its questions can fail; the disk b read-only by its mode, which a look that could read the modes would see.'''
+	pool = job.monitor
+	if how == 'no category.action':
+		# a mergerfs too old for it answers ENODATA; the policy is one that picks a disk, which the look would refuse
+		fake_pool.set_option(pool, 'category.action', errno.ENODATA)
+	elif how == 'category.action unreadable':
+		fake_pool.set_option(pool, 'category.action', errno.EIO)
+	elif how == 'no modes':
+		# [Q75] a mergerfs that gives no user.mergerfs.branches: a disk read-only by its mode alone is not seen
+		fake_pool.set_mode(pool, b, 'RO')
+		fake_pool.set_mode(pool, b, None)
+	elif how == 'modes unreadable':
+		fake_pool.set_mode(pool, b, 'RO')
+		def failing(mount_point):
+			raise OSError(errno.EIO, os.strerror(errno.EIO), mount_point)
+		monkeypatch.setattr(rv, 'read_only_branches', failing)
+	elif how == 'branch cannot be looked at':
+		fake_pool.set_mode(pool, b, 'RO')
+		kind_at = rv.kind_at
+		def looking(path, *args, **kwargs):
+			if os.fsdecode(path).startswith(b + '/'):
+				raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+			return kind_at(path, *args, **kwargs)
+		monkeypatch.setattr(rv, 'kind_at', looking)
+
+
+@pytest.mark.parametrize('how', ['no category.action', 'category.action unreadable', 'no modes', 'modes unreadable', 'branch cannot be looked at'])
+def test_in_place_onto_a_pool_the_look_cannot_ask_goes_on_and_meets_the_split_as_before(how, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: 9e8215c looks at the target after the move and says its long line. Where the look cannot get an answer (a mergerfs too old for
+	# category.action, an option or the modes that cannot be read, a mergerfs that gives no modes, a branch the user cannot look at) it goes on,
+	# as the job vault's wait does where it cannot ask: the stand-in splits as epmfs or a read-only disk does, and the restore's next step is
+	# 0.56.1's, the folder's mkdir, which never writes over a name that shows: its line, exit 1, the pool's view as the split left it
+	a, b, target = in_place_on_the_pool(job, fake_pool)
+	blinded(how, job, fake_pool, monkeypatch, b)
+	with monkeypatch.context() as patched:
+		_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
+		code, out, err = in_place(job, tmp_path, capsys)
+	[aside] = moved_aside(target)
+	assert through == [(target, aside)]
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, f'Moved {target} aside to {aside}\n')
+	assert err == f'{target} was taken meanwhile, right after what was there was moved aside to {aside}: nothing was restored; run the restore again to move that aside too\n'
+	assert tree(os.path.join(a, os.path.basename(aside))) == {'a.txt': 'a-now'} and not os.path.lexists(os.path.join(a, 'proj'))
+	assert tree(os.path.join(b, 'proj')) == {'b.txt': 'b-v0', 'new.txt': 'new-now'}
+
+
+def test_in_place_of_a_file_on_a_pool_that_would_split_a_folder_asks_the_pool_nothing(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# a pin (passes on 9e8215c): a regular file sits whole on one disk, so its rename moves it or fails with its own error; only a folder is
+	# asked. Policies that act on one disk and a disk read-only, and the restore of proj/a.txt reads neither the policies nor the modes
+	a, b, target = in_place_on_the_pool(job, fake_pool)
+	fake_pool.set_option(job.monitor, 'category.action', 'epall,epmfs')
+	fake_pool.set_read_only(b)
+	fake_pool.set_mode(job.monitor, b, 'RO')
+	file = os.path.join(target, 'a.txt')
+	before = (list(fake_pool.option_reads), fake_pool.mode_reads)
+	with monkeypatch.context() as patched:
+		recording_renames(patched, job.monitor, [a, b], through='disks')
+		code, out, err = command(tmp_path, capsys, 'restore', os.path.join(job.monitor, 'proj', 'a.txt'), '--in-place', '--version', '0')
+	assert (code, err) == (0, ''), (code, out, err)
+	assert (list(fake_pool.option_reads), fake_pool.mode_reads) == before
+	[aside] = moved_aside(file)
+	assert out.splitlines()[0] == f'Moved {file} aside to {aside}'

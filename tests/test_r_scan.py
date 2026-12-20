@@ -3420,7 +3420,7 @@ def not_vouched(vault, folder, pooled, private=(), link_names_it=False, skeleton
 	text = f'{folder} in {vault} has no change list, and neither the vault database nor current_version says it is a backup cut off'
 	first = 'list every disk of the pool; if it is still refused with every disk listed, ' if pooled else ''
 	if len(private) == 1:
-		return text + f'; its change list is in a private folder: {first}move {private[0]} to {os.path.join(vault, os.path.basename(private[0]))}, and the job goes on'
+		return text + f'; its change list is in a private folder: {first}move {private[0]} to {os.path.join(vault, os.path.basename(private[0]))}, and the next attempt goes on, or names what is next'
 	if private:
 		folders = list(dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in private))
 		text += f'; private folders hold {len(private)} lists of it, {", ".join(private)}, and which is its own cannot be told'
@@ -3429,25 +3429,21 @@ def not_vouched(vault, folder, pooled, private=(), link_names_it=False, skeleton
 	lost = 'is not at its name' if private else 'is lost'
 	if link_names_it:
 		text += f', but current_version names it, so it was committed and its change list {lost}.'
-		step = (f'make an empty file {os.path.join(vault, zero_list(folder))}, which keeps it as the version it is, and the job goes on (history then shows of {folder} only '
-			'what the version folders tell)')
+		step = (f'make an empty file {os.path.join(vault, zero_list(folder))}, which keeps it as the version it is (history then shows of {folder} only '
+			'what the version folders tell), and the next attempt goes on, or names what is next')
 	elif skeleton:
-		# a hand-over cut before its exchange leaves such a folder off a pool only: on a pool it builds the skeleton in staging; a backup cut
-		# after it recorded the deletion of the whole tree leaves it empty on and off a pool
-		deleted = 'a backup cut after it recorded the deletion of the whole tree'
-		cause = f'a backup cut off before it began, or {deleted},' if pooled else f'a backup cut off before it began, a hand-over cut before its exchange, or {deleted},'
-		if folder.startswith('V0--'):
-			# a lone V0 has no version before it: no deletion is recorded against one and no hand-over starts from one (Task 13's review)
-			cause = 'a backup cut off before it began'
-		text += f'; it holds nothing a version needs, as {cause} leaves it.'
-		step = 'move it out of the job vault, keeping it, and the job goes on'
+		# what the folder holds and no cause, whatever the folder (a lone V0 or not, on a pool or off it): each round of reviews found one more
+		# way to leave it, so the text names none (round 0.56.2, Task 13's second fix round)
+		text += '; it holds nothing a version needs: nothing, or only links to its own place.'
+		step = 'move it out of the job vault, keeping it, and the next attempt goes on, or names what is next'
 	else:
 		# (iv)'s proof names both lines, each for what it proves (round 0.56.2, spec 1): a commit, or the scan's placement of its list
 		text += f': it is a version whose change list {lost}, or a backup cut off, and nothing in the vault tells which.'
 		step = (f'unless you know it was committed or its change list placed (the log holds Created new backup at {os.path.join(vault, folder)}, or '
 			f'Placing the change list of {folder}), move it out of the job vault, keeping it, and the next backup makes that version again'
 			+ ('; the versions before read short wherever they led into it' if tree else '')
-			+ f'; where it was committed or placed, make an empty file {os.path.join(vault, zero_list(folder))} instead, which keeps it as the version it is, and the job goes on')
+			+ f'; where it was committed or placed, make an empty file {os.path.join(vault, zero_list(folder))} instead, which keeps it as the version it is, and the next '
+			'attempt goes on, or names what is next')
 	step = first + step
 	return f'{text} {step[0].upper()}{step[1:]}'
 
@@ -3751,10 +3747,12 @@ def test_a_folder_with_no_list_and_no_record_that_vouches(r_job, root_records, f
 		assert (out.out + out.err).count(f'Removing {current}: it names {v1}, and {vault} holds no version') == 1
 		return
 	if case == 'an_empty_lone_v0_link_names_a_gone_version':
-		# FAILS on cbc816e: T-C (iii)'s cause for a lone V0 named a hand-over cut before its exchange and a backup cut after it recorded the deletion of
-		# the whole tree, which no V0 can be left by (no version before it); only a backup cut off before it began can. V0 and V1, both lists and V1's
-		# folder removed by hand, V0's entries too, the database emptied, current_version naming V1: not vouched for, and a skeleton (empty), so
-		# the scan refuses it with T-C (iii) and that cause alone (asserted reached: the text is the refusal's)
+		# T-C (iii)'s text for a lone V0 says what the folder holds and names no cause, as for any folder (round 0.56.2, Task 13's second fix
+		# round): on cbc816e it named a hand-over cut before its exchange and a backup cut after it recorded the deletion of the whole tree, which
+		# no V0 can be left by (no version before it), and on 9e8215c a backup cut off before it began alone, which an empty first backup cut
+		# before its list was whole is not. FAILS on 9e8215c at the text. V0 and V1, both lists and V1's folder removed by hand, V0's entries too,
+		# the database emptied, current_version naming V1: not vouched for, and a skeleton (empty), so the scan refuses it with T-C (iii)
+		# (asserted reached: the text is the refusal's)
 		two_versions(r_job)
 		v0, v1 = (os.path.basename(folder_of(r_job, number)) for number in (0, 1))
 		for number in (0, 1):
@@ -3790,8 +3788,8 @@ def test_a_folder_with_no_list_and_no_record_that_vouches(r_job, root_records, f
 		assert check_vault(vault, expected, set()) == []
 		return
 	# skeleton_link_removed, and on the stand-in pool (FAILS on 20c61b5 there: T-C (iii)'s cause named a hand-over cut before its exchange, which
-	# on a pool builds its skeleton in staging and leaves none at a version's name, hand_over()). From Task 12's leftovers the cause names, on
-	# and off a pool, a backup cut after it recorded the deletion of the whole tree too (is_skeleton()), which not_vouched() expects
+	# on a pool builds its skeleton in staging and leaves none at a version's name, hand_over()). From round 0.56.2's Task 13 the text names no
+	# cause, on a pool or off it, which not_vouched() expects
 	pooled = case.endswith('stand_in_pool')
 	if pooled:
 		fake_pool.add(r_job.vault, ['a', 'b'])

@@ -1457,13 +1457,14 @@ SAMPLE_REVERB_RULE_FILE = '''
 Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signature	Minium snapshot interval	Maximum snapshot interval	Keep 1 Compelete Backup	Only Sync Attributes (permissions) 	Keep N versions	Backup Size Limit	Vault File System Signature	Skip List File	Full Comparison Interval	Chain Length	Copy threads
 # The name for the Job, will store in folder with this name 	The path to monitor file changes 	The Path to store the version history vault 	The UUID > Label > Device Name for the monitoring path	The minimum amount of time the script will wait before backup. 	The maximum amount of time the script will wait after IO before backup.	From 0.55 always True: the first version is a complete copy, and False is read as True with one line at start	Do not backup file content upon attr change	How many max versions of the file to keep in vault 	Keep purging old versions until 1 left if vault size exceed this limit. Use comma (,) to seperate multiple rules. Stricter (smaller) limits take precedence	The UUID > Label > path for the vault file system	A gitignore style list of paths not to back up, matched relative to the monitored path	How often the whole tree is compared with the vault, as 1d, 12h, 30m or 45s (a plain number is seconds)
 # need to be unique for path distinction	Please use absolute path 	Please use absolute path	will auto record if not set, use string literal N/A if does not care about FS ( can be inefficient ) 	Will only backup upon X seconds of inactivity 	Will backup even if the content is still buzy after X seconds.	The first backup copies the whole monitoring path, so it can take long, or fail if backup space is small 	If true, file attr change will get synced to the most recent file backup 	set to 0 for infinity	Maybe inaccurate on CoW File systems. Use 0 for infinity, % numbers refer to disk usage %, use leading i to represent inodes	Will auto record if not set, use string literal N/A if does not care about FS	Relative paths resolve against the rule file folder. Once a job has used patterns, set none to back up everything	Blank or 0 for never. Catches writes no event reports, such as through mmap
-# Incomplete V* directories (no .modified_contents.nsv) are acted on at startup only where the vault's own records say a backup was cut: then
-# one that holds nothing but links to themselves, or the one that is V0 of a vault with no other version and no current_version (a first
-# backup's cut, which goes whatever it holds), is removed, and any other is the tree the cut backup was writing, which the job's next
-# attempt finishes. Where the records do not say so, the job refuses each attempt with a FAILED line that says what to do about it, until the
-# vault is put right by hand (the README, "The vault scan never deletes on a guess"). Where a private .reverberator-change-list-w-* folder of
-# the vault holds, at its name, a whole change list of the one incomplete directory that can be a cut backup's (the one after the newest
-# version, or a lone V0), that list is placed first and the directory kept as the cut backup made it, whatever the records say.
+# Incomplete V* directories (no .modified_contents.nsv): where a private .reverberator-change-list-w-* folder of the vault holds, at its
+# name, a whole change list of the one that can be a cut backup's (the one after the newest version, or a lone V0), that list is placed first
+# at startup and the directory kept as the cut backup made it, whatever the records say, where the layout check lets the scan run (a lone V0
+# over a vault database removed outright, and on a pool any missing database, are refused before it). Otherwise such a directory is acted on
+# at startup only where the vault's own records say a backup was cut: then one that holds nothing but links to themselves, or the one that is
+# V0 of a vault with no other version and no current_version (a first backup's cut, which goes whatever it holds), is removed, and any other is
+# the tree the cut backup was writing, which the job's next attempt finishes. Where the records do not say so, the job refuses each attempt
+# with a FAILED line that says what to do about it, until the vault is put right by hand (the README, "The vault scan never deletes on a guess").
 #_defaults_#		/var/reverbs/	auto	60	86400	True	True	0	5%,i5%	auto	
 '''
 
@@ -5550,13 +5551,9 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 					if command:
 						failed.append(f'disk {shut} of pool {pool} is read-only and holds part of {path} (a backup it split shows the previous '
 							"version short until the daemon's next scan finishes it, once the disk is writable)")
-					elif shut != branch:
-						failed.append(f'disk {shut} of pool {pool} is read-only and holds part of {path}: waiting for it to be writable (mount -o '
-							f'remount,rw {shut}; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation)')
 					else:
-						failed.append(f'disk {branch} of pool {pool} is read-only and holds part of {path}: waiting for it to be writable (mount -o '
-							f'remount,rw {branch}, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is '
-							"mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again)")
+						failed.append(f'disk {shut} of pool {pool} is read-only and holds part of {path}: waiting for it to be writable '
+							f'({read_only_way_out(shut, shut == branch)})')
 		except OSError as e:
 			failed.append(f'disk {branch} of pool {pool} cannot be read: {e.strerror or e}')
 			mount_id = None
@@ -5803,10 +5800,29 @@ def kept_paths_reason(pool:str, policy:'str | None', setting:'str | None') -> st
 		way_out += "; or a create policy that keeps no path, pfrd, the default since mergerfs 2.41.0"
 	return f'ignorepponrename is not true on pool {pool}, whose create policy {kept}: waiting for it ({way_out})'
 
+def read_only_way_out(disk:str, branch:bool) -> str:
+	'''
+	The ways to make disk, a disk of a mergerfs pool that is read-only and holds part of what a step changes, writable, as pool_state()'s
+	wait for the job vault and a restore in place before it moves a folder aside (pool_splits_move_aside()) give them: the remount, and an
+	NTFS disk that Windows left hibernated, which Linux mounts read-only, needs its hibernation ended. branch: disk is a branch of the
+	pool's list (a branch's mode in the list may be what makes it read-only: set back to RW; or the disk taken out of the list, the pool
+	mounted again), and not a disk nested below one, which the pool's list does not name.
+
+	Examples:
+		>>> print(read_only_way_out('/mnt/a', True))
+		mount -o remount,rw /mnt/a, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again
+		>>> print(read_only_way_out('/mnt/a/inner', False))
+		mount -o remount,rw /mnt/a/inner; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation
+	'''
+	if branch:
+		return (f'mount -o remount,rw {disk}, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is '
+			"mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again")
+	return f'mount -o remount,rw {disk}; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation'
+
 def action_policies_way_out(pool:str) -> str:
 	'''
 	The two ways to set every action policy of the mergerfs pool mounted at pool to epall, mergerfs's default, as the job vault's wait
-	(action_policies_reason()) and a restore in place whose target still shows after its move aside (move_target_aside()) give them: the
+	(action_policies_reason()) and a restore in place before it moves a folder aside (pool_splits_move_aside()) give them: the
 	setfattr of category.action at runtime, which sets each action function's policy (func.rename among them) and is lost when the pool is
 	mounted again, and the mount option, which lasts, placed after any func. option of the category, as a later mount option overrides an
 	earlier one (each run on mergerfs 2.42.0 in the test VM, 2026-12-17).
@@ -9547,13 +9563,13 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	not at its name" where lists are named); (ii) link_names_it: current_version names it, so it was committed:
 	an empty file at its zero name (change_list_path() of 0 bytes and 0 inodes, at its path in job_vault: 0.56's 0_B-0_ino form reads alike)
 	keeps it as the version it is, reading as 0 until the next version's commit renames that list to the size that commit measures; (iii)
-	skeleton (empty, or only links naming their own place: nothing reads through it): moved out, its cause as is_skeleton() lists the ways
-	to leave one, but for a lone V0, which only a backup cut off before it began leaves empty (no version before it for a deletion to be
-	recorded against, or for a hand-over to start from); (iv) otherwise: moved out unless the log shows
+	skeleton (empty, or only links naming their own place: nothing reads through it): moved out, the text saying what the folder holds
+	and no cause (round 0.56.2, Task 13's second fix round: is_skeleton() lists the ways to leave one, and each round found one more); (iv) otherwise: moved out unless the log shows
 	its commit (Created new backup at <V>) or that the scan found a whole list of it and began to place it (Placing the change list of <V>,
 	logged before the placement's steps, so it shows that the list was whole, the batch's tree complete, not that the steps finished): either
 	makes it a version, which the empty file keeps once its list is lost (the versions before short wherever they led into it, where tree:
-	versions show), else the empty file. Each step keeps the private lists the opening names (else the next scan's removal of the private folders takes
+	versions show), else the empty file. Each step ends "and the next attempt goes on, or names what is next", as T-A's does (round 0.56.2, Task 13's second fix round):
+	true in every state, as another refusal can follow it. Each step keeps the private lists the opening names (else the next scan's removal of the private folders takes
 	them); a list it does not name, one in a folder of 0.56's prefix where current_version does not name the folder, goes with its folder at
 	that removal. pool: job_vault is on a
 	mergerfs pool, where every step is taken once every disk is listed; current_version, read there on each disk
@@ -9563,7 +9579,7 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	text = f'{folder} in {job_vault} has no change list, and neither the vault database nor current_version says it is a backup cut off'
 	first = 'list every disk of the pool; if it is still refused with every disk listed, ' if pool else ''
 	if len(private) == 1:
-		return text + f'; its change list is in a private folder: {first}move {private[0]} to {os.path.join(job_vault, os.path.basename(private[0]))}, and the job goes on'
+		return text + f'; its change list is in a private folder: {first}move {private[0]} to {os.path.join(job_vault, os.path.basename(private[0]))}, and the next attempt goes on, or names what is next'
 	if private:
 		folders = list(dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in private))
 		text += f'; private folders hold {len(private)} lists of it, {", ".join(private)}, and which is its own cannot be told'
@@ -9573,22 +9589,14 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	lost = 'is not at its name' if private else 'is lost'
 	if link_names_it:
 		text += f', but current_version names it, so it was committed and its change list {lost}.'
-		step = f'make an empty file {zero}, which keeps it as the version it is, and the job goes on (history then shows of {folder} only what the version folders tell)'
+		step = (f'make an empty file {zero}, which keeps it as the version it is (history then shows of {folder} only what the version folders '
+			'tell), and the next attempt goes on, or names what is next')
 	elif skeleton:
-		# a hand-over cut before its exchange leaves such a folder off a pool only: on a pool it builds its skeleton in staging (hand_over());
-		# a backup cut after it recorded the deletion of the whole tree leaves it empty on and off a pool (is_skeleton()), and reaches this
-		# rule as a backup cut off before it began does, where the records that vouch for both are lost
-		deleted = 'a backup cut after it recorded the deletion of the whole tree'
-		if vault_version_number(folder) == 0:
-			# a lone V0 (the count rule lets no other V0 stand): nothing is recorded as deleted in the first version, which has none before
-			# it, and no hand-over makes it, so only a backup cut off before it began can have left it empty
-			cause = 'a backup cut off before it began'
-		elif pool:
-			cause = f'a backup cut off before it began, or {deleted},'
-		else:
-			cause = f'a backup cut off before it began, a hand-over cut before its exchange, or {deleted},'
-		text += f'; it holds nothing a version needs, as {cause} leaves it.'
-		step = 'move it out of the job vault, keeping it, and the job goes on'
+		# what the folder holds, not how it came to be (round 0.56.2, Task 13's second fix round): each round of reviews found one more way to leave it
+		# (a backup cut off before it began, after it recorded the deletion of the whole tree, a hand-over cut before its exchange off a
+		# pool, an empty first backup), so the text names none, on a pool or off one, for a lone V0 or any other (is_skeleton())
+		text += '; it holds nothing a version needs: nothing, or only links to its own place.'
+		step = 'move it out of the job vault, keeping it, and the next attempt goes on, or names what is next'
 	else:
 		# the log line comes after the placement, so a commit cut after its commit point logs none: the move-out is the step where both
 		# readings stand, and the empty file only where the log shows the commit or that the scan found a whole list of it (either makes the
@@ -9599,7 +9607,8 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 		step = (f'unless you know it was committed or its change list placed (the log holds Created new backup at {os.path.join(job_vault, folder)}, or '
 			f'Placing the change list of {folder}), move it out of the job vault, keeping it, and the next backup makes that version again'
 			+ ('; the versions before read short wherever they led into it' if tree else '')
-			+ f'; where it was committed or placed, make an empty file {zero} instead, which keeps it as the version it is, and the job goes on')
+			+ f'; where it was committed or placed, make an empty file {zero} instead, which keeps it as the version it is, and the next attempt goes '
+			'on, or names what is next')
 	step = first + step
 	return f'{text} {step[0].upper()}{step[1:]}'
 
@@ -17383,8 +17392,9 @@ def is_skeleton(path:str) -> bool:
 	Whether the version folder at path holds nothing a kept version can need: it is empty, or holds only links naming their
 	own place in it. A hand-over cut before its exchange leaves that off a pool (on a pool the skeleton is built in staging and
 	renamed in only onto the version before's name, where its links name the new version), and a batch cut after a whole deleted tree
-	was recorded leaves it, on a pool too (T-C (iii)'s cause names each, folder_not_vouched(), but for a lone V0, which has no version before
-	it for either to start from: a backup cut off before it began leaves that one empty): by the invariant no forward link leads to
+	was recorded leaves it, on a pool too; a first backup cut off before it began leaves a lone V0 empty, and one over an empty monitored
+	folder, cut before its list was whole, may (reasoned, not traced). T-C (iii)'s text names none of these ways, only what the folder
+	holds (folder_not_vouched(), round 0.56.2): each round of reviews found one more. By the invariant no forward link leads to
 	an entry the tree does not hold, so what went is whole in the previous version. A link with no text says nothing against that, and any real entry still makes the folder no skeleton.
 	Raises OSError when it cannot be read.
 
@@ -23004,48 +23014,75 @@ def move_target_aside(target:str):
 	'''
 	Move what is at target, the path a restore in place goes to, aside (move_aside()), say where and return it. A
 	folder another run of the restore is filling, just made and not marked yet, is not: a CommandError says so.
-	Right after the move target is looked at, once (round 0.56.2, spec section 5), before anything is made or said: gone, as a rename
-	leaves it, the restore goes on. Still there on a mergerfs pool (mergerfs_mount() of the mount table, read only then, asked of target's
-	folder, so a symlink left at target is not followed; a table that cannot be read names no pool), a CommandError with the way out: a disk
-	of the pool may have kept its part, under an action policy that renames on one disk or because it is read-only (by its mount, or by its
-	mode in the pool's branch list: every action policy passes over such a disk, docs/deps.md), and the rename then moves the other disks'
-	parts and answers done (run in the test VM, 2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two disks, where the way out ran from
-	that state: the action policies set to epall, the part left moved onto the aside's name with mv -T, which each disk renames its own part
-	to, and the restore again; with a read-only disk the way out is the disk made writable first, the same steps then, in the test VM's
-	gate, not run yet), or another program made it meanwhile, where the way out is the restore run again. Off a pool, nothing here: a
-	folder's mkdir then says it was taken meanwhile, another program being the only cause there; a file or symlink has no mkdir, and its
-	copy, put in place by place_new_entry(), never replaces what shows then, so that entry fails with "appeared while restoring; left
-	untouched" (read from restore_entry() and finish_restore_copies()). A look that fails otherwise (EIO, EACCES) is a CommandError too,
-	as nothing can be said of what is there.
+	A folder on a mergerfs pool is asked of its pool first (pool_splits_move_aside(), round 0.56.2, spec section 5, as the job vault's wait
+	asks its pool before it writes): where a disk of the pool is read-only and holds part of it, or an action policy renames on one disk, the
+	pool would move the other disks' parts and answer done, so a CommandError names that one cause and its way out, and nothing is moved.
+	What the look cannot ask goes on (its docstring). Nothing is looked at after the move: the restore's next step never writes over a name
+	that shows, whatever kept it there (another program making it meanwhile, a disk turned read-only in the moment between the look and the
+	move, a disk that refused the rename by its own error): a folder's mkdir says it was taken meanwhile, right after what was there was
+	moved aside to the aside, and to run the restore again, which asks the pool again and moves what shows aside under a name that does not
+	show; a file or symlink has no mkdir, and its copy, put in place by place_new_entry(), never replaces what shows, so that entry fails
+	with "appeared while restoring; left untouched" (read from restore_entry() and finish_restore_copies()). A file or symlink is asked
+	nothing, as a regular file sits whole on one disk, so its rename moves it or fails with its own error, and the pool's look resolves its
+	path, which would follow a symlink.
 	'''
 	lock = None
 	try:
 		if stat.S_ISDIR(os.lstat(target).st_mode):
 			lock = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 			lock_restore_target(lock, target)
+			refusal = pool_splits_move_aside(target)
+			if refusal is not None:
+				raise CommandError(refusal, EXIT_COMMAND_FAILED)
 		aside = move_aside(target)
 	except OSError as e:
 		raise CommandError(f'Cannot move {target} aside: {e}', EXIT_COMMAND_FAILED)
 	finally:
 		if lock is not None:
 			os.close(lock)
-	try:
-		os.lstat(target)
-	except (FileNotFoundError, NotADirectoryError):
-		pass
-	except OSError as e:
-		raise CommandError(f'{target} was moved aside to {aside}, but cannot be looked at now: {e.strerror or e}; nothing was restored', EXIT_COMMAND_FAILED)
-	else:
-		pool = mergerfs_mount(current_mount_table(), os.path.dirname(target))
-		if pool is not None:
-			raise CommandError(f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (a disk of the pool "
-				"read-only, by its mount or by its mode in the pool's branch list, or an action policy that renames on one disk, in the pool's "
-				"category.action), or another program made it meanwhile; nothing was restored. Where a disk of the pool is read-only, make it writable "
-				"(mount -o remount,rw on its mount point, or its mode set back to RW in user.mergerfs.branches); where the pool's rename policy picks "
-				f"one disk, set its action policies to epall ({action_policies_way_out(pool)}); then move what is left at {target} "
-				f'to {aside} (mv -T {target} {aside}); and run the restore again', EXIT_COMMAND_FAILED)
 	print(shown(f'Moved {target} aside to {aside}'), flush=True)
 	return aside
+
+def pool_splits_move_aside(target:str) -> 'str | None':
+	'''
+	The text of a restore's refusal to move the folder target aside through the mergerfs pool holding it, None off a pool and where nothing
+	says the pool would split the move (round 0.56.2, spec section 5, after a design check of the line the first build printed once the
+	name still showed after the move: it asks the pool before the move, as the job vault's wait asks it before it writes). One cause,
+	each known by a positive answer, then its way out and "then run the restore again". A disk of the pool is read-only and holds part
+	of target, by its mount or by its mode in the pool's branch list (pool_state() with vault, the wait's look and its disk, the first in
+	the branch order: a run again names the next; the ways out are read_only_way_out()'s, and a disk is a branch of the list or nested
+	below one as the wait tells them apart); or the pool's action policies, category.action, list one other than all or epall
+	(action_policies_reason(), the wait's rule, whose way out is action_policies_way_out()). Mergerfs passes over a read-only disk, and a
+	policy that acts on one disk, in a rename and answers done once any disk renamed its part (docs/deps.md; run in the test VM,
+	2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two disks, where the policies set to epall before the restore made it move every
+	disk's part, one aside holding all; a disk remounted read-only: run for the daemon's own renames, round 0.56's VM gate, not for a
+	restore). What the look cannot ask goes on, as the wait does where it cannot ask: a mount table that cannot be read, a branch list, the
+	modes or the option that cannot be read, a branch the user cannot look at (pool_state() takes each as a problem of the pool, which
+	this does not read), a mergerfs that gives no modes (a disk read-only by its mode alone is then not seen), or no category.action. The
+	restore's next step then meets what is left of such a split, as it meets a name another program made meanwhile (move_target_aside()).
+	Reads, writes nothing. Costs, on a pool, one pass of pool_state() with vault (the branch list, the modes, one lstat and one or two
+	statvfs a branch, fstab) and one getxattr; off a pool, the mount table.
+	'''
+	table = current_mount_table()
+	state = pool_state(target, table, vault=True)
+	if state is None:
+		return None
+	pool = state.pool
+	try:
+		actions = read_pool_option(pool, 'category.action')
+	except OSError:
+		actions = None
+	if actions is not None and action_policies_reason(pool, actions) is not None:
+		return (f'{target} is on mergerfs pool {pool}, whose action policies are {actions}, and a policy other than all or epall may act on one '
+			f"disk's part of a folder only, or refuse it (erofs): moving {target} aside could then take one disk's part of it, or none. Nothing "
+			f'was moved; set every action policy to epall ({action_policies_way_out(pool)}), then run the restore again')
+	if state.read_only:
+		disk = state.read_only[0]
+		branch = disk in [listed for listed, _ in state.ids]
+		return (f'{target} is on mergerfs pool {pool}, whose disk {disk} is read-only and holds part of it: mergerfs passes over such a disk in a '
+			f'rename and answers done once the other disks renamed their parts, so only those would be moved aside. Nothing was moved; make the '
+			f'disk writable ({read_only_way_out(disk, branch)}), then run the restore again')
+	return None
 
 def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptVersion = None, accept:bool = False) -> str:
 	'''
@@ -23135,8 +23172,9 @@ def restore_command(args) -> int:
 	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
 	kept as it is by running it again with --accept. One run of a restore into a target at a time. Exits 0 once everything
 	was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked at (check_target()), or
-	with --in-place, right after what was there was moved aside, the target still shows on a mergerfs pool or cannot be looked at, before
-	anything is made (move_target_aside(), round 0.56.2, spec section 5), or
+	with --in-place, the target is a folder on a mergerfs pool whose move aside would be split (a disk of the pool read-only and holding
+	part of it, or an action policy that acts on one disk), refused before anything is moved (pool_splits_move_aside(), round 0.56.2, spec
+	section 5), or
 	the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list,
 	failed (its statx fails, or its f2fs checkpoint reports an error) or read-only and holding part of the job vault, or the mount table
 	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; or (round

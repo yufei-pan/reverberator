@@ -3084,15 +3084,51 @@ def test_a_vault_started_over_by_hand_on_a_real_pool_loses_current_version_on_ea
 		assert os.readlink(places[0]) == v1 and [untouched(os.path.join(disk, job.job_name)) for disk in disks] == before
 
 
-def in_place_pool_line(target, aside, control):
-	"""The line a restore --in-place stops with where its target still shows on a pool after the move aside (move_target_aside(), spec section 5)."""
-	return (f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (a disk of the pool "
-		"read-only, by its mount or by its mode in the pool's branch list, or an action policy that renames on one disk, in the pool's "
-		"category.action), or another program made it meanwhile; nothing was restored. Where a disk of the pool is read-only, make it writable "
-		"(mount -o remount,rw on its mount point, or its mode set back to RW in user.mergerfs.branches); where the pool's rename policy picks "
-		f"one disk, set its action policies to epall (setfattr -n user.mergerfs.category.action -v epall {control}, and "
-		"category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default); then move "
-		f"what is left at {target} to {aside} (mv -T {target} {aside}); and run the restore again\n")
+def in_place_on_a_real_pool(pool, tmp_path):
+	"""
+	Round 0.56.2, spec section 5, Task 2 item 2's shape: a folder mon/proj on the pool, a.txt written on disk a and b.txt on disk b, V0 backed up
+	from the pool, then a.txt changed and new.txt made through it (pfrd puts new.txt on either disk). The restore --in-place of V0 would move one
+	disk's part aside, or the writable disks' parts, and answer done, where the pool's rename policy picks one disk or a disk is read-only. What
+	run_restore() runs, the folder as the restore builds its target, and what is there. The monitored folder is on the pool, the vault off it.
+	"""
+	job = create_job(str(tmp_path))._replace(monitor=os.path.join(pool.vault, 'mon'))
+	for disk, name, text in ((pool.branches[0], 'a.txt', 'a-v0'), (pool.branches[1], 'b.txt', 'b-v0')):
+		os.makedirs(os.path.join(disk, 'mon', 'proj'), exist_ok=True)
+		with open(os.path.join(disk, 'mon', 'proj', name), 'w') as f:
+			f.write(text)
+	run_backup(job)
+	write_rule(job)
+	put_text(job.monitor, 'proj/a.txt', 'a-now')
+	put_text(job.monitor, 'proj/new.txt', 'new-now')
+	return job, os.path.join(os.path.realpath(job.monitor), 'proj'), {'a.txt': 'a-now', 'b.txt': 'b-v0', 'new.txt': 'new-now'}
+
+
+def refused_then_restored_whole(job, target, there, tmp_path, capsys, refusal, fix):
+	"""
+	The restore --in-place of V0 refused with the line refusal, exit 1 and no output beside it, nothing moved (no folder moved aside, the folder
+	whole through the pool, each disk's part where it was); then fix() makes the pool right as the line says, and the same restore exits 0
+	with one folder moved aside holding all of what was there, and the folder restored (Task 2 item 2's run: epall before the first restore).
+	"""
+	from tests.test_restore import restore as run_restore, tree
+	def asides():
+		return sorted(name for name in os.listdir(os.path.dirname(target)) if name.startswith('proj.before-restore-'))
+	parts = [tree(os.path.join(disk, 'mon', 'proj')) for disk in job_branches(job)]
+	code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
+	assert err == refusal
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
+	assert asides() == [] and tree(target) == there
+	assert [tree(os.path.join(disk, 'mon', 'proj')) for disk in job_branches(job)] == parts
+	fix()
+	code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
+	[name] = asides()
+	aside = os.path.join(os.path.dirname(target), name)
+	assert (code, out, err) == (0, f'Moved {target} aside to {aside}\nRestored 3 entries (8 B) from V0 to {target}\n', '')
+	assert tree(aside) == there and tree(target) == {'a.txt': 'a-v0', 'b.txt': 'b-v0'}
+
+
+def job_branches(job):
+	"""The disks of the pool the job's monitored folder is on (read from the pool itself)."""
+	return rv.read_pool_branches(os.path.dirname(job.monitor))
 
 
 @pytest.mark.privileged
@@ -3100,89 +3136,39 @@ def in_place_pool_line(target, aside, control):
 def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_path, capsys):
 	# FAILS: 0.56.1 says "taken meanwhile" (<target> was taken meanwhile, right after what was there was moved aside to <aside>: ...), as
 	# Task 2 item 2's run showed in the test VM (2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two f2fs disks), and run again it leaves
-	# two folders moved aside, neither whole. Round 0.56.2, spec section 5, that run's shape: a folder mon/proj on the pool, a.txt written on
-	# disk a and b.txt on disk b, V0 backed up from the pool, then a.txt changed and new.txt made through it (pfrd puts new.txt on either disk).
-	# The restore --in-place of V0 moves one disk's part aside (epmfs picks the disk) and stops before it makes anything, with the line naming
-	# the pool; the way out as the line gives it (the setfattr, then mv -T); then the same restore exits 0 with no Moved line, one folder moved
-	# aside holding all of what was there. The monitored folder is on the pool, the vault off it
-	from tests.test_restore import restore as run_restore, tree
+	# two folders moved aside, neither whole; 9e8215c moves one disk's part and says its long line after it. From the design check of that
+	# line, the restore asks the pool's action policies before it moves the folder: refused with the line naming the pool and its way out,
+	# nothing moved; the way out as the line gives it (the setfattr); then the same restore exits 0 with one folder moved aside holding all
+	# of what was there. Not run in the container: Task 19 step 3 runs it in the test VM
+	from tests.test_restore_pool import action_policies_refusal
 	with exdev_pool(f'{MERGERFS_OPTIONS},func.rename=epmfs') as pool:
-		job = create_job(str(tmp_path))._replace(monitor=os.path.join(pool.vault, 'mon'))
-		for disk, name, text in ((pool.branches[0], 'a.txt', 'a-v0'), (pool.branches[1], 'b.txt', 'b-v0')):
-			os.makedirs(os.path.join(disk, 'mon', 'proj'), exist_ok=True)
-			with open(os.path.join(disk, 'mon', 'proj', name), 'w') as f:
-				f.write(text)
-		run_backup(job)
-		write_rule(job)
-		put_text(job.monitor, 'proj/a.txt', 'a-now')
-		put_text(job.monitor, 'proj/new.txt', 'new-now')
-		there = {'a.txt': 'a-now', 'b.txt': 'b-v0', 'new.txt': 'new-now'}
-		target = os.path.join(os.path.realpath(job.monitor), 'proj')
+		job, target, there = in_place_on_a_real_pool(pool, tmp_path)
 		control = os.path.join(os.path.realpath(pool.vault), rv.MERGERFS_CONTROL_FILE)
-		def asides():
-			return sorted(name for name in os.listdir(os.path.dirname(target)) if name.startswith('proj.before-restore-'))
-		code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
-		[name] = asides()
-		aside = os.path.join(os.path.dirname(target), name)
-		assert err == in_place_pool_line(target, aside, control)
-		assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
-		# the split: each name holds a part, neither whole, the two together all of what was there
-		left, moved = tree(target), tree(aside)
-		assert left and moved and not set(left) & set(moved) and {**left, **moved} == there, (left, moved)
-		# the way out, as the line gives it
-		subprocess.run(['setfattr', '-n', 'user.mergerfs.category.action', '-v', 'epall', control], check=True)
-		subprocess.run(['mv', '-T', target, aside], check=True)
-		assert not os.path.lexists(target) and tree(aside) == there
-		code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
-		assert (code, out, err) == (0, f'Restored 3 entries (8 B) from V0 to {target}\n', '')
-		assert asides() == [name] and tree(aside) == there and tree(target) == {'a.txt': 'a-v0', 'b.txt': 'b-v0'}
+		actions = rv.read_pool_option(pool.vault, 'category.action')
+		assert actions != 'epall' and 'epmfs' in actions, actions
+		def fix():
+			subprocess.run(['setfattr', '-n', 'user.mergerfs.category.action', '-v', 'epall', control], check=True)
+		refused_then_restored_whole(job, target, there, tmp_path, capsys, action_policies_refusal(target, os.path.realpath(pool.vault), actions), fix)
 
 
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('how', ['remount', 'mode'], ids=['by_remount', 'by_mode'])
 def test_in_place_restore_on_a_real_pool_with_a_read_only_disk(how, tmp_path, capsys):
-	# FAILS: on cbc816e, whose line names only an action policy as the cause and gives its way out for a rename policy alone: the assert on
-	# the line (the restore's behaviour is the same, which the review of Task 13 showed from docs/deps.md's run of 2.42.0: every action policy
-	# passes over a disk mounted read-only or listed RO, so under the default epall the rename moves the writable disks' parts and answers
-	# done; a person who reads category.action as epall runs the restore again, which meets "Cannot move <target> aside: Read-only file
-	# system", reasoned, and once the disk is writable leaves two folders moved aside, neither whole). Round 0.56.2, spec section 5, that
-	# state: the monitored folder mon/proj on a pool under mergerfs's default action policies (epall), a.txt written on disk a and b.txt on disk
-	# b, V0 backed up from the pool, then a.txt changed and new.txt made through it (pfrd puts new.txt on either disk), then disk b made
-	# read-only by a remount, or by its mode RO in the pool's list. The restore --in-place of V0 moves disk a's part aside and stops before it
-	# makes anything, with the line naming the pool and, first, the disk made writable; the way out as the line gives it (the disk writable
-	# again: no setfattr, the policy being epall already; then mv -T); then the same restore exits 0 with no Moved line, one folder moved aside
-	# holding all of what was there. Not run in the container: Task 19 step 3 runs it in the test VM
-	from tests.test_restore import restore as run_restore, tree
+	# FAILS: on 0.56.1, whose restore moves disk a's part aside (every action policy passes over a disk mounted read-only or listed RO, so
+	# under the default epall the rename moves the writable disks' parts and answers done: docs/deps.md, run on 2.42.0 for the daemon's renames)
+	# and says "taken meanwhile" (reasoned from that run and the epmfs one, not run for a restore), and on 9e8215c, which says its long line after
+	# the move, naming no disk. Round 0.56.2, spec section 5: the monitored folder mon/proj on a pool under mergerfs's default action
+	# policies (epall), disk b made read-only by a remount, or by its mode RO in the pool's list. The restore --in-place of V0 asks the pool
+	# first (pool_state() with vault, the job vault's wait's look): refused with the line naming disk b and its way out, nothing moved; b
+	# writable again (the policy being epall already: no setfattr); then the same restore exits 0 with one folder moved aside holding all of
+	# what was there. Not run in the container: Task 19 step 3 runs it in the test VM
+	from tests.test_restore_pool import read_only_refusal
 	with exdev_pool() as pool:
-		a, b = pool.branches
-		job = create_job(str(tmp_path))._replace(monitor=os.path.join(pool.vault, 'mon'))
-		for disk, name, text in ((a, 'a.txt', 'a-v0'), (b, 'b.txt', 'b-v0')):
-			os.makedirs(os.path.join(disk, 'mon', 'proj'), exist_ok=True)
-			with open(os.path.join(disk, 'mon', 'proj', name), 'w') as f:
-				f.write(text)
-		run_backup(job)
-		write_rule(job)
-		put_text(job.monitor, 'proj/a.txt', 'a-now')
-		put_text(job.monitor, 'proj/new.txt', 'new-now')
-		there = {'a.txt': 'a-now', 'b.txt': 'b-v0', 'new.txt': 'new-now'}
-		target = os.path.join(os.path.realpath(job.monitor), 'proj')
-		control = os.path.join(os.path.realpath(pool.vault), rv.MERGERFS_CONTROL_FILE)
-		def asides():
-			return sorted(name for name in os.listdir(os.path.dirname(target)) if name.startswith('proj.before-restore-'))
-		make_read_only(pool, b, how)
-		code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
-		[name] = asides()
-		aside = os.path.join(os.path.dirname(target), name)
-		assert err == in_place_pool_line(target, aside, control)
-		assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
-		# the split: disk a's part moved, disk b's, which every action policy passed over, left; the two together all of what was there
-		left, moved = tree(target), tree(aside)
-		assert left and moved and not set(left) & set(moved) and {**left, **moved} == there, (left, moved)
-		# the way out, as the line gives it: the disk writable first (the policy reads epall already), then mv -T
-		make_read_only(pool, b, how, False)
-		subprocess.run(['mv', '-T', target, aside], check=True)
-		assert not os.path.lexists(target) and tree(aside) == there
-		code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
-		assert (code, out, err) == (0, f'Restored 3 entries (8 B) from V0 to {target}\n', '')
-		assert asides() == [name] and tree(aside) == there and tree(target) == {'a.txt': 'a-v0', 'b.txt': 'b-v0'}
+		job, target, there = in_place_on_a_real_pool(pool, tmp_path)
+		b = os.path.realpath(pool.branches[1])
+		assert rv.read_pool_option(pool.vault, 'category.action') == 'epall'
+		make_read_only(pool, pool.branches[1], how)
+		def fix():
+			make_read_only(pool, pool.branches[1], how, False)
+		refused_then_restored_whole(job, target, there, tmp_path, capsys, read_only_refusal(target, os.path.realpath(pool.vault), b), fix)
