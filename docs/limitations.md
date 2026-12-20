@@ -2858,31 +2858,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   2026-12-15 (Q99 (a)); undo words: "run the design check of the two cut routes in this round".
 - **Revisit when:** either route is met.
 
-### A restore --in-place onto a pool whose rename policy picks one disk keeps what it moved aside in two parts
-
-- **Kind:** deferred.
-- **What the operator sees:** `restore --in-place` of a folder on a mergerfs pool (a monitored tree on a pool, or a pool
-  mounted inside one) first renames what is there to `<name>.before-restore-<timestamp>` beside it (`move_target_aside()`).
-  Under an action policy that renames on one disk (`func.rename=epmfs`, say, after which `category.action` reads
-  `epall,epmfs`: anything but `all`, `epall` or `erofs`), where that folder has parts on two disks, the rename moves one disk's part
-  and answers done, the other part staying under the folder's name (pool-P1's split: run in the test VM on mergerfs 2.42.0
-  under each of thirteen such rename policies, an lstat finding the old name at once). The restore's mkdir of its folder
-  then finds that name taken and stops, nothing restored: `<target> was taken meanwhile, right after what was there was
-  moved aside to <aside>: nothing was restored; run the restore again to move that aside too`. Run again as it says, the
-  restore moves the part left behind aside under a second name (the first's with `-1` when both runs fall in one second, as in
-  the run, and its own time otherwise), and restores, so what was there is kept
-  in two folders moved aside, neither whole, and nothing says they were one folder (run as a restore in the test VM,
-  2026-12-17, on a pool of two f2fs disks under `func.rename=epmfs`: the first restore exited 1 with that line, one disk's part
-  moved aside; the second exited 0 and restored, and each moved-aside folder held part of what was there; more folders where
-  more disks held part of it, a run again for each: reasoned). The wait on the action policies (README line
-  62) is the daemon's, for the job vault's pool before a backup writes; a restore reads no policy, and none of its looks
-  follows this rename. Meanwhile, set the pool's action policies to `epall` (README line 62 gives both ways) before such a
-  restore (reasoned: no run set `epall` before a restore).
-- **Why:** its planned fix: one lstat of the old name after `move_target_aside()`'s rename, as the backup's look after each
-  folder rename (round 0.56.1's spec §9), failing the restore with a line that names the part left behind, before its mkdir
-  meets it; planned for the round after 0.56.1.
-- **Revisit when:** the round after 0.56.1 starts, or such a restore is met.
-
 ### Off a pool, the newest version folder removed by hand makes the next version leave out what the version before reached through it
 
 - **Kind:** deferred.

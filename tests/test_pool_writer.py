@@ -3082,3 +3082,50 @@ def test_a_vault_started_over_by_hand_on_a_real_pool_loses_current_version_on_ea
 			rv.get_vault_info(vault)
 		assert refused.value.reason == f"{places[1]} is no link, which the daemon's own never is: it is left as it is (move it away and the job goes on)"
 		assert os.readlink(places[0]) == v1 and [untouched(os.path.join(disk, job.job_name)) for disk in disks] == before
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_path, capsys):
+	# FAILS: 0.56.1 says "taken meanwhile" (<target> was taken meanwhile, right after what was there was moved aside to <aside>: ...), as
+	# Task 2 item 2's run showed in the test VM (2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two f2fs disks), and run again it leaves
+	# two folders moved aside, neither whole. Round 0.56.2, spec section 5, that run's shape: a folder mon/proj on the pool, a.txt written on
+	# disk a and b.txt on disk b, V0 backed up from the pool, then a.txt changed and new.txt made through it (pfrd puts new.txt on either disk).
+	# The restore --in-place of V0 moves one disk's part aside (epmfs picks the disk) and stops before it makes anything, with the line naming
+	# the pool; the way out as the line gives it (the setfattr, then mv -T); then the same restore exits 0 with no Moved line, one folder moved
+	# aside holding all of what was there. The monitored folder is on the pool, the vault off it
+	from tests.test_restore import restore as run_restore, tree
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.rename=epmfs') as pool:
+		job = create_job(str(tmp_path))._replace(monitor=os.path.join(pool.vault, 'mon'))
+		for disk, name, text in ((pool.branches[0], 'a.txt', 'a-v0'), (pool.branches[1], 'b.txt', 'b-v0')):
+			os.makedirs(os.path.join(disk, 'mon', 'proj'), exist_ok=True)
+			with open(os.path.join(disk, 'mon', 'proj', name), 'w') as f:
+				f.write(text)
+		run_backup(job)
+		write_rule(job)
+		put_text(job.monitor, 'proj/a.txt', 'a-now')
+		put_text(job.monitor, 'proj/new.txt', 'new-now')
+		there = {'a.txt': 'a-now', 'b.txt': 'b-v0', 'new.txt': 'new-now'}
+		target = os.path.join(os.path.realpath(job.monitor), 'proj')
+		control = os.path.join(os.path.realpath(pool.vault), rv.MERGERFS_CONTROL_FILE)
+		def asides():
+			return sorted(name for name in os.listdir(os.path.dirname(target)) if name.startswith('proj.before-restore-'))
+		code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
+		[name] = asides()
+		aside = os.path.join(os.path.dirname(target), name)
+		assert err == (f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (an action policy "
+			"that renames on one disk, in the pool's category.action), or another program made it meanwhile; nothing was restored. Where the "
+			f"pool's rename policy picks one disk, set its action policies to epall (setfattr -n user.mergerfs.category.action -v epall {control}, "
+			"and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default), then "
+			f"move what is left at {target} to {aside} (mv -T {target} {aside}); and run the restore again\n")
+		assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
+		# the split: each name holds a part, neither whole, the two together all of what was there
+		left, moved = tree(target), tree(aside)
+		assert left and moved and not set(left) & set(moved) and {**left, **moved} == there, (left, moved)
+		# the way out, as the line gives it
+		subprocess.run(['setfattr', '-n', 'user.mergerfs.category.action', '-v', 'epall', control], check=True)
+		subprocess.run(['mv', '-T', target, aside], check=True)
+		assert not os.path.lexists(target) and tree(aside) == there
+		code, out, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), '--in-place', '--version', '0')
+		assert (code, out, err) == (0, f'Restored 3 entries (8 B) from V0 to {target}\n', '')
+		assert asides() == [name] and tree(aside) == there and tree(target) == {'a.txt': 'a-v0', 'b.txt': 'b-v0'}

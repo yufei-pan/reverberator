@@ -5802,6 +5802,21 @@ def kept_paths_reason(pool:str, policy:'str | None', setting:'str | None') -> st
 		way_out += "; or a create policy that keeps no path, pfrd, the default since mergerfs 2.41.0"
 	return f'ignorepponrename is not true on pool {pool}, whose create policy {kept}: waiting for it ({way_out})'
 
+def action_policies_way_out(pool:str) -> str:
+	'''
+	The two ways to set every action policy of the mergerfs pool mounted at pool to epall, mergerfs's default, as the job vault's wait
+	(action_policies_reason()) and a restore in place whose target still shows after its move aside (move_target_aside()) give them: the
+	setfattr of category.action at runtime, which sets each action function's policy (func.rename among them) and is lost when the pool is
+	mounted again, and the mount option, which lasts, placed after any func. option of the category, as a later mount option overrides an
+	earlier one (each run on mergerfs 2.42.0 in the test VM, 2026-12-17).
+
+	Examples:
+		>>> print(action_policies_way_out('/mnt/pool'))
+		setfattr -n user.mergerfs.category.action -v epall /mnt/pool/.mergerfs, and category.action=epall in the pool's mount options, after any func. option of that category; epall is mergerfs's default
+	'''
+	return (f'setfattr -n user.mergerfs.category.action -v epall {os.path.join(pool, MERGERFS_CONTROL_FILE)}, and category.action=epall in '
+		"the pool's mount options, after any func. option of that category; epall is mergerfs's default")
+
 # [Q104] the reason of the job vault's wait on the pool's action policies
 def action_policies_reason(pool:str, value:'str | None') -> 'str | None':
 	'''
@@ -5841,8 +5856,7 @@ def action_policies_reason(pool:str, value:'str | None') -> 'str | None':
 	policies = {policy.strip() for policy in value.split(',')}
 	if policies <= MERGERFS_ALL_DISK_ACTIONS:
 		return None
-	way_out = (f'setfattr -n user.mergerfs.category.action -v epall {os.path.join(pool, MERGERFS_CONTROL_FILE)}, and category.action=epall in '
-		"the pool's mount options, after any func. option of that category; epall is mergerfs's default")
+	way_out = action_policies_way_out(pool)
 	# round 0.56.2 (spec §16): each act of ours the category governs, by mergerfs's docs, in both texts
 	acts = 'a rename, a link, a removal, or a change of a mode, an owner, times or extended attributes'
 	if policies - MERGERFS_ALL_DISK_ACTIONS == {'erofs'}:
@@ -22980,6 +22994,15 @@ def move_target_aside(target:str):
 	'''
 	Move what is at target, the path a restore in place goes to, aside (move_aside()), say where and return it. A
 	folder another run of the restore is filling, just made and not marked yet, is not: a CommandError says so.
+	Right after the move target is looked at, once (round 0.56.2, spec section 5), before anything is made or said: gone, as a rename
+	leaves it, the restore goes on. Still there on a mergerfs pool (mergerfs_mount() of the mount table, read only then, asked of target's
+	folder, so a symlink left at target is not followed; a table that cannot be read names no pool), a CommandError with the way out: a disk
+	of the pool may have kept its part under an action policy that renames on one disk, which moves one disk's part and answers done (run
+	in the test VM, 2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two disks, where the way out ran from that state: the action
+	policies set to epall, the part left moved onto the aside's name with mv -T, which each disk renames its own part to, and the restore
+	again), or another program made it meanwhile, where the way out is the restore run again. Off a pool, nothing here: the restore's
+	mkdir then says it was taken meanwhile, another program being the only cause there. A look that fails otherwise (EIO, EACCES) is a
+	CommandError too, as nothing can be said of what is there.
 	'''
 	lock = None
 	try:
@@ -22992,6 +23015,19 @@ def move_target_aside(target:str):
 	finally:
 		if lock is not None:
 			os.close(lock)
+	try:
+		os.lstat(target)
+	except (FileNotFoundError, NotADirectoryError):
+		pass
+	except OSError as e:
+		raise CommandError(f'{target} was moved aside to {aside}, but cannot be looked at now: {e.strerror or e}; nothing was restored', EXIT_COMMAND_FAILED)
+	else:
+		pool = mergerfs_mount(current_mount_table(), os.path.dirname(target))
+		if pool is not None:
+			raise CommandError(f"{target} still shows after it was moved aside to {aside}: a disk of its mergerfs pool kept part of it (an action policy "
+				"that renames on one disk, in the pool's category.action), or another program made it meanwhile; nothing was restored. Where the pool's "
+				f"rename policy picks one disk, set its action policies to epall ({action_policies_way_out(pool)}), then move what is left at {target} "
+				f'to {aside} (mv -T {target} {aside}); and run the restore again', EXIT_COMMAND_FAILED)
 	print(shown(f'Moved {target} aside to {aside}'), flush=True)
 	return aside
 
@@ -23083,6 +23119,8 @@ def restore_command(args) -> int:
 	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
 	kept as it is by running it again with --accept. One run of a restore into a target at a time. Exits 0 once everything
 	was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked at (check_target()), or
+	with --in-place, right after what was there was moved aside, the target still shows on a mergerfs pool or cannot be looked at, before
+	anything is made (move_target_aside(), round 0.56.2, spec section 5), or
 	the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list,
 	failed (its statx fails, or its f2fs checkpoint reports an error) or read-only and holding part of the job vault, or the mount table
 	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; or (round
