@@ -61,7 +61,7 @@ by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, f
 `specs/2026-12-17-r0562-design.md`, plan `plans/2026-12-17-r0562.md` (Tasks 1 to 20, with 1b and 3b), its ledger the git-ignored
 `.superpowers/sdd/2026-12-17-r0562/progress.md` there, its record `docs/progress/r0562.md`; the user's answers Q113 (a) and Q114 (a),
 "Finish, never undo (Recommended)" (2026-12-17), and chief's decisions on Q115, Q117 to Q121 and Q123 (Q122 Not an issue; all Closed) behind it. Where it stands
-(2026-12-20, 08:57 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
+(2026-12-20, 10:38 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
 what the refusal tells the person to do, a design check (the agent rules' step back, `.superpowers/design-checks/t1b-wayout-report.md`)
 redesigned that part, built in round 3 and re-reviewed (the design holds). Task 14b (spec §7, without its Q126 device part) built out of
 the plan's order while Task 1b waited, reviewed and fixed (267bcdc, 6f77c51; DONE but its device part). Task 3 (the companion) built (cc502e9, 89c2371), reviewed
@@ -83,7 +83,10 @@ one fix round, f4d2533: Q117 (i)'s clause for a removed file, a VM test's own ch
 would split) DONE (e3c4336 with Task 12's leftovers, cbc816e; three fix rounds, 9e8215c, 4676cfa, 907c45d, and a design check after the
 first, which redesigned it: the restore asks the target's pool before moving a folder aside, as the job vault's wait asks, and refuses
 there with the wait's own reason, in place of a line printed after the split; the last re-review approved, and its step back stopped the
-part there). Task 14 (spec §6) next, its first commit Task 13's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
+part there). Task 14 (spec §6, chief's decision Q123 (a): a restore reads back a link whose text holds a backslash and fails that entry
+where the target reads it back slashed) DONE (d97dc5e with Task 13's leftovers, 2086fe7; one fix round, 83377fa; re-review approved but
+wording, which goes into Task 15's first commit); its real-ntfs3 VM test runs in Task 19. Task 15 (spec §9) next, its first commit Task
+14's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
 on a real pool: the gate held, V4 exact in every run) run in the test VM (the record). For chief to see, the main session's calls: Task
 14b's reorder; R-W1 (the layout check's Q79 (a) text names a private folder's list) and that text's clause order (the file that is no
 database first); R7-4 (every attribute name a filesystem takes copied; a driver's names left out only where compared, recorded or
@@ -104,7 +107,14 @@ it goes on off a pool, over a mount table that cannot be read, where mergerfs gi
 wholly on one disk is refused under a one-disk action policy where 0.56.1 restored it, and whether a non-root user can read a pool's
 control file is to be run in Task 19 before that user's refusal is worded; every printed step of the vault scan and the layout check
 ends "and the next attempt goes on, or names what is next"; T-C (iii) names what the folder holds and no cause; three quotations of those
-texts inside approved docs/limitations.md entries made to match. Q124 to Q127 below with chief. Next: Task 14, then Tasks 15 to 20 in the
+texts inside approved docs/limitations.md entries made to match; and from Task 14: Commit A asks the restore's look the mount at the
+target's own place first, the target's own fstab rule, and anything but a regular file (a symlink by its folder, so a read-only disk
+holding the folder but not the link, or a link on one disk under a one-disk action policy, is refused where its move would be whole: a
+deferred entry, its fix a no-follow look in the pool check, not a known limitation); the restore does not ask the daemon's record of a
+pool's disks (a deferred entry); the refusal's frame "The problem, as the job vault's wait words it: ... once that is put right, run the
+restore again", "<place> is a mount point", the scan's shared look error and the prune's two texts given the one ending, the restore's two
+new FAILED lines, the approved symlink entry's restore clause and its Approved field gaining chief's decision of 2026-12-17 (Q123 (a)), one
+quotation in an approved entry made to match. Q124 to Q127 below with chief. Next: Task 15, then Tasks 16 to 20 in the
 plan's order (Task 14b's device part on Q126's answer). The row's history
 (rounds 0.55.6 to 0.56.1, and this round to 2026-12-19), word for word: `docs/progress/p1.md`; each round's record beside it.
 
