@@ -1998,7 +1998,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     made it name, or shows on none: read from the code, run in the container on the tests' fake pool). Where the database shows
     on a listed disk and records a version, but no version folder shows (the disk out holds every version folder and list), the
     scan refuses the vault too, with `no version folder on a pool: the vault database of <job vault> records <version> as
-    committed, but no version folder shows, which a disk out of the pool's list can hide`, nothing written and the version not forgotten:
+    committed, but no version folder shows, which a disk out of the pool's list can hide`, nothing removed (the staging repair before it may have finished a cut rename) and the version not forgotten:
     once every disk is listed the job goes on over the vault as it was, and with every disk there and the versions really
     removed by hand (their change lists too: a list left showing with its folder removed is refused by the scan's listing, `<list> in <job vault>
     names no folder there, and is not below the oldest committed version`, with its way out on a pool, below, before the `no version folder on a pool` line) the way out is the database moved
@@ -2083,7 +2083,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     second folder of that number, the version before read short under its links into the hidden folder (`Error comparing <path>: [Errno
     2] No such file or directory: ...`), the new version left those files out (`Not copying to <version>/<path>: a folder above it in the
     version is not a real folder; not tracking it`), and once the disk was listed again every start was refused on two version folders of
-    one number. From round 0.56.2 the scan keeps that list and refuses every attempt, removing nothing, with `<private folder> in <job vault>
+    one number. From round 0.56.2 the scan keeps that list and refuses every attempt (the refusal removes nothing; a placement before it in the
+    same scan removes only that list's own emptied private folder, and the scan's steps before it may have renamed a pending previous list or
+    swapped current_version), with `<private folder> in <job vault>
     holds a whole change list of <version>, whose folder does not show. A disk out of the pool's list can hide its folder: list every disk
     of the pool; if it is still refused with every disk listed, move <job vault>/.reverberator_manifest.sqlite and
     <job vault>/.reverberator_manifest.sqlite-journal (if there) out of the job vault, keeping them, and make an empty file at
@@ -2092,7 +2094,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     folder are on the disk out too (a create policy that keeps paths can place them all there), so that no version and no database show,
     the refusal comes from the layout check before the database is opened, writing nothing (else the open would make a second database and
     its journal on a listed disk, which once that disk is listed again could shadow the real one), and its step ends `move that private
-    folder out of the job vault, keeping it, and the job starts at V0` (so does a first backup's V0 hidden so, the database naming none).
+    folder out of the job vault, keeping it, and the job starts at V0 (a file at <job vault>/.reverberator_manifest.sqlite that is no
+    database: move it aside first, keeping it; restart reverberator too, if it has made or listed versions in this vault since it started; if
+    a version shows again, the refusal names what to move instead)` (so does a first backup's V0 hidden so, the database naming none). Its
+    clauses are the other layout lines': a file at the database's path that is no database counts as none there on a pool, and the open that
+    follows the way out would discard it; a daemon that made or listed versions in this vault refuses the vault shown empty (`... shows no
+    committed version, though this daemon found versions in it: not starting it again`) until it restarts, which the layout check reaches
+    before that read; and with every disk listed again a version may show, so that the refusal's text is the form above, which names the
+    database too.
     Once the disk is listed again the folder shows and the scan places the list, the cut backup kept as it was made (run in the container on
     the tests' stand-in pool, for a V3 and a first backup's V0, with the database and every version out too or not; on a real pool, the VM
     test of round 0.56.2's gates). The vault cannot tell that state from a folder really gone (the disk lost for good, or the
@@ -2106,13 +2115,23 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     gone (run in the container on the tests' stand-in pool: the next version exact; with the database kept instead, that version lacked
     every entry the version before reached only through its links into the folder gone, one of them with no line, which is why the step
     moves the database out; for a first backup's V0, or where no version shows, the private folder moved out alone, and the next backup
-    made V0 again, exact). A disk that comes back after that way out shows the hidden folder beside the one the next backup made, and every
-    attempt is refused with `two version folders in <job vault> are numbered <n>: <folder> and <folder>` until the older one is moved out
-    of the job vault, keeping it (run in the container on the tests' stand-in pool); the placement above holds only where the disk comes
-    back before the way out is taken. A list at its temporary name (a cut inside the list's write), a list of a version that shows and a
-    list an older release wrote (0.56's mark, the prefix alone, which may be part of one) whose folder does not show go at the scan's
-    removal, as before (0.56.1 does the same). Off a pool nothing changes: no disk there can hide a folder, so such a list is removed as an
-    unfinished attempt's, as on 0.56.1.
+    made V0 again, exact). Where the vault database was on a listed disk, a disk that comes back after that way out shows the hidden folder
+    beside the one the next backup made, and every attempt is refused with `two version folders in <job vault> are numbered <n>: <folder> and
+    <folder>` until the older one is moved out of the job vault, keeping it (run in the container on the tests' stand-in pool). Where the
+    database and every version folder were on the disk out too (the layout check's form: no version showed, so the way out moves the
+    private folder alone), the next backup makes V0, whatever the cut version's number was, with a new database on a listed disk, and a disk
+    that comes back after that way out shows the old database and every version it held beside them: the first state of "What stays from
+    round 0.56" above, two databases and two folders of one number (V0), every attempt failing until a person moves one (chief's decision,
+    2026-12-15, Q85 (a); which one to move, and what becomes of the second database, was not run, as the tests' stand-in pool cannot hold two
+    files at one path), so that way out is for a disk lost for good. The placement above holds only where the disk comes back before the way
+    out is taken. A list of a version that shows and a list an older release wrote (0.56's mark, the prefix alone, which may be part of one)
+    whose folder does not show go at the scan's removal, as before (0.56.1 does the same). All of this is for whole lists, those at their
+    name: a list at its temporary name (a cut inside the list's write, the cut before the rename) whose folder does not show is not covered
+    by the refusal, and Q127 is open with chief on it: as built the scan removes its private folder with the list, as on 0.56.1, and V-S1-c's
+    outcome follows (a second folder of that number, the version before reading short under its links into the hidden one, every start
+    refused on two folders of one number once the disk is listed again), and, where the database and every version are on the disk out too,
+    the open makes a second database on a listed disk first. Off a pool nothing changes: no disk there can hide a folder, so such a list is
+    removed as an unfinished attempt's, as on 0.56.1.
   - The vault database on it and the newest version's change list on a listed disk: from the release after 0.55.9 on, every
     attempt is refused with the `no vault database on a pool` line above, nothing is written and no second database is made,
     until the disk is listed again (run in the container on the tests' fake pool: the database and its journal moved away,
