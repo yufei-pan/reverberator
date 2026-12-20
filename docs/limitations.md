@@ -2844,3 +2844,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   reduce the way out of the pool refusal "whose folder does not show" (the first-look entry, Q117 (ii)'s clause) to one act, the private
   folder moved out, with the vault database kept: that refusal's database step exists for this reason alone.
 - **Revisit when:** the round after 0.56.2 starts, or such a removal is met.
+
+### The pool-cut sweep waits for its workers with no time limit
+
+- **Kind:** deferred.
+- **What the operator sees:** the VM's pool-cut sweep (tests/test_pool_cut.py, `in_workers()`) forks one worker a shape and reaps each
+  with `os.waitpid(pid, 0)`, which has no bound: a worker that hangs (a mount that never answers, a child stuck in the kernel) holds the
+  sweep, and the gates' run with it, until a person stops it, where the sweep's other waits end within 30 s and name what they waited for.
+- **Why:** a bound needs a number with a reason, and nothing has measured how long a healthy worker runs. From round 0.56.2 each
+  worker's seconds from its fork to its reap are recorded beside the other bounded waits (`note_wait_seconds(..., 'in_workers')`, printed
+  as "unbounded waits of <module> by in_workers" at the run's end), so the gates' VM run gives the number to bound it from.
+- **Revisit when:** the round after 0.56.2 starts (its bound sized from the gates' recorded times, about twice the slowest), or a sweep
+  hangs.
