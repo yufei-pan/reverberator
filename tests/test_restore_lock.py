@@ -114,8 +114,33 @@ class Backup(threading.Thread):
 WAITING = 'Waiting for a restore of job to finish before backing up'
 
 
+class WaitReasons:
+	'''
+	A JobControl stand-in for BackupLocks(job=...): the reason of each begin_wait() and update_wait(), in order, in reasons; on_begin, when
+	given, called at begin_wait(). should_run() is always True.
+	'''
+	def __init__(self, on_begin=None):
+		self.reasons = []
+		self.on_begin = on_begin
+
+	def should_run(self):
+		return True
+
+	def begin_wait(self, path, what):
+		self.reasons.append(what)
+		if self.on_begin is not None:
+			self.on_begin()
+		return object()
+
+	def update_wait(self, token, what):
+		self.reasons.append(what)
+
+	def end_wait(self, token):
+		pass
+
+
 def test_job_lock_paths_are_in_the_state_folder(tmp_path):
-	for kind in ('backup', 'restore', 'history'):
+	for kind in ('backup', 'restore', 'history', 'writing'):
 		assert rv.job_lock_path('job', kind) == str(tmp_path / 'state' / f'job-job.{kind}.lock')
 	assert rv.job_lock_path('job', 'restore', '/x') == '/x/job-job.restore.lock'
 
@@ -382,24 +407,65 @@ def test_a_batch_lets_go_of_the_restore_lock_before_the_backup_lock(job, monkeyp
 	# has it (command_restore_locks()), so it wakes at that close, finds the restore lock still held for the instant until the second close, waits
 	# again and says "Waiting for reverberator to finish a backup of job" a second time (seen in a parallel run of the whole suite). Here a stand-in
 	# of os.close, for the batch's two files only, looks at both locks right after each close: no moment may have the backup lock free and the
-	# restore lock held, which is the order of the closes (restore, then backup)
+	# restore lock held, which is the order of the closes (restore, then backup). From round 0.56.2 (spec 11) the batch holds a third, the
+	# writing lock, closed first (the batch's writes are over), so the closes are writing, restore, backup
 	_state()
 	locks = rv.BackupLocks('job')
 	assert locks.take()
-	kinds = {fd: next(kind for kind in ('backup', 'restore') if os.fstat(fd).st_ino == os.stat(rv.job_lock_path('job', kind)).st_ino) for fd in locks.fds}
-	assert sorted(kinds.values()) == ['backup', 'restore']
+	kinds = {fd: next(kind for kind in ('backup', 'restore', 'writing') if os.fstat(fd).st_ino == os.stat(rv.job_lock_path('job', kind)).st_ino) for fd in locks.fds}
+	assert sorted(kinds.values()) == ['backup', 'restore', 'writing']
 	after_each = []
 	real_close = os.close
 	def close(fd):
 		kind = kinds.pop(fd, None)
 		real_close(fd)
 		if kind is not None:
-			after_each.append((kind, _free('backup'), _free('restore')))
+			after_each.append((kind, _free('backup'), _free('restore'), _free('writing')))
 	with monkeypatch.context() as stand_in:
 		stand_in.setattr(os, 'close', close)
 		locks.release()
-	assert after_each == [('restore', False, True), ('backup', True, True)]
+	assert after_each == [('writing', False, False, True), ('restore', False, True, True), ('backup', True, True, True)]
 	assert locks.fds is None
+
+
+def test_a_commands_look_at_the_writing_lock_is_not_taken_for_a_restore(job, monkeypatch):
+	# FAILS: 0.56.1 (and 020e336, Task 8's parent) logs 'Waiting for a restore of job to finish before backing up' and shows 'a restore of job
+	# is copying': the command's look (backup_is_running()) asks the backup lock, whose shared hold fails the batch's exclusive try of it (the
+	# first failure is the assert on the logged lines). Spec 11: the three lock files made; a command's look, backup_is_running('job'), in a
+	# thread, paused between its flock and its close (an os.close stand-in, wrapping the function current here, for that thread alone, waiting
+	# on an event: asserted reached); then the batch's take() in the test thread (POLL_WAIT_SECONDS 0.05, the module's fixture) with a
+	# JobControl stand-in recording its wait reasons (WaitReasons), whose begin_wait() sets that event (nothing else lets the look go): take()
+	# True once the look is let go, no 'Waiting for a restore' line, the one reason 'a command is looking at the vault of job', and the look's
+	# answer False (no batch wrote when it looked)
+	_state()
+	for kind in ('backup', 'restore', 'writing'):
+		os.close(os.open(rv.job_lock_path('job', kind), os.O_RDWR | os.O_CREAT, 0o600))
+	lines = _logged_lines(monkeypatch)
+	paused, let_go = threading.Event(), threading.Event()
+	looking = []
+	real_close = os.close
+	def close(fd):
+		if threading.current_thread() in looking and not paused.is_set():
+			paused.set()
+			let_go.wait(30)
+		real_close(fd)
+	monkeypatch.setattr(os, 'close', close)
+	answers = []
+	look = threading.Thread(target=lambda: answers.append(rv.backup_is_running('job')), daemon=True)
+	looking.append(look)
+	look.start()
+	control = WaitReasons(on_begin=let_go.set)
+	locks = rv.BackupLocks('job', job=control)
+	try:
+		assert paused.wait(10), 'the look never reached its close'
+		assert locks.take() is True
+		assert WAITING not in lines, lines
+		assert control.reasons == ['a command is looking at the vault of job']
+	finally:
+		let_go.set()
+		look.join(10)
+		locks.release()
+	assert answers == [False]
 
 
 def test_a_stop_while_waiting_returns_at_once_and_saves_nothing(job, monkeypatch, tmp_path):
@@ -500,8 +566,13 @@ def test_a_restore_starting_while_a_batch_waits_waits_for_that_batch(job, monkey
 	assert _free('backup') and _free('restore')
 
 
-@pytest.mark.parametrize('kind', ['backup', 'restore'])
+@pytest.mark.parametrize('kind', ['backup', 'restore', 'writing'])
 def test_a_lock_that_cannot_be_checked_postpones_the_backup_with_an_hourly_marker(job, monkeypatch, capsys, kind):
+	# FAILS: [writing] on 0.56.1 (and 020e336, Task 8's parent) at its first take_at() assertion: take() returns True, the writing lock never
+	# opened. pin: [backup], [restore], as on 0.56.1. Spec 11: the lock of kind opened with EACCES (an os.open stand-in): take() keeps
+	# trying, says 'Backup postponed: cannot check the <kind> lock <path>: ...' once, and the FAILED marker past the grace, hourly, names that
+	# lock and its path (for the writing lock its own step's, never None or the restore lock), its grace started over once it can be checked;
+	# the batch backs nothing up while it cannot be checked, and goes on once it can
 	monkeypatch.setattr(rv, 'DISK_WAIT_GRACE_SECONDS', 900)
 	monkeypatch.setattr(rv, 'DISK_WAIT_REPEAT_SECONDS', 3600)
 	_state()

@@ -281,25 +281,38 @@ def test_resolve_keeps_its_kinds_on_design_r(vault):
 	assert rv.resolve_version_entry(vault, top, '', '/monitored') == ('folder', top, '')
 
 
-def lock_backup(job_name='j'):
-	'''The backup lock of job_name, held as a batch holds it, by an open file: close it to end the batch.'''
-	path = rv.job_lock_path(job_name, 'backup')
-	os.makedirs(os.path.dirname(path), exist_ok=True)
-	fd = rv.open_job_lock(path)
-	fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-	return fd
+def lock_backup(job_name='j', state_dir=None):
+	'''
+	The backup lock of job_name and, from round 0.56.2 (spec section 11), its writing lock, held as a batch that writes holds them, by open
+	files: the descriptors, whose close ends the batch (close_all()), as backup_is_running() asks the writing lock.
+	'''
+	fds = []
+	for kind in ('backup', 'writing'):
+		path = rv.job_lock_path(job_name, kind, state_dir)
+		os.makedirs(os.path.dirname(path), exist_ok=True)
+		fd = rv.open_job_lock(path)
+		fds.append(fd)
+		fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+	return fds
+
+
+def close_all(fds):
+	'''Each descriptor of fds closed: the batch lock_backup() stands for ends.'''
+	for fd in fds:
+		os.close(fd)
 
 
 def test_backup_is_running_asks_the_lock_and_lets_it_go():
+	# from round 0.56.2 (spec 11) the lock asked is the writing lock: no file of it where none ran, and no hold of it left behind
 	assert rv.backup_is_running(None) is False
 	assert rv.backup_is_running('never ran') is False
-	assert not os.path.lexists(rv.job_lock_path('never ran', 'backup'))
-	fd = lock_backup()
+	assert not os.path.lexists(rv.job_lock_path('never ran', 'writing'))
+	fds = lock_backup()
 	assert rv.backup_is_running('j') is True
-	os.close(fd)
+	close_all(fds)
 	assert rv.backup_is_running('j') is False
 	# no hold is left behind: a batch takes it at once
-	fd = rv.open_job_lock(rv.job_lock_path('j', 'backup'))
+	fd = rv.open_job_lock(rv.job_lock_path('j', 'writing'))
 	fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 	os.close(fd)
 
@@ -355,14 +368,14 @@ def test_a_missing_entry_waits_for_a_running_backup(vault, capsys):
 	# a pool's hand-over: the version's folder is away for a moment, and the batch holds the lock
 	write_version(vault, 1, {'a': 'held'})
 	os.rename(at(vault, 1), at(vault, 1) + '.away')
-	fd = lock_backup()
+	fds = lock_backup()
 	got = []
 	reader = threading.Thread(target=lambda: got.append(text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None)))))
 	reader.start()
 	reader.join(0.3)
 	assert reader.is_alive() and not got
 	os.rename(at(vault, 1) + '.away', at(vault, 1))
-	os.close(fd)
+	close_all(fds)
 	reader.join(30)
 	assert got == ['held']
 	assert capsys.readouterr().err.count('Waiting for reverberator to finish a backup of j') == 1
@@ -391,14 +404,14 @@ def test_a_missing_entry_with_no_backup_running_is_missing_at_once(vault):
 def test_a_link_leading_nowhere_waits_too(vault):
 	forward_chain(vault, 1, 2, {'a': 'held'})
 	os.rename(at(vault, 2), at(vault, 2) + '.away')
-	fd = lock_backup()
+	fds = lock_backup()
 	got = []
 	reader = threading.Thread(target=lambda: got.append(text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None)))))
 	reader.start()
 	reader.join(0.3)
 	assert reader.is_alive()
 	os.rename(at(vault, 2) + '.away', at(vault, 2))
-	os.close(fd)
+	close_all(fds)
 	reader.join(30)
 	assert got == ['held']
 
@@ -406,23 +419,22 @@ def test_a_link_leading_nowhere_waits_too(vault):
 def test_the_lock_is_asked_in_the_state_folder_a_command_is_told(vault, tmp_path):
 	state = str(tmp_path / 'told')
 	os.mkdir(state)
-	fd = rv.open_job_lock(rv.job_lock_path('j', 'backup', state))
-	fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+	fds = lock_backup(state_dir=state)
 	assert rv.backup_is_running('j', state) is True
 	assert rv.backup_is_running('j') is False
-	os.close(fd)
+	close_all(fds)
 	assert rv.backup_is_running('j', state) is False
 
 
 def test_a_stop_ends_the_wait_for_a_backup(vault):
-	fd = lock_backup()
+	fds = lock_backup()
 	rv.RESTORE_STOP.set()
 	try:
 		with pytest.raises(KeyboardInterrupt):
 			text_of(rv.read_walked(vault, 1, 'a', rv.VaultReading('j', None)))
 	finally:
 		rv.RESTORE_STOP.clear()
-		os.close(fd)
+		close_all(fds)
 
 
 def test_a_users_link_recorded_between_the_lstat_and_the_readlink_comes_with_its_own_lstat(vault, monkeypatch):

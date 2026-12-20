@@ -2107,12 +2107,24 @@ def test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_wai
 	# while it polls for the restore lock) waits for that lock, so both wait for ever: "Waiting for reverberator to finish a backup of ..." and
 	# nothing until the restore is stopped, the job's backups held off meanwhile. Here a stand-in of command_restore_locks() has the real
 	# BackupLocks.take() run in a thread once the real locks are held, and wait_for_backup() fails the test where it is called: the restore of
-	# a path no version shows ends at once, exit 2, "never backed up", with no warning (no cut stands)
+	# a path no version shows ends at once, exit 2, "never backed up", with no warning (no cut stands). The stand-in waits for the batch's
+	# backup lock by a look of its own (backup_lock_taken()): from round 0.56.2 (spec 11) backup_is_running() asks the writing lock, which a
+	# batch that waits for the restore lock does not hold, so this pins too that such a batch is no batch that writes
 	cut_shape(job)
 	monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: pytest.fail('the restore waited for a batch that waits for its lock'))
 	stop = threading.Event()
 	taking = []
 	real_locks = rv.command_restore_locks
+	def backup_lock_taken(job_name, state_dir):
+		# a shared try of the backup lock, let go at once, fails while a batch holds it exclusive
+		fd = os.open(rv.job_lock_path(job_name, 'backup', state_dir), os.O_RDONLY)
+		try:
+			fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+			return False
+		except BlockingIOError:
+			return True
+		finally:
+			os.close(fd)
 	@contextlib.contextmanager
 	def locks(job_name, state_dir=None):
 		try:
@@ -2122,9 +2134,10 @@ def test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_wai
 						taking.append(threading.Thread(target=lambda: rv.BackupLocks(job_name).take(running=lambda: not stop.is_set()), daemon=True))
 						taking[0].start()
 						deadline = time.monotonic() + 30
-						while not rv.backup_is_running(job_name, state_dir) and time.monotonic() < deadline:
+						while not backup_lock_taken(job_name, state_dir) and time.monotonic() < deadline:
 							time.sleep(0.01)
-						assert rv.backup_is_running(job_name, state_dir), 'the batch never took the backup lock'
+						assert backup_lock_taken(job_name, state_dir), 'the batch never took the backup lock'
+						assert not rv.backup_is_running(job_name, state_dir)
 					yield
 				finally:
 					# while the restore lock is still held: the batch's try of it cannot succeed, so its next look at stop ends it holding neither

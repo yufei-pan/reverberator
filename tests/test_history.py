@@ -4,13 +4,14 @@ import os
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from collections import OrderedDict, deque
 import pytest
 import TSVZ
 import reverberator as rv
 from tests.crash_batches import backup_events
-from tests.harness import a_mode_other_than, reads_the_file_before, recording_renames, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version
+from tests.harness import a_mode_other_than, reads_the_file_before, recording_renames, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, wait_until
 from tests import version_view_ground_truth as view_truth
 from tests.test_long_paths import deep_folder, rel_of, spelled_longer
 from tests.test_r_scan import (a_prune_cut_after_its_rename, cut_in_its_lists_write, cut_once_its_list_has_its_name, cut_third_batch, empty_manifest,  # noqa: F401 (root_records: a fixture)
@@ -1873,22 +1874,24 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 @pytest.mark.parametrize('lock', ['held', 'taken_between_the_asks'])
 def test_history_while_a_batch_holds_the_backup_lock_does_not_warn(job, tmp_path, capsys, monkeypatch, lock):
 	# pin: a commit cut before its change list was placed (which warns with no batch: test_a_commit_cut_before_its_placement_warns), and a
-	# batch holding the job's backup lock, exclusive, as a batch does: [held] all the while (history reads, waits for nothing, as no version
-	# shows a list with no folder and no read ends missing); [taken_between_the_asks] taken right after the ask before the check (a stand-in of
-	# backup_is_running(), reached by the reads' asks too, takes it when asked from cut_backup_warning(), which 0.56 has not), so the ask after
-	# the check sees the batch (the stand-in's hold fired: asserted). No warning, exit 0, as on 0.56, which never asks from the warning. No read
-	# of history's waits for the batch (a stand-in of wait_for_backup() fails the test, where a read that ended missing would hang in it)
+	# batch that writes, holding the job's backup lock and, from round 0.56.2 (spec 11), its writing lock, exclusive, as a batch does: [held]
+	# all the while (history reads, waits for nothing, as no version shows a list with no folder and no read ends missing);
+	# [taken_between_the_asks] taken right after the ask before the check (a stand-in of backup_is_running(), reached by the reads' asks too,
+	# takes them when asked from cut_backup_warning(), which 0.56 has not), so the ask after the check sees the batch (the stand-in's hold
+	# fired: asserted). No warning, exit 0, as on 0.56, which never asks from the warning. No read of history's waits for the batch (a
+	# stand-in of wait_for_backup() fails the test, where a read that ended missing would hang in it)
 	cut_shape(job)
 	write(job, 'a.txt', 'a2')
 	a_commit_cut_before_its_placement(job, monkeypatch, ('a.txt', 'modify'))
 	monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: pytest.fail('history waited for the batch'))
-	path = rv.job_lock_path(job.job_name, 'backup', state_dir(tmp_path))
+	paths = [rv.job_lock_path(job.job_name, kind, state_dir(tmp_path)) for kind in ('backup', 'writing')]
 	holder = []
 	def hold():
-		os.makedirs(os.path.dirname(path), exist_ok=True)
-		fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-		holder.append(fd)
-		fcntl.flock(fd, fcntl.LOCK_EX)
+		os.makedirs(state_dir(tmp_path), exist_ok=True)
+		for path in paths:
+			fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+			holder.append(fd)
+			fcntl.flock(fd, fcntl.LOCK_EX)
 	if lock == 'held':
 		hold()
 	else:
@@ -1906,6 +1909,108 @@ def test_history_while_a_batch_holds_the_backup_lock_does_not_warn(job, tmp_path
 			os.close(fd)
 	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V0 ')
 	assert lock == 'held' or holder
+
+
+# ---- round 0.56.2, spec section 11: history looks at the batch's writing lock, which a batch that only waits for a restore does not hold
+
+def a_commit_cut_beside_three_versions(job, monkeypatch):
+	'''Rule (3)'s state: V0 to V2 kept (three_versions()), then a commit of V3, a.txt changed, cut after its commit point (the vault database naming V3, its change list in a marked private folder: a_commit_cut_before_its_placement()), the rule written.'''
+	three_versions(job)
+	write(job, 'a.txt', 'a3')
+	assert rv.vault_version_number(a_commit_cut_before_its_placement(job, monkeypatch, ('a.txt', 'modify'))) == 3
+	write_rule(job)
+
+
+def lock_held(path):
+	'''Whether the lock file at path is held exclusive by another open file right now (a shared try, let go at once, fails).'''
+	fd = os.open(path, os.O_RDONLY)
+	try:
+		fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+		return False
+	except BlockingIOError:
+		return True
+	finally:
+		os.close(fd)
+
+
+def test_history_warns_of_a_cut_beside_a_batch_that_only_waits_for_a_restore(job, tmp_path, capsys, monkeypatch, root_records):
+	# FAILS: 0.56.1 (and 020e336, Task 8's parent) is silent, exit 0: the batch that waits for the restore holds the backup lock, which history
+	# asked (the first failure is the assert on (code, err), (0, '')). Spec 11: rule (3)'s state (a_commit_cut_beside_three_versions()); a
+	# stand-in restore holding the job's restore lock shared, as a restore holds it while it copies; a batch's rv.BackupLocks(<the job's
+	# name>, job=<a JobControl stand-in recording its wait reasons, tests/test_restore_lock.py's WaitReasons>).take(running=<until stop>) in
+	# a thread, which holds the backup lock and polls for the restore lock (asserted: the backup lock held, the reason 'a restore of <job> is
+	# copying' recorded): history of a.txt warns with rule (3)'s line, exit 1. No read of history's waits for the batch (a stand-in of
+	# wait_for_backup() fails the test); stop set while the restore lock is still held, so the batch ends holding neither, the thread joined
+	from tests.test_restore_lock import WaitReasons
+	a_commit_cut_beside_three_versions(job, monkeypatch)
+	monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: pytest.fail('history waited for the batch'))
+	state = state_dir(tmp_path)
+	assert rv.state_dir_path() == state
+	os.makedirs(state, exist_ok=True)
+	restore = os.open(rv.job_lock_path(job.job_name, 'restore', state), os.O_RDWR | os.O_CREAT, 0o600)
+	fcntl.flock(restore, fcntl.LOCK_SH)
+	control = WaitReasons()
+	stop = threading.Event()
+	taken = []
+	batch = threading.Thread(target=lambda: taken.append(rv.BackupLocks(job.job_name, job=control).take(running=lambda: not stop.is_set())), daemon=True)
+	try:
+		batch.start()
+		wait_until(lambda: control.reasons, message='the batch never waited')
+		assert control.reasons[0] == f'a restore of {job.job_name} is copying' and lock_held(rv.job_lock_path(job.job_name, 'backup', state))
+		code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
+	finally:
+		stop.set()
+		batch.join(30)
+		os.close(restore)
+	assert not batch.is_alive() and taken == [False]
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, committed_unplaced(3))), (code, out, err)
+	assert out.split('\n')[1].startswith('V0 ')
+
+
+def test_history_is_silent_while_a_batch_holds_all_three_locks(job, tmp_path, capsys, monkeypatch, root_records):
+	# pin: as 0.56.1, whose batch holds the backup and restore locks: rule (3)'s state (a_commit_cut_beside_three_versions()), and every
+	# lock a batch takes held by its own rv.BackupLocks(<the job's name>).take() (from round 0.56.2, spec 11, the writing lock too: asserted
+	# held): history of a.txt says nothing of the cut, exit 0, as a batch that writes passes through the states a cut leaves. No read of
+	# history's waits for the batch (a stand-in of wait_for_backup() fails the test)
+	a_commit_cut_beside_three_versions(job, monkeypatch)
+	monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: pytest.fail('history waited for the batch'))
+	state = state_dir(tmp_path)
+	assert rv.state_dir_path() == state
+	os.makedirs(state, exist_ok=True)
+	locks = rv.BackupLocks(job.job_name)
+	assert locks.take()
+	try:
+		assert lock_held(rv.job_lock_path(job.job_name, 'backup', state)) and lock_held(rv.job_lock_path(job.job_name, 'restore', state))
+		assert len(locks.fds) < 3 or lock_held(rv.job_lock_path(job.job_name, 'writing', state))
+		code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
+	finally:
+		locks.release()
+	assert (code, err) == (0, ''), (code, out, err)
+	assert out.split('\n')[1].startswith('V0 ')
+
+
+def test_a_look_at_the_writing_lock_that_fails_is_historys_cannot_be_read_line(job, tmp_path, capsys, monkeypatch):
+	# FAILS: 0.56.1 (and 020e336, Task 8's parent) never opens the writing lock (the first failure is the assert on the stand-in's reach, []):
+	# history exits 0. Spec 11 carries 0.56.1's rule for the backup lock to the writing lock: a look that fails otherwise than as no file is
+	# no answer. The state folder made first, so the batches of cut_shape() (V0, V1) make the job's lock files, the writing lock's among
+	# them from round 0.56.2; an os.open stand-in (wrapping the function current here) answering EIO for the writing lock's path: history of
+	# b.txt says 'The vault <job vault> cannot be read: <the error>', exit 1, nothing on stdout
+	state = state_dir(tmp_path)
+	assert rv.state_dir_path() == state
+	os.makedirs(state, exist_ok=True)
+	cut_shape(job)
+	path = rv.job_lock_path(job.job_name, 'writing', state)
+	error = OSError(errno.EIO, os.strerror(errno.EIO), path)
+	reached, real = [], os.open
+	def failing(file, *args, **kwargs):
+		if os.fspath(file) == path:
+			reached.append(file)
+			raise error
+		return real(file, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', failing)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert reached
+	assert (code, out, err) == (rv.EXIT_COMMAND_FAILED, '', f'The vault {job.job_vault} cannot be read: {error}\n')
 
 
 @needs_unreadable

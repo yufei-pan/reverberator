@@ -99,11 +99,23 @@ def restored_to(job, tmp_path, name, path, *extra):
 
 
 def lock_backup(job_name='job', state_dir=None):
-	'''The job's backup lock held as a batch holds it: the fd.'''
+	'''
+	The job's backup lock and, from round 0.56.2 (spec section 11), its writing lock held as a batch that writes holds them: the fds, to
+	close (close_all()), as backup_is_running() asks the writing lock.
+	'''
 	os.makedirs(state_dir or rv.state_dir_path(), exist_ok=True)
-	fd = rv.open_job_lock(rv.job_lock_path(job_name, 'backup', state_dir))
-	fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-	return fd
+	fds = []
+	for kind in ('backup', 'writing'):
+		fd = rv.open_job_lock(rv.job_lock_path(job_name, kind, state_dir))
+		fds.append(fd)
+		fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+	return fds
+
+
+def close_all(fds):
+	'''Each descriptor of fds closed: the batch lock_backup() stands for ends.'''
+	for fd in fds:
+		os.close(fd)
 
 
 def stacked_job(job):
@@ -435,7 +447,7 @@ def waits_of(monkeypatch):
 def test_a_path_missing_from_an_old_version_does_not_wait_for_a_batch(vault, monkeypatch):
 	forward_chain(vault, 1, 4, {'a': 'held'})
 	asked = waits_of(monkeypatch)
-	fd = lock_backup()
+	fds = lock_backup()
 	try:
 		for number in (1, 2):
 			assert rv.read_walked(vault, number, 'nothing', reading('job')).kind == 'missing'
@@ -445,7 +457,7 @@ def test_a_path_missing_from_an_old_version_does_not_wait_for_a_batch(vault, mon
 			assert rv.read_walked(vault, number, 'nothing', reading('job')).kind == 'missing'
 		assert asked == ['job', 'job']
 	finally:
-		os.close(fd)
+		close_all(fds)
 
 
 def test_the_version_a_walk_ended_in_decides_the_wait_not_where_it_began(vault, monkeypatch):
@@ -455,12 +467,12 @@ def test_the_version_a_walk_ended_in_decides_the_wait_not_where_it_began(vault, 
 	write_version(vault, 3, {'a': FORWARD})
 	write_version(vault, 4, {'other': 'held'})
 	asked = waits_of(monkeypatch)
-	fd = lock_backup()
+	fds = lock_backup()
 	try:
 		assert rv.read_walked(vault, 1, 'a', reading('job')).kind == 'missing'
 		assert asked == ['job']
 	finally:
-		os.close(fd)
+		close_all(fds)
 
 
 def test_no_batch_running_means_no_wait(vault, monkeypatch):
@@ -478,11 +490,11 @@ def test_history_of_a_path_older_versions_never_held_stalls_on_no_batch(r_job, m
 	change(r_job, 'new.txt', 'n', 'create')
 	reading = rv.vault_reading(r_job.job_vault, 'job')
 	asked = waits_of(monkeypatch)
-	fd = lock_backup()
+	fds = lock_backup()
 	try:
 		rows = rv.file_history(r_job.job_vault, versions(r_job), r_job.monitor, 'new.txt', reading)
 	finally:
-		os.close(fd)
+		close_all(fds)
 	assert events(rows) == [(3, 'create')]
 	# only V2 is one of the two newest and lacks it
 	assert asked == ['job']
@@ -538,7 +550,9 @@ def test_a_restore_under_its_lock_meeting_a_missing_path_with_a_batch_waiting_do
 	real_restore = rv.restore_entry
 	held = []
 	def with_a_batch_waiting(*args, **kwargs):
-		# what a batch that comes while the restore copies holds, waiting for the restore lock
+		# the backup lock, as a batch that comes while the restore copies holds it, waiting for the restore lock, and, from round 0.56.2 (spec
+		# 11), the writing lock too, which no batch holds then: so backup_is_running() says a batch writes, and only the restore's reads with
+		# no job under its lock keep it from waiting
 		held.append(lock_backup())
 		return real_restore(*args, **kwargs)
 	def never(job, state_dir=None):
@@ -548,8 +562,8 @@ def test_a_restore_under_its_lock_meeting_a_missing_path_with_a_batch_waiting_do
 	try:
 		code, out = restored_to(r_job, tmp_path, 'out', r_job.monitor, '--version', '2')
 	finally:
-		for fd in held:
-			os.close(fd)
+		for fds in held:
+			close_all(fds)
 	assert held and code == rv.EXIT_COMMAND_FAILED
 	assert not os.path.lexists(os.path.join(out, os.path.basename(r_job.monitor), 'other.txt'))
 	assert os.path.exists(os.path.join(out, os.path.basename(r_job.monitor), 'top.txt'))

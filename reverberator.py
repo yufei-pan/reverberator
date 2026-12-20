@@ -8078,7 +8078,7 @@ def do_backup(backup_entries:dict,
 	except BaseException:
 		unit.close()
 		raise
-	# the job's backup and restore locks, held from before the versions are changed (from a first version's vault scan, or a
+	# the job's backup, restore and writing locks (BackupLocks; the writing lock from round 0.56.2), held from before the versions are changed (from a first version's vault scan, or a
 	# later version's estimate) to the end of this backup, so no restore reads them while they change. the comparison, which
 	# commits what it read of the vault, and the check's probes in staging off a pool (entries_all_drop_out(): a link's, and a
 	# name's, VaultNames.probe()) run without them. a name's probes met first by a first version's walk, the estimate or the replay
@@ -16340,11 +16340,15 @@ def change_list_path(version_path:str, size:int, inodes:int) -> str:
 
 def job_lock_path(job_name:str, kind:str, state_dir:str = None) -> str:
 	'''
-	The lock file of job_name in the state folder, of kind 'backup', 'restore' or 'history':
+	The lock file of job_name in the state folder, of kind 'backup', 'restore', 'writing' or 'history':
 	- restore: restores hold it shared while they copy; a batch, exclusive, from before it changes the vault to its end.
 	- backup: a batch holds it exclusive from when it starts waiting for the restore lock to its end, and a restore,
 	  shared, only for the moment it takes the restore lock: a restore starting while a batch waits waits for that batch,
 	  so a stream of restores cannot hold its backup off for ever.
+	- writing (round 0.56.2, spec section 11): a batch (a scan too: BackupLocks) holds it exclusive once it holds both
+	  others, to its end, so exactly while it may change the vault, and lets it go first; restores never touch it. History
+	  and restore only look at it (backup_is_running(): shared, let go at once) to ask whether a batch writes, as the
+	  backup lock is held by a batch that only waits for a restore too. No command takes it: it has no JOB_LOCK_WAITS line.
 	- history: history and restores hold it shared all along, their pickers and prompts too; only the prune takes it,
 	  exclusive and without waiting, so pruning is postponed while they read and nothing else waits for them.
 	>>> job_lock_path('j', 'restore', '/x')
@@ -16414,14 +16418,17 @@ def job_lock_checked(path:str) -> None:
 
 def backup_is_running(job_name:'str | None', state_dir:str = None) -> bool:
 	'''
-	Whether a batch of job_name holds its backup lock now: asked with a shared try that is let go at once, so a read never
-	holds a batch off. No lock file means none ever ran here, and None, a job not known, is not asked. Any other failure to
-	look is raised: it is no answer.
+	Whether a batch of job_name writes now: holds its writing lock (round 0.56.2, spec section 11; 0.56.1 asked the backup
+	lock, which a batch that only waits for a restore holds too, so a command was silent of a cut beside it, and the look,
+	landing on the batch's try of that lock, read as a restore to it). Asked with a shared try that is let go at once, so a
+	read never holds a batch off (one whose try comes at that moment tries again after POLL_WAIT_SECONDS, BackupLocks.take()).
+	No lock file means none ever wrote here, and None, a job not known, is not asked. Any other failure to look is raised:
+	it is no answer.
 	'''
 	if job_name is None:
 		return False
 	try:
-		fd = os.open(job_lock_path(job_name, 'backup', state_dir), os.O_RDONLY | os.O_NOFOLLOW)
+		fd = os.open(job_lock_path(job_name, 'writing', state_dir), os.O_RDONLY | os.O_NOFOLLOW)
 	except (FileNotFoundError, NotADirectoryError):
 		return False
 	try:
@@ -16434,26 +16441,30 @@ def backup_is_running(job_name:'str | None', state_dir:str = None) -> bool:
 
 class BackupLocks:
 	'''
-	A batch's exclusive hold on its job's backup and restore locks (job_lock_path()), so no restore reads the vault while
-	the batch changes it. take() waits for them without ever blocking in flock, and release() lets them go; a missing
-	state folder means no restore can hold one, so the batch goes on without it. With job (a JobControl), the wait is the
-	job's own: it shows as waiting in status with its reason, and ends when the job stops running (should_run) as well as
-	on a daemon stop.
+	A batch's exclusive hold on its job's backup, restore and writing locks (job_lock_path()), so no restore reads the vault
+	while the batch changes it, and history and restore can tell a batch that writes from one that waits (the writing lock,
+	round 0.56.2, spec section 11). take() waits for them without ever blocking in flock, and release() lets them go; a
+	missing state folder means no restore or command can hold one, so the batch goes on without it. With job (a JobControl),
+	the wait is the job's own: it shows as waiting in status with its reason, and ends when the job stops running
+	(should_run) as well as on a daemon stop.
 	'''
 	def __init__(self, job_name:str, clock = time.monotonic, job:JobControl = None):
 		self.job_name = job_name
 		self.clock = clock
 		self.job = job
-		# the open lock files while held, None while not
+		# the open lock files while held (backup, restore, writing: those a state folder holds), None while not
 		self.fds = None
 
 	def take(self, running = None) -> bool:
 		'''
-		Hold both locks, trying every POLL_WAIT_SECONDS while a restore holds one or one cannot be checked (an error line
-		once, then job_lock_unchecked()'s marker), saying once that it waits. The backup lock, once held, is kept while it
-		waits for the restore lock, so restores starting meanwhile wait for this batch. True once both are held (at once
-		when held already), False when running() (the job's should_run, else GREEN_LIGHT.is_set, by default) turns false
-		first, holding neither. The job's status shows it waiting, with the reason, from the first failed try to the return.
+		Hold the three locks, trying every POLL_WAIT_SECONDS. First the backup and restore locks, while a restore holds one or one
+		cannot be checked (an error line once, then job_lock_unchecked()'s marker), saying once that it waits; the backup lock, once
+		held, is kept while it waits for the restore lock, so restores starting meanwhile wait for this batch. Then, once both are
+		held, the writing lock, a step of its own (round 0.56.2, spec section 11), the other two kept while it waits: a command's look
+		holds it for two system calls (backup_is_running()), which is no restore, so that wait logs no line and shows its own reason;
+		one that cannot be checked is said as above. True once all three are held (at once when held already), False when running()
+		(the job's should_run, else GREEN_LIGHT.is_set, by default) turns false first, holding none. The job's status shows it waiting,
+		with the reason, from the first failed try to the return.
 		'''
 		if self.fds is not None:
 			return True
@@ -16469,6 +16480,27 @@ class BackupLocks:
 				token = self.job.begin_wait(None, reason)
 			else:
 				self.job.update_wait(token, reason)
+		def locked(path) -> 'int | None':
+			# the lock file at path opened and taken exclusive without waiting: its descriptor, None with no state folder (nothing can hold
+			# it then). BlockingIOError while another holds it, with the file closed again
+			try:
+				fd = open_job_lock(path)
+			except (FileNotFoundError, NotADirectoryError):
+				return None
+			try:
+				fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+			except BaseException:
+				os.close(fd)
+				raise
+			return fd
+		def unchecked(kind, path, e):
+			# the lock may be held right now: a check that failed is never taken as leave to change the vault
+			why = f'cannot check the {kind} lock {path}: {e.strerror or e}'
+			waiting(why)
+			if path not in said:
+				said.add(path)
+				backuperTeeLogToTl(self.job_name, f'Backup postponed: {why}', error=True)
+			job_lock_unchecked(self.job_name, kind, path, e, 'backup postponed', self.clock)
 		# kind -> its open lock file once held, None for one no state folder holds
 		held = {}
 		said = set()
@@ -16480,34 +16512,32 @@ class BackupLocks:
 						if kind in held:
 							continue
 						path = job_lock_path(self.job_name, kind)
-						try:
-							fd = open_job_lock(path)
-						except (FileNotFoundError, NotADirectoryError):
-							# no state folder, so no restore can be holding it
-							fd = None
-						if fd is not None:
-							try:
-								fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-							except BaseException:
-								os.close(fd)
-								raise
-						held[kind] = fd
+						held[kind] = locked(path)
 						job_lock_checked(path)
-					self.fds = [fd for fd in held.values() if fd is not None]
-					return True
 				except BlockingIOError:
 					waiting(f'a restore of {self.job_name} is copying')
 					if 'waiting' not in said:
 						said.add('waiting')
 						backuperTeeLogToTl(self.job_name, f'Waiting for a restore of {self.job_name} to finish before backing up')
 				except OSError as e:
-					# the lock may be held right now: a check that failed is never taken as leave to change the vault
-					why = f'cannot check the {kind} lock {path}: {e.strerror or e}'
-					waiting(why)
-					if path not in said:
-						said.add(path)
-						backuperTeeLogToTl(self.job_name, f'Backup postponed: {why}', error=True)
-					job_lock_unchecked(self.job_name, kind, path, e, 'backup postponed', self.clock)
+					unchecked(kind, path, e)
+				else:
+					# both held: the writing lock, its own step with its own handlers, so the loop's above, whose line says a restore copies, only
+					# ever answers for the locks restores share
+					path = job_lock_path(self.job_name, 'writing')
+					try:
+						writing = locked(path)
+						job_lock_checked(path)
+						self.fds = [fd for fd in (held['backup'], held['restore'], writing) if fd is not None]
+						return True
+					except BlockingIOError:
+						# a command's look holds it shared for two system calls: no line, and no wait of its own but the loop's one sleep below,
+						# the other two kept. Such a meeting needs a look at that very moment, so a whole POLL_WAIT_SECONDS on it, rare as it is,
+						# costs nothing a person sees, and the loop stays one sleep a pass
+						waiting(f'a command is looking at the vault of {self.job_name}')
+					except OSError as e:
+						# kept as the backup lock is kept while the restore lock cannot be checked
+						unchecked('writing', path, e)
 				time.sleep(POLL_WAIT_SECONDS)
 			return False
 		finally:
@@ -16520,10 +16550,11 @@ class BackupLocks:
 
 	def release(self) -> None:
 		'''
-		Let both locks go, the restore lock first: a restore waiting for the batch holds nothing and waits on the backup lock, takes the
-		restore lock once it has it (command_restore_locks()), so with the backup lock let go first it wakes while the batch still holds the
-		restore lock, waits again and says "Waiting for reverberator to finish a backup" a second time. No command takes the restore lock
-		without the backup lock first, and the batch holds the backup lock until the last close.
+		Let the three locks go, the writing lock first (the batch's writes are over), then the restore lock: a restore waiting for the
+		batch holds nothing and waits on the backup lock, takes the restore lock once it has it (command_restore_locks()), so with the
+		backup lock let go first it wakes while the batch still holds the restore lock, waits again and says "Waiting for reverberator to
+		finish a backup" a second time. No command takes the restore lock without the backup lock first, and the batch holds the backup
+		lock until the last close.
 		'''
 		if self.fds is not None:
 			for fd in reversed(self.fds):
@@ -19461,7 +19492,7 @@ def followed_unchanged(followed:list) -> bool:
 	return True
 
 def wait_for_backup(job_name:'str | None', state_dir:str = None) -> bool:
-	'''Wait while a batch of job_name runs, saying so once, and return whether there was one. A stop signal a command turned into RESTORE_STOP ends the wait as a KeyboardInterrupt.'''
+	'''Wait while a batch of job_name writes (backup_is_running(): its writing lock, round 0.56.2; one that only waits for a restore does not count), saying so once, and return whether there was one. A stop signal a command turned into RESTORE_STOP ends the wait as a KeyboardInterrupt.'''
 	if not backup_is_running(job_name, state_dir):
 		return False
 	print(f'Waiting for reverberator to finish {JOB_LOCK_WAITS["backup"]} of {job_name}', file=sys.stderr, flush=True)
@@ -19472,7 +19503,7 @@ def wait_for_backup(job_name:'str | None', state_dir:str = None) -> bool:
 
 def versions_of_a_batch(job_vault:str, job:'str | None', state_dir:str = None) -> list:
 	'''
-	list_versions(), for a command holding no lock a batch needs: while job's batch runs, a version above the oldest with its list and no
+	list_versions(), for a command holding no lock a batch needs: while job's batch writes (backup_is_running()), a version above the oldest with its list and no
 	folder is a hand-over between its two renames (spec section 5), which would be left out, so it waits for the batch to end, and lists again. A
 	list below the oldest is a prune's, and a version that went. Raises OSError.
 	'''
@@ -19518,11 +19549,11 @@ def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Wal
 	walk_version() of rel in the version numbered number, right while a batch records under the walk, as the reader holds no lock
 	a batch needs. It is returned once the links followed still read as they did: a batch only turns a link into a real entry, so
 	what the links led to was the version's all along. Else it walks again. An entry missing or a link leading nowhere while
-	reading.job's batch runs (backup_is_running()) can be a pool's two renames: it waits for the batch to end, whatever the wait
+	reading.job's batch writes (backup_is_running()) can be a pool's two renames: it waits for the batch to end, whatever the wait
 	finds (the batch may end just before it), then walks again. Not when the walk ended in a version numbered at least two below a
 	version folder there, as a batch touches only the two newest, and most paths are missing from some old version. The Walked holds
 	the entry's lstat, and nothing opens the entry: no caller reads inside it. A reader holding the restore lock passes no job: no
-	batch changes the vault then, and one waiting for that lock holds the backup lock.
+	batch changes the vault then, and one waiting for that lock holds the backup lock (0.56.1 asked that lock; from round 0.56.2 such a batch holds no writing lock).
 	'''
 	job, state_dir = reading
 	while True:
@@ -20130,7 +20161,7 @@ def path_changes(change_list:str, path:str, folder:bool = False, list_files:bool
 def listed_path_changes(job_vault:str, version:KeptVersion, path:str, folder:bool, list_files:bool, reading:VaultReading) -> PathChanges:
 	'''
 	path_changes() of version's change list. A commit renames the list of the version before it, so a list gone is looked for
-	again by its version's name; gone with a batch running, it is looked for once that ended. Gone for good raises FileNotFoundError.
+	again by its version's name; gone while a batch writes, it is looked for once that ended. Gone for good raises FileNotFoundError.
 	'''
 	while True:
 		try:
@@ -20682,12 +20713,13 @@ def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, st
 	Warn once on stderr of what cut_backup_problems() finds in job_vault, its problems joined by "; " as pool_problem() joins a pool's, in
 	vault_pool_warning()'s form (Warning: <problems>: <job vault> may be incomplete), and return the joined text; None, with nothing said,
 	for none. A pool's own warning stays its own line, said before this. With job, for a command that holds no lock a batch needs
-	(history), nothing is said while a batch of job holds its backup lock (backup_is_running(), of state_dir), asked before the look and
-	after it: a batch running passes through the states a cut leaves, and no read of such a command waits for it but at a hand-over between
-	its two renames (versions_of_a_batch()), at a commit's list rename (listed_path_changes()) and at an entry that reads missing
-	(read_walked()); one that starts between the two asks is told by the second. That covers a batch that is only waiting for a restore, which holds the lock and changes nothing, so a cut an
-	earlier attempt left is not told while it waits. A restore looks under its restore lock (command_restore_locks()), where no batch
-	changes the vault, and passes no job. Raises OSError, as cut_backup_problems() and backup_is_running() do.
+	(history), nothing is said while a batch of job writes (holds its writing lock: backup_is_running(), of state_dir), asked before the
+	look and after it: a batch writing passes through the states a cut leaves, and no read of such a command waits for it but at a
+	hand-over between its two renames (versions_of_a_batch()), at a commit's list rename (listed_path_changes()) and at an entry that reads
+	missing (read_walked()); one that starts between the two asks is told by the second. A batch that only waits for a restore holds no
+	writing lock and changes nothing, so a cut an earlier attempt left is told while it waits (round 0.56.2, spec section 11; 0.56.1 asked
+	the backup lock, which such a batch holds, and said nothing). A restore looks under its restore lock (command_restore_locks()), where
+	no batch changes the vault, and passes no job. Raises OSError, as cut_backup_problems() and backup_is_running() do.
 	'''
 	if job is not None and backup_is_running(job, state_dir):
 		return None
@@ -20699,7 +20731,7 @@ def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, st
 	return text
 
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job holds its backup lock, a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told.'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job writes (holds its writing lock; from round 0.56.2 a batch that only waits for a restore does not count, where 0.56.1, asking the backup lock, exited 0 beside it), a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told.'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -20743,7 +20775,7 @@ def history_command(args) -> int:
 	if kind is None:
 		# the header alone, then why there is nothing to show
 		print(format_history(rule, job_vault, [], 'file', False) + '\n' + never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
-	# once, after the output: a cut the daemon's next scan finishes, unless a batch holds the backup lock, as the reads above waited for one
+	# once, after the output: a cut the daemon's next scan finishes, unless a batch of the job writes (its writing lock), as the reads above waited for one
 	try:
 		cut = cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir)
 	except OSError as e:
@@ -23043,7 +23075,8 @@ def restore_command(args) -> int:
 					versions = list_versions(job_vault)
 					# no job passed, as read_walked() asks of a reader holding the restore lock: a batch that took the backup lock after this
 					# lock was held waits for this lock while it holds that one, so a read that waited for the batch would wait for a batch
-					# that waits for it
+					# that waits for it (so on 0.56.1, which asked the backup lock; from round 0.56.2 a waiting batch holds no writing lock, and no batch
+					# writes while this lock is held)
 					kind = path_kind(job_vault, versions, rel, reading._replace(job=None)) if versions else None
 					if kind is None:
 						cut_backup_warning(job_vault, versions)
