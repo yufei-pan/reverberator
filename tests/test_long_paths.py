@@ -5492,7 +5492,8 @@ def test_a_listing_leaves_out_a_name_without_a_kernel_namespace(tmp_path, monkey
 			os.close(fd)
 	else:
 		found = list(rv.extended_attributes(path))
-	assert calls['list'] and sorted(found) == sorted(EACH_NAMESPACE)
+	# a host that labels new files lists security.selinux too, which extended_attributes() leaves out and the others read: not a name this test sets
+	assert calls['list'] and sorted(name for name in found if name != 'security.selinux') == sorted(EACH_NAMESPACE)
 	assert differ in (None, False)
 
 
@@ -5515,12 +5516,15 @@ def test_a_sync_onto_a_vault_entry_listing_ntfs3s_names_removes_none(tmp_path, m
 
 
 @pytest.mark.parametrize('source', ['listing', 'record'])
-def test_restore_folder_meta_sets_no_name_without_a_namespace(tmp_path, monkeypatch, source):
-	# FAILS: 0.56.1 tries a set of each (the container refusing it silently).
-	# Spec section 7's test 3: restore_folder_meta() of a version folder under a root whose entries list ntfs3's own names (ntfs3_names(): a vault on
-	# ntfs3) onto a folder a restore made outside it: [listing] from the vault folder's listing; [record] with top, from the version's record of the
-	# monitored root (root_meta_store()'s), holding $LXUID, $LXGID and $LXMOD as 0.56.1 recorded an ntfs3 root (V-LX's extra (a)) beside user.a.
-	# Neither tries a set of a name without a namespace, and the folder gets its mode, the vault folder's or the record's
+def test_restore_folder_meta_sets_every_listed_name_and_a_record_holds_the_namespaced_ones_alone(tmp_path, monkeypatch, source):
+	# FAILS: [listing] 267bcdc's restore_folder_meta() lists the vault folder by the namespaces, so it tries a set of none of the three, where 0.56.1
+	# set every name the vault folder lists, as copystat() and cp -a do (the main session's ruling R7-4). pin: [record] tries none on both (0.56.1's
+	# fails it: its record held the names).
+	# Spec section 7's test 3, by R7-4's rule: restore_folder_meta() of a version folder under a root whose entries list ntfs3's own names
+	# (ntfs3_names(): a vault on ntfs3) onto a folder a restore made outside it (which refuses them as ext4 does, a failure passed): [listing]
+	# from the vault folder's listing, which tries a set of each of $LXUID, $LXGID and $LXMOD; [record] with top, from the version's record of the
+	# monitored root (root_meta_store()'s), holding them as 0.56.1 recorded an ntfs3 root (V-LX's extra (a)) beside user.a, which reads without
+	# them (decode_root_meta()): no set of a name without a namespace. The folder gets its mode, the vault folder's or the record's
 	from tests.test_restore_in_place import root_meta_store
 	store, _ = root_meta_store(monkeypatch)
 	vault = tmp_path / 'vault'
@@ -5533,8 +5537,36 @@ def test_restore_folder_meta_sets_no_name_without_a_namespace(tmp_path, monkeypa
 		'$LXGID': owner[1], '$LXMOD': (stat.S_IFDIR | 0o710).to_bytes(4, 'little'), 'user.a': b'1'}, None, False))
 	calls = ntfs3_names(monkeypatch, str(vault))
 	assert rv.restore_folder_meta(str(held), str(dest), top=source == 'record') is None
-	assert calls['list'] and calls['set'] == []
+	assert calls['list'] and sorted(name for name, _ in calls['set']) == (['$LXGID', '$LXMOD', '$LXUID'] if source == 'listing' else [])
 	assert stat.S_IMODE(os.lstat(dest).st_mode) == (0o710 if source == 'record' else 0o750)
+
+
+@pytest.mark.parametrize('lists', ['source_a_driver_name', 'vault_folder_a_driver_name', 'neither'])
+def test_a_new_folders_fast_path_judges_its_source_by_the_whole_listing_and_its_vault_folder_by_the_namespaces(tmp_path, monkeypatch, lists):
+	# FAILS: [source_a_driver_name] 267bcdc's copy_new_folder_meta() lists its source by the namespaces too, so a folder whose source holds only a
+	# name without one takes the three requests, and copystat() never copies that name where the vault takes it, as it does for a file
+	# (the main session's ruling R7-4). pin: [vault_folder_a_driver_name] and [neither] take the three requests on both.
+	# The folder-copy half of spec section 7's test 3, by R7-4's rule: copy_new_folder_meta() of a monitored folder onto its new folder in a version
+	# being written, the entries of one of the two roots listing ntfs3's own names (ntfs3_names(), $LXUID, $LXGID and $LXMOD on a folder):
+	# [source_a_driver_name] (a monitored folder on ntfs3) goes to copy_file_meta(), whose copystat() tries a set of each of the three on the vault
+	# folder (refused as ext4 refuses them, a failure it passes); [vault_folder_a_driver_name] (a vault on ntfs3, whose chmod writes the three
+	# again, V-LX step 4) and [neither] take the owner, mode and times by one request each, and copy_file_meta() is not called
+	monitored, vault = tmp_path / 'monitored', tmp_path / 'vault'
+	for top in (monitored, vault):
+		(top / 'd').mkdir(parents=True)
+	os.chmod(monitored / 'd', 0o750)
+	os.utime(monitored / 'd', ns=(L1_MTIME_NS, L1_MTIME_NS))
+	calls = {'set': []}
+	if lists != 'neither':
+		calls = ntfs3_names(monkeypatch, str(vault if lists == 'vault_folder_a_driver_name' else monitored))
+	taken, real = [], rv.copy_file_meta
+	monkeypatch.setattr(rv, 'copy_file_meta', lambda *args: taken.append(args[:2]) or real(*args))
+	source, folder = str(monitored / 'd'), str(vault / 'd')
+	assert rv.copy_new_folder_meta(source, folder, os.lstat(source)) is True
+	assert taken == ([(source, folder)] if lists == 'source_a_driver_name' else [])
+	assert sorted(name for name, _ in calls['set']) == (['$LXGID', '$LXMOD', '$LXUID'] if lists == 'source_a_driver_name' else [])
+	st = os.lstat(folder)
+	assert (stat.S_IMODE(st.st_mode), st.st_mtime_ns) == (0o750, L1_MTIME_NS)
 
 
 def test_a_root_record_holding_ntfs3s_names_reads_without_them():
@@ -5548,6 +5580,23 @@ def test_a_root_record_holding_ntfs3s_names_reads_without_them():
 	kept = rv.decode_root_meta(record)
 	assert kept.xattrs == {'user.a': b'1'}
 	assert not rv.root_meta_differs(kept, rv.RootMeta(1000, 1000, 0o750, 9, 4, {'user.a': b'1'}, None, False))
+
+
+@pytest.mark.parametrize('name, value, reads', [('$LXMOD', '5', True), ('$KERNEL.PURGE.ESBCACHE', 'null', True), ('$LXMOD', '"not base64!"', True),
+	('user.a', '5', False)], ids=['number_under_a_driver_name', 'null_under_a_driver_name', 'not_base64_under_a_driver_name', 'number_under_a_namespaced_name'])
+def test_a_damaged_value_under_a_name_without_a_namespace_reads_as_nothing(name, value, reads):
+	# FAILS: [number_under_a_driver_name] [null_under_a_driver_name] 267bcdc's decode_root_meta() checks every value is a string before it drops a name
+	# without a namespace, so a record holding "$LXMOD": 5 raises ValueError, and a whole-job restore falls back to the version folder's own metadata
+	# with a warning, a batch's root as one that cannot be read. pin: [not_base64_under_a_driver_name] reads on both (a name without a namespace is
+	# not decoded); [number_under_a_namespaced_name] raises on both (a value the daemon reads must be a string).
+	# A record holding a damaged value under a name without a namespace (a driver's own, which decode_root_meta() never reads) reads as the
+	# namespaced names alone, as its docstring says: a damaged value costs the record only where the daemon would read it
+	record = ('{"v":1,"uid":1,"gid":2,"mode":1512,"atime_ns":3,"mtime_ns":4,"xattrs":{"%s":%s,"user.b":"AGI="}}' % (name, value)).encode('ascii')
+	if reads:
+		assert rv.decode_root_meta(record).xattrs == {'user.b': b'\x00b'}
+	else:
+		with pytest.raises(ValueError):
+			rv.decode_root_meta(record)
 
 
 @pytest.mark.parametrize('dest', ['inside_one_unit', 'across_a_boundary', 'equal'])
@@ -5636,7 +5685,8 @@ def test_the_oracle_reads_no_name_without_a_namespace(tmp_path, monkeypatch):
 	store[os.path.realpath(version)] = rv.encode_root_meta(rv.RootMeta(os.geteuid(), os.geteuid(), 0o750, 1, 2, {'$LXUID': owner, '$LXGID': owner,
 		'$LXMOD': (stat.S_IFDIR | 0o750).to_bytes(4, 'little'), 'user.a': b'1'}, None, False))
 	calls = ntfs3_names(monkeypatch, str(tmp_path / 'vault'))
-	assert xattrs_of(str(version / 'f')) == () and calls['list']
+	# a host that labels new files lists security.selinux, which a namespace keeps: not a name of ntfs3's
+	assert [name for name, _ in xattrs_of(str(version / 'f')) if name != 'security.selinux'] == [] and calls['list']
 	assert root_record_view(str(version)).xattrs == (('user.a', b'1'),)
 
 

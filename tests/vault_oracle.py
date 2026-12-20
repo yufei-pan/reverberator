@@ -11,7 +11,8 @@ one of 0.54's backward form among them: round 0.56 reads design R alone, and ref
 with no staging folder: with staging there, a command reads it as R).
 
 rows_match_vault(), the row oracle, reads the rows' names and tail hashes with the daemon's own functions, as those are in
-its formats; nothing else here does.
+its formats; nothing else here calls one, and the one other thing taken from the daemon is rv.XATTR_NAMESPACES, which xattrs_of()
+and root_record_view() read (above).
 '''
 import base64
 import errno

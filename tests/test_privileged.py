@@ -988,7 +988,9 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 		t9(vault, osa, 'V0: owner, group and mode, monitored then copy:', own)
 		assert all(monitored == copy for monitored, copy in own.values()), own
 		# the premise spec section 7 measures (a pin): ntfs3's copy lists its own three names, which the daemon never compares, and nothing else
-		# lists any: the five full comparisons below then show those names make no version
+		# lists any. A listing premise alone: at margin 0 a full comparison's window is V0's own start, every monitored entry's ctime is before it
+		# (l1_tree's utime and chown), so the five full comparisons below compare no attribute, and show nothing of what these names do to a
+		# version; test_a_full_comparison_after_a_batch_on_real_ntfs3_makes_no_version is the test that does
 		assert names == {rel: [[], ['$LXGID', '$LXMOD', '$LXUID'] if vault.startswith('ntfs3') else []] for rel in ('a', 'd')}, names
 		for n in range(1, 6):
 			now = full_comparison(job, only_sync_attributes=osa)
@@ -1310,7 +1312,13 @@ def test_a_monitored_tree_on_real_ntfs3_backed_up_to_ext4_makes_no_version(tmp_p
 		t9('ntfs3', 'V3: a lists, monitored then copy:', names)
 		assert names == [['$LXGID', '$LXMOD', '$LXUID'], []]
 		write(at('b'), 'b, changed')
-		after_batch = shown_failure(watched, job, ('modify', at('b')), matched_since=time.time_ns())
+		# the premise of 0.56.1's failure: a's ctime (set by l1_tree, before V0) inside the margin of the batch's matched time, as the full comparison
+		# after it compares an entry's attributes only then; with the margin passed, 0.56.1 would make no version here and this test would pass on it
+		read_time = time.time_ns()
+		age = read_time - os.lstat(at('a')).st_ctime_ns
+		t9('ntfs3', 'V3: a changed, ns before the batch read it:', age, 'margin', rv.VERIFY_CTIME_MARGIN_SECONDS * 10 ** 9)
+		assert age < rv.VERIFY_CTIME_MARGIN_SECONDS * 10 ** 9
+		after_batch = shown_failure(watched, job, ('modify', at('b')), matched_since=read_time)
 		now = full_comparison(job)
 		t9('ntfs3', 'V3: the batch made', len(after_batch) - len(versions), 'versions, the full comparison after it', len(now) - len(after_batch),
 			changes(now[-1]) if now != after_batch else [])
@@ -1410,6 +1418,10 @@ def test_device_nodes_on_real_ntfs(tmp_path, capsys, driver):
 		versions = full_comparison(job)
 		for n in (1, 2):
 			remount(tmp_path, 'vault', label)
+			# the premise of 0.56.1's failure (V-LX2 (b)): the vault's nodes report a size of 24, the monitored ones 0; printed, not asserted, as a
+			# driver that reports 0 is no failure of the daemon, only of this test's claim on 0.56.1
+			t9(driver, f"V6: the vault copies' sizes after remount {n}:",
+				{name: os.lstat(os.path.join(versions[0], 'dev', name)).st_size for name in ('c', 'b', 'p')})
 			now = full_comparison(job)
 			t9(driver, f'V6: the full comparison after remount {n}:', len(now) - len(versions), 'versions', changes(now[-1]) if now != versions else [])
 			assert now == versions

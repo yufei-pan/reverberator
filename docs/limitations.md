@@ -2575,7 +2575,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   with an NTFS disk at the vault's place (then for every file of the job), a change inside one 100-ns unit that keeps the size
   and the last 64 KiB is not found: a change made with no event (while reverberator was down, or through a mapping) by a full
   comparison; and a touch that moves the mtime inside one unit, nothing else changed, which an attrib event alone reports, makes
-  no version either (reasoned from the code, not run). On a pool with one NTFS disk, a file whose copy is on another disk, which keeps ns,
+  no version on ntfs-3g with `permissions`, and from round 0.56.2 none on ntfs3 either (both reasoned from the code, not run). On a pool with one NTFS disk, a file whose copy is on another disk, which keeps ns,
   then keeps its old time in the version, 1 to 99 ns off the monitored one, after a full comparison or a touch alone in its
   batch; a touch in a batch that makes a version for other changes is synced with them, which sets the monitored time exactly
   on that copy (the new time is found there; an NTFS copy takes the cut one; reasoned from the code, not run). So too on any
