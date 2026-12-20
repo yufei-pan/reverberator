@@ -65,7 +65,9 @@ by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, f
 what the refusal tells the person to do, a design check (the agent rules' step back, `.superpowers/design-checks/t1b-wayout-report.md`)
 redesigned that part, built in round 3 and re-reviewed (the design holds). Task 14b (spec §7, without its Q126 device part) built out of
 the plan's order while Task 1b waited, reviewed and fixed (267bcdc, 6f77c51; DONE but its device part). Task 3 (the companion) built (cc502e9, 89c2371), reviewed
-(approved); one combined fix round of Tasks 3 and 14b (6648628, 6d8f7ef), re-reviewed: approved; Task 3 DONE. Task 4 (spec §2) building, its first commit the last reviews' wording. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
+(approved); one combined fix round of Tasks 3 and 14b (6648628, 6d8f7ef), re-reviewed: approved; Task 3 DONE. Task 4 (spec §2) built (4e40d92, the last reviews' wording; 0c5003c) and reviewed (spec ✅, small fixes:
+the sixth text's clause, T-B's listless folders' private folders, the order of a step's moves, an inner-mounts name, restore --version of
+a waiting version, wording); fix round 1 running. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
 on a real pool: the gate held, V4 exact in every run) run in the test VM (the record). For chief to see, the main session's calls: Task
 14b's reorder; R-W1 (the layout check's Q79 (a) text names a private folder's list) and that text's clause order (the file that is no
 database first); R7-4 (every attribute name a filesystem takes copied; a driver's names left out only where compared, recorded or
@@ -135,7 +137,9 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
   aside, and the next backup makes V0 from the tree. Any later version in the same state is placed (an older version's list lets the
   check pass, the open makes a database, the scan places the list); only a lone V0 has no older list. On a pool the "no vault database on
   a pool" refusal holds every version until the empty file is made (the user's Q79 (a)). Round 0.56.1 wrote the state into the deferred
-  entry "History and restore say nothing of a whole list that waits ..." and README line 90; it was never asked. (b) The layout check lets
+  entry "History and restore say nothing of a whole list that waits ..." and README line 90; it was never asked. (Task 4 removed that
+  entry, fixed: history and restore now warn of the waiting list, and the refusal's step names the private folders to keep; the state
+  stays in the first-look entry's Q114 clause and README line 81.) (b) The layout check lets
   a lone V0 pass, off a pool, where a private folder of the write's mark holds a whole list of it, so the scan places it as it places any
   later version's (recommended: it keeps the user's words for the first backup as for every other, a few lines on the check's refusing
   path and two tests, nothing on a batch or an idle daemon; built in Task 4, which already changes that refusal's step). (a) A known
