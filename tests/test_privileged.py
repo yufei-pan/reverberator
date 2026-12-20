@@ -1002,7 +1002,7 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 
 @pytest.mark.parametrize('vault', ['ntfs3', pytest.param('ntfs-3g_permissions', id='ntfs-3g_permissions_a_version_each_time')])
 def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsys, monkeypatch, vault):
-	# FAILS: [ntfs3] 0.56 makes a version at the first full comparison (the copy's cut time; run in the test VM, 2026-12-17, where the test failed
+	# FAILS: [ntfs3] 0.56 makes a version (V1) at the first full comparison after V0 (the copy's cut time; run in the test VM, 2026-12-17, where the test failed
 	# there, so a later one's is by the code). pin: [ntfs-3g_permissions_a_version_each_time] a known
 	# limitation's: each full comparison makes a version, as on 0.56.1 (passes there, by the measured run below), run in Task 19 step 8 of
 	# round 0.56.2; the id was ntfs-3g_permissions_recorded_not_asserted until round 0.56.2 (spec section 18), when that case asserted its

@@ -3432,8 +3432,10 @@ def not_vouched(vault, folder, pooled, private=(), link_names_it=False, skeleton
 		step = (f'make an empty file {os.path.join(vault, zero_list(folder))}, which keeps it as the version it is, and the job goes on (history then shows of {folder} only '
 			'what the version folders tell)')
 	elif skeleton:
-		# a hand-over cut before its exchange leaves such a folder off a pool only: on a pool it builds the skeleton in staging
-		cause = 'a backup cut off before it began' if pooled else 'a backup cut off before it began, or a hand-over cut before its exchange,'
+		# a hand-over cut before its exchange leaves such a folder off a pool only: on a pool it builds the skeleton in staging; a backup cut
+		# after it recorded the deletion of the whole tree leaves it empty on and off a pool
+		deleted = 'a backup cut after it recorded the deletion of the whole tree'
+		cause = f'a backup cut off before it began, or {deleted},' if pooled else f'a backup cut off before it began, a hand-over cut before its exchange, or {deleted},'
 		text += f'; it holds nothing a version needs, as {cause} leaves it.'
 		step = 'move it out of the job vault, keeping it, and the job goes on'
 	else:
@@ -3766,7 +3768,8 @@ def test_a_folder_with_no_list_and_no_record_that_vouches(r_job, root_records, f
 		assert check_vault(vault, expected, set()) == []
 		return
 	# skeleton_link_removed, and on the stand-in pool (FAILS on 20c61b5 there: T-C (iii)'s cause named a hand-over cut before its exchange, which
-	# on a pool builds its skeleton in staging and leaves none at a version's name, hand_over())
+	# on a pool builds its skeleton in staging and leaves none at a version's name, hand_over()). From Task 12's leftovers the cause names, on
+	# and off a pool, a backup cut after it recorded the deletion of the whole tree too (is_skeleton()), which not_vouched() expects
 	pooled = case.endswith('stand_in_pool')
 	if pooled:
 		fake_pool.add(r_job.vault, ['a', 'b'])

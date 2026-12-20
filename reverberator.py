@@ -1460,8 +1460,9 @@ Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signatur
 # Incomplete V* directories (no .modified_contents.nsv) are acted on at startup only where the vault's own records say a backup was cut: then
 # one that holds nothing but links to themselves, or the one that is V0 of a vault with no other version and no current_version (a first
 # backup's cut, which goes whatever it holds), is removed, and any other is the tree the cut backup was writing, which the job's next
-# attempt finishes. Where the records do not say so, the job stops with a FAILED line that says what to do about it (the README, "The vault
-# scan never deletes on a guess"). A whole change list that a cut backup left in a private folder is placed first.
+# attempt finishes. Where the records do not say so, the job refuses each attempt with a FAILED line that says what to do about it, until the
+# vault is put right by hand (the README, "The vault scan never deletes on a guess"). A whole change list that a cut backup left in a
+# private folder is placed first, whatever the records say.
 #_defaults_#		/var/reverbs/	auto	60	86400	True	True	0	5%,i5%	auto	
 '''
 
@@ -9557,8 +9558,12 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 		text += f', but current_version names it, so it was committed and its change list {lost}.'
 		step = f'make an empty file {zero}, which keeps it as the version it is, and the job goes on (history then shows of {folder} only what the version folders tell)'
 	elif skeleton:
-		# a hand-over cut before its exchange leaves such a folder off a pool only: on a pool it builds its skeleton in staging (hand_over())
-		cause = 'a backup cut off before it began' if pool else 'a backup cut off before it began, or a hand-over cut before its exchange,'
+		# a hand-over cut before its exchange leaves such a folder off a pool only: on a pool it builds its skeleton in staging (hand_over());
+		# a backup cut after it recorded the deletion of the whole tree leaves it empty on and off a pool (is_skeleton()), and reaches this
+		# rule as a backup cut off before it began does, where the records that vouch for both are lost
+		deleted = 'a backup cut after it recorded the deletion of the whole tree'
+		cause = (f'a backup cut off before it began, or {deleted},' if pool else
+			f'a backup cut off before it began, a hand-over cut before its exchange, or {deleted},')
 		text += f'; it holds nothing a version needs, as {cause} leaves it.'
 		step = 'move it out of the job vault, keeping it, and the job goes on'
 	else:
@@ -15156,10 +15161,14 @@ def read_command_version(job_vault:str) -> 'str | None':
 	fails it: SQLITE_READONLY_ROLLBACK, until the daemon next opens the vault, once its disk takes writes), but waiting up to 1 s for a lock. None where the database is
 	not there (one lstat first), is an empty file (an empty database, as a way out makes one, which the daemon reads as naming no version)
 	or has no key, or whose value is not text (a damaged or hand-made database, as the column is TEXT: a NULL is read as no version by the
-	daemon too, recorded_version() returning it as None; a BLOB the daemon does not read as naming no version: its scan raises TypeError on
-	it where it reads the version's number, finish_r_commit()'s vault_version_number(), failing each attempt, after the scan's first
-	step, repair_pool_vault(), which can finish a cut rename, so the command's silence there leaves out no cut the daemon would
-	finish); else the stored
+	daemon too, recorded_version() returning it as None; a BLOB the daemon does not read as naming no version: where a version folder or a
+	folder with no change list shows, its scan raises TypeError on it where it reads the version's number (finish_r_commit()'s
+	vault_version_number()), failing each attempt; where neither shows, on a pool it refuses with the text for no version folder, and off a
+	pool its no-version step raises TypeError where a private folder holds a file (private_change_lists() names a list by it), and
+	otherwise removes current_version and forgets the key before finish_r_commit() reads it, the vault then starting at V0. So the
+	command's silence there leaves out no backup cut after its commit whose list or tree the daemon would place, the cut the key tells the
+	commands of (rule (3), cut_backup_problems()); the scan's first step, repair_pool_vault(), runs before any of that and can finish a cut
+	rename, which the key tells nothing of); else the stored
 	text, whatever it says. Any other failure raises its sqlite3.Error or OSError (a
 	lock past the wait, a file that is no database), as a key that could not be read says nothing of a cut.
 	'''
@@ -17350,9 +17359,9 @@ def is_skeleton(path:str) -> bool:
 	'''
 	Whether the version folder at path holds nothing a kept version can need: it is empty, or holds only links naming their
 	own place in it. A hand-over cut before its exchange leaves that off a pool (on a pool the skeleton is built in staging and
-	renamed in only onto the version before's name, where its links name the new version), and so does a batch cut after a whole deleted tree
-	was recorded: by the invariant no forward link leads to an entry the tree does not hold, so what went is whole in the
-	previous version. A link with no text says nothing against that, and any real entry still makes the folder no skeleton.
+	renamed in only onto the version before's name, where its links name the new version), and a batch cut after a whole deleted tree
+	was recorded leaves it, on a pool too (T-C (iii)'s cause names each, folder_not_vouched()): by the invariant no forward link leads to
+	an entry the tree does not hold, so what went is whole in the previous version. A link with no text says nothing against that, and any real entry still makes the folder no skeleton.
 	Raises OSError when it cannot be read.
 
 	Examples:

@@ -2109,9 +2109,11 @@ def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_trace
 def test_a_version_key_that_is_not_text_names_no_version(job, tmp_path, capsys):
 	# FAILS: 5af96ce returns a BLOB's bytes from read_command_version(), and is_version_folder_name() raises a TypeError on them: history ends in
 	# a traceback. The column is TEXT, so only a damaged or hand-made database holds one. A NULL key reads as no version on both sides
-	# (recorded_version() returns None); the daemon does not read a BLOB as naming no version: its scan raises TypeError on bytes where it reads
-	# the version's number (finish_r_commit()'s vault_version_number()), failing each attempt, after the scan's first step, repair_pool_vault(),
-	# which can finish a cut rename, so the command's None leaves out no cut the daemon would finish. Beside a version folder with no change list (the state in which the check
+	# (recorded_version() returns None); the daemon does not read a BLOB as naming no version: where a version folder shows, as here, its scan
+	# raises TypeError on bytes where it reads the version's number (finish_r_commit()'s vault_version_number()), failing each attempt (off a
+	# pool with no version folder, no folder with no list and no file in a private folder, the scan forgets the key and the vault starts at V0:
+	# read_command_version()'s docstring), so the command's None leaves out no backup cut after its commit whose list or tree the daemon would
+	# place (rule (3)); a cut rename the scan's first step, repair_pool_vault(), can finish is none the key tells. Beside a version folder with no change list (the state in which the check
 	# reads the database), the version key a BLOB holding the name of that very folder (as text it would be rule (3)'s problem, the folder standing
 	# with no list): read_command_version() answers None, and history says nothing, exit 0, as for a key that is not there
 	cut_shape(job)

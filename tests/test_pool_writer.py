@@ -1319,7 +1319,8 @@ def test_a_pfrd_pool_with_a_symlink_mode_goes_on(capsys, monkeypatch, poll_fast)
 
 def read_only_shape(job, pool):
 	"""
-	V0 of 24 files past the inline size in three folders, committed on the pool, which pfrd spreads over both disks (all on one is 2 in 2**24):
+	V0 of 24 files past the inline size in three folders, committed on the pool, which pfrd spreads over both disks (the assert below reads the
+	files alone: all 24 on one disk is 2 in 2**24, were each placed by a coin; the folders' own mkdirs, draws too, do not count there):
 	(expected: {0: the monitored tree's snapshot, which V0 must read as}, and the rel of a file of V0 on disk a, which the test's change modifies).
 	"""
 	for number in range(24):
@@ -1577,9 +1578,13 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 	# - 'prune': V0's folder renamed into staging (Keep N Versions 2, V0 and V1 kept, then a change of a file).
 	# The attempt fails with a JobFailure (the look's; or the error of the link's rename back, raised in its place, where the link sat on the
 	# disk set RO: the put-backs give it back at the next scan). The mode back to RW, the next attempt commits, and check_vault() and
-	# wrong_lists() give no line. pfrd places each part: where the folder had a part on one disk only (about 1 in 128 for 8 entries, were each
-	# placed by a coin: 2 x (1/2)^8; for 'record' the holder's mkdir is drawn too, so 2 x (1/2)^9, about 1 in 256; not measured) the test says
-	# so and fails; run it again.
+	# wrong_lists() give no line. pfrd places each part: where the folder had a part on one disk only the test says so and fails; run it again.
+	# Each mkdir and each entry made is a draw of mergerfs's create category (a folder's own mkdir among them: make_real_folder()'s,
+	# make_staged_folder()'s), so, were each placed by a coin (not measured): for 'record' the holder built in staging is 9 draws (its mkdir and
+	# a link for each of the folder's 8 entries), on one disk 2 x (1/2)^9, about 1 in 256; for 'move' the test takes a folder of V0 with a part
+	# on each disk, of three of 9 draws each (its mkdir and its 8 files), so none such is about 1 in 256^3; for 'prune' V0's folder holds the
+	# parts of more draws still (the skeleton's mkdir and its 3 links, and the holder of the folder its record made real), about 1 in 4096 or
+	# fewer.
 	# Round 0.56.1 (spec section 7): with the disk writable again, before the next scan, history and a restore of the changed file (for 'move',
 	# of a file of the moved folder at its old path, from V0). 'record', where the link's rename back failed: the link stays in staging and V0
 	# shows nothing at the folder, nor the changed file: each warns of the cut record naming the folder, history exits 1 and the restore 2
@@ -1622,8 +1627,8 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 		before = read_view(job.job_vault, os.path.basename(previous))
 		before_oldest = read_view(job.job_vault, os.path.basename(oldest)) if at == 'prune' else None
 		if at == 'move':
-			# the folder moved is one with a part on each disk, as the look needs (pfrd places each file: one of d0 to d2 may sit on one disk
-			# alone)
+			# the folder moved is one with a part on each disk, as the look needs (pfrd places each file and each folder's own mkdir: one of d0
+			# to d2 may sit on one disk alone, about 1 in 256 each, 9 draws)
 			on_both = [name for name in ('d0', 'd1', 'd2') if len(parts_on_disks(pool, job, os.path.join(previous, name))) == 2]
 			assert on_both, 'no folder of V0 has a part on each disk (pfrd placed them so): run again'
 			folder = on_both[0]
