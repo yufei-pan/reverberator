@@ -2098,7 +2098,35 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     that attempt once the disk is listed again; the next attempt's scan places the list beside the tree the roll-forward began, at the
     size one walk of the version folder gives (run in the container on the tests' stand-in pool, the private folder moved out of the
     pool's view and the roll-forward cut by a stand-in at its first replay, where the pool's check would fail it: placed, and the next
-    version exact). No line that says so: the placement's WARNING is printed, as at the scan's placement of a list the vault database does not name.
+    version exact). Run on a real pool too (the test VM, 2026-12-19, on this round's code, Task 3b: mergerfs 2.42.0 over two f2fs disks;
+    the roll-forward killed at its first replay, and the daemon's own attempt failing as the pool's check met the disk listed again): the
+    list was placed over the half-reverted tree, the version reading neither backup's state where the revert had reached (a file the
+    backup changed at the version before's content, a file it made absent), and the next version exact. So the version is not reached
+    with no line, as the option's words put it: the placement prints its one WARNING, `Placing the change list of <version> from
+    <private folder>: the vault database does not name <version>, and that folder holds a whole list of it`, as at the scan's placement
+    of a list the vault database does not name, and no line says that the tree was half-reverted or that the version reads as a mix.
+  - What stays from round 0.56.2, Q117 (i)'s clause, Q114's state one cut further: where the roll-forward that began while that disk was
+    out was itself cut once its own change list had its name (before its commit point or after it), and the disk is listed again only
+    then, two change lists of that version wait. The next start places one of them (the first by its private folder's name) and removes
+    the other, with the removal's line, and its WARNING says that several waited (`Placing the change list of <version> from <private
+    folder>: the vault database does not name <version>, and private folders hold 2 whole lists of it, which a disk out of the pool's list
+    at an earlier start leaves (or a copy made by hand): one is placed, and <version> may read as a mix of the backups that wrote them`).
+    That version then reads as a mix of the two backups wherever the disk that was out holds a file the first of them wrote that
+    changed again before the second, and that disk comes before the disk holding the second's copy in the pool's order (the pool shows
+    the first listed disk's copy: mergerfs's default search policy, `ff`); where that disk comes after it, or holds no such file, every
+    file reads as the second backup made it, whichever list is placed. Run in the test VM on this round's code (probe V-S1-b, 2026-12-19:
+    mergerfs 2.42.0 over two f2fs disks, `category.create=ff`, the two private folders' order forced both ways): with the disk holding the
+    list alone, listed again at the end (not run at the front), every file read as the second backup made it; with it also holding the first backup's copy of a file changed again, that
+    file read as the second backup made it where the disk was listed again at the end, and as the first backup wrote it where it was listed
+    again at the front, the version's top folder and that file's folder then carrying the first backup's times; the version after exact
+    in every run, with no refusal and no other line. Not run: a file removed, not changed, before the second backup (reasoned to read the
+    same way), another search policy, the create policy pfrd, a third disk, a power cut, and `history` of that version, whose rows are
+    the placed list's own, so that `history` of a folder may count the first backup's changes for that version (reasoned). And where a
+    later attempt got past its write of the job vault's file of inner mount points (`.reverberator_inner_mounts`), in this state or in
+    Q114's one-list state above where the roll-forward wrote that file and stopped before its own list had its name, an inner disk that
+    the earlier attempt was the first to remember, unmounted before the later one and still unmounted at the next comparison, reads as a
+    folder emptied: its files are out of the next version, with no line (reasoned from the code, not run). Nothing is refused, and no step
+    is a person's.
   - What stays from round 0.56.2, Q117 (ii)'s clause: a backup cut once its change list had its name, its version folder then wholly on
     the disk out while its private folder shows from a listed disk. Run in the test VM on 0.56.1's code (probe V-S1-c, 2026-12-17):
     0.56.1 removed that list as an unfinished attempt's (`Removing unfinished change list: <private folder>`), the next backup made a
@@ -2161,6 +2189,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     refused on two folders of one number once the disk is listed again), and, where the database and every version are on the disk out too,
     the open makes a second database on a listed disk first. Off a pool nothing changes: no disk there can hide a folder, so such a list is
     removed as an unfinished attempt's, as on 0.56.1.
+  - What stays from round 0.56.2, Q117 (iii)'s clause: in the third state under "What stays from round 0.56" above (every version
+    folder, change list and the database on the disk out, a stale `current_version` showing on a listed one), the first look also
+    removes `current_version` on each listed disk, as for a vault started over, with a WARNING naming the link and saying a disk out of
+    the pool's list can hide the versions (`Removing <job vault>/current_version: it names <version>, and no version of <job vault>
+    shows, which a disk out of the pool's list can hide`); the first backup's commit names its V0 either way, and once the disk is
+    listed again what follows is that state's, as above (reasoned from the code; the removal and its WARNING run in the container on
+    the tests' fake pool, for a vault started over by hand).
+  - What stays from round 0.56.2, Q117 (iv)'s clause: if the way out of `no version folder on a pool:` is taken while a disk is still
+    out of the pool's list and holds a copy of `current_version` (the line's own order is to list every disk first), a first backup cut
+    before its change list is stopped once that disk is back: `current_version`, read on each disk, then names a version other than that
+    V0, so the scan refuses V0 with T-C (`<V0> in <job vault> has no change list, and neither the vault database nor current_version says
+    it is a backup cut off ...`) until V0 is moved out as its line says; nothing is lost (reasoned from the code, not run).
   - The vault database on it and the newest version's change list on a listed disk: from the release after 0.55.9 on, every
     attempt is refused with the `no vault database on a pool` line above, nothing is written and no second database is made,
     until the disk is listed again (run in the container on the tests' fake pool: the database and its journal moved away,
@@ -2230,6 +2270,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Q114's clause: the user's answer, 2026-12-17 13:11 PST (Q114 (a), "Finish, never undo (Recommended)").
   Q117 (ii)'s clause: chief's decision, 2026-12-17 (Q117 (ii) (c)); undo words: "on a pool, remove a change list whose folder does not show
   and make that version again from the tree, as 0.56.1 does".
+  Q117 (i)'s clause: chief's decision, 2026-12-17 (Q117 (a)), written from VM probe V-S1-b (2026-12-19); undo words: "refuse a pool job
+  whose cut folder has several whole lists and name each".
+  Q117 (iii)'s clause: chief's decision, 2026-12-17 (Q117 (a)); undo words: "leave a stale current_version on the listed disks at the
+  first look".
+  Q117 (iv)'s clause: chief's decision, 2026-12-17 (Q117 (a)); undo words: "make the sixth text's way out safe in either order".
 
 ### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
 
