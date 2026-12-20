@@ -748,8 +748,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   names the version before the cut tree, as the cut left it (from round 0.56.1; where a private folder of that backup's write holds its
   change list, a cut from that list's rename on, the start places that list instead, whatever `current_version` or, from round 0.56.2,
   the database names, the version as that backup made it and the version before's list (if there is one) renamed to the size it
-  measures; otherwise, with `current_version` removed too, or naming
-  anything else, the tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault
+  measures; otherwise, with `current_version` removed too (but for a lone V0 with no link, which is removed as a first backup's cut
+  too, and made again by the next backup), or naming anything else, the tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault
   database nor current_version says it is a backup cut off ...` and a step that keeps it; a first backup's lone V0 over a database
   removed outright, with no other version's list at its name, is refused before the scan with `no change list: ...`, as below), and
   where it rolls the tree forward removes such a copy, and the file is left out of the version with its line. From the release after 0.55.9 on, a vault on a pool whose database is lost is
@@ -930,9 +930,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   2026-11-09 for a symlink the vault cannot hold (chief's decision, 2026-12-09); widened: the user's answer, 2026-12-15 (Q102
   (a), "Leave them out, with the line (Recommended)"), whose text was "On an ntfs3 vault every new name holding a backslash is
   left out with its NOT BACKED UP line (for a folder, everything below it). 0.56 backed these up. A version then always reads
-  as it was backed up."; the option's text speaks of names alone, and the read-back of a link's text follows from its last
-  sentence, "A version then always reads as it was backed up": a link whose text the vault stores and gives back otherwise
-  (ntfs3: a slash for a backslash) is a version that does not read as it was backed up (round 0.56.1's spec, §3, reads it so).
+  as it was backed up."; the option's text speaks of names alone, and the question as it was asked (round 0.56.1's spec,
+  Questions, Q102, the text the user's pick in chief's dialog answered) named the links in what the operator sees: "on any vault
+  a symlink whose text holds '\' and reads back otherwise is left out with its line, one 0.56 backed up dropping out of the next
+  version that compares it, older versions keeping the slashed copy; on a pool such a link makes a version that changes nothing
+  at each full comparison".
   The main session's calls in the body above (a restore's) and the rest of round 0.55.9's clauses: chief's decision,
   2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
@@ -1325,8 +1327,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     same refusal, so the version before reads without that folder until the name can be written. Off a pool that route (route A:
     a cut attempt that left the held name's parent real in the version before while the name could still be written,
     windows_names off, then the option turned on before the next attempt, which carries the cut tree on) stops before the
-    folder's rename since round 0.56.1 (the stopped attempt renames at most a sibling's record, a staged copy onto a name the
-    vault takes, which reads the same; run in the container with a stand-in for ntfs3, for a device name and a last dot; its
+    folder's rename since round 0.56.1 (the records the stopped attempt made before it stand, a sibling's say, each a staged copy
+    renamed onto a name the vault takes, which reads the same; run in the container with a stand-in for ntfs3, for a device name and a last dot; its
     run on ntfs3 in the test VM is round 0.56.1's VM gate, not run yet); a fresh attempt writes the name first, in staging,
     and is refused there (run in the container with the same stand-in); on ntfs3 with windows_names, a rename out of such a
     name goes and one onto it is refused (the test VM, on 0.56's code, the design's probe V-Q86). Two routes still leave the
@@ -1467,8 +1469,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   would stop the next backup anyway. The deferred fix then does not come." It ends the deferral the user's answer of
   2026-12-09 (through chief, a dialog pick), "As built (Recommended)" (Q63 (a)), had left, whose text read: "One case stays
   deferred to the next round: a held name moved to another refused name is in the newest version under neither name (the
-  version before keeps it)." The off-pool windows_names case's move to a name the vault takes, keeping both names: pending
-  chief's decision (Q86), 2026-12-15. The pointer to a held backslash name moved to another such name: chief's decision, 2026-12-15 (Q98 (a)
+  version before keeps it)." The off-pool windows_names case's move to a name the vault takes, keeping both names:
+  chief's decision, 2026-12-15 (Q86 (2)). The pointer to a held backslash name moved to another such name: chief's decision, 2026-12-15 (Q98 (a)
   read with Q102 (a): the user's answers of that day, read together); undo words: "keep a held backslash name's source when its move's
   target is left out".
 
@@ -1931,8 +1933,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (through mergerfs's control file, still mounted) once it has seen the pool's mount list that disk in this boot, and
   `history` and `restore` warn of such a disk of the job vault's pool (not of a monitored or an inner pool's) as the daemon's pool-disks.json holds it. A disk already out of the list at
   the daemon's first look after a reboot, or at its first start after the upgrade to 0.55.7, is in no record: the daemon
-  does not wait for it, and the commands do not warn of it: `history` exits 0 with nothing said of the disk (except in the first case
-  below, from round 0.56.1), as does `restore` of a folder from the newest version, and both read what the pool shows, so a file whose copies are on it is "never backed up":
+  does not wait for it, and the commands do not warn of it: `history` exits 0 with nothing said of the disk, as does `restore` of a
+  folder from the newest version (each except in the first case below, from round 0.56.1), and both read what the pool shows, so a file whose copies are on it is "never backed up":
   `history` says so, and `restore` of that file, or of a folder no kept version shows, prints its "was never backed up" line and
   exits 2; from an older version, a folder's forward link into a copy on that disk reads as missing, that entry's FAILED line,
   and the restore exits 1 (the cases below; the exit codes are read from the code, not run). Meanwhile backups run on
@@ -2222,6 +2224,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Round 0.56.1's corrections to its code (the finish line's quotes, and the "roll it forward over what it committed" clause of the
   fifth text's reason): chief's decision, 2026-12-15 (spec Call 13); undo words: "show me the three corrected limitation entries
   before they merge".
+  Corrected in round 0.56.1 (Task 8: history and restore warn and exit 1 in its first case).
   The empty file made before every disk is listed, under What stays (round 0.56.1): chief's decisions, 2026-12-15, Q90 (1); undo words: "keep the pool's disk list across boots", and Q107 (a); undo words: "keep a private folder whose list an empty list at its name
   could stand for".
   Q114's clause: the user's answer, 2026-12-17 13:11 PST (Q114 (a), "Finish, never undo (Recommended)").
@@ -2538,7 +2541,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   part of <version> behind when it was renamed to <next version> (a disk read-only by its mode where the pool gives no
   modes, or a rename policy that picks one disk): the next attempt's scan finishes the rename` (for the skeleton, `a disk
   of the pool left part of the skeleton of <version> in staging when it was renamed in`, then the same cause and end), and
-  that scan renames each disk's part on the disk itself, past mergerfs's modes. So no hand-over commits a version past such a
+  that scan renames each disk's part on the disk itself, past mergerfs's modes. As the look fails the attempt, no hand-over commits a version past such a
   split, where 0.56 committed one that read wrong (run on 0.55.9 with a disk remounted read-only, in the test VM for round
   0.56: 12 of 80 batches, pfrd, 24 files, wrong lines that stayed after the disk was writable again and a full comparison
   ran; mergerfs's docs pass over a branch whose mode is RO as over one mounted read-only, so the mode case is reasoned the
@@ -2723,15 +2726,19 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** on a mergerfs pool with an ntfs3 disk at the job vault's place, where the vault keeps an entry
   for the version before by a hard link (`keep_entry()`, reached from `TreeWriter.record(keep=True)`, which `copy()`,
   `link_kept()` and `hl_record()` call, and from `unfold()` and `hard_link_tree()`; `put_back_recorded()`, at the scan's
-  put-back after a cut) and the hard link is refused with one of `NO_HARD_LINK_ERRNOS`
-  (on a pool EXDEV, the pool's link policy answering it), `link_or_copy()` copies the entry with `cp -af` and reads nothing
-  back, so a symlink whose text holds a backslash, copied so onto the ntfs3 disk, reads back slashed in that older version,
-  with no line (reasoned from the code, not run). The conditions: a pool with an ntfs3 disk at the vault's place, the link
-  held on another disk that keeps its text (its backup's copy landed there), and a hard link refused there, EXDEV being the
-  pool's case. It is 0.56's state: no read-back is made anywhere in that fallback.
-- **Why:** its planned fix is a read-back in the fallback and the copy made on the source's own disk behind the pool, a design
-  of its own; planned for the round after 0.56.1.
-- **Revisit when:** the round after 0.56.1 starts, or such a link is met.
+  put-back after a cut) and the hard link is refused with one of `NO_HARD_LINK_ERRNOS`, `link_or_copy()` copies the entry with
+  `cp -af` and reads nothing back, so a symlink whose text holds a backslash, copied so onto the ntfs3 disk, reads back slashed in
+  that older version, with no line (reasoned from the code, not run). The conditions: the link held on a disk that keeps its text
+  (ext4, XFS, f2fs, btrfs, ntfs-3g; one on the ntfs3 disk already reads slashed); on a pool the job runs on, mergerfs makes the
+  hard link on that same disk, so the refusal must come from that disk, one of `NO_HARD_LINK_ERRNOS` other than EXDEV (EMLINK at
+  its link limit, 65,000 on ext4; EPERM under `fs.protected_hardlinks` for a daemon not run as root; ENOSYS, as sshfs answers);
+  and the copy must land on the ntfs3 disk. EXDEV comes only where the pool keeps paths, which the job vault's wait holds out
+  (the approved entry "A vault's pool set to keep paths during a backup can fail the attempt or break the pool"). It is 0.56's
+  state: no read-back is made anywhere in that fallback.
+- **Why:** what is built for it is Q122's (round 0.56.2's spec §8): nothing before probe V-B4 has measured the refusal on a disk
+  that keeps the text, directly and through the pool; then, by Q122's answer, nothing (no running job reaches the state), a
+  read-back in the fallback that fails the attempt, or a clause of "A copy made where the vault refused a hard link".
+- **Revisit when:** Q122 is answered, V-B4 having run, or such a link is met.
 
 ### The pool check judges each disk by the mount at its root
 
@@ -2748,14 +2755,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   bind mount lazily unmounted and left so is waited for until it is mounted again) (README line 77): only where each bind is
   made once its disk is mounted, as the check takes any bind mount for a mounted disk, so one made while its disk is out, over
   that disk's empty folder on the root disk, is not seen as unmounted (a blind spot of this check, reasoned from the code, not
-  run; the pool record below keeps folder branches' disks and would not judge a bind branch, which is a mount root, so that fix's design
-  check must take bind branches in). `history` and `restore` on a vault on such a pool warn of those disks and exit 1, and a whole-job restore from it gives
+  run; the pool record first planned, below, would keep folder branches' disks and not judge a bind branch, a mount root, so the design
+  check took bind branches in: Q118's design judges them as today). `history` and `restore` on a vault on such a pool warn of those disks and exit 1, and a whole-job restore from it gives
   the top folder the version folder's own owner, mode and times, as the record is read only from the disks judged mounted
   (round 0.56.1's spec §4); so too where the record sits only on a disk the check takes for not mounted though it is, an f2fs disk
-  whose checkpoint reports an error or one whose statx fails, which a whole-job restore with `--accept` then passes over (read from
-  the code, not run; the final review's re-read of the gate's fix). Read from the code; the line was run on a real pool over two f2fs disks' folders, with
+  whose checkpoint reports an error or one whose statx fails, which a whole-job restore then reports and exits 1 for
+  (`vault_pool_warning()`), whatever `--accept` says, `version_root_record()` passing that disk over and the restored folder getting
+  the version folder's own record (read from the code, not run; the final review's re-read of the gate's fix, corrected in round
+  0.56.2). Read from the code; the line was run on a real pool over two f2fs disks' folders, with
   /etc/fstab naming the disks and not (the design's probe pool-P2). And a mount at exactly the job's place on a pool's disk,
-  below the disk's root, and that /etc/fstab does not name, is not judged, so its disk leaving can record deletes (also for
+  below the disk's root, and that /etc/fstab does not name, is not judged: when its disk leaves, the batch records the files there as deleted (also for
   plain disks, where the fstab rule of `vault_disk_problem()` waits only for a mount point /etc/fstab names). No vault of the
   user's is on a pool, and no job of the user's monitors a tree holding a mergerfs pool (checked 2026-12-15, before go-live).
 - **Why:** no rule from the mount table and /etc/fstab of the moment tells a folder branch from the bare mount point a disk
@@ -2763,10 +2772,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   is a folder of the disk above it (pool-P2: a stale folder there read as `/`'s, and a write through the pool landed in it);
   judged by the longest /etc/fstab point at or above it, a branch that is the mount point of a disk mounted outside
   /etc/fstab under a disk it names reads as a folder of that disk (reasoned). 0.56's check, which waits in both states,
-  stays. The planned fix is the pool record: pool-disks.json keeps each folder branch's disk as first listed (a field 0.56
-  passes over) and judges the branch by it afterwards, /etc/fstab alone at a boot's first look; it also tells a mount at the
-  job's place on a disk. A design check first, then the fix, in the round after 0.56.1. Deferred: chief's decision,
-  2026-12-15 (Q103 (a)); undo words: "build the pool record for folder branches in this round".
+  stays. The planned fix is Q118's (round 0.56.2's spec §9): its design check (A) advises against the pool record first planned
+  here (pool-disks.json keeping each folder branch's disk as first listed), which would fill an identity check from the thing
+  it checks, is empty at a boot's first look, and would let a command with no record file decide otherwise than the daemon; its
+  recommended answer reads mergerfs's own branch marker at every look instead, with Q119's and Q120's clauses for what stays.
+  Deferred: chief's decision, 2026-12-15 (Q103 (a)); undo words: "build the pool record for folder branches in this round".
 - **Revisit when:** the round after 0.56.1 starts, or such a pool is met.
 
 ### A cut can leave the version before without a held name's folder until the name can be written
@@ -2782,7 +2792,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     (README line 138). That entry's way out (off a pool, the vault mounted without the option for one start) puts the link back
     and the attempt commits (run off a pool in the container with a stand-in for ntfs3, on this round's code; on ntfs3 in the
     test VM the design's probe V-Q86 ran it on 0.56's code, and no VM test of this round's code runs it).
-  - Route A on a pool: a cut attempt that left the held name's parent a real folder in the version before while the name could
+  - Route A on a pool: a cut or failed attempt that left the held name's parent a real folder in the version before while the name could
     still be written, then the name refused before the next attempt (a name of a class NTFS reserves, say, on a disk of the pool
     mounted with windows_names). The next attempt's record renames the folder onto the name, the disk refuses that rename and its
     undo, and the version before reads without that folder until the name can be written, as in 0.56 (reasoned from the code,

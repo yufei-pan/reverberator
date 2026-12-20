@@ -2487,8 +2487,8 @@ def place_change_list(content_file_name:str, list_path:str, sync:bool = True) ->
 	'''
 	The change list at list_path, its own name in its private folder, renamed into place, the last step of its version's commit (the commit
 	point is the manifest's commit, spec section 2.6): one prepare_change_list() made whole and on the disk there before that point [Q105],
-	or one finish_r_commit() found at the name the database gives (a list of an older release's private folder too, which flushed it before
-	the commit point; whole but for a 0-byte one that 0.56's failed header write left, which it committed with no rows: docs/deps.md's tsvz
+	or one finish_r_commit() found at the name the database gives (a list of an older release's private folder too, which from 0.44 on fsynced it before
+	the commit point; whole but for a 0-byte one that an older release's failed header write left, which it committed with no rows: docs/deps.md's tsvz
 	entry), or the whole list of a folder with no list that place_lone_private_list() takes from a private folder of the write's mark whatever
 	the database names [Q105] (a), at the name one walk of that folder gives (round 0.56.2, Q113 (a)). Then, with sync, the job vault
 	fsynced, and the private folder removed, with or without sync: its rmdir alone (round 0.56.2, spec section 13), as each of those
@@ -4328,7 +4328,7 @@ def follow_inner_mounts(inotify_obj:inotify_simple.INotify,monitor_path:str,moun
 			# watch fails with ENOTDIR, which is gone as a folder, and the look says 'other'): nothing is there to watch, and no error line says it
 			# could not be walked. A name its parent no longer lists is gone to the look only where its lstat (a stat that follows a link, at the
 			# monitored root's relist) answers ENOENT or ENOTDIR; where it answers a folder, EIO or EACCES the line comes, and the folder stays
-			# unwatched until a take's look finds it gone, or walks it once it reads as a folder; held while its look keeps failing
+			# unwatched until a take's look finds it gone, or walks it once it reads as a folder; held while its look keeps answering failing or refused
 			normalized = folder.rstrip('/') or '/'
 			if normalized not in unwatched:
 				watcherTeeLogToTl(monitor_path,f'Could not walk {folder} for watches: its folders stay unwatched, and are tried again at the backups that reach them',error=True)
@@ -6723,7 +6723,7 @@ def drop_entries_under(backup_entries:dict, folder_paths:list) -> int:
 	of that folder, or its pause, decides instead; returns how many went. A move out of such a folder copies its
 	destination instead, as the vault entry it would take stays the folder's, and a move into one deletes its source.
 	folder_paths is read once, into a set, and each path takes one set lookup per level: the path with a / after it (a
-	folder's own path, which a file or a link in its place has), and each part of it that ends at a / (the path itself
+	folder's own path, which a file or a link in its place has), and each prefix of it that ends at a / (the path itself
 	where it ends with one, a folder entry's key). So E entries cost E times their depth, not E times the folder paths,
 	which are one per file compared alone (compare_scanned_folders()).
 
@@ -9314,8 +9314,8 @@ def list_not_at_its_name(job_vault:str, named:str, list_path:str, others:list, p
 	elif folders:
 		moved = f" move {', '.join(folders)} (lists of {named} under other names, earlier attempts') out of the job vault, keeping them, and"
 	return (f'the manifest of {job_vault} records {named} as committed, but its change list is not at its name, {os.path.basename(list_path)}, '
-		f'in the job vault or in a private folder. {step}{move_strays(strays, stray_privates)}{moved} make an empty file {list_path}, and the job '
-		f'goes on (history then shows of {named} only what the version folders tell)')
+		f'in the job vault or in a private folder. {step}{move_strays(strays, stray_privates)}{moved} make an empty file {list_path} (history then '
+		f'shows of {named} only what the version folders tell), and the next attempt goes on, or names what is next')
 
 def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'list | None', pool:bool, strays:list = (), *, stray_privates:'dict | None' = None, listless_privates:'dict | None' = None) -> str:
 	'''
@@ -9489,7 +9489,7 @@ def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'st
 	mergerfs pool current_version_on_disks() [Q106] (a)) names the newest, and current_version does not name the folder itself: a hand-over runs
 	only after the attempt's comparison committed the newest version's name, and the link is swapped only after a commit point, so over a
 	database lost after the cut it still names the version before. Where no version shows (newest None), it is a first backup's cut only where
-	the vault has no current_version, which a first commit makes. Anything else is refused with T-C (folder_not_vouched()), as a version whose
+	the vault has no current_version, as a first backup cut before its commit's swap leaves it (that swap makes the link). Anything else is refused with T-C (folder_not_vouched()), as a version whose
 	list is lost and a backup cut off can look alike.
 	States it would finish wrongly, on a pool as off one, which the spec names (What stays: Q105's four states and the two it rules Not an
 	issue, six of the sweep's 54; its paragraph "Why the link may vouch" gives the reason): a commit cut after its commit point and before
@@ -9519,8 +9519,8 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 	vault database nor current_version vouches for as a backup cut off (orphan_is_cut()): a version whose list is lost and a backup cut off look
 	alike there, so the scan removes and rolls forward nothing, and the step keeps the folder under every reading the records leave open. Its
 	variant, by the first that holds: (i) private (the paths of the lists of it in private folders, named only where link_names_it: those of
-	0.56's prefix, as the commit's own swap of the link comes after its commit point, which every release flushed its list before, but for 0.56
-	or an older release rolling the folder forward with the link already naming it and cut inside that list's write, which leaves part of
+	0.56's prefix, as the commit's own swap of the link comes after its commit point, which every release from 0.44 on fsynced its list before
+	(0.55.9 and 0.56 the file, not its folder's entry: a power cut can lose its name, which then reads as (ii)), but for 0.56 or an older release rolling the folder forward with the link already naming it and cut inside that list's write, which leaves part of
 	one, a known limitation [Q108] (a); the scan placed any whole list of the write's mark before this rule (place_lone_private_list(), round
 	0.56.2's spec section 1, Q113 (a)), so one of that mark is named only where a disk of a mergerfs pool was listed again between the placement's
 	own look (place_lone_private_list()) and this rule's look (read_job_vault_r()); private_change_lists() [Q105]) holds one: it is
@@ -9556,7 +9556,7 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 		text += f', but current_version names it, so it was committed and its change list {lost}.'
 		step = f'make an empty file {zero}, which keeps it as the version it is, and the job goes on (history then shows of {folder} only what the version folders tell)'
 	elif skeleton:
-		text += '; it holds nothing a version needs, as a backup cut off before it began leaves it.'
+		text += '; it holds nothing a version needs, as a backup cut off before it began, or a hand-over cut before its exchange, leaves it.'
 		step = 'move it out of the job vault, keeping it, and the job goes on'
 	else:
 		# the log line comes after the placement, so a commit cut after its commit point logs none: the move-out is the step where both
@@ -9575,8 +9575,8 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 def unplaced_change_list(unfinished:list, list_name:str) -> 'str | None':
 	'''
 	The path of a regular file named list_name, a change list's own name, in a private folder of unfinished (one whose name begins with
-	CHANGE_LIST_FOLDER_PREFIX, of the write's mark or not: the database names the version, and 0.56 too flushed its list before the commit
-	point [Q105]; whole, but for a 0-byte one that 0.56's failed header write left, which it committed with no rows: docs/deps.md's tsvz
+	CHANGE_LIST_FOLDER_PREFIX, of the write's mark or not: the database names the version, and every release from 0.44 on fsynced its list before the commit
+	point [Q105]; whole, but for a 0-byte one that an older release's failed header write left, which it committed with no rows: docs/deps.md's tsvz
 	entry), as a commit cut off before its placement leaves it, the first in unfinished's order (the job vault's
 	scandir order, read_job_vault()); None where none holds one. One lstat a folder: a folder gone, or an entry of that name that is no
 	regular file, passes; any other failed look raises its OSError, as it is no evidence of an absence.
@@ -9602,8 +9602,8 @@ def private_change_lists(unfinished:list, folder_name:'str | None', whole:bool =
 	name is whole [Q105]: where no record names the version (the placement of a private list, place_lone_private_list(), which takes a list
 	by its folder's name alone, whatever the records name: round 0.56.2, Q113 (a)), a list a folder of 0.56's
 	prefix holds at its name may be part of one (a kill inside 0.56's write), and counts for none; where a record names the version (the
-	database for T-A and T-B, current_version for T-C), a list of either kind is whole, as 0.56 too flushed it before its commit point
-	(its write leaves one case: a 0-byte list, where its header write failed, which 0.56 committed with no rows: docs/deps.md's tsvz entry),
+	database for T-A and T-B, current_version for T-C), a list of either kind is whole, as every release from 0.44 on fsynced it before its commit point
+	(its write leaves one case: a 0-byte list, where its header write failed, which an older release committed with no rows: docs/deps.md's tsvz entry),
 	but for current_version where 0.56 or an older release rolled the folder forward with the link already naming it and was cut inside that
 	list's write, which leaves part of one, a known limitation [Q108] (a): the link tells that a commit of the folder passed its commit
 	point, not that this list is that commit's. One listing a folder: a folder gone passes; any other failed look raises its OSError, as it
@@ -9929,7 +9929,8 @@ def finish_r_commit(job_vault:str, manifest:'VaultManifest', listing:VaultListin
 	(unplaced_change_list()), and where none does, VaultScanError with T-A (list_not_at_its_name()), the daemon making no list [Q89 (a)];
 	with its folder not showing, VaultScanError with T-B (named_folder_not_shown()). Each refusal names the version's private lists for a
 	person to keep (private_change_lists()) and the other folders with no list that the next scan's count rule would refuse once its step
-	is done (refused_orphans(): 0.56 named them, so one refusal gave every step), with the private folders holding a change list of one of
+	is done (refused_orphans(), by the count rule as move_strays() gives it: one such folder where it is not the number after the newest
+	version once the step is done, or every one of two or more, so one refusal gives every step), with the private folders holding a change list of one of
 	them, named first (refused_privates(), round 0.56.2: a look of it that fails raises VaultScanError, not OSError; with no version showing,
 	T-B's listless folders too, from fix round 1), changes nothing, and raises before the scan's removals. pool: job_vault is on a mergerfs pool,
 	whose texts ask every disk to be listed first, as one out of the pool's list since before the daemon's first look does not come back by
@@ -10856,7 +10857,7 @@ def finish_skeleton_rename(job_vault:str, name:str, guard:PoolGuard) -> bool:
 	gets its times back, those the part had in staging (hand_over() set them before its renames), as the rename can move its mtime. The
 	mtime is hand_over()'s own; the atime can be a later one on a part that hand_over()'s look (part_left()) listed, where the
 	mount updates an atime at a read, so it can differ from the other disks' parts (a restore reads a version folder's own atime only for a
-	top folder whose record is missing). This comes after finish_tree_rename(), and after its
+	top folder whose record is missing or unreadable). This comes after finish_tree_rename(), and after its
 	flush where it renamed a disk, as the hand-over's rename of the skeleton comes after the tree's; a tree's rename an earlier scan made
 	and was cut before flushing is flushed with this one's, at the end, and a cut between the two leaves a state the next scan finishes, as
 	each disk keeps its own order. That the new version has no list is an absence
@@ -11137,7 +11138,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		if not cut:
 			try:
 				# [Q105] T-C names a list of a folder of 0.56's prefix alone (which may hold part of one, a kill inside its write) only where
-				# current_version names the folder: the commit's own swap of the link comes after its commit point, which every release flushed its
+				# current_version names the folder: the commit's own swap of the link comes after its commit point, which every release from 0.44 on fsynced its
 				# list before, the evidence T-A and T-B take through the database; but where 0.56 or an older release rolled the folder forward
 				# with the link already naming it and was cut inside that list's write, the list named is part of one: a known limitation [Q108]
 				# (a). A whole list of the write's mark was placed above, whatever the records name (Q113 (a)), so where the link does not name the
@@ -15151,8 +15152,10 @@ def read_command_version(job_vault:str) -> 'str | None':
 	it: opened as read_command_layout() opens it, read-only (so a hot journal a killed write left, which a read-only open cannot roll back,
 	fails it: SQLITE_READONLY_ROLLBACK, until the daemon next opens the vault, once its disk takes writes), but waiting up to 1 s for a lock. None where the database is
 	not there (one lstat first), is an empty file (an empty database, as a way out makes one, which the daemon reads as naming no version)
-	or has no key, or whose value is not text (a damaged or hand-made database: the daemon's recorded_version() compares it with folder names
-	and so reads it as naming no version); else the stored text, whatever it says. Any other failure raises its sqlite3.Error or OSError (a
+	or has no key, or whose value is not text (a damaged or hand-made database, which the daemon does not read as naming no version: its scan
+	reads the version's number from the value, finish_r_commit()'s vault_version_number(), which raises TypeError on one that is not text,
+	failing each attempt with nothing written, so the command's silence there leaves out no cut the daemon would finish); else the stored
+	text, whatever it says. Any other failure raises its sqlite3.Error or OSError (a
 	lock past the wait, a file that is no database), as a key that could not be read says nothing of a cut.
 	'''
 	path = os.path.join(job_vault, MANIFEST_FILE_NAME)
@@ -17702,7 +17705,12 @@ class TreeWriter:
 		already, written by nothing here): a name it refuses (a name the previous version holds that the vault's rules now refuse, as when a cut
 		attempt left its parent real there and windows_names was turned on before this one) raises the OSError the second rename would give, with
 		holder and the kept name as its two names, and that folder not renamed: ENAMETOOLONG where the name is past the rule's threshold
-		(vault_name_too_long()), else EINVAL, the errnos held_name_line() reads for its plain line. The previous version keeps its link, where the
+		(vault_name_too_long()), else EINVAL, the errnos held_name_line() reads for its plain line, with two gaps from what the vault itself would
+		answer: the threshold is the rule's (255 bytes where the vault reports a larger limit or none, as exFAT, vfat and FUSE mounts can), where
+		held_name_line() reads ENAMETOOLONG against the limit the vault reports (PC_NAME_MAX), so a name of 256 bytes or more there gets the raw
+		error in place of the plain line, nothing renamed (reached only where a vault refuses a name a version holds for its length: no such
+		vault is known); and EINVAL stands for every other class, where ntfs-3g answers EILSEQ for a name whose bytes are not UTF-8, so the
+		plain line gives Invalid argument there. The previous version keeps its link, where the
 		second rename and its undo would both be refused and leave it without that folder. No held is asked: off a pool held passes the backslash
 		step alone (round 0.56.1, spec §3 [Q98]), and on a vault that step judges (ntfs3) no name holding a backslash comes here, as the previous
 		version's link to it reads back slashed there, so record() finds no forward link of its text (forwards()) and exchanges nothing in. On
@@ -18179,9 +18187,11 @@ def hand_over(job_vault:str, newest_path:str, new_path:str, manifest:'VaultManif
 	there are (a record's, a folder move, the prune's): a disk read-only by its mode where the pool gives no modes, or a rename policy that
 	picks one disk, renames one disk's part and answers done, so a part still there holding entries raises JobFailure, a cut the next
 	attempt's scan finishes (finish_tree_rename(), finish_skeleton_rename()), where 0.56 could commit a version that reads wrong. The
-	other renames' looks take whatever is left at the old name for a part, an empty folder on a disk too; this look does not, on purpose:
-	an empty folder at the old name is what finish_tree_rename() leaves on a disk and finish_skeleton_rename() takes, and the skeleton's
-	rename goes onto it, so it is no part a reader misses. Off a pool nothing is looked at.
+	other renames' looks take whatever is left at the old name for a part, an empty folder on a disk too; these two do not, on purpose,
+	each for its own reason: after the tree's rename, an empty folder at the old name is what finish_tree_rename() leaves on a disk and
+	finish_skeleton_rename() takes, and the skeleton's rename goes onto it, so it is no part a reader misses; after the skeleton's, an
+	empty folder left in staging holds no link a version reads through, and staging is the next scan's to empty (reasoned). Off a pool
+	nothing is looked at.
 
 	new_path must not be there: FileExistsError otherwise, with nothing changed. Any other OSError, or a VersionLookError for a look at new_path
 	that fails (spec 7), also leaves the versions as they were, up to the first rename; from there it is a cut, and so is a JobFailure from a flush
@@ -20587,10 +20597,14 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	3. the version the vault database names (read_command_version()) above the newest of versions, whose folder is one of the listing's with
 	   no change list and stands as a real folder (a link of that name is no version): a commit cut after its commit point, whose list the
 	   scan places, or whose refusal says how (finish_r_commit()), or, on a pool, a disk out of the pool's list that holds the list, which
-	   the scan refuses with "list every disk of the pool" (list_not_at_its_name()): the text names both causes, as the state alone does not
-	   tell which it is. versions lists no folder without its list, and the listing was made here, after the command's output; history's own
-	   list, taken before it, is only compared with the number (above the newest of versions), which changes no answer, as a version
-	   committed since has its list and so is not one of the listing's folders with none. A database that cannot be read (a lock past the
+	   the scan refuses with "list every disk of the pool" (list_not_at_its_name()): on a pool the text names both causes, as the state alone
+	   does not tell which it is; off a pool the first alone, as no disk there can be out of a list (round 0.56.2, spec section 17: whether
+	   job_vault is on a pool is mergerfs_mount() of the mount table read then, one read, made only where this rule holds; a table that
+	   cannot be read names no pool here, and the commands' pool warning says so of any vault: vault_pool_warning()). versions lists no folder without
+	   its list, and the listing was made here, after the command's output; history's own list, taken before it, is only compared with the
+	   number (above the newest of versions), so a version committed since changes nothing here, as it has its list and so is not one of the
+	   listing's folders with none (a kept version whose list leaves the pool's view during a long output is not told: what history showed
+	   of it was whole when read). A database that cannot be read (a lock past the
 	   wait, a hot journal, a file that is no database) is a problem of its own, as such a cut cannot then be told, with the way out where it
 	   is a hot journal (a write was cut and left its journal, which the daemon rolls back at its next open of the vault once its disk takes
 	   writes); one whose named folder is not there, where the named version is above the newest listed one (finish_r_commit() raises T-B
@@ -20729,7 +20743,11 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 			# fourth rule's line, which does, is dropped
 			if named in fourth:
 				problems.remove(fourth[named])
-			problems.append(f"the vault database names V{number}, whose change list is not in place (a backup cut after its commit, or a disk of the vault's pool, out of its list, that holds it): it does not show until the daemon's next scan places one, or says how")
+			# the pool's cause only on a pool (round 0.56.2, spec section 17): off one no disk can be out of a list
+			cause = 'a backup cut after its commit'
+			if mergerfs_mount(current_mount_table(), job_vault) is not None:
+				cause += ", or a disk of the vault's pool, out of its list, that holds it"
+			problems.append(f"the vault database names V{number}, whose change list is not in place ({cause}): it does not show until the daemon's next scan places one, or says how")
 	return problems
 
 def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, state_dir:str = None) -> 'str | None':

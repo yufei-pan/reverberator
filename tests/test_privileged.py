@@ -1000,22 +1000,22 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 		t9(vault, osa, 'passed')
 
 
-@pytest.mark.parametrize('vault', ['ntfs3', pytest.param('ntfs-3g_permissions', id='ntfs-3g_permissions_recorded_not_asserted')])
+@pytest.mark.parametrize('vault', ['ntfs3', pytest.param('ntfs-3g_permissions', id='ntfs-3g_permissions_a_version_each_time')])
 def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsys, monkeypatch, vault):
-	# FAILS: [ntfs3] 0.56 makes a version at each full comparison (the copy's cut time). [ntfs-3g_permissions_recorded_not_asserted] asserts only
-	# its premise, below: a pass of that case is no claim that no version is made, and it does not fail on 0.56 either.
-	# Review Focus 3 on each driver: one file, old, its mtime -123456789 ns. Its copy's read-back time is printed: a floor cut gives -123456800,
-	# which times_differ() keeps in the monitored time's unit, as the container's stand-in cuts it; a cut toward zero, -123456700, would make a
-	# version at each full comparison. [ntfs3]: V0, then three full comparisons make no version (the floor measured in the test VM, 2026-12-17:
-	# old's copy read back -123456800, one value; that it is ntfs3's conversion of a normalized timespec, tv_nsec never negative, is reasoned, not
-	# run). [ntfs-3g_permissions]: ntfs-3g reads a time before 1970 that is not a whole second back toward zero, to the second (its
-	# ntfs2timespec() in include/ntfs-3g/ntfstime.h, read from its source as of its release 2026.12.17 and that function compiled alone: -1.5 s
-	# gives -1 s, so not a clamp to 0; not run on a mount beyond the one value below), so old's copy reads back 0 and each full comparison makes a
-	# version (measured in the test VM, 2026-12-17, on 0.56 and on round 0.56.1's code alike: read back 0, and one version at each of three full
-	# comparisons);
-	# a known limitation (Q109 (a), chief's decision, 2026-12-17; docs/limitations.md, "On a vault on NTFS or a CIFS share, a change inside one
-	# 100-ns unit is not found"); this case prints the read-back and the versions each full comparison made, and asserts that old is in V0 (asserting the
-	# measured read-back and versions waits for the test VM session of the round after 0.56.1)
+	# FAILS: [ntfs3] 0.56 makes a version at each full comparison (the copy's cut time). pin: [ntfs-3g_permissions_a_version_each_time] a known
+	# limitation's: each full comparison makes a version, as on 0.56.1 (passes there, by the measured run below), run in Task 19 step 8 of
+	# round 0.56.2; the id was ntfs-3g_permissions_recorded_not_asserted until round 0.56.2 (spec section 18), when that case asserted its
+	# premise alone.
+	# Review Focus 3 on each driver: one file, old, its mtime -123456789 ns, its copy's read-back time printed and asserted. [ntfs3]: a floor
+	# cut, -123456800 (to 100 ns), which times_differ() keeps in the monitored time's unit, as the container's stand-in cuts it (a cut toward
+	# zero, -123456700, would make a version at each full comparison); V0, then three full comparisons make no version (the floor measured in
+	# the test VM, 2026-12-17: old's copy read back -123456800, one value; that it is ntfs3's conversion of a normalized timespec, tv_nsec never
+	# negative, is reasoned, not run). [ntfs-3g_permissions]: ntfs-3g reads a time before 1970 that is not a whole second back toward zero, to
+	# the second (its ntfs2timespec() in include/ntfs-3g/ntfstime.h, read from its source as of its release 2026.12.17 and that function
+	# compiled alone: -1.5 s gives -1 s, so not a clamp to 0; not run on a mount beyond the one value below), so old's copy reads back 0 and
+	# each of the three full comparisons makes one version (measured in the test VM, 2026-12-17, on 0.56 and on round 0.56.1's code alike:
+	# read back 0, and one version at each of three full comparisons); a known limitation (Q109 (a), chief's decision, 2026-12-17;
+	# docs/limitations.md, "On a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found")
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, vault, 'old') as job:
 		l1_tree(job, {'old': 'o'}, mtime_ns=-123456789)
@@ -1025,16 +1025,19 @@ def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsy
 		copy = os.path.join(versions[0], 'old')
 		# the premise: V0 holds old (a refused or mangled copy would fail the lstat below with FileNotFoundError, which says nothing of the daemon)
 		assert os.path.lexists(copy), f'old is not in {versions[0]}'
-		t9(vault, 'before 1970: old read back', os.lstat(copy).st_mtime_ns, 'monitored', -123456789)
+		read_back = os.lstat(copy).st_mtime_ns
+		t9(vault, 'before 1970: old read back', read_back, 'monitored', -123456789)
+		# ntfs3 floors to 100 ns; ntfs-3g cuts toward zero, to the whole second
+		assert read_back == (-123456800 if vault == 'ntfs3' else 0), read_back
 		seen = versions
 		for n in range(1, 4):
 			now = full_comparison(job)
 			t9(vault, 'before 1970:', f'full comparison {n}:', len(now) - len(seen), 'versions')
 			if vault == 'ntfs3':
 				assert now == versions
+			else:
+				assert len(now) == len(seen) + 1, f'full comparison {n}: {len(now) - len(seen)} versions where one is the known limitation\'s'
 			seen = now
-		if vault != 'ntfs3':
-			t9(vault, 'before 1970: recorded, not asserted (Q109)')
 
 
 def test_a_job_vault_reached_through_a_link_onto_real_ntfs3_takes_its_unit(tmp_path, monkeypatch):

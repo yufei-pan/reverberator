@@ -23,7 +23,7 @@ REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
 # as every process of the session writes to it: the pool-cut sweep runs its children in forked workers, and the VM suite's -n runs xdist's
 # workers. The session's first process names it (pytest_configure()), the workers inherit the name, and that first process prints the
 # slowest of each module and kind at the session's end and removes the file. By module and kind, as the figures are read differently:
-# the pool-cut module (run alone, its own session) gives the bound; every kill_run and retry line of the other modules (one -n session) is
+# the pool-cut module (run alone, its own session) gives the bound; every kill_run and retry line of the other modules (one -n session), and the direct lines of crash-harness and power-loss, is
 # checked against it; and a direct caller's line (history-recheck's Lockstep, whose child pauses at every vault change; pool-writer's) is
 # kept apart from its module's kill_run and retry lines, which it would otherwise hide (the reviews of Task 16). From round 0.56.2 the file also
 # holds the harness's waits under their bounds, and in_workers' unbounded wait, a kind of their own (note_wait_seconds())

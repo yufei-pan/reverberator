@@ -2641,6 +2641,9 @@ def name_limited_vault(job, monkeypatch):
 	does not refuse, and the mkdir of a folder with a refused name is refused first (a container run of round 0.56.1's Task 16 fix: an
 	executor's run_command() of a cp into a refused name was refused, multiCMD.run_command()'s was not, a queued copy to a refused name was
 	not refused at the cp, one into a folder of one failed at its mkdir); the file's own name is placed by a rename, which passes as above.
+	link_or_copy() copies only after a link answers one of NO_HARD_LINK_ERRNOS, which none of the stand-in's refusals is, so they raise
+	before its copy (a later stand-in that answered EXDEV or EPERM for a link onto a refused name would send the copy through the unseen
+	module-level cp).
 	Every look and removal passes, and so do an rm command,
 	a cp's source, a link on a pool (the fake's model of a pool's link, which lands on the source's disk, the one holding the name:
 	test_a_held_name_past_a_fallen_limit's pin rests on it), and a rename or a replace, but for
@@ -5845,7 +5848,7 @@ def test_route_a_stops_with_the_plain_line_before_any_rename(job, fake_pool, nam
 
 @pytest.mark.parametrize('name', ['CON', 'a.'])
 def test_a_held_name_above_the_renamed_folder_is_not_asked(job, fake_pool, name_limited_vault, monkeypatch, capsys, name):
-	# FAILS: on 8d5a20b, where exchange_in() asked the rule of the whole of rel: every attempt stopped with the plain line naming p/<name>/q, though
+	# FAILS: on 8d5a20b, where exchange_in() asked the rule of the whole of rel: every attempt stopped with the plain line naming p/<name> (held_name_line() names the path down to the first refused part), though
 	# nothing writes p/<name> (Task 11's review, F1); it commits on 0.56 and on 9008bfd. A rename writes only the last part of the path, as ntfs3
 	# with windows_names refuses a name made (the stand-in's refusal() asks the path's last), and the folders above it are real in the version
 	# before already. Off a pool, on a vault typed ntfs3 with no RENAME_EXCHANGE, V0 holds p/s, p/<name>/x and p/<name>/q/y, backed up with

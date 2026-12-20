@@ -154,7 +154,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   holds the job on a pool whose create policy keeps paths with `ignorepponrename` false, and on one whose action policies are not
   every one `all` or `epall` (a rename policy that picks one disk, `func.rename=epmfs` say, which `category.action` then lists), so
   the repair meets such a setting only where it is set after the wait before the scan, within the scan's seconds, and then leaves
-  a part with no wrong version, as the roll-forward compares the tree (reasoned, on two disks, which pool-P1 ran: with three or more,
+  a part with no wrong version, as the roll-forward compares the tree (reasoned, on two disks holding the folder, as in pool-P1, a pool of four whose folder was on two: with three or more,
   the parts a partial rename leaves can still be of two kinds, which `remove_mixed_names()` does not look at, its docstring says; the
   scan's finish renames run on each disk itself, not through the pool, so only `empty_staging()` and `remove_mixed_names()` meet it).
   The prune's and the hand-over's renames are
@@ -310,7 +310,7 @@ Reads and appends tabular text files, separated by tabs, commas, pipes or NULs (
   daemon warns of a job name on more than one line, naming the line it uses, `repeated_job_names()`).
 - With `strict=False`, a file it cannot create is logged at error level and the append returns without writing or
   raising, and so is a header whose write fails after the open (a full disk), which leaves a 0-byte file that a flush
-  (`fsync_path()`) passes: the flush that follows catches a missing file only (an fsync can fail for its own reasons too).
+  (`fsync_path()`) passes: the flush that follows raises where the file is missing; an fsync can fail for its own reasons too.
   The journal's calls keep `strict=False`, and a journal row is lost with that line; the change list's `strict=True`
   raises `FileNotFoundError` in both cases (verified in tsvz 3.39: `_verifyFileExistence()` raises it, before any header
   check is made), and `prepare_change_list()` discards its private folder for it, so no version commits without its list

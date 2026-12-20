@@ -1704,9 +1704,10 @@ def recorded_in(rel, number):
 	return f"a backup was cut while it recorded {rel} in V{number}, which shows nothing there, nor do older versions that lead into it, until the daemon's next scan puts it back, or says how"
 
 
-def committed_unplaced(number):
-	return (f"the vault database names V{number}, whose change list is not in place (a backup cut after its commit, or a disk of the vault's pool, "
-		"out of its list, that holds it): it does not show until the daemon's next scan places one, or says how")
+def committed_unplaced(number, pool=False):
+	'''Rule (3)'s line of V<number>: its pool's cause only where the vault is on a pool (round 0.56.2, spec section 17).'''
+	cause = "a backup cut after its commit, or a disk of the vault's pool, out of its list, that holds it" if pool else 'a backup cut after its commit'
+	return f"the vault database names V{number}, whose change list is not in place ({cause}): it does not show until the daemon's next scan places one, or says how"
 
 
 def a_version_folder_with_no_change_list(job, above=1):
@@ -2107,8 +2108,9 @@ def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_trace
 
 def test_a_version_key_that_is_not_text_names_no_version(job, tmp_path, capsys):
 	# FAILS: 5af96ce returns a BLOB's bytes from read_command_version(), and is_version_folder_name() raises a TypeError on them: history ends in
-	# a traceback. The column is TEXT, so only a damaged or hand-made database holds one. The daemon's recorded_version() compares the value with
-	# folder names, which bytes never equal: it names no version, as here. Beside a version folder with no change list (the state in which the check
+	# a traceback. The column is TEXT, so only a damaged or hand-made database holds one. The daemon does not read it as naming no version: its
+	# scan reads the version's number from it (finish_r_commit()'s vault_version_number()), which raises TypeError on bytes, failing each attempt
+	# with nothing written, so the command's None leaves out no cut the daemon would finish. Beside a version folder with no change list (the state in which the check
 	# reads the database), the version key a BLOB holding the name of that very folder (as text it would be rule (3)'s problem, the folder standing
 	# with no list): read_command_version() answers None, and history says nothing, exit 0, as for a key that is not there
 	cut_shape(job)
@@ -2125,23 +2127,31 @@ def test_a_version_key_that_is_not_text_names_no_version(job, tmp_path, capsys):
 	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V1 ')
 
 
-def test_a_change_list_that_a_disk_out_of_the_pools_list_holds_is_told_with_both_causes(job, tmp_path, capsys):
-	# FAILS: 5af96ce says "a backup was cut after it committed V1 ...", though no backup was cut. The state a disk of the vault's pool, out of the
-	# pool's list since the daemon's first look, leaves (the approved entry "A disk already out of a pool's list when the daemon first looks is
-	# not seen", its first case), made off a pool by hand: the vault database, on a listed disk, names the newest version, V1; V1's folder shows
-	# from a listed disk; its change list, on the disk that is out, is not in the job vault's listing (moved out of it here). The scan refuses
-	# this with "list every disk of the pool", and the version shows once the disk is listed, so the text names both causes and what the scan
-	# does ("places one, or says how"), as it must wherever the state is met: exit 1, V0 alone shown
+@pytest.mark.parametrize('pooled', [False, True], ids=['no_pool', 'pool'])
+def test_a_change_list_not_in_place_names_the_pools_cause_only_on_a_pool(job, tmp_path, capsys, request, pooled):
+	# FAILS: [no_pool] on this change's parent (1d7a2ac), whose text names a disk of the vault's pool, out of its list, as a cause off a pool,
+	# where no disk can be out of a list. pin: [pool] both causes, as since 5af96ce (which said "a backup was cut after it committed V1 ...",
+	# though no backup was cut). Renamed from test_a_change_list_that_a_disk_out_of_the_pools_list_holds_is_told_with_both_causes (round 0.56.2,
+	# spec section 17). The state a disk of the vault's pool, out of the pool's list since the daemon's first look, leaves (the approved entry
+	# "A disk already out of a pool's list when the daemon first looks is not seen", its first case), made by hand: the vault database, on a
+	# listed disk, names the newest version, V1; V1's folder shows from a listed disk; its change list, on the disk that is out, is not in the
+	# job vault's listing (moved out of it here). [pool] the stand-in pool is then put at the job's Vault Path (no batch runs on it), whose every
+	# disk is listed. The scan refuses this with "list every disk of the pool", and the version shows once the disk is listed, so on a pool the
+	# text names both causes and what the scan does ("places one, or says how"); off a pool the first alone, a commit cut before its placement,
+	# with the same ending: exit 1, V0 alone shown
 	cut_shape(job)
 	v1 = versions(job)[-1]
 	hidden = tmp_path / 'the_disk_out_of_the_pools_list'
 	hidden.mkdir()
 	os.rename(v1.change_list, hidden / os.path.basename(v1.change_list))
 	assert [kept.number for kept in versions(job)] == [0] and recorded_version(job) == v1.name and os.path.isdir(v1.path)
+	if pooled:
+		request.getfixturevalue('fake_pool').add(job.vault, ['a', 'b'])
+		assert rv.mergerfs_mount(rv.current_mount_table(), job.job_vault) is not None
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
 	assert code == rv.EXIT_COMMAND_FAILED and out.split('\n')[1].startswith('V0 ')
-	assert err == cut_warning(job, committed_unplaced(1))
-	assert 'a backup cut after its commit' in err and "a disk of the vault's pool, out of its list, that holds it" in err and 'or says how' in err
+	assert err == cut_warning(job, committed_unplaced(1, pooled))
+	assert 'a backup cut after its commit' in err and ("a disk of the vault's pool, out of its list, that holds it" in err) == pooled and 'or says how' in err
 
 
 def test_history_and_restore_read_a_placed_version_before_the_next_batch(job, tmp_path, capsys, root_records):  # Review Focus 1

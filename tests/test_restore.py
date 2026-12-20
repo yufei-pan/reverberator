@@ -1855,19 +1855,26 @@ def test_a_hot_journal_a_killed_write_left_says_nothing_where_no_version_folder_
 	assert checked(reads) == no_folder_with_no_list_reads(job) * 2
 
 
-def test_a_restore_warns_of_a_change_list_that_a_disk_out_of_the_pools_list_holds_with_both_causes(job, tmp_path, capsys):
-	# FAILS: 5af96ce says "a backup was cut after it committed V1 ...", though no backup was cut: test_history.py's state of the same name (the
-	# database names V1, whose folder shows, its change list, on a disk out of the pool's list, not in the job vault's listing: moved out of it here).
-	# A restore from V0 restores, warns with the text that names both causes, exit 1
+@pytest.mark.parametrize('pooled', [False, True], ids=['no_pool', 'pool'])
+def test_a_restore_warns_of_a_change_list_not_in_place_naming_the_pools_cause_only_on_a_pool(job, tmp_path, capsys, request, pooled):
+	# FAILS: [no_pool] on this change's parent (1d7a2ac), whose text names a disk of the vault's pool, out of its list, as a cause off a pool.
+	# pin: [pool] both causes, as since 5af96ce (which said "a backup was cut after it committed V1 ...", though no backup was cut). Renamed
+	# from test_a_restore_warns_of_a_change_list_that_a_disk_out_of_the_pools_list_holds_with_both_causes (round 0.56.2, spec section 17):
+	# the state of tests/test_history.py's test_a_change_list_not_in_place_names_the_pools_cause_only_on_a_pool (the database names V1, whose folder shows, its change list, on a disk out of the pool's
+	# list, not in the job vault's listing: moved out of it here; [pool] the stand-in pool then put at the Vault Path, every disk listed). A
+	# restore from V0 restores, warns with the text that names both causes on a pool and the first alone off one, exit 1
 	cut_shape(job)
 	v1 = rv.list_versions(job.job_vault)[-1]
 	hidden = tmp_path / 'the_disk_out_of_the_pools_list'
 	hidden.mkdir()
 	os.rename(v1.change_list, hidden / os.path.basename(v1.change_list))
+	if pooled:
+		request.getfixturevalue('fake_pool').add(job.vault, ['a', 'b'])
+		assert rv.mergerfs_mount(rv.current_mount_table(), job.job_vault) is not None
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '0')
-	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, committed_unplaced(1))) and tree(out) == {'b.txt': 'b0'}
-	assert 'a backup cut after its commit' in err and "a disk of the vault's pool, out of its list, that holds it" in err
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, committed_unplaced(1, pooled))) and tree(out) == {'b.txt': 'b0'}
+	assert 'a backup cut after its commit' in err and ("a disk of the vault's pool, out of its list, that holds it" in err) == pooled
 
 
 @pytest.mark.parametrize('database', WAITING_STATES)
