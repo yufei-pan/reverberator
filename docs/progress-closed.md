@@ -1,0 +1,584 @@
+# Progress: closed
+
+The closed rows, the answered and decided questions and the releases of docs/progress.md, moved here word for word on 2026-12-19 (6d1728f) on the user's words of that day, through chief: "cleanup / archive their progress file so they don't explode their context". New closed lines are added at the top of "Closed", newest first, as before.
+
+First written on 2026-11-14, with 0.55.5 live (main 720e518), from every spec and plan in `docs/superpowers/`: each
+part's state was taken from the code and the commits, not from notes. An audit against the user's own messages
+(2026-11-14) added P16, Q8 (closed the same day) and three candidates, moved P9 to the candidates, and corrected P7, P8,
+Q5 and the closed list. On 2026-11-14 the user picked the fixes round as the next work: round 0.55.6, branch `r0556`.
+
+## Questions answered or decided, by round
+
+Round 0.55.6's questions, from its spec (`specs/2026-11-14-r0556-design.md` section 26, 1e96eeb, where each is written
+out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chief decided Q10 to Q12 (2026-11-15).
+
+- Round 0.55.9's questions (Q41 to Q63) are all answered or decided (Closed).
+- The round after 0.55.9 (P1, P2): its spec's questions, written out at length in its "Questions for the user". Q64 to Q70 and Q72
+  to Q74 are answered or decided (2026-12-09: Closed); Q75 and Q77 decided by chief (2026-12-13: Closed); Q76 and Q79 answered by the
+  user (2026-12-14: Closed); Q83, Q85, Q86 and Q88 decided by chief (2026-12-15: Closed). No vault of the user's is on a pool or NTFS.
+- The round after 0.56: its spec's questions Q89 to Q106, written out at length in its "Questions for the user"
+  (`specs/2026-12-15-r0561-design.md`; Q91 withdrawn into a deferred entry; Q92 and Q93 folded into Q103). Chief decided eleven
+  (2026-12-15: Closed; each with its undo words in the spec's "Decided" line). The user answered the other four, Q95, Q97, Q98 and
+  Q102, each on its recommended option (2026-12-15: Closed); the plan, written for the parts that did not wait on them, gains
+  their parts before the build. Q105 came back to chief (2026-12-15: its condition failed at the plan's check, a kill during the change list's write
+  leaving a partial list at its name) and was decided again, (a2): the list written under a temporary name first, after a design
+  check of that write; Call 13's part for chief is decided (both Closed). None holds 0.56's roll-out.
+
+## Closed
+
+- Q122 (spec §8: a backslash link held on a pool disk, whose hard link for the version before that disk refuses, its copy landing on the
+  pool's ntfs3 disk): Not an issue, the main session's ruling of 2026-12-19 under chief's note of 2026-12-17 (a Call to confirm). VM probe
+  V-B4 (the first VM session's second part; `docs/progress/r0562.md`): through the pool the link stays on the disk holding it, its text
+  kept, in every policy, and ntfs3 takes hard links of symlinks; a refusal comes only at the link limit (EMLINK at 65,000 on ext4), which
+  no job reaches (the vault hard-links a link only for a move it records), or for a daemon not run as root (EPERM), outside README's "run
+  reverberator as root" (Q68 (a)); a disk answering hard links with ENOSYS (sshfs) in a vault's pool beside an ntfs3 disk was not run and
+  is none known. The deferred entry "A link copied inside a pool onto an ntfs3 disk ..." closes as Not an issue with Task 17. The open
+  question's full text is in this file at 15e8c52.
+- Q121 (a)'s condition (route B's two ways out run before its clause; chief's decision of 2026-12-17): held, 2026-12-19
+  (V-B5, `docs/progress/r0562.md`): both ways put the version before's folder back. For chief to see (a Call to confirm): only way out (1), the NTFS disk mounted
+  again without `windows_names`, lets the job go on; way out (2), a disk that takes the name listed first, puts the folder back (V0 reads
+  whole, `history` exits 0) but every attempt still stops with the plain line until (1), as the cut batch's own copy is staged on the
+  NTFS disk. The clause is written so; V-B2 held, so route A on a pool is prototype R (Task 16), the main session's call.
+- Q115, Q117 to Q121 and Q123 (the round after 0.56.1; spec §1, §3, §6, §9, §10 and §12), chief's decisions, Thu 2026-12-17 22:07
+  PST (not the user's words; the user may reverse each; a limitation's Approved field says "chief's decision, 2026-12-17"; chief read
+  the questions section whole, the short answers of design checks A and B and A's second opinion; the questions' full text is in this
+  file at de904b4). Q122 stays open (its line above).
+  - Q115 (a): history and restore warn under T-B and under T-C, each by its rule, as §12 writes them (Task 18). Undo words: "leave
+    history and restore silent while the daemon refuses with T-B or T-C, with one README line". Chief's note, not a condition: if the
+    build's reviews find one more behaviour finding in this part, a fresh agent checks it before another fix round (the agent rules'
+    step back), weighing "the commands print the refusal the daemon itself recorded" as one candidate.
+  - Q117 (a) for (i), (iii) and (iv): three clauses of the approved first-look entry, in place of chief's earlier "several: T-C naming
+    each" (Q105 (a)). Condition for (i): its clause is written from VM probe V-S1-b; where the probe shows more than the question said
+    (a wrong read in another version, a refusal, files out of two versions as V-S1-c showed for (ii)), back to chief before it is
+    written. (iv)'s one sentence for the sixth text (also remove `current_version` on every disk of the pool) is the main session's
+    wording. Undo words: (i) "refuse a pool job whose cut folder has several whole lists and name each"; (iii) "leave a stale
+    current_version on the listed disks at the first look"; (iv) "make the sixth text's way out safe in either order".
+  - Q117 (ii) (c), the main session's recommendation since V-S1-c: on a pool a whole change list whose folder does not show is kept
+    and the job refused with "list every disk of the pool", one branch of Task 1's removal, its own commit. It fixes the wrong result
+    V-S1-c showed and keeps the user's "A backup cut in that window is kept as it was made" (2026-12-17); it adds a refusal, which
+    chief tells the user as chief's. The entry and the README say plainly that it also refuses where the folder is really gone, and
+    how to go on then. Undo words: "on a pool, remove a change list whose folder does not show and make that version again from the
+    tree, as 0.56.1 does".
+  - Q118 (a), in place of chief's own Q103 (a) plan (the pool record): mergerfs's branch marker, read at every look, nothing stored,
+    no printed hint, a folder held by the root filesystem never taken by its marker. Condition: V-A1, V-A2's first half, V-A3 and
+    V-A9 (ii) run before the part is built; where one shows what Q119's entry does not say, back to chief. Undo words: "build the
+    pool record as planned for a pool's folder branches" (for (b): "also count a folder on a disk that /etc/fstab names without a
+    marker").
+  - Q119 (a): the known limitation "A pool's folder counts as a disk only with mergerfs's branch marker" as written. Undo words: "do
+    not count a marked folder as a disk: a pool of folder branches waits, as on 0.56.1".
+  - Q120 (a): the clause in "Vault disks mounted outside fstab". Undo words: "keep a record for a disk mounted outside fstab at a
+    job's place on a pool's disk".
+  - Q121 (a) for route B: a clause of the approved held-name entry, which says that it widens the user's Q66 (d) stop to a cut's
+    put-back. Condition: both ways out run in the first VM session before the clause is written; where one does not put the folder
+    back, back to chief. Route A on a pool is the main session's call as a fix: (i), prototype R, if V-B2 holds (chief does not take
+    (ii), a wrong result left as a clause); S, if it comes to that, is a new row. Undo words: "build a full skeleton of real folders
+    in every version on two-rename vaults".
+  - Q123 (a): a link whose text holds a backslash, restored onto an ntfs3 target, is a failure ("not restored: ..."), exit 1, no run
+    again offered, as the entry's sibling clauses; the deferred entry "A restore onto an ntfs3 target writes a backslash in a link's
+    text as a slash" closes. Undo words: "on a restore onto an ntfs3 target leave such a link out with a warning and exit as for a
+    warned entry".
+- Q116 (the round after 0.56.1, a second route to Q114's mixed version through a failed removal), withdrawn by the main session on
+  2026-12-17 before chief answered: it rested on the main session's ruling R62-2 (several whole lists of a cut folder rolled forward),
+  withdrawn as going against the user's "A backup cut in that window is kept as it was made"; the design check of §1 that followed
+  leaves no such route (Q117).
+- Q7, the upstream report to the f2fs list (a checkpoint inside `symlink(2)` keeps a link with no target), held since the user's
+  "Not yet, keep it open" of 2026-11-14: the user's words of Thu 2026-12-17 about 13:18 PST (through chief, on this report and another
+  together): "you can mail them. for the kernel list, make sure we conform with their rule." It became row P24; the user sends it
+  themselves.
+- Q113 and Q114 (the round after 0.56.1; the design check of the recovery path's flushes, Ruling F-SB, its report the git-ignored
+  `.superpowers/after-0561/design-check-report.md` of the worktree `.worktrees/r0561`; the questions' full text is in this file at
+  a9722f6): both (a). The user's answer, Thu 2026-12-17 13:11 PST (through chief, after chief read the check's report; a tap on the
+  card), "Finish, never undo (Recommended)", the option's text as they saw it: "In the round after: a whole change list is always
+  placed, whatever the database names. The gate, the stop (a refusal that waits for a person, where 0.56 went on), the flush, two
+  printed refusals and five test functions go. A backup cut in that window is kept as it was made (today it is undone and redone from
+  the tree at the retry, so a file changed twice loses its first state). Nothing more on a batch. Its price is one new known
+  limitation, on a pool only: after such a cut, if the disk holding the list is not in the pool's list when the daemon starts and is
+  listed again while the roll-forward runs, the next start places the list over the half-reverted tree, and that version reads as a
+  mix, with no line. It needs a cut in a window of milliseconds plus that disk's absence and return; it is written as a clause of the
+  approved entry "A disk already out of a pool's list when the daemon first looks is not seen"; not fixed because the daemon cannot see
+  a disk it was never shown, and a record of reverted trees would be a guard that a restart loses; revisit when a vault goes back on a
+  pool. No vault of yours is on a pool." Built in the round after 0.56.1 (P1's row): Q114's clause is written with that build, its
+  Approved line naming this answer; it changes one clause of chief's Q105 (a) and the texts that quote it. The companion (the database's
+  record of inner mounts counts only where it names the newest version) and the builder's questions are the main session's calls
+  (chief, 2026-12-17).
+- Q111, roll out 0.56.1 (P1; branch `r0561`, built and gated): (a). The user's answer, Thu 2026-12-17 13:05 PST (through chief, a
+  dialog pick), "Roll out now (Recommended)", the option's text as they saw it: "Merge r0561 into main, back up the rule file, restart
+  the live service by its runbook and check its health, then push after the leak check on chief's OK; multiCMD stays at 1.83." The
+  question named the gates as the main session's report (not rerun by chief), the three changes for the live jobs, the one more
+  checkpoint and about 22 KiB of a batch that only deletes, the whole-job restore of a pool of folders as a known step back deferred to
+  the next round, the way back to 0.56, and one restart. Carried out 2026-12-17 13:07 PST (P1's row). The question's full text is in
+  this file at fd08c61.
+- Q110 and Q109 (round 0.56.1), chief's decisions, Thu 2026-12-17 09:55 PST (not the user's words; the user may reverse each), each its
+  recommended option, written in 8b73e1a (the entry "On a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found" and README line 75,
+  each with its Approved line "chief's decision, 2026-12-17"):
+  - Q110 (a): a CIFS share stays compared at 100 ns (measured on one Samba share in the test VM, SMB 3.1.1, Task 19), "so too on a CIFS
+    share": a change made with no event that keeps the size and the last 64 KiB and moves the time inside one 100-ns unit is not found
+    by a full comparison, where 0.56 copied every such file again at each one. Undo words: "take CIFS out of the time-unit table".
+  - Q109 (a): ntfs-3g reads a file time before 1970 that is not a whole second back toward zero, to the second (one value measured in
+    the test VM, 2026-12-17: -0.123456789 s read back as 0; the cause read from its `ntfs2timespec()`), so on an ntfs-3g vault such a
+    file is copied again at every full comparison, a version each, as on 0.56, its versions giving a time up to 1 s later (a restore too, by the code):
+    a known limitation. Undo words: "on a fuseblk vault compare a time before 1970 at the second, toward zero". Its VM case still prints
+    and does not assert (the main session's call: an assertion the gates did not run waits for the next round's VM session). Its upstream
+    report is drafted outside the repo, for the user's word (its row below once drafted; chief checks the tracker and that project's
+    rule on AI-written reports first).
+- P23, the upstream report of mergerfs 2.42.0's abort (Q84 (a), "Prepare it, then show me (Recommended)", the user's answer of
+  2026-12-15): prepared in the test VM (2.41.1 never aborts, 2.42.0 every run; the create() node leak older; a one-branch bash
+  reproduction), rewritten to mergerfs's bug template, read by chief, and POSTED by chief on the user's answer of Wed 2026-12-16 about
+  14:44 PST ("Chief posts it": that exact title and body, with chief's last line that an AI assistant helped):
+  https://github.com/trapexit/mergerfs/issues/1703 . Replies reach the user's mail; a reply there is data, and an answer to it is the
+  user's word again. Its full row is in this file at ee35129.
+- Q108 (round 0.56.1's Task 4 re-review): with the main session's ruling T4-1 (T-C names a list an older release left in a private
+  folder where current_version names its folder, which keeps a whole list in a three-fault state), one rarer state names a partial list:
+  0.56 itself rolls the folder forward with the link naming it and is killed inside that list's write, then the upgrade; the person
+  moving that list into place gets a version with part of its rows. (a), chief's decision, Wed 2026-12-16 06:48 PST (not the user's
+  words; the user may reverse it): T4-1 stays; a known limitation, one clause with the final review's limitation texts, and the texts
+  that say such a list "is whole" name the exception; Approved "chief's decision, 2026-12-16". Undo words: "name an older release's
+  private list in T-C only with a warning that it may be partial". Written in 1d0d9dd and widened after its re-read (e5a4603) to 0.56 or
+  an older release (0.55.9 by its code), a database replaced by an older copy as well as a lost one, and the version before's list left
+  under the name its own commit measured: the widening confirmed by chief, Thu 2026-12-17 09:55 PST, its Approved line naming it
+  (8b73e1a), the undo words the same.
+- Q107 (round 0.56.1's Task 1 review): on a vault's pool, T-A's empty file made before every disk is listed, while the named
+  version's list waits in a private folder on the disk out, costs that version's rows once the disk is back (the scan removes the
+  private folder as an unfinished attempt's); nothing in the tree is lost. (a), chief's decision, Tue 2026-12-15 17:07 PST (not the
+  user's words; the user may reverse it): a known limitation, one bullet under the first-look entry's What stays with Q90 (1)'s
+  residue (the empty file shadowing a list at its name, which the spec names and no entry had yet), both Approved "chief's decision,
+  2026-12-15". Undo words: "keep a private folder whose list an empty list at its name could stand for".
+- The round after 0.56's Call 35, a held backslash name moved to another name holding a backslash (or renamed inside a held backslash
+  folder): (a), chief's decision, Tue 2026-12-15 14:59 PST (not the user's words; it reads their answers of that day on Q98 and Q102
+  together; the user is told and may reverse it): the newest version holds it under neither name (the source's removal backed up, the
+  target left out with its line); one sentence in Q98's entry, README line 76 and a pointer in the held-name entry, each Approved
+  "chief's decision, 2026-12-15", written with Task 11a. Undo words: "keep a held backslash name's source when its move's target is
+  left out". Calls 36 and 37 seen by chief, told to the user as the main session's calls.
+- P2, the 0.54 reader, prune and conversion code removed (the user's pick "Keep it one release", 2026-11-04): released in 0.56
+  (2026-12-15), built as round 0.56's Task 2 (59231e2, 2026-12-13: reverberator.py 22,756 to 20,130 lines, 146 tests of 0.54
+  removed); a 0.54 vault is refused before any write, its way out naming 0.55.9 (kept: Q95 (a), the user's answer of 2026-12-15).
+- Q87, Q81, Q84, Q95, Q97, Q98 and Q102, the user's answers, Tue 2026-12-15 between 13:17 and 13:30 PST (their picks in chief's
+  dialogs, after their "anything needs me?"; each the recommended option; the questions' full text is in this file at d4cd650 and, for
+  Q95 to Q102, in `specs/2026-12-15-r0561-design.md`), each option's text as they saw it:
+  - Q87 (a), roll out 0.56: "Roll out now (Recommended)" = "reverberator merges the round into main, backs up the rule file, installs
+    multiCMD 1.83 in the live service's environment (it holds 1.51), restarts the service by its runbook and checks its health, then
+    pushes after my leak check." The question named the gates on the final code with the 11 expected reds, the way back run in the
+    test VM, and that the later findings are each the same in 0.55.9.
+  - Q81 (a), the Python floor: "3.11 and newer (Recommended)" = "As built: 0.56 says it needs Python 3.11 or newer, so no supported
+    setup is slowed. A machine with only 3.9 or 3.10 cannot install 0.56. The floor can come down later if multiCMD gets cheaper
+    there." Its marks in docs/deps.md and the lessons name this answer.
+  - Q84 (a), the mergerfs report: "Prepare it, then show me (Recommended)" = "reverberator runs the script once on mergerfs 2.41.1 in
+    its test VM, to say whether 2.42.0 brought the crash (your pick is the OK for unpacking that package there). I then read the whole
+    text against private details and show it to you. One issue, the memory find as its own section. Posted only on your yes for that
+    exact text." The work is row P23.
+  - Q95 (a): "Keep the refusal (Recommended)" = "Nothing changes: a 0.54 vault is refused, its way out naming 0.55.9. The refusal stays
+    until a change to the layout check needs it changed, or you say no 0.54 vault is left anywhere." The question quoted their "Keep it
+    one release" of 2026-11-04 and said keeping the refusal goes past it.
+  - Q97 (a): "README line, no code (Recommended)" = "reverberator's recommendation: the README and the limitation entry say to mount
+    ntfs-3g with `-o permissions`; no code, and nothing warns at run time." The question quoted their "Accept: leave it out, warn
+    (Recommended)" of 2026-11-09, and the second option was labelled as the one that keeps that pick. Chief's Q101 (a) follows it.
+  - Q102 (a): "Leave them out, with the line (Recommended)" = "On an ntfs3 vault every new name holding a backslash is left out with
+    its NOT BACKED UP line (for a folder, everything below it). 0.56 backed these up. A version then always reads as it was backed up."
+  - Q98 (a): "The job goes on (Recommended)" = "A known limitation: the name's changes are left out with the line; the README says to
+    rename or remove such names." The question quoted their Q66 (d) pick of 2026-12-09 and said the recommendation goes against it.
+    Chief's note (2026-12-15, 14:59 PST): the dialog's text of this option was shortened and left out the question's "its delete or
+    rename out leaves the newest version without it"; chief tells the user so.
+- P19, design R's hard-link records on a mergerfs pool that answers a cross-disk link with a symlink (checked in the test VM
+  on mergerfs 2.42.0, 2026-11-23; its upstream report, Q26, dropped at the user's word 2026-12-08): released in 0.55.9 (2026-12-09,
+  main 0a4281d) as that round's Tasks 19 (the job vault's wait for a symlink mode, 063f89d) and 20 (one WARNING for a move between
+  a pool's disks, 303f36a); what it leaves is the known limitation "A symlink mode set on a vault's pool during a backup breaks the
+  pool" (Q50 (a)). Its full row is in this file at d7ab3a8. Closed late (2026-12-15): the row was not moved at the release.
+- P21, a monitored folder that is itself a mount point goes blind after its disk is mounted again (Q41 (a), chief's decision
+  2026-12-07): released in 0.55.9 (2026-12-09, main 0a4281d) as that round's Task 9 (50c7baa..1ef4a0b, its VM tests run in Task
+  21). Its full row is in this file at d7ab3a8. Closed late (2026-12-15), as P19.
+- Q89, Q90, Q94, Q96, Q99, Q100, Q101, Q103, Q104, Q105 and Q106 (the round after 0.56), chief's decisions, Tue 2026-12-15 (after
+  09:42 PST), each its recommended option (not the user's words; the user may reverse each; a limitation's Approved field says
+  "chief's decision, 2026-12-15"; each question and its undo words are in `specs/2026-12-15-r0561-design.md`): Q89 (a), T-A refuses
+  off a pool too; Q90 (1), no record of a pool's disks across boots; Q94 (a) and Q100 (a), sentences in Q50's entry and README line 62;
+  Q96 (a), a known limitation, the coarse filesystems named only once checked; Q99 (a), the two cut routes deferred with a design
+  check planned; Q101 (a), the ntfs-3g exception in Q76's entry, worded after Q97; Q103 (a), deferred with the pool record planned,
+  README line 78 saying the Q72 (a) wait does not end for a pool of folders; Q104 (a), the wait reads `category.action`, if the
+  build's VM session shows mergerfs's shipped settings do not wait; Q105 (a), the fix now, if the build's sweep reads right every
+  state the rule read right; Q106 (a), `current_version` read on each listed disk, if VM test 1 holds, else (c). Each condition
+  that fails goes back to chief.
+- Q105 again and spec Call 13's part for chief (the round after 0.56), chief's decisions, Tue 2026-12-15 (about 10:45 PST; not the
+  user's words): Q105 (a2) replaces (a), whose condition failed at the plan's check: the change list written under a temporary name in its
+  private folder and renamed after its fsync and the folder's, a design check of that write first, then (a) on it, with its conditions
+  (undo words: "defer the change list's write under a temporary name to the round after"); Call 13: the first-look entry's quotes and
+  "roll it forward" clauses, "A manifest lost after a cut, on a pool" off a pool and Q75's entry corrected to the round's code (undo
+  words: "show me the three corrected limitation entries before they merge").
+- Q83, Q85, Q86 and Q88 (round 0.56), chief's decisions, Tue 2026-12-15 04:17 PST, each its recommended option (not the user's words;
+  the user may reverse each; a limitation's Approved field says "chief's decision, 2026-12-15"; the questions' full text is in this
+  file at bd36835):
+  - Q83 (a): the 0555 clause in the Q68 entry and its README line stand. Undo words: "make a daemon not run as root handle a folder
+    without owner write".
+  - Q85 (a): both states stand under the first-look entry's "What stays", under the user's Q79 (a). Undo words: "add a third
+    condition for a pool vault that shows only its link or a hand-made entry".
+  - Q86: (1) the retry without owner write stands ("write a line when a refused attribute's retry sets nothing under a daemon not
+    run as root"); (2) a held reserved name's move to a name the vault takes, both names kept, stands ("drop the old name when a held
+    reserved name moves to a name the vault takes"); (3) the refused undo's clause stands, narrowed to its cut route, the probe of
+    that route a part of the round after 0.56 ("probe and fix the refused undo's cut route before 0.56 rolls out"); (4) and (5) the
+    marks came out, no limitation added ("show me the removed pool clauses and the inner-pool sentence"); (6) the FIFO, socket and
+    device clause stands, and as it extends the user's Q69 (a) its Approved field says chief's decision ("treat a FIFO, a socket and a
+    device node's refused attributes apart from files'"). The quoted words undo each.
+  - Q88 (a): the kept change list as built. Chief read the dialog the user answered on 2026-12-14: it did not hold the words "small
+    file" (its option said "the scan keeps a change list whose folder does not show"), so their pick did not rest on them; chief
+    tells them the list's real size. Undo words: "run a design check of the first-look part before any more code there".
+- Q82, on a vault on NTFS every full comparison makes a version for every file (round 0.56's VM session, 2026-12-14; the full question in
+  this file at ad102d6): (a), deferred to the round after 0.56, the main session's call, 2026-12-14: a deferral needs no asking (RULES,
+  "Deferrals don't need asking"), and the fix is planned for the next round; its deferred entry and README line are written in round
+  0.56's fix wave, in one NTFS group with R1 and R2 (the final review's). The user may say "fix it now".
+- Q76 and Q79 (round 0.56), the user's answers, Mon 2026-12-14 between 14:01 and 14:08 PST (their picks in chief's dialog, each the
+  recommended option; the questions' full text is in this file at 6e4df19), each option's text as they saw it:
+  - Q76 (a), an extended attribute the vault does not take is left out without a log line: "Known limitation (Recommended)" = "One
+    README line: such an attribute is dropped silently. Telling it would need both sides' attributes read after every copy." They were
+    told it narrows their pick of 2026-11-09, "Accept: leave it out, warn". Its entry and README line are written in round 0.56's
+    Task 26.
+  - Q79 (a), a vault on a disk pool at the daemon's first look after a boot: "Two more conditions (Recommended)" = "reverberator's
+    recommendation: the scan keeps a change list whose folder does not show; on a pool with no database the check refuses where a
+    change list shows and no version folder does. The approved entry names the states that stay." The options beside it: "Remember the
+    pool's disks" and "Widen the entry, no code". Built in round 0.56's Task 26.
+- Q75, Q77 and Q80 (round 0.56), chief's decisions, Sun 2026-12-13 21:22 PST, each its recommended option (not the user's words; the
+  user may reverse each; a known limitation's Approved field says "chief's decision, 2026-12-13"; the questions' full text is in this
+  file at 94ffd05):
+  - Q75 (a): a disk set read-only by mode alone, on a mergerfs that gives no `user.mergerfs.branches`: a known limitation for such a
+    mergerfs and a README line naming the release from which modes are read. Undo words: "make a job wait on any pool whose disks'
+    modes cannot be read".
+  - Q77 (a): a refused attribute retried within 10 s after its change makes two versions that change nothing, once: a known
+    limitation, one clause in the folder entry and the README's retry line (now line 58). Chief told the user it as chief's, as it bears
+    on their Q69 (a) and "Build the retry". Undo words: "add a retried-and-refused row value so a refused attribute is tried only once".
+  - Q80 (a): take multiCMD 1.80: the floor `multicmd>=1.80`, the pin measured past about 40 s of a command's age, the polling entry a
+    known limitation for a command's first seconds; on the user's words of 2026-12-09, "yes as long it is a pure improvement, or within
+    the ball park to the previous timing then I am good for multiCMD". Task 23 is free. Undo words: "keep reverberator's multiCMD floor
+    at 1.51 and the polling entry deferred".
+- Q78, a live job's tree over its size limit kept one version (read 2026-12-12; details in the private notes):
+  answered by the user, 2026-12-12 about 22:05 and 22:07 PST (through chief): first "1. maybe use % instead of actual raw size?" on
+  "Raise to 160G" (their own edit and restart), then "you can use 20% for both size and inode? 25 even works if want to leave some
+  room" (chief's edit at their word): the rule reads `20%,i20%` of the vault's disk (190.77 GiB, 1.96 M inodes), restart 22:08:38;
+  the job's next pass (22:09) kept every version, the oldest included, with no ERROR or WARNING.
+- The round after 0.55.9's questions (its spec, `specs/2026-12-09-r0560-design.md`, where each is written out at length):
+  - The user's answers, Wed 2026-12-09 about 21:50 PST (in chief's tab, on chief's plain-text explanation with the recommended option
+    first each time; their words: "take 1 for all reverberator questions here"), each option's text as they saw it:
+    - Q64 (a): "The job waits (recommended). Before writing anything it says "waiting" and names the exact setting to change. The
+      cost: it also waits on such a pool that happens to work today (the vault never spanned disks) and on a mergerfs too old to
+      report its settings."
+    - Q66 (d): "A plain line and the stop (recommended). The traceback becomes one line naming the entry and the way out. The job
+      stays stopped until you do a manual step: put a disk that accepts the name first in the pool for one backup that records the
+      name's delete or rename, then put it back. This is the smallest change and nothing is lost silently. It goes against your Q60
+      pick ("the job goes on") for these held names."
+    - Q67 (b): "Known limitation (recommended if [Q66] is the stop). Renaming in place would not help, because the renamed name would
+      stop the next backup anyway. The deferred fix then does not come."
+    - Q69 (a) as the text then stood (the spec before §17's design check): "The same for files (recommended). One retry, then the file
+      is left with whatever attributes the vault did take, and the mark advances. One caveat you already accepted for folders: if the
+      failed copy also left the mode or owner wrong, the file is still copied again at each comparison." So files get the folder's
+      mark and one retry, on the design check's design (the hold gone). The main session's note: the design check (bcdba38, 19:32
+      PST, before the answer, but after the text chief read) had changed the recommendation to no retry for files, as cheaper (a
+      stored-format change, -1 in file rows; cp -a reports no attribute failure, so a copied file's mark fires only for cp's owner,
+      mode or times lines and for an attribute sync's ERROR), not as wrong: the user's pick is built. Reversed by "no retry for files".
+    - Q70 (a), with a condition. Their words: "combined? 2ms to 100ms for short commands is not acceptable. but 60s to 60.1s is fine."
+      (about 21:30), then, after chief's answer from the spec's §21 (a command's end wakes the pidfd wait at once; only a stop request
+      and a timeout can be up to 0.1 s late): "yes as long it is a pure improvement, or within the ball park to the previous timing
+      then I am good for multiCMD." So the multiCMD patch carries a measured test that a short command's return is no slower than on
+      multiCMD 1.51, and takes the untimed wait if multiCMD's source allows it. Another session builds it (chief's order of work), with
+      its own review and chief's push OK; this round raises its floor and pin once the release exists (§21), and until then that part
+      stays deferred.
+    - Q72 (a): "The whole job waits (recommended). It says "waiting" and names the pool and disk; nothing in that job's tree is backed
+      up meanwhile. The wait ends when the disk is listed again, or when you remount the inner pool without it, which then records its
+      files as deleted. Fewest parts."
+  - Chief's decisions, Wed 2026-12-09 20:40 PST (not the user's words; the user is told and may reverse them), each the recommended
+    option; a known limitation's Approved field says "chief's decision, 2026-12-09":
+    - Q65 (a): one known-limitation entry for all three places. Reversed by "read ntfs3's windows_names option on a pool".
+    - Q68 (a): a known limitation widened to the probes, and the README line "run reverberator as root". Reversed by "a design round
+      for a daemon not run as root".
+    - Q73 (a), only if the VM sweep still shows the abort after the per-disk rename: a known limitation until mergerfs fixes it; the
+      upstream report stays a draft for the user's word. Reversed by "keep the mergerfs abort a deferral". Not needed (round 0.56's VM
+      session, 2026-12-13: the cut at the hand-over's tree rename with an outside look made no abort in 4,800 runs on 0.55.9 or the
+      branch, 0 wrong); the entry "The scan's repairs still move or remove folder names behind a mergerfs pool" is closed (f80778e).
+    - Q74 (a): the hold is released for a folder whose place in the version holds a file or link. Reversed by "keep the hold for a
+      folder whose place holds a file". §17's design check carries it out and goes one step further, for chief: no hold is left at all,
+      and such a folder loses its rows and is made again at the next comparison.
+  - Chief's correction of the same day (the spec's Q74 once said the user had said the undo words of chief's 2026-12-09 decision on
+    round 0.55.9's clauses; they had not, and that decision stands): already made in the spec at 8110cac; every other use of those
+    words is as the undo words.
+- Q62, roll out 0.55.9 (P1; branch `r0559`, built and gated): (a), roll out: merge `r0559` into main, back up the rule file, restart
+  the live backup service by the runbook, health check; then the push after a healthy restart, with chief's OK after the scrub. The
+  user's answer, Wed 2026-12-09 12:08 PST (through chief, a dialog pick), "Roll out (Recommended)", the option's text as they saw it:
+  "It merges into main, backs up the rule file, restarts the live backup service itself (your allow rule of 2026-12-06) and runs its
+  health check; then the push on chief's OK after the leak check. None of your vaults is on a pool or NTFS, where most of the round's
+  new behaviour lives." The question named the main session's own calls (C-x, C-aa, C-ab2, C-ac and the record's other API and
+  behaviour changes).
+- Q63, a held name past a pool's fallen name limit, its delete backed up (round 0.55.9's call C-ah, from its final review): (a), as
+  built: the delete and a move from it to a name the rules accept are backed up; Q56 (a)'s "kept as it is" holds for every other
+  write. The user's answer, Wed 2026-12-09 12:08 PST (through chief, a dialog pick), "As built (Recommended)", the option's text as
+  they saw it: "reverberator's and chief's recommendation: the delete and the move to an accepted name are backed up; the limitation
+  you approved stays for everything else. Built, tested and through the gates. One case stays deferred to the next round: a held name
+  moved to another refused name is in the newest version under neither name (the version before keeps it)." It narrows their Q56 (a)
+  (2026-12-07) for the delete and a move's source.
+- Q61, on a vault's mergerfs pool, a disk of a filesystem not known to refuse names that are not UTF-8, which does refuse them (round
+  0.55.9, Q60's build, 2026-12-08: Q60's answer is built on a pool by the disks' filesystem types, read from the mount table with no
+  write on any disk; a name whose bytes are not UTF-8 is left out on a pool with an ntfs3 or ntfs-3g disk, both run in the test VM; a
+  disk of another type that refuses such names is not recognised, and a write of such a name landing on it fails the attempt at every
+  backup until the name is renamed, as before 0.55.9): (a), a known limitation, one clause in "A symlink or a path the vault can't hold
+  is left out" and README line 23; revisit when such a disk is in a vault's pool. The user's answer, Wed 2026-12-09 about 00:46 PST
+  (through chief, a dialog pick), "Known limitation (Recommended)", the option as they saw it: "One clause in the limitations entry and
+  README; the disk's type joins the list once such a disk is in a pool and measured. Pools of ext4, XFS, f2fs or btrfs keep backing such
+  names up as 0.55.8 does." The question quoted their Q60 answer (2026-12-08), which it narrows for that disk only, and "Support pools
+  with a limitation" (2026-11-04). Written with round 0.55.9's minor fix round (P1's row).
+- Q60, a name the vault's filesystem cannot encode (round 0.55.9's VM session, 2026-12-08: on an NTFS vault a name of bytes that
+  are not UTF-8 is refused, ntfs3 with EINVAL, ntfs-3g with EILSEQ, and failed the job's attempt at every backup until renamed): (a).
+  The user's answer, Tue 2026-12-08 (through chief, a dialog pick), "Leave it out, warn (Recommended)", the option's text as they saw it:
+  "such a name is left out with its NOT BACKED UP line (the vault's filesystem cannot store the name) and the job goes on. Built in
+  0.55.9's last fix wave if it still fits, otherwise in the next round."; offered with their pick of 2026-11-09, "Accept: leave it out,
+  warn (Recommended)", and with chief's check that no vault of theirs is on NTFS. Built in round 0.55.9 (P1's row).
+- Q43, Q48, Q55 and Q56, the user's answers, Mon 2026-12-07 about 15:20 to 15:25 PST (their picks in chief's dialogs, each the
+  recommended option, each question carrying the revised text of b63e342 in short, with chief's check that no vault of theirs is on
+  such a filesystem or on a pool):
+  - Q48, a name a UTF-16 vault holds past the 255 bytes it reports: (a), "Ask the vault first (Recommended)": off a pool the daemon
+    briefly makes a file of that name in a probe folder in the vault's staging folder and removes it; refused means left out with
+    its line, created means backed up as on 0.55.8; only such long names are probed (built in round 0.55.9's Task 2).
+  - Q55, a vault that reports a longer name limit than it takes (a FUSE vault reporting 0 or more; exFAT and vfat cannot be vaults):
+    (a), "Ask there too (Recommended)": the same probe; a refused name is left out with its NOT BACKED UP line and the job goes on.
+  - Q56, a pool whose name limit falls: (a), "Known limitation (Recommended)": a clause in the entry and the README; the held name is
+    kept as it is and named at each batch (the question said a write that makes such a name anew on the short disk can stop the
+    job's backups until it is renamed or removed).
+  - Q43, the three narrow cases P20 leaves: (a), "Known limitation (Recommended)": the three cases written into the entry as a "Not
+    seen" field; nothing is built (written with round 0.55.9's docs).
+- Q41, Q42, Q44, Q47, Q49 to Q54 and Q57 to Q59, each decided on its recommended option (a): chief's decisions, 2026-12-07 (each
+  written out in full in this file at cd85a04). Their entries are written with round 0.55.9's build, approved "chief's decision,
+  2026-12-07".
+  - Q41: a monitored folder that is itself a mount point goes blind after its disk is unmounted and mounted again: fixed in round
+    0.55.9 (row P21; the question had named 0.55.8, released without it); Q38's entry keeps only the empty version a long unmount
+    records. Reversed by "make the blind mount point a known limitation".
+  - Q42: the four approved entries (Q35's two clauses, Q38's, "Kernels before 6.8 and the pool check") each gain their clause.
+    Reversed by "leave the four clauses out".
+  - Q44: P3's full read of a moved file before its link, on a vault kept on the tree's own cloning filesystem: a known limitation,
+    one sentence in "A folder or file moved into a new folder is copied where it cannot be linked" and in the README. Reversed by
+    "skip the read where the extents are shared".
+  - Q47: a file restore killed, or cut by a power cut, during its copy leaves its hidden partial file: a known limitation, with
+    README line 70 as its line. Reversed by "build the lock for a killed file restore".
+  - Q49: a held folder moved back whose listed names all drop out still makes a version: a clause widening "A batch whose only
+    changes are left out can still commit a version". Reversed by "let the check read on into the folder".
+  - Q50: a symlink mode set on a vault's pool during a batch: a known limitation, with the way out in the README; option (c) is
+    built when a mergerfs release fixes the abort. Reversed by "check the pool's options at every sync".
+  - Q51: (i) a clause in "Kernels before 6.8 and the pool check"; (ii) a new known limitation, "A disk already out of a pool's list
+    when the daemon first looks is not seen". Reversed by "keep the pool's disk list across boots".
+  - Q52: "A power cut right after a backup hides its version until the next start" widened to a vault on a pool. Reversed by
+    "flush every disk again once the pool is whole".
+  - Q53: "A paused inner mount or an unwatched folder holds the matched time" gains its clause. Reversed by "look at unwatched
+    folders every minute".
+  - Q54: "A top folder's record that cannot be written twice in a row makes a version that changes nothing", a known limitation.
+    Reversed by "fail every attempt until the top folder's record is written".
+  - Q57: `docs/lessons-full.md` may pass 80 KB (it is looked up by date and name, never read whole); the 80 KB mark stays for
+    `docs/lessons.md`. On the user's words of 2026-11-30 about another project's lessons file, "yes let it pass 80kb." Reversed
+    by "split lessons-full.md by date".
+  - Q58: Q49's clause also covers a held folder moved out and back, unchanged, holding a readable name (found by the spec's third
+    re-read; Q49 as decided named only such a folder whose listed names all drop out): (a), chief's decision, 2026-12-07.
+    Reversed by "let the check read on into the folder", as Q49 is.
+  - Q59: the backuper's look before every batch skips a path at or under a mount point inside the monitored folder (known from the
+    batch's mount table, nothing asked of the path), so a mount there that stops answering stalls no batch that would not stall
+    on 0.55.8; such a path waits for a full comparison or its mount's return, as on 0.55.8: (a), chief's decision, 2026-12-07.
+    Reversed by "look again at unreadable paths on inner mounts too".
+- Round 0.55.6's parts, released in 0.55.6 (2026-11-26), each built and reviewed on branch `r0556` (the record:
+  `docs/progress/r0556.md`):
+  - P4 to P6, the backuper's dead branch, the lost-manifest branch of `drop_untracked_deletes(newest_path=)` and
+    `remove_pending_file()`: removed (Task 3, 926e963), with the unreachable rebuild before `hand_over()` in the round's
+    cleanup. Their basis: "simpler and smarter is better" (2026-11-03).
+  - P10 to P13, round 22's four first-design parts: the walk without recursion (Task 5, c8eb142), no link followed that
+    replaced a folder mid-walk (Task 6, 3869779, f255db9), the walk's catch narrowed to OSError (Task 7, b509e24,
+    a2d3a28), "Event name not found" at DEBUG (Task 4, 4670ea0). The user's pick 2026-11-14, "Carry all four
+    (Recommended)".
+  - P14, spec text behind the code: corrected (Task 17, 8c127fd, d2070f3).
+  - P15, every test's layer marker: one layer each, checked at collection (Task 1, 71e4e42..1b5febe).
+  - P16, a folder whose own metadata copy failed: the healing check (Task 2, 2dc2fd0..8aed9ab; its results were Q15)
+    and the one retry (Task 18, 4652c40, eedbabd); what still repeats is accepted (Q18). The user's picks 2026-11-03,
+    2026-11-17 and 2026-11-26.
+  - P17, the names-chains spec's four notes: three notes and note 3's microsecond window Not an issue (the round's spec,
+    section 17); two restores at once into one NFS folder a known limitation (Q14, the user's pick 2026-11-15).
+  - P18, lines for the shared lessons file: written in `docs/lessons.md` and in the shared file's own repo, where they
+    stay (the user's pick 2026-11-26, through chief, "The session's own call (Recommended)", for who decides a new
+    shared line).
+- P20, a disk with a longer mount path joining a vault's pool: the job stops before it writes (Q39 (a)): released in 0.55.8
+  (2026-12-06; built on branch `q39`, merged b4d030d). Behind it: the user's answer 2026-12-05 (through chief), "do the
+  recommended option". Q43 asks about three narrow cases it does not cover.
+- P22, the pool repair renames a hand-over's skeleton in on each disk (found by P3's Task 7 pool sweep): released in 0.55.8
+  (2026-12-06; bdf856e..84a249b; the main session's call, a fix at its source).
+- Q46, roll out 0.55.8 (P3, P20, P22; branch `r0558`): (a), one restart: main fast-forwarded to `r0558` (2026-12-06 22:02 PST, the rule
+  file backed up first), so the user's one restart brings 0.55.8 live with 0.55.7's changes; 0.55.7 never runs alone, which narrows
+  Q40's answer; then the health check, the scrub of the new commits, the push on chief's OK, and the cold figure (P3's row). The
+  user's answer 2026-12-06 about 21:58 PST (through chief, a dialog pick), "One restart, 0.55.8 (Recommended)", offered with their
+  "do the recommended option" of 2026-12-05 quoted. The main session's calls the question listed (P22 built in the round with its
+  empty-folder case; a batch's names for any batch that deletes; the narrowed "A move into its own old place can be copied whole"; the
+  pool manifest entry's run text; Q25 (a)'s widening; the measured cost of a linked move; "Reused 1 files"; the version number) stand.
+- Q45, a move into its own old place when a batch is taken between its renames (round 0.55.8, P3's Task 5: the batch can copy
+  the entry whole with either warning, or rename it; the result is right): (a), the approved entry "A move into its own old place
+  can be copied whole" and README's lines 19 and 45 widened by that clause, a known limitation, its "Revisit when" kept; chief's
+  decision, 2026-12-06. Reversed by "leave the batch-between-renames clause out".
+- Q40, roll out 0.55.7 (P1): (a), roll out now by the runbook: merge into main, back up the rule file, restart the live backup
+  service, health check; then the push after a healthy restart, with chief's OK after the scrub check. The user's answer
+  2026-12-05 21:56 PST (through chief, to a text listing Q40 and Q39 with the recommended option first), "do the recommended
+  option".
+- Q39, a disk with a longer mount path joining a vault's pool (round 0.55.7, spec 1; the full question in this file at 56560ac):
+  (a), the job stops before it writes while its newest version holds such an entry, with a known limitation and a README line;
+  built as its own change after the roll-out (P20). The user's answer 2026-12-05 21:56 PST (through chief), "do the recommended
+  option"; the question quoted "Support pools with a limitation" (2026-11-04).
+- Q33 to Q36 and Q38, round 0.55.7's questions on rare restore and pool shapes (its Task 15 and final review; each written out in
+  full in this file at 56560ac), each decided on its recommended option (a), a known limitation: chief's decisions, 2026-12-05. Their
+  entries are written before the merge, approved "chief's decision, 2026-12-05".
+  - Q33: a mount over a restore's target folder, or over a folder inside the restored tree, made and undone within the moments
+    between a batch's renames and its look (or around the target's own metadata write) is not seen: one entry and a README clause.
+    Reversed by "look at the target after every entry".
+  - Q34: on a kernel before 6.8, a disk unmounted lazily during a restore can go unseen: one clause in the approved entry "Kernels
+    before 6.8 and the pool check". Reversed by "read mountinfo's id too".
+  - Q35: Q23's entry and its README line widened to a disk mounted at a disk the pool lists, or over the restore's folder on it, and
+    unmounted again between two looks. Reversed by "check every restored entry".
+  - Q36: a restore by a user other than root on a mergerfs pool that cannot sync its folder's place on one of the pool's disks says
+    done, with its warning: one entry and one README line. Reversed by "fail a restore that cannot sync".
+  - Q38: a monitored folder that is a pool's mount point mounted outside fstab, with an N/A signature, left unmounted past the job's
+    first retry: the approved entry "Vault disks mounted outside fstab" widened by one clause. Reversed by "refuse a monitored mount
+    point outside fstab".
+- Q37, the owner and time of a user's link written again after a power cut left it with no text (Task 16): withdrawn by the main
+  session, 2026-12-05, Not an issue once Task 16's second fix round landed (7a39b23): only a start's own put-back writes a link at its place
+  in a version (every other link is written under a staging or temporary name and renamed in), so a link with no text there is a forward
+  link, and it is written again as one, owner and time included. The rule that gave the row's own text, and with it the wrong owner and
+  time, is gone. The user had not answered it.
+- Q28 to Q32, the questions round 0.55.7's build raised, each decided on its recommended option (a), a known limitation: chief's
+  decisions, 2026-12-01. The plan's Task 18 writes their entries, approved "chief's decision, 2026-12-01".
+  - Q28: a folder deleted and made again while a walk passes a run of failed opens in its parent is judged present (a false
+    `Error scanning ... [Errno 2]`, a watch missed until the folder's own event; it heals, no row lost). Reversed by "open such a folder
+    once more at the judgement".
+  - Q29: the entry "A symlink or a path the vault can't hold is left out" (2026-11-09) widened: a growth that leaves out an entry
+    beside one already past the limit fails every attempt until the vault's path is short enough again, and removing such an entry by
+    hand does not reliably let the job go on. Reversed by "keep the leave-out candidate whole beside an entry already past".
+  - Q30: a job vault path past about 474 bytes fails every backup at the vault database's open (SQLite's path limit): a README
+    line and an entry; the failure line naming the limit is deferred to the round after 0.55.7. Reversed by "move the database to a
+    short path".
+  - Q31: one sentence in the entry "A top folder with more than about 2.9 KiB of extended attributes keeps them out of its
+    record" (2026-11-22): a change of those attributes alone makes no version. Reversed by "keep a digest of the attributes".
+  - Q32: a touch of the top folder made after a batch took its events and before its look, in a batch with no event of the top
+    folder, is kept in that version and named by none. Reversed by "name the top folder on its own event".
+- Q26, a report to mergerfs (P19: with a path-preserving create policy and a symlink mode of `link-exdev` or
+  `rename-exdev`, mergerfs 2.42.0 aborts on a link or a rename across its disks, `ugid.hpp:87: Assertion 'newuid_ !=
+  FUSE_INVALID_UIDGID' failed`): (a), post it. The user's pick 2026-11-26 (through chief), "Post it (Recommended)": the
+  user posts the draft from their own account when they like; just before, the agent checks mergerfs's tracker for the
+  assertion text and whether a release after 2.42.0 fixed it. The draft stays ready outside the repo (the git-ignored
+  `.superpowers/p19/mergerfs-report-draft.md` of the worktree; kept elsewhere if the worktree goes). Dropped at the user's
+  word, Tue 2026-12-08 13:57 (through chief, "Drop it (Recommended)"): mergerfs's master branch holds the fix since 2026-10-28
+  (its commit "fix: preserve source ownership in EXDEV symlink fallbacks", read by chief from the commits, not run), not yet
+  in a release (2.42.0 is the latest); the job vault's wait (round 0.55.9's Task 19) stays until a release after 2.42.0.
+- Q18, a folder whose metadata copy fails every time, beyond its extended attributes (P16 step 2, Task 18: when the
+  failed copy leaves the folder's mode, owner or mtime different, every later comparison that meets it copies it again
+  and makes a version that changes nothing, with its ERROR line, as 0.55.5 does): (a), accept it as built, a known
+  limitation; the entry "A folder whose extended attributes alone fail to copy keeps the wrong ones" says so. The
+  user's pick 2026-11-26 (through chief), "Accept it as built (Recommended)", narrowing "then left" (2026-11-17) for the
+  mode, owner and time cases.
+- Q24, whether to build the no-copy move (P3; its spec's questions, `specs/2026-11-23-no-copy-move-design.md`): (a),
+  build it, as its own round after 0.55.7, by the spec and plan as written (a file under a folder the batch copies is
+  hard-linked from the version before when the batch deleted an entry of the same name and the file at the same place
+  below it is the same; every copy the names do not reach stays a copy). The user's pick 2026-11-26 (01:02 PST, through
+  chief), "Build it (Recommended)", offered with the design study's finding that it is not urgent on the live host.
+- Q19, roll out 0.55.6 (P1): (a), roll out now by the runbook. The user's pick 2026-11-26 (00:57 PST, through chief),
+  "Roll out now (Recommended)": merge into main, back up the rule file, restart the live backup service, health check;
+  then the push after a healthy restart, with chief's OK.
+- Q27, a vault on a mergerfs pool whose create policy is path-preserving (P19, result 1: a move between its disks is
+  deleted and copied, the moved bytes stored twice until the version before is pruned, with an ERROR and its traceback
+  for each move; every version right): (a), chief's decision, 2026-11-24. The approved entry "A copy made where the vault
+  refused a hard link" is widened to such moves, with a README clause, and the round after 0.55.7 logs each one as the
+  WARNING "Not renaming ...; copying it instead", with no traceback (the deferred entry "A move between a pool's disks
+  logs an ERROR with a traceback"). It keeps "Support pools with a limitation" (2026-11-04). Reversed by "refuse
+  path-preserving pools": the pool check would then wait on such a pool, naming `category.create`.
+- Q25, the size estimate and a file the no-copy move will link (P3): (a), chief's decision, 2026-11-24, applying only if
+  the user picks (a) on Q24, which they did on 2026-11-26: the estimate charges nothing for a file the copy step will find, and
+  the approved entry "Size estimates leave out a version's own small blocks" is widened to the overshoot when such a file
+  is copied after all (its bytes or extended attributes differ or it changed after the estimate looked; its delete
+  removes nothing there; the second of two new files matching one removed file; a failed link, look or read), written
+  with P3's build. Reversed by "charge every copy as today".
+- Q20 to Q23, round 0.55.7's questions (`specs/2026-11-22-r0557-design.md`, where each is written out at length), each
+  decided on its recommended option, the one the spec and plan build: chief's decisions, 2026-11-22. A known limitation's
+  approved field says "chief's decision, 2026-11-22"; the plan's Task 18 says what a reversal by the user changes.
+  - Q20, a top folder with more than about 2.9 KiB of its own extended attributes on an ext4 or f2fs vault keeps them out of
+    its record (a whole-job restore gives it none): (a), a known limitation; such top folders are rare (ACLs and security
+    labels take tens of bytes). Reversed by "store them raw".
+  - Q21, the wait after a restart for a disk taken out of its pool: (a), the record kept in the state folder too, and
+    "Kernels before 6.8 and the pool check" widened. (b) would leave a wrong result in a backup; (a)'s block is loud and a
+    remount undoes it, so the README line and the log line say how to let a disk go on purpose. Reversed by "a restart lets
+    the disk go".
+  - Q22, an entry whose path grows past the 4,095-byte limit: (a), left out before it grows, with its NOT BACKED UP line,
+    under the user's pick "Accept: leave it out, warn (Recommended)" (2026-11-09). Reversed by "keep it through folder
+    handles".
+  - Q23, a disk that joins a pool and leaves it within one batch of a restore's copies: (a), a known limitation (it needs an
+    operator to add and remove a disk within one batch of a restore they run). Reversed by "check every restored entry".
+- Q15, a folder whose own metadata copy failed (P16, step 2; the healing check's 40 results, Task 2, asked in 5bad9b5):
+  setgid is mended at the next full comparison, but a default ACL the folder inherited and its own extended attributes
+  usually stay wrong until the folder's own metadata changes. (a), build plan Task 18: the failed folder's row is
+  marked, so the next comparison that meets it copies its metadata again, once. The user's answer 2026-11-17 (dialog of
+  13:40 to 13:53 PST, through chief), "Build the retry (Recommended)", shown their 2026-11-03 ruling "Not an issue,
+  check healing (Recommended)" and that the retry goes beyond it on the check's evidence.
+- Q17, f2fs's background GC on the vault disks (P7, readings B and D: after each large batch the busiest vault disk kept
+  writing about five hours, the GC rewriting sections still about 94% valid, 4.5 of its 13.1 GiB a day): (a), turn it
+  off on the four vault disks only, by fstab and a remount; the other pool members keep it. The user's answer
+  2026-11-17 (about 00:05 PST, through chief), "Off on vault disks (Recommended)". P7 says how it is carried out (with
+  `nogc_merge`, which kernel v7.0 needs for it to take) and what its next reading should show.
+- Q16, the busiest job makes one version a day (P7, reading A: its minimum interval is a quiet time and its tree is
+  never quiet for an hour now, so each batch comes at the one-day maximum): (a), keep the rule, one version a day and
+  five days of history at Keep 5, no change to the live rule file. The user's pick 2026-11-15 (about 19:12 PST, through
+  chief), "Keep the rule (Recommended)".
+- Q10, D3 on a pool: (a), widen "A manifest lost in the same cut as a split on a pool" (now "A manifest lost after a cut, on a
+  pool") to the cut copy kept over a lost manifest on a pool. Chief's decision, 2026-11-15, on the user's words "Support pools with a limitation" (2026-11-04);
+  no vault is on a pool. The entry's approved field says "chief's decision, 2026-11-15".
+- Q11, what the length rule leaves out: (a), widen "A symlink the vault's filesystem can't hold is left out" (now "A symlink or a path the vault
+  can't hold is left out") to every entry kind, and keep the temporary name. Chief's decision, 2026-11-15, on the user's pick "Accept: leave it out, warn
+  (Recommended)" (2026-11-09) for the same case in a symlink; no option keeps such entries, and (b) bought about 34 bytes
+  of path for a second name form read for good. The entry says it drops the shorter name that "Fixes round
+  (Recommended)" (2026-11-14) had planned; its approved field says "chief's decision, 2026-11-15".
+- Q12, an xattr change made while down in a folder renamed during the start's walk: (a), a known limitation. Chief's
+  decision, 2026-11-15, on the user's words on a rare case, "if unable to do this cleanly I think it also make sense to
+  put as limitations" (2026-10-26): both fixes add a walk, or a part with its own state, for a three-way coincidence. The
+  entry's approved field says "chief's decision, 2026-11-15".
+- Q9, a file whose read fails only before its last 64 KiB (D1's rest): (a), a known limitation; the round still fixes
+  the tail half. The user's pick 2026-11-15 (about 01:37 PST, through chief), "Known limitation (Recommended)", shown
+  that it leaves a wrong result the rules call always worth fixing and that "Fixes round (Recommended)" (2026-11-14)
+  had put the fix in the round. Revisit when one file's UNREADABLE alert repeats at full comparisons and `history`
+  shows a new version each time.
+- Q13, a name CIFS or sshfs lists but cannot look up, in a batch's scopes (D13's scope half): (a), a known limitation,
+  with the watcher's half and the whole-tree walk built. The user's pick 2026-11-15 (through chief), "Known limitation
+  (Recommended)", shown that "Fixes round (Recommended)" had it in the round. Revisit when a job monitors a CIFS or
+  sshfs mount.
+- Q14, two restores at once into one NFS folder (P17's one case left): (a), a known limitation with one README line.
+  The user's pick 2026-11-15 (through chief), "Known limitation (Recommended)". Revisit when restores into an NFS
+  folder are run side by side.
+- `mv q a; rm a` (the round 13 spec, left "for the user"): Not an issue, the user's pick 2026-11-14, "Not an issue
+  (Recommended)": the check after every batch removes the old file; the test comment says so.
+- P9, one pass over the watches per folder move by an index of paths: not an agreed part (the user's pick 2026-11-10,
+  "Keep the full check (Recommended)"); moved to the candidates on 2026-11-14.
+- Q8, rule columns 14 and 15 (Chain Length, Copy threads), asked for on 2026-10-27 and 2026-11-04 and inert since
+  0.55: kept accepted and ignored, as the README says, the user's pick 2026-11-14, "Keep them ignored (Recommended)".
+- Q5, three of round 22's costs above 0.55.1 (move-outs +7 to 8%, a folder moved out for good 0.3 to 0.7 ms, the
+  move-out peak 11.77 MiB against 0.89): accepted, the user's pick 2026-11-14, "Accept them (Recommended)".
+- Q6, 0.55.5's calls to confirm (RF2-1 Not an issue; the behaviour changes with no pick of their own; docs text beyond
+  the approved wording): kept as built, the user's pick 2026-11-14, "Keep them all (Recommended)".
+- Q3 and Q4 became rows P17 and P18 (2026-11-14): work for round 0.55.6, not questions for the user.
+
+Releases, newest first (the spec and plan of each are in `docs/superpowers/`):
+- 0.56.1, 2026-12-17 (the gates on 9a8071e's code; main fd08c61 at the roll-out, reverberator.py changed after 9a8071e in docstrings
+  and comments only): the round after 0.56, from its spec's sections and the entries 0.56 deferred: a commit cut part way finished by
+  its change list's exact name, the list written under a temporary name, `current_version` read on each listed disk of a pool, history
+  and restore warning while a cut backup stands, a vault time compared at the vault's unit, backslash names on ntfs3, the job vault's
+  wait reading a pool's action policies; its record `docs/progress/r0561.md`.
+- 0.56, 2026-12-15 (code bd36835; main 6fb57e5 at the roll-out): P2, the 0.54 code removed, and the seventeen entries 0.55.9
+  deferred, with multiCMD 1.83 and Python 3.11 or newer; its record `docs/progress/r0560.md`.
+- 0.55.9, 2026-12-09 (68ffb80; main 0a4281d at the roll-out, pushed): the thirteen entries 0.55.7 deferred, P19's two fixes and P21,
+  Q60's names the vault cannot encode, and the pool's once-only names; its record `docs/progress/r0559.md`.
+- 0.55.8, 2026-12-06 (128b2de; main 16310f3 at the roll-out, pushed): P3, the no-copy move into a new folder, with P20 and P22;
+  rolled out with 0.55.7's changes in one restart (0.55.7 never ran alone, Q46 (a)).
+- 0.55.7, built 2026-12-05 (dba36a9): the fourteen entries 0.55.6 deferred; released inside 0.55.8.
+- 0.55.6, 2026-11-26 (e166baa; main f055908 at the roll-out, pushed at 3a32c0b): the fixes round, fifteen deferred entries and P4 to P6, P10 to
+  P18.
+- 0.55.5, 2026-11-14 (9fcbcfa; main 720e518): four deferred fixes and the lightness round.
+- 0.55.4, 2026-11-11 (60baf6a): round 22's step back, the watcher's always-probed move.
+- 0.55.3, 2026-11-10 (9bbb0f8): the flush round, syncs through handles opened before the writes.
+- 0.55.2, 2026-11-09 (bca4b9c): the restore sync, the XFS size estimate, refused long links.
+- 0.55.1, 2026-11-07: watcher fixes; the no-copy move dropped ("Drop the feature (Recommended)", 2026-11-07).
+- 0.55, 2026-11-06: design R with pools P2 (round 20).
+- 0.54.2, 2026-11-05 (b4baf1f): the watcher's take fixes.
+- 0.54.1, 2026-11-04 (c6d5b95): backups wait for restores.
+- 0.54, 2026-11-04 (eb5f786): folder times kept in every version.
+- 0.50 to 0.53, 2026-11-03: rounds 14 to 17 (copy and prune threads, pool power-loss prune); no spec files.
+- 0.49 (922413d), 0.48 (cb6ccb3), 0.47 (99a95a1), 0.46 (e7f9c74): rounds 13, 12, 11, 10.
+- 0.45 pool disks, 0.44 user links, 0.43 batch replay, 0.42 whole output, 0.41 whole log lines, 0.40 names and chains,
+  0.39 status, history and restore, 0.38 reliability, 0.37 skip list; the crash-safety round and the full test suite
+  before them.
