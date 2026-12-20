@@ -61,7 +61,7 @@ by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, f
 `specs/2026-12-17-r0562-design.md`, plan `plans/2026-12-17-r0562.md` (Tasks 1 to 20, with 1b and 3b), its ledger the git-ignored
 `.superpowers/sdd/2026-12-17-r0562/progress.md` there, its record `docs/progress/r0562.md`; the user's answers Q113 (a) and Q114 (a),
 "Finish, never undo (Recommended)" (2026-12-17), and chief's decisions on Q115, Q117 to Q121 and Q123 (Q122 Not an issue; all Closed) behind it. Where it stands
-(2026-12-20, 05:46 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
+(2026-12-20, 08:57 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
 what the refusal tells the person to do, a design check (the agent rules' step back, `.superpowers/design-checks/t1b-wayout-report.md`)
 redesigned that part, built in round 3 and re-reviewed (the design holds). Task 14b (spec §7, without its Q126 device part) built out of
 the plan's order while Task 1b waited, reviewed and fixed (267bcdc, 6f77c51; DONE but its device part). Task 3 (the companion) built (cc502e9, 89c2371), reviewed
@@ -79,8 +79,11 @@ private folder alone; `orphan_is_cut()` loses a parameter; the pool-cut sweep lo
 and the crash harness's items) DONE (582a52e, f326820; its item 12 a deferred entry, c1708c9); its VM tests run in Task 19. Each review
 approved with no fix round; each task's leftovers went into the next task's first commit. Task 12 (spec §17's minor items, §18's VM
 case, §8's and §9's deferred texts, and the first-look entry's clauses for Q117) DONE (1d7a2ac with Task 11's leftovers, 05ff46b, 20c61b5;
-one fix round, f4d2533: Q117 (i)'s clause for a removed file, a VM test's own check; re-review approved). Task 13 (spec §5) next, its
-first commit Task 12's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
+one fix round, f4d2533: Q117 (i)'s clause for a removed file, a VM test's own check; re-review approved). Task 13 (spec §5: restore --in-place onto a pool whose move aside a disk
+would split) DONE (e3c4336 with Task 12's leftovers, cbc816e; three fix rounds, 9e8215c, 4676cfa, 907c45d, and a design check after the
+first, which redesigned it: the restore asks the target's pool before moving a folder aside, as the job vault's wait asks, and refuses
+there with the wait's own reason, in place of a line printed after the split; the last re-review approved, and its step back stopped the
+part there). Task 14 (spec §6) next, its first commit Task 13's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
 on a real pool: the gate held, V4 exact in every run) run in the test VM (the record). For chief to see, the main session's calls: Task
 14b's reorder; R-W1 (the layout check's Q79 (a) text names a private folder's list) and that text's clause order (the file that is no
 database first); R7-4 (every attribute name a filesystem takes copied; a driver's names left out only where compared, recorded or
@@ -95,8 +98,14 @@ order, reasoned; (iv) read as the clause alone, no sentence added to the sixth t
 change), Q114's clause corrected to the placement's WARNING the run printed, spec §17's three items for chief (the first-look entry's
 Approved line, the held-name entry's records, the held-moved entry's Approved as `chief's decision, 2026-12-15 (Q86 (2))`), and four
 printed texts (rule (3)'s pool cause only on a pool, T-A's ending, T-C (iii)'s cause with the hand-over named only off a pool, the sample
-rule file's comment). Q124 to Q127 below with chief. Next: Task 13, then Tasks 14 to 20 in the plan's order (Task 14, spec §6, not built
-yet: an earlier version of this row left it out; Task 14b's device part on Q126's answer). The row's history
+rule file's comment); and from Task 13: spec §5 built as its design check redesigned it (the restore asks the pool before the move and
+refuses where the job vault's wait would wait for that path, with the wait's reason; a disk mounted at the target's own place refused too;
+it goes on off a pool, over a mount table that cannot be read, where mergerfs gives no modes, and for a regular file), so a folder
+wholly on one disk is refused under a one-disk action policy where 0.56.1 restored it, and whether a non-root user can read a pool's
+control file is to be run in Task 19 before that user's refusal is worded; every printed step of the vault scan and the layout check
+ends "and the next attempt goes on, or names what is next"; T-C (iii) names what the folder holds and no cause; three quotations of those
+texts inside approved docs/limitations.md entries made to match. Q124 to Q127 below with chief. Next: Task 14, then Tasks 15 to 20 in the
+plan's order (Task 14b's device part on Q126's answer). The row's history
 (rounds 0.55.6 to 0.56.1, and this round to 2026-12-19), word for word: `docs/progress/p1.md`; each round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
