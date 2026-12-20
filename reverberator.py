@@ -8895,9 +8895,11 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	   folders: the next start's scan removes the private folders by their name alone, and with them the whole list of a backup cut once its
 	   list had its name, which history warns of (cut_backup_problems()'s fourth rule) and which is then kept with its folder. A folder of
 	   the write's mark holds a whole list; one of 0.56's prefix may hold part of one, which counts for none there, and is named all the
-	   same, as the scan removes it by its name too. The private folders come first because the job's next attempt comes on a timer: one
-	   that runs between the two moves with the version folders gone and a private folder still there removes that folder by its name, and
-	   the list with it, where with the folders first it still finds the version folders and is refused as before.
+	   same, as the scan removes it by its name too. The private folders come first because the job's next attempt comes on a timer: off a
+	   pool, one that runs between the two moves with the version folders gone and a private folder still there removes that folder by its
+	   name, and the list with it, where with the private folders moved first it still finds the version folders and is refused as before
+	   (on a pool a whole list of the write's mark is refused there instead, nothing removed, by step 4's text with no database, or by the
+	   scan's, list_whose_folder_does_not_show(), with one; a folder of 0.56's prefix goes all the same).
 	5. no staging: the versions' links tell (first_version_link()): the first link of either form decides, a chain link refusing the vault
 	   as 0.54's (the walk is made only with no staging folder: with staging there, as 0.55.9 converts, none).
 	6. on a pool with no database, for the daemon: refused (the fifth text), nothing written. A disk out of the pool's list hides entries
@@ -9186,7 +9188,10 @@ def moved_privates(privates:'dict | None') -> list:
 	The private folders go first because the job's next attempt comes on a timer (DEFAULT_JOB_RETRY_FIRST_SECONDS, doubling): one that runs
 	between the step's moves, with the version folder gone and a private folder still there, removes that folder by its name and the list with
 	it (a scan off a pool takes the private folders by their name alone), where one that finds the version folder still there is refused as
-	before, nothing lost.
+	before, nothing lost. That holds where no refusal stands between the two moves: here T-B's listless clause off a pool
+	(named_folder_not_shown()), as in the count rule's and the no change list text's steps, which name theirs in their own words. In T-A's
+	and T-B's stray clauses the step's own refusal stands until its empty file is made or the database moved, so a retry between the moves
+	removes nothing there, and the order is kept for one rule (Task 4's leftovers).
 
 	Examples:
 		>>> moved_privates({'.p-a': ['V0--x'], '.p-b': ['V0--x', 'V1--y']})
@@ -9243,24 +9248,27 @@ def list_not_at_its_name(job_vault:str, named:str, list_path:str, others:list, p
 	a private folder. Its step keeps the version as it was committed: an empty file at that name, which the scan reads as that version's
 	list (0 rows: history shows of it only what its folders tell). others, the lists of it under another name in private folders
 	(private_change_lists()), each an earlier attempt's, are named to be moved out, keeping them, as the scan removes the private folders
-	once it reads. strays, the other folders with no change list that the next scan's count rule would refuse once the empty file is made
-	(refused_orphans(), as the folder after the named version is the one a cut backup can be), are moved out first, keeping them: with
-	the version listed, the scan would meet them as a second refusal; stray_privates, the private folders holding a change list of one of them
-	(refused_privates()), named first, with them (move_strays()). On a pool (pool) a disk out of its list can hide the list: every
-	disk is listed first. The daemon makes no list itself [Q89 (a), chief's decision, 2026-12-15].
+	once it reads, and before the empty file (round 0.56.2, Task 4's leftovers): once that file is made the version is listed and T-A no
+	longer stands, so an attempt before their move would take them, where until then it is refused as before. strays, the other folders with
+	no change list that the next scan's count rule would refuse once the empty file is made (refused_orphans(), as the folder after the named
+	version is the one a cut backup can be), are moved out first, keeping them: with the version listed, the scan would meet them as a second
+	refusal; stray_privates, the private folders holding a change list of one of them (refused_privates()), named first, with them
+	(move_strays()). On a pool (pool) a disk out of its list can hide the list: every disk is listed first. The daemon makes no list itself
+	[Q89 (a), chief's decision, 2026-12-15].
 	'''
 	if pool:
 		step = "A disk out of the pool's list can hide it: list every disk of the pool; if it is still refused with every disk listed,"
 	else:
 		step = 'If it is gone for good,'
-	text = (f'the manifest of {job_vault} records {named} as committed, but its change list is not at its name, {os.path.basename(list_path)}, '
-		f'in the job vault or in a private folder. {step}{move_strays(strays, stray_privates)} make an empty file {list_path}')
 	folders = list(dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in others))
+	moved = ''
 	if len(folders) == 1:
-		text += f", and move {folders[0]} (a list of {named} under another name, an earlier attempt's) out of the job vault, keeping it"
+		moved = f" move {folders[0]} (a list of {named} under another name, an earlier attempt's) out of the job vault, keeping it, and"
 	elif folders:
-		text += f", and move {', '.join(folders)} (lists of {named} under other names, earlier attempts') out of the job vault, keeping them"
-	return text + f', and the job goes on (history then shows of {named} only what the version folders tell)'
+		moved = f" move {', '.join(folders)} (lists of {named} under other names, earlier attempts') out of the job vault, keeping them, and"
+	return (f'the manifest of {job_vault} records {named} as committed, but its change list is not at its name, {os.path.basename(list_path)}, '
+		f'in the job vault or in a private folder. {step}{move_strays(strays, stray_privates)}{moved} make an empty file {list_path}, and the job '
+		f'goes on (history then shows of {named} only what the version folders tell)')
 
 def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'list | None', pool:bool, strays:list = (), *, stray_privates:'dict | None' = None, listless_privates:'dict | None' = None) -> str:
 	'''
@@ -9273,14 +9281,25 @@ def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'lis
 	take one for a first backup's cut, and the job starts at V0; None where versions show, and the job goes on from the newest of them.
 	listless_privates (round 0.56.2, fix round 1; refused_privates() of the listless folders): the private folders holding a change list of
 	one of them, named before the folders (moved_privates()), moved out with them, keeping them: the next scan's removal of the private
-	folders goes by their name alone, off a pool, and a listless folder's whole list would go with it, where on a pool the scan refuses
-	such a list instead (list_whose_folder_does_not_show()), a second refusal where this step says the job starts at V0.
+	folders goes by their name alone, off a pool, and a listless folder's whole list would go with it. On a pool a whole list of the write's
+	mark is refused instead, nothing removed: first by the sixth text, which names its folder while the database names the version
+	(read_job_vault_r()), then, once the database is moved, by list_whose_folder_does_not_show(), a second refusal where this step says the
+	job starts at V0; neither looks at a folder of 0.56's prefix (both read whole lists alone), which the text's order alone keeps.
 	strays, where versions show, the folders with no change list that the next scan's count rule would refuse (refused_orphans(), the number
 	after the newest listed version being the one a cut backup can be), are moved out first, keeping them: the scan would meet them as a
 	second refusal; stray_privates, the private folders holding a change list of one of them (refused_privates()), with them (move_strays()).
-	The private folders come before the folders they hold a list of: a retry between the moves finds the folder still there, and is refused
-	as before, where with the folder gone first and the private folder still there it would remove that folder by its name (off a pool).
-	The database comes last: T-B stands, nothing removed, until it is moved.
+	The private folders come before the folders they hold a list of. That order matters in the listless clause off a pool, where no refusal
+	stands between the two moves (with no version and the listless folder gone, the next attempt reads a vault started over): a retry
+	between them finds the folder still there and is refused as before, where with the folder gone first and the private folder still
+	there it would remove that folder by its name; in the stray clause T-B itself stands between them, so a retry there removes nothing, and
+	the order is kept for one rule (Task 4's leftovers).
+	The database comes last. Where versions show, T-B stands, nothing removed, until it is moved. Where none does, off a pool, the attempt
+	after the folders' moves reads a vault started over (read_job_vault_r(): current_version removed, the database's record of the named
+	version forgotten), and a batch may commit V0 to that database before the person moves it: the job reaches V0 all the same, and the
+	record forgotten is of a version whose folder is gone for good; on a pool the sixth text stands there instead, with the same database
+	step. Moved first, on a pool with its empty file made, the database would leave a lone listless V0 with no current_version, and no whole
+	list of the write's mark to place, to be taken for a first backup's cut and removed (off a pool a vault whose database is gone is
+	refused with the no change list text instead).
 	'''
 	database = os.path.join(job_vault, MANIFEST_FILE_NAME)
 	if pool:
@@ -9325,8 +9344,9 @@ def list_whose_folder_does_not_show(job_vault:str, lists:list, listed:bool) -> s
 	rows of entries the newest version only led to, through links into the folder gone: the next version would lack those entries. No
 	journal is named: SQLite drops a hot journal left beside an empty file at the database's path and plays nothing back, and takes a 0-byte
 	one, which TRUNCATE mode leaves between backups, for none, harmless (both run in the container, SQLite 3.46.1); T-B's text names none
-	either. T-B's own step needs no such order for its database: T-B itself stands between its parts, raised until the database is moved
-	(named_folder_not_shown(), whose private folders come first, the database last).
+	either. T-B's own step needs no such order for its database: where a version shows, T-B itself stands between its parts, raised until
+	the database is moved; where none does, the attempt after its folders' moves reads a vault started over off a pool, and meets the
+	sixth text on one, either way the job reaching V0 (named_folder_not_shown(), whose private folders come first, the database last).
 	Where none does (a first backup's V0 hidden so, the database naming none; read_job_vault_r() refuses a pool vault whose database names
 	a version where none shows with the sixth text first, whose way out, taken as written (the private folder first, then the database),
 	passes this refusal, and taken database first leads here), the database has no rows to set aside: the
@@ -10967,8 +10987,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			# round 0.56.2 (spec section 2): the private folders holding a change list of a refused folder move out with it, as the removal of
 			# the private folders, by their name alone, would take its whole list once the step is done (a V4 cut once its list had its name,
 			# beside a V3 removed by hand, could then come back only with no rows); with none, 0.56.1's text. They are named first (fix
-			# round 1: a retry between the two moves, with the folder gone and a private folder still there, would remove that folder by
-			# its name and the list with it, where with the folder still there it is refused as before)
+			# round 1: no refusal stands between the two moves, so a retry there, with the folder gone and a private folder still there,
+			# would remove that folder by its name and the list with it, off a pool, where with the folder still there it is refused as
+			# before; on a pool such a whole list is refused at that retry instead, nothing removed, list_whose_folder_does_not_show())
 			folders = refused_privates(job_vault, listing, refused)
 			held = ''
 			if folders:
@@ -11160,7 +11181,8 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	path that is no database, with its journal: VaultManifest; on a pool the layout check refuses first wherever a version folder or a change
 	list shows) and a placed list's own emptied private folder (place_change_list()), though earlier steps may have written or replaced (a
 	finished cut rename, a link swap or the removal of a
-	leftover temporary link, a skeleton renamed over an empty folder at a version's name); a later one (read_job_vault_r()) has deleted at most what goes by its name alone (the unfinished
+	leftover temporary link, a skeleton renamed over an empty folder at a version's name, a previous list's rename (finish_previous_list()),
+	a placement's rename of the newest list); a later one (read_job_vault_r()) has deleted at most what goes by its name alone (the unfinished
 	change-list folders and inner mount points' temps, and staging's garbage), the one incomplete version it found (a skeleton, or a lone V0
 	that is a first backup's cut: it goes after those and before the stale lists, and one that fails, or a disk that leaves right after it,
 	raises after it), and, off a pool, the stale change lists, and, off a pool, where no version and no folder with no list shows (a vault started over), current_version,
@@ -22686,7 +22708,9 @@ def restore_command(args) -> int:
 	restore's report, and held as a pool's problem is); EXIT_USAGE when it cannot start, a path no version shows among it (never backed
 	up), which is said after that warning, as the cut can be why, and after the wait for a running backup, whose versions it lists again: a
 	path that backup made shows, and is restored; likewise a version asked for with --version that is not kept ("V3 is not kept"), said
-	after the same warning (round 0.56.2, fix round 1: a cut version's number is not kept until the scan places it).
+	after the same warning and wait, both before the target is looked at, from the versions listed again there: a version that backup
+	committed is kept, and restored (round 0.56.2, fix round 1: a cut version's number is not kept until the scan places it; Task 4's
+	leftovers: the list taken again, and the warning before the target).
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()
@@ -22727,6 +22751,17 @@ def restore_command(args) -> int:
 						cut_backup_warning(job_vault, versions)
 				if kind is None:
 					raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
+			if args.version is not None and args.at is None and all(kept.number != args.version for kept in versions):
+				# a version asked for that is not kept (choose_version() says so below): a cut the daemon's next scan finishes can be why (a
+				# commit's version whose list is not in place, or a whole list that waits in a private folder), so it is warned of first, under
+				# the restore lock, as for a path no version shows, before the target is looked at (waiting for a batch running); the list taken
+				# again there is the one the version is picked from, so a version the batch it waited for committed is kept, and restored.
+				# --at needs none here: the cut version is newer than every kept one, so a time no kept version holding the path is at or before
+				# is no sign of it, and a time after it is served by an older version, the cut warned of in the restore's own course below
+				with command_restore_locks(rule.job_name, args.state_dir):
+					versions = list_versions(job_vault)
+					if all(kept.number != args.version for kept in versions):
+						cut_backup_warning(job_vault, versions)
 			# refused before a version is picked, and again once one is, as picking can take a while
 			target = restore_target(rules, dest, rel, rule.mon_path, args.dest)
 			first = check_target(target, rule.job_name, rel, args.in_place, accept=args.accept)
@@ -22734,14 +22769,6 @@ def restore_command(args) -> int:
 			# only the picker shows them, and for a whole job they come from every change list
 			picking = args.version is None and args.at is None and sys.stdin is not None and sys.stdin.isatty()
 			candidates = restore_candidates(job_vault, versions, rule.mon_path, rel, kind, reading) if picking else []
-			if args.version is not None and args.at is None and all(kept.number != args.version for kept in versions):
-				# a version asked for that is not kept (choose_version() says so next): a cut the daemon's next scan finishes can be why (a
-				# commit's version whose list is not in place, or a whole list that waits in a private folder), so it is warned of first, under
-				# the restore lock, as for a path no version shows. --at needs none here: the cut version is newer than every kept one, so a time
-				# no kept version holding the path is at or before is no sign of it, and a time after it is served by an older version, the cut
-				# warned of in the restore's own course below
-				with command_restore_locks(rule.job_name, args.state_dir):
-					cut_backup_warning(job_vault, list_versions(job_vault))
 			version = choose_version(candidates, versions, holds, args.version, args.at, sys.stdin, sys.stderr)
 		except OSError as e:
 			raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)

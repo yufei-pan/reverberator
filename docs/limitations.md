@@ -2145,7 +2145,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     run). Every way out of this refusal is for a folder gone for good. A disk listed again after one was taken shows what
     it held beside what the backups made since, and what the scan then says depends on what that was: where one folder was hidden and the
     database showed, back before any backup after the way out, that folder with no change list (its list went out with the private
-    folder), which the scan reads as a cut, as the vault database or `current_version` names the version before it and `current_version` does not name that folder (or, for a first backup's lone V0, `current_version` is not
+    folder), which the scan reads as a cut, as either the vault database or `current_version` names the version before it, and `current_version` does not name that folder (or, for a first backup's lone V0, `current_version` is not
     there), and rolls forward, or removes where it is a skeleton or that lone V0, the job going on (reasoned from the code, not run); back
     after one, two version folders of one number, every attempt refused until the older one is moved out of the job vault, keeping
     it (run in the container on the tests' stand-in pool); where it held more (other versions, the vault database), the states under "What

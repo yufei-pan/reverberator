@@ -1286,7 +1286,8 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 	# commits V3. [two_folders] V0's list moved into a private folder of the write's mark in place of V0's own (V0 is a folder with no list
 	# too, so of two or more every one is refused): both folders and both private folders named, the plural forms ("hold change lists", "them")
 	# pinned literally, the private folders in the order of the folders, and the next scan reads V1 and V2, the next backup committing V3. The
-	# kept lists are the step's own moves of them: no scan reaches the kept folders, so no byte compare of them here
+	# lists the private folders hold are read before the two refused scans and compared, byte for byte, with the kept copies after the step:
+	# this pins that the refusals and the step leave each list as it was (Task 4's leftovers, Q3)
 	vault = job.job_vault
 	_, path = v4_cut_beside_v3_removed(job)
 	v4 = next(name for name in os.listdir(vault) if rv.is_version_folder_name(name) and rv.vault_version_number(name) == 4)
@@ -1300,6 +1301,15 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 		os.rename(os.path.join(vault, v0_list), os.path.join(vault, first, v0_list))
 		held, folders = [first] + held, [v0] + folders
 	assert sorted(privates(job)) == sorted(held)
+	def lists_in(top):
+		found = {}
+		for folder in held:
+			for name in os.listdir(os.path.join(top, folder)):
+				with open(os.path.join(top, folder, name), 'rb') as f:
+					found[os.path.join(folder, name)] = f.read()
+		return found
+	before = lists_in(vault)
+	assert len(before) == len(held) and all(before.values())
 	rv.VAULTS_WITH_VERSIONS.clear()
 	text = (f'{", ".join(folders)} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it '
 		f'is still refused once every disk of the vault is there, move {", ".join(held)}, which {"holds a change list" if len(held) == 1 else "hold change lists"} '
@@ -1316,6 +1326,7 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 	for entry in held + folders:
 		shutil.move(os.path.join(vault, entry), os.path.join(kept, entry))
 	assert list(rv.get_vault_info(vault).vault_info_dict) == ([1, 2] if refused == 'two_folders' else [0, 1, 2])
+	assert lists_in(kept) == before
 	with open(os.path.join(job.monitor, 'c.txt'), 'w') as f:
 		f.write('changed after')
 	# a whole-tree comparison, as the daemon's first batch after a start is: the emptied database describes no version

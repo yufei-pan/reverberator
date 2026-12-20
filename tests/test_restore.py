@@ -1911,6 +1911,42 @@ def test_a_restore_of_a_path_a_batch_it_waited_for_backed_up_restores_it(job, tm
 	assert [kept.number for kept in versions(job)] == [0, 1, 2]
 
 
+def test_a_restore_of_a_version_a_batch_it_waited_for_committed_restores_it(job, tmp_path, capsys, monkeypatch):
+	# FAILS: on d541b84 the branch for a version not kept waits for a running batch under the restore lock, then answers from the version
+	# list taken before the wait: restore --version 2 of b.txt while the batch that commits V2 runs exits 2 with "V2 is not kept; the kept
+	# versions are V0-V1", though V2 is kept by then (Task 4's re-review, N-1, run in the container). A stand-in batch
+	# (a_batch_runs_while_the_restore_waits()) commits V2 changing b.txt and places its list once the restore waits for its lock; under that
+	# lock the restore lists the versions again, V2 among them, so no cut is warned of and the version is picked from that list: b.txt
+	# restored from V2, exit 0, no warning, as test_a_restore_of_a_path_a_batch_it_waited_for_backed_up_restores_it has it for a path
+	cut_shape(job)
+	with open(os.path.join(job.monitor, 'b.txt'), 'w', encoding='utf-8') as f:
+		f.write('b2')
+	threads, died, blocked = a_batch_runs_while_the_restore_waits(job, monkeypatch, ('b.txt', 'modify'), cut=False)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '2')
+	threads[0].join(30)
+	assert not threads[0].is_alive() and died == [] and blocked.is_set()
+	assert [kept.number for kept in versions(job)] == [0, 1, 2]
+	assert (code, after_the_waits(job, err)) == (0, '') and tree(out) == {'b.txt': 'b2'}
+
+
+def test_a_restore_of_a_version_not_kept_warns_before_its_target_is_looked_at(job, tmp_path, capsys, root_records, fake_pool):
+	# FAILS: on d541b84 the branch for a version not kept runs after restore_target() and check_target(), so a target they refuse (here a
+	# destination whose name is taken) comes with no warning of the cut that may be why the version is not kept, where the branch for a
+	# path no version shows warns before the target is looked at (Task 4's leftovers, Q1). a_whole_list_waits()'s [names_v2] state (V3 cut
+	# once its list had its name, the database naming V2): restore --version 3 of a/x.txt into a folder already holding x.txt: the fourth
+	# rule's warning naming V3 and its private folder, then the target's refusal, exit 2, nothing written there
+	private = a_whole_list_waits(job, fake_pool, 'names_v2')
+	out = destination(tmp_path)
+	with open(os.path.join(out, 'x.txt'), 'w', encoding='utf-8') as f:
+		f.write('taken')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a/x.txt', out, '--version', '3')
+	taken = os.path.join(os.path.realpath(out), 'x.txt')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{cut_warning(job, fourth_rule(3, [private]))}{taken} already exists: restore into another '
+		'folder, or move it out of the way first\n')
+	assert tree(out) == {'x.txt': 'taken'}
+
+
 def test_a_look_at_a_folder_that_cannot_be_read_is_a_problem_of_its_own(job, tmp_path, capsys, monkeypatch):
 	# FAILS: 9c4e806 tests only 'missing', so a version folder that cannot be read at a staged link's rel (walk_version() answers 'unreadable', an
 	# EIO say) passes silently: exit 0, no word. The state of a_cut_record(), a stand-in of walk_version() answering so at d: the warning says the folder
