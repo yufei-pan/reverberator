@@ -1104,7 +1104,7 @@ def test_a_carried_prune_a_limits_loop_finishes_removes_the_part_the_cut_moved(r
 	# first failure is the assert on staging's listing after the batch, the staged name against []). Task 7's leftovers, V1 (ruling R-T7-1):
 	# the cut of a_prune_cut_after_its_rename(), the disks' renames then carried (recording_renames()'s 'disks'); the history lock held at the
 	# next scan (held_history_lock()), which puts the finish off and carries V0's folder name (VaultInfo.cut_prune); the lock let go, the
-	# daemon's next batch given that VaultInfo under Keep N Versions 3 (a changed monitored file, so it commits), whose first prune, the
+	# daemon's next batch given that VaultInfo under Keep N Versions 3 (a new monitored file, so it commits), whose first prune, the
 	# carried step's, is made with the history lock held again (a stand-in of rv.prune_oldest, wrapping the function current here, holds it
 	# around its first call alone: asserted reached twice, the batch's own Postponing line once), so the finish is put off again, and the Keep
 	# N loop's prune removes V0: the batch removes the part the cut moved, staging then empty through the pool and on each disk, nothing
@@ -1152,10 +1152,12 @@ def test_a_carried_prune_a_limits_loop_finishes_removes_the_part_the_cut_moved(r
 def test_a_batch_that_carries_no_cut_prune_looks_at_no_staging_when_it_prunes(r_job, root_records, monkeypatch):
 	# pin: ruling R-T7-1's "still no look on a batch that carries nothing" (Task 8's leftovers, W7), as on 92b71b7. V0 to V2 (three_versions()),
 	# no prune cut, so the scan carries nothing (VaultInfo.cut_prune None); the daemon's next batch given that VaultInfo under Keep N Versions 3
-	# (a changed monitored file, so it commits) prunes V0 in its limits loop (a stand-in of rv.prune_oldest, wrapping the function current here,
+	# (a new monitored file, so it commits) prunes V0 in its limits loop (a stand-in of rv.prune_oldest, wrapping the function current here,
 	# asserted reached), with no call of remove_cut_prunes_part() (a stand-in recording each) and no listing of staging (an os.listdir
 	# stand-in, wrapping the function current here, recording each path) from the batch's start to its return; V0 gone, nothing carried,
-	# every version kept reading right
+	# every version kept reading right. The os.listdir stand-in is shown live by a listing the test makes through it before the batch
+	# (Task 9's leftovers, X1): the batch on this path makes no os.listdir of its own, and the version view ground truth's listings, which
+	# REVERB_VIEW_GROUND_TRUTH=0 turns off, are no proof of it
 	expected = three_versions(r_job)
 	info = rv.get_vault_info(r_job.job_vault)
 	assert list(info.vault_info_dict) == [0, 1, 2] and info.cut_prune is None
@@ -1174,11 +1176,13 @@ def test_a_batch_that_carries_no_cut_prune_looks_at_no_staging_when_it_prunes(r_
 		stand_in.setattr(rv, 'prune_oldest', prune_oldest)
 		stand_in.setattr(rv, 'remove_cut_prunes_part', lambda *args, **kwargs: parts.append(args))
 		stand_in.setattr(os, 'listdir', listdir)
+		os.listdir(r_job.monitor)
+		assert listed == [r_job.monitor]
 		info, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault,
 			vaultInfo=info, matched_since=time.time_ns(), **{**OPTIONS, 'keep_n_versions': 3})
 	manifest.close()
 	assert committed is True and list(info.vault_info_dict) == [1, 2, 3] and info.cut_prune is None
-	assert pruned == [[0, 1, 2]] and parts == [] and listed
+	assert pruned == [[0, 1, 2]] and parts == []
 	at_staging = [path for path in listed if isinstance(path, (str, os.PathLike)) and os.path.realpath(path) == os.path.realpath(staging)]
 	assert at_staging == [], listed
 	del expected[0]

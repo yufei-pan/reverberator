@@ -2490,13 +2490,17 @@ def place_change_list(content_file_name:str, list_path:str, sync:bool = True) ->
 	or one finish_r_commit() found at the name the database gives (a list of an older release's private folder too, which flushed it before
 	the commit point; whole but for a 0-byte one that 0.56's failed header write left, which it committed with no rows: docs/deps.md's tsvz
 	entry), or the whole list of a folder with no list that place_lone_private_list() takes from a private folder of the write's mark whatever
-	the database names [Q105] (a), at the name one walk of that folder gives (round 0.56.2, Q113 (a)). Then, with sync, the job vault fsynced, and the private folder removed, with or without sync: its rmdir alone (round 0.56.2, spec section 13), as each of those folders holds that list alone, and a folder that still holds something is left to the scan, which removes it. The folder's flush asks the pool's own
-	check (fsync_vault_folder()), and flushes each disk it listed and each disk out of the list still mounted; the placement comes after the version's commit point, or, where the scan places a list whatever the database names (place_lone_private_list()), the version is kept as made and not undone, so a pool not whole is the next wait's (committed=True):
+	the database names [Q105] (a), at the name one walk of that folder gives (round 0.56.2, Q113 (a)). Then, with sync, the job vault
+	fsynced, and the private folder removed, with or without sync: its rmdir alone (round 0.56.2, spec section 13), as each of those
+	folders holds that list alone, and a folder that still holds something is left to the scan, which removes it. The folder's flush asks
+	the pool's own check (fsync_vault_folder()), and flushes each disk it listed and each disk out of the list still mounted; the
+	placement comes after the version's commit point, or, where the scan places a list whatever the database names
+	(place_lone_private_list()), the version is kept as made and not undone, so a pool not whole is the next wait's (committed=True):
 	a failed sync of the folder, or a disk of the pool the flush could not reach (one unmounted then, where a power cut can
 	lose the placement: docs/limitations.md, "A power cut right after a backup hides its version until the next start"; or one
-	read-only then holding part of the job vault), is logged with a WARNING. Where a disk could not be reached and the flush also kept an error (the first one: a failed sync of a
-	folder, or the mount of a disk out of the list that cannot be read), that error's VAULT WRITE ERROR line, at error level,
-	which the log alerts read, goes beside the warning. A rename that fails raises, and leaves the list in its private folder: the
+	read-only then holding part of the job vault), is logged with a WARNING. Where a disk could not be reached and the flush also kept
+	an error (the first one: a failed sync of a folder, or the mount of a disk out of the list that cannot be read), that error's
+	VAULT WRITE ERROR line, at error level, which the log alerts read, goes beside the warning. A rename that fails raises, and leaves the list in its private folder: the
 	job's next scan places it by its name (finish_r_commit(), which syncs off a pool too). A batch off a pool passes no sync (do_backup()).
 	'''
 	job_vault = os.path.dirname(os.path.abspath(content_file_name))
@@ -7118,7 +7122,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		# the vault is scanned before the monitored path is waited for (the scan only reads the vault): what a killed
 		# copy left in it goes now, though the path may be long in coming back. a scan that fails fails the attempt
 		def scan():
-			# the scan can change the vault: under the job's backup and restore locks, so no restore reads it meanwhile. they
+			# the scan can change the vault: under the batch's locks (BackupLocks), so no restore reads it meanwhile. they
 			# go before the wait for the monitored path: a disk that died is when a restore is wanted, and the versions read exact
 			# from here on, as the scan prepared a cut batch's roll-forward (prepare_roll_forward()). None when the job stops
 			# while it waits for them
@@ -8083,14 +8087,9 @@ def do_backup(backup_entries:dict,
 	except BaseException:
 		unit.close()
 		raise
-	# the job's backup, restore and writing locks (BackupLocks; the writing lock from round 0.56.2), held from before the versions are
-	# changed (from a first version's vault scan, or a later version's estimate) to the end of this backup, so no restore reads them while
-	# they change. the comparison, which commits what it read of the vault, and the check's probes in staging off a pool
-	# (entries_all_drop_out(): a link's, and a name's, VaultNames.probe()) run without them, as does the record of a batch with nothing to
-	# back up (no_differences(): before them, or right after it lets them go). a name's probes met first by a first version's walk, the
-	# estimate or the replay run under them, which is harmless either way: a probe writes only in staging, which no restore reads, and what
-	# a cut leaves there is staging's, which the scan empties. on a pool nothing is probed: a name's rule reads the mount table
-	# (VaultNames.unstoring())
+	# the job's backup, restore and writing locks (BackupLocks; the writing lock from round 0.56.2), taken at the vault scan below where
+	# this backup is given no versions, else just before the estimate, and held to its end, so no restore reads the versions while they
+	# change: their span, and what a batch writes outside them, are said exactly in job_lock_path()'s docstring alone
 	locks = BackupLocks(job_name, job=job)
 	# [Q105] the private folder of the change list, made before the copies' flush (the commit below) and None until then
 	private_folder = None
@@ -16349,13 +16348,24 @@ def job_lock_path(job_name:str, kind:str, state_dir:str = None) -> str:
 	- backup: a batch holds it exclusive from when it starts waiting for the restore lock to its end, and a restore,
 	  shared, only for the moment it takes the restore lock: a restore starting while a batch waits waits for that batch,
 	  so a stream of restores cannot hold its backup off for ever.
-	- writing (round 0.56.2, spec section 11): a batch (a scan too: BackupLocks) holds it exclusive once it holds both
-	  others, to its end, and lets it go first, so it holds it whenever it changes a version folder or a private folder
-	  (from its estimate on, or from its vault scan where it scans first, so while it only counts too); a batch's commits
-	  of the vault database after a comparison, or with nothing to back up (with the job vault's file of inner mount
-	  points), come outside it, where no rule's state passes. History and restore only look at it (backup_is_running():
-	  shared, let go at once) to ask whether a batch writes, as the backup lock is held by a batch that only waits for a
-	  restore too. No command holds it: a look takes it shared and lets it go at once, and it has no JOB_LOCK_WAITS line.
+	- writing (round 0.56.2, spec section 11; its span is said here alone, and the other texts point here): BackupLocks
+	  takes it exclusive once it holds both others, and lets it go first. A scan made apart from a batch (backuper()'s
+	  scan() at a job's start, and compare_scanned_folders()'s where it is given no versions) holds it for that scan alone.
+	  A batch (do_backup()) takes it just before its estimate, or, where it scans the vault first (given no versions), at
+	  that scan, and holds it to its end, but for one left with nothing to back up once it holds it, which lets it go
+	  before it records that: so it holds it whenever it changes a version folder or a private folder, and while it only
+	  counts too; one that scans first also holds it through its comparison. Written outside it: the comparisons' own
+	  transactions of the vault database (delta_generate_backup_entries(), in compare_scanned_folders() and in a batch
+	  that does not scan first); the record of a batch with nothing to back up (no_differences(): the vault database and
+	  the job vault's file of inner mount points), save in a batch that scanned first and found nothing before its
+	  estimate; and, before a batch, the backuper's record that a lost root matches nothing (record_matched() of 0, and
+	  its commit). None leaves a state that a rule of history's or restore's look for a cut reads: of the keys they write
+	  only the version key is read there, and a comparison (its rebuild too) names the version it compared with, the
+	  newest, which is listed. The probes off a pool (a name's, VaultNames.probe(), and a link's, of
+	  entries_all_drop_out()) run before it or under it, and write in staging alone, under names no rule reads as a cut
+	  prune's (staged_prune_folder()). History and restore only look at it (backup_is_running(): shared, let go at once)
+	  to ask whether a batch writes, as the backup lock is held by a batch that only waits for a restore too. No command
+	  holds it: a look takes it shared and lets it go at once, and it has no JOB_LOCK_WAITS line.
 	- history: history and restores hold it shared all along, their pickers and prompts too; only the prune takes it,
 	  exclusive and without waiting, so pruning is postponed while they read and nothing else waits for them.
 	>>> job_lock_path('j', 'restore', '/x')
@@ -16448,12 +16458,12 @@ def backup_is_running(job_name:'str | None', state_dir:str = None) -> bool:
 
 class BackupLocks:
 	'''
-	A batch's exclusive hold on its job's backup, restore and writing locks (job_lock_path()), so no restore reads the vault
-	while the batch changes its version or private folders, and history and restore can tell a batch that writes from one
-	that waits (the writing lock, round 0.56.2, spec section 11). take() waits for them without ever blocking in flock, and
-	release() lets them go; a missing state folder means no restore or command can hold one, so the batch goes on without
-	it. With job (a JobControl), the wait is the job's own: it shows as waiting in status with its reason, and ends when
-	the job stops running (should_run) as well as on a daemon stop.
+	A batch's exclusive hold on its job's backup, restore and writing locks, so no restore reads the vault while the batch
+	changes its version or private folders, and history and restore can tell a batch that writes from one that waits (the
+	writing lock, round 0.56.2, spec section 11); when a batch or a scan holds them is said in job_lock_path(). take()
+	waits for them without ever blocking in flock, and release() lets them go; a missing state folder means no restore or
+	command can hold one, so the batch goes on without it. With job (a JobControl), the wait is the job's own: it shows
+	as waiting in status with its reason, and ends when the job stops running (should_run) as well as on a daemon stop.
 	'''
 	def __init__(self, job_name:str, clock = time.monotonic, job:JobControl = None):
 		self.job_name = job_name
@@ -16646,7 +16656,7 @@ def prune_tree_version(vault_info_dict:OrderedDict, job_name:str, guard:PoolGuar
 def prune_oldest(vault_info_dict:OrderedDict, job_name:str, postponed:list = None, clock = time.monotonic, pool_guard:PoolGuard = None) -> tuple:
 	'''
 	prune_tree_version() (design R) with pool_guard, while no history or restore command holds the job's history lock; when one does,
-	postpone and return (0, 0) so the retention loops stop. Its caller holds the backup and restore locks (BackupLocks). Without a
+	postpone and return (0, 0) so the retention loops stop. Its caller holds the batch's locks (BackupLocks). Without a
 	state folder nothing can hold the lock, so it prunes; any other failure to lock postpones too, with job_lock_unchecked()'s marker
 	(by clock), as no version is removed meanwhile and the vault keeps growing. postponed is a list a backup hands each of its calls: a
 	call that postpones appends why, and only the first of them logs it, so a backup says it once.
@@ -16719,9 +16729,9 @@ def remove_cut_prunes_part(path:str, pooled:bool) -> None:
 	pool directly, as prune_version() removes its own), so the space the size limit counted freed is given back then, not at the next
 	scan (weeks on a healthy daemon). One listing of staging, made only after such a finish. A listing that fails is logged (Cannot
 	remove what is left of <path> in <staging> for now: <error>; staging not there holds nothing, with no line), and a removal that
-	fails in the prune's own form (Cannot remove <name>, what is left of <path>, for now: <cause>); either leaves the name to the next
-	scan, which removes it as a leftover, its version gone (empty_staging()). The scan's own finish needs none of this: its
-	empty_staging() comes right after. Never raises.
+	fails in the prune's own form (Cannot remove <staged>, what is left of <path>, for now: <cause>, staged the name's path in staging);
+	either leaves the name to the next scan, which removes it as a leftover, its version gone (empty_staging()). The scan's own finish
+	needs none of this: its empty_staging() comes right after. Never raises.
 	'''
 	job_vault, folder = os.path.split(os.path.normpath(path))
 	staging = staging_path(job_vault)
