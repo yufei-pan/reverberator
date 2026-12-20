@@ -18,6 +18,7 @@ import reverberator as rv
 from tests.harness import (committed_versions, event_entry, latest_version, seed_monitor, wait_for_committed_count,
 	wait_until, write_committed_version, write_incomplete_version, write_rule)
 from tests.test_pool_record import daemon_start, read_record
+from tests.test_r_scan import root_records
 from tests.test_restore_sync import (a_final_failure, at_the_copy, backed_up, copies, destination, killed_at_its_sync, marker_of, pooled,
 	restore, syncing_once_then, unlisted_line, whole)
 from tests.vault_oracle import read_view
@@ -931,3 +932,277 @@ def test_a_failing_table_read_is_pool_not_ready(job, fake_pool, monkeypatch):
 	with pytest.raises(rv.PoolNotReady):
 		guard.poll()
 	assert calls
+
+
+# ---- round 0.56.2, spec section 9 (Q118 (a)): a pool's folder branch counts as its disk while it carries mergerfs's branch marker (the file
+# .mergerfs.branch in it, or the attribute user.mergerfs.branch on it, read on the folder at every look), where the mount holding it is off
+# the root filesystem's device. 0.56.1 (e4b2801) takes a branch for mounted only where something is mounted at it, so a pool over folders
+# of mounted disks waits for good, with disks <folder>, <folder> of pool <pool> are not mounted (one disk: disk <folder> ... is not mounted)
+
+def marked_pool(fake_pool, at, kinds, fstype='xfs', folder='media'):
+	'''
+	A pool mounted at at over the folder named folder of each of len(kinds) disks of fstype that add_mount() mounts at <tmp_path>/mnt/disk<n>,
+	the folders its branches (not the disks' mount points), each given mergerfs's branch marker of its kind (FakePool.mark(): 'file',
+	'attribute_with_a_value', 'attribute_empty'; None leaves it unmarked). (the pool's real path, [the disks' mount points], [the branches]).
+	'''
+	disks = [fake_pool.add_mount(os.path.join(fake_pool.tmp_path, 'mnt', f'disk{n}'), fstype) for n in range(1, len(kinds) + 1)]
+	branches = fake_pool.add(at, [os.path.join(disk, folder) for disk in disks], fstype=None)
+	for branch, kind in zip(branches, kinds):
+		if kind is not None:
+			fake_pool.mark(branch, kind)
+	return os.path.realpath(at), disks, branches
+
+
+def not_mounted(pool, *branches):
+	'''pool_state()'s text for branches of pool that are not mounted.'''
+	if len(branches) == 1:
+		return f'disk {branches[0]} of pool {pool} is not mounted'
+	return f'disks {", ".join(branches)} of pool {pool} are not mounted'
+
+
+@pytest.mark.parametrize('marker', ['file', 'attribute_with_a_value', 'attribute_empty'])
+def test_a_marked_folder_branch_counts_as_its_disk(tmp_path, fake_pool, marker):
+	# FAILS: 0.56.1 waits for good: disks <folder 1>, <folder 2> of pool <pool> are not mounted, each id None. A pool over the folder media of
+	# each of two mounted disks, each folder carrying the marker (the file, or the attribute with a value or none, as mergerfs's docs set it
+	# with none): the pool is whole, each branch's mount id the unique id of its disk's mount, which holds the folder
+	pool, disks, branches = marked_pool(fake_pool, str(tmp_path / 'pool'), (marker, marker))
+	ids = tuple((branch, fake_pool.unique_id(disk)) for branch, disk in zip(branches, disks))
+	assert rv.pool_state(pool) == rv.PoolState(pool, ids, None, fake_pool.unique_id(pool), True, (), ())
+
+
+def test_an_unmarked_folder_branch_still_waits(tmp_path, fake_pool):
+	# pin: 0.56.1's line, on 0.56.1 and here: a folder of a mounted disk, off the root filesystem, with no marker is no disk of the pool, as it may
+	# be the bare mount point a disk mounted there left (on another disk's filesystem: the corner an /etc/fstab rule would lose)
+	pool, _, branches = marked_pool(fake_pool, str(tmp_path / 'pool'), (None, None))
+	assert rv.pool_problem(pool) == not_mounted(pool, *branches)
+
+
+@pytest.mark.parametrize('where', ['the_root_filesystem', 'a_bind_of_a_root_filesystem_folder'])
+def test_a_marked_folder_of_the_root_filesystem_waits(tmp_path, fake_pool, where):
+	# pin: 0.56.1 waits too, as it does for any folder. [the_root_filesystem] the folders are on the table's root row; [a_bind_of_a_root_
+	# filesystem_folder] each is a folder below a bind mount of a root-filesystem folder (add_mount(..., device=ROOT_DEVICE): the root's
+	# major:minor): both marked by the file and the attribute, both still not mounted, as a bare mount point is most often such a folder
+	if where == 'the_root_filesystem':
+		folders = [str(tmp_path / 'bare1' / 'media'), str(tmp_path / 'bare2' / 'media')]
+	else:
+		folders = [os.path.join(fake_pool.add_mount(str(tmp_path / f'bind{n}'), device=fake_pool.ROOT_DEVICE), 'media') for n in (1, 2)]
+	pool = os.path.realpath(str(tmp_path / 'pool'))
+	branches = fake_pool.add(pool, folders, fstype=None)
+	fake_pool.mark(branches[0], 'file')
+	fake_pool.mark(branches[1], 'attribute_with_a_value')
+	assert rv.pool_problem(pool) == not_mounted(pool, *branches)
+
+
+def test_a_marked_folder_whose_disk_goes_and_comes_back_waits_then_goes_on(tmp_path, fake_pool):
+	# FAILS: 0.56.1 waits for good (the guard's first look already says disks <folder 1>, <folder 2> ... are not mounted). Two marked folders
+	# (the file, the attribute): whole; the first disk out (its line gone: its folder is then held by the table's root row, the bare mount
+	# point's, which no marker makes a disk) waits for it, by its folder's name; mounted again, whole; a step begun before the drop fails
+	# once, its guard saying the disk was mounted again, and the next step's guard is whole
+	pool, disks, branches = marked_pool(fake_pool, str(tmp_path / 'pool'), ('file', 'attribute_empty'))
+	guard = rv.PoolGuard([pool])
+	assert guard.problem() is None
+	fake_pool.drop(disks[0])
+	assert rv.pool_problem(pool) == not_mounted(pool, branches[0])
+	fake_pool.mount(disks[0])
+	assert rv.pool_problem(pool) is None
+	assert guard.problem() == f'disk {branches[0]} of pool {pool} was mounted again during this step'
+	with pytest.raises(rv.PoolNotReady):
+		guard.require()
+	assert rv.PoolGuard([pool]).problem() is None
+
+
+def test_a_failed_f2fs_disk_under_a_marked_folder_is_named(tmp_path, fake_pool):
+	# FAILS: 0.56.1 never reaches the f2fs check of a folder branch, which has no mount id there: disks <folder 1>, <folder 2> ... are not
+	# mounted. Two f2fs disks (add_mount(..., 'f2fs')), the pool over a marked folder of each: the first disk's checkpoint failed (fail_disk(),
+	# as set_f2fs_flags() sets CP_ERROR_FLAG) is named by its folder, the branch the pool lists, its id None; recovered, the pool is whole
+	pool, disks, branches = marked_pool(fake_pool, str(tmp_path / 'pool'), ('file', 'attribute_with_a_value'), fstype='f2fs')
+	fake_pool.fail_disk(disks[0])
+	state = rv.pool_state(pool)
+	assert state.problem == f'disk {branches[0]} of pool {pool} has failed: its f2fs checkpoint reports an error'
+	assert state.ids == ((branches[0], None), (branches[1], fake_pool.unique_id(disks[1])))
+	fake_pool.recover(disks[0])
+	assert rv.pool_problem(pool) is None
+
+
+def test_a_marked_folder_with_no_unique_mount_ids_takes_mountinfos(tmp_path, fake_pool, monkeypatch):
+	# FAILS: 0.56.1 waits for good: with no statx answer it reads mountinfo's id of a mount at the branch alone, and none is at a folder. With no
+	# unique mount ids (a kernel before 6.8: statx_mount() gives None, a stand-in asserted reached), the pool of two marked folders is whole,
+	# each branch's id mountinfo's id of its disk's mount, the pool's its own row's
+	pool, disks, branches = marked_pool(fake_pool, str(tmp_path / 'pool'), ('file', 'attribute_empty'))
+	asked = []
+	monkeypatch.setattr(rv, 'statx_mount', lambda path: asked.append(path))
+	state = rv.pool_state(pool)
+	assert state.problem is None
+	assert state.ids == tuple((branch, fake_pool.mountinfo_id(disk)) for branch, disk in zip(branches, disks))
+	assert state.pool_id == fake_pool.mountinfo_id(pool)
+	assert set(branches) <= set(asked)
+
+
+def test_a_marker_look_that_fails_is_the_pools_cannot_be_read(tmp_path, fake_pool, monkeypatch):
+	# FAILS: 0.56.1 waits for good, never looking for a marker: disks <folder 1>, <folder 2> ... are not mounted. The first folder has no marker
+	# file, and its attribute's read fails with EIO (a stand-in of os.getxattr, wrapping the fake pool's, asserted reached): the disk cannot be
+	# read, as a failed statx is worded, never "not mounted" (the marker may be there); the second, marked by the file, is whole
+	pool, disks, branches = marked_pool(fake_pool, str(tmp_path / 'pool'), (None, 'file'))
+	real_getxattr, reached = os.getxattr, []
+	def getxattr(path, name, *args, **kwargs):
+		if os.fsdecode(name) == 'user.mergerfs.branch' and os.path.realpath(os.fsdecode(path)) == branches[0]:
+			reached.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real_getxattr(path, name, *args, **kwargs)
+	monkeypatch.setattr(os, 'getxattr', getxattr)
+	state = rv.pool_state(pool)
+	assert state.problem == f'disk {branches[0]} of pool {pool} cannot be read: {os.strerror(errno.EIO)}'
+	assert state.ids == ((branches[0], None), (branches[1], fake_pool.unique_id(disks[1])))
+	assert reached
+
+
+def test_a_removed_branch_folder_is_not_mounted(tmp_path, fake_pool):
+	# pin: 0.56.1's line, on 0.56.1 and here: a branch folder that is gone (removed with its marker) is not mounted, as statx finds nothing
+	# there (ENOENT), whatever held it; the other branch, a disk's mount point, is whole on both
+	disk1 = fake_pool.add_mount(str(tmp_path / 'mnt' / 'disk1'))
+	disk2 = fake_pool.add_mount(str(tmp_path / 'mnt' / 'disk2'))
+	pool = os.path.realpath(str(tmp_path / 'pool'))
+	gone, kept = fake_pool.add(pool, [os.path.join(disk1, 'media'), disk2], fstype=None)
+	fake_pool.mark(gone, 'file')
+	shutil.rmtree(gone)
+	assert rv.pool_problem(pool) == not_mounted(pool, gone)
+	assert kept == disk2
+
+
+def test_an_unmarked_folder_of_the_root_filesystem_still_waits(tmp_path, fake_pool):
+	# pin: 0.56.1's line, on 0.56.1 and here: a pool of disks mounted at its branches (add()'s), one of them out (drop()): what is left at that
+	# branch is the bare mount point, a folder of the root filesystem with no marker, not mounted, as 0.56.1 has it
+	pool = os.path.realpath(str(tmp_path / 'pool'))
+	a, _ = fake_pool.add(pool, ['a', 'b'])
+	assert rv.pool_problem(pool) is None
+	fake_pool.drop(a)
+	assert rv.pool_problem(pool) == not_mounted(pool, a)
+
+
+def test_a_whole_backup_onto_a_pool_of_marked_folders(job, fake_pool, root_records, monkeypatch):
+	# FAILS: on 0.56.1 the backup waits for good: PoolNotReady, disks <folder 1>, <folder 2> ... are not mounted. A job vault on a pool of two
+	# marked folders (the file, the attribute), each holding the job's folder: V0 backed up whole, its folder flush reaching the job's folder
+	# on each branch (fsync_vault_folder(), every listed branch with a mount id), the version holding the tree
+	from tests.test_vault_units import recording_folder_fsyncs
+	pool, _, branches = marked_pool(fake_pool, job.vault, ('file', 'attribute_with_a_value'))
+	on = [os.path.join(branch, job.job_name) for branch in branches]
+	for folder in on:
+		os.makedirs(folder)
+	seed_monitor(job, {'a.txt': 'a', 'd/b.txt': 'b'})
+	folders = recording_folder_fsyncs(monkeypatch)
+	assert backup(job)
+	[v0] = committed_versions(job)
+	assert sorted(os.listdir(v0)) == ['a.txt', 'd'] and os.listdir(os.path.join(v0, 'd')) == ['b.txt']
+	assert set(on) <= set(folders), folders
+
+
+@pytest.mark.parametrize('record', ['the_daemons_file', 'no_file'])
+def test_history_and_restore_of_a_pool_of_marked_folders_warn_no_more(job, tmp_path, capsys, fake_pool, root_records, monkeypatch, record):
+	# FAILS: on 0.56.1 the first backup waits for good (PoolNotReady: disks <folder 1>, <folder 2> ... are not mounted), and history and restore
+	# on such a vault warn of them and exit 1. A job vault on a pool of two marked folders: V0 and V1 (keep modified) backed up; then history of
+	# keep and a restore of it from V0 into a new folder, as commands run them (POOL_BRANCHES None), with the daemon's pool-disks.json listing
+	# both folders, or with no such file (a daemon not started this boot: the command decides as the daemon does, from the table, statx and the
+	# marker): no warning, exit 0, both
+	write_rule(job)
+	pool, _, branches = marked_pool(fake_pool, job.vault, ('file', 'attribute_empty'))
+	seed_monitor(job, {'keep': 'k0'})
+	assert backup(job)
+	with open(os.path.join(job.monitor, 'keep'), 'w', encoding='utf-8') as f:
+		f.write('k1')
+	assert backup(job, OrderedDict([event_entry(job, 'keep', 'modify')]))
+	if record == 'the_daemons_file':
+		the_daemons_file(job, monkeypatch, branches)
+	else:
+		monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+		assert not os.path.lexists(os.path.join(rv.state_dir_path(), rv.POOL_DISKS_FILE_NAME))
+	code, rows, err = command(capsys, 'history', os.path.join(job.monitor, 'keep'), '--rule', job.rule_path)
+	assert (code, err) == (0, '') and 'V1' in rows and 'modified' in rows, (code, rows, err)
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, os.path.join(job.monitor, 'keep'), out, '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	with open(os.path.join(out, 'keep'), encoding='utf-8') as f:
+		assert f.read() == 'k0'
+
+
+def test_a_whole_job_restore_says_when_a_disk_of_its_pool_is_not_read(job, tmp_path, capsys, fake_pool, root_records, monkeypatch):
+	# FAILS: on 0.56.1 the backup waits for good (PoolNotReady: disks <folder 1>, <folder 2> ... are not mounted); and its whole-job restore,
+	# reading the record only on a branch with a mount id, gives the top folder the version folder's own with no line, exit 1. A job vault on a
+	# pool of two marked folders, the monitored root 0750 with times of its own; V0 backed up, its record of the root put on the first disk's
+	# place of V0 (FakePool has no union: the version is in the pool's view alone, and a real pool holds the record on one disk, which a
+	# whole-job restore reads, version_root_record()). Restored whole into a new folder: exit 0, no warning, the top folder as recorded. The
+	# first disk out, the same restore into another folder holds it, the vault may be incomplete (exit 1); then --accept keeps it as it is:
+	# exit 1, the top folder the version folder's own, and one line saying a disk of the pool is not read (version_root_record(): no place
+	# gave a record, none failed, and a listed disk was passed over)
+	write_rule(job)
+	pool, disks, branches = marked_pool(fake_pool, job.vault, ('file', 'attribute_with_a_value'))
+	seed_monitor(job, {'proj/a.txt': 'a'})
+	os.chmod(job.monitor, 0o750)
+	os.utime(job.monitor, ns=(5 * 10 ** 9, 6 * 10 ** 9))
+	assert backup(job)
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+	version = rv.list_versions(job.job_vault)[0]
+	record = os.getxattr(version.path, rv.ROOT_META_XATTR, follow_symlinks=False)
+	recorded = rv.decode_root_meta(record)
+	part = os.path.join(branches[0], os.path.relpath(os.path.realpath(version.path), pool))
+	os.makedirs(part)
+	os.setxattr(part, rv.ROOT_META_XATTR, record)
+	st = os.lstat(version.path)
+	own = (stat.S_IMODE(st.st_mode), st.st_mtime_ns)
+	assert (recorded.mode, recorded.mtime_ns) == (0o750, 6 * 10 ** 9) != own
+	def given(top):
+		st = os.lstat(top)
+		return stat.S_IMODE(st.st_mode), st.st_mtime_ns
+	first = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, first, '--version', '0')
+	assert (code, err) == (0, ''), stdout
+	assert given(os.path.join(first, 'monitor')) == (0o750, 6 * 10 ** 9)
+	fake_pool.drop(disks[0])
+	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own"
+	second = str(tmp_path / 'second')
+	os.mkdir(second)
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, second, '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED and not_mounted(pool, branches[0]) in err and line not in err.splitlines(), (stdout, err)
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, second, '--version', '0', '--accept')
+	assert code == rv.EXIT_COMMAND_FAILED and err.splitlines().count(line) == 1, (stdout, err)
+	assert given(os.path.join(second, 'monitor')) == own
+
+
+def test_an_inner_pool_of_marked_folders_is_judged_alike(job, fake_pool):
+	# FAILS: on 0.56.1 an inner pool (spec §13 of round 0.56, Q72 (a): a pool mounted inside the monitored tree joins the batch's waits and
+	# guard) of folders holds the batch for good: disks <folder 1>, <folder 2> of pool <inner> are not mounted. Here a pool of two marked folders
+	# mounted at <monitored>/inner: the batch's inner pools name it, its wait's look (vault_disk_problem()) and the batch's guard find nothing
+	# wrong, and a whole backup through that guard commits V0 holding what the pool shows; the second disk out, the guard says so
+	inner = os.path.join(job.monitor, 'inner')
+	seed_monitor(job, {'top.txt': 'top'})
+	pool, disks, branches = marked_pool(fake_pool, inner, ('file', 'attribute_with_a_value'))
+	with open(os.path.join(inner, 'a.txt'), 'w', encoding='utf-8') as f:
+		f.write('a')
+	assert rv.batch_inner_pools(rv.read_mount_table(), job.monitor) == [pool]
+	assert rv.vault_disk_problem(pool) is None
+	guard = rv.PoolGuard([job.job_vault, job.monitor, pool], vault=job.job_vault)
+	assert guard.problem() is None
+	assert backup(job, pool_guard=guard)
+	[v0] = committed_versions(job)
+	assert sorted(os.listdir(os.path.join(v0, 'inner'))) == ['a.txt']
+	fake_pool.drop(disks[1])
+	assert guard.problem() == not_mounted(pool, branches[1])
+
+
+def test_a_marked_folder_out_of_the_list_is_still_flushed(job, fake_pool, monkeypatch):
+	# FAILS: 0.56.1 waits for good before any flush: disks <folders a, b, c> ... are not mounted (the pool's first look). A job vault on a pool of
+	# three marked folders a, b and c, each holding the job's folder; b taken out of the list (FakePool.leave(): its disk still mounted, its
+	# folder still marked), the daemon's record knowing it: the folder flush (fsync_vault_folder()) syncs a's and c's job folders, then b's, as
+	# a disk out of the list still mounted at its branch (its look by branch_mount(), as the pool's), then fails with the pool's text for b
+	from tests.test_vault_units import recording_folder_fsyncs
+	pool, _, (a, b, c) = marked_pool(fake_pool, job.vault, ('file', 'attribute_with_a_value', 'attribute_empty'))
+	on = {branch: os.path.join(branch, job.job_name) for branch in (a, b, c)}
+	for folder in on.values():
+		os.makedirs(folder)
+	os.makedirs(job.job_vault)
+	assert rv.pool_problem(job.job_vault) is None
+	fake_pool.leave(job.vault, b)
+	folders = recording_folder_fsyncs(monkeypatch)
+	with pytest.raises(rv.PoolNotReady) as failure:
+		rv.fsync_vault_folder(job.job_vault)
+	assert failure.value.reason == record_text(job.vault, b)
+	assert folders == [on[a], on[c], on[b]]

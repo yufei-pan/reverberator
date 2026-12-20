@@ -533,8 +533,14 @@ class FakePool:
 	device in tmp_path/dev, with its cp_status in f2fs_sysfs, found by its major:minor in sys_dev_block. Every change rewrites the file and wakes the monitor.
 	os.statvfs is stood in for from the start, through monkeypatch (statvfs_reader()): a branch, or a disk mounted below one
 	(add_mount()), that set_read_only() made read-only answers ST_RDONLY in f_flag, for itself and for every path on it.
+	A pool's branches can be folders of disks instead (round 0.56.2, spec section 9): add(..., fstype=None) writes the pool's line alone, over
+	folders of disks add_mount() mounted, and mark() gives a folder mergerfs's branch marker (the file, made for real, or the attribute, which
+	option_reader() answers). statx_mount() answers a path that is no mount root with the unique id of the mount holding it, as statx does.
 	'''
 	ROOT_LINE = '22 1 8:1 / / rw - ext4 /dev/sda1 rw\n'
+	# the root filesystem's major:minor in ROOT_LINE, which add_mount() gives a bind of a root-filesystem folder, and its unique mount id
+	ROOT_DEVICE = '8:1'
+	ROOT_UNIQUE_ID = 1
 	# ckpt_flags as the live f2fs disks show them: CP_CRC_RECOVERY_FLAG (0x40) | CP_COMPACT_SUM_FLAG (0x4)
 	F2FS_WHOLE = 0x44
 	# what a pool's control file answers until set_option() changes it: mergerfs 2.42.0's defaults (both exdev options passthrough, the create
@@ -579,6 +585,10 @@ class FakePool:
 		# os.statvfs was asked of for each call on or below a branch of a pool of this table
 		self.read_only = set()
 		self.statvfs_reads = []
+		# real mount point -> the major:minor add_mount() was given for it, which its line keeps at every mount (0:<its mountinfo id> otherwise)
+		self.devices = {}
+		# real path of a folder -> the value of the attribute user.mergerfs.branch mark() gave it, which option_reader() answers
+		self.marker_attributes = {}
 		monkeypatch.setattr(os, 'statvfs', self.statvfs_reader(os.statvfs))
 		self.write()
 
@@ -597,12 +607,14 @@ class FakePool:
 		return os.path.realpath(self.named(branch))
 
 	def line(self, mount_point:str, fstype:str, source:str, mount_id:int = None) -> tuple:
+		'''A mount's line: its major:minor the one add_mount() was given for mount_point (self.devices), else 0:<its mountinfo id>.'''
 		if mount_id is None:
 			mount_id = self.next_id
 			self.next_id += 1
 		self.next_unique_id += 1
 		self.mounted_as[mount_point] = (fstype, source, mount_id)
-		return mount_point, f'{mount_id} 22 0:{mount_id} / {fstab_escape(mount_point)} rw - {fstype} {source} rw\n', mount_id, self.next_unique_id
+		device = self.devices.get(mount_point, f'0:{mount_id}')
+		return mount_point, f'{mount_id} 22 {device} / {fstab_escape(mount_point)} rw - {fstype} {source} rw\n', mount_id, self.next_unique_id
 
 	def f2fs_source(self, branch:str) -> str:
 		'''A /dev/mapper-like link to a dm-<n> device for a new f2fs branch, whose cp_status says it is whole.'''
@@ -630,10 +642,11 @@ class FakePool:
 		with open(os.path.join(self.f2fs_sysfs, os.path.basename(os.path.realpath(source)), 'stat', 'cp_status'), 'w') as f:
 			f.write(f'{flags:x}\n')
 
-	def add(self, mount_point:str, branches:list, fstype:'str | list' = 'xfs') -> list:
+	def add(self, mount_point:str, branches:list, fstype:'str | list | None' = 'xfs') -> list:
 		'''
 		A pool at mount_point over branches (paths, or bare names made in tmp_path/disks) of fstype xfs or f2fs, or of any type the
-		mount table names (ntfs3, fuseblk), or of a list of types, one for each branch; the branches' real paths.
+		mount table names (ntfs3, fuseblk), or of a list of types, one for each branch; the branches' real paths. fstype None: the pool's
+		line alone, its branches folders (made when missing) of the disks add_mount() mounted, or of none, each held by the mount above it.
 		'''
 		os.makedirs(mount_point, exist_ok=True)
 		pool = os.path.realpath(mount_point)
@@ -641,6 +654,11 @@ class FakePool:
 		for branch in listed:
 			os.makedirs(branch, exist_ok=True)
 		real = [os.path.realpath(b) for b in listed]
+		if fstype is None:
+			self.pools[pool] = listed
+			self.lines.append(self.line(pool, 'fuse.mergerfs', 'pool'))
+			self.write()
+			return real
 		types = [fstype] * len(real) if isinstance(fstype, str) else list(fstype)
 		# one type for each branch: a length check, as zip(strict=True) needs Python 3.10 and pyproject says 3.9
 		if len(types) != len(real):
@@ -651,13 +669,44 @@ class FakePool:
 		self.write()
 		return real
 
-	def add_mount(self, mount_point:str, fstype:str = 'xfs') -> str:
-		'''A plain mount (source /dev/fake, or an f2fs one's as add() makes it) at mount_point, made when missing; its real path.'''
+	def add_mount(self, mount_point:str, fstype:str = 'xfs', device:str = None) -> str:
+		'''
+		A plain mount (source /dev/fake, or an f2fs one's as add() makes it) at mount_point, made when missing; its real path. device: its
+		major:minor in the table, kept at every mount() of it (ROOT_DEVICE for a bind of a root-filesystem folder); 0:<its mountinfo id> by default.
+		'''
 		os.makedirs(mount_point, exist_ok=True)
 		real = os.path.realpath(mount_point)
+		if device is not None:
+			self.devices[real] = device
 		self.lines.append(self.line(real, fstype, self.f2fs_source(real) if fstype == 'f2fs' else '/dev/fake'))
 		self.write()
 		return real
+
+	def mark(self, folder:str, kind:str) -> str:
+		'''
+		folder (a path, or a bare name made in tmp_path/disks) given mergerfs's branch marker on itself, never through a pool (round 0.56.2,
+		spec section 9): kind 'file', the entry .mergerfs.branch made in it for real; 'attribute_with_a_value' or 'attribute_empty', the attribute
+		user.mergerfs.branch with the value b'1' or none, kept in marker_attributes, which option_reader() answers. Its real path.
+		'''
+		real = self.branch_path(folder)
+		if kind == 'file':
+			open(os.path.join(real, '.mergerfs.branch'), 'x').close()
+		elif kind in ('attribute_with_a_value', 'attribute_empty'):
+			self.marker_attributes[real] = b'1' if kind == 'attribute_with_a_value' else b''
+		else:
+			raise ValueError(f'no marker of kind {kind!r}')
+		return real
+
+	def unique_id(self, mount_point:str) -> int:
+		'''The unique mount id statx_mount() gives the topmost mount at mount_point now (the root's for '/').'''
+		real = os.path.realpath(mount_point)
+		on_top = [unique_id for point, _, _, unique_id in self.lines if point == real]
+		return on_top[-1] if on_top else self.ROOT_UNIQUE_ID
+
+	def mountinfo_id(self, mount_point:str) -> bytes:
+		'''The mountinfo id of the topmost mount at mount_point now, as the parsed table holds it (bytes).'''
+		real = os.path.realpath(mount_point)
+		return str([mount_id for point, _, mount_id, _ in self.lines if point == real][-1]).encode()
 
 	def join(self, pool_mount:str, mount_point:str, name:str) -> str:
 		'''A new disk mounted at mount_point joins the pool at pool_mount as a branch, its folder name; the branch's real path.'''
@@ -798,11 +847,14 @@ class FakePool:
 		control file of a pool of this table answers its value (UTF-8 bytes, as mergerfs gives it) or raises its errno, and is
 		recorded in option_reads; one of user.mergerfs.branches answers each branch of the pool's list as listed, with its mode
 		(set_mode(); RW by default), colon-joined as mergerfs 2.42.0 gives it, or ENODATA, counted in mode_reads and not recorded in
-		option_reads; every other call goes to real_getxattr, the function current when it was made.
+		option_reads; one of user.mergerfs.branch on a folder mark() gave that attribute answers its value; every other call goes to real_getxattr,
+		the function current when it was made.
 		'''
 		def getxattr(path, attribute, *args, **kwargs):
 			if isinstance(path, (str, bytes, os.PathLike)) and isinstance(attribute, (str, bytes)):
 				spelled, name = os.fsdecode(path), os.fsdecode(attribute)
+				if name == 'user.mergerfs.branch' and os.path.realpath(spelled) in self.marker_attributes:
+					return self.marker_attributes[os.path.realpath(spelled)]
 				if os.path.basename(spelled) == rv.MERGERFS_CONTROL_FILE and name.startswith(self.OPTION_PREFIX):
 					pool = os.path.realpath(os.path.dirname(spelled))
 					options = {**self.OPTION_DEFAULTS, **self.options.get(pool, {})}
@@ -858,16 +910,24 @@ class FakePool:
 		return run
 
 	def statx_mount(self, path:str) -> tuple:
-		'''(unique mount id, whether path is a mount root) as rv.statx_mount gives them, and its errors.'''
+		'''
+		(unique mount id, whether path is a mount root) as rv.statx_mount gives them, and its errors. A path that is no mount root has the id
+		of the mount holding it, as statx gives it: the topmost mount at the longest mount point of the table above it, the root
+		filesystem's (ROOT_UNIQUE_ID) where none is.
+		'''
 		real = os.path.realpath(path)
 		code = self.failing.get(real)
 		if code is None and not os.path.lexists(real):
 			code = errno.ENOENT
 		if code is not None:
 			raise OSError(code, os.strerror(code), path)
+		if real == '/':
+			return self.ROOT_UNIQUE_ID, True
 		on_top = [unique_id for point, _, _, unique_id in self.lines if point == real]
-		# a path that is no mount root is on the root filesystem
-		return (on_top[-1], True) if on_top else (1, False)
+		if on_top:
+			return on_top[-1], True
+		above = [(len(point), index) for index, (point, _, _, _) in enumerate(self.lines) if real.startswith(point.rstrip('/') + '/')]
+		return (self.lines[max(above)[1]][3] if above else self.ROOT_UNIQUE_ID), False
 
 	def read(self, mount_point:str) -> list:
 		self.reads += 1

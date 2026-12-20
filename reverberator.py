@@ -1261,6 +1261,13 @@ MERGERFS_FSTYPE = b'fuse.mergerfs'
 MERGERFS_CONTROL_FILE = '.mergerfs'
 MERGERFS_BRANCHES_XATTR = 'user.mergerfs.srcmounts'
 MERGERFS_FORGET_XATTR = 'user.mergerfs.cmd.invalidate-all-nodes'
+# [Q118] mergerfs's branch marker: a folder that is a pool's branch, not the bare mount point a disk leaves when it is out, carries the file
+# .mergerfs.branch, or the attribute user.mergerfs.branch whatever its value. mergerfs's docs (branches-mount-timeout): "These files and
+# xattrs are used to help mergerfs know whether or not a directory happens to be a branch or is the underlying directory mount point";
+# mergerfs reads them at its start alone. reverberator reads them on its own account at every look of a pool, on the folder itself, never
+# through the pool, and only on a folder held by a mount off the root filesystem (branch_mount(); round 0.56.2, spec section 9)
+MERGERFS_BRANCH_MARKER_FILE = '.mergerfs.branch'
+MERGERFS_BRANCH_MARKER_XATTR = 'user.mergerfs.branch'
 # how often a PoolGuard's poll() checks the pools while a step writes into a version
 POOL_CHECK_SECONDS = 1.0
 
@@ -1997,8 +2004,9 @@ def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 	fstab points, as VaultUnit.holding() asks it; with none (a manifest opened outside a unit), the daemon's record answering.
 	Off a pool it is fsync_path(job_vault, folder=True), and a unit begun off a pool reads no mount table for it.
 	On a pool the folder is flushed at its place on each branch the look listed with a mount id, then on each disk out of the
-	list (PoolState.left) still mounted at its branch (mount_id_at(): statx's mount id, the mount table read here only where
-	statx gives none), once: one without the folder is passed
+	list (PoolState.left) still mounted at its branch (branch_mount(), as the look judges a listed one: something mounted there, or a
+	folder carrying mergerfs's branch marker [Q118]; statx's mount id, the mount table read here only where statx gives none or for a
+	folder), once: one without the folder is passed
 	over, and the first other OSError is kept, that of a statx of a left disk's mount among them, worded by its own operation (the
 	mount of the branch cannot be read), not as a sync that failed. Then the look's problem (a disk out of the list, not mounted
 	or failed, mounted again since the step began) raises PoolNotReady with its text, a kept error alerted first with the VAULT
@@ -2050,7 +2058,8 @@ def fsync_vault_folder(job_vault:str, committed:bool = False) -> None:
 			flush(branch)
 	for branch in state.left:
 		try:
-			mounted = mount_id_at(table, branch) is not None
+			# [Q118] a folder of a disk still carrying mergerfs's branch marker is still mounted, as the look judges it
+			mounted = branch_mount(table, branch)[1] is not None
 		except OSError as e:
 			# no sync ran on this disk: its mount could not be read, and the line and the error say so. a disk not reached, so a placement
 			# raises the pool's problem too
@@ -5203,8 +5212,10 @@ def mergerfs_mount(mount_table:list, path:str) -> 'str | None':
 
 def mount_id_at(mount_table:list, mount_point:str):
 	'''
-	The mount id of what is mounted at mount_point (a resolved path), None when nothing is: statx's unique id, or
-	without one mountinfo's id of the topmost mount there. Raises OSError when statx fails.
+	The mount id of what is mounted at mount_point (a resolved path), None when nothing is: statx's unique id, read only where statx
+	says mount_point is a mount root, or without one mountinfo's id of the topmost mount there. Raises OSError when statx fails. A
+	pool's own mount and a disk off a pool are judged so; a pool's branches through branch_mount(), which takes a folder carrying
+	mergerfs's branch marker for its disk ([Q118]).
 	'''
 	try:
 		found = statx_mount(mount_point)
@@ -5215,6 +5226,70 @@ def mount_id_at(mount_table:list, mount_point:str):
 	# mountinfo ids are reused, so a disk dropped and mounted again within a step can come back with the same one
 	ids = [fingerprint[0] for point, fingerprint in mount_table if point == mount_point]
 	return ids[-1] if ids else None
+
+# [Q118] a pool's folder branch counts as its disk while it carries mergerfs's branch marker
+def branch_mount(mount_table:list, branch:str) -> tuple:
+	'''
+	(the mount point of its disk, its mount id) for branch (a resolved path), a branch of a mergerfs pool; (None, None) where it is not on a
+	mounted disk. One statx (statx_mount()): a branch that is gone (FileNotFoundError) is not mounted, as mount_id_at() reads it; a mount
+	root (statx's flag; with no statx answer, a row of mount_table at branch) is its own disk, its id statx's unique one, else mountinfo's
+	of the topmost mount there, as mount_id_at() reads it. Any other branch is a folder (round 0.56.2, spec section 9, [Q118] (a)): held by
+	the mount on the root filesystem's device (its major:minor, mount_fingerprint()'s, equal to the table's row at /, so a bind of a
+	root-filesystem folder counts as the root filesystem), or by none in the table, it is not mounted, never taken by a marker: a disk's
+	bare mount point is most often such a folder. Held by another mount, it is on that mount's disk where it carries mergerfs's branch
+	marker, read on the folder itself, never through the pool: the entry MERGERFS_BRANCH_MARKER_FILE in it (one lstat, any kind), else
+	the attribute MERGERFS_BRANCH_MARKER_XATTR on it, whatever its value; a branch that is no folder (ENOTDIR), or whose attribute read
+	answers ENOENT, ENOTDIR, ENODATA or ENOTSUP, has none. Its id is statx's unique id of the mount holding it, else mountinfo's id of that
+	mount (a kernel before 6.8), so a disk mounted again under a step is seen as a disk at a mount point is. Nothing is kept: every look
+	reads the marker again, a boot's first included, and the daemon and the commands judge alike. Raises OSError as statx or a marker read
+	fails otherwise, which pool_state() words as a disk that cannot be read. Costs, past the statx, for a folder: two passes of the mount
+	table (the mount holding it, the root's row); on a mount off the root filesystem one lstat, a getxattr where no file is, and with a
+	marker part of a pass for the point of the mount holding it.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     folder = os.path.realpath(folder)
+		...     media = os.path.join(folder, 'media')
+		...     os.mkdir(media)
+		...     root = ('/', (b'1', b'8:1', b'/', b'/dev/sda1', b'ext4'))
+		...     disk = (folder, (b'2', b'0:30', b'/', b'/dev/sdb1', b'xfs'))
+		...     unmarked = branch_mount([root, disk], media)
+		...     open(os.path.join(media, MERGERFS_BRANCH_MARKER_FILE), 'x').close()
+		...     marked = branch_mount([root, disk], media)[0] == folder
+		...     on_the_root_filesystem = branch_mount([root], media)
+		...     gone = branch_mount([root, disk], os.path.join(media, 'gone'))
+		...     unmarked, marked, on_the_root_filesystem, gone
+		((None, None), True, (None, None), (None, None))
+	'''
+	try:
+		found = statx_mount(branch)
+	except FileNotFoundError:
+		return None, None
+	if found is not None:
+		if found[1]:
+			return branch, found[0]
+	else:
+		ids = [fingerprint[0] for point, fingerprint in mount_table if point == branch]
+		if ids:
+			return branch, ids[-1]
+	fingerprint = mount_fingerprint(mount_table, branch)
+	root = mount_fingerprint(mount_table, '/')
+	if fingerprint is None or (root is not None and fingerprint[1:2] == root[1:2]):
+		return None, None
+	try:
+		os.lstat(os.path.join(branch, MERGERFS_BRANCH_MARKER_FILE))
+	except NotADirectoryError:
+		return None, None
+	except FileNotFoundError:
+		try:
+			os.getxattr(branch, MERGERFS_BRANCH_MARKER_XATTR, follow_symlinks=False)
+		except OSError as e:
+			# ENOTSUP is EOPNOTSUPP on Linux: a filesystem with no extended attributes
+			if e.errno in (errno.ENOENT, errno.ENOTDIR, errno.ENODATA, errno.ENOTSUP):
+				return None, None
+			raise
+	disk = next(point for point, mount in mount_table if mount == fingerprint)
+	return disk, fingerprint[0] if found is None else found[0]
 
 def f2fs_failed(mount_table:list, mount_point:str) -> bool:
 	'''
@@ -5442,7 +5517,8 @@ def start_pool_record() -> None:
 		record.keep_in(STATUS_BOARD, boot)
 	POOL_BRANCHES = record
 
-# pool: the mergerfs mount point; ids: (branch realpath, mount id or None while it is missing) in branch order;
+# pool: the mergerfs mount point; ids: (branch realpath, mount id or None while it is missing) in branch order, a folder branch's id
+# that of the mount holding it while it carries mergerfs's branch marker (branch_mount(), [Q118]);
 # problem: what is wrong with the pool, or None; pool_id: the pool's own mount id; recorded: whether this look asked the record
 # (POOL_BRANCHES, or the one the look was given), and fed it unless it is read-only (a pool_id and a record, the branch list
 # read); left: the branches this mount listed that the list lacks, resolved and sorted (PoolBranches.look()'s answer), () where
@@ -5455,10 +5531,14 @@ PoolState = namedtuple('PoolState', ['pool', 'ids', 'problem', 'pool_id', 'recor
 def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'PoolBranches' = None, vault:bool = False) -> 'PoolState | None':
 	'''
 	The state of the mergerfs pool holding path: its branches' mount ids, and what is wrong (pool_problem()'s texts).
-	None when path is on no mergerfs mount; no branch list is read then. A branch is missing when nothing is mounted at
-	its resolved path, when its statx fails, as for a shut-down XFS that is still mounted, or when it is an f2fs whose
-	checkpoint reports an error. A disk fstab names under a branch, at or above path's place on it, that is not mounted is
-	a missing disk of the pool too (unmounted_fstab_point()), its text saying fstab names it. fstab, the points a look
+	None when path is on no mergerfs mount; no branch list is read then. A branch is on a mounted disk where something is mounted
+	at its resolved path, or where it is a folder, held by a mount off the root filesystem's device, that carries mergerfs's branch
+	marker (round 0.56.2, spec section 9, [Q118]: branch_mount(), which reads the marker at every look; its id the mount holding it).
+	A branch is missing when it is on no mounted disk (an unmarked folder, a folder of the root filesystem, marked or not, and a
+	bare mount point among them), when its statx or its marker's read fails, as for a shut-down XFS that is still mounted, or when
+	its disk is an f2fs whose checkpoint reports an error (asked of the disk's mount point, the text naming the branch). A disk fstab
+	names under a branch, at or above path's place on it, that is not mounted is a missing disk of the pool too
+	(unmounted_fstab_point()), its text saying fstab names it. fstab, the points a look
 	read (fstab_mount_points()), is what that rule takes; with none, fstab is read here, on a pool only, after the branch list,
 	and a read that fails is a problem of the pool (fstab_unreadable()), as such a disk cannot be told. A branch list that
 	cannot be read returns first, with that problem alone: fstab is not read then, so its failure is not told with it, and
@@ -5525,10 +5605,12 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 	for branch in branches:
 		branch = os.path.realpath(branch)
 		try:
-			mount_id = mount_id_at(mount_table, branch)
+			# [Q118] a branch is its disk where something is mounted at it, or a folder carrying mergerfs's branch marker on a mount off the root
+			# filesystem: its disk is the mount holding it, whose f2fs check names the branch as the pool lists it
+			disk, mount_id = branch_mount(mount_table, branch)
 			if mount_id is None:
 				unmounted.append(branch)
-			elif f2fs_failed(mount_table, branch):
+			elif f2fs_failed(mount_table, disk):
 				failed.append(f'disk {branch} of pool {pool} has failed: its f2fs checkpoint reports an error')
 				mount_id = None
 			elif vault:
@@ -17049,14 +17131,17 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 	The record of the monitored root (load_root_meta()) that folder, a version folder, holds, for a whole-job restore of it
 	(restore_folder_meta()): read by its name, never looked for in the folder's listing, which ntfs-3g leaves trusted.* names out of.
 	Off a mergerfs pool from folder itself. On one from folder's place on each disk the pool lists whose disk is mounted (pool_places(),
-	in the pool's order; a disk with no mount id is a bare folder of the disk above, where a batch's hidden writes can sit), the first
+	in the pool's order; a disk with no mount id is a bare folder of the disk above, where a batch's hidden writes can sit; a folder
+	branch carrying mergerfs's branch marker has the id of the mount holding it, pool_state(), [Q118]), the first
 	record that reads and decodes winning: the pool shows one disk's part, which can hold none where another disk's holds it (an older
 	version's ext4 part after the held-name way out, as run in the test VM). Where the pool's disks are not known, from folder through
 	the pool, the only source then. A read that finds nothing (ENOENT, ENOTDIR, ENODATA: no record there, or a reader that is not root, as
 	Linux answers for trusted.*; ENOTSUP, EINVAL: a filesystem without extended attributes) is passed over; so is a record that cannot be
 	decoded or read otherwise, the first of those, in the pool's order, told to warn(why) (warn None: told to none) only where no place
-	gives a record. None where none does. Costs one pool_state() (off a pool, a read of the mount table alone) and one getxattr, on a
-	pool one per mounted disk at most, once per whole-job restore.
+	gives a record. Where no place gives one, none failed and a listed disk was passed over (no mount id: not mounted, failed, or a
+	folder with no marker), warn is told that a disk of the pool is not read, as it may hold the only record (round 0.56.2, spec section
+	9, [Q118]): one line a restore either way. None where no place gives a record. Costs one pool_state() (off a pool, a read of the mount
+	table alone) and one getxattr, on a pool one per mounted disk at most, once per whole-job restore.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -17080,8 +17165,13 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 		except ValueError as e:
 			if first is None:
 				first = e
-	if first is not None and warn is not None:
+	if warn is None:
+		return None
+	if first is not None:
 		warn(f"its version folder's record of the monitored root cannot be read: {first}; it gets the version folder's own")
+	# [Q118] a listed disk passed over (no mount id: not mounted, failed, or a folder with no marker) may hold the only record
+	elif pool is not None and any(mount_id is None for _, mount_id in pool.ids):
+		warn("a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own")
 	return None
 
 # the jobs whose last record_root_meta() did not keep all: (monitored path, the job's vault folder) -> 'failed' or 'trimmed' (the
