@@ -126,8 +126,9 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   (mergerfs's own trace shows the order the requests were read, not the order they were handled). The `unref_node_if_unused()` call in `unlock_path()` is new in 2.42.0 (2.33.5, 2.36.0, 2.40.2
   and 2.41.1 lack it); the `delete_node` abort may reach older releases too (their `delete_node` not read). An rmdir, unlink
   or rename through the pool unhashes the name at once, so what the daemon removes from staging behind the pool first leaves
-  through the pool, renamed there to a name used once, which nothing names again (`once_only_name()`, a whole uuid:
-  `empty_staging()` for each leftover, `prune_version()` for the version it prunes). The scan's repairs of a cut hand-over's
+  through the pool, renamed there to a name used once, which nothing names again (`once_only_name()`, a whole uuid, the
+  prune's with `-` and the version's folder name after it from round 0.56.2, still a name used once: `empty_staging()` for
+  each leftover, `prune_version()` for the version it prunes). The scan's repairs of a cut hand-over's
   tree and skeleton rename on each disk, behind the pool, and none then renames through the pool onto a name they vacated:
   from round 0.56 the skeleton a cut hand-over left in staging is renamed in on each disk where the new version stands with no change list (`finish_skeleton_rename()`; a skeleton beside a
   version that has its list is stale, and stays in staging for `empty_staging()` to remove), as

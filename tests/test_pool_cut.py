@@ -67,8 +67,9 @@ SCRATCH_BYTES = 2 << 30
 CONTROL_TEMPLATES = 12
 # the shapes this session built a template of
 BUILT = set()
-# the one path an rm behind the pool may name, below the job vault's place on a disk: a name in staging used once (rv.once_only_name())
-ONCE_ONLY = re.compile(re.escape(rv.STAGING_NAME) + '/[0-9a-f]{32}')
+# the one path an rm behind the pool may name, below the job vault's place on a disk: a name in staging used once (rv.once_only_name()), a
+# whole uuid, which a prune's carries '-' and its version folder's name after (round 0.56.2, spec section 4: V<n>-- and the timestamp)
+ONCE_ONLY = re.compile(re.escape(rv.STAGING_NAME) + '/[0-9a-f]{32}(-V[0-9]+--[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}_[+-][0-9]{4})?')
 # the file a run's retry makes in the run's work folder where its scan logged the placement's WARNING of a change list (one_run(); a placement
 # that then failed counts too), which run_all() records
 PLACED_MARK = 'placed'

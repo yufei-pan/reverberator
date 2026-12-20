@@ -3007,8 +3007,10 @@ def test_a_folder_move_that_leaves_a_part_fails_and_is_redone(job, fake_pool, mo
 def test_a_prune_rename_that_leaves_a_part_keeps_the_list(job, fake_pool, monkeypatch):
 	# FAILS: the base looks at nothing after the prune's rename, so it removes what reached staging, then V0's change list, leaving part of
 	# V0 under its name with no list. On the pool, three versions; the prune of V0 renames its folder into staging, and the stand-in leaves
-	# part of it under V0's name. The look finds it: a JobFailure before any removal, V0's change list kept. The next scan removes what
-	# reached staging and finds V0 again as the oldest version; the next prune removes it, and every version left reads right
+	# part of it under V0's name. The look finds it: a JobFailure before any removal, V0's change list kept. From round 0.56.2 (spec section
+	# 4) the next scan finishes that prune, the name it staged V0's moved part under holding V0's folder name: V0 gone with its list, staging
+	# empty, and every version left reads right (0.56.1's scan removed what reached staging and found V0 again as the oldest version, short,
+	# until the next prune removed it)
 	previous, expected = _folder_on_a_pool(job, fake_pool)
 	for number, rel in ((1, 'top.txt'), (2, 'd/a.txt')):
 		put_text(job.monitor, rel, f'{rel} {number}')
@@ -3027,9 +3029,8 @@ def test_a_prune_rename_that_leaves_a_part_keeps_the_list(job, fake_pool, monkey
 		'the next prune removes it again')
 	assert os.path.isdir(v0.path) and lists_of(job) == listed and list(info) == [0, 1, 2]
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
-	assert list(info) == [0, 1, 2] and os.listdir(rv.staging_path(job.job_vault)) == []
-	rv.prune_tree_version(info, job.job_name)
-	assert list(info) == [1, 2] and not os.path.lexists(v0.path) and len(lists_of(job)) == 2
+	assert list(info) == [1, 2] and os.listdir(rv.staging_path(job.job_vault)) == []
+	assert not os.path.lexists(v0.path) and len(lists_of(job)) == 2
 	del expected[0]
 	assert vault_wrong(job, expected) == []
 

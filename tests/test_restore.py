@@ -1536,10 +1536,11 @@ def test_a_restore_of_a_path_no_version_shows_checks_before_never_backed_up(job,
 
 
 def test_a_prunes_leftover_and_a_stale_skeleton_in_staging_give_no_warning(job, tmp_path, capsys, monkeypatch):
-	# pin: the plan's Review Focus 4. In staging, what a prune cut after its rename leaves (a once-only name, 32 hex characters, holding a
-	# version's tree), a stale skel-V1 beside the committed V2, and a link at its top whose text is no forward form: history and a restore exit
-	# 0 with no warning, and nothing below staging's top is listed (a counter of os.listdir and os.scandir, wrapping the functions current at
-	# its setup, reached by the commands' own listings), as on 0.56, which reads no staging there
+	# pin: in staging, a bare once-only name (32 hex characters) holding a version's tree, what a prune of an older release (0.56.1's form)
+	# cut after its rename leaves (from round 0.56.2 a prune's name carries '-' and the folder name of the version it holds, the plan's Review
+	# Focus 5, so this one names no version), a stale skel-V1 beside the committed V2, and a link at its top whose text is no forward form:
+	# history and a restore exit 0 with no warning, and nothing below staging's top is listed (a counter of os.listdir and os.scandir, wrapping
+	# the functions current at its setup, reached by the commands' own listings), as on 0.56, which reads no staging there
 	cut_shape(job)
 	with open(os.path.join(job.monitor, 'a.txt'), 'w', encoding='utf-8') as f:
 		f.write('a2')
