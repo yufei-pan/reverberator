@@ -2,7 +2,8 @@
 pytest plugin: around every do_backup() in the suite on a design R vault, each version committed before the batch reads the
 same after it, whatever the batch did and however it ended. Reading is the oracle's (tests/vault_oracle.py), whose reading imports
 nothing of the daemon but two definitions (its row oracle, rows_match_vault(), uses the daemon's name rules, and its reading of extended
-attributes the kernel's namespaces, rv.XATTR_NAMESPACES).
+attributes the kernel's namespaces, rv.XATTR_NAMESPACES, where the code under test has it: 0.56.1's has not, and every name is read there,
+vault_oracle.namespaced()).
 
 Only file metadata under Only Sync Attributes may differ, as spec section 2.4 has an attribute change reach every version
 sharing the file. A link that led nowhere before may be gone after: the version read as holding nothing there both ways. A
@@ -14,7 +15,7 @@ inode limit prunes first). A tree of more than MAX_ENTRIES is not read either, a
 traces, so a memory test measures the daemon alone. REVERB_VIEW_GROUND_TRUTH=0 turns the plugin off.
 
 An entry that an NTFS disk holds before or after the batch (a pool with one in its list, or a vault on one) is compared as that disk stores it:
-a time to 100 ns, ntfs-3g's mode and owner (vault_oracle.ntfs_judged(), by the disk's type in the mount table; ntfs3's own attributes are in no view). The
+a time to 100 ns, ntfs-3g's mode and owner (vault_oracle.ntfs_judged(), by the disk's type in the mount table; ntfs3's own attributes are in no view where the code under test filters names: vault_oracle.namespaced()). The
 pool shows an entry's part on the first disk of its list that has it, so a folder can read as the NTFS disk's part after a batch and as the
 other disk's before. An entry on any other disk is compared whole. A blind spot of that: an entry a batch moves between an ntfs-3g part
 and a non-NTFS part of one pool is judged as ntfs-3g stores it in both reads, so a change of its owner, group or mode, or of its time under

@@ -5534,8 +5534,9 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 	None when path is on no mergerfs mount; no branch list is read then. A branch is on a mounted disk where something is mounted
 	at its resolved path, or where it is a folder, held by a mount off the root filesystem's device, that carries mergerfs's branch
 	marker (round 0.56.2, spec section 9, [Q118]: branch_mount(), which reads the marker at every look; its id the mount holding it).
-	A branch is missing when it is on no mounted disk (an unmarked folder, a folder of the root filesystem, marked or not, and a
-	bare mount point among them), when its statx or its marker's read fails, as for a shut-down XFS that is still mounted, or when
+	A branch is missing when it is on no mounted disk (an unmarked folder, a folder of the root filesystem, marked or not; a disk's bare
+	mount point is most often one of these, and one that sits on another mounted disk and carries the marker is taken for that disk,
+	spec section 9, Q119), when its statx or its marker's read fails, as for a shut-down XFS that is still mounted, or when
 	its disk is an f2fs whose checkpoint reports an error (asked of the disk's mount point, the text naming the branch). A disk fstab
 	names under a branch, at or above path's place on it, that is not mounted is a missing disk of the pool too
 	(unmounted_fstab_point()), its text saying fstab names it. fstab, the points a look
@@ -5556,7 +5557,8 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 	read-only: by its mode RO, or by os.statvfs() (ST_RDONLY) of the branch's root, which mergerfs's policies ask before they pass over a
 	branch (statvfs of branch.path in its source, not run), or of the place, which a disk fstab mounts nested under the branch there answers
 	for itself and refuses its part's rename with EROFS. One that is and holds part is a problem and in read_only, named by the disk that is read-only:
-	the branch, or, where only the place's statvfs says so, the disk nested there (disk_name()), with its own remount; its text is the daemon's,
+	the branch, or, where only the place's statvfs says so, the disk nested there (disk_name()), with its own remount (a folder branch, spec section 9, is named by its folder and
+remounted at its disk's mount point, which a remount takes where a folder is refused: read_only_way_out()); its text is the daemon's,
 	with its wait, or for a command's record (read-only: vault_pool_warning()) what was seen and what a read shows, as left_text() gives
 	the command's voice. An error of the lstat or a statvfs is the disk's cannot-be-read problem, its mount id None, as a
 	failed statx is. [Q75] A mergerfs that gives no modes (ENODATA): a disk read-only by its mode alone is not seen, and a record that is
@@ -5636,8 +5638,10 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 						failed.append(f'disk {shut} of pool {pool} is read-only and holds part of {path} (a backup it split shows the previous '
 							"version short until the daemon's next scan finishes it, once the disk is writable)")
 					else:
-						failed.append(f'disk {shut} of pool {pool} is read-only and holds part of {path}: waiting for it to be writable '
-							f'({read_only_way_out(shut, shut == branch)})')
+						# a folder branch (spec section 9) is named by its folder, as every line of it is, and remounted at its disk's mount
+						# point: a remount of a folder is refused (EINVAL, not a mount root). Its mode in the list is the folder's
+						way_out = read_only_way_out(disk, True, branch) if shut == branch and disk != branch else read_only_way_out(shut, shut == branch)
+						failed.append(f'disk {shut} of pool {pool} is read-only and holds part of {path}: waiting for it to be writable ({way_out})')
 		except OSError as e:
 			failed.append(f'disk {branch} of pool {pool} cannot be read: {e.strerror or e}')
 			mount_id = None
@@ -5886,22 +5890,27 @@ def kept_paths_reason(pool:str, policy:'str | None', setting:'str | None') -> st
 		way_out += "; or a create policy that keeps no path, pfrd, the default since mergerfs 2.41.0"
 	return f'ignorepponrename is not true on pool {pool}, whose create policy {kept}: waiting for it ({way_out})'
 
-def read_only_way_out(disk:str, branch:bool) -> str:
+def read_only_way_out(disk:str, branch:bool, folder:str = None) -> str:
 	'''
 	The ways to make disk, a disk of a mergerfs pool that is read-only and holds part of what a step changes, writable, as pool_state()'s
 	reason gives them, which the job vault's wait waits on and a restore in place prints before it moves aside anything but a regular file (pool_splits_move_aside()):
 	the remount, and an NTFS disk that Windows left hibernated, which Linux mounts read-only, needs its hibernation ended. branch: disk is a branch of the
 	pool's list (a branch's mode in the list may be what makes it read-only: set back to RW; or the disk taken out of the list, the pool
-	mounted again), and not a disk nested below one, which the pool's list does not name.
+	mounted again), and not a disk nested below one, which the pool's list does not name. folder: the branch is a folder of disk, not its
+	mount point (round 0.56.2, spec section 9: a folder carrying mergerfs's branch marker): the remount asks the disk's mount point, which the
+	kernel accepts where a folder's is refused (EINVAL: not a mount root), and the mode in the list is the folder's.
 
 	Examples:
 		>>> print(read_only_way_out('/mnt/a', True))
 		mount -o remount,rw /mnt/a, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again
+		>>> print(read_only_way_out('/mnt/a', True, '/mnt/a/media'))
+		mount -o remount,rw /mnt/a, or the mode of /mnt/a/media set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again
 		>>> print(read_only_way_out('/mnt/a/inner', False))
 		mount -o remount,rw /mnt/a/inner; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation
 	'''
 	if branch:
-		return (f'mount -o remount,rw {disk}, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is '
+		mode = 'its mode' if folder is None else f'the mode of {folder}'
+		return (f'mount -o remount,rw {disk}, or {mode} set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is '
 			"mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again")
 	return f'mount -o remount,rw {disk}; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation'
 
@@ -17131,15 +17140,16 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 	The record of the monitored root (load_root_meta()) that folder, a version folder, holds, for a whole-job restore of it
 	(restore_folder_meta()): read by its name, never looked for in the folder's listing, which ntfs-3g leaves trusted.* names out of.
 	Off a mergerfs pool from folder itself. On one from folder's place on each disk the pool lists whose disk is mounted (pool_places(),
-	in the pool's order; a disk with no mount id is a bare folder of the disk above, where a batch's hidden writes can sit; a folder
+	in the pool's order; a disk with no mount id is passed over: not mounted (a bare folder of the disk above, where a batch's hidden writes
+	can sit), failed (an f2fs checkpoint that reports an error) or unreadable (its statx or its marker's read fails); a folder
 	branch carrying mergerfs's branch marker has the id of the mount holding it, pool_state(), [Q118]), the first
 	record that reads and decodes winning: the pool shows one disk's part, which can hold none where another disk's holds it (an older
 	version's ext4 part after the held-name way out, as run in the test VM). Where the pool's disks are not known, from folder through
 	the pool, the only source then. A read that finds nothing (ENOENT, ENOTDIR, ENODATA: no record there, or a reader that is not root, as
 	Linux answers for trusted.*; ENOTSUP, EINVAL: a filesystem without extended attributes) is passed over; so is a record that cannot be
 	decoded or read otherwise, the first of those, in the pool's order, told to warn(why) (warn None: told to none) only where no place
-	gives a record. Where no place gives one, none failed and a listed disk was passed over (no mount id: not mounted, failed, or a
-	folder with no marker), warn is told that a disk of the pool is not read, as it may hold the only record (round 0.56.2, spec section
+	gives a record. Where no place gives one, none failed and a listed disk was passed over (no mount id: not mounted, a folder with no
+	marker included, failed, or unreadable), warn is told that a disk of the pool is not read, as it may hold the only record (round 0.56.2, spec section
 	9, [Q118]): one line a restore either way. None where no place gives a record. Costs one pool_state() (off a pool, a read of the mount
 	table alone) and one getxattr, on a pool one per mounted disk at most, once per whole-job restore.
 
@@ -17169,7 +17179,7 @@ def version_root_record(folder:str, warn) -> 'RootMeta | None':
 		return None
 	if first is not None:
 		warn(f"its version folder's record of the monitored root cannot be read: {first}; it gets the version folder's own")
-	# [Q118] a listed disk passed over (no mount id: not mounted, failed, or a folder with no marker) may hold the only record
+	# [Q118] a listed disk passed over (no mount id: not mounted, a folder with no marker included, failed, or unreadable) may hold the only record
 	elif pool is not None and any(mount_id is None for _, mount_id in pool.ids):
 		warn("a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own")
 	return None
@@ -21586,7 +21596,9 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 	trusted.reverberator.* names; source's own when it holds no record. The record is read by its name, not looked for in
 	source's listing, which ntfs-3g leaves it out of, and on a mergerfs pool from source's place on each mounted disk, the first
 	that decodes (version_root_record()); one that cannot be read or decoded, where no place gives one, is told to warn(why),
-	once, before that fallback; a record holds the names of the kernel's namespaces alone once read (decode_root_meta(): a record 0.56.1
+	once, before that fallback, and so is a listed disk of the pool that was not read (not mounted, failed or unreadable), where no place
+	gives one and none failed: it may hold the only record, and the version folder's own is what the top folder gets (round 0.56.2,
+	spec section 9); a record holds the names of the kernel's namespaces alone once read (decode_root_meta(): a record 0.56.1
 	wrote of a root on ntfs3 holds ntfs3's own names and reads back with none of them), so that is what the top folder gets from it. Any other
 	folder of a restore is a monitored folder's own and gets all its names, a copy of a vault inside the monitored tree
 	included. All of it is done on dest as
@@ -23234,7 +23246,7 @@ def pool_splits_move_aside(target:str, link:bool = False) -> 'str | None':
 	first build printed once the name still showed after the move; its third fix round and Task 13's leftovers). A symlink is asked by its
 	folder's path: the look resolves the path it is given, which would follow the link, and a disk holding the link holds its folder (a
 	read-only disk's reason then names that folder). So a read-only disk that holds the folder but not the link, or a link on one disk under
-	a policy that acts on one disk, is refused where the move would be whole (the text is true and its way out works: the setfattr, run on
+	a policy that acts on one disk, is refused where the move would be whole (the reason is true and its way out works: the setfattr, run on
 	0.56.1's code in the test VM for a folder, and the remount, reasoned; deferred,
 	docs/limitations.md, "restore --in-place of a symlink on a pool asks about its folder").
 	First a mount at target's own place on a disk of the pool (pool_places(), against the mount table: a disk mounted there, a bind or a

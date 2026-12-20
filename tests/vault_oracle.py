@@ -4,8 +4,9 @@ own. Its reading imports nothing from reverberator, so a wrong rule there cannot
 reads them: the row oracle, rows_match_vault(), uses the daemon's name rules, and xattrs_of() and root_record_view() keep an extended
 attribute only where its name starts with one of the kernel's namespaces (rv.XATTR_NAMESPACES, round 0.56.2, spec §7: one definition, as
 a name without one is a driver's own, ntfs3's $LXUID, $LXGID, $LXMOD and $LXDEV, which the daemon neither compares, records nor removes),
-read as the code under test defines it (namespaced()): 0.56.1's code, which a VM test of this round runs first, has none and copies every
-name, so every name is kept there, and such a test fails at the behaviour it names, not at a name 0.56.1 lacks.
+read as the code under test defines it (namespaced()): 0.56.1's code, which a VM test of this round runs first, has none and compares,
+records and removes every name (what it copies is unfiltered at the head too), so every name is kept there, and such a test fails at the
+behaviour it names, not at a name 0.56.1 lacks.
 
 A version is read through the daemon link of design R, by its exact text and nothing looser: the forward link
 ('../'*(depth) + next version's folder name + '/' + its own path). Any other link is a user's link and is read as a link,
@@ -49,8 +50,8 @@ KEPT_NAMES = {'current_version', '.reverberator_manifest.sqlite', '.reverberator
 # option, keeps no mode and no owner, and shows every entry with the mount's own (taken from the disk's root, exact as the mount's umask gives
 # files and folders alike: no test sets fmask or dmask apart). An entry that one of these disks holds is judged as that
 # (ntfs_judged()); an entry any other disk holds is judged whole, as before. ntfs3 lists extended attributes of its own ($LXUID, $LXGID, $LXMOD
-# and $LXDEV: its records of an entry's owner, group, mode and device number, V-LX), which no view holds: xattrs_of() reads none without a
-# kernel namespace, on any disk
+# and $LXDEV: its records of an entry's owner, group, mode and device number, V-LX), which no view holds where the code under test filters
+# names: xattrs_of() reads none without a kernel namespace (namespaced(); on 0.56.1's code every name is read), on any disk
 NTFS_TYPES = ('ntfs3', 'fuseblk')
 # an NTFS disk that holds entries: its path (the mount of a vault on it, or a pool's branch), its filesystem type, and, for ntfs-3g, the (mode, uid,
 # gid) it shows for every entry, as its own root does
@@ -183,7 +184,7 @@ def namespaced(name: str) -> bool:
 	'''
 	Whether the daemon under test keeps an extended attribute of this name: one starting with one of the kernel's namespaces
 	(rv.XATTR_NAMESPACES, the daemon's one definition, round 0.56.2); every name where the code under test has no such definition, as
-	0.56.1's (e4b2801), which this round's VM tests run first, copies every name.
+	0.56.1's (e4b2801), which this round's VM tests run first, compares, records and removes every name.
 	'''
 	import reverberator as rv
 	namespaces = getattr(rv, 'XATTR_NAMESPACES', None)
@@ -231,22 +232,64 @@ def entry_view(path: str) -> EntryView:
 	return EntryView(kind, data, mode, st.st_uid, st.st_gid, st.st_mtime_ns, xattrs_of(path))
 
 
+def carries_branch_marker(folder: str) -> bool:
+	'''
+	Whether folder (a real path) carries mergerfs's branch marker, read on the folder itself, never through the pool: an entry named
+	.mergerfs.branch in it, of any kind (one lstat), or else the attribute user.mergerfs.branch on it, whatever its value (not followed). An
+	error of the reads, ENOENT, ENOTDIR, ENODATA and ENOTSUP among them, reads as no marker (the daemon words any other as a disk it cannot
+	read, which no expected view equals either: a view with no record).
+
+	Examples:
+		>>> carries_branch_marker('/not/a/folder')
+		False
+	'''
+	try:
+		os.lstat(os.path.join(folder, '.mergerfs.branch'))
+		return True
+	except FileNotFoundError:
+		pass
+	except OSError:
+		return False
+	try:
+		os.getxattr(folder, 'user.mergerfs.branch', follow_symlinks=False)
+		return True
+	except OSError:
+		return False
+
+
 def mounted_branches(branches: list, table: list) -> list:
 	'''
-	The branches, in their order, whose real path is a mount point of table (mounts()' form): a branch that is not one is a bare folder
-	of the disk above, where a batch's hidden writes can sit, and the daemon's restore does not read it (version_root_record()).
+	The branches, in their order, that are on a mounted disk, as the daemon reads a pool's list (round 0.56.2, spec section 9): one whose real
+	path is a mount point of table (mounts()' form), or a folder that carries mergerfs's branch marker (carries_branch_marker()) and is on
+	another device than the root filesystem (os.stat() of it against that of /: a folder of the root filesystem, or below a bind of one,
+	has the root's st_dev, so it is no disk, marked or not, as the daemon's major:minor rule reads it). A branch that is neither is a bare
+	folder of the disk above, where a batch's hidden writes can sit, and the daemon's restore does not read it (version_root_record()).
 	The daemon judges alike wherever every mounted branch has a statx mount id (kernel 6.8 or newer): it takes a disk of the pool's list for
 	mounted where statx gives its real path a unique mount id and the mount root flag (pool_state()'s ids, mount_id_at(), statx_mount()),
 	which a path has where the mount table lists a mount that is not hidden under a later one; before 6.8 it reads mountinfo's ids at that
-	path. This judges by the mount points of its table alone, with no ids. The two differ where the daemon passes over a mounted disk of its
-	own accord: one whose statx fails, or an f2fs disk whose checkpoint reports an error (reasoned, not run).
+	path. This judges by the mount points of its table and by st_dev, with no ids. The two may still differ where the daemon passes over a
+	mounted disk of its own accord (one whose statx fails, or an f2fs disk whose checkpoint reports an error: reasoned, not run), and where
+	st_dev, which this reads, is not mountinfo's major:minor, which the daemon reads (reasoned alike, not run).
 
 	Examples:
 		>>> mounted_branches(['/', '/not/a/mount', '/proc'], [('/', 'ext4'), ('/proc', 'proc')])
 		['/', '/proc']
 	'''
 	points = {point for point, _ in table}
-	return [branch for branch in branches if os.path.realpath(branch) in points]
+	root_device = os.stat('/').st_dev
+	found = []
+	for branch in branches:
+		real = os.path.realpath(branch)
+		if real in points:
+			found.append(branch)
+			continue
+		try:
+			off_the_root_filesystem = os.stat(real).st_dev != root_device
+		except OSError:
+			continue
+		if off_the_root_filesystem and carries_branch_marker(real):
+			found.append(branch)
+	return found
 
 
 def record_places(version_path: str) -> list:
@@ -455,8 +498,9 @@ def ntfs_judged(view: EntryView, disk: NtfsDisk, held: bool) -> EntryView:
 	'''
 	view for a compare of an entry that the NTFS disk holds, as that disk stores it. Its time is cut to 100 ns, which is all the disk keeps. Then,
 	of a view of what the entry should be (not held), the mode and owner an ntfs-3g disk shows for every entry (its root's, disk.shown; a link's
-	mode stays None). A kind, a content hash, a link's text and every attribute are compared as they are: ntfs3's own attributes are in no view,
-	as xattrs_of() reads none without a kernel namespace, and the mode and owner it stores in them are lstat's, compared as stored.
+	mode stays None). A kind, a content hash, a link's text and every attribute are compared as they are: ntfs3's own attributes are in no view
+	where the code under test filters names (xattrs_of() reads none without a kernel namespace: namespaced()), and the mode and owner it
+	stores in them are lstat's, compared as stored.
 	The root record and a link that leads nowhere are not an NTFS disk's to store, and stay as they are.
 
 	Examples:
@@ -532,7 +576,7 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	What is wrong with job_vault, as lines; empty means exact.
 
 	An entry that an NTFS disk holds (a vault on an NTFS mount, or a pool that has one in its list: ntfs_holder()) is compared as that disk
-	stores it (ntfs_judged(): a time to 100 ns, ntfs-3g's fixed mode and owner; ntfs3's own attributes are in no view, xattrs_of()), and the version folder's mode and owner
+	stores it (ntfs_judged(): a time to 100 ns, ntfs-3g's fixed mode and owner; ntfs3's own attributes are in no view where the code under test filters names, namespaced()), and the version folder's mode and owner
 	against what the disk shows or, where the job vault's part the pool shows is such a disk's, against its part on a disk of another kind;
 	an entry on any other disk is compared whole. unfinished_tree: a version folder with no list, one number after the newest listed
 	version, is the cut batch's tree that a stopped attempt left for the next attempt's roll-forward (unfinished_tree_of()): not counted as a

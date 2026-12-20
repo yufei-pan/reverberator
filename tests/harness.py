@@ -585,7 +585,8 @@ class FakePool:
 		# os.statvfs was asked of for each call on or below a branch of a pool of this table
 		self.read_only = set()
 		self.statvfs_reads = []
-		# real mount point -> the major:minor add_mount() was given for it, which its line keeps at every mount (0:<its mountinfo id> otherwise)
+		# real mount point -> the major:minor add_mount() was given for it, or f2fs_source() chose for an f2fs disk (0:<its mountinfo id> at its
+		# first mount), which its line keeps at every mount; any other disk gets 0:<its mountinfo id> at each mount
 		self.devices = {}
 		# real path of a folder -> the value of the attribute user.mergerfs.branch mark() gave it, which option_reader() answers
 		self.marker_attributes = {}
@@ -607,7 +608,7 @@ class FakePool:
 		return os.path.realpath(self.named(branch))
 
 	def line(self, mount_point:str, fstype:str, source:str, mount_id:int = None) -> tuple:
-		'''A mount's line: its major:minor the one add_mount() was given for mount_point (self.devices), else 0:<its mountinfo id>.'''
+		'''A mount's line: its major:minor the one add_mount() was given for mount_point, or an f2fs disk's (f2fs_source()), kept in self.devices, else 0:<its mountinfo id>.'''
 		if mount_id is None:
 			mount_id = self.next_id
 			self.next_id += 1
@@ -617,14 +618,20 @@ class FakePool:
 		return mount_point, f'{mount_id} 22 {device} / {fstab_escape(mount_point)} rw - {fstype} {source} rw\n', mount_id, self.next_unique_id
 
 	def f2fs_source(self, branch:str) -> str:
-		'''A /dev/mapper-like link to a dm-<n> device for a new f2fs branch, whose cp_status says it is whole.'''
+		'''
+		A /dev/mapper-like link to a dm-<n> device for a new f2fs branch, whose cp_status says it is whole. The sysfs block link is keyed by the
+		major:minor the table shows for the branch, which add_mount() was given (self.devices) or is 0:<its mountinfo id>, and is kept in self.devices
+		so a mount() of the disk shows it again, as the kernel keeps a disk's major:minor across a remount.
+		'''
 		device = f'dm-{self.next_id}'
+		real = os.path.realpath(branch)
+		major_minor = self.devices.setdefault(real, f'0:{self.next_id}')
 		os.makedirs(os.path.join(self.tmp_path, 'dev', 'mapper'), exist_ok=True)
 		source = os.path.join(self.tmp_path, 'dev', 'mapper', os.path.basename(branch))
 		os.symlink(os.path.join('..', device), source)
 		os.makedirs(os.path.join(self.f2fs_sysfs, device, 'stat'))
 		self.set_f2fs_flags(source, self.F2FS_WHOLE)
-		self.add_block_device(f'0:{self.next_id}', device)
+		self.add_block_device(major_minor, device)
 		return source
 
 	def add_block_device(self, major_minor:str, device:str):
@@ -697,11 +704,17 @@ class FakePool:
 			raise ValueError(f'no marker of kind {kind!r}')
 		return real
 
-	def unique_id(self, mount_point:str) -> int:
-		'''The unique mount id statx_mount() gives the topmost mount at mount_point now (the root's for '/').'''
-		real = os.path.realpath(mount_point)
+	def unique_id(self, path:str) -> int:
+		'''
+		The unique mount id statx_mount() gives path now (without its errors): of the topmost mount at path, or, for a path that is no mount point
+		(a folder), of the mount holding it, the root filesystem's (ROOT_UNIQUE_ID) where none does ('/' included).
+		'''
+		real = os.path.realpath(path)
 		on_top = [unique_id for point, _, _, unique_id in self.lines if point == real]
-		return on_top[-1] if on_top else self.ROOT_UNIQUE_ID
+		if on_top:
+			return on_top[-1]
+		above = [(len(point), index) for index, (point, _, _, _) in enumerate(self.lines) if real.startswith(point.rstrip('/') + '/')]
+		return self.lines[max(above)[1]][3] if above else self.ROOT_UNIQUE_ID
 
 	def mountinfo_id(self, mount_point:str) -> bytes:
 		'''The mountinfo id of the topmost mount at mount_point now, as the parsed table holds it (bytes).'''
@@ -923,11 +936,7 @@ class FakePool:
 			raise OSError(code, os.strerror(code), path)
 		if real == '/':
 			return self.ROOT_UNIQUE_ID, True
-		on_top = [unique_id for point, _, _, unique_id in self.lines if point == real]
-		if on_top:
-			return on_top[-1], True
-		above = [(len(point), index) for index, (point, _, _, _) in enumerate(self.lines) if real.startswith(point.rstrip('/') + '/')]
-		return (self.lines[max(above)[1]][3] if above else self.ROOT_UNIQUE_ID), False
+		return self.unique_id(real), any(point == real for point, _, _, _ in self.lines)
 
 	def read(self, mount_point:str) -> list:
 		self.reads += 1

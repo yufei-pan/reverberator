@@ -13,6 +13,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -3237,11 +3238,23 @@ def folders_not_mounted(pool, *branches):
 def waited(job, reason):
 	'''
 	A backup of job (run_backup(), do_backup() as the daemon calls it) refused with PoolNotReady, its reason reason: its guard's first look,
-	at the layout check, before any version is written (the daemon's wait for the vault, on the same look, holds the batch before that).
+	at the layout check, before any version is written (the daemon's wait for the vault, on the same look, holds the batch before that). That
+	holds for a vault with no layout yet (V-A4's first backup): the layout check asks the guard of a vault whose database records no 'r' alone,
+	so once V0 is made a backup called without the daemon's wait, with a disk out, can fail at the database's open instead (waits()).
 	'''
 	with pytest.raises(rv.PoolNotReady) as refused:
 		run_backup(job)
 	assert refused.value.reason == reason
+
+
+def waits(job, reason):
+	'''
+	The daemon's wait for job's vault names reason (vault_disk_problem(), the look the backuper makes before do_backup(), which holds the batch
+	there): asked through that door once V0 is made, as do_backup() called without the wait while a disk is out is not certain to reach a guard.
+	The layout check asks none for a vault whose database records 'r', and VaultManifest._open() creates the journal through the pool, where the
+	create policy (pfrd) may pick the disk that is out: a JobFailure at the database's open in place of PoolNotReady, by that draw.
+	'''
+	assert rv.vault_disk_problem(job.job_vault, vault=True) == reason
 
 
 @pytest.mark.privileged
@@ -3251,10 +3264,12 @@ def test_a_vault_on_a_real_pool_of_marked_folders_backs_up_and_waits_for_a_disk_
 	# mounted (its first assertion, unmarked, holds there too). V-A4: the job vault on a real pool over the folder media of two f2fs disks.
 	# Unmarked, the vault's wait (vault_disk_problem(), the job vault's look) names both folders and a backup is refused with it. Marked (the
 	# file on a's folder, the attribute on b's): V0 backed up; history and a restore of a.txt exit 0 with nothing on stderr. a unmounted between
-	# batches: the next waits, naming a's folder; a folder media made in a's bare mount point, with no marker, still waits (a file written
-	# through the pool meanwhile is printed where it landed, pool-P2's finding, then removed with that folder); a mounted again: V1 backed up.
-	# A batch whose guard was taken before a was unmounted and mounted again fails once, the disk mounted again during this step, and the next
-	# commits
+	# batches: the daemon's wait for the vault (waits(): vault_disk_problem(), asked through its own door, as a backup called without the wait
+	# is not certain to reach a guard where the vault database sits on b: waited()'s and waits()'s docstrings) names a's folder; a folder media
+	# made in a's bare mount point, with no marker, still waits (mergerfs writes into a plain folder that stands where a branch's disk was, so a
+	# file written through the pool meanwhile may land there, hidden once the disk is back: the test prints where it landed, as the probe found
+	# it, then removes the file, and the folder after it); a mounted again: V1 backed up. A batch whose guard was taken before a was unmounted
+	# and mounted again fails once, the disk mounted again during this step, and the next commits
 	os.makedirs(SCRATCH, exist_ok=True)
 	root = tempfile.mkdtemp(prefix='folder-pool-', dir=SCRATCH)
 	try:
@@ -3273,10 +3288,10 @@ def test_a_vault_on_a_real_pool_of_marked_folders_backs_up_and_waits_for_a_disk_
 			assert (restored[0], restored[2]) == (0, ''), restored
 			first = pool.disks[0]
 			subprocess.run(['umount', first.mount_point], check=True)
-			waited(job, folders_not_mounted(pool.pool, a))
+			waits(job, folders_not_mounted(pool.pool, a))
 			os.mkdir(a)
 			try:
-				waited(job, folders_not_mounted(pool.pool, a))
+				waits(job, folders_not_mounted(pool.pool, a))
 				put_text(job.vault, 'through-the-pool.txt', 'x')
 				print('V-A4: a file written through the pool with a out landed in', [place for place in (a, b) if os.path.lexists(os.path.join(place, 'through-the-pool.txt'))])
 				os.remove(os.path.join(job.vault, 'through-the-pool.txt'))
@@ -3353,8 +3368,8 @@ def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record
 	# FAILS: on 0.56.1 at the backup's wait (PoolNotReady: disks <a>/media, <b>/media of pool <pool> are not mounted); its whole-job restore has
 	# no wait of its own: it reads the record only on a branch with a mount id, so it gives the top folder the version folder's own, exit 1 (the
 	# pool's warning). V-A7: the monitored root 0750 with times of its own, V0 backed up to the marked pool; where the record (trusted.*, root's)
-	# sits on both disks' places of V0, b's is removed by hand, so a alone holds it, and V0 is given a part on b if it has none, so the pool
-	# shows V0 with a out. Restored whole into a new folder: exit 0, nothing on stderr, the top folder as recorded. a unmounted (its folder
+	# sits on both disks' places of V0, b's is removed by hand, so a alone holds it, and V0 is given a part and its change list on b if it has
+	# none, so the pool shows V0 with a out. Restored whole into a new folder: exit 0, nothing on stderr, the top folder as recorded. a unmounted (its folder
 	# then gone from the bare mount point: not mounted): the same restore into another folder is held (exit 1, the pool's warning), and --accept
 	# keeps it: exit 1, the top folder the version folder's own as the pool shows it (b's part), and one line saying a disk of the pool is not read
 	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own"
@@ -3386,6 +3401,12 @@ def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record
 			os.makedirs(places[1], exist_ok=True)
 			if held[1] is not None:
 				os.removexattr(places[1], rv.ROOT_META_XATTR)
+			# V0's change list on b too: the create policy (pfrd) put it on one of the two disks, and with it on a alone the pool shows no list for
+			# V0 once a is out, so the restore says "never backed up" (exit 2) where this test expects the held one (exit 1)
+			[kept] = rv.list_versions(job.job_vault)
+			listed = [os.path.join(branch, os.path.relpath(os.path.realpath(kept.change_list), pool.pool)) for branch in (a, b)]
+			if not os.path.lexists(listed[1]):
+				shutil.copy2(listed[0], listed[1])
 			def given(top):
 				st = os.lstat(top)
 				return stat.S_IMODE(st.st_mode), st.st_mtime_ns
@@ -3420,7 +3441,8 @@ def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record
 def test_an_inner_pool_of_real_marked_folders_waits_for_a_disk_out_of_its_list_and_goes_on_its_two_ways(capsys):
 	# FAILS: on 0.56.1 at its wait: the inner pool of marked folders is never whole there (disks <a>/media, <b>/media of pool <inner> are not
 	# mounted). V-A8, Q72 (a) on folders: the pool mounted at <monitored>/inner over the marked folders, a.txt on a's and x.txt on b's (written on
-	# the disks themselves). Whole: the batch's inner pools name it, V0 holds both. b's folder taken out of the list through the control file:
+	# the disks themselves). Whole: the batch's inner pools name it, V0 holds both, and the marker file of a's folder, which the pool shows at its
+	# root, a file of the monitored tree that a backup holds as any file (V-A2's batch half; the pool's attribute marker is no entry). b's folder taken out of the list through the control file:
 	# the inner pool's look (vault_disk_problem(), as the batch's wait for it reads it) names the pool and b's folder, and a backup is refused
 	# with it (a batch's guard holding the inner pool, as the backuper builds it). b listed again: whole, and a whole comparison records no
 	# delete (x.txt in the newest version). b out again, then the pool mounted again without it: the wait ends (a new mount, whose list is its
@@ -3450,7 +3472,7 @@ def test_an_inner_pool_of_real_marked_folders_waits_for_a_disk_out_of_its_list_a
 			assert rv.vault_disk_problem(pool.pool) is None
 			assert rv.batch_inner_pools(rv.read_mount_table(), job.monitor) == [pool.pool]
 			committed, [v0] = batch(job)
-			assert committed and sorted(os.listdir(os.path.join(v0, 'inner'))) == ['a.txt', 'x.txt']
+			assert committed and sorted(os.listdir(os.path.join(v0, 'inner'))) == [MARKER_FILE, 'a.txt', 'x.txt']
 			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
 			assert rv.read_pool_branches(inner) == [a]
 			assert rv.vault_disk_problem(pool.pool) == record_text(inner, b)
@@ -3469,7 +3491,7 @@ def test_an_inner_pool_of_real_marked_folders_waits_for_a_disk_out_of_its_list_a
 			assert rv.read_pool_branches(inner) == [a]
 			assert rv.vault_disk_problem(pool.pool) is None
 			committed, versions = batch(job)
-			assert committed and sorted(os.listdir(os.path.join(versions[-1], 'inner'))) == ['a.txt']
+			assert committed and sorted(os.listdir(os.path.join(versions[-1], 'inner'))) == [MARKER_FILE, 'a.txt']
 			write_rule(job)
 			capsys.readouterr()
 			code = rv.run_command(['history', os.path.join(inner, 'x.txt'), '--rule', job.rule_path])

@@ -5737,6 +5737,45 @@ def test_the_oracle_reads_no_name_without_a_namespace(tmp_path, monkeypatch):
 	assert root_record_view(str(version)).xattrs == (('user.a', b'1'),)
 
 
+@pytest.mark.parametrize('marker', ['file', 'attribute'])
+def test_the_oracle_takes_a_marked_folder_off_the_root_filesystem_for_its_disk(tmp_path, monkeypatch, marker):
+	# FAILS: on the base, 6c49e2c, mounted_branches() counts a mount point of its table alone, so on a pool of marked folders record_places()
+	# and root_record_view() read "no record: no mounted disk of the pool" where the daemon reads the record (the VM tests V-A4, V-A7, V-A8 of
+	# spec section 9 read a version's record through them). The oracle's own rule, as the daemon's: a branch is mounted where it is a mount
+	# point of the table, or a folder carrying the marker (the file .mergerfs.branch, or the attribute user.mergerfs.branch, any value) on a
+	# device other than the root filesystem's (os.stat() stood in for, asserted reached, to give two of the folders a device of their own
+	# and one the root's: a bind of a root-filesystem folder). A branch gone, and an unmarked folder off the root filesystem, are not mounted
+	from tests.vault_oracle import mounted_branches
+	marked, unmarked, on_the_root, mount_point, gone = (str(tmp_path / name) for name in ('marked', 'unmarked', 'on-the-root', 'disk', 'gone'))
+	for folder in (marked, unmarked, on_the_root, mount_point):
+		os.mkdir(folder)
+	attributed = {os.path.realpath(folder) for folder in (marked, on_the_root)} if marker == 'attribute' else set()
+	if marker == 'file':
+		for folder in (marked, on_the_root):
+			write(os.path.join(folder, '.mergerfs.branch'), '')
+	real_stat, real_getxattr, asked = os.stat, os.getxattr, []
+	root_device = real_stat('/').st_dev
+	devices = {os.path.realpath(marked): root_device + 1, os.path.realpath(unmarked): root_device + 1, os.path.realpath(on_the_root): root_device}
+	def stat_of(path, *args, **kwargs):
+		found = real_stat(path, *args, **kwargs)
+		if isinstance(path, (str, bytes, os.PathLike)) and os.path.realpath(os.fsdecode(path)) in devices:
+			asked.append(path)
+			values = list(found)
+			values[2] = devices[os.path.realpath(os.fsdecode(path))]
+			return os.stat_result(values)
+		return found
+	def getxattr_of(path, name, *args, **kwargs):
+		if os.fsdecode(name) == 'user.mergerfs.branch' and os.path.realpath(os.fsdecode(path)) in attributed:
+			asked.append(path)
+			return b''
+		return real_getxattr(path, name, *args, **kwargs)
+	monkeypatch.setattr(os, 'stat', stat_of)
+	monkeypatch.setattr(os, 'getxattr', getxattr_of)
+	table = [('/', 'ext4'), (os.path.realpath(mount_point), 'xfs')]
+	assert mounted_branches([marked, unmarked, on_the_root, mount_point, gone], table) == [marked, mount_point]
+	assert asked
+
+
 # ---- round 0.56.1, spec section 6 [Q99 (a), chief's decision of 2026-12-15]: off a pool, TreeWriter.exchange_in() asks the batch's name rule
 # (its vault_names, the batch's VaultNames) before its first act, of the name the rename writes (the last name of the path), so a held name the
 # vault's rules now refuse stops the attempt with the plain line and that folder not renamed, where 0.56's refused rename and refused undo left

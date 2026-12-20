@@ -941,7 +941,7 @@ def test_a_failing_table_read_is_pool_not_ready(job, fake_pool, monkeypatch):
 
 def marked_pool(fake_pool, at, kinds, fstype='xfs', folder='media'):
 	'''
-	A pool mounted at at over the folder named folder of each of len(kinds) disks of fstype that add_mount() mounts at <tmp_path>/mnt/disk<n>,
+	A pool mounted at the path at, over the folder named folder of each of len(kinds) disks of fstype that add_mount() mounts at <tmp_path>/mnt/disk<n>,
 	the folders its branches (not the disks' mount points), each given mergerfs's branch marker of its kind (FakePool.mark(): 'file',
 	'attribute_with_a_value', 'attribute_empty'; None leaves it unmarked). (the pool's real path, [the disks' mount points], [the branches]).
 	'''
@@ -1167,7 +1167,7 @@ def test_a_whole_job_restore_says_when_a_disk_of_its_pool_is_not_read(job, tmp_p
 	assert given(os.path.join(second, 'monitor')) == own
 
 
-def test_an_inner_pool_of_marked_folders_is_judged_alike(job, fake_pool):
+def test_an_inner_pool_of_marked_folders_is_judged_alike(job, fake_pool, root_records):
 	# FAILS: on 0.56.1 an inner pool (spec §13 of round 0.56, Q72 (a): a pool mounted inside the monitored tree joins the batch's waits and
 	# guard) of folders holds the batch for good: disks <folder 1>, <folder 2> of pool <inner> are not mounted. Here a pool of two marked folders
 	# mounted at <monitored>/inner: the batch's inner pools name it, its wait's look (vault_disk_problem()) and the batch's guard find nothing
@@ -1206,3 +1206,59 @@ def test_a_marked_folder_out_of_the_list_is_still_flushed(job, fake_pool, monkey
 		rv.fsync_vault_folder(job.job_vault)
 	assert failure.value.reason == record_text(job.vault, b)
 	assert folders == [on[a], on[c], on[b]]
+
+
+# ---- round 0.56.2, spec section 9, Task 15's fix round 1: a read-only disk under a marked folder is named by its folder in the wait's reason,
+# its remount by its mount point (a folder is no mount root: mount -o remount,rw <folder> answers EINVAL), and the stand-in pool answers a
+# folder as statx does
+
+@pytest.mark.parametrize('how', ['mount', 'mode'])
+def test_a_read_only_disk_under_a_marked_folder_is_remounted_at_its_mount_point(tmp_path, fake_pool, how):
+	# FAILS: 6c49e2c's reason names the folder in the remount too (mount -o remount,rw <a>/media, which the kernel refuses with EINVAL: not a
+	# mount root) where its disk's mount point is what a remount takes, and its mode clause says "its mode" of the folder; 0.56.1 waits at the
+	# pool's not mounted text. A pool over the marked folder media of two disks, the job's folder on both: disk a read-only, by its mount
+	# (ST_RDONLY of its mount point, which holds the folder) or by the folder's mode RO in the pool's list. Both give the reason that names the
+	# folder and its way out: the remount of a's mount point, or the folder's mode set back to RW. The restore in place prints the same reason in
+	# its frame (pool_splits_move_aside()). A mount-root branch's reason is unchanged (the pins of tests/test_pool_pause.py,
+	# _read_only_reason(), and of tests/test_restore_pool.py, read_only_refusal())
+	from tests.test_restore_pool import refusal
+	pool, disks, branches = marked_pool(fake_pool, str(tmp_path / 'pool'), ('file', 'attribute_empty'))
+	path = os.path.join(pool, 'job')
+	for branch in branches:
+		os.makedirs(os.path.join(branch, 'job'))
+	if how == 'mount':
+		fake_pool.set_read_only(disks[0])
+	else:
+		fake_pool.set_mode(pool, branches[0], 'RO')
+	state = rv.pool_state(path, vault=True)
+	way_out = (f'mount -o remount,rw {disks[0]}, or the mode of {branches[0]} set back to RW in user.mergerfs.branches; an NTFS disk that '
+		"Windows left hibernated is mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again")
+	reason = f'disk {branches[0]} of pool {pool} is read-only and holds part of {path}: waiting for it to be writable ({way_out})'
+	assert state.problem == reason and state.read_only == (branches[0],)
+	assert rv.pool_splits_move_aside(path) + '\n' == refusal(path, pool, reason)
+	# the stand-ins were reached: the branch's statvfs, or the branch list's modes
+	assert branches[0] in fake_pool.statvfs_reads if how == 'mount' else fake_pool.mode_reads
+
+
+def test_the_stand_in_pool_gives_a_folder_the_unique_id_of_the_mount_holding_it(tmp_path, fake_pool):
+	# FAILS: 6c49e2c's FakePool.unique_id() answers the root filesystem's id (ROOT_UNIQUE_ID) for any path that is no mount point, where
+	# statx_mount() answers a folder with the id of the mount holding it. A marked folder of each of two disks: unique_id() gives it its disk's
+	# id, as statx_mount() does
+	_, disks, branches = marked_pool(fake_pool, str(tmp_path / 'pool'), ('file', 'attribute_empty'))
+	assert fake_pool.unique_id(disks[0]) != fake_pool.unique_id(disks[1])
+	for branch, disk in zip(branches, disks):
+		assert fake_pool.unique_id(branch) == fake_pool.unique_id(disk) == fake_pool.statx_mount(branch)[0] != fake_pool.ROOT_UNIQUE_ID
+
+
+@pytest.mark.parametrize('device', [None, '259:7'], ids=['its_own_device', 'a_given_device'])
+def test_the_stand_in_pool_finds_an_f2fs_disks_sysfs_link_by_the_device_its_table_shows(tmp_path, fake_pool, device):
+	# FAILS: [a_given_device] 6c49e2c keys the sysfs block link by 0:<id> while the table shows the device add_mount() was given, so
+	# f2fs_failed() finds no link and raises ENODEV; [its_own_device] and [a_given_device] after mount(), which gave the disk's new line a new 0:<id>
+	# where the kernel keeps a disk's major:minor across a remount. An f2fs disk, whole, then failed (fail_disk()), then mounted again: the
+	# checkpoint is read at every look
+	disk = fake_pool.add_mount(str(tmp_path / 'mnt' / 'disk'), 'f2fs', device=device)
+	assert rv.f2fs_failed(rv.read_mount_table(), disk) is False
+	fake_pool.fail_disk(disk)
+	assert rv.f2fs_failed(rv.read_mount_table(), disk) is True
+	fake_pool.mount(disk)
+	assert rv.f2fs_failed(rv.read_mount_table(), disk) is True

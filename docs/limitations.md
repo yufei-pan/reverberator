@@ -2901,7 +2901,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   command's pool warning names it (`vault_pool_warning()`, which reads that record): the move goes on after it, a folder's version is
   then held private (the vault may be incomplete) and the restore exits 1, as README line 138 says, and a single entry other than a
   folder is placed and exits 1; elsewhere (the job vault off that pool, a kernel before 6.8, or a disk the record never held) no line
-  is printed, the restore writes the version and exits 0.
+  about that disk is printed, and the restore writes the version and exits 0, unless the vault's own pool has another problem, which
+  still warns and exits 1 (`vault_pool_warning()`: a disk of it missing, failed or read-only holding part of the vault, or an fstab,
+  branch modes, branch list, record or mount table that cannot be read).
 - **Why:** passing the command's read-only copy of the record into the look is more than plumbing: that copy gives a read-only
   disk's reason in the command's voice, which speaks of a backup a split leaves short, wrong in a restore's refusal; a record file
   the restoring user cannot read is already a problem of the pool where the job vault is on it (`vault_pool_warning()` loads the
@@ -2919,7 +2921,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (pfrd) a link sits on one disk, so two states are refused where the move would be whole: a read-only disk that holds the folder but
   not the link (`disk <b> of pool <pool> is read-only and holds part of <folder>: waiting for it to be writable (...)`, the wait's
   words with the folder named), and a link on one disk under a policy that acts on one disk (the action policies' text). Nothing was
-  moved, exit 1; the text is true and its way out works (the setfattr, run on 0.56.1's code in the test VM for a folder; the remount,
+  moved, exit 1; the reason is true and its way out works (the setfattr, run on 0.56.1's code in the test VM for a folder; the remount,
   reasoned), after which the same restore goes on. Both
   states are rare: a member disk read-only, or an action policy other than all or epall (reasoned from the code, and the stand-in
   pool's tests, not run on a real pool).
