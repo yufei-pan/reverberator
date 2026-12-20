@@ -2731,25 +2731,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   of its own; planned for the round after 0.56.1.
 - **Revisit when:** the round after 0.56.1 starts, or such a link is met.
 
-### A prune cut after its rename leaves the oldest version short, with no warning, until the next attempt prunes it
-
-- **Kind:** deferred.
-- **What the operator sees:** on a vault on a mergerfs pool, a prune that a disk turning read-only, or a disk leaving the pool's
-  list, cuts after its rename of the oldest version into the staging folder (the rename reached one disk alone, and the look after
-  it failed the attempt) leaves that version reading short: the part the rename moved sits in staging under a once-only name, the
-  rest under the version's own, until the next attempt, after the retry delay (60 s after a first failure, doubling to 1 h), prunes the version again and
-  its scan removes that leftover. `history` and `restore` read it short meanwhile with no warning, where from round 0.56.1 they
-  warn of a hand-over, a record or a commit cut part way until the daemon's next scan finishes it (README, mergerfs pools; the
-  entry this one replaces, "A disk read-only by its mode cuts a backup that history and restore read as short until the next
-  scan", is closed by that warning). The version is one past Keep N Versions or the size limit, which the prune was removing.
-- **Why:** history and restore tell a cut by the scan's own records, and the prune's staged name (`once_only_name()`, a uuid)
-  says nothing of the version it holds, so no rule can tell it from any other leftover without reading below staging's top. The
-  planned fix: the prune's staged name carries the version's number (`<uuid>-V<k>`), and the commands warn, by a fourth rule,
-  while such a name sits in staging and V<k> shows (no daemon cost; 0.56's scan removes such a name like any leftover), with a
-  `[before_the_prunes_rename]` case of the test VM's read-only disk test. Not in round 0.56.1, which keeps its warning to the states
-  of the entry it closed, for a version already past its keep.
-- **Revisit when:** the round after 0.56.1 starts, or a restore from a version being pruned is found short.
-
 ### The pool check judges each disk by the mount at its root
 
 - **Kind:** deferred.

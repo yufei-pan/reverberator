@@ -10,11 +10,11 @@ import pytest
 import TSVZ
 import reverberator as rv
 from tests.crash_batches import backup_events
-from tests.harness import a_mode_other_than, reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version
+from tests.harness import a_mode_other_than, reads_the_file_before, recording_renames, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version
 from tests import version_view_ground_truth as view_truth
 from tests.test_long_paths import deep_folder, rel_of, spelled_longer
-from tests.test_r_scan import (cut_in_its_lists_write, cut_once_its_list_has_its_name, cut_third_batch, empty_manifest,  # noqa: F401 (root_records: a fixture)
-	root_records, v4_cut_beside_v3_removed)
+from tests.test_r_scan import (a_prune_cut_after_its_rename, cut_in_its_lists_write, cut_once_its_list_has_its_name, cut_third_batch, empty_manifest,  # noqa: F401 (root_records: a fixture)
+	folder_of, held_history_lock, list_of, root_records, three_versions, v4_cut_beside_v3_removed)
 
 pytestmark = pytest.mark.unit
 
@@ -1764,7 +1764,8 @@ def reads_counted(monkeypatch):
 	[(what, the path it read, whether cut_backup_problems() read it)] of every os.listdir(), os.scandir() and sqlite3.connect() from here on, in
 	order, what being 'listdir', 'scandir' or 'connect': the stand-ins wrap the functions current here. 0.56, which has no such function,
 	reads nothing in it. Round 0.56.1's check reads the job vault's listing first and, where no version folder stands with no change list,
-	nothing else: checked() gives what it read.
+	nothing else; from round 0.56.2 (spec section 4, the fifth rule) it lists staging's top right after it, there too, for a prune cut after
+	its rename, and nothing more (no_folder_with_no_list_reads()): checked() gives what it read.
 	'''
 	reads = []
 	def inside_the_check():
@@ -1790,6 +1791,14 @@ def checked(reads):
 	return [(what, path) for what, path, inside in reads if inside]
 
 
+def no_folder_with_no_list_reads(job):
+	'''
+	What the check reads where no version folder stands with no change list, as checked() gives it: the job vault's listing, then, from
+	round 0.56.2 (spec section 4, the fifth rule), staging's (counted whether it answers or not); 0.56.1 read the job vault's alone.
+	'''
+	return [('listdir', os.path.abspath(job.job_vault)), ('listdir', os.path.abspath(rv.staging_path(job.job_vault)))]
+
+
 BESIDE = '_beside_an_unrelated_version_folder_with_no_change_list'
 
 
@@ -1801,8 +1810,9 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 	# before its tree's rename: skel-V1 in staging, V1 whole, no V2 (the probe's pin). [stale_skeleton_beside_committed] skel-V1 beside the
 	# committed V2, V1 whole. [swapped_out_link_folder_held] after a whole hand-over, the record of d into V1 cut after exchange_in()'s second
 	# rename: V1 holds the folder d, and the forward link it swapped out is in staging. [staging_absent] and [staging_empty]: no version folder
-	# stands with no change list, so the check lists the job vault once and reads nothing else (a counter of os.listdir, os.scandir and
-	# sqlite3.connect, by whether cut_backup_problems() read it, which 0.56 lacks: none there). [after_the_scan] a hand-over cut past its tree's rename, then get_vault_info(), which renames the skeleton in.
+	# stands with no change list, so the check lists the job vault once and, from round 0.56.2 (spec section 4, the fifth rule), staging's top
+	# once, gone or empty, and reads nothing else (no_folder_with_no_list_reads(); a counter of os.listdir, os.scandir and sqlite3.connect, by
+	# whether cut_backup_problems() read it, which 0.56 lacks: none there; 0.56.1 read the job vault's listing alone). [after_the_scan] a hand-over cut past its tree's rename, then get_vault_info(), which renames the skeleton in.
 	# [named_version_folder_and_list_gone] the database names V2, whose folder and list were removed: the scan's refusal (T-B), no read short
 	# for a cut, rule (3) silent. The three that need no such folder are also run beside an unrelated one (an empty folder numbered two above the
 	# newest kept version, so it is neither a hand-over's next version nor the version the database names), which lets the check go on to staging and
@@ -1853,9 +1863,9 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/{rel}')
 	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V')
 	if reads is not None:
-		# the stand-ins were reached (the command's own reads), and the check read the job vault's listing, once, and nothing else: no staging
-		# listing, no database
-		assert reads and checked(reads) == [('listdir', os.path.abspath(job.job_vault))]
+		# the stand-ins were reached (the command's own reads), and the check read the job vault's listing, once, then staging's top, once
+		# (the fifth rule's), and nothing else: no database
+		assert reads and checked(reads) == no_folder_with_no_list_reads(job)
 
 
 @pytest.mark.parametrize('lock', ['held', 'taken_between_the_asks'])
@@ -1898,13 +1908,17 @@ def test_history_while_a_batch_holds_the_backup_lock_does_not_warn(job, tmp_path
 
 @needs_unreadable
 @pytest.mark.parametrize('beside', ['a_version_folder_with_no_change_list', 'none'])
-def test_staging_and_a_database_that_cannot_be_read_warn_only_beside_a_version_folder_with_no_change_list(job, tmp_path, capsys, monkeypatch, beside):
+def test_staging_that_cannot_be_read_warns_whatever_stands_and_a_database_only_beside_a_version_folder_with_no_change_list(job, tmp_path, capsys, monkeypatch, beside):
 	# [a_version_folder_with_no_change_list] FAILS: 0.56 exits 0, as it reads no staging folder where the database records layout 'r' (without
 	# it, vault_reading() reads staging and refuses, exit 1). Staging chmod 000 by its owner: the warning says it cannot be read, so a backup
 	# cut part way cannot be told, exit 1, the history still shown. Then staging readable, and the database a file that is no database, the
 	# layout then read as R by staging: the database's read for rule (3) fails, its own line, exit 1, the history shown. [none] the same two
-	# states with no version folder standing with no change list: no cut can stand, so nothing is said, exit 0, as 0.56, and the check
-	# reads the job vault's listing and nothing else (no staging listing, no database: a count of the reads, reads_counted())
+	# states with no version folder standing with no change list. Until round 0.56.2 (0.56.1, and 585bce5, Task 7's parent) nothing was said
+	# in either, exit 0, the check reading the job vault's listing alone, as the test's old name (..._warn_only_beside_a_version_folder_with_no_
+	# change_list) had it. From round 0.56.2 (spec section 4) staging is listed whatever stands, for the fifth rule, so one that cannot be read
+	# warns as beside such a folder, exit 1 (a check that could not look says so); the database that is no database, no cut it tells able to
+	# stand, is not read, exit 0; in each the check reads the job vault's listing and staging's, nothing else (no database: a count of the
+	# reads, reads_counted(), no_folder_with_no_list_reads())
 	cut_shape(job)
 	if beside != 'none':
 		a_version_folder_with_no_change_list(job)
@@ -1918,18 +1932,17 @@ def test_staging_and_a_database_that_cannot_be_read_warn_only_beside_a_version_f
 	finally:
 		os.chmod(staging, mode)
 	assert out.split('\n')[1].startswith('V1 ')
+	assert code == rv.EXIT_COMMAND_FAILED
+	assert err == cut_warning(job, f'{staging} cannot be read: Permission denied, so a backup cut part way cannot be told')
 	if beside == 'none':
-		assert (code, err) == (0, '') and checked(reads) == [('listdir', os.path.abspath(job.job_vault))]
-	else:
-		assert code == rv.EXIT_COMMAND_FAILED
-		assert err == cut_warning(job, f'{staging} cannot be read: Permission denied, so a backup cut part way cannot be told')
+		assert checked(reads) == no_folder_with_no_list_reads(job)
 	reads.clear()
 	with open(database, 'wb') as f:
 		f.write(b'this is no database\n' * 64)
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
 	assert out.split('\n')[1].startswith('V1 ')
 	if beside == 'none':
-		assert (code, err) == (0, '') and checked(reads) == [('listdir', os.path.abspath(job.job_vault))]
+		assert (code, err) == (0, '') and checked(reads) == no_folder_with_no_list_reads(job)
 	else:
 		assert code == rv.EXIT_COMMAND_FAILED
 		assert err == cut_warning(job, f'{database} cannot be read: file is not a database, so a backup cut after its commit cannot be told')
@@ -1960,7 +1973,8 @@ def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_trace
 	# errors (a value that does not decode: "Could not decode to UTF-8 column ...") with no such attribute: history ends in an AttributeError. A
 	# stand-in of read_command_version() raises such an error beside a version folder with no change list: the warning says the database cannot
 	# be read, with no way out (it is no hot journal), exit 1. [none] the same error with no such folder: the database is not read at all (the
-	# stand-in is never called, and the check reads the job vault's listing and nothing else), so no warning, exit 0, as 0.56
+	# stand-in is never called, and the check reads the job vault's listing and, from round 0.56.2, staging's for the fifth rule, nothing
+	# else: no_folder_with_no_list_reads()), so no warning, exit 0, as 0.56
 	cut_shape(job)
 	if beside != 'none':
 		a_version_folder_with_no_change_list(job)
@@ -1976,7 +1990,7 @@ def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_trace
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
 	assert out.split('\n')[1].startswith('V1 ')
 	if beside == 'none':
-		assert (code, err) == (0, '') and called == [] and checked(reads) == [('listdir', os.path.abspath(job.job_vault))]
+		assert (code, err) == (0, '') and called == [] and checked(reads) == no_folder_with_no_list_reads(job)
 	else:
 		assert code == rv.EXIT_COMMAND_FAILED and called == [job.job_vault]
 		assert err == cut_warning(job, f'{database} cannot be read: {error}, so a backup cut after its commit cannot be told')
@@ -2220,3 +2234,166 @@ def test_no_fourth_rule_warning_beside_a_temporary_name_or_a_list_of_0_56s_prefi
 	write_rule(job)
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a/x.txt')
 	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V1 '), (code, out, err)
+
+
+# ---- round 0.56.2, spec section 4 (the fifth rule): history and restore warn of a prune cut after its rename while its version stands, and of a
+# staging folder they cannot list, whatever stands
+
+def cut_prune(number, only=False):
+	'''The fifth rule's line (round 0.56.2, spec 4): a prune of V<number> cut after its rename; with only, V<number> the only version kept.'''
+	if only:
+		return (f'a prune of V{number} was cut after its rename: V{number} shows short, part of it in the staging folder; it is the only version '
+			'kept (the newer ones removed by hand), which the daemon never prunes, so that prune waits for a backup to make a newer one')
+	return (f'a prune of V{number} was cut after its rename: V{number} shows short, part of it in the staging folder, until the '
+		"daemon's next scan or backup finishes that prune")
+
+
+def restore_file(tmp_path, capsys, path, version, into):
+	'''A restore of path from V<version> into a new folder named into under tmp_path, with history()'s rule and state folder: (exit code, stderr, that folder).'''
+	folder = tmp_path / into
+	folder.mkdir()
+	capsys.readouterr()
+	code = rv.run_command(['restore', path, str(folder), '--version', str(version), '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', state_dir(tmp_path)])
+	return code, capsys.readouterr().err, folder
+
+
+def plant_staged_prune_names(job, folder, *uuids):
+	'''Each name '<uuid>-<folder>' at staging's top, a folder holding a file, as a prune of the version folder named folder staged it.'''
+	for hexes in uuids:
+		planted = os.path.join(rv.staging_path(job.job_vault), f'{hexes}-{folder}')
+		os.makedirs(planted)
+		with open(os.path.join(planted, 'x.txt'), 'w', encoding='utf-8') as f:
+			f.write('what a prune moved')
+
+
+def test_history_and_restore_warn_of_a_prune_cut_after_its_rename(job, tmp_path, capsys, fake_pool, monkeypatch, root_records):
+	# FAILS: 0.56.1 is silent, exit 0 (as on 585bce5, this task's parent). Spec 4, the fifth rule: tests/test_r_scan.py's
+	# a_prune_cut_after_its_rename() on the stand-in pool (V0's prune under Keep N Versions 3 split as a rename policy that picks one disk
+	# splits it, the prune's look failing the attempt: V0 listed, short, its a.txt in staging under a name holding V0's folder name, its D
+	# kept), the disks' renames then carried as a rename that keeps no path makes them (recording_renames()'s 'disks'). History of D/x.txt,
+	# which V0 still shows, lists V0 and warns with the fifth rule's line, then ': <job vault> may be incomplete', exit 1; a restore of it
+	# from V0 gives V0's bytes with the same warning, exit 1. The next scan (get_vault_info(), which takes no limits: Keep N raised past the
+	# versions kept changes nothing there) prunes V0: history of D/x.txt and a restore of it from V1 then say nothing, exit 0
+	branches, expected, name, staged = a_prune_cut_after_its_rename(job, fake_pool, monkeypatch)
+	recording_renames(monkeypatch, job.vault, branches, through='disks')
+	write_rule(job)
+	warning = cut_warning(job, cut_prune(0))
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/D/x.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning), (code, out, err)
+	assert any(line.startswith('V0 ') for line in out.split('\n')), out
+	code, err, restored = restore_file(tmp_path, capsys, f'{job.monitor}/D/x.txt', 0, 'from_v0')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning)
+	with open(restored / 'x.txt', encoding='utf-8') as f:
+		assert f.read() == 'x0'
+	assert list(rv.get_vault_info(job.job_vault).vault_info_dict) == [1, 2]
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/D/x.txt')
+	assert (code, err) == (0, '') and not any(line.startswith('V0 ') for line in out.split('\n')), (code, out, err)
+	code, err, restored = restore_file(tmp_path, capsys, f'{job.monitor}/D/x.txt', 1, 'from_v1')
+	assert (code, err) == (0, '')
+	with open(restored / 'x.txt', encoding='utf-8') as f:
+		assert f.read() == 'D/x.txt 1'
+
+
+def test_the_only_version_kept_with_a_cut_prune_gets_the_second_form(job, tmp_path, capsys, fake_pool, monkeypatch, root_records):
+	# FAILS: 0.56.1 is silent, exit 0 (as on 585bce5, this task's parent). Spec 4, the fifth rule's second form: the cut of
+	# a_prune_cut_after_its_rename(), then V1 and V2 removed by hand, folders and lists (a person's act; V0 holds its own copies, no link into
+	# them), so V0 is the only version kept, which the daemon never prunes: history of D/x.txt lists V0 and warns with the second form, exit 1
+	a_prune_cut_after_its_rename(job, fake_pool, monkeypatch)
+	for number in (1, 2):
+		os.remove(os.path.join(job.job_vault, list_of(job, number)))
+		shutil.rmtree(folder_of(job, number))
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/D/x.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, cut_prune(0, only=True))), (code, out, err)
+	assert out.split('\n')[1].startswith('V0 ')
+
+
+def test_a_cut_prune_put_off_by_the_history_lock_is_still_warned_of(job, tmp_path, capsys, fake_pool, monkeypatch, root_records):
+	# FAILS: 0.56.1 is silent, its scan removing the name as any leftover, and so is 585bce5, this task's parent, whose scan keeps it (the
+	# finish put off and carried): exit 0. Spec 4: the cut of a_prune_cut_after_its_rename(), the disks' renames then carried
+	# (recording_renames()'s 'disks'); the history lock held at the next scan (tests/test_r_scan.py's held_history_lock()), which puts the
+	# finish off: V0 still listed, the name kept, V0 carried (VaultInfo.cut_prune); the lock let go, history of D/x.txt warns with the fifth
+	# rule's line, exit 1
+	branches, expected, name, staged = a_prune_cut_after_its_rename(job, fake_pool, monkeypatch)
+	recording_renames(monkeypatch, job.vault, branches, through='disks')
+	fd = held_history_lock(job)
+	try:
+		info = rv.get_vault_info(job.job_vault)
+	finally:
+		os.close(fd)
+	assert list(info.vault_info_dict) == [0, 1, 2] and info.cut_prune == name and os.listdir(rv.staging_path(job.job_vault)) == [staged]
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/D/x.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, cut_prune(0))), (code, out, err)
+
+
+def test_two_cut_prunes_of_one_version_give_one_warning(job, tmp_path, capsys, root_records):
+	# FAILS: 0.56.1 is silent, exit 0 (as on 585bce5, this task's parent). Spec 4: one line a version, whatever the number of names holding
+	# it. V0 to V2 (tests/test_r_scan.py's three_versions()), off a pool, then two names holding V0's folder name planted at staging's top
+	# (plant_staged_prune_names()), as two cut prunes of V0 leave them (the first one's finish cut too): history of a.txt warns once, with the
+	# fifth rule's line of V0, exit 1
+	three_versions(job)
+	plant_staged_prune_names(job, os.path.basename(folder_of(job, 0)), '0123456789abcdef' * 2, 'fedcba9876543210' * 2)
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, cut_prune(0))), (code, out, err)
+
+
+def test_a_staging_folder_that_cannot_be_listed_is_said_whatever_stands(job, tmp_path, capsys, monkeypatch, root_records):
+	# FAILS: 0.56.1 is silent, exit 0, with no version folder standing with no change list (as on 585bce5, this task's parent, whose check
+	# lists the job vault alone there). Spec 4: staging is listed whatever stands, for the fifth rule, and a listing that fails is a problem of
+	# its own, as a check that could not look says so. V0 to V2 (three_versions()), every version committed; an os.listdir stand-in answering
+	# EIO for staging (asserted reached; every other path passed to the function current at its setup): history of a.txt still lists V0, and
+	# warns '<staging> cannot be read: Input/output error, so a backup cut part way cannot be told', exit 1
+	three_versions(job)
+	staging = rv.staging_path(job.job_vault)
+	reached, real = [], os.listdir
+	def listdir(path='.'):
+		if os.fspath(path) == staging:
+			reached.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path)
+	monkeypatch.setattr(os, 'listdir', listdir)
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, f'{staging} cannot be read: {os.strerror(errno.EIO)}, so a backup cut part way cannot be told')), (code, out, err)
+	assert reached and out.split('\n')[1].startswith('V0 ')
+
+
+def test_a_staged_prune_name_whose_version_is_gone_gives_no_warning(job, tmp_path, capsys, root_records):  # Review Focus 5, history
+	# pin: 0.56.1 is silent too. The plan's Review Focus 5, its history half (the daemon's: tests/test_r_scan.py's
+	# test_a_staged_prune_name_whose_version_is_gone_is_a_leftover): a prune whose removal of the staged folder failed part way leaves a name
+	# holding V0's folder name while V0 is gone, which is no cut prune. V0 to V2 (three_versions()), a batch of a changed b.txt under Keep N
+	# Versions 3 prunes V0 and makes V3, then '<32 hex>-<V0's folder name>' planted at staging's top (plant_staged_prune_names()): history of
+	# b.txt lists V3, exit 0, no warning
+	three_versions(job)
+	v0 = os.path.basename(folder_of(job, 0))
+	write(job, 'b.txt', 'b changed')
+	backup(job, ('b.txt', 'modify'), keep_n_versions=3)
+	assert [kept.number for kept in versions(job)] == [1, 2, 3]
+	plant_staged_prune_names(job, v0, '0123456789abcdef' * 2)
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V3 '), (code, out, err)
+
+
+def test_a_started_overs_new_version_beside_an_old_staged_prune_name_gives_no_warning(job, tmp_path, capsys, root_records):
+	# pin: 0.56.1 is silent too. Spec 4 step 1: the fifth rule matches the whole folder name, never its number, so a vault started over by
+	# hand, whose numbers begin again, never has its new V<k> taken for the cut one. V0 to V2 (three_versions()), a batch of a new c.txt under
+	# Keep N Versions 3 prunes V0 (V1 the oldest), then '<32 hex>-V1--<another timestamp>' planted at staging's top
+	# (plant_staged_prune_names()), as a prune cut in the vault before it was started over leaves it: history of b.txt, which V1 made, and a
+	# restore of it from V1 exit 0, no warning
+	three_versions(job)
+	write(job, 'c.txt', 'c3')
+	backup(job, ('c.txt', 'create'), keep_n_versions=3)
+	assert [kept.number for kept in versions(job)] == [1, 2, 3]
+	older = f'V1--{T0}'
+	assert os.path.basename(folder_of(job, 1)) != older
+	plant_staged_prune_names(job, older, '0123456789abcdef' * 2)
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V1 '), (code, out, err)
+	code, err, restored = restore_file(tmp_path, capsys, f'{job.monitor}/b.txt', 1, 'from_v1')
+	assert (code, err) == (0, '')
+	with open(restored / 'b.txt', encoding='utf-8') as f:
+		assert f.read() == 'b.txt'

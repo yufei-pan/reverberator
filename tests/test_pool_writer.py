@@ -1582,10 +1582,17 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys
 	# (never backed up); FAILS on 0.56 (round 0.56's Task 24, P3c: no warning); the ground truth's lines are exactly V0's entries at and
 	# below the folder, taken out once looked at, and the scan runs apart from the next batch, so the batch around it does not read V0's
 	# folder given back as a change. 'record' where the look failed it (the link put back) and 'move' (the move's source recorded into V0 by
-	# hard links before the rename; reasoned): no warning, exit 0, every read whole (pin). Not 'prune', whose cut is deferred. After the next
-	# attempt's commit, for 'record' and 'move' (the code below asks nothing of 'prune' there): no warning, exit 0; for 'move', history and a
-	# restore from V0 of the same file at its old path, a pin written by reading, not run here (the VM session of Task 19 runs it)
-	from tests.test_history import cut_warning, recorded_in
+	# hard links before the rename; reasoned): no warning, exit 0, every read whole (pin). After the next attempt's commit, for 'record' and
+	# 'move' (the code below asks nothing of 'prune' there): no warning, exit 0; for 'move', history and a restore from V0 of the same file at
+	# its old path, a pin written by reading, not run here (the VM session of Task 19 runs it).
+	# Round 0.56.2 (spec section 4, the fifth rule), 'prune': FAILS on 0.56.1 (no warning, history and the restore exit 0, V0 short until a
+	# prune; and the ground truth's lines of V0, which nothing took out, failed the test at its end: the gates' expected red, R3's prune case).
+	# With the disk writable again, before the next scan: the ground truth's lines are V0's entries the rename moved (each a path V0 held
+	# before the batch), taken out once looked at; history and a restore of the changed file from V1 warn of the cut prune of V0, exit 1,
+	# the restore giving V1's bytes; staging holds a name of the prune's form holding V0's folder name; the next attempt's scan, apart from
+	# its batch, prunes V0 whatever the limits say (V1 the only committed version, no such name left), and the batch after it commits, the
+	# oracle clean. Written in round 0.56.2's Task 7, not run there: the VM session of Task 19 runs it
+	from tests.test_history import cut_prune, cut_warning, recorded_in
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
 		expected, changed = read_only_shape(job, pool)
@@ -1599,6 +1606,7 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys
 		oldest, previous = committed_versions(job)[0], committed_versions(job)[-1]
 		staging = os.path.abspath(rv.staging_path(job.job_vault))
 		before = read_view(job.job_vault, os.path.basename(previous))
+		before_oldest = read_view(job.job_vault, os.path.basename(oldest)) if at == 'prune' else None
 		if at == 'move':
 			# the folder moved is one with a part on each disk, as the look needs (pfrd places each file: one of d0 to d2 may sit on one disk
 			# alone)
@@ -1667,6 +1675,24 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, monkeypatch, capsys
 			rel = changed if at == 'record' else os.path.join(folder, sorted(os.listdir(os.path.join(job.monitor, 'e')))[0])
 			history, restored, _ = commands_read(job, capsys, rel, 0)
 			assert (history[0], history[2], restored[0], restored[2]) == (0, '', 0, '')
+		else:
+			# the prune cut after its rename: V0 short, the part of the disk left writable in staging. The ground truth's lines of V0 first, as
+			# on 0.56.1 too (taken out here, so only the warning below tells 0.56.1 apart)
+			name = os.path.basename(oldest)
+			lost = [line for line in view_truth.WRONG if line.startswith(f'{name}:')]
+			named = {line.split(': read ', 1)[0] for line in lost}
+			assert not view_truth.ENABLED or (lost and named <= {f'{name}:{rel!r}' for rel in before_oldest}), lost
+			view_truth.WRONG[:] = [line for line in view_truth.WRONG if line not in lost]
+			warning = cut_warning(job, cut_prune(0))
+			history, restored, out = commands_read(job, capsys, changed, 1)
+			assert (history[0], history[2], restored[0], restored[2]) == (rv.EXIT_COMMAND_FAILED, warning, rv.EXIT_COMMAND_FAILED, warning)
+			with open(os.path.join(out, os.path.basename(changed))) as f:
+				assert f.read() == past_inline('first change')
+			staged_v0 = lambda: [entry for entry in os.listdir(staging) if re.fullmatch(f'[0-9a-f]{{32}}-{re.escape(name)}', entry)]
+			assert staged_v0(), os.listdir(staging)
+			# the next attempt's scan, apart from its batch: it finishes the prune whatever the limits say
+			rv.get_vault_info(job.job_vault)
+			assert committed_versions(job) == [previous] and staged_v0() == []
 		if at == 'record':
 			# the next attempt's scan, apart from its batch: it puts V0's link back, which the ground truth around a batch would read as a change
 			rv.get_vault_info(job.job_vault)

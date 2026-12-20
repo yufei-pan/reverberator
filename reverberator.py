@@ -20412,6 +20412,25 @@ def cut_untold(path:str, why) -> str:
 	'''The problem of a look of cut_backup_problems() at path that failed with why: the cut it looked for cannot then be told.'''
 	return f'{path} cannot be read: {why}, so a backup cut part way cannot be told'
 
+def cut_prune_problem(folder:str, only:bool) -> str:
+	'''
+	The fifth rule's problem (cut_backup_problems(), round 0.56.2, spec section 4): a prune of the version whose folder is named folder was
+	cut after its rename, which the daemon's next scan or backup finishes (read_job_vault_r(), do_backup()); with only, that version is the
+	only one kept, which the daemon never prunes (prune_tree_version()), so the prune waits for a backup to make a newer one.
+
+	Examples:
+		>>> cut_prune_problem('V3--2021-01-01_00-00-00_-0800', False)
+		"a prune of V3 was cut after its rename: V3 shows short, part of it in the staging folder, until the daemon's next scan or backup finishes that prune"
+		>>> cut_prune_problem('V3--2021-01-01_00-00-00_-0800', True)
+		'a prune of V3 was cut after its rename: V3 shows short, part of it in the staging folder; it is the only version kept (the newer ones removed by hand), which the daemon never prunes, so that prune waits for a backup to make a newer one'
+	'''
+	number = vault_version_number(folder)
+	if only:
+		return (f'a prune of V{number} was cut after its rename: V{number} shows short, part of it in the staging folder; it is the only version '
+			'kept (the newer ones removed by hand), which the daemon never prunes, so that prune waits for a backup to make a newer one')
+	return (f'a prune of V{number} was cut after its rename: V{number} shows short, part of it in the staging folder, until the '
+		"daemon's next scan or backup finishes that prune")
+
 def whole_lists_waiting(job_vault:str, listed:list, unlisted:set) -> tuple:
 	'''
 	The fourth rule's look (cut_backup_problems(), round 0.56.2, spec section 2): (waiting, problems). listed is job_vault's listing, made
@@ -20472,15 +20491,16 @@ def whole_lists_waiting(job_vault:str, listed:list, unlisted:set) -> tuple:
 def cut_backup_problems(job_vault:str, versions:list) -> list:
 	'''
 	What a backup cut part way left in job_vault that reads short until the daemon's next scan finishes it, told by the scan's own rules
-	(spec section 7, round 0.56.1): the texts of the problems, [] for none, in this order: rule (1)'s, rule (2)'s, the looks that failed
-	(staging's, its entries', then the fourth rule's), the fourth rule's, rule (3)'s. versions is the command's own list of kept
-	versions (list_versions()). The job vault is listed once, first (version_folders_without_list()), and that listing kept: every state the
-	rules below tell has a version folder standing in it with no change list (the tree a cut hand-over or record leaves, the folder of a
-	commit whose list was not placed, or the folder of a backup cut once its list was whole), so with none no staged entry, no private list
-	and no database key can be a cut the next scan finishes, and the result is [], with staging and the private folders not listed and the
-	database not read: a lock, a hot journal, a file that is no database or a staging folder that cannot be read, met where
-	nothing was cut, is no warning. Otherwise, staging is listed once (not there: nothing); where it cannot be, that is a problem of its
-	own, as a cut cannot then be told, and the rest is looked at all the same. Of its top level alone, nothing below it read:
+	(spec section 7, round 0.56.1): the texts of the problems, [] for none, in this order: the fifth rule's, rule (1)'s, rule (2)'s, the
+	looks that failed (staging's, its entries', then the fourth rule's), the fourth rule's, rule (3)'s. versions is the command's own list of
+	kept versions (list_versions()). The job vault is listed once, first (version_folders_without_list()), and that listing kept; then
+	staging, once, whatever stands (not there: nothing; where it cannot be listed, that is a problem of its own, as a cut cannot then be
+	told: round 0.56.2, spec section 4), for the fifth rule (5., below), and the rest is looked at all the same. Every state rules (1) to (4)
+	tell has a version folder standing in it with no change list (the tree a cut hand-over or record leaves, the folder of a commit whose
+	list was not placed, or the folder of a backup cut once its list was whole), so with none no other staged entry, no private list and no
+	database key can be a cut the next scan finishes, and the result is the fifth rule's lines and staging's problem alone, with the
+	private folders not listed and the database not read: a lock, a hot journal or a file that is no database, met where nothing was cut,
+	is no warning. Of staging's top level alone, nothing below it read:
 	1. each hand-over's skeleton (skel-<V>) whose next version stands with no change list (handed_over_to(), which repair_pool_vault(),
 	   finish_tree_rename() and finish_skeleton_rename() act on): cut past its tree's rename, V reads short or not at all (its folder is
 	   absent between the tree's rename and the skeleton's), as does every older version where it leads into V, until the scan renames the
@@ -20524,16 +20544,25 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	   lines come before rule (3)'s, which drops the one of the folder it warns of itself, and stand beside a database read that failed. A
 	   folder of 0.56's prefix alone, or a list at the temporary name, counts for none (the scan places neither); a look that fails is a
 	   problem of its own, naming its path, the others still looked at.
+	5. (round 0.56.2, spec section 4) each version of versions whose folder name a name at staging's top holds as a prune staged it
+	   (staged_prune_folder(), keyed by the folder's whole name, so a vault started over by hand never has its new version of that number
+	   taken for the cut one) and whose folder still stands in the job vault's listing (history's versions are listed before its output, a
+	   batch may have finished that prune since): a prune cut after its rename (prune_version()'s look found part of the folder left
+	   behind), the version short, the part the rename moved in staging, until the daemon's next scan finishes that prune
+	   (read_job_vault_r()), or, where a history or restore put it off, a backup does (do_backup()'s retention step): one line a version
+	   (cut_prune_problem()), whatever the number of such names; where versions holds that version alone, the newer ones removed by hand,
+	   which the daemon never prunes (prune_tree_version()), the line says the prune waits for a backup to make a newer one. Its look is
+	   staging's one listing, made where no folder stands with no list too, so its lines come first, before that early return.
 	Each problem is found whatever the others are: an entry that cannot be read, or a staging folder that cannot be listed, does not end the
 	look. What is listed: the job vault once here, again by handed_over_to() for each skeleton and by walk_version() for each link of rule
-	(2); staging once; each private folder of the write's mark once, with one lstat a list in it of a folder with no change list (rule 4).
-	Raises OSError where the job vault cannot be listed or looked at.
+	(2); staging once, whatever stands; each private folder of the write's mark once, with one lstat a list in it of a folder with no change
+	list (rule 4). Raises OSError where the job vault cannot be listed or looked at.
 	'''
 	# made once and kept: the fourth rule takes the private folders from it too
 	listed = os.listdir(job_vault)
 	unlisted = version_folders_without_list(listed)
-	if not unlisted:
-		return []
+	# staging is listed once, whatever stands (round 0.56.2, spec section 4): the fifth rule needs it where no folder stands with no list,
+	# and a listing that fails is said there too
 	staging = staging_path(job_vault)
 	handed, recorded, unlooked = [], [], []
 	try:
@@ -20543,6 +20572,14 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	except OSError as e:
 		staged = []
 		unlooked.append(cut_untold(staging, e.strerror or e))
+	# the fifth rule: a prune cut after its rename, its staged name holding the folder name of a version kept (the command's versions) whose
+	# folder still stands in the listing made here, after the output (history's versions are taken before it, and a batch may have finished
+	# that prune since); one line a version, whatever the number of names holding it
+	kept_folders = {version.name for version in versions} & set(listed)
+	fifth = [cut_prune_problem(folder, len(versions) == 1) for folder in
+		sorted({staged_prune_folder(name) for name in staged} & kept_folders, key=lambda folder: (vault_version_number(folder), folder))]
+	if not unlisted:
+		return fifth + unlooked
 	for name in staged:
 		path = os.path.join(staging, name)
 		if name.startswith(SKELETON_PREFIX):
@@ -20597,7 +20634,7 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	fourth = {folder: (f'a backup of V{vault_version_number(folder)} was cut once its change list was whole, which waits in {", ".join(paths)}: '
 		f"V{vault_version_number(folder)} does not show until the daemon's next scan places it, or the daemon's refusal says how")
 		for folder, paths in sorted(waiting.items(), key=lambda item: (vault_version_number(item[0]), item[0]))}
-	problems = handed + recorded + unlooked + looked + list(fourth.values())
+	problems = fifth + handed + recorded + unlooked + looked + list(fourth.values())
 	database = os.path.join(job_vault, MANIFEST_FILE_NAME)
 	try:
 		named = read_command_version(job_vault)
@@ -20646,7 +20683,7 @@ def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, st
 	return text
 
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job holds its backup lock, a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1); or where, beside a version folder with no change list (the tree such a cut leaves: with none, nothing else is read and nothing is said), the staging folder or one of its links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told.'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job holds its backup lock, a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told.'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -22915,9 +22952,10 @@ def restore_command(args) -> int:
 	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; or (round
 	0.56.1, spec section 7) a backup cut part way that the daemon's next scan finishes stands, or a version's change list is not in place
 	(the vault database names it: a commit cut before its list was placed, or a disk of the vault's pool, out of its list, that holds the
-	list), or a backup cut once its change list was whole waits in a private folder of the write's mark (round 0.56.2, the fourth rule), or, beside a version folder with no change list
-	(the tree such a cut leaves: with none, nothing else is read and nothing is said), the staging folder or one of its links, the version a
-	record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; not a job vault past
+	list), or a backup cut once its change list was whole waits in a private folder of the write's mark (round 0.56.2, the fourth rule), or
+	a prune cut after its rename stands while its version does (round 0.56.2, the fifth rule), or the staging folder cannot be listed,
+	whatever stands (round 0.56.2), or, beside a version folder with no change list (the tree such a cut leaves: with none, the staging
+	folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; not a job vault past
 	SQLite's path limit, where no commit is cut) cannot be read (cut_backup_warning(), warned once, under the restore lock, before the
 	restore's report, and held as a pool's problem is); EXIT_USAGE when it cannot start, a path no version shows among it (never backed
 	up), which is said after that warning, as the cut can be why, and after the wait for a running backup, whose versions it lists again: a

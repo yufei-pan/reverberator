@@ -20,7 +20,7 @@ import reverberator as rv
 from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, create_job
 from tests.test_manifest import vaults_named
 from tests.test_history import (a_commit_cut_before_its_placement, a_version_folder_with_no_change_list, checked, committed_unplaced, cut_shape,
-	cut_warning, fourth_rule, hand_over_by_hand, handed_over, a_whole_list_waits, reads_counted, recorded_in, WAITING_STATES)
+	cut_warning, fourth_rule, hand_over_by_hand, handed_over, a_whole_list_waits, no_folder_with_no_list_reads, reads_counted, recorded_in, WAITING_STATES)
 from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.unit
@@ -1341,8 +1341,9 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 	# folder, exit 0 and restore right, with no note. Each command reads the layout once (a counting wrapper of read_command_layout(): final
 	# review, t35-2: the name said so and nothing counted). Since round 0.56.1 (spec section 7) the commands also look for a cut, which reads
 	# the database's version key and staging, but only beside a version folder with no change list: none stands here (all committed), so
-	# this vault, whose database cannot be read, still gives exit 0, no warning and no marker, as on 0.56. The same unreadable database
-	# beside such a folder warns and exits 1: test_a_database_that_cannot_be_read_holds_a_restore_beside_a_version_folder_with_no_change_list
+	# this vault, whose database cannot be read, still gives exit 0, no warning and no marker, as on 0.56; from round 0.56.2 (spec section 4,
+	# the fifth rule) the check lists staging's top here too, and nothing more. The same unreadable database beside such a folder warns and
+	# exits 1: test_a_database_that_cannot_be_read_holds_a_restore_beside_a_version_folder_with_no_change_list
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b'})
 	run_backup(job)
 	write(job, 'proj/a.txt', 'a1')
@@ -1387,8 +1388,9 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 	assert (code, err) == (0, '')
 	read_once()
 	assert tree(os.path.join(out, 'proj')) == {'a.txt': 'a'}
-	# the check read the job vault's listing, and nothing else, for each command: no staging listing, no read of the database (a folder here)
-	assert checked(checks) and set(checked(checks)) == {('listdir', os.path.abspath(job.job_vault))}
+	# the check read the job vault's listing and, from round 0.56.2 (the fifth rule), staging's top, and nothing else, for each command: no
+	# read of the database (a folder here)
+	assert checked(checks) and set(checked(checks)) == set(no_folder_with_no_list_reads(job))
 
 
 def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, capsys, monkeypatch):
@@ -1426,8 +1428,9 @@ def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, caps
 	assert (code, err) == (0, '')
 	assert while_held
 	assert tree(out) == {'a.txt': 'a'}
-	# the check read the job vault's listing and nothing else: it never asked the locked database for a version, so it waited for nothing
-	assert checked(reads) == [('listdir', os.path.abspath(job.job_vault))]
+	# the check read the job vault's listing and, from round 0.56.2 (the fifth rule), staging's top, and nothing else: it never asked the
+	# locked database for a version, so it waited for nothing
+	assert checked(reads) == no_folder_with_no_list_reads(job)
 
 
 # ---- round 0.56.1 (spec section 7): a restore warns of a backup cut part way that the daemon's next scan finishes, under its restore lock.
@@ -1540,7 +1543,8 @@ def test_a_prunes_leftover_and_a_stale_skeleton_in_staging_give_no_warning(job, 
 	# cut after its rename leaves (from round 0.56.2 a prune's name carries '-' and the folder name of the version it holds, the plan's Review
 	# Focus 5, so this one names no version), a stale skel-V1 beside the committed V2, and a link at its top whose text is no forward form:
 	# history and a restore exit 0 with no warning, and nothing below staging's top is listed (a counter of os.listdir and os.scandir, wrapping
-	# the functions current at its setup, reached by the commands' own listings), as on 0.56, which reads no staging there
+	# the functions current at its setup, reached by the commands' own listings), as on 0.56 and 0.56.1, which read no staging there; from
+	# round 0.56.2 the check lists staging's top here for the fifth rule (a cut prune), which this pin's assert, on what is below it, leaves out
 	cut_shape(job)
 	with open(os.path.join(job.monitor, 'a.txt'), 'w', encoding='utf-8') as f:
 		f.write('a2')
@@ -1829,8 +1833,8 @@ def test_a_hot_journal_a_killed_write_left_gives_sqlites_error_and_the_way_out(j
 def test_a_hot_journal_a_killed_write_left_says_nothing_where_no_version_folder_stands_with_no_change_list(job, tmp_path, capsys, monkeypatch):
 	# pin: the state of test_a_hot_journal_a_killed_write_left_gives_sqlites_error_and_the_way_out (a write killed mid-transaction, its journal hot,
 	# which a read-only open cannot roll back) with every version committed and no version folder standing with no change list: no cut can stand,
-	# so history and restore say nothing, exit 0, as on 0.56, and the check reads the job vault's listing, once for each, and nothing else (no
-	# staging listing, no database: a count of the reads)
+	# so history and restore say nothing, exit 0, as on 0.56, and the check reads the job vault's listing and, from round 0.56.2 (the fifth
+	# rule), staging's top, once each for each command, and nothing else (no database: a count of the reads, no_folder_with_no_list_reads())
 	cut_shape(job)
 	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
 	a_hot_journal(database)
@@ -1840,7 +1844,7 @@ def test_a_hot_journal_a_killed_write_left_says_nothing_where_no_version_folder_
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '1')
 	assert (code, err) == (0, '') and tree(out) == {'b.txt': 'b1'}
-	assert checked(reads) == [('listdir', os.path.abspath(job.job_vault))] * 2
+	assert checked(reads) == no_folder_with_no_list_reads(job) * 2
 
 
 def test_a_restore_warns_of_a_change_list_that_a_disk_out_of_the_pools_list_holds_with_both_causes(job, tmp_path, capsys):
