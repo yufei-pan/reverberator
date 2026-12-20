@@ -925,9 +925,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     exits 1, asking for no run again, as for a link too long; a readlink of the vault's link or of its copy that fails (but
     the vault's link gone or no link, or the copy no link, which are placed as before) names the entry with the path and the
     error, a run again offered (one readlink a link restored, one more of its copy where its text holds a backslash; run in the
-    container with a stand-in for the target's read-back; onto a real ntfs3 target, the test VM's, written, not run yet). A link
-    the vault copies between a pool's disks is "A link the vault copies inside a pool onto an ntfs3 disk reads back slashed in an
-    older version" (deferred).
+    container with a stand-in for the target's read-back; onto a real ntfs3 target, the test VM's, written, not run yet).
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
   another way (its text in a file with a marker) would add code, and browsing would show a file where the link was. Before
   0.55.2 such a link stopped every backup of the job until it was gone.
@@ -2806,26 +2804,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   name holding a backslash, or renamed inside a held folder whose name holds one, in the newest version under neither name:
   chief's decision, 2026-12-15 (Q98 (a) read with Q102 (a)); undo words: "keep a held backslash name's source when its move's
   target is left out".
-
-### A link the vault copies inside a pool onto an ntfs3 disk reads back slashed in an older version
-
-- **Kind:** deferred.
-- **What the operator sees:** on a mergerfs pool with an ntfs3 disk at the job vault's place, where the vault keeps an entry
-  for the version before by a hard link (`keep_entry()`, reached from `TreeWriter.record(keep=True)`, which `copy()`,
-  `link_kept()` and `hl_record()` call, and from `unfold()` and `hard_link_tree()`; `put_back_recorded()`, at the scan's
-  put-back after a cut) and the hard link is refused with one of `NO_HARD_LINK_ERRNOS`, `link_or_copy()` copies the entry with
-  `cp -af` and reads nothing back, so a symlink whose text holds a backslash, copied so onto the ntfs3 disk, reads back slashed in
-  that older version, with no line (reasoned from the code, not run). The conditions: the link held on a disk that keeps its text
-  (ext4, XFS, f2fs, btrfs, ntfs-3g; one on the ntfs3 disk already reads slashed); on a pool the job runs on, mergerfs makes the
-  hard link on that same disk, so the refusal must come from that disk, one of `NO_HARD_LINK_ERRNOS` other than EXDEV (EMLINK at
-  its link limit, 65,000 on ext4; EPERM under `fs.protected_hardlinks` for a daemon not run as root; ENOSYS, as sshfs answers);
-  and the copy must land on the ntfs3 disk. EXDEV comes only where the pool keeps paths, which the job vault's wait holds out
-  (the approved entry "A vault's pool set to keep paths during a backup can fail the attempt or break the pool"). It is 0.56's
-  state: no read-back is made anywhere in that fallback.
-- **Why:** what is built for it is Q122's (round 0.56.2's spec §8): nothing before probe V-B4 has measured the refusal on a disk
-  that keeps the text, directly and through the pool; then, by Q122's answer, nothing (no running job reaches the state), a
-  read-back in the fallback that fails the attempt, or a clause of "A copy made where the vault refused a hard link".
-- **Revisit when:** Q122 is answered, V-B4 having run, or such a link is met.
 
 ### The pool check judges each disk by the mount at its root
 
