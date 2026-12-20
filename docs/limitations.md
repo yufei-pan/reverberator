@@ -2834,32 +2834,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   meets it; planned for the round after 0.56.1.
 - **Revisit when:** the round after 0.56.1 starts, or such a restore is met.
 
-### History and restore say nothing of a whole list that waits in a private folder over a lost or older vault database
-
-- **Kind:** deferred.
-- **What the operator sees:** a backup cut in its last steps (the swap of `current_version`, the flush, the rename of the previous
-  list, the list's placement) leaves its version's whole change list in a private folder of the write's mark and the version's
-  folder with no list at its name. While the vault database names that version, `history` and `restore` warn of it (README, mergerfs
-  pools: "a version whose change list is not in place"), and the daemon's next scan places the list. If the database is then lost,
-  or replaced by an older copy, before that scan runs (the daemon stopped, or waiting), the commands have no version to read in it:
-  `history` of a file only that version holds says the file was "never backed up" and exits 0, and `restore` of its path exits 2
-  with the same words, neither with a warning. The next scan places the list over such a database (`place_lone_private_list()`,
-  Q105 (a)) and the version reads whole again, where an older version's list shows at its name: off a pool, or over an older copy of
-  the database, the scan runs at the daemon's next attempt; on a pool where the database is lost, not replaced, the layout check
-  refuses every attempt (the fifth text) before any scan, so the list is placed only once a person has made the empty file that
-  text names. A first backup's lone V0, whose list waits so with the database removed outright, has no older list to show: the
-  layout check refuses every attempt, on a pool or off one, by the line opening `no change list:`, before any scan, and that
-  line's way out moves the version folders out, so no scan places that list (README line 90). The state needs a cut at those
-  steps, then a lost or older database, then a command run before the next scan; read from the code, not run.
-- **Why:** the commands' warning for a commit cut after its commit point (`cut_backup_problems()`, rule 3) reads the version the
-  database names, and a lost or older database names none above the newest kept version; no rule looks at the private folders,
-  which are the record the scan places from. The planned fix: a fourth rule with the placement's own gate (the database names no
-  version, or one below the newest kept; one unlisted folder at the number after the newest kept version, or a lone V0; exactly one
-  list of it in a private folder of the write's mark, `private_change_lists(whole=True)` over the listing the rule already makes),
-  warning that the next scan places that list. It costs a look at the private folders only beside a version folder with no list,
-  and nothing on an idle daemon. Not in round 0.56.1, which keeps its warning to the states the database names.
-- **Revisit when:** the round after 0.56.1 starts, or such a state is met.
-
 ### On a pool, a first backup cut before its list was written stops the job after the vault was started over by hand
 
 - **Kind:** deferred.

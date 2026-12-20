@@ -20,7 +20,8 @@ import reverberator as rv
 from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, create_job
 from tests.test_manifest import vaults_named
 from tests.test_history import (a_commit_cut_before_its_placement, a_version_folder_with_no_change_list, checked, committed_unplaced, cut_shape,
-	cut_warning, hand_over_by_hand, handed_over, reads_counted, recorded_in)
+	cut_warning, fourth_rule, hand_over_by_hand, handed_over, a_whole_list_waits, reads_counted, recorded_in, WAITING_STATES)
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.unit
 
@@ -1795,10 +1796,12 @@ def test_a_hot_journal_a_killed_write_left_gives_sqlites_error_and_the_way_out(j
 	# written (a_hot_journal()): SQLite refuses a read-only open over it (SQLITE_READONLY_ROLLBACK), which lasts until the daemon next opens the
 	# vault with its disk taking writes. History and restore warn, naming the error as SQLite gives it and the way out (which the daemon rolls
 	# back at its next open of the vault once its disk takes writes), exit 1, and write nothing; after that open, which also places V2's list,
-	# they say nothing
+	# they say nothing. From round 0.56.2 (spec 2) it also pins the fourth rule's line beside the database's: V2's whole list waits in its
+	# private folder, which, with the database unreadable, rule (3) cannot say, so the fourth rule's line naming V2 comes first
 	cut_shape(job)
 	write(job, 'a.txt', 'a2')
 	a_commit_cut_before_its_placement(job, monkeypatch, ('a.txt', 'modify'))
+	[private] = [os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
 	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
 	a_hot_journal(database)
 	with pytest.raises(sqlite3.OperationalError) as real:
@@ -1807,7 +1810,7 @@ def test_a_hot_journal_a_killed_write_left_gives_sqlites_error_and_the_way_out(j
 	assert real.value.sqlite_errorcode == sqlite3.SQLITE_READONLY_ROLLBACK
 	files = lambda: [(name, os.stat(name).st_size, os.stat(name).st_mtime_ns) for name in (database, database + '-journal')]
 	before = files()
-	warning = cut_warning(job, f'{database} cannot be read: {real.value}, so a backup cut after its commit cannot be told '
+	warning = cut_warning(job, fourth_rule(2, [private]), f'{database} cannot be read: {real.value}, so a backup cut after its commit cannot be told '
 		'(a write was cut and left its journal, which the daemon rolls back at its next open of the vault once its disk takes writes)')
 	code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/b.txt')
 	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning) and stdout.split('\n')[1].startswith('V1 ')
@@ -1852,6 +1855,23 @@ def test_a_restore_warns_of_a_change_list_that_a_disk_out_of_the_pools_list_hold
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '0')
 	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, committed_unplaced(1))) and tree(out) == {'b.txt': 'b0'}
 	assert 'a backup cut after its commit' in err and "a disk of the vault's pool, out of its list, that holds it" in err
+
+
+@pytest.mark.parametrize('database', WAITING_STATES)
+def test_history_and_restore_warn_of_a_whole_list_that_waits(job, tmp_path, capsys, root_records, fake_pool, database):
+	# FAILS: [names_v2] [emptied] [removed] [pool_empty_file] 0.56.1 (as on 4e40d92, this task's parent) exits 2 with "never backed up" alone
+	# for new3.txt. pin: [names_v3] rule (3)'s one warning first, as on 0.56.1; [after_the_scan] restored, exit 0, no warning.
+	# Spec 2, the restore half of tests/test_history.py's test of this name (its states, a_whole_list_waits()): a restore of new3.txt, which V3
+	# alone holds, warns with the fourth rule's line naming V3 and its private folder, then says new3.txt was never backed up, exit 2
+	private = a_whole_list_waits(job, fake_pool, database)
+	out = destination(tmp_path)
+	if database == 'after_the_scan':
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/new3.txt', out, '--version', '3')
+		assert (code, err) == (0, '') and tree(out) == {'new3.txt': 'new in 3'}, (code, stdout, err)
+		return
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/new3.txt', out)
+	warning = cut_warning(job, committed_unplaced(3) if database == 'names_v3' else fourth_rule(3, [private]))
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{warning}{job.monitor}/new3.txt was never backed up\n')
 
 
 def test_a_restore_of_a_path_a_batch_it_waited_for_backed_up_restores_it(job, tmp_path, capsys, monkeypatch):

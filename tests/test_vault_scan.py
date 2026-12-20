@@ -15,7 +15,7 @@ import pytest
 import reverberator as rv
 from tests.harness import create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
 from tests.test_log_text import alerting_lines
-from tests.test_r_scan import Listed, no_change_list, root_records
+from tests.test_r_scan import Listed, no_change_list, privates, root_records, v4_cut_beside_v3_removed
 
 pytestmark = pytest.mark.unit
 
@@ -1271,6 +1271,43 @@ def test_a_scan_never_moves_the_link_back(tmp_path):
 	with pytest.raises(rv.VaultScanError, match='have no change list'):
 		rv.get_vault_info(job.job_vault)
 	assert os.readlink(link) == version(job, 1).name
+
+
+def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_refused_folders(job, root_records):
+	# FAILS: 0.56.1's text names no private folder (as on 4e40d92, this task's parent: the assertion on the exact text), so its step followed
+	# (V4 moved out) leaves V4's whole list to the next scan's removal of the private folders, by their name, and V4 could then come back
+	# only with no rows. Spec 2, the count rule's refusal: v4_cut_beside_v3_removed() (V0 to V3, V4 cut once its list had its name, V3
+	# removed by hand, the database emptied): the scan refuses V4 by the count rule, naming V4's private folder to move out with it, nothing
+	# removed; the step followed (V4 and that folder moved out, kept): the next scan reads V0 to V2, the kept folder still holds V4's list,
+	# byte for byte, and the next backup (a whole-tree comparison, as the first batch after a start is) commits V3
+	vault = job.job_vault
+	_, path = v4_cut_beside_v3_removed(job)
+	v4 = next(name for name in os.listdir(vault) if rv.is_version_folder_name(name) and rv.vault_version_number(name) == 4)
+	held = os.path.basename(os.path.dirname(path))
+	assert privates(job) == [held]
+	with open(path, 'rb') as f:
+		list_bytes = f.read()
+	rv.VAULTS_WITH_VERSIONS.clear()
+	text = (f'{v4} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it is '
+		'still refused once every disk of the vault is there, move what is wrong out of the job vault, keeping it, and with it '
+		f'{held}, which holds a change list of them, and the job goes on)')
+	for attempt in range(2):
+		with pytest.raises(rv.VaultScanError) as refused:
+			rv.get_vault_info(vault)
+		assert refused.value.reason == text
+		assert privates(job) == [held] and os.path.isdir(os.path.join(vault, v4))
+	kept = os.path.join(job.root, 'kept')
+	os.makedirs(kept)
+	for entry in (v4, held):
+		shutil.move(os.path.join(vault, entry), os.path.join(kept, entry))
+	assert list(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2]
+	with open(os.path.join(kept, held, os.path.basename(path)), 'rb') as f:
+		assert f.read() == list_bytes
+	with open(os.path.join(job.monitor, 'c.txt'), 'w') as f:
+		f.write('changed after')
+	# a whole-tree comparison, as the daemon's first batch after a start is: the emptied database describes no version
+	run_backup(job)
+	assert [entry.number for entry in rv.list_versions(vault)] == [0, 1, 2, 3]
 
 
 @pytest.mark.parametrize('step', ['manifest', 'swap'])

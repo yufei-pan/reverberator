@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import os
 import shutil
@@ -12,7 +13,8 @@ from tests.crash_batches import backup_events
 from tests.harness import a_mode_other_than, reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version
 from tests import version_view_ground_truth as view_truth
 from tests.test_long_paths import deep_folder, rel_of, spelled_longer
-from tests.test_r_scan import cut_once_its_list_has_its_name, root_records  # noqa: F401 (root_records: a fixture)
+from tests.test_r_scan import (cut_in_its_lists_write, cut_once_its_list_has_its_name, cut_third_batch, empty_manifest,  # noqa: F401 (root_records: a fixture)
+	root_records, v4_cut_beside_v3_removed)
 
 pytestmark = pytest.mark.unit
 
@@ -2049,3 +2051,172 @@ def test_history_and_restore_read_a_placed_version_before_the_next_batch(job, tm
 	with open(restored / 'x.txt', 'rb') as f:
 		assert f.read() == b'changed in 3'
 	assert v3 in os.listdir(job.job_vault)
+
+
+def fourth_rule(number, privates):
+	'''The fourth rule's line (round 0.56.2, spec 2): V<number>'s whole change list waits in privates (their paths, sorted).'''
+	return (f'a backup of V{number} was cut once its change list was whole, which waits in {", ".join(privates)}: V{number} does not show until '
+		"the daemon's next scan places it, or the daemon's refusal says how")
+
+
+def private_folders(job):
+	'''The paths of the private folders in the job vault (either prefix), sorted.'''
+	return sorted(os.path.join(job.job_vault, name) for name in os.listdir(job.job_vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX))
+
+
+WAITING_STATES = ['names_v2', 'emptied', 'removed', 'pool_empty_file', 'names_v3', 'after_the_scan']
+
+
+def a_whole_list_waits(job, fake_pool, database):
+	'''
+	V0 to V2, then V3 changing a/x.txt and making new3.txt, cut once its list had its name (cut_third_batch() as prepare_change_list() returns:
+	the database and the link naming V2), the database then [names_v2] as it is, [emptied] emptied (empty_manifest()), [removed] removed
+	outright, off a pool, [pool_empty_file] emptied on the stand-in pool (the fifth text's way out, an empty file at its path; the stand-in
+	asserted reached), [after_the_scan] as it is, the daemon's scan then run (it places V3); [names_v3] V3 cut at place_change_list instead,
+	the database and the link naming V3 (rule (3)'s state, its whole list waiting too). The rule written. The private folder's path.
+	'''
+	vault = job.job_vault
+	if database == 'pool_empty_file':
+		fake_pool.add(job.vault, ['a', 'b'])
+	events = (('a/x.txt', 'changed in 3'), ('new3.txt', 'new in 3'))
+	if database == 'names_v3':
+		cut_third_batch(job, events)
+	else:
+		cut_third_batch(job, events, at='prepare_change_list', after=True)
+	assert rv.PoolGuard([vault]).covers(vault) == (database == 'pool_empty_file')
+	[private] = private_folders(job)
+	assert os.path.basename(private).startswith(rv.WHOLE_LIST_FOLDER_PREFIX)
+	assert rv.vault_version_number(recorded_version(job)) == (3 if database == 'names_v3' else 2)
+	if database in ('emptied', 'pool_empty_file'):
+		empty_manifest(job)
+	elif database == 'removed':
+		for suffix in ('', '-journal'):
+			if os.path.lexists(os.path.join(vault, rv.MANIFEST_FILE_NAME + suffix)):
+				os.remove(os.path.join(vault, rv.MANIFEST_FILE_NAME + suffix))
+	elif database == 'after_the_scan':
+		rv.VAULTS_WITH_VERSIONS.clear()
+		assert list(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2, 3]
+	write_rule(job)
+	return private
+
+
+@pytest.mark.parametrize('database', WAITING_STATES)
+def test_history_and_restore_warn_of_a_whole_list_that_waits(job, tmp_path, capsys, root_records, fake_pool, database):
+	# FAILS: [names_v2] [emptied] [removed] [pool_empty_file] 0.56.1 is silent (as on 4e40d92, this task's parent): history of new3.txt says never
+	# backed up, exit 0; restore of it exit 2 with no warning (the restore half: tests/test_restore.py's test of this name). pin: [names_v3]
+	# rule (3)'s one warning, as on 0.56.1 (the fourth rule's line of V3 is dropped beside it); [after_the_scan] none, exit 0, V3 shown.
+	# Spec 2, the fourth rule (a_whole_list_waits()'s states): history of new3.txt, which V3 alone holds, says never backed up, with the fourth
+	# rule's line naming V3 and its private folder, then ': <job vault> may be incomplete', exit 1
+	private = a_whole_list_waits(job, fake_pool, database)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/new3.txt')
+	if database == 'after_the_scan':
+		assert (code, err) == (0, '') and out.split('\n')[1].startswith('V3 '), (code, out, err)
+		return
+	assert code == rv.EXIT_COMMAND_FAILED and out.split('\n')[1:] == [f'{job.monitor}/new3.txt was never backed up', ''], (code, out, err)
+	assert err == cut_warning(job, committed_unplaced(3) if database == 'names_v3' else fourth_rule(3, [private]))
+
+
+@pytest.mark.parametrize('case', ['lone_v0_database_removed', 'pool_database_removed_another_list_showing'])
+def test_a_whole_list_the_daemon_refuses_before_any_scan_is_warned_of(job, tmp_path, capsys, root_records, fake_pool, case):
+	# FAILS: 0.56.1 is silent, exit 0 (as on 4e40d92, this task's parent). Spec 2: the fourth rule holds where the daemon's own refusal, before
+	# any scan, stands in front of the placement, as its text's end ("or the daemon's refusal says how") says. [lone_v0_database_removed] a first
+	# backup's lone V0 cut once its list had its name (cut_once_its_list_has_its_name(first=True)), its vault database then removed outright,
+	# off a pool: the daemon refuses with the fourth text (asserted: 'no change list:'); history of a/x.txt, which V0 alone holds, says never
+	# backed up and warns naming V0 and its private folder, exit 1. [pool_database_removed_another_list_showing] on the stand-in pool,
+	# a_whole_list_waits()'s V3, the database removed outright with V0 to V2's lists showing: the daemon refuses with the fifth text (asserted:
+	# 'no vault database on a pool:'); history of new3.txt warns naming V3, exit 1
+	vault = job.job_vault
+	if case == 'lone_v0_database_removed':
+		_, path = cut_once_its_list_has_its_name(job, first=True)
+		private, number, rel, refusal = os.path.dirname(path), 0, 'a/x.txt', 'no change list:'
+		write_rule(job)
+	else:
+		private = a_whole_list_waits(job, fake_pool, 'pool_empty_file')
+		number, rel, refusal = 3, 'new3.txt', 'no vault database on a pool:'
+	os.remove(os.path.join(vault, rv.MANIFEST_FILE_NAME))
+	rv.VAULTS_WITH_VERSIONS.clear()
+	with pytest.raises(rv.VaultScanError) as refused:
+		rv.get_vault_info(vault)
+	assert refused.value.reason.startswith(refusal), refused.value.reason
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/{rel}')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, fourth_rule(number, [private]))), (code, out, err)
+	assert out.split('\n')[1:] == [f'{job.monitor}/{rel} was never backed up', '']
+
+
+def test_the_fourth_rule_beside_a_database_that_is_no_database_gives_both_lines(job, tmp_path, capsys, root_records):
+	# FAILS: 0.56.1 gives rule (3)'s 'cannot be read' line alone (as on 4e40d92, this task's parent). Spec 2: where the database read fails,
+	# the fourth rule's lines stand beside its line, first. a_whole_list_waits()'s V3 (names_v2), the database then a file that is no database:
+	# history of new3.txt warns with the fourth rule's line naming V3, then '<database> cannot be read: file is not a database, so a backup cut
+	# after its commit cannot be told', exit 1
+	private = a_whole_list_waits(job, None, 'names_v2')
+	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	with open(database, 'wb') as f:
+		f.write(b'this is no database\n' * 64)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/new3.txt')
+	assert code == rv.EXIT_COMMAND_FAILED and out.split('\n')[1:] == [f'{job.monitor}/new3.txt was never backed up', '']
+	assert err == cut_warning(job, fourth_rule(3, [private]), f'{database} cannot be read: file is not a database, so a backup cut after its commit cannot be told')
+
+
+def test_two_marked_lists_of_one_folder_give_one_warning_naming_both(job, tmp_path, capsys, root_records):
+	# FAILS: 0.56.1 is silent (as on 4e40d92, this task's parent). Spec 2: one line a folder, naming each private folder. a_whole_list_waits()'s
+	# V3 (names_v2), its private folder copied to a second marked one (as a disk out of the pool's list at an earlier start leaves two, or a copy
+	# made by hand): history of new3.txt gives one fourth-rule line naming V3 and both private folders, sorted, exit 1
+	private = a_whole_list_waits(job, None, 'names_v2')
+	shutil.copytree(private, os.path.join(job.job_vault, rv.WHOLE_LIST_FOLDER_PREFIX + 'copy'))
+	both = private_folders(job)
+	assert len(both) == 2
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/new3.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, fourth_rule(3, both))), (code, out, err)
+
+
+def test_a_marked_folder_that_cannot_be_listed_beside_another_holding_the_list(job, tmp_path, capsys, root_records, monkeypatch):
+	# FAILS: 0.56.1 is silent (as on 4e40d92, this task's parent). Spec 2: a look that fails is a problem of its own, naming its path, the others
+	# still looked at, and it comes before the fourth rule's lines (the looks that failed, then the fourth rule's). a_whole_list_waits()'s V3
+	# (names_v2) and a second, empty marked private folder, which an os.listdir stand-in answers with EIO (asserted reached; every other path
+	# passed to the function current at its setup): history of new3.txt warns with '<that folder> cannot be read: Input/output error, so a
+	# backup cut part way cannot be told', then the fourth rule's line naming V3 and its own private folder, exit 1
+	private = a_whole_list_waits(job, None, 'names_v2')
+	failing = os.path.join(job.job_vault, rv.WHOLE_LIST_FOLDER_PREFIX + 'eio')
+	os.mkdir(failing)
+	reached, real = [], os.listdir
+	def listdir(path='.'):
+		if os.fspath(path) == failing:
+			reached.append(path)
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path)
+	monkeypatch.setattr(os, 'listdir', listdir)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/new3.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, f'{failing} cannot be read: {os.strerror(errno.EIO)}, so a backup cut part way cannot be told',
+		fourth_rule(3, [private]))), (code, out, err)
+	assert reached
+
+
+def test_v4s_whole_list_beside_v3_removed_is_warned_of_naming_v4(job, tmp_path, capsys, root_records):
+	# FAILS: 0.56.1 is silent (as on 4e40d92, this task's parent). Spec 2: the fourth rule takes any version folder with no list, not only the
+	# one the count rule lets stand, as the daemon's refusal (the count rule's, here) is what its text's end covers. v4_cut_beside_v3_removed():
+	# history of c.txt shows V2 newest, and warns naming V4 and its private folder, exit 1
+	_, path = v4_cut_beside_v3_removed(job)
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/c.txt')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, fourth_rule(4, [os.path.dirname(path)]))), (code, out, err)
+	assert out.split('\n')[1].startswith('V2 ')
+
+
+@pytest.mark.parametrize('folder_holds', ['the_temporary_name', 'a_list_of_0_56s_prefix'])
+def test_no_fourth_rule_warning_beside_a_temporary_name_or_a_list_of_0_56s_prefix(job, tmp_path, capsys, root_records, folder_holds):  # Review Focus 4
+	# pin: 0.56.1 says nothing either. The plan's Review Focus 4: the fourth rule counts a whole list of the write's mark only.
+	# [the_temporary_name] V3 cut inside its list's write (cut_in_its_lists_write(): its private folder holds the temporary name alone);
+	# [a_list_of_0_56s_prefix] V3 cut once its list had its name (cut_once_its_list_has_its_name()), its private folder then renamed to a name
+	# of CHANGE_LIST_FOLDER_PREFIX alone, its list at its name: history of a/x.txt exit 0, no warning, V1 its newest change
+	if folder_holds == 'the_temporary_name':
+		cut_in_its_lists_write(job)
+		[private] = private_folders(job)
+		assert os.listdir(private) == [rv.CHANGE_LIST_TEMP_NAME]
+	else:
+		_, path = cut_once_its_list_has_its_name(job)
+		os.rename(os.path.dirname(path), os.path.join(job.job_vault, rv.CHANGE_LIST_FOLDER_PREFIX + 'old0'))
+		[private] = private_folders(job)
+		assert not os.path.basename(private).startswith(rv.WHOLE_LIST_FOLDER_PREFIX) and os.listdir(private) == [os.path.basename(path)]
+	write_rule(job)
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a/x.txt')
+	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V1 '), (code, out, err)
