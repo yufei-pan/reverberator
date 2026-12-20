@@ -342,7 +342,7 @@ def test_a_prunes_flush_on_a_pool_hears_it(r_job, fake_pool, heard_at_the_first_
 		backup_events(r_job, modify_big(r_job), keep_n_versions=2)
 	# the prune is the batch's first step that syncs: its rename into staging is not on every disk
 	assert heard_at_the_first_sync == [r_job.job_vault]
-	assert f'{before[0]} is not removed yet; the next scan does it' in failed.value.reason
+	assert f'{before[0]} is not removed yet, and the next attempt goes on, or names what is next' in failed.value.reason
 	assert len(vault_write_errors(capsys.readouterr().out)) == 1
 	assert committed_versions(r_job) == before[1:]
 
@@ -471,7 +471,7 @@ def test_the_same_for_a_prunes_flush(r_job, fake_pool, errseq, monkeypatch):
 	oldest = lambda: [name for name in lists_of(r_job) if name.startswith(os.path.basename(before[0]) + '--')]
 	listed = oldest()
 	out = out_during(monkeypatch, fake_pool, r_job.vault, branches[1], 'flush_or_fail',
-		lambda job_vault, job_name, stopped: stopped.endswith(' is not removed yet; the next scan does it'))
+		lambda job_vault, job_name, stopped: stopped.endswith(' is not removed yet, and the next attempt goes on, or names what is next'))
 	with pytest.raises(rv.PoolNotReady) as failure:
 		backup_events(r_job, modify_big(r_job), keep_n_versions=2)
 	assert out and failure.value.reason == record_text(r_job.vault, branches[1])

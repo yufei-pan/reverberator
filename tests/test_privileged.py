@@ -1376,11 +1376,13 @@ def test_a_restore_run_again_onto_or_from_real_ntfs3_keeps_what_it_restored(tmp_
 @pytest.mark.parametrize('how', ['inside_a_restored_folder', 'as_the_target_itself'])
 def test_a_restore_onto_real_ntfs3_of_a_link_holding_a_backslash(tmp_path, capsys, how, label):
 	# FAILS: 0.56.1 restores the link slashed: exit 0, counted restored, the target's l reading a/b (V-R1: ntfs3 reads a backslash in a link's
-	# text back as a slash, with and without windows_names, measured on the vault's own links, 2026-12-15; a restore's target reasoned from it).
+	# text back as a slash, with and without windows_names, measured on the vault's own links, 2026-12-15; a restore's target reasoned from it);
+	# at the first assertion, (code, l there) == (0, True) where the branch gives (1, False).
 	# Round 0.56.2, spec section 6 (Q123 (a), chief's decision of 2026-12-17): a job whose vault is on an ext4 image (which keeps the text) and
 	# the restore's target on an ntfs3 one, with the option or without (t9_disks()), the monitored folder on the VM's own disk: V0 of proj/ok and
 	# proj/l -> a\b. [inside_a_restored_folder] proj restored into the target's disk, [as_the_target_itself] proj/l: exit 1 with FAILED proj/l
-	# and rv.LINK_SLASHED_ON_RESTORE, no run again offered, nothing at l's place, ok restored where proj was. Run in the test VM, Task 19 step 4
+	# and rv.LINK_SLASHED_ON_RESTORE, no run again offered, nothing at l's place; ok restored where proj was in the first, and in the second
+	# nothing else on the target's disk (only proj/l is restored there). Written, not run yet: Task 19 step 4
 	with t9_disks(tmp_path, vault='ext4', target=label) as disks:
 		job = e1_job(str(tmp_path), disks['vault'], 'q123')
 		os.makedirs(os.path.join(job.monitor, 'proj'))
@@ -1395,10 +1397,11 @@ def test_a_restore_onto_real_ntfs3_of_a_link_holding_a_backslash(tmp_path, capsy
 		out, err = capsys.readouterr()
 		placed = os.path.join(disks['target'], 'proj', 'l') if how == 'inside_a_restored_folder' else os.path.join(disks['target'], 'l')
 		t9(label, how, 'restore', code, out.strip().splitlines()[-1:], 'l there', os.path.lexists(placed))
+		# the outcome first, on names 0.56.1 has: its run of this test then fails here (exit 0, l there), not at a name it lacks
+		assert (code, os.path.lexists(placed)) == (rv.EXIT_COMMAND_FAILED, False), (code, out, err)
 		line = f'FAILED proj/l: {rv.LINK_SLASHED_ON_RESTORE}'
-		assert code == rv.EXIT_COMMAND_FAILED and line in out.splitlines() and line in err.splitlines(), (code, out, err)
+		assert line in out.splitlines() and line in err.splitlines(), (code, out, err)
 		assert 'run the same restore again' not in out + err
-		assert not os.path.lexists(placed)
 		if how == 'inside_a_restored_folder':
 			assert read(os.path.join(disks['target'], 'proj', 'ok')) == 'ok'
 			assert not os.path.lexists(os.path.join(disks['target'], 'proj', rv.RESTORE_MARKER_NAME))

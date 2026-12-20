@@ -1461,9 +1461,9 @@ Job Name (Unique Key)	Path Monitoring	Vault Path	Monitoring File System Signatur
 # name, a whole change list of the one that can be a cut backup's (the one after the newest version, or a lone V0), that list is placed first
 # at startup and the directory kept as the cut backup made it, whatever the records say, unless the layout check (at an attempt's first look at
 # the vault) or the scan refuses before it with a line of its own: a lone V0 over a vault database removed outright, and on a pool any missing
-# database, are refused by the layout check, and a vault database that names a version above the newest listed one, whose folder does not
-# show, by the scan. Otherwise such a directory is acted on
-# at startup only where the vault's own records say a backup was cut: then one that holds nothing but links to themselves, or the one that is
+# database, are refused by the layout check, and a vault database that names a version whose folder does not show, above the newest listed
+# one or with none listed, by the scan. Otherwise such a directory is acted on
+# at startup only where the vault's own records say a backup was cut: then one that holds nothing but links to themselves or with no text, or the one that is
 # V0 of a vault with no other version and no current_version (a first backup's cut, which goes whatever it holds), is removed, and any other is
 # the tree the cut backup was writing, which the job's next attempt finishes. Where the records do not say so, the job refuses each attempt
 # with a FAILED line that says what to do about it, until the vault is put right by hand (the README, "The vault scan never deletes on a guess").
@@ -5807,7 +5807,7 @@ def kept_paths_reason(pool:str, policy:'str | None', setting:'str | None') -> st
 def read_only_way_out(disk:str, branch:bool) -> str:
 	'''
 	The ways to make disk, a disk of a mergerfs pool that is read-only and holds part of what a step changes, writable, as pool_state()'s
-	reason gives them, which the job vault's wait waits on and a restore in place before it moves a folder aside prints (pool_splits_move_aside()):
+	reason gives them, which the job vault's wait waits on and a restore in place prints before it moves aside anything but a regular file (pool_splits_move_aside()):
 	the remount, and an NTFS disk that Windows left hibernated, which Linux mounts read-only, needs its hibernation ended. branch: disk is a branch of the
 	pool's list (a branch's mode in the list may be what makes it read-only: set back to RW; or the disk taken out of the list, the pool
 	mounted again), and not a disk nested below one, which the pool's list does not name.
@@ -5826,7 +5826,7 @@ def read_only_way_out(disk:str, branch:bool) -> str:
 def action_policies_way_out(pool:str) -> str:
 	'''
 	The two ways to set every action policy of the mergerfs pool mounted at pool to epall, mergerfs's default, as the job vault's wait
-	(action_policies_reason()) gives them, and a restore in place before it moves a folder aside prints in the wait's reason
+	(action_policies_reason()) gives them, and a restore in place prints before it moves aside anything but a regular file, in the wait's reason
 	(pool_splits_move_aside()): the setfattr of category.action at runtime, which sets each action function's policy (func.rename among them) and is lost when the pool is
 	mounted again, and the mount option, which lasts, placed after any func. option of the category, as a later mount option overrides an
 	earlier one (each run on mergerfs 2.42.0 in the test VM, 2026-12-17).
@@ -5890,7 +5890,7 @@ def pool_action_policies_problem(pool:str) -> 'str | None':
 	Why the action policies of the mergerfs pool mounted at pool hold a step that changes a folder through it, None when every action policy
 	takes every disk's part: category.action read (read_pool_option()) and judged by action_policies_reason(), the wait's rule. A read that
 	fails is the reason, as nothing is known then (the job vault's wait, vault_pool_keeps_paths(), reads it so, and so does a restore in place
-	before it moves a folder aside, pool_splits_move_aside(): one question, one answer).
+	before it moves aside anything but a regular file, pool_splits_move_aside(): both ask this one function for the action policies).
 	'''
 	try:
 		actions = read_pool_option(pool, 'category.action')
@@ -12241,8 +12241,10 @@ class VersionLookError(JobFailure):
 	A look at the version a backup writes (or at the previous one it records into) that failed otherwise than as an absence: EACCES,
 	EIO, or a path the kernel refuses as too long. The version cannot be trusted there, so the step that asked never takes it for
 	"not there" (a row dropped, a delete passed over): the attempt fails (spec 7). A JobFailure, so a step that turns another error into
-	a fallback (the move's delete & copy) lets it through. The next attempt redoes the batch, which is what the line says for a look that
-	may work then (EACCES, EIO). For a path the kernel refuses as too long (ENAMETOOLONG) no attempt can look at it, and the line says
+	a fallback (the move's delete & copy) lets it through. The line ends as the steps of the layout check and the vault scan do, "and the
+	next attempt goes on, or names what is next" (round 0.56.2, Task 14's review): the scan's put-back raises this class too, and where
+	another refusal can come first the next attempt names it, in the batch as in the scan; a look that may work then (EACCES, EIO) goes on.
+	For a path the kernel refuses as too long (ENAMETOOLONG) no attempt can look at it, and the line says
 	that and what lets the job go on, naming the path once (the error's own text would repeat a path of 4,000 bytes). Which of two things
 	it is, the path's own bytes tell, not the error: past PATH_LIMIT, it is an entry (or its row) an older release or a moved vault left past
 	the limit, or a folder below one (spec 1), and the job goes on once the vault's path is short enough to hold it
@@ -12252,7 +12254,7 @@ class VersionLookError(JobFailure):
 
 	Examples:
 		>>> VersionLookError('/v/V1/d', OSError(errno.EIO, 'Input/output error')).reason
-		'cannot look at /v/V1/d in the version: [Errno 5] Input/output error; the next attempt goes on with it'
+		'cannot look at /v/V1/d in the version: [Errno 5] Input/output error, and the next attempt goes on, or names what is next'
 		>>> long = '/v/V1/' + 'd' * 4090
 		>>> VersionLookError(long, OSError(errno.ENAMETOOLONG, 'File name too long', long)).reason == ('cannot look at ' + long + ' in the version: File name too long; '
 		...     "its path is 4,096 bytes, past the limit of 4,095, so no attempt can look at it: every attempt fails until the vault's path is short enough to hold it again")
@@ -12271,7 +12273,7 @@ class VersionLookError(JobFailure):
 					"attempt can look at it: every attempt fails here while the monitored tree holds that name, or the pool's vault path is that long")
 			super().__init__(f'cannot look at {path} in the version: {os.strerror(errno.ENAMETOOLONG)}; {what}')
 		else:
-			super().__init__(f'cannot look at {path} in the version: {error}; the next attempt goes on with it')
+			super().__init__(f'cannot look at {path} in the version: {error}, and the next attempt goes on, or names what is next')
 		self.path = path
 		self.error = error
 
@@ -16697,9 +16699,9 @@ def prune_version(job_vault:str, entry:VaultEntry, guard:PoolGuard = None) -> No
 	os.rename(entry.path, staged)
 	if pooled and kind_in_version(entry.path) is not None:
 		raise JobFailure(f'a disk of the pool left part of {entry.path} behind when it was renamed into staging; its change list stays, and the next '
-			'prune removes it again')
+			'attempt goes on, or names what is next')
 	if pooled:
-		flush_or_fail(job_vault, os.path.basename(job_vault), f'{entry.path} is not removed yet; the next scan does it')
+		flush_or_fail(job_vault, os.path.basename(job_vault), f'{entry.path} is not removed yet, and the next attempt goes on, or names what is next')
 	cause = remove_staged(staged, pooled)
 	if cause is not None:
 		backuperTeeLogToTl(job_vault, f'Cannot remove {staged}, what is left of {entry.path}, for now: {cause}', error=True)
@@ -21387,14 +21389,15 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 	only reported metadata it could not keep (a warning says so); one that failed leaves no partial file and is a
 	failure saying what cp said, or for a symlink the target's filesystem refuses as too long (link_too_long()) a
 	failure saying so that no run again fixes; a regular file whose path it refuses (cp's line, or the rename into place failing with ENAMETOOLONG, or with EINVAL or EILSEQ for a name that is not UTF-8) is one too, with what it said, and so is a symlink whose text the target's filesystem cannot store ([Q60] link_refused_by_copy() answering LINK_UNSTORED: bytes that are not UTF-8 on NTFS), with cp's own words. The report's target itself, a restored file or symlink in a folder anyone may write
-	in, never replaces what appeared there meanwhile (place_new_entry()); what is inside a folder target, which only
-	this restore can write in, takes its destination's place.
+	in, does not replace what appeared there meanwhile (place_new_entry(): a hard link, which finds the name taken; where the filesystem has none
+	its fallback is a rename after a look, which leaves a window); what is inside a folder target, which only this restore can write in
+	(its own mkdir, mode 0700), takes its destination's place (replace_entry()).
 	A symlink's copy that succeeded (its PendingCopy's link) is read back before it is placed (link_read_back_slashed(); round 0.56.2,
 	spec section 6): where the target's filesystem gives a backslash of its text back as a slash, its partial copy goes and the entry fails
 	with LINK_SLASHED_ON_RESTORE, which no run again fixes; a readlink that fails otherwise than as the source gone or no link, or the copy
 	no link, fails the entry with the path it failed on and its error, a run again offered. Neither counts as restored, nothing is put at its
-	place, and the restore goes on. One readlink a symlink restored, one more where its text holds a backslash; nothing for files and
-	folders.
+	place, and the restore goes on. One readlink a symlink restored, and one a source whose first look failed (it counts as a possible link,
+	cp_af_copy_path()), one more where its text holds a backslash; nothing for a file or a folder that was looked at.
 	'''
 	done = 0
 	try:
@@ -23102,12 +23105,15 @@ def move_target_aside(target:str):
 	holding it; a symlink, a FIFO or a device node a create policy of all or epall made is on every disk holding its folder (mergerfs's docs: its
 	mkdir, mknod and symlink go to every such disk), and its rename splits the same way. A regular file is asked nothing: it sits whole on one
 	disk (mergerfs's create of a file takes one disk under every policy), so its rename moves it or fails with its own error.
-	Nothing looks at the old name between the move and the restore's next step, which never writes over a name that shows, whatever kept it
-	there (another program making it meanwhile, a disk turned read-only in the moment between the look and the move, a disk that refused the
-	rename by its own error): a folder's mkdir says it was taken meanwhile, right after what was there was moved aside to the aside, and to run
-	the restore again, which asks the pool again and moves what shows aside under a name that does not show; anything else has no mkdir, and
-	its copy, put in place by place_new_entry(), never replaces what shows, so that entry fails with "appeared while restoring; left untouched"
-	(read from restore_entry() and finish_restore_copies()).
+	Nothing looks at the old name between the move and the restore's next step, which does not write over a name that shows at the target,
+	whatever kept it there (another program making it meanwhile, a disk turned read-only in the moment between the look and the move, a disk
+	that refused the rename by its own error): a folder's mkdir says it was taken meanwhile, right after what was there was moved aside to the
+	aside, and to run the restore again, which asks the pool again and moves what shows aside under a name that does not show; anything else
+	has no mkdir, and its copy is put in place by place_new_entry(), a hard link, which finds the name taken, so that entry fails with
+	"appeared while restoring; left untouched" (read from restore_entry() and finish_restore_copies()). Where the filesystem has no hard links
+	that function's fallback is a rename after a look, which leaves a window for another program making the name in it (as it did before).
+	Inside the folder this restore made, by its own mkdir with mode 0700, no other user can put a name, and its copies replace what is at
+	their names (replace_entry()).
 	'''
 	lock = None
 	try:
@@ -23134,7 +23140,9 @@ def pool_splits_move_aside(target:str, link:bool = False) -> 'str | None':
 	None off a pool and where nothing says the pool would split the move (round 0.56.2, spec section 5, after a design check of the line the
 	first build printed once the name still showed after the move; its third fix round and Task 13's leftovers). A symlink is asked by its
 	folder's path: the look resolves the path it is given, which would follow the link, and a disk holding the link holds its folder (a
-	read-only disk's reason then names that folder).
+	read-only disk's reason then names that folder). So a read-only disk that holds the folder but not the link, or a link on one disk under
+	a policy that acts on one disk, is refused where the move would be whole (the text is true and its way out works; deferred,
+	docs/limitations.md, "restore --in-place of a symlink on a pool asks about its folder").
 	First a mount at target's own place on a disk of the pool (pool_places(), against the mount table: a disk mounted there, a bind or a
 	tmpfs, or a disk of the pool's own list nested there; at a pool's root, whose places are its disks' own roots, none is asked), which
 	cannot be moved aside (rename(2): EBUSY) where the pool would move the other disks' parts: reasoned, not run through mergerfs. No pool put
@@ -23146,8 +23154,9 @@ def pool_splits_move_aside(target:str, link:bool = False) -> 'str | None':
 	failed, or read-only and holding part of the path, by its mount or by its mode; the branch list, the modes or a branch that cannot be
 	read); else the action policies (pool_action_policies_problem(): one other than all or epall, erofs included, that cannot be read, or that
 	a mergerfs too old to answer gives none of). The refusal is one frame around that reason, the wait's own words ("waiting for it" among
-	them, so the frame says whose they are). A read-only disk's reason and the action policies' give a way out; the others name the state
-	alone (a disk not mounted or failed, a read that failed), so the frame says only to run the restore again once the pool is put right.
+	them, so the frame says whose they are). A read-only disk's reason and an action policy other than all or epall give a way out (a read
+	failure and a mergerfs that answers no action policies do not); the others name the state alone (a disk not mounted or failed, an fstab
+	disk not mounted, a read that failed), so the frame says only to run the restore again once that is put right.
 	Mergerfs passes over a read-only disk, and a policy that acts on one disk, in a rename and answers done once any disk renamed its part,
 	and a disk it cannot see (not mounted) shows none of its part (docs/deps.md; run in the test VM, 2026-12-17, mergerfs 2.42.0,
 	func.rename=epmfs over two disks, where the policies set to epall before the restore made it move every disk's part, one aside holding
@@ -23186,8 +23195,8 @@ def pool_splits_move_aside(target:str, link:bool = False) -> 'str | None':
 			'Nothing was moved; restore into a folder instead (give a destination in place of --in-place)')
 	reason = unread or fstab_disk_problem(real, table, fstab) or state.problem or pool_action_policies_problem(pool)
 	if reason is not None:
-		return (f"{target} is on mergerfs pool {pool}, where moving it aside could leave part of it behind. The pool's problem, as the job vault's "
-			f'wait words it: {reason}. Nothing was moved; once the pool is put right, run the restore again')
+		return (f"{target} is on mergerfs pool {pool}, where moving it aside could leave part of it behind. The problem, as the job vault's "
+			f'wait words it: {reason}. Nothing was moved; once that is put right, run the restore again')
 	return None
 
 def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptVersion = None, accept:bool = False) -> str:

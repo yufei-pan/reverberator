@@ -3332,8 +3332,8 @@ def test_a_new_folder_of_mode_0700_with_a_refused_attribute_keeps_its_mode(umask
 
 
 # ---- round 0.55.7, spec 7 (the version side): a look at the version a backup writes that fails otherwise than as an absence (EACCES, EIO)
-# is no "not there". The step that asked fails the attempt with its line (VersionLookError: cannot look at <path> in the version: <error>;
-# the next attempt goes on with it): no row is dropped, no delete passed over, nothing committed, and the next attempt, whose looks work,
+# is no "not there". The step that asked fails the attempt with its line (VersionLookError: cannot look at <path> in the version: <error>,
+# and the next attempt goes on, or names what is next): no row is dropped, no delete passed over, nothing committed, and the next attempt, whose looks work,
 # commits the version right
 
 def _rows(job):
@@ -3470,7 +3470,7 @@ def _a_version_look_fails(job, monkeypatch, capsys, site, how, exchange=True):
 		path = os.path.join(tree, *held_rel)
 	else:
 		path = os.path.join(tree, *looked)
-	assert reason == f"cannot look at {path} in the version: {error}: '{path}'; the next attempt goes on with it", reason
+	assert reason == f"cannot look at {path} in the version: {error}: '{path}', and the next attempt goes on, or names what is next", reason
 	assert committed_versions(job) == [v0] and _rows(job) == rows
 	assert 'is not a real folder' not in out.out + out.err, 'a failed look was taken for a link or a file in a folder\'s place'
 	monkeypatch.undo()
@@ -3735,7 +3735,7 @@ def test_a_look_of_the_writer_at_the_version_that_fails_raises_the_line(tmp_path
 	with pytest.raises(rv.VersionLookError) as failed:
 		calls[site]()
 	assert failed.value.path == str(looked) and failed.value.error.errno == errno.EIO
-	assert failed.value.reason == f'cannot look at {looked} in the version: {failed.value.error}; the next attempt goes on with it'
+	assert failed.value.reason == f'cannot look at {looked} in the version: {failed.value.error}, and the next attempt goes on, or names what is next'
 
 
 def test_a_look_at_the_new_version_of_a_pooled_hand_over_that_fails_raises_the_line(tmp_path, monkeypatch):
@@ -3803,7 +3803,7 @@ def test_a_look_at_the_tree_that_an_unfold_at_the_settle_makes_and_that_fails_ra
 	with pytest.raises(rv.VersionLookError) as failed:
 		folders.settle(tree, monitor, [], writer=writer)
 	assert failed.value.path == os.path.join(tree, 'd') and failed.value.error.errno == errno.EIO
-	assert failed.value.reason == f'cannot look at {failed.value.path} in the version: {failed.value.error}; the next attempt goes on with it'
+	assert failed.value.reason == f'cannot look at {failed.value.path} in the version: {failed.value.error}, and the next attempt goes on, or names what is next'
 	assert folders.settled == []
 
 

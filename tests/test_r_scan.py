@@ -916,7 +916,7 @@ def a_prune_cut_after_its_rename(job, fake_pool, monkeypatch):
 			only=lambda at, to: at == os.path.join(real, name) and os.path.dirname(to) == os.path.join(real, rv.STAGING_NAME))
 		with pytest.raises(rv.JobFailure) as failed:
 			run_backup(job, OrderedDict([event_entry(job, 'a.txt', 'modify')]), keep_n_versions=3)
-	assert failed.value.reason == f'a disk of the pool left part of {v0} behind when it was renamed into staging; its change list stays, and the next prune removes it again'
+	assert failed.value.reason == f'a disk of the pool left part of {v0} behind when it was renamed into staging; its change list stays, and the next attempt goes on, or names what is next'
 	[staged] = os.listdir(staging)
 	assert (os.path.join(real, name), os.path.join(real, rv.STAGING_NAME, staged)) in through
 	assert os.listdir(v0) == ['D'] and list_of(job, 0) is not None and os.path.isdir(folder_of(job, 2))

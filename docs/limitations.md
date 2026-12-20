@@ -2102,7 +2102,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     start at V0: run in the container on the tests' fake pool), until the disk is listed again or a person takes the refusal's way out;
     a power cut between the rename and its private folder's flush can lose the rename, and the list is then at its temporary name,
     removed with its folder, the cut undone as one before the rename: the tree rolled forward, or, where the folder is a first
-    backup's lone V0 or holds nothing but links to itself, the folder removed and that version made again by the next backup); the price
+    backup's lone V0 or holds nothing but links to itself or with no text, the folder removed and that version made again by the next backup); the price
     of it is on a pool only. The option the user picked, as they saw it: "after such a cut, if the disk holding the list is not in the pool's list when the daemon starts and is listed again
     while the roll-forward runs, the next start places the list over the half-reverted tree, and that version reads as a mix, with no
     line." This entry's own account of it: the scan, not seeing the list, reverts the tree for a roll-forward; the pool's check fails
@@ -2520,7 +2520,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     its roll-forward: [Errno 13] Permission denied: ...`, d opened again (`chmod 755 d`) or not.
   - A folder made 000 while the daemon runs: the backup of that change makes a version holding d at 000. Once d is opened
     again, every attempt fails with `FAILED: cannot look at <version folder>/d in the version: [Errno 13] Permission
-    denied: ...; the next attempt goes on with it`. A prune of such a version fails no attempt: prune_version() renames the
+    denied: ..., and the next attempt goes on, or names what is next`. A prune of such a version fails no attempt: prune_version() renames the
     version to the staging folder, as the version's own folder is the daemon's, and its removal there logs `Cannot remove
     <staged>, what is left of <the version's path>, for now: <cause>` once, at the prune, and each scan after it logs `Cannot
     remove <staging folder>/<name> for now: <cause>` (on a pool, `Cannot remove <staging folder>/<new name>, what is left of
@@ -2895,13 +2895,32 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **What the operator sees:** a restore `--in-place` of anything but a regular file on a mergerfs pool asks the pool before it moves
   it aside, as the job vault's wait asks it (README line 134), but not the daemon's record of the disks each pool mount has listed
   (`POOL_DISKS_FILE_NAME` in the state folder, which the wait asks in the daemon). A disk taken out of the pool's list through its
-  control file while still mounted is not seen: the restore moves the listed disks' parts aside and writes the version, exit 0, and
-  that disk's part, under the old name, merges with the restored folder when the disk is listed again (reasoned from the code, not
-  run). The command's pool warning does name such a disk where the job vault is on the same pool (`vault_pool_warning()`, which
-  reads that record), but the move goes on after it.
+  control file while still mounted is not seen: the restore moves the listed disks' parts aside, and that disk's part, under the old
+  name, merges with the restored folder when the disk is listed again (reasoned from the code, not run). Where the job vault is on
+  the same pool, the command's pool warning does name such a disk (`vault_pool_warning()`, which reads that record): the move goes
+  on after it, a folder's version is then held private (the vault may be incomplete) and the restore exits 1, as README line 137
+  says, and a single entry other than a folder is placed and exits 1; elsewhere the restore writes the version and exits 0.
 - **Why:** passing the command's read-only copy of the record into the look is more than plumbing: that copy gives a read-only
   disk's reason in the command's voice, which speaks of a backup a split leaves short, wrong in a restore's refusal; a record file
-  the restoring user cannot read becomes a reason too, which would refuse every such restore by a user who cannot read the state
-  folder; and the daemon writes no record before kernel 6.8 (no unique mount ids). The state needs a disk taken out of the pool's
-  list by hand while still mounted, and any writer to the pool meets it alike (Task 13's re-review, its step back).
+  the restoring user cannot read is already a problem of the pool where the job vault is on it (`vault_pool_warning()` loads the
+  record, and the restore warns and exits 1 there), and asked in the look it would refuse, before the move, every restore onto a
+  pool by such a user, the job vault's pool or not; and the daemon writes no record before kernel 6.8 (no unique mount ids). The
+  state needs a disk taken out of the pool's list by hand while still mounted, and any writer to the pool meets it alike (Task 13's
+  re-review, its step back).
+- **Revisit when:** the round after 0.56.2 starts, or such a restore is met.
+
+### restore --in-place of a symlink on a pool asks about its folder
+
+- **Kind:** deferred.
+- **What the operator sees:** a restore `--in-place` of a symlink on a mergerfs pool asks the pool about the link's folder, not the link
+  (README line 134), because the look resolves the path it is given and would follow the link. Under mergerfs's default create policy
+  (pfrd) a link sits on one disk, so two states are refused where the move would be whole: a read-only disk that holds the folder but
+  not the link (`disk <b> of pool <pool> is read-only and holds part of <folder>: waiting for it to be writable (...)`, the wait's
+  words with the folder named), and a link on one disk under a policy that acts on one disk (the action policies' text). Nothing was
+  moved, exit 1; the text is true and its way out works (the remount, or the setfattr), after which the same restore goes on. Both
+  states are rare: a member disk read-only, or an action policy other than all or epall (reasoned from the code, and the stand-in
+  pool's tests, not run on a real pool).
+- **Why:** `pool_state()`'s `realpath`, `mergerfs_mount()` and the `statvfs` of the place all follow a link, so a look of the link
+  itself needs a no-follow place look in that shared function, which the job vault's wait and every command's pool warning ask
+  too: more than a few lines, and not for a refusal that costs a remount (Task 14's review).
 - **Revisit when:** the round after 0.56.2 starts, or such a restore is met.

@@ -19,6 +19,14 @@ def _fast(poll_fast):
 	return poll_fast
 
 
+@pytest.fixture(autouse=True)
+def _as_a_command(monkeypatch):
+	# every test here runs commands (history, restore), where POOL_BRANCHES, the daemon's record of the disks each pool mount has listed, is None
+	# (only run_daemon() sets it, start_pool_record()): a command's look neither feeds nor asks a record. tests/conftest.py gives each test a
+	# fresh record, as the daemon's own, which the restore's look would then feed and ask where a command's does not (pool_state()'s record)
+	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
+
+
 def two_versions(job, tree=None):
 	'''V1, a backup of a change to keep, holds the tree; V0 links d (and the rest) forward to V1's.'''
 	seed_monitor(job, {'d/a': 'alpha', 'keep': 'k0'} if tree is None else tree)
@@ -164,8 +172,8 @@ def refusal(target, pool, reason):
 	the job vault's wait would hold for its path: reason, the wait's own text, in one frame, whose ending holds whether or not the reason gives
 	a way out.
 	'''
-	return (f"{target} is on mergerfs pool {pool}, where moving it aside could leave part of it behind. The pool's problem, as the job vault's wait "
-		f'words it: {reason}. Nothing was moved; once the pool is put right, run the restore again\n')
+	return (f"{target} is on mergerfs pool {pool}, where moving it aside could leave part of it behind. The problem, as the job vault's wait "
+		f'words it: {reason}. Nothing was moved; once that is put right, run the restore again\n')
 
 
 def action_policies_refusal(target, pool, actions, erofs=False):
@@ -277,6 +285,57 @@ def test_in_place_onto_a_pool_goes_on_where_nothing_is_read_only_or_split(job, t
 	assert out.splitlines()[0] == f'Moved {target} aside to {aside}'
 
 
+def test_in_place_onto_a_pool_below_an_fstab_mount_point_that_is_not_mounted_is_refused_before_the_move(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# a pin (Task 14's review, tests-restore-pool-2 1: passes on 2086fe7; the refusal asks fstab_disk_problem() of the target's resolved path, so a
+	# point ABOVE it counts, where break_pool()'s case names the folder's own place). fstab names pool/proj, a disk not mounted, and the target
+	# is pool/proj/sub: a pool's disks hold parts of the folder under their own proj, which a bare mount point's folder would hide once the disk
+	# is mounted. Refused with the wait's first rule's text in the frame, no rename through the pool, every part where it was; then fstab with
+	# no such point, the same restore exits 0 with one folder moved aside holding all
+	a, b, target = in_place_on_the_pool(job, fake_pool, folder='proj/sub')
+	pool = os.path.realpath(job.monitor)
+	place = os.path.join(pool, 'proj')
+	write_fstab(place)
+	with monkeypatch.context() as patched:
+		_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
+		code, out, err = in_place(job, tmp_path, capsys, 'proj/sub')
+	assert err == refusal(target, pool, f'{place} is not mounted ({rv.FSTAB_PATH} names it)')
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
+	assert through == []
+	untouched_parts(a, b, target, 'proj/sub')
+	os.remove(rv.FSTAB_PATH)
+	with monkeypatch.context() as patched:
+		recording_renames(patched, job.monitor, [a, b], through='disks')
+		code, out, err = in_place(job, tmp_path, capsys, 'proj/sub')
+	assert (code, err) == (0, ''), (code, out, err)
+	[aside] = moved_aside(target)
+	assert tree(aside) == THERE and tree(target) == {'a.txt': 'a-v0', 'b.txt': 'b-v0'}
+
+
+def test_in_place_onto_a_pool_of_a_folder_wholly_on_one_disk_under_a_one_disk_action_policy_is_refused(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# a pin (Task 14's review, tests-restore-pool-2 3, the re-review's O1: passes on 2086fe7), the case spec section 5 keeps refused though its
+	# rename would be whole: the folder's parts all sit on disk a, and category.action lists a policy that acts on one disk (epall,epmfs), so
+	# the restore's own chmod, chown and times of the folder it makes face that policy: refused for the action policies, nothing moved; then
+	# the policies set to epall, the same restore exits 0 with one folder moved aside holding all
+	a, b, target = in_place_on_the_pool(job, fake_pool)
+	shutil.rmtree(os.path.join(b, 'proj'))
+	pool = os.path.realpath(job.monitor)
+	fake_pool.set_option(job.monitor, 'category.action', 'epall,epmfs')
+	with monkeypatch.context() as patched:
+		_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
+		code, out, err = in_place(job, tmp_path, capsys)
+	assert err == action_policies_refusal(target, pool, 'epall,epmfs')
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
+	assert through == [] and moved_aside(target) == [] and tree(target) == THERE and not os.path.lexists(os.path.join(b, 'proj'))
+	fake_pool.set_option(job.monitor, 'category.action', 'epall')
+	with monkeypatch.context() as patched:
+		recording_renames(patched, job.monitor, [a, b], through='disks')
+		code, out, err = in_place(job, tmp_path, capsys)
+	assert (code, err) == (0, ''), (code, out, err)
+	[aside] = moved_aside(target)
+	assert out.splitlines()[0] == f'Moved {target} aside to {aside}'
+	assert tree(aside) == THERE and tree(target) == {'a.txt': 'a-v0', 'b.txt': 'b-v0'}
+
+
 def break_pool(how, fake_pool, broken, pool, b):
 	'''
 	The pool made one the job vault's wait holds for (disk b of the pool at pool, the one holding part of the folder, or the pool's own reads;
@@ -355,7 +414,7 @@ def test_in_place_onto_a_pool_the_job_vault_wait_holds_for_is_refused_before_the
 	restored_whole(job, tmp_path, capsys, fake_pool, monkeypatch, a, b, target)
 
 
-@pytest.mark.parametrize('how', ['writable', 'read-only', 'listed as a disk of the pool'])
+@pytest.mark.parametrize('how', ['writable', 'read-only', 'listed as a disk of the pool', 'beside a one-disk action policy'])
 def test_in_place_onto_a_pool_with_a_disk_mounted_at_the_folders_own_place_is_refused_before_the_move(how, job, tmp_path, capsys, fake_pool, monkeypatch):
 	# A disk mounted at b/proj, the folder's own place on branch b: the move aside would take disk a's part and answer done (a mount point cannot
 	# be renamed: EBUSY on b, reasoned from rename(2) and not run through mergerfs), the part on b staying under the name. Exit 1 with the line
@@ -367,6 +426,8 @@ def test_in_place_onto_a_pool_with_a_disk_mounted_at_the_folders_own_place_is_re
 	# FAILS: [read-only] on 907c45d, which asks the wait's reasons first: the read-only disk's, whose way out, a remount, leads to this refusal.
 	# FAILS: [listed as a disk of the pool] on 907c45d, which leaves out a place that is a disk of the pool's list (meant for a pool's root, whose
 	# places are its disks' roots), so it goes on where b/proj is itself listed: the stand-in moves disk a's part
+	# [beside a one-disk action policy] a pin (Task 14's review, tests-restore-pool-2 2: passes on 2086fe7): the mount point's line is asked
+	# before the action policies', which a pool set right (epall) would not clear, so the restore's way out is the one this line gives
 	a, b, target = in_place_on_the_pool(job, fake_pool)
 	pool = os.path.realpath(job.monitor)
 	nested = fake_pool.add_mount(os.path.join(b, 'proj'))
@@ -374,6 +435,8 @@ def test_in_place_onto_a_pool_with_a_disk_mounted_at_the_folders_own_place_is_re
 		fake_pool.set_read_only(nested)
 	elif how == 'listed as a disk of the pool':
 		fake_pool.come_back(job.monitor, nested)
+	elif how == 'beside a one-disk action policy':
+		fake_pool.set_option(job.monitor, 'category.action', 'epall,epmfs')
 	with monkeypatch.context() as patched:
 		_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
 		code, out, err = in_place(job, tmp_path, capsys)

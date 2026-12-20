@@ -6521,9 +6521,9 @@ def target_reads(monkeypatch, job, answer):
 	'''
 	A target-side stand-in for os.readlink, wrapping the function current here, for the reads the restore's read-back makes (its direct caller,
 	link_read_back_slashed(), by its frame's name: the backup's finish_copies() never matches). answer(where, path, text) gives what such a read
-	answers: where 'source' for a path in the job vault, 'copy' for the copy's staged name in the target's folder, text the real read's answer
-	(None where it failed, its OSError then raised as is, unless answer raises its own). Returns the list of (where, path) of each read it was
-	asked, to assert it reached.
+	answers: where 'source' for a path in the job vault, 'copy' for the copy's staged name in the target's folder, text the real read's answer.
+	The real read is made first: where it fails, its OSError is raised as it is, before answer is asked (answer sees only a read that worked, and
+	raises its own error to fail one). Returns the list of (where, path) of each read it was asked, to assert it reached.
 	'''
 	current, reached = os.readlink, []
 	vault = os.path.realpath(job.job_vault) + '/'
@@ -6548,7 +6548,8 @@ def test_a_restore_onto_a_target_that_slashes_a_backslash_link_fails_that_entry(
 	# asked; past it the restore places the link as the vault holds it, counted restored, exit 0 (on a real ntfs3 target it reads back slashed).
 	# On the branch: [inside_a_restored_folder] proj restored into a destination, [as_the_target_itself] proj/l restored into one (its copy staged
 	# beside the target): the stand-in answers the copy's read slashed, as ntfs3 does, and the entry fails with FAILED proj/l and
-	# LINK_SLASHED_ON_RESTORE, no run again offered (final), exit 1, nothing at its place and no partial file, the rest (proj/ok) restored
+	# LINK_SLASHED_ON_RESTORE, no run again offered (final), exit 1, nothing at its place and no partial file; in the first the rest (proj/ok)
+	# is restored, in the second nothing else is (only proj/l is the target), so the destination holds nothing
 	l = a_backslash_link_in_v0(job)
 	out = str(tmp_path / 'out')
 	os.mkdir(out)
@@ -6579,15 +6580,38 @@ def test_a_restored_link_with_no_backslash_is_placed_as_before(job, tmp_path, ca
 	assert os.readlink(os.path.join(out, 'proj', 'l')) == 'a/b' and read(os.path.join(out, 'proj', 'ok')) == 'ok'
 
 
-@pytest.mark.parametrize('failure', ['source_ENOENT', 'source_ENOTDIR', 'source_EINVAL', 'copy_EINVAL', 'source_EIO', 'source_EACCES', 'copy_EIO', 'copy_EACCES'])
+@pytest.mark.parametrize('copy_reads', ['the_text_kept', 'other_text'])
+def test_a_restored_link_the_target_gives_back_as_it_is_or_as_another_text_is_placed(job, tmp_path, capsys, monkeypatch, copy_reads):
+	# pin: passes on 2086fe7 (Task 14's commit; tests-links 1 and 2 of its review's slices), where the new code puts the link at its place
+	# unless the copy reads back as the source's text with each backslash a slash. On 0.56.1 it passes past the reached-assertion, which fails
+	# there (no restored link is read back). [the_text_kept] a target that keeps the backslash (ntfs-3g, ext4: the container's own filesystem,
+	# no stand-in rewriting the text, which only records the two reads): the link placed with its text a\b, exit 0, nothing on stderr, and
+	# both reads made (the source's, then the copy's). [other_text] the copy read back as a text that is not the source's slashed (x/y, as
+	# a filesystem that rewrites in another way): placed as the vault holds it, as the backup's read-back places it, exit 0, the copy read
+	def answer(where, path, text):
+		return 'x/y' if where == 'copy' and copy_reads == 'other_text' else text
+	a_backslash_link_in_v0(job)
+	out = str(tmp_path / 'out')
+	os.mkdir(out)
+	reached = target_reads(monkeypatch, job, answer)
+	code, stdout, stderr = restore_command(job, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
+	assert [where for where, _ in reached] == ['source', 'copy'], reached
+	assert (code, stderr) == (0, ''), (code, stdout, stderr)
+	assert os.readlink(os.path.join(out, 'proj', 'l')) == 'a\\b' and read(os.path.join(out, 'proj', 'ok')) == 'ok'
+
+
+@pytest.mark.parametrize('failure', ['source_ENOENT', 'source_ENOTDIR', 'source_EINVAL', 'copy_EINVAL', 'source_EIO', 'source_EACCES', 'copy_EIO', 'copy_EACCES',
+	'copy_ENOENT', 'copy_ENOTDIR'])
 def test_each_readlink_failure_of_a_restored_links_read_back(job, tmp_path, capsys, monkeypatch, failure):
 	# FAILS: [all] on 0.56.1 (and on this branch before Task 14) the stand-in is never reached (no link is read back), at the reached-assertion.
 	# Past it: [source_ENOENT] [source_ENOTDIR] [source_EINVAL] [copy_EINVAL] placed as now, which the branch keeps (the vault's link gone or no
 	# link, a source whose first look failed copied as a possible link; the copy no link), as the backup's rule takes them; [source_EIO]
 	# [source_EACCES] [copy_EIO] [copy_EACCES] 0.56.1 places it, the branch fails the entry with 'reading <path> back failed: <error>', a run
-	# again offered, exit 1, nothing at its place. proj restored into a destination, the stand-in failing the one read failure names (the
-	# source's: a path in the job vault; the copy's: its staged name), with OSError(errno, message, path); the copy's read is asked only past
-	# a source read that answered a text with a backslash
+	# again offered, exit 1, nothing at its place. [copy_ENOENT] [copy_ENOTDIR] (pins: they pass on 2086fe7, whose rule excuses only the
+	# copy's EINVAL, as spec section 6 says and as the backup's read-back of its copy (finish_copies()) does: a staged copy gone, or its folder
+	# a file, is a race that placing would fail anyway): the same failure as the copy's EIO, which 0.56.1 places. proj restored into a destination, the
+	# stand-in failing the one read failure names (the source's: a path in the job vault; the copy's: its staged name), with
+	# OSError(errno, message, path); the copy's read is asked only past a source read that answered a text with a backslash
 	where, name = failure.split('_')
 	err = getattr(errno, name)
 	def failing(asked, path, text):
@@ -6603,7 +6627,8 @@ def test_each_readlink_failure_of_a_restored_links_read_back(job, tmp_path, caps
 	target = os.path.join(out, 'proj')
 	assert read(os.path.join(target, 'ok')) == 'ok'
 	assert [name for name in os.listdir(target) if name.endswith(rv.PARTIAL_COPY_SUFFIX)] == []
-	if err in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL):
+	# placed as before: the source's ENOENT, ENOTDIR and EINVAL, and the copy's EINVAL alone
+	if (where == 'source' and err in (errno.ENOENT, errno.ENOTDIR, errno.EINVAL)) or (where == 'copy' and err == errno.EINVAL):
 		assert (code, stderr) == (0, ''), (code, stdout, stderr)
 		assert os.readlink(os.path.join(target, 'l')) == 'a\\b'
 		return

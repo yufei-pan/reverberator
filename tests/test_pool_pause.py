@@ -3028,7 +3028,7 @@ def test_a_prune_rename_that_leaves_a_part_keeps_the_list(job, fake_pool, monkey
 			rv.prune_tree_version(info, job.job_name)
 	assert len(split) == 1
 	assert failure.value.reason == (f'a disk of the pool left part of {v0.path} behind when it was renamed into staging; its change list stays, and '
-		'the next prune removes it again')
+		'the next attempt goes on, or names what is next')
 	assert os.path.isdir(v0.path) and lists_of(job) == listed and list(info) == [0, 1, 2]
 	info = rv.get_vault_info(job.job_vault).vault_info_dict
 	assert list(info) == [1, 2] and os.listdir(rv.staging_path(job.job_vault)) == []

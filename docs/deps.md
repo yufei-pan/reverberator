@@ -93,6 +93,12 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   root (`branch.path`, read in 2.42.0's policy code at its tag, `policy_epall.cpp`, and run in round 0.56's VM gate: a read-only root over a
   writable nested disk at the job's place, and a read-only nested disk under a writable root, each split the rename as predicted, 2026-12-14);
   the place, because a disk nested there answers for itself (run in the same probes).
+- Which entries a create policy of `all` or `epall` puts on several disks (its docs, "Functions, categories and policies", the create
+  category being create, mkdir, mknod and symlink): for `all`, "For mkdir, mknod, and symlink it will apply to all branches. create works
+  like ff", and for `epall`, "For mkdir, mknod, and symlink it will apply to all found. create works like epff (but more expensive because
+  it doesn't stop after finding a valid branch)". So a folder, a symlink, a FIFO or a device node is on every disk holding its folder
+  under either, and a regular file, which `create` makes, on one: what `pool_splits_move_aside()` asks (round 0.56.2, spec section 5; read
+  there, not run).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
 - The pool's name limit is that of the disk holding a name (a look, link, rename or unlink of a name on that disk, as run under
