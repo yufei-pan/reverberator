@@ -428,6 +428,50 @@ def test_a_batch_lets_go_of_the_restore_lock_before_the_backup_lock(job, monkeyp
 	assert locks.fds is None
 
 
+def test_a_batch_that_stops_while_it_waits_for_the_writing_lock_lets_go_of_the_restore_lock_first(job, monkeypatch):
+	# FAILS: 92b71b7 (Task 8) closes the locks take() holds in the order taken, the backup lock first, where it returns False while it waits
+	# for the writing lock: a restore waiting on the backup lock then wakes while the batch still holds the restore lock, waits again and says
+	# "Waiting for reverberator to finish a backup of job" a second time, the order release() avoids (the first failure is the assert on the
+	# closes). Task 8's leftovers, W1: the three lock files made; a command's look holding the writing lock shared (Held('writing')); take()
+	# with a running() true once, then false: it holds the backup and restore locks, meets the look on the writing lock, sleeps one poll and
+	# returns False, holding none (running() asked twice). A stand-in of rv.open_job_lock, wrapping the function current here, records the kind
+	# of each descriptor take() opens, and one of os.close looks at the backup and restore locks right after each close of such a descriptor:
+	# the writing lock's own try closed first (locked()), then the restore lock, then the backup lock, so no moment has the backup lock free
+	# and the restore lock held
+	_state()
+	for kind in ('backup', 'restore', 'writing'):
+		os.close(os.open(rv.job_lock_path('job', kind), os.O_RDWR | os.O_CREAT, 0o600))
+	kinds = {}
+	real_open = rv.open_job_lock
+	def open_job_lock(path):
+		fd = real_open(path)
+		kinds[fd] = next(kind for kind in ('backup', 'restore', 'writing') if path == rv.job_lock_path('job', kind))
+		return fd
+	after_each = []
+	real_close = os.close
+	def close(fd):
+		kind = kinds.pop(fd, None)
+		real_close(fd)
+		if kind is not None:
+			after_each.append((kind, _free('backup'), _free('restore')))
+	asked = []
+	def running():
+		asked.append(True)
+		return len(asked) == 1
+	look = Held('writing')
+	locks = rv.BackupLocks('job')
+	try:
+		with monkeypatch.context() as stand_in:
+			stand_in.setattr(rv, 'open_job_lock', open_job_lock)
+			stand_in.setattr(os, 'close', close)
+			assert locks.take(running) is False
+	finally:
+		look.release()
+	assert len(asked) == 2 and locks.fds is None
+	assert after_each == [('writing', False, False), ('restore', False, True), ('backup', True, True)]
+	assert _free('backup') and _free('restore') and _free('writing')
+
+
 def test_a_commands_look_at_the_writing_lock_is_not_taken_for_a_restore(job, monkeypatch):
 	# FAILS: 0.56.1 (and 020e336, Task 8's parent) logs 'Waiting for a restore of job to finish before backing up' and shows 'a restore of job
 	# is copying': the command's look (backup_is_running()) asks the backup lock, whose shared hold fails the batch's exclusive try of it (the
@@ -460,7 +504,9 @@ def test_a_commands_look_at_the_writing_lock_is_not_taken_for_a_restore(job, mon
 		assert paused.wait(10), 'the look never reached its close'
 		assert locks.take() is True
 		assert WAITING not in lines, lines
-		assert control.reasons == ['a command is looking at the vault of job']
+		# no other reason: a set, as under load the look's close can come more than a poll after begin_wait() lets it go, and the batch's next
+		# try then adds the same reason again (update_wait(); Task 8's leftovers, W2)
+		assert set(control.reasons) == {'a command is looking at the vault of job'}
 	finally:
 		let_go.set()
 		look.join(10)

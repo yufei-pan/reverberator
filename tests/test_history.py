@@ -1873,9 +1873,10 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 
 @pytest.mark.parametrize('lock', ['held', 'taken_between_the_asks'])
 def test_history_while_a_batch_holds_the_backup_lock_does_not_warn(job, tmp_path, capsys, monkeypatch, lock):
-	# pin: a commit cut before its change list was placed (which warns with no batch: test_a_commit_cut_before_its_placement_warns), and a
-	# batch that writes, holding the job's backup lock and, from round 0.56.2 (spec 11), its writing lock, exclusive, as a batch does: [held]
-	# all the while (history reads, waits for nothing, as no version shows a list with no folder and no read ends missing);
+	# pin: a commit cut before its change list was placed (which warns with no batch: tests/test_restore.py's
+	# test_a_commit_cut_before_its_placement_warns), and a batch that writes, holding the job's backup lock and, from round 0.56.2 (spec 11),
+	# its writing lock, exclusive, as a batch does: [held] all the while (history reads, waits for nothing, as no version shows a list with no
+	# folder and no read ends missing);
 	# [taken_between_the_asks] taken right after the ask before the check (a stand-in of backup_is_running(), reached by the reads' asks too,
 	# takes them when asked from cut_backup_warning(), which 0.56 has not), so the ask after the check sees the batch (the stand-in's hold
 	# fired: asserted). No warning, exit 0, as on 0.56, which never asks from the warning. No read of history's waits for the batch (a
@@ -1935,12 +1936,13 @@ def lock_held(path):
 
 def test_history_warns_of_a_cut_beside_a_batch_that_only_waits_for_a_restore(job, tmp_path, capsys, monkeypatch, root_records):
 	# FAILS: 0.56.1 (and 020e336, Task 8's parent) is silent, exit 0: the batch that waits for the restore holds the backup lock, which history
-	# asked (the first failure is the assert on (code, err), (0, '')). Spec 11: rule (3)'s state (a_commit_cut_beside_three_versions()); a
-	# stand-in restore holding the job's restore lock shared, as a restore holds it while it copies; a batch's rv.BackupLocks(<the job's
-	# name>, job=<a JobControl stand-in recording its wait reasons, tests/test_restore_lock.py's WaitReasons>).take(running=<until stop>) in
-	# a thread, which holds the backup lock and polls for the restore lock (asserted: the backup lock held, the reason 'a restore of <job> is
-	# copying' recorded): history of a.txt warns with rule (3)'s line, exit 1. No read of history's waits for the batch (a stand-in of
-	# wait_for_backup() fails the test); stop set while the restore lock is still held, so the batch ends holding neither, the thread joined
+	# asked (the first failure is the assert that (code, err) is (rv.EXIT_COMMAND_FAILED, cut_warning(...)): it is (0, '')). Spec 11: rule
+	# (3)'s state (a_commit_cut_beside_three_versions()); a stand-in restore holding the job's restore lock shared, as a restore holds it
+	# while it copies; a batch's rv.BackupLocks(<the job's name>, job=<a JobControl stand-in recording its wait reasons,
+	# tests/test_restore_lock.py's WaitReasons>).take(running=<until stop>) in a thread, which holds the backup lock and polls for the restore
+	# lock (asserted: the backup lock held, the reason 'a restore of <job> is copying' recorded): history of a.txt warns with rule (3)'s line,
+	# exit 1. No read of history's waits for the batch (a stand-in of wait_for_backup() fails the test); stop set while the restore lock is
+	# still held, so the batch ends holding neither, the thread joined
 	from tests.test_restore_lock import WaitReasons
 	a_commit_cut_beside_three_versions(job, monkeypatch)
 	monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: pytest.fail('history waited for the batch'))

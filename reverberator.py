@@ -8026,12 +8026,14 @@ def do_backup(backup_entries:dict,
 	# compares the whole tree and always commits (spec section 3, plan S4); it is the first batch of an attempt, the start's full
 	# comparison, and the entries given are not used (roll_forward_entries())
 	# a vaultInfo with a cut_prune (round 0.56.2, spec section 4: a prune cut after its rename that the scan did not finish, put off by a
-	# history or restore reading the vault, of the only version kept, or whose finish's rename failed) has it finished, once, by the retention
-	# step of a later version, whatever the limits say, while another version is kept, the part the cut moved removed with it (also where that
-	# finish is put off again and a limits loop of the same step removes the version); each VaultInfo
-	# returned passes it on while it names the oldest version (carried_prune()). A batch with nothing to commit (no_differences()), or one
-	# that ends before the locks are taken, never reaches that step, so a put-off finish waits for the next batch that does; one that returns
-	# uncommitted after the step (its version folder's name taken, or the backup cut part way) has run the finish
+	# history or restore reading the vault, of the only version kept, or whose finish's rename failed) has it finished, once, by the
+	# retention step of a later version, whatever the limits say, while another version is kept, the part the cut moved removed with it
+	# (also where that finish is put off again and a limits loop of the same step removes the version); each VaultInfo returned passes it
+	# on while it names the oldest version (carried_prune()), but for a backup cut part way once its tree was handed over, whose VaultInfo
+	# holds no version (VaultInfo({}, 0, 0)), so the next call scans, and that scan's finish does the same work. A batch with nothing to
+	# commit (no_differences()), or one that ends before the locks are taken, never reaches that step, so a put-off finish waits for the
+	# next batch that does; one that returns uncommitted after the step (its version folder's name taken, or the backup cut part way) has
+	# run the finish
 	global DEBUG
 	global BACKUP_SEMAPHORE
 	global BACKUP_JOURNAL_HEADER
@@ -8078,12 +8080,14 @@ def do_backup(backup_entries:dict,
 	except BaseException:
 		unit.close()
 		raise
-	# the job's backup, restore and writing locks (BackupLocks; the writing lock from round 0.56.2), held from before the versions are changed (from a first version's vault scan, or a
-	# later version's estimate) to the end of this backup, so no restore reads them while they change. the comparison, which
-	# commits what it read of the vault, and the check's probes in staging off a pool (entries_all_drop_out(): a link's, and a
-	# name's, VaultNames.probe()) run without them. a name's probes met first by a first version's walk, the estimate or the replay
-	# run under them, which is harmless either way: a probe writes only in staging, which no restore reads, and what a cut leaves
-	# there is staging's, which the scan empties. on a pool nothing is probed: a name's rule reads the mount table (VaultNames.unstoring())
+	# the job's backup, restore and writing locks (BackupLocks; the writing lock from round 0.56.2), held from before the versions are
+	# changed (from a first version's vault scan, or a later version's estimate) to the end of this backup, so no restore reads them while
+	# they change. the comparison, which commits what it read of the vault, and the check's probes in staging off a pool
+	# (entries_all_drop_out(): a link's, and a name's, VaultNames.probe()) run without them, as does the record of a batch with nothing to
+	# back up (no_differences(): before them, or right after it lets them go). a name's probes met first by a first version's walk, the
+	# estimate or the replay run under them, which is harmless either way: a probe writes only in staging, which no restore reads, and what
+	# a cut leaves there is staging's, which the scan empties. on a pool nothing is probed: a name's rule reads the mount table
+	# (VaultNames.unstoring())
 	locks = BackupLocks(job_name, job=job)
 	# [Q105] the private folder of the change list, made before the copies' flush (the commit below) and None until then
 	private_folder = None
@@ -8470,9 +8474,10 @@ def do_backup(backup_entries:dict,
 			# put it off, the version was the only one kept, or the finish's rename failed, prune_tree_version()'s line) is finished here,
 			# once, whatever the limits say, while another version is kept (prune_tree_version() never prunes the last), said first as the
 			# limits' reasons are (cut_prune_line()); put off again, or its rename failing again, it stays carried in the VaultInfo this batch
-			# returns, unless a limits loop below removes the version. Once the version is gone, whichever prune removed it, the part the cut
-			# moved goes too (remove_oldest(), remove_cut_prunes_part()), so its space, which the size limit counts freed, is given back now and
-			# not at the next scan
+			# returns, unless a limits loop below removes the version (or the backup is cut part way once its tree was handed over: that
+			# VaultInfo holds no version, so the next call scans, whose finish does the same work). Once the version is gone, whichever prune
+			# removed it, the part the cut moved goes too (remove_oldest(), remove_cut_prunes_part()), so its space, which the size limit counts
+			# freed, is given back now and not at the next scan
 			if carried is not None and len(vault_info_dict) > 1:
 				backuperTeeLogToTl(job_name,cut_prune_line(vault_info_dict[next(iter(vault_info_dict))].path))
 				remove_oldest()
@@ -16346,9 +16351,12 @@ def job_lock_path(job_name:str, kind:str, state_dir:str = None) -> str:
 	  shared, only for the moment it takes the restore lock: a restore starting while a batch waits waits for that batch,
 	  so a stream of restores cannot hold its backup off for ever.
 	- writing (round 0.56.2, spec section 11): a batch (a scan too: BackupLocks) holds it exclusive once it holds both
-	  others, to its end, so exactly while it may change the vault, and lets it go first; restores never touch it. History
-	  and restore only look at it (backup_is_running(): shared, let go at once) to ask whether a batch writes, as the
-	  backup lock is held by a batch that only waits for a restore too. No command takes it: it has no JOB_LOCK_WAITS line.
+	  others, to its end, and lets it go first, so it holds it whenever it changes a version folder or a private folder
+	  (from its estimate on, or from its vault scan where it scans first, so while it only counts too); a batch's commits
+	  of the vault database after a comparison, or with nothing to back up (with the job vault's file of inner mount
+	  points), come outside it, where no rule's state passes. History and restore only look at it (backup_is_running():
+	  shared, let go at once) to ask whether a batch writes, as the backup lock is held by a batch that only waits for a
+	  restore too. No command holds it: a look takes it shared and lets it go at once, and it has no JOB_LOCK_WAITS line.
 	- history: history and restores hold it shared all along, their pickers and prompts too; only the prune takes it,
 	  exclusive and without waiting, so pruning is postponed while they read and nothing else waits for them.
 	>>> job_lock_path('j', 'restore', '/x')
@@ -16442,11 +16450,11 @@ def backup_is_running(job_name:'str | None', state_dir:str = None) -> bool:
 class BackupLocks:
 	'''
 	A batch's exclusive hold on its job's backup, restore and writing locks (job_lock_path()), so no restore reads the vault
-	while the batch changes it, and history and restore can tell a batch that writes from one that waits (the writing lock,
-	round 0.56.2, spec section 11). take() waits for them without ever blocking in flock, and release() lets them go; a
-	missing state folder means no restore or command can hold one, so the batch goes on without it. With job (a JobControl),
-	the wait is the job's own: it shows as waiting in status with its reason, and ends when the job stops running
-	(should_run) as well as on a daemon stop.
+	while the batch changes its version or private folders, and history and restore can tell a batch that writes from one
+	that waits (the writing lock, round 0.56.2, spec section 11). take() waits for them without ever blocking in flock, and
+	release() lets them go; a missing state folder means no restore or command can hold one, so the batch goes on without
+	it. With job (a JobControl), the wait is the job's own: it shows as waiting in status with its reason, and ends when
+	the job stops running (should_run) as well as on a daemon stop.
 	'''
 	def __init__(self, job_name:str, clock = time.monotonic, job:JobControl = None):
 		self.job_name = job_name
@@ -16463,8 +16471,9 @@ class BackupLocks:
 		held, the writing lock, a step of its own (round 0.56.2, spec section 11), the other two kept while it waits: a command's look
 		holds it for two system calls (backup_is_running()), which is no restore, so that wait logs no line and shows its own reason;
 		one that cannot be checked is said as above. True once all three are held (at once when held already), False when running()
-		(the job's should_run, else GREEN_LIGHT.is_set, by default) turns false first, holding none. The job's status shows it waiting,
-		with the reason, from the first failed try to the return.
+		(the job's should_run, else GREEN_LIGHT.is_set, by default) turns false first, holding none: those it held are closed in
+		release()'s order, the restore lock before the backup lock. The job's status shows it waiting, with the reason, from the first
+		failed try to the return.
 		'''
 		if self.fds is not None:
 			return True
@@ -16544,7 +16553,10 @@ class BackupLocks:
 			if token is not None:
 				self.job.end_wait(token)
 			if self.fds is None:
-				for fd in held.values():
+				# the restore lock first, as release() lets them go: a stop or an exception while it waits for the writing lock leaves
+				# both held, and a restore waiting on the backup lock would otherwise wake while the restore lock is still held, and say
+				# it waits a second time
+				for fd in reversed(list(held.values())):
 					if fd is not None:
 						os.close(fd)
 
@@ -16703,13 +16715,14 @@ def remove_cut_prunes_part(path:str, pooled:bool) -> None:
 	'''
 	The rest of a cut prune's finish made by a batch (do_backup()'s retention step, round 0.56.2, spec section 4, from Task 6's review), once
 	path, the version's folder, is gone, whichever of the step's prunes removed it (the carried finish, or a limits loop where that finish
-	was put off or its rename failed; from Task 7's leftovers): the part the cut moved, under each name at staging's top that staged_prune_folder() reads as path's
-	folder name, removed by remove_staged() with pooled (a name used once: on a pool behind the pool directly, as prune_version() removes its
-	own), so the space the size limit counted freed is given back then, not at the next scan (weeks on a healthy daemon). One listing of
-	staging, made only after such a finish. A listing that fails is logged (Cannot remove what is left of <path> in <staging> for now:
-	<error>; staging not there holds nothing, with no line), and a removal that fails in the prune's own form (Cannot remove <name>, what is
-	left of <path>, for now: <cause>); either leaves the name to the next scan, which removes it as a leftover, its version gone
-	(empty_staging()). The scan's own finish needs none of this: its empty_staging() comes right after. Never raises.
+	was put off or its rename failed; from Task 7's leftovers): the part the cut moved, under each name at staging's top that
+	staged_prune_folder() reads as path's folder name, removed by remove_staged() with pooled (a name used once: on a pool behind the
+	pool directly, as prune_version() removes its own), so the space the size limit counted freed is given back then, not at the next
+	scan (weeks on a healthy daemon). One listing of staging, made only after such a finish. A listing that fails is logged (Cannot
+	remove what is left of <path> in <staging> for now: <error>; staging not there holds nothing, with no line), and a removal that
+	fails in the prune's own form (Cannot remove <name>, what is left of <path>, for now: <cause>); either leaves the name to the next
+	scan, which removes it as a leftover, its version gone (empty_staging()). The scan's own finish needs none of this: its
+	empty_staging() comes right after. Never raises.
 	'''
 	job_vault, folder = os.path.split(os.path.normpath(path))
 	staging = staging_path(job_vault)
@@ -19503,9 +19516,9 @@ def wait_for_backup(job_name:'str | None', state_dir:str = None) -> bool:
 
 def versions_of_a_batch(job_vault:str, job:'str | None', state_dir:str = None) -> list:
 	'''
-	list_versions(), for a command holding no lock a batch needs: while job's batch writes (backup_is_running()), a version above the oldest with its list and no
-	folder is a hand-over between its two renames (spec section 5), which would be left out, so it waits for the batch to end, and lists again. A
-	list below the oldest is a prune's, and a version that went. Raises OSError.
+	list_versions(), for a command holding no lock a batch needs: while job's batch writes (backup_is_running()), a version above
+	the oldest with its list and no folder is a hand-over between its two renames (spec section 5), which would be left out, so it
+	waits for the batch to end, and lists again. A list below the oldest is a prune's, and a version that went. Raises OSError.
 	'''
 	versions = list_versions(job_vault)
 	while backup_is_running(job, state_dir):
@@ -19553,7 +19566,8 @@ def read_walked(job_vault:str, number:int, rel:str, reading:VaultReading) -> Wal
 	finds (the batch may end just before it), then walks again. Not when the walk ended in a version numbered at least two below a
 	version folder there, as a batch touches only the two newest, and most paths are missing from some old version. The Walked holds
 	the entry's lstat, and nothing opens the entry: no caller reads inside it. A reader holding the restore lock passes no job: no
-	batch changes the vault then, and one waiting for that lock holds the backup lock (0.56.1 asked that lock; from round 0.56.2 such a batch holds no writing lock).
+	batch changes the vault then, and one waiting for that lock holds the backup lock (0.56.1 asked that lock; from round 0.56.2
+	such a batch holds no writing lock).
 	'''
 	job, state_dir = reading
 	while True:
@@ -20714,12 +20728,13 @@ def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, st
 	vault_pool_warning()'s form (Warning: <problems>: <job vault> may be incomplete), and return the joined text; None, with nothing said,
 	for none. A pool's own warning stays its own line, said before this. With job, for a command that holds no lock a batch needs
 	(history), nothing is said while a batch of job writes (holds its writing lock: backup_is_running(), of state_dir), asked before the
-	look and after it: a batch writing passes through the states a cut leaves, and no read of such a command waits for it but at a
-	hand-over between its two renames (versions_of_a_batch()), at a commit's list rename (listed_path_changes()) and at an entry that reads
-	missing (read_walked()); one that starts between the two asks is told by the second. A batch that only waits for a restore holds no
-	writing lock and changes nothing, so a cut an earlier attempt left is told while it waits (round 0.56.2, spec section 11; 0.56.1 asked
-	the backup lock, which such a batch holds, and said nothing). A restore looks under its restore lock (command_restore_locks()), where
-	no batch changes the vault, and passes no job. Raises OSError, as cut_backup_problems() and backup_is_running() do.
+	look and after it: a batch writing passes through the states a cut leaves, and no read of such a command waits for a batch's writing
+	lock but at a hand-over between its two renames (versions_of_a_batch()), at a commit's list rename (listed_path_changes()) and at an
+	entry that reads missing (read_walked()); one that starts between the two asks is told by the second. A batch that only waits for a
+	restore holds no writing lock and changes nothing, so a cut an earlier attempt left is told while it waits (round 0.56.2, spec section
+	11; 0.56.1 asked the backup lock, which such a batch holds, and said nothing). A restore looks under its restore lock
+	(command_restore_locks()), where no batch changes the vault, and passes no job. Raises OSError, as cut_backup_problems() and
+	backup_is_running() do.
 	'''
 	if job is not None and backup_is_running(job, state_dir):
 		return None
@@ -20775,7 +20790,8 @@ def history_command(args) -> int:
 	if kind is None:
 		# the header alone, then why there is nothing to show
 		print(format_history(rule, job_vault, [], 'file', False) + '\n' + never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
-	# once, after the output: a cut the daemon's next scan finishes, unless a batch of the job writes (its writing lock), as the reads above waited for one
+	# once, after the output: a cut the daemon's next scan finishes, unless a batch of the job writes (its writing lock), as the reads
+	# above waited for one
 	try:
 		cut = cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir)
 	except OSError as e:
@@ -20846,6 +20862,7 @@ def pick_refused(versions:list, holds, version:int = None, at:str = None) -> boo
 		>>> [pick_refused(kept, holds, at=at) for at in ('1970-01-01_00-16-40_+0000', '1970-01-01_00-33-20_+0000', 'not a time')]
 		[True, False, False]
 	'''
+	# choose_version()'s three refusals of a version asked for, restated: change both places
 	if version is not None and at is None:
 		chosen = next((kept for kept in versions if kept.number == version), None)
 		return chosen is None or not holds(chosen)
@@ -20870,6 +20887,7 @@ def choose_version(candidates:list, versions:list, holds, version:int = None, at
 	stdin = sys.stdin if stdin is None else stdin
 	stderr = sys.stderr if stderr is None else stderr
 	holding = lambda: version_ranges(kept.number for kept in versions if holds(kept))
+	# the three refusals of a version asked for below, restated by pick_refused(), which restore_command() asks first: change both places
 	if version is not None and at is not None:
 		raise CommandError('Give --version or --at, not both')
 	if version is not None:
@@ -23040,7 +23058,10 @@ def restore_command(args) -> int:
 	warning and wait, which come before the target is looked at, from the versions listed again there: a version that backup committed is
 	kept, and restored (round 0.56.2, fix round 1: a cut version's number is not kept until the scan places it; Task 4's leftovers: the
 	list taken again, and the warning before the target; Task 7's leftovers: a version that does not hold the path, and --at, as a prune
-	cut after its rename moves the path out of a kept version).
+	cut after its rename moves the path out of a kept version). So each of those refusals waits for a running backup first (Waiting for
+	reverberator to finish a backup of <job>), and behind a backup that waits for a restore, for that restore's copy too, where 0.56.1
+	refused at once: the restore lock is kept for them, one pattern with a version not kept, as a pick that is not refused waits for the
+	same backup before its copy (Task 8's leftovers, ruling R-T8-1).
 	'''
 	# a folder's restore walks the version, a listing open a level of it
 	raise_open_file_limit()

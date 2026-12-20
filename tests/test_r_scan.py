@@ -1113,6 +1113,42 @@ def test_a_carried_prune_a_limits_loop_finishes_removes_the_part_the_cut_moved(r
 	assert check_vault(r_job.job_vault, expected, set()) == []
 
 
+def test_a_batch_that_carries_no_cut_prune_looks_at_no_staging_when_it_prunes(r_job, root_records, monkeypatch):
+	# pin: ruling R-T7-1's "still no look on a batch that carries nothing" (Task 8's leftovers, W7), as on 92b71b7. V0 to V2 (three_versions()),
+	# no prune cut, so the scan carries nothing (VaultInfo.cut_prune None); the daemon's next batch given that VaultInfo under Keep N Versions 3
+	# (a changed monitored file, so it commits) prunes V0 in its limits loop (a stand-in of rv.prune_oldest, wrapping the function current here,
+	# asserted reached), with no call of remove_cut_prunes_part() (a stand-in recording each) and no listing of staging (an os.listdir
+	# stand-in, wrapping the function current here, recording each path) from the batch's start to its return; V0 gone, nothing carried,
+	# every version kept reading right
+	expected = three_versions(r_job)
+	info = rv.get_vault_info(r_job.job_vault)
+	assert list(info.vault_info_dict) == [0, 1, 2] and info.cut_prune is None
+	staging = rv.staging_path(r_job.job_vault)
+	pruned, parts, listed = [], [], []
+	real_prune, real_listdir = rv.prune_oldest, os.listdir
+	def prune_oldest(vault_info_dict, *args, **kwargs):
+		pruned.append(list(vault_info_dict))
+		return real_prune(vault_info_dict, *args, **kwargs)
+	def listdir(path='.'):
+		listed.append(path)
+		return real_listdir(path)
+	put_text(r_job.monitor, 'c.txt', 'c3')
+	expected[3] = snapshot_tree(r_job.monitor)
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(rv, 'prune_oldest', prune_oldest)
+		stand_in.setattr(rv, 'remove_cut_prunes_part', lambda *args, **kwargs: parts.append(args))
+		stand_in.setattr(os, 'listdir', listdir)
+		info, manifest, committed = rv.do_backup(OrderedDict(), job_name=r_job.job_name, monitor_path=r_job.monitor, vault_path=r_job.vault,
+			vaultInfo=info, matched_since=time.time_ns(), **{**OPTIONS, 'keep_n_versions': 3})
+	manifest.close()
+	assert committed is True and list(info.vault_info_dict) == [1, 2, 3] and info.cut_prune is None
+	assert pruned == [[0, 1, 2]] and parts == [] and listed
+	at_staging = [path for path in listed if isinstance(path, (str, os.PathLike)) and os.path.realpath(path) == os.path.realpath(staging)]
+	assert at_staging == [], listed
+	del expected[0]
+	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
 CUT_V0 = 'V0--2021-01-01_00-00-00_-0800'
 
 
@@ -2070,7 +2106,7 @@ def test_version_folders_with_no_change_list_showing_are_refused_and_nothing_is_
 
 
 def test_the_fourth_texts_step_names_the_private_folders_and_keeps_the_list_they_hold(job, root_records):
-	# FAILS: 0.56.1's text names no private folder (as on 4e40d92, this task's parent: the assertion on the exact text), so the step followed
+	# FAILS: 0.56.1's text names no private folder (as on 4e40d92, Task 4's parent: the assertion on the exact text), so the step followed
 	# (the version folders moved out) leaves V0's whole list to the next start, whose scan removes the private folders by their name. Spec 2,
 	# the fourth text's step, at the shape of the test above: a first backup's lone V0 cut once its list had its name, its vault database then
 	# removed outright (staging showing), and an empty private folder of 0.56's prefix beside the marked one (either prefix, by name): refused at
@@ -3190,7 +3226,7 @@ def test_t_bs_listless_folders_name_the_private_folders_holding_a_list_of_each(r
 @pytest.mark.parametrize('refusal', ['t_a', 't_b'])
 def test_t_a_and_t_bs_stray_clause_names_the_private_folders_holding_a_list_of_each_stray(r_job, root_records, refusal, strays):
 	# FAILS: 0.56.1's clause names no private folder, so the step followed leaves V0's list to the next scan's removal (as on 4e40d92,
-	# this task's parent: the assertion on the exact text); on 0c5003c it names them after the folders ("keeping it, and with it <folder>,
+	# Task 4's parent: the assertion on the exact text); on 0c5003c it names them after the folders ("keeping it, and with it <folder>,
 	# which holds a change list of it"), so a retry between the step's two moves, with the folder gone and the private folder there, would
 	# remove that folder by its name and the list with it (Astra's third point; fix round 1: the private folders first, each with the stray
 	# it holds a list of). Spec 2, T-A's and T-B's stray clause: the states of
@@ -4055,10 +4091,10 @@ def a_place(path):
 
 @pytest.mark.parametrize('where', ['pool', 'off_a_pool'])
 def test_a_vault_started_over_by_hand_loses_current_version_and_backs_up_a_cut_v0_again(r_job, root_records, fake_pool, capsys, where):
-	# FAILS: [pool] 0.56.1 (and this task's parent) leaves the link on the disk's place, with no line (the WARNING's count, 0, is the first
-	# failure); the first backup, cut before its list, then leaves V0 that the next scan refuses with T-C (iv), the job stopped until a person
-	# moves V0 out (run: P2). pin: [off_a_pool] P3's shape, 0.56.1's WARNING. Spec 3: V0 and V1 made, every version folder and list removed
-	# by hand. [pool] on the stand-in pool (asserted), current_version left on the first disk's place by link_on_a_disk()
+	# FAILS: [pool] 0.56.1 (and 23525d9, Task 5's parent) leaves the link on the disk's place, with no line (the WARNING's count, 0, is the
+	# first failure); the first backup, cut before its list, then leaves V0 that the next scan refuses with T-C (iv), the job stopped until a
+	# person moves V0 out (run: P2). pin: [off_a_pool] P3's shape, 0.56.1's WARNING. Spec 3: V0 and V1 made, every version folder and list
+	# removed by hand. [pool] on the stand-in pool (asserted), current_version left on the first disk's place by link_on_a_disk()
 	# (started_over_on_the_stand_in_pool()); the scan refuses with the sixth text at both doors, twice, nothing changed (the disks' job
 	# folders, the link among them, too); its way out taken (the database moved aside, an empty file in its place). [off_a_pool] current_version
 	# left in the job vault, and the same way out taken, which off a pool no refusal asks for (the scan would forget the version itself), so
@@ -4111,7 +4147,7 @@ def test_a_vault_started_over_by_hand_loses_current_version_and_backs_up_a_cut_v
 
 
 def test_a_started_over_links_removal_that_fails_on_one_disk_names_that_path(r_job, root_records, fake_pool, monkeypatch):
-	# FAILS: 0.56.1 (and this task's parent) makes no removal on a pool, so no line ('DID NOT RAISE'). Spec 3: the stand-in pool,
+	# FAILS: 0.56.1 (and 23525d9, Task 5's parent) makes no removal on a pool, so no line ('DID NOT RAISE'). Spec 3: the stand-in pool,
 	# current_version on both disks' places (started_over_on_the_stand_in_pool()), the sixth text's way out taken and the empty file opened
 	# once (its schema written, so the scan's own open writes nothing more). An os.remove stand-in, wrapping the one current at its setup,
 	# raises OSError(EROFS, os.strerror(EROFS), <the path it was given>) for the first disk's link (asserted reached, at that place): the scan
@@ -4145,12 +4181,12 @@ def test_a_started_over_links_removal_that_fails_on_one_disk_names_that_path(r_j
 
 
 def test_a_started_over_disks_current_version_that_is_a_regular_file_is_refused_naming_it(r_job, root_records, fake_pool):
-	# FAILS: 0.56.1 (and this task's parent) reads no link there, so no refusal ('DID NOT RAISE'). Spec 3: the stand-in pool, a regular file
-	# named current_version on the second disk's place and none on the first (started_over_on_the_stand_in_pool()), the sixth text's way out
-	# taken and the empty file opened once: at both doors, twice, no_link_error()'s line naming that disk's path, nothing changed (the job vault
-	# and each disk's job folder as they were). A stand-in case only: on a real pool the scan's first read refuses a regular file the pool shows,
-	# naming the job vault's path, on 0.56.1 too; the VM test (tests/test_pool_writer.py) covers the disk's own path, with a link on the first
-	# disk and a regular file on the second, which the pool does not show
+	# FAILS: 0.56.1 (and 23525d9, Task 5's parent) reads no link there, so no refusal ('DID NOT RAISE'). Spec 3: the stand-in pool, a
+	# regular file named current_version on the second disk's place and none on the first (started_over_on_the_stand_in_pool()), the sixth
+	# text's way out taken and the empty file opened once: at both doors, twice, no_link_error()'s line naming that disk's path, nothing
+	# changed (the job vault and each disk's job folder as they were). A stand-in case only: on a real pool the scan's first read refuses a
+	# regular file the pool shows, naming the job vault's path, on 0.56.1 too; the VM test (tests/test_pool_writer.py) covers the disk's own
+	# path, with a link on the first disk and a regular file on the second, which the pool does not show
 	vault = r_job.job_vault
 	branches, named, places = started_over_on_the_stand_in_pool(r_job, fake_pool, (False, False))
 	with open(places[1], 'x') as f:
@@ -4162,9 +4198,9 @@ def test_a_started_over_disks_current_version_that_is_a_regular_file_is_refused_
 
 
 def test_a_started_over_pool_vault_whose_database_names_a_version_gets_the_sixth_text(r_job, root_records, fake_pool):
-	# pin: the sixth text, nothing written, as on 0.56.1 (and this task's parent). Spec 3: the stand-in pool, current_version left on the
-	# first disk's place (started_over_on_the_stand_in_pool()), the vault database naming V1: at both doors, twice, the sixth text, the job
-	# vault and each disk's job folder (the link among them) as they were, the version not forgotten
+	# pin: the sixth text, nothing written, as on 0.56.1 (and 23525d9, Task 5's parent). Spec 3: the stand-in pool, current_version left on
+	# the first disk's place (started_over_on_the_stand_in_pool()), the vault database naming V1: at both doors, twice, the sixth text, the
+	# job vault and each disk's job folder (the link among them) as they were, the version not forgotten
 	vault = r_job.job_vault
 	branches, named, places = started_over_on_the_stand_in_pool(r_job, fake_pool)
 	refused_at_both_doors(r_job, no_version_folder_on_a_pool(vault, named), branches)
@@ -6608,12 +6644,12 @@ def lock_free(job, kind):
 
 @pytest.fixture
 def scans(monkeypatch):
-	'''What each R scan found the locks as: (backup free, restore free).'''
+	'''What each R scan found the locks as: (backup free, restore free, writing free; the writing lock from round 0.56.2, spec section 11).'''
 	found = []
 	real = rv.read_job_vault_r
 	def scan(job_vault, manifest, job_name):
 		job = scan.job
-		found.append((lock_free(job, 'backup'), lock_free(job, 'restore')))
+		found.append((lock_free(job, 'backup'), lock_free(job, 'restore'), lock_free(job, 'writing')))
 		return real(job_vault, manifest, job_name)
 	monkeypatch.setattr(rv, 'read_job_vault_r', scan)
 	os.makedirs(rv.state_dir_path(), exist_ok=True)
@@ -6622,11 +6658,13 @@ def scans(monkeypatch):
 
 
 def test_every_scan_that_can_write_holds_the_locks(r_job, scans, monkeypatch):
+	# each of the three scan sites holds all three locks a batch takes, the writing lock among them from round 0.56.2 (spec 11; Task 8's
+	# leftovers, W8), and lets each go
 	found = scans(r_job)
 	build_base(r_job, **KEPT)
 	# do_backup's own: one for each of the base's three versions, V0's first backup's too since the 0.54 rules went
-	assert len(found) == 3 and set(found) == {(False, False)}
-	assert lock_free(r_job, 'backup') and lock_free(r_job, 'restore')
+	assert len(found) == 3 and set(found) == {(False, False, False)}
+	assert lock_free(r_job, 'backup') and lock_free(r_job, 'restore') and lock_free(r_job, 'writing')
 	# compare_scanned_folders' own
 	found.clear()
 	entries = OrderedDict()
@@ -6634,8 +6672,8 @@ def test_every_scan_that_can_write_holds_the_locks(r_job, scans, monkeypatch):
 	if manifest is not None:
 		manifest.close()
 	assert list(info.vault_info_dict) == [0, 1, 2] and full is False
-	assert found == [(False, False)]
-	assert lock_free(r_job, 'backup') and lock_free(r_job, 'restore')
+	assert found == [(False, False, False)]
+	assert lock_free(r_job, 'backup') and lock_free(r_job, 'restore') and lock_free(r_job, 'writing')
 	# the job start's
 	found.clear()
 	monitor_fs_flag = threading.Event()
@@ -6651,8 +6689,8 @@ def test_every_scan_that_can_write_holds_the_locks(r_job, scans, monkeypatch):
 		rv.backuper(r_job.job_name, to_process, threading.Lock(), r_job.monitor, r_job.vault, 'N/A', threading.Event(), monitor_fs_flag)
 	finally:
 		rv.GREEN_LIGHT.set()
-	assert found == [(False, False)]
-	assert lock_free(r_job, 'backup') and lock_free(r_job, 'restore')
+	assert found == [(False, False, False)]
+	assert lock_free(r_job, 'backup') and lock_free(r_job, 'restore') and lock_free(r_job, 'writing')
 
 
 def test_a_stop_while_a_comparison_waits_for_the_locks_scans_nothing(r_job, scans):

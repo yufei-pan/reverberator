@@ -281,13 +281,14 @@ def test_resolve_keeps_its_kinds_on_design_r(vault):
 	assert rv.resolve_version_entry(vault, top, '', '/monitored') == ('folder', top, '')
 
 
-def lock_backup(job_name='j', state_dir=None):
+def lock_backup(job_name='j', state_dir=None, kinds=('backup', 'writing')):
 	'''
 	The backup lock of job_name and, from round 0.56.2 (spec section 11), its writing lock, held as a batch that writes holds them, by open
-	files: the descriptors, whose close ends the batch (close_all()), as backup_is_running() asks the writing lock.
+	files: the descriptors, whose close ends the batch (close_all()), as backup_is_running() asks the writing lock. kinds: the locks held, one
+	of them alone to tell which one is asked.
 	'''
 	fds = []
-	for kind in ('backup', 'writing'):
+	for kind in kinds:
 		path = rv.job_lock_path(job_name, kind, state_dir)
 		os.makedirs(os.path.dirname(path), exist_ok=True)
 		fd = rv.open_job_lock(path)
@@ -303,13 +304,22 @@ def close_all(fds):
 
 
 def test_backup_is_running_asks_the_lock_and_lets_it_go():
-	# from round 0.56.2 (spec 11) the lock asked is the writing lock: no file of it where none ran, and no hold of it left behind
+	# from round 0.56.2 (spec 11) the lock asked is the writing lock: no file of it where none ran, and no hold of it left behind. Each lock
+	# held alone tells which one is asked, as lock_backup() holds both (Task 8's leftovers, W3): the backup lock alone (a batch that only
+	# waits for a restore holds it) is no batch writing, False; the writing lock alone is one, True
 	assert rv.backup_is_running(None) is False
 	assert rv.backup_is_running('never ran') is False
 	assert not os.path.lexists(rv.job_lock_path('never ran', 'writing'))
 	fds = lock_backup()
 	assert rv.backup_is_running('j') is True
 	close_all(fds)
+	assert rv.backup_is_running('j') is False
+	for kind, writes in (('backup', False), ('writing', True)):
+		fds = lock_backup(kinds=(kind,))
+		try:
+			assert rv.backup_is_running('j') is writes, kind
+		finally:
+			close_all(fds)
 	assert rv.backup_is_running('j') is False
 	# no hold is left behind: a batch takes it at once
 	fd = rv.open_job_lock(rv.job_lock_path('j', 'writing'))
@@ -417,6 +427,8 @@ def test_a_link_leading_nowhere_waits_too(vault):
 
 
 def test_the_lock_is_asked_in_the_state_folder_a_command_is_told(vault, tmp_path):
+	# it pins the folder only: lock_backup() holds the backup and writing locks both, so its True holds whichever one is asked
+	# (test_backup_is_running_asks_the_lock_and_lets_it_go tells them apart)
 	state = str(tmp_path / 'told')
 	os.mkdir(state)
 	fds = lock_backup(state_dir=state)
