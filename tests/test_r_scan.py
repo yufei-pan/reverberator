@@ -1152,8 +1152,10 @@ def no_change_list(job_vault, privates=()):
 	'''
 	The refusal of a vault of version folders with no change list showing, no layout recorded, and no database or no staging folder (the
 	fourth text); privates, the names of the private folders that show in the job vault (either prefix), sorted: round 0.56.2's step names
-	them to move out with the version folders, first (a scan between the two moves finds the folder it would remove by name still there, and
-	refuses as before, where with the version folders gone first it would remove the private folders and a whole list in one).
+	them to move out with the version folders, first (a scan between the two moves finds the version folders still there, and refuses as
+	before, where, off a pool, with the version folders gone first it would remove the private folders and a whole list in one; on a pool
+	such a whole list is refused there instead, nothing removed: with no database, by the text opening `change lists with no version folder
+	on a pool:`).
 	'''
 	moved = f'its private folders ({", ".join(privates)}) and its version folders' if privates else 'its version folders'
 	return (f'no change list: {job_vault} holds version folders but no change list, and its vault database is not there or gives no layout, '
@@ -1643,7 +1645,7 @@ def test_the_fourth_texts_step_names_the_private_folders_and_keeps_the_list_they
 	# removed outright (staging showing), and an empty private folder of 0.56's prefix beside the marked one (either prefix, by name): refused at
 	# both doors with the fourth text naming both private folders, sorted, first, then the version folders (round 0.56.2's fix round 1, from
 	# Astra's third point: the job's next attempt comes on a timer, and one between the two moves, with V0 gone and a private folder still
-	# there, would remove that folder by its name and the list with it, where with the folders first it still finds V0 and is refused as
+	# there, would remove that folder by its name and the list with it, where with the private folders first it still finds V0 and is refused as
 	# before). The step followed in the text's order, a scan (both doors) between its two moves: the private folders moved out, refused with
 	# 0.56.1's text, nothing changed; V0 moved out: the next backup makes V0 of the tree, exact. The kept list is the step's own move of it:
 	# no scan reaches the kept folder, so no byte compare of it here (it could not fail)
@@ -2329,7 +2331,8 @@ def not_at_its_name(vault, named, name, pooled, earlier=(), strays=(), stray_pri
 	"""
 	T-A: the refusal of a version the database names whose folder shows and whose list is at its name nowhere; earlier, the private folders
 	holding a list of it under another name, moved out before the empty file (Task 4's leftovers, Q2: once it is made T-A no longer stands,
-	and the next scan removes the private folders by their name); strays, the names of the other folders with no change list that the next
+	and the next scan removes the private folders by their name, on a pool too: the version is listed then, so what they hold is another
+	attempt's list beside it, not a list whose folder does not show, which a pool's scan keeps and refuses); strays, the names of the other folders with no change list that the next
 	scan's count rule would refuse once the empty file is made; stray_privates, the private folders holding a change list of a stray, each
 	with the strays whose list it holds (moved_privates()).
 	"""
@@ -3735,6 +3738,136 @@ def test_a_started_over_pool_vault_whose_database_names_a_version_gets_the_sixth
 	branches, named, places = started_over_on_the_stand_in_pool(r_job, fake_pool)
 	refused_at_both_doors(r_job, no_version_folder_on_a_pool(vault, named), branches)
 	assert os.readlink(places[0]) == named and recorded_version_of(r_job) == named
+
+
+@pytest.mark.parametrize('case', ['removed', 'failed_on_one_disk', 'no_link_to_remove'])
+def test_a_started_over_pool_links_removal_is_followed_by_the_pools_forget(r_job, root_records, fake_pool, monkeypatch, case):  # Task 5, fix round 1 (R1)
+	# FAILS: [removed] and [failed_on_one_disk] on 13c37c0 (and the first commit of Task 5's builder), which removes the link on each disk
+	# behind the pool and tells it to nobody (the forget command, forget_pool_cache(), which every other change the scan makes directly on a
+	# pool's disks is followed by): the list of writes of the forget is empty where one is due (forgets_written(): the first failure line
+	# is the assert on it, [] against the pool's control file). pin: [no_link_to_remove]. Spec 3 (round 0.56.2, Task 5's review, I-1): the
+	# stand-in pool (started_over_on_the_stand_in_pool()), the sixth text's way out taken and the empty file opened once; [removed] a link
+	# on each disk's place: the scan removes both, one forget written, to the pool's control file; [failed_on_one_disk] the first disk's
+	# removal an os.remove stand-in raising EROFS (asserted reached): the scan raises VaultScanError, the second disk's link is gone, and
+	# one forget is written all the same (what the other disk's removal changed behind the pool is to be dropped); [no_link_to_remove] no
+	# link on either disk: no removal, no WARNING, no forget
+	from tests.test_pool_writer import forgets_written
+	vault = r_job.job_vault
+	branches, named, places = started_over_on_the_stand_in_pool(r_job, fake_pool, (False, False) if case == 'no_link_to_remove' else (None, None))
+	the_way_out_of_the_sixth_text(r_job)
+	assert recorded_version_of(r_job) is None
+	pool = os.path.join(os.path.realpath(r_job.vault), rv.MERGERFS_CONTROL_FILE)
+	forgets = forgets_written(monkeypatch)
+	if case == 'failed_on_one_disk':
+		real = os.remove
+		reached = []
+		def remove(path, *args, **kwargs):
+			if a_place(os.fsdecode(path)) == a_place(places[0]):
+				reached.append(os.fsdecode(path))
+				raise OSError(errno.EROFS, os.strerror(errno.EROFS), path)
+			return real(path, *args, **kwargs)
+		with monkeypatch.context() as patched:
+			patched.setattr(os, 'remove', remove)
+			with pytest.raises(rv.VaultScanError):
+				rv.get_vault_info(vault)
+		assert len(reached) == 1 and os.path.islink(places[0]) and not os.path.lexists(places[1])
+	else:
+		rv.get_vault_info(vault)
+		assert not any(os.path.lexists(place) for place in places)
+	assert forgets == ([] if case == 'no_link_to_remove' else [pool])
+
+
+def test_a_pool_that_loses_a_disk_during_a_started_over_links_removal_fails_the_attempt(r_job, root_records, fake_pool, monkeypatch):  # Task 5, fix round 1 (R3)
+	# FAILS: on 13c37c0 the scan checks the pool after its read of the link on each disk alone: a disk that leaves the pool's list during the
+	# removal goes unseen ('DID NOT RAISE PoolNotReady'), and the scan goes on, to commit beside a link the disk keeps (the removal's own list
+	# of disks is read once, at its start, so the check after the read cannot see it). Spec 3's sentence "and the pool checked right after"
+	# (the plan moved it to after the read; this adds the one after the removal). The stand-in pool (started_over_on_the_stand_in_pool()),
+	# a link on each disk, the sixth text's way out taken and the empty file opened once; an os.remove stand-in, wrapping the one current at
+	# its setup, takes the second disk out of the pool's list right after the first disk's link is removed (asserted reached): the scan raises
+	# PoolNotReady (not permanent), the first disk's link gone; the disk listed again, the next scan goes on with no version and no link.
+	# Only the stand-in pool shows this: a real pool's loss of a disk is the VM's (Task 19)
+	vault = r_job.job_vault
+	branches, named, places = started_over_on_the_stand_in_pool(r_job, fake_pool, (None, None))
+	the_way_out_of_the_sixth_text(r_job)
+	assert recorded_version_of(r_job) is None
+	real = os.remove
+	reached = []
+	def remove(path, *args, **kwargs):
+		real(path, *args, **kwargs)
+		if a_place(os.fsdecode(path)) == a_place(places[0]):
+			reached.append(os.fsdecode(path))
+			fake_pool.leave(r_job.vault, branches[1])
+	with monkeypatch.context() as patched:
+		patched.setattr(os, 'remove', remove)
+		with pytest.raises(rv.PoolNotReady) as refused:
+			rv.get_vault_info(vault)
+	assert len(reached) == 1 and not refused.value.permanent
+	assert not os.path.lexists(places[0])
+	fake_pool.come_back(r_job.vault, branches[1])
+	info = rv.get_vault_info(vault)
+	assert info.vault_info_dict == {} and info.tree is None and not any(os.path.lexists(place) for place in places)
+
+
+@pytest.mark.parametrize('refusal', ['a_list_whose_folder_does_not_show', 'a_private_folder_that_cannot_be_read'])
+def test_a_started_over_pool_vault_keeps_its_link_through_a_refusal_of_the_same_scan(r_job, root_records, fake_pool, monkeypatch, refusal):  # Task 5, fix round 1 (R2)
+	# FAILS: both on 13c37c0, at the assert that the link is still on the disk's place (the refusal's text and the vault as it was are the
+	# same there): the started-over step removed current_version on a listed disk, with its WARNING, and only then did the scan's later
+	# refusal come (the hidden-list check, or its failed look), against "a refusal removes nothing" (the docstrings, README 81, the lessons
+	# entry), and a first backup's cut then read as no cut once the hidden versions were back. Spec 3 (Task 5's review, M-1's alternative;
+	# Neon 1): the removal comes after every refusal of the scan. The stand-in pool (asserted), V3 cut once its list had its name, every
+	# version folder, list and link but one of the disk's out (move_out()), a link naming V2 on the first disk's place (link_on_a_disk()),
+	# the private folder holding V3's whole list showing, the database moved aside and an empty file made (the sixth text's way out, the
+	# database now naming none). [a_list_whose_folder_does_not_show] at both doors, twice, the V0 ending of the refusal of a list whose
+	# folder does not show (folder_of_its_list_not_shown()); [a_private_folder_that_cannot_be_read] that folder made unreadable (mode 000,
+	# as uid 65534 gets EACCES at its listing), 'cannot read a private folder of <job vault>, nothing in the vault is removed: <error>': in
+	# both, no WARNING and each disk's job folder as it was, the link on it among them. The refusal's step followed (the private folder
+	# moved out, keeping it; the mode back), the scan goes on: the WARNING once, in the pool's form, and no link on the disk
+	if refusal == 'a_private_folder_that_cannot_be_read' and os.geteuid() == 0:
+		pytest.skip('root reads a folder of mode 000: this runs unprivileged (the container)')
+	vault = r_job.job_vault
+	branches = fake_pool.add(r_job.vault, ['a', 'b'])
+	for branch in branches:
+		os.makedirs(os.path.join(branch, r_job.job_name))
+	assert rv.PoolGuard([vault]).covers(vault)
+	expected, path = cut_once_its_list_has_its_name(r_job)
+	[private] = privates(r_job)
+	name = os.path.basename(path)
+	named = os.path.basename(folder_of(r_job, 3))
+	recorded = os.path.basename(folder_of(r_job, 2))
+	move_out(r_job, lambda entry: not entry.startswith(rv.WHOLE_LIST_FOLDER_PREFIX) and not entry.startswith(MANIFEST) and entry != rv.STAGING_NAME)
+	place = link_on_a_disk(r_job, branches[0], recorded)
+	kept = os.path.join(r_job.root, 'kept')
+	os.makedirs(kept)
+	shutil.move(os.path.join(vault, MANIFEST), os.path.join(kept, MANIFEST))
+	open(os.path.join(vault, MANIFEST), 'x').close()
+	lines = logged_lines(monkeypatch)
+	warning = f"Removing {os.path.join(vault, 'current_version')}: it names {recorded}, and no version of {vault} shows, which a disk out of the pool's list can hide"
+	disks = [untouched(os.path.join(branch, r_job.job_name)) for branch in branches]
+	folder = os.path.join(vault, private)
+	unreadable = refusal == 'a_private_folder_that_cannot_be_read'
+	if unreadable:
+		os.chmod(folder, 0)
+	try:
+		for attempt in range(2):
+			for door in (lambda: rv.get_vault_info(vault), lambda: run_backup(r_job)):
+				with pytest.raises(rv.VaultScanError) as refused:
+					door()
+				if unreadable:
+					assert refused.value.reason.startswith(f'cannot read a private folder of {vault}, nothing in the vault is removed: [Errno {errno.EACCES}]'), refused.value.reason
+				else:
+					assert refused.value.reason == folder_of_its_list_not_shown(vault, private, named, listed=False)
+				assert not refused.value.permanent
+				assert os.path.islink(place) and os.readlink(place) == recorded, 'the link is gone'
+				assert warning not in lines and [untouched(os.path.join(branch, r_job.job_name)) for branch in branches] == disks
+	finally:
+		if unreadable:
+			os.chmod(folder, 0o700)
+	assert os.listdir(folder) == [name]
+	shutil.move(folder, os.path.join(kept, private))
+	info = rv.get_vault_info(vault)
+	assert info.vault_info_dict == {} and info.tree is None
+	assert lines.count(warning) == 1, lines
+	assert not os.path.lexists(place)
 
 
 @pytest.mark.parametrize('text', ['V2--<ts>', 'V2--<ts>/', './V2--<ts>', '<job vault>/V2--<ts>/', 'no_such_folder'])

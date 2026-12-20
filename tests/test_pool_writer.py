@@ -2948,16 +2948,19 @@ def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkey
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_vault_started_over_by_hand_on_a_real_pool_loses_current_version_on_each_disk(monkeypatch):
-	# FAILS: on 0.56.1 (and on round 0.56.2 before spec 3) the link stays on the disk the commit's swap wrote, with no line: the WARNING's
-	# count, 0, is the first failure; the second state's refusal is not raised there either ('DID NOT RAISE'). Spec 3, the VM test, P2's
-	# shape on a real mergerfs pool (real_pool(): two f2fs disks, pfrd): V0 and V1 backed up, current_version on exactly one disk (the
-	# commit's own swap, asserted); every version folder and change list removed by hand through the pool, current_version left; a fresh
-	# daemon. The scan refuses with the sixth text, both disks' job folders as they were (the database aside); its way out taken (the vault
-	# database moved aside, keeping it, and an empty file made in its place): the scan reads no version, logs the pool's WARNING once
-	# ("Removing <job vault>/current_version: it names V1..., and no version of <job vault> shows, which a disk out of the pool's list can
-	# hide"), and leaves no current_version on either disk nor through the pool. Then a second state: a link naming V1 made on the first disk
-	# and a regular file named current_version on the second (the pool shows the first's): the scan refuses with no_link_error()'s line naming
-	# the second disk's path, the first disk's link untouched. Root and mergerfs only: the VM gate runs it
+	# FAILS (reasoned from the code, not run: this test skips outside the VM, and Task 19's gate runs it): on 0.56.1 (and on round 0.56.2
+	# before spec 3) the link stays on the disk the commit's swap wrote, with no line: the WARNING's count, 0, is the first failure; the
+	# second state's refusal is not raised there either ('DID NOT RAISE'). Spec 3, the VM test, P2's shape on a real mergerfs pool
+	# (real_pool(): two f2fs disks, pfrd): V0 and V1 backed up, current_version on exactly one disk (the commit's own swap, asserted); every
+	# version folder and change list removed by hand through the pool, current_version left; a fresh daemon. The scan refuses with the
+	# sixth text, both disks' job folders as they were (each folder's own entry too; the database and its journal aside); its way out
+	# taken (the vault database moved aside, keeping it, and an empty file made in its place): the scan reads no version, logs the pool's
+	# WARNING once ("Removing <job vault>/current_version: it names V1..., and no version of <job vault> shows, which a disk out of the
+	# pool's list can hide"), and leaves no current_version on either disk nor through the pool, which its forget (Task 5's review: a look
+	# through the pool within its cache time, about a second, would show the link behind it otherwise; reasoned, not run) has dropped. Then
+	# a second state: a link naming V1 made on the first disk and a regular file named current_version on the second (the pool shows the
+	# first's): the scan refuses with no_link_error()'s line naming the second disk's path, the first disk's link untouched. Root and
+	# mergerfs only: the VM gate runs it
 	from tests.test_r_scan import folder_of, no_version_folder_on_a_pool, two_versions as two_backed_up, untouched
 	with real_pool() as root:
 		job = create_job(root)
@@ -2974,7 +2977,7 @@ def test_a_vault_started_over_by_hand_on_a_real_pool_loses_current_version_on_ea
 		rv.VAULTS_WITH_VERSIONS.clear()
 		def but_the_database(disk):
 			folder = os.path.join(disk, job.job_name)
-			return {rel: seen for rel, seen in untouched(folder).items() if rel and not rel.startswith(rv.MANIFEST_FILE_NAME)} if os.path.isdir(folder) else None
+			return {rel: seen for rel, seen in untouched(folder).items() if not rel.startswith(rv.MANIFEST_FILE_NAME)} if os.path.isdir(folder) else None
 		before = [but_the_database(disk) for disk in disks]
 		with pytest.raises(rv.VaultScanError) as refused:
 			rv.get_vault_info(vault)
