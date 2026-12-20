@@ -15,7 +15,7 @@ import pytest
 import reverberator as rv
 from tests.harness import create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
 from tests.test_log_text import alerting_lines
-from tests.test_r_scan import Listed, no_change_list, privates, root_records, v4_cut_beside_v3_removed
+from tests.test_r_scan import Listed, folder_of, list_of, no_change_list, privates, root_records, v4_cut_beside_v3_removed
 
 pytestmark = pytest.mark.unit
 
@@ -1273,41 +1273,54 @@ def test_a_scan_never_moves_the_link_back(tmp_path):
 	assert os.readlink(link) == version(job, 1).name
 
 
-def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_refused_folders(job, root_records):
+@pytest.mark.parametrize('refused', ['one_folder', 'two_folders'])
+def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_refused_folders(job, root_records, refused):
 	# FAILS: 0.56.1's text names no private folder (as on 4e40d92, this task's parent: the assertion on the exact text), so its step followed
 	# (V4 moved out) leaves V4's whole list to the next scan's removal of the private folders, by their name, and V4 could then come back
-	# only with no rows. Spec 2, the count rule's refusal: v4_cut_beside_v3_removed() (V0 to V3, V4 cut once its list had its name, V3
-	# removed by hand, the database emptied): the scan refuses V4 by the count rule, naming V4's private folder to move out with it, nothing
-	# removed; the step followed (V4 and that folder moved out, kept): the next scan reads V0 to V2, the kept folder still holds V4's list,
-	# byte for byte, and the next backup (a whole-tree comparison, as the first batch after a start is) commits V3
+	# only with no rows; and on 0c5003c it names them after the folders ("keeping it, and with it <folder>, which holds a change list of
+	# them"), so a retry between the step's two moves, with the folder gone and the private folder there, would remove that folder by its
+	# name and the list with it (Astra's third point; fix round 1: the private folders first). Spec 2, the count rule's refusal:
+	# v4_cut_beside_v3_removed() (V0 to V3, V4 cut once its list had its name, V3 removed by hand, the database emptied): the scan refuses V4
+	# by the count rule, naming V4's private folder to move out with it, nothing removed; the step followed in the text's order (the private
+	# folder, then V4, kept): the next scan reads V0 to V2, and the next backup (a whole-tree comparison, as the first batch after a start is)
+	# commits V3. [two_folders] V0's list moved into a private folder of the write's mark in place of V0's own (V0 is a folder with no list
+	# too, so of two or more every one is refused): both folders and both private folders named, the plural forms ("hold change lists", "them")
+	# pinned literally, the private folders in the order of the folders, and the next scan reads V1 and V2, the next backup committing V3. The
+	# kept lists are the step's own moves of them: no scan reaches the kept folders, so no byte compare of them here
 	vault = job.job_vault
 	_, path = v4_cut_beside_v3_removed(job)
 	v4 = next(name for name in os.listdir(vault) if rv.is_version_folder_name(name) and rv.vault_version_number(name) == 4)
-	held = os.path.basename(os.path.dirname(path))
-	assert privates(job) == [held]
-	with open(path, 'rb') as f:
-		list_bytes = f.read()
+	held = [os.path.basename(os.path.dirname(path))]
+	folders = [v4]
+	if refused == 'two_folders':
+		v0 = os.path.basename(folder_of(job, 0))
+		first = rv.WHOLE_LIST_FOLDER_PREFIX + 'v0'
+		os.mkdir(os.path.join(vault, first))
+		v0_list = list_of(job, 0)
+		os.rename(os.path.join(vault, v0_list), os.path.join(vault, first, v0_list))
+		held, folders = [first] + held, [v0] + folders
+	assert sorted(privates(job)) == sorted(held)
 	rv.VAULTS_WITH_VERSIONS.clear()
-	text = (f'{v4} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it is '
-		'still refused once every disk of the vault is there, move what is wrong out of the job vault, keeping it, and with it '
-		f'{held}, which holds a change list of them, and the job goes on)')
+	text = (f'{", ".join(folders)} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it '
+		f'is still refused once every disk of the vault is there, move {", ".join(held)}, which {"holds a change list" if len(held) == 1 else "hold change lists"} '
+		'of them, and what is wrong out of the job vault, keeping them, and the job goes on)')
+	if refused == 'two_folders':
+		assert f'move {held[0]}, {held[1]}, which hold change lists of them, and what is wrong out of the job vault, keeping them, and the job goes on)' in text
 	for attempt in range(2):
-		with pytest.raises(rv.VaultScanError) as refused:
+		with pytest.raises(rv.VaultScanError) as raised:
 			rv.get_vault_info(vault)
-		assert refused.value.reason == text
-		assert privates(job) == [held] and os.path.isdir(os.path.join(vault, v4))
+		assert raised.value.reason == text
+		assert sorted(privates(job)) == sorted(held) and all(os.path.isdir(os.path.join(vault, folder)) for folder in folders)
 	kept = os.path.join(job.root, 'kept')
 	os.makedirs(kept)
-	for entry in (v4, held):
+	for entry in held + folders:
 		shutil.move(os.path.join(vault, entry), os.path.join(kept, entry))
-	assert list(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2]
-	with open(os.path.join(kept, held, os.path.basename(path)), 'rb') as f:
-		assert f.read() == list_bytes
+	assert list(rv.get_vault_info(vault).vault_info_dict) == ([1, 2] if refused == 'two_folders' else [0, 1, 2])
 	with open(os.path.join(job.monitor, 'c.txt'), 'w') as f:
 		f.write('changed after')
 	# a whole-tree comparison, as the daemon's first batch after a start is: the emptied database describes no version
 	run_backup(job)
-	assert [entry.number for entry in rv.list_versions(vault)] == [0, 1, 2, 3]
+	assert [entry.number for entry in rv.list_versions(vault)] == ([1, 2, 3] if refused == 'two_folders' else [0, 1, 2, 3])
 
 
 @pytest.mark.parametrize('step', ['manifest', 'swap'])

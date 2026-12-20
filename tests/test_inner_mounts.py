@@ -2840,16 +2840,19 @@ def test_a_placement_whose_set_matches_the_database_writes_nothing(job, root_rec
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('file', ['absent', 'no_record', 'nul_name', 'no_folder_path', 'eio'])
+@pytest.mark.parametrize('file', ['absent', 'no_record', 'nul_name', 'no_folder_path', 'lone_surrogate', 'eio'])
 def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, monkeypatch, file):  # test 5 (d)
 	# FAILS: [no_record] [eio] on the base V3 is placed with no read of the file (0.56.1 rolls it forward): 'DID NOT RAISE'. [eio] on the
 	# companion's first build too (89c2371): its text ended at the system's words, with no way out, where [no_record]'s gave one.
 	# [nul_name] [no_folder_path] on Task 3's last fix (6d8f7ef) read_inner_mounts_file() takes any string for a name, and the placement
 	# commits the record to the database, where paused_inner_mounts() then meets it at every attempt: 'DID NOT RAISE' (Astra's point 2 on
-	# that fix, P21).
+	# that fix, P21). [lone_surrogate] on 0c5003c the same, for a name os.fsencode() cannot encode (a lone surrogate outside \udc80-\udcff,
+	# which no keep_inner_mounts_file() write holds: Task 4's review, Neon's second point and Astra's fourth; fix round 1), which passes the
+	# check, is committed by the placement, and fails every later attempt at inner_folder_look()'s os.lstat() with UnicodeEncodeError even
+	# once the file is mended: 'DID NOT RAISE'.
 	# pin: [absent] the file removed: placed, the database's set, V2's ['d2/'], left, with no line, as on the base.
 	# Spec 1, the companion, test 5 (d) [R62-30]: V3's set ['d2/', 'd3/'] in the job vault's file, V2's ['d2/'] in the database. [no_record] the
-	# file not JSON; [nul_name] a version 1 record of 'd2/' and 'd3\x00/'; [no_folder_path] one of 'd2/' and '../d3/'; [eio] a
+	# file not JSON; [nul_name] a version 1 record of 'd2/' and 'd3\x00/'; [no_folder_path] one of 'd2/' and '../d3/'; [lone_surrogate] one of 'd2/' and 'd3\ud800/'; [eio] a
 	# read_inner_mounts_file() stand-in raising OSError(EIO) once (asserted reached; the real function back before the next scan, as one
 	# raising at every call would fail that scan too): the scan fails, not permanent, with 'cannot place the change list of V3: <the file>
 	# cannot be read', then [eio] ': Input/output error', the others the error in parentheses, and after either remembered_inner_mounts()'s
@@ -2868,9 +2871,9 @@ def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, 
 	if file == 'no_record':
 		with open(path, 'w') as f:
 			f.write('not a record\n')
-	elif file in ('nul_name', 'no_folder_path'):
+	elif file in ('nul_name', 'no_folder_path', 'lone_surrogate'):
 		with open(path, 'w') as f:
-			json.dump({'v': 1, 'inner_mounts': ['d2/', 'd3\x00/' if file == 'nul_name' else '../d3/']}, f)
+			json.dump({'v': 1, 'inner_mounts': ['d2/', {'nul_name': 'd3\x00/', 'no_folder_path': '../d3/', 'lone_surrogate': 'd3\ud800/'}[file]]}, f)
 	begun, real_begin = [], rv.VaultManifest.begin
 	def begin(self, *args, **kwargs):
 		begun.append(args)

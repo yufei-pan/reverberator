@@ -1874,6 +1874,26 @@ def test_history_and_restore_warn_of_a_whole_list_that_waits(job, tmp_path, caps
 	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{warning}{job.monitor}/new3.txt was never backed up\n')
 
 
+def test_a_restore_of_a_version_not_kept_warns_of_the_whole_list_that_waits_before_it_says_so(job, tmp_path, capsys, root_records, fake_pool):
+	# FAILS on 0c5003c at the first assertion: restore --version 3 of a/x.txt, which V2 holds, exits 2 with "V3 is not kept; ..." alone
+	# (choose_version() raises before the cut warning, which comes later, under the restore lock), so the person may take V3 for lost; the
+	# first failure line is in the fix round's report (Astra's sixth point; Task 4's triage, F5). Spec 2's state [names_v2] (a_whole_list_waits():
+	# V3 cut once its list had its name, the database naming V2): the fourth rule's warning, then the error, as a restore of a path no version
+	# shows does (test_a_restore_of_a_path_no_version_shows_checks_before_never_backed_up): same error, same exit 2. --at takes no such
+	# raise for V3: a time at or after V3's is served by V2, the newest kept version holding the path, and the warning comes in the restore's
+	# own course (exit 1, restored, as test_a_commit_cut_before_its_placement_warns has it for --version 1); the cut version is the newest,
+	# so no time can need it among the kept ones, and the error "No kept version holding that path is from <time> or before" is about versions
+	# older than the time, which a cut cannot explain
+	private = a_whole_list_waits(job, fake_pool, 'names_v2')
+	warning = cut_warning(job, fourth_rule(3, [private]))
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a/x.txt', out, '--version', '3')
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{warning}V3 is not kept; the kept versions are V0-V2\n')
+	assert os.listdir(out) == []
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a/x.txt', out, '--at', time.strftime('%Y-%m-%d %H:%M', time.localtime(time.time() + 3600)))
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning) and tree(out) == {'x.txt': 'changed in 1'}
+
+
 def test_a_restore_of_a_path_a_batch_it_waited_for_backed_up_restores_it(job, tmp_path, capsys, monkeypatch):
 	# FAILS: 9c4e806 answers from the list it took before its wait: c.txt, which a batch creates, reads "was never backed up", exit 2, after the
 	# restore waited for the very batch that backed it up. A stand-in batch (a_batch_runs_while_the_restore_waits()) commits V2 holding c.txt and
