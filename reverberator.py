@@ -17699,9 +17699,11 @@ class TreeWriter:
 	flush_if_needed() in the verb, before its change.
 
 	pooled, when given, is whether the vault is on a pool, asked once for the batch by do_backup(); a writer made alone asks. It is kept
-	as self.pooled, for the look after each folder rename on a pool (spec §12, part 2: exchange_in(), rename()), which two_renames cannot
-	stand for: a filesystem with no RENAME_EXCHANGE sets it too. links is the number of forward links the hand-over made, the start of
-	the sizes (BatchSizes).
+	as self.pooled, for the look after each folder rename on a pool (spec §12, part 2: exchange_in(), rename()), and for exchange_in()'s
+	rename of the folder onto its own name inside staging, made before the link leaves the previous version, so a disk that refuses the name
+	refuses it there (round 0.56.2, spec §10 [Q121]: the held-name line, or, where a disk kept its part, a disk of the pool refused the name
+	of <rel> when its folder was renamed onto it in staging (or is read-only)), which two_renames cannot stand for: a filesystem with no
+	RENAME_EXCHANGE sets it too. links is the number of forward links the hand-over made, the start of the sizes (BatchSizes).
 
 	vault_names, when given, is the batch's name rule (VaultNames, do_backup()'s), which exchange_in() asks off a pool before it renames a folder
 	into the previous version (round 0.56.1, spec section 6); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
@@ -17868,9 +17870,27 @@ class TreeWriter:
 		whole, and the folder holding it gets its times back (the renames bumped them), and the error is raised; a rename back that fails too
 		leaves the cut above for the put-backs, and the first error is raised.
 
-		On a pool (self.pooled, spec §12, part 2) mergerfs answers the second rename done once one disk renamed its part, and a disk that
-		did not (set read-only since the vault's last look, or refusing the name, as an NTFS disk does) keeps its part under holder's name:
-		the previous version would lack those entries, silently. So holder is looked at after it, one lstat. Gone: the swap goes on. Still
+		On a pool (self.pooled, round 0.56.2, spec §10 [Q121] (a), prototype R) the folder is first renamed onto its own name inside staging,
+		before the link moves: a folder of its own made in staging (the wrapper, a staged() name), then holder renamed to <wrapper>/<the last name
+		of rel>. That rename lands on the disks holding a part of holder, the disks the rename onto rel lands on, with the same call, so a disk
+		that refuses the name (an NTFS disk with windows_names, a name that is not UTF-8, a disk of shorter names) refuses it where nothing of
+		the previous version has moved: no rule is asked and no option read (Q65 (a)). An OSError of HELD_NAME_ERRORS gets rel's place in the
+		previous version as its second file name, in place of the staged one the rename set, so held_name_line() names rel, and is raised as it
+		is (record() and unfold() make it their JobFailure, the plain line). mergerfs answers that rename done where one disk renamed its part and another kept its part under
+		holder's name (VM probe V-B2, a part holding a folder), so holder is looked at after it, one lstat: gone, holder is the folder's new place
+		and the swap goes on; still there, JobFailure, a disk of the pool refused the name of <rel> when its folder was renamed onto it in staging
+		(or is read-only): the version before is as it was, naming the held-name entry's way out; any other error of the look raised as it is.
+		Either way the parts stay in staging for the next scan's empty_staging(). Once the link is unlinked the wrapper is removed, a failure
+		passed over (the folder is in place; the next scan removes a wrapper left). Off a pool nothing of this runs: the first exchange of a
+		batch on ntfs3 can hold the tree's own folder, which a cut must not leave in staging. A staged path grows by one name, so staged()'s
+		reason holds: <staging>/<6 hex>/<name> is the job vault's path and 30 bytes and the name, its place in the version at least 31 bytes and
+		rel, so nothing built there passes Linux's 4,095 bytes unless its place in the version does.
+		Cost, on a pool, each folder exchanged in: five calls (the wrapper's staged name's look, the mkdir, the rename, the lstat, the rmdir),
+		through mergerfs the mkdir, rename, lstat and rmdir about 1.3 to 1.7 ms together (V-B2, two loop disks in the test VM: docs/deps.md).
+
+		Then, on a pool (spec §12, part 2), mergerfs answers the second rename done once one disk renamed its part, and a disk that did not (set
+		read-only since the look after the rename inside staging, or between the two renames) keeps its part under holder's name: the previous
+		version would lack those entries, silently. So holder is looked at after it, one lstat. Gone: the swap goes on. Still
 		there: what reached rel is renamed through the pool to a once_only_name() in staging, then the link back to rel, both onto names
 		that are not there, the folder holding the link gets its times back, and JobFailure; what is left in staging is the next scan's to remove
 		(empty_staging()). Any other error is raised as it is: one of the look, or of the first rename back (what reached rel to staging), leaves what moved
@@ -17890,10 +17910,13 @@ class TreeWriter:
 		second rename and its undo would both be refused and leave it without that folder. No held is asked: off a pool held passes the backslash
 		step alone (round 0.56.1, spec §3 [Q98]), and on a vault that step judges (ntfs3) no name holding a backslash comes here, as the previous
 		version's link to it reads back slashed there, so record() finds no forward link of its text (forwards()) and exchanges nothing in. On
-		a pool nothing is asked: the pool's limit would refuse a held name past a fallen limit that a delete renames in here, which the disk
-		holding it takes, and the class rule is not asked there; a refused undo on a pool, and a cut between the two renames with the name refused
-		at the next attempt, stay (docs/limitations.md, "A cut can leave the version before without a held name's folder until the name can be
-		written"). Cost: one refused() a folder renamed in, its fast path for nearly every name.
+		a pool no rule is asked: the pool's limit would refuse a held name past a fallen limit that a delete renames in here, which the disk
+		holding it takes, and the class rule is not asked there; the rename inside staging above asks the disks instead. A cut between the two
+		renames with the name refused at the next attempt stays, on both (route B: no order of acts leaves the previous version whole without
+		RENAME_EXCHANGE; docs/limitations.md, "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except
+		its delete and its move to a name the rules accept"), and so does, on a pool, a second rename that fails for another cause while the
+		link's disk now refuses the name (its undo refused). Cost: off a pool one refused() a folder renamed in, its fast path for nearly every
+		name.
 		'''
 		kept = self.kept_path(rel)
 		if not self.pooled and self.vault_names is not None:
@@ -17903,9 +17926,29 @@ class TreeWriter:
 			if self.vault_names.refused(name) is not None:
 				code = errno.ENAMETOOLONG if vault_name_too_long(name, self.vault_names.threshold) else errno.EINVAL
 				raise OSError(code, os.strerror(code), holder, None, kept)
-		link = holder
+		link, wrapper = holder, None
 		if self.two_renames or not exchanged(holder, kept):
 			self.two_renames = True
+			if self.pooled:
+				# [Q121] (a), prototype R: the rename onto the name, first inside staging, where a disk that refuses it costs nothing of the
+				# previous version
+				wrapper = self.staged()
+				os.mkdir(wrapper)
+				named = os.path.join(wrapper, rel.rpartition('/')[2])
+				try:
+					os.rename(holder, named)
+				except OSError as e:
+					# the line names rel, the entry the way out acts on, not the staged path the rename set
+					if e.errno in HELD_NAME_ERRORS:
+						e.filename2 = kept
+					raise
+				try:
+					os.lstat(holder)
+				except FileNotFoundError:
+					holder = named
+				else:
+					raise JobFailure(f'a disk of the pool refused the name of {rel} when its folder was renamed onto it in staging (or is read-only): the '
+						f'version before is as it was; for a name a version holds from before, docs/limitations.md, "{HELD_NAME_LIMITATION}", gives the way out')
 			link = self.staged()
 			os.rename(kept, link)
 			try:
@@ -17938,6 +17981,10 @@ class TreeWriter:
 		self.saved[rel] = times
 		self.give_back_times(os.path.dirname(rel))
 		os.unlink(link)
+		if wrapper is not None:
+			# [Q121] the folder is in place: a wrapper left is a leftover of staging, which the next scan removes
+			with contextlib.suppress(OSError):
+				os.rmdir(wrapper)
 
 	def copy_folder_meta_onto(self, source:str, dest:str) -> None:
 		'''All of source's metadata onto the folder at dest, which is on its way into the previous version and must say what source says.'''

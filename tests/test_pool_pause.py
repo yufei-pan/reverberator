@@ -2916,7 +2916,9 @@ def test_a_record_whose_folder_rename_leaves_a_part_fails_and_puts_the_link_back
 	# (the part left in staging, which the next scan removes), silently. On the pool a change in d records d in the version before
 	# (unfold()): its folder, built in staging, is renamed onto the version before's d, and the stand-in leaves part of it (a.txt) under the
 	# staged name. The look finds it: what moved goes to staging under a name of its own, the forward link is renamed back to d, and the
-	# attempt fails with the line naming both; the next attempt commits, and every version reads right
+	# attempt fails with the line naming both; the next attempt commits, and every version reads right. From round 0.56.2 (spec section 10)
+	# the folder is first renamed onto d inside staging, which the stand-in lets through: the staged name is then <staging>/<6 hex>/d, and
+	# staging holds that folder of its own and what moved
 	# (final review, c18-1: the renames of the link into staging and back bump the previous version's folder, which the undo now gives back
 	# at once, where it read the bumped time until the next attempt's scan did: asserted right after the failure)
 	previous, expected = _folder_on_a_pool(job, fake_pool)
@@ -2926,8 +2928,10 @@ def test_a_record_whose_folder_rename_leaves_a_part_fails_and_puts_the_link_back
 	kept = os.path.abspath(os.path.join(previous, 'd'))
 	before = os.lstat(previous).st_mtime_ns
 	with monkeypatch.context() as stand_in:
-		# exchange_in()'s second rename, the folder from staging onto d: the first such, as the undo renames the link back onto d too
-		split = _splitting_rename(stand_in, lambda source, target: target == kept and os.path.dirname(source) == staging and not split)
+		# exchange_in()'s second rename, the folder from staging onto d, from round 0.56.2 from its folder of its own there (<staging>/<6 hex>/d,
+		# spec section 10): the first such, as the undo renames the link back onto d too
+		split = _splitting_rename(stand_in, lambda source, target: target == kept and staging in (os.path.dirname(source),
+			os.path.dirname(os.path.dirname(source))) and not split)
 		with pytest.raises(rv.JobFailure) as failure:
 			backup_events(job, [(False, 'modify', 'd/a.txt', None)], **KEPT)
 	assert len(split) == 1
@@ -2950,7 +2954,8 @@ def test_a_second_rename_that_raises_puts_the_link_back(job, fake_pool, monkeypa
 	# (the folder onto d) with EINVAL, as a disk refusing the name does (spec §4): the link is renamed back to d at once and the error
 	# re-raised, in unfold()'s line (the raw one; spec §4's plain line is a later change's), so the version before holds d again, as its forward
 	# link, right after the failed attempt (asserted there: its text and times); the whole read, the suite's ground truth, is after the roll-forward;
-	# the next attempt commits
+	# the next attempt commits. From round 0.56.2 (spec section 10) the folder is first renamed onto d inside staging, which the stand-in lets
+	# through, so the refused rename's source is <staging>/<6 hex>/d
 	# (final review, c18-1: the undo also gives the previous version's folder its times back at once, asserted right after the failure)
 	previous, expected = _folder_on_a_pool(job, fake_pool)
 	put_text(job.monitor, 'd/a.txt', 'a1')
@@ -2961,7 +2966,9 @@ def test_a_second_rename_that_raises_puts_the_link_back(job, fake_pool, monkeypa
 	real = os.rename
 	refused = []
 	def rename(source, target, *args, **kwargs):
-		if not refused and os.path.abspath(os.fsdecode(target)) == kept and os.path.dirname(os.path.abspath(os.fsdecode(source))) == staging:
+		# the folder from staging onto d, from round 0.56.2 from its folder of its own there (<staging>/<6 hex>/d, spec section 10)
+		source_path = os.path.abspath(os.fsdecode(source))
+		if not refused and os.path.abspath(os.fsdecode(target)) == kept and staging in (os.path.dirname(source_path), os.path.dirname(os.path.dirname(source_path))):
 			refused.append(OSError(errno.EINVAL, os.strerror(errno.EINVAL), source, None, target))
 			raise refused[0]
 		return real(source, target, *args, **kwargs)

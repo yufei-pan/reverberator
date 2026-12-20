@@ -93,6 +93,23 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   root (`branch.path`, read in 2.42.0's policy code at its tag, `policy_epall.cpp`, and run in round 0.56's VM gate: a read-only root over a
   writable nested disk at the job's place, and a read-only nested disk under a writable root, each split the rename as predicted, 2026-12-14);
   the place, because a disk nested there answers for itself (run in the same probes).
+- A rename of a folder whose parts sit on two disks onto a name one of them refuses (`CON` on an NTFS disk mounted with
+  `windows_names`; a 120-byte name on a minix disk of 60-byte names), inside staging (`staging/h` onto `staging/w/<name>`, `w` made
+  through the pool first), answered on 2.42.0, under `ff` with either disk first and under `pfrd`, the same in every run (VM probe V-B2, the
+  test VM, 2026-12-19, round 0.56.2): with the refusing disk's part the bare folder, done, that part removed by mergerfs (the rename's second
+  removal, above) and a look at the old name through the pool ENOENT; with its part holding a folder, done, that part left under the old
+  name and the look finding it, with no cached answer; with the folder whole on the refusing disk, its error (EINVAL, ENAMETOOLONG) and
+  nothing moved (the disk that holds no part may gain an empty `w`). So from round 0.56.2 (spec §10) `TreeWriter.exchange_in()` renames a
+  folder on its way into the version before onto its own name inside staging first, on a pool, and looks at the old name after it: the disks
+  the rename onto the version before lands on are asked by that same call where nothing of the version before has moved. Its cost a folder
+  exchanged in: five calls, the staged name's look, the mkdir, the rename, the lstat and the rmdir; the mkdir, rename, lstat and rmdir took
+  1.30 to 1.73 ms a round through the pool, the rename 0.53 to 0.82 ms of it (best of two 1,000-round loops: 0.53 ms under `ff` with the NTFS
+  disk first, 0.59 under `pfrd`, 0.82 under `ff` with the ext4 disk first, over two loop disks).
+- A hard link through the pool into a folder mergerfs must make on a disk that refuses the folder's name (`staging/w2/CON/g` from `tree/g`
+  on an NTFS disk with `windows_names`, `CON` made on the other disk alone) answered EINVAL on 2.42.0 under `pfrd`, under `ff` with either
+  disk first and under `epmfs` with `ignorepponrename=true`, and EXDEV under `epmfs` with it false (path preservation, which the job vault's
+  wait holds out: `vault_pool_keeps_paths()`); the folders it made on the refusing disk before the refusal stay there (`staging/w2/`), a
+  leftover of staging (VM probe V-B3, the test VM, 2026-12-19). So a refused link of a held name gives the held-name line, not a copy.
 - Which entries a create policy of `all` or `epall` puts on several disks (its docs, "Functions, categories and policies", the create
   category being create, mkdir, mknod and symlink): for `all`, "For mkdir, mknod, and symlink it will apply to all branches. create works
   like ff", and for `epall`, "For mkdir, mknod, and symlink it will apply to all found. create works like epff (but more expensive because

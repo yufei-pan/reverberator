@@ -1598,6 +1598,71 @@ def test_a_held_name_above_the_renamed_folder_is_not_asked_on_real_ntfs3(tmp_pat
 		n1('ntfs3', f'route A deeper {name}', 'passed')
 
 
+def test_route_b_on_real_ntfs3_stops_until_the_vault_is_mounted_without_the_option(tmp_path, capsys, monkeypatch):
+	# pin: route B (round 0.56.2, Q121 (a): no code, a clause of the held-name entry), as on 0.56.1, where VM probe V-B5 ran these steps (the
+	# test VM, 2026-12-19); the branch changes nothing off a pool. Not run here: the VM gate's (Task 19). A 64 MiB NTFS image made by
+	# mkfs.ntfs, mounted through ntfs3 without windows_names as the vault (ntfs3 answers RENAME_EXCHANGE with EINVAL, so the writer takes two
+	# renames), the monitored folder on the VM's own disk: V0 holds p/s and p/CON/x beside a.txt; a batch changing p/CON/x is cut between
+	# exchange_in()'s two renames at p/CON (tests/test_long_paths.py's cut_between_the_two_renames(): V0's link of p/CON in staging, the folder
+	# not in its place); the vault mounted again with windows_names (the premise: typed ntfs3): two attempts each fail with the plain line naming
+	# p/CON at the scan's put-back of that link, refused, V0 reads without p/CON, and history of a.txt warns of the cut record and exits 1; the
+	# vault mounted again without the option (the way out), the next attempt commits, V0 whole and the newest version holding p/CON/x's change,
+	# history exit 0 with no warning. check_vault() and wrong_lists() give no line
+	from tests import version_view_ground_truth as view_truth
+	from tests.test_history import cut_warning, recorded_in
+	from tests.test_long_paths import an_attempt, cut_between_the_two_renames, stopped_with
+	from tests.vault_oracle import check_vault, snapshot_tree
+	mkfs, fstype, size_mib, _ = E1_PROBE_FILESYSTEMS['ntfs3']
+	lacking = q60_lacking('ntfs3')
+	if lacking:
+		n1('ntfs3', f'not run: the VM has no {", ".join(lacking)}')
+		pytest.skip(f'needs {", ".join(lacking)}')
+	with loop_filesystem(str(tmp_path), 'vault', mkfs, fstype, size_mib) as vault_disk:
+		image = os.path.join(str(tmp_path), 'vault.img')
+		def mounted(options):
+			# the same image mounted again on its loop device, with options or none; the cut batch's handles closed first, so it unmounts
+			gc.collect()
+			subprocess.run(['umount', vault_disk], check=True)
+			subprocess.run(['mount', '-t', fstype, '-o', f'loop,{options}' if options else 'loop', image, vault_disk], check=True)
+		def history_of_a():
+			# history of a.txt as an operator runs it: (exit code, stderr)
+			capsys.readouterr()
+			code = rv.run_command(['history', os.path.join(job.monitor, 'a.txt'), '--rule', job.rule_path, '--state_dir', os.path.join(str(tmp_path), 'state')])
+			return code, capsys.readouterr().err
+		job = e1_job(str(tmp_path), vault_disk, 'route_b')
+		seed_monitor(job, {'p/s': 's', 'p/CON/x': 'x', 'a.txt': 'a'})
+		shown_failure(run_backup, job)
+		write_rule(job)
+		names = version_names(job, 0)
+		assert 'p/CON/x' in names
+		expected = {0: snapshot_tree(job.monitor)}
+		write(os.path.join(job.monitor, 'p', 'CON', 'x'), 'x2')
+		previous, _ = cut_between_the_two_renames(job, monkeypatch, 'p/CON', 'p/CON/x')
+		kept = os.path.join(previous, 'p', 'CON')
+		mounted('windows_names')
+		vault_type = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(vault_disk))[4]
+		n1('ntfs3', 'route B', 'vault type', os.fsdecode(vault_type))
+		assert vault_type == Q60_TYPES['ntfs3']
+		for _ in range(2):
+			stopped_with(job, capsys, 'p/CON')
+			assert not os.path.lexists(kept) and 'p/CON' not in version_names(job, 0)
+		code, err = history_of_a()
+		n1('ntfs3', 'route B', 'stopped twice; history exit', code)
+		assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, recorded_in('p/CON', 0))), err
+		mounted('')
+		reason, out, _ = an_attempt(job, capsys)
+		assert reason is None, out[-4000:]
+		expected[1] = snapshot_tree(job.monitor)
+		versions = committed_versions(job)
+		assert len(versions) == 2 and version_names(job, 0) == names
+		with open(os.path.join(versions[-1], 'p', 'CON', 'x')) as f:
+			assert f.read() == 'x2'
+		assert history_of_a() == (0, '')
+		rv.get_vault_info(job.job_vault)
+		assert check_vault(job.job_vault, expected, set()) == [] and view_truth.wrong_lists(job.job_vault) == []
+		n1('ntfs3', 'route B', 'passed')
+
+
 # ---- round 0.55.9, spec section 14 (Task 9): a monitored folder that is itself the mount point of a disk mounted outside fstab, with an N/A
 # signature: an ext4 loop mounted there by hand, or a real mergerfs pool over two ext4 loops mounted there. The VM gate's (Task 21), each run on
 # 0.55.8 first. The job's two threads run as the daemon starts them, through run_job() (tests/test_inotify.py's _a_supervised_job()), the retry
