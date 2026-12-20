@@ -21,7 +21,7 @@ from tests.conftest import note_wait_seconds
 from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, create_job
 from tests.test_manifest import vaults_named
 from tests.test_history import (a_commit_cut_before_its_placement, a_version_folder_with_no_change_list, checked, committed_unplaced, cut_shape,
-	cut_warning, fourth_rule, hand_over_by_hand, handed_over, a_whole_list_waits, no_folder_with_no_list_reads, reads_counted, recorded_in, WAITING_STATES)
+	cut_warning, fourth_rule, hand_over_by_hand, handed_over, a_whole_list_waits, no_folder_with_no_list_reads, reads_counted, recorded_in, t_b, WAITING_STATES)
 from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.unit
@@ -639,7 +639,14 @@ def test_restore_reports_a_version_removed_mid_restore(job, tmp_path, monkeypatc
 	assert lines[0] == f'Restored 3 entries ({rv.show_size(1)}) from V0 to {out}/monitor'
 	assert sorted(line.partition(': ')[0] for line in lines[1:-1]) == ['FAILED proj/b.txt', 'FAILED proj/sub']
 	assert all(': not in V0: ' in line for line in lines[1:-1])
-	assert lines[-1] == f'2 failed: run the same restore again to retry them, or again with --accept to keep the result as it is. {rv.unfinished_note(out + "/monitor")}'
+	# from round 0.56.2 (spec section 12, T-B's rule) the check under the restore lock, made after V1's folder went, warns that the vault
+	# database names V1, whose folder does not show, so the restore is held as for any such warning, its summary naming it (0.56.1 said
+	# nothing of why, and offered the same run again as the way out)
+	target = out + '/monitor'
+	assert cut_warning(job, t_b(1)) in err
+	assert lines[-1] == (f'2 failed. The vault may be incomplete: {t_b(1)}. So entries this run did not meet may be missing: run the same restore '
+		f'again once that is fixed, which goes on from here, or again with --accept to keep the result as it is. {rv.unfinished_note(target)}. '
+		f'{rv.held_way_out(target, True, 0)}')
 	assert marked_tree(os.path.join(out, 'monitor')) == {'proj/': None, 'proj/a.txt': 'a'}
 	assert partial_files(out) == []
 
@@ -1341,10 +1348,11 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 	# (d60small-note). Section 19: the database a folder, so no read of it can answer; each form and history read the vault by its staging
 	# folder, exit 0 and restore right, with no note. Each command reads the layout once (a counting wrapper of read_command_layout(): final
 	# review, t35-2: the name said so and nothing counted). Since round 0.56.1 (spec section 7) the commands also look for a cut, which reads
-	# the database's version key and staging, but only beside a version folder with no change list: none stands here (all committed), so
-	# this vault, whose database cannot be read, still gives exit 0, no warning and no marker, as on 0.56; from round 0.56.2 (spec section 4,
-	# the fifth rule) the check lists staging's top here too, and nothing more. The same unreadable database beside such a folder warns and
-	# exits 1: test_a_database_that_cannot_be_read_holds_a_restore_beside_a_version_folder_with_no_change_list
+	# the database's version key and staging, but on 0.56.1 only beside a version folder with no change list: none stands here (all
+	# committed), so this vault, whose database cannot be read, still gives exit 0, no warning and no marker, as on 0.56; from round 0.56.2 the
+	# check lists staging's top here too (spec section 4, the fifth rule) and reads the version key (spec section 12, T-B's rule), whose open
+	# fails on the folder in the database's place and says nothing with no such folder, and nothing more. The same unreadable database beside
+	# such a folder warns and exits 1: test_a_database_that_cannot_be_read_holds_a_restore_beside_a_version_folder_with_no_change_list
 	seed_monitor(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b'})
 	run_backup(job)
 	write(job, 'proj/a.txt', 'a1')
@@ -1389,22 +1397,25 @@ def test_every_restore_form_reads_the_layout_once_and_prints_no_note(job, tmp_pa
 	assert (code, err) == (0, '')
 	read_once()
 	assert tree(os.path.join(out, 'proj')) == {'a.txt': 'a'}
-	# the check read the job vault's listing and, from round 0.56.2 (the fifth rule), staging's top, and nothing else, once each for each of
-	# the six commands (counted, from Task 7's leftovers: a second listing by one command, or one that skips it, fails): no read of the
-	# database (a folder here)
+	# the check read the job vault's listing and, from round 0.56.2, staging's top (the fifth rule) and the database's version key (spec
+	# section 12, its open failing on the folder in the database's place), and nothing else, once each for each of the six commands (counted,
+	# from Task 7's leftovers: a second listing by one command, or one that skips it, fails)
 	assert checked(checks) == no_folder_with_no_list_reads(job) * 6
 
 
-def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, capsys, monkeypatch):
+def test_a_restore_waits_at_most_a_second_for_a_locked_database_at_its_check(job, tmp_path, capsys, monkeypatch):
 	# FAILS: 68ffb80 prints "Waiting for reverberator to finish writing the vault database" and waits for the lock. Section 19: the database
 	# under BEGIN EXCLUSIVE in another connection, the restore reads no layout from it and judges the vault by its staging folder, at once:
 	# it ends while the lock is still held. The holder lets go once the restore has ended (the finally). The threading.Timer(30.0, ...) is
 	# the safety net of the run on 0.55.9 alone, which waits for the lock one 0.1 s try after another until the holder lets go, so that run
-	# ends with its wait line (and this test fails) instead of hanging; the restore here reads no layout and never waits (0.02 s in the
-	# container, so 30 s is far beyond it, and a restore the Timer beats is no pass). Since round 0.56.1 (spec section 7) the commands read the
-	# database's version key too, to tell a commit's cut, waiting 1 s for the lock, but only beside a version folder with no change list: none
-	# stands here, so the restore reads no key, waits for nothing, and says nothing, exit 0 as on 0.56. Beside such a folder a lock past that
-	# second warns: test_a_database_locked_past_the_wait_warns_beside_a_version_folder_with_no_change_list
+	# ends with its wait line (and this test fails) instead of hanging; the restore here reads no layout, and its check waits at most 1 s
+	# (0.02 s in the container on 0.56.1, which read no key here; about 1 s from round 0.56.2: 30 s is far beyond either, and a restore the
+	# Timer beats is no pass). Since round 0.56.1 (spec section 7) the commands read the database's version key too, to tell a commit's cut,
+	# waiting 1 s for the lock; on 0.56.1 only beside a version folder with no change list, so with none, as here, it read no key and waited
+	# for nothing. From round 0.56.2 (spec section 12, T-B's rule) the key is read at every check: the restore waits its 1 s for the lock
+	# there, and the read that fails says nothing with no such folder, exit 0 as on 0.56 (renamed from
+	# test_a_restore_runs_at_once_while_the_database_is_locked). Beside such a folder a lock past that second warns:
+	# test_a_database_locked_past_the_wait_warns_beside_a_version_folder_with_no_change_list
 	seed_monitor(job, {'a.txt': 'a'})
 	run_backup(job)
 	write(job, 'a.txt', 'a1')
@@ -1430,8 +1441,8 @@ def test_a_restore_runs_at_once_while_the_database_is_locked(job, tmp_path, caps
 	assert (code, err) == (0, '')
 	assert while_held
 	assert tree(out) == {'a.txt': 'a'}
-	# the check read the job vault's listing and, from round 0.56.2 (the fifth rule), staging's top, and nothing else: it never asked the
-	# locked database for a version, so it waited for nothing
+	# the check read the job vault's listing and, from round 0.56.2, staging's top (the fifth rule) and the locked database's version key
+	# (spec section 12), whose wait of at most 1 s ended before the holder let go, and nothing else
 	assert checked(reads) == no_folder_with_no_list_reads(job)
 
 
@@ -1444,10 +1455,12 @@ def test_restore_after_a_hand_over_cut_past_its_tree_rename_warns(job, tmp_path,
 	# FAILS: [through_v_n] 0.56 exits 2 with "never backed up" alone: a.txt, for which V0 leads into V1, shows in no version while V1's name is
 	# not there; now the warning, then that line, exit 2, nothing written. [held_by_v0] 0.56 restores V0's own b.txt and exits 0: restored,
 	# warned, exit 1. [a_folder] 0.56 restores V0's own q whole and exits 0, no marker: restored, held as for a pool's problem (its marker
-	# kept, the target private, the summary naming the cut), exit 1
+	# kept, the target private, the summary naming the cut), exit 1. From round 0.56.2 (spec section 12) the warning gives T-B's line first,
+	# then rule (1)'s: the vault database names V1, whose folder is not there while the hand-over is cut, and the spec reads T-B's text as
+	# true there too (V0 reads short where it led into V1 until the scan puts V1 back)
 	cut_shape(job)
 	hand_over_by_hand(job, monkeypatch, cut='tree')
-	warning = cut_warning(job, handed_over(1))
+	warning = cut_warning(job, t_b(1), handed_over(1))
 	out = destination(tmp_path)
 	if what == 'through_v_n':
 		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/a.txt', out)
@@ -1462,7 +1475,7 @@ def test_restore_after_a_hand_over_cut_past_its_tree_rename_warns(job, tmp_path,
 		assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning)
 		target = os.path.join(out, 'q')
 		assert marked_tree(target) == {'f': 'f'} and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
-		assert f'The vault may be incomplete: {handed_over(1)}. So entries this run did not meet may be missing' in stdout
+		assert f'The vault may be incomplete: {t_b(1)}; {handed_over(1)}. So entries this run did not meet may be missing' in stdout
 
 
 def test_a_staged_forward_link_whose_rel_reads_missing_warns_naming_it(job, tmp_path, capsys, monkeypatch):
@@ -1728,8 +1741,9 @@ def test_a_vault_past_the_sqlite_limit_gives_no_cut_warning(job, tmp_path, capsy
 	# README line 71 ("history and restore of such a job read the vault by its staging folder and its links, with no note") false. V0 and V1
 	# in a job vault of 375 bytes, its Vault Path's own folder renamed so that the job vault is 480 bytes: the daemon fails every backup of it at
 	# the database's open, before any write, so no commit can be cut there, and rule (3) says nothing; history and restore exit 0, as before
-	# round 0.56.1. A version folder with no change list stands beside the versions (an empty folder made as the next one), as the check reads
-	# the database only beside one: without it nothing would be read, and the test would pass with no path-limit guard at all
+	# round 0.56.1. A version folder with no change list stands beside the versions (an empty folder made as the next one), as the check says
+	# a database it cannot read only beside one (on 0.56.1 it read it only there): without it nothing would be said, and the test would pass
+	# with no path-limit guard at all
 	named = vaults_named(job, tmp_path)
 	short = named(1)
 	os.mkdir(short.vault)
@@ -1756,7 +1770,7 @@ def test_a_read_that_lands_in_a_commit_waits_for_it_to_end(job, tmp_path, capsys
 	# FAILS: 9c4e806 opens the database with no wait, so a command whose read lands in a commit the daemon makes outside the backup lock (the
 	# comparison's, the no-differences commit, the lost-root void: one journal write and its fsyncs) says "database is locked ... cannot be
 	# told", exits 1, and holds a folder restore. The database held under BEGIN EXCLUSIVE by another connection (beside a version folder with no
-	# change list, the only state where the check reads it): a stand-in of read_command_version() lets the holder go 0.3 s after the read
+	# change list, the only state where the check says a read that failed; on 0.56.1 the only one where it read the key): a stand-in of read_command_version() lets the holder go 0.3 s after the read
 	# began, so the read began inside the hold (asserted: not released at its entry) however slow the run, and it must end after the release
 	# (asserted at its return). 0.3 s: well inside the wait's 1 s, and past SQLite's first sleeps between its tries of a lock (1 ms, rising
 	# to 100 ms), so the read really waits and its next try falls within about 0.1 s of the release. History and a restore end with no
@@ -1805,7 +1819,7 @@ def test_a_hot_journal_a_killed_write_left_gives_sqlites_error_and_the_way_out(j
 	# FAILS: 9c4e806 gives SQLite's "attempt to write a readonly database" with no way out; 38e520e words the way out as "starting reverberator
 	# rolls it back", untrue where reverberator runs and its disk takes no writes; 5af96ce as "which reverberator rolls back at its next open of
 	# the vault", which a command's own read-only open does not (the daemon's does). A commit cut before its list was placed (V2 named, its folder
-	# standing with no change list: the state in which the check reads the database), then a write killed mid-transaction with its journal
+	# standing with no change list: the state in which the check says a read of the database that failed), then a write killed mid-transaction with its journal
 	# written (a_hot_journal()): SQLite refuses a read-only open over it (SQLITE_READONLY_ROLLBACK), which lasts until the daemon next opens the
 	# vault with its disk taking writes. History and restore warn, naming the error as SQLite gives it and the way out (which the daemon rolls
 	# back at its next open of the vault once its disk takes writes), exit 1, and write nothing; after that open, which also places V2's list,
@@ -1841,8 +1855,9 @@ def test_a_hot_journal_a_killed_write_left_gives_sqlites_error_and_the_way_out(j
 def test_a_hot_journal_a_killed_write_left_says_nothing_where_no_version_folder_stands_with_no_change_list(job, tmp_path, capsys, monkeypatch):
 	# pin: the state of test_a_hot_journal_a_killed_write_left_gives_sqlites_error_and_the_way_out (a write killed mid-transaction, its journal hot,
 	# which a read-only open cannot roll back) with every version committed and no version folder standing with no change list: no cut can stand,
-	# so history and restore say nothing, exit 0, as on 0.56, and the check reads the job vault's listing and, from round 0.56.2 (the fifth
-	# rule), staging's top, once each for each command, and nothing else (no database: a count of the reads, no_folder_with_no_list_reads())
+	# so history and restore say nothing, exit 0, as on 0.56, and the check reads the job vault's listing and, from round 0.56.2, staging's top
+	# (the fifth rule) and the version key (spec section 12, T-B's rule: its read fails on the hot journal and says nothing with no such
+	# folder), once each for each command, and nothing else (a count of the reads, no_folder_with_no_list_reads())
 	cut_shape(job)
 	database = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
 	a_hot_journal(database)
@@ -2051,7 +2066,8 @@ def test_an_entry_of_staging_that_cannot_be_read_is_told_only_beside_a_version_f
 
 
 # ---- round 0.56.1 (spec section 7), Task 8's second review: the check reads staging and the database only beside a version folder with no
-# change list, and the restore's re-check under its lock takes no job's wait
+# change list (from round 0.56.2 staging and the version key whatever stands, a read of the key that failed said only beside one), and the
+# restore's re-check under its lock takes no job's wait
 
 def test_a_database_that_cannot_be_read_holds_a_restore_beside_a_version_folder_with_no_change_list(job, tmp_path, capsys):
 	# FAILS: 0.56 exits 0 with no warning and no marker. The states of test_every_restore_form_reads_the_layout_once_and_prints_no_note (the
@@ -2084,7 +2100,7 @@ def test_a_database_that_cannot_be_read_holds_a_restore_beside_a_version_folder_
 
 
 def test_a_database_locked_past_the_wait_warns_beside_a_version_folder_with_no_change_list(job, tmp_path, capsys):
-	# FAILS: 0.56 exits 0 with no warning. The state of test_a_restore_runs_at_once_while_the_database_is_locked (the database under BEGIN
+	# FAILS: 0.56 exits 0 with no warning. The state of test_a_restore_waits_at_most_a_second_for_a_locked_database_at_its_check (the database under BEGIN
 	# EXCLUSIVE in another connection until the restore ended), beside a version folder with no change list (an empty folder made as the next
 	# version): the restore waits 1 s for the version key, as the daemon's own read of the database waits, and then warns that a cut cannot be
 	# told, exit 1, what it restores still restored. The Timer(30.0) lets the holder go if the restore never ends, as in that test
@@ -2117,6 +2133,66 @@ def test_a_database_locked_past_the_wait_warns_beside_a_version_folder_with_no_c
 	# the wait is up to 1 s (SQLite cuts its last sleep short so that the sum is the timeout): 0.9 leaves room for the clock
 	assert while_held and waited > 0.9
 	assert tree(out) == {'a.txt': 'a'}
+
+
+@pytest.mark.parametrize('database', ['locked_past_the_wait', 'no_database'])
+def test_a_database_that_cannot_be_read_with_nothing_cut_is_silent(job, tmp_path, capsys, monkeypatch, database):
+	# pin: 0.56.1 is silent too (it read the key only beside a version folder with no change list). Round 0.56.2, spec 12: the key is read at
+	# every check, for T-B's rule, and a read that fails is rule (3)'s 'cannot be read' line beside such a folder and nothing with none, as on
+	# 0.56.1, T-B and T-C saying nothing where it failed. cut_shape() (V0, V1, every version committed), the vault database then
+	# [locked_past_the_wait] held under BEGIN EXCLUSIVE by another connection while both commands run (the Timer(30.0) lets it go if one never
+	# ends, as in test_a_restore_waits_at_most_a_second_for_a_locked_database_at_its_check), or [no_database] a file that is no database:
+	# history of b.txt and a restore of it from V0 say nothing, exit 0
+	cut_shape(job)
+	path = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
+	holder = None
+	if database == 'locked_past_the_wait':
+		holder = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+		holder.execute('BEGIN EXCLUSIVE')
+	else:
+		with open(path, 'wb') as f:
+			f.write(b'this is no database\n' * 64)
+	releaser = threading.Timer(30.0, holder.close) if holder is not None else None
+	if releaser is not None:
+		releaser.start()
+	try:
+		code, stdout, err = history(job, tmp_path, capsys, f'{job.monitor}/b.txt')
+		assert (code, err) == (0, ''), (code, stdout, err)
+		assert stdout.split('\n')[1].startswith('V1 ')
+		out = destination(tmp_path)
+		code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '0')
+		assert (code, err) == (0, ''), (code, stdout, err)
+		assert tree(out) == {'b.txt': 'b0'}
+	finally:
+		if releaser is not None:
+			releaser.cancel()
+			releaser.join()
+			holder.close()
+
+
+def test_a_commit_cut_after_its_commit_point_while_a_restore_waits_at_its_prompt(job, tmp_path, capsys, root_records, monkeypatch):
+	# pin: rule (3)'s warning, exit 1, as on 0.56.1, whose check read the version key there too. Round 0.56.2, spec 12 [R62-34]: the key is
+	# read once, at the check, under the restore lock, never carried from the layout's read made before the picker, so a commit cut while the
+	# restore waits at its prompt is told. cut_shape() (V0, V1); a restore of b.txt with no --version from a terminal (a Terminal stand-in for
+	# stdin whose readline, the picker's, first has a batch of a changed a.txt commit V2 and be cut after its commit point,
+	# a_commit_cut_before_its_placement(), then answers 1, the newest candidate, V1: the batch asserted reached once): the restore warns with
+	# rule (3)'s line of V2 after the picker's lines, restores V1's b.txt (through V2's tree), exit 1. The picker's prompt stands for the
+	# Continue? prompt here: both come after the layout's read and before the restore lock
+	cut_shape(job)
+	cut = []
+	class Answering(Terminal):
+		def readline(self, *args):
+			if not cut:
+				write(job, 'a.txt', 'a2')
+				cut.append(a_commit_cut_before_its_placement(job, monkeypatch, ('a.txt', 'modify')))
+			return super().readline(*args)
+	monkeypatch.setattr(sys, 'stdin', Answering('1\n'))
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out)
+	assert len(cut) == 1 and rv.vault_version_number(cut[0]) == 2
+	assert code == rv.EXIT_COMMAND_FAILED, (code, stdout, err)
+	assert 'Restore which version?' in err and err.endswith(cut_warning(job, committed_unplaced(2))) and err.count('Warning:') == 1, err
+	assert tree(out) == {'b.txt': 'b1'}
 
 
 def test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_waits_for_its_lock(job, tmp_path, capsys, monkeypatch):
