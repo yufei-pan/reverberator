@@ -5550,20 +5550,23 @@ def test_a_new_folders_fast_path_judges_its_source_by_the_whole_listing_and_its_
 	# being written, the entries of one of the two roots listing ntfs3's own names (ntfs3_names(), $LXUID, $LXGID and $LXMOD on a folder):
 	# [source_a_driver_name] (a monitored folder on ntfs3) goes to copy_file_meta(), whose copystat() tries a set of each of the three on the vault
 	# folder (refused as ext4 refuses them, a failure it passes); [vault_folder_a_driver_name] (a vault on ntfs3, whose chmod writes the three
-	# again, V-LX step 4) and [neither] take the owner, mode and times by one request each, and copy_file_meta() is not called
+	# again, V-LX step 4) and [neither] take the owner, mode and times by one request each, and copy_file_meta() is not called. A host that labels
+	# new files (security.selinux) lists that name, which is of a kernel namespace, on both folders: the source's whole listing then holds a
+	# name, so every case goes to copy_file_meta(), as on 0.56.1, and the route expected is read from the folders' real listings first
 	monitored, vault = tmp_path / 'monitored', tmp_path / 'vault'
 	for top in (monitored, vault):
 		(top / 'd').mkdir(parents=True)
 	os.chmod(monitored / 'd', 0o750)
 	os.utime(monitored / 'd', ns=(L1_MTIME_NS, L1_MTIME_NS))
+	source, folder = str(monitored / 'd'), str(vault / 'd')
+	labelled = bool(rv.xattr_names(source, whole=True) or rv.xattr_names(folder))
 	calls = {'set': []}
 	if lists != 'neither':
 		calls = ntfs3_names(monkeypatch, str(vault if lists == 'vault_folder_a_driver_name' else monitored))
 	taken, real = [], rv.copy_file_meta
 	monkeypatch.setattr(rv, 'copy_file_meta', lambda *args: taken.append(args[:2]) or real(*args))
-	source, folder = str(monitored / 'd'), str(vault / 'd')
 	assert rv.copy_new_folder_meta(source, folder, os.lstat(source)) is True
-	assert taken == ([(source, folder)] if lists == 'source_a_driver_name' else [])
+	assert taken == ([(source, folder)] if lists == 'source_a_driver_name' or labelled else [])
 	assert sorted(name for name, _ in calls['set']) == (['$LXGID', '$LXMOD', '$LXUID'] if lists == 'source_a_driver_name' else [])
 	st = os.lstat(folder)
 	assert (stat.S_IMODE(st.st_mode), st.st_mtime_ns) == (0o750, L1_MTIME_NS)
@@ -5670,8 +5673,40 @@ def test_a_size_is_compared_for_a_regular_file_alone(tmp_path, kind):
 	assert rv.compare_monitor_entry(path, st, record) == ('modify' if kind == 'regular_file' else None)
 
 
+@pytest.mark.parametrize('kind', ['character_device', 'fifo', 'regular_file'])
+def test_same_contents_opens_no_entry_that_is_not_a_regular_file(tmp_path, monkeypatch, kind):
+	# FAILS: [character_device] [fifo] 89c2371's same_contents() hashes an entry of equal size and mtime that is not a regular file, and
+	# hash_file() opens it before it refuses it (a device node's open runs its driver's open(): a serial port's modem lines, a tape's rewind):
+	# the stand-in sees the opens, 'assert [...] == []'. pin: [regular_file] True, the two files opened once each, on both.
+	# A pre-existing open, made not to happen (the main session's ruling after Task 14b's review): same_contents() of a monitored entry and the copy
+	# the version holds, each a character device node (the container's /dev/null twice: both lstat the same node, size 0 and one mtime; never opened
+	# here, the stand-in refuses at once), a FIFO each (equal size and mtime set) or a regular file each (the same bytes, the same mtime). The
+	# answer is False for both nodes with no open() of either, True for the files, which are opened by the hash
+	if kind == 'character_device':
+		source = copy = '/dev/null'
+	else:
+		source, copy = str(tmp_path / 'source'), str(tmp_path / 'copy')
+		for path in (source, copy):
+			if kind == 'fifo':
+				os.mkfifo(path, 0o640)
+			else:
+				write(path, 'same')
+			os.utime(path, ns=(L1_MTIME_NS, L1_MTIME_NS))
+	opened, real = [], os.open
+	def open_recording(path, *args, **kwargs):
+		opened.append(os.fspath(path))
+		if kind == 'character_device':
+			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', open_recording)
+	assert rv.same_contents(source, copy) == (kind == 'regular_file')
+	monkeypatch.undo()
+	assert opened == ([source, copy] if kind == 'regular_file' else [])
+
+
 def test_the_oracle_reads_no_name_without_a_namespace(tmp_path, monkeypatch):
-	# FAILS: on the base the oracle's xattrs_of() lists them.
+	# FAILS: on the base, 8d1b8bd (before 267bcdc's filter), the oracle's xattrs_of() lists them; from 267bcdc on, 488726f among them, it filters
+	# by the namespaces and this passes.
 	# Spec section 7's test 8: the crash and pool tests' oracle (tests/vault_oracle.py) reads an entry's extended attributes, and a version's record
 	# of the monitored root, by the daemon's rule (rv.XATTR_NAMESPACES): a file under a root whose entries list ntfs3's own names (ntfs3_names()) reads
 	# as holding none, and a record holding $LXUID, $LXGID and $LXMOD beside user.a (as 0.56.1 recorded an ntfs3 root) as holding user.a alone

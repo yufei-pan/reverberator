@@ -1963,8 +1963,9 @@ def no_version_folder_with_lists_on_a_pool(job_vault, privates=()):
 	The refusal, on a mergerfs pool, of a vault whose listing shows change lists and no version folder, with no vault database (Q79 (a), the
 	user's answer, 2026-12-14). privates, the names of the marked private folders that hold a whole list (round 0.56.2, Task 1b: the same
 	text, one parenthesis naming them, as a person listing the job vault would not see a folder whose name begins with a dot); none for Q79's
-	own state, whose words do not change but for the order of the way out's pair (Task 1b's last re-read, in Task 3's first commit): a file at
-	the database's path that is no database first, then the change lists, as with the lists out the next attempt's open discards that file.
+	own state, whose words do not change but for the order of the way out's pair and the words joining it (Task 1b's last re-read, in Task 3's
+	first commit): a file at the database's path that is no database first, then the change lists, since with the lists out first the next
+	attempt's open would discard that file.
 	"""
 	where = ''
 	if privates:
@@ -4642,9 +4643,9 @@ def test_on_a_pool_a_whole_list_whose_folder_does_not_show_is_kept_and_the_job_r
 	# for no version showing it then had (the private folder alone and the job starts at V0, with no clause), and the [v3] cases failed on the
 	# way out's order (fix round 1). On c0749e9 (fix round 2's three clauses on the V0 ending, the journal on the other) every case fails
 	# at refused_at_both_doors()'s first door on the text alone; round 3 (the step back's design) takes the clauses and the journal out:
-	# [v3] the database alone moved (the journal, 0 bytes in TRUNCATE mode, left where it is: SQLite takes a 0-byte journal for none, and
-	# drops a hot one beside an empty file at the database's path, so the next version is exact all the same), [a_first_backups_v0] the V0 ending with nothing after
-	# it. Round 0.56.2's Task 1b (Q117 (ii)
+	# [v3] the database alone moved (the journal, 0 bytes in TRUNCATE mode, left where it is: SQLite takes a 0-byte journal for none, so the
+	# next version is exact all the same; no hot journal is set up here, which SQLite would drop beside an empty file at the database's path),
+	# [a_first_backups_v0] the V0 ending with nothing after it. Round 0.56.2's Task 1b (Q117 (ii)
 	# (c), chief's decision of 2026-12-17): on the stand-in pool (asserted reached), VM probe V-S1-c's state (cut_with_its_folder_hidden(): a
 	# whole list of the cut version in its marked private folder, no folder of that number listed; [v3] V3, the database naming V2;
 	# [a_first_backups_v0] a first backup's V0, the database naming none). Refused twice at both doors (get_vault_info(), run_backup()) with the

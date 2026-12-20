@@ -2842,14 +2842,15 @@ def test_a_placement_whose_set_matches_the_database_writes_nothing(job, root_rec
 @pytest.mark.unit
 @pytest.mark.parametrize('file', ['absent', 'no_record', 'eio'])
 def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, monkeypatch, file):  # test 5 (d)
-	# FAILS: [no_record] [eio] on the base V3 is placed with no read of the file (0.56.1 rolls it forward): 'DID NOT RAISE'.
+	# FAILS: [no_record] [eio] on the base V3 is placed with no read of the file (0.56.1 rolls it forward): 'DID NOT RAISE'. [eio] on the
+	# companion's first build too (89c2371): its text ended at the system's words, with no way out, where [no_record]'s gave one.
 	# pin: [absent] the file removed: placed, the database's set, V2's ['d2/'], left, with no line, as on the base.
 	# Spec 1, the companion, test 5 (d) [R62-30]: V3's set ['d2/', 'd3/'] in the job vault's file, V2's ['d2/'] in the database. [no_record] the
 	# file not JSON; [eio] a read_inner_mounts_file() stand-in raising OSError(EIO) once (asserted reached; the real function back before the
 	# next scan, as one raising at every call would fail that scan too): the scan fails, not permanent, with 'cannot place the change list of
-	# V3: <the file> cannot be read', then [eio] ': Input/output error', [no_record] the error in parentheses and remembered_inner_mounts()'s
-	# way out (INNER_MOUNTS_WAY_OUT); nothing changed (current_version, every list's name, the database's bytes); then [no_record] the file
-	# put right, [eio] the stand-in gone: the next scan places V3, the database's set the file's
+	# V3: <the file> cannot be read', then [eio] ': Input/output error', [no_record] the error in parentheses, and after either
+	# remembered_inner_mounts()'s way out (INNER_MOUNTS_WAY_OUT); nothing changed (current_version, every list's name, the database's bytes);
+	# then [no_record] the file put right, [eio] the stand-in gone: the next scan places V3, the database's set the file's
 	vault = job.job_vault
 	_cut_with_inner_disks(job, monkeypatch, ['d2/'], ['d3/'])
 	path = os.path.join(vault, rv.INNER_MOUNTS_FILE_NAME)
@@ -2877,7 +2878,7 @@ def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, 
 			rv.get_vault_info(vault)
 	if file == 'eio':
 		assert reached == [(vault,)]
-		want = f'cannot place the change list of {named}: {path} cannot be read: {os.strerror(errno.EIO)}'
+		want = f'cannot place the change list of {named}: {path} cannot be read: {os.strerror(errno.EIO)}: {rv.INNER_MOUNTS_WAY_OUT}'
 	else:
 		with pytest.raises(ValueError) as bad:
 			rv.read_inner_mounts_file(vault)

@@ -6298,9 +6298,11 @@ def inner_mounts_to_remember(monitor_path:str, remembered:list, paused:set, *mou
 # /, as storable_name() writes it]}. Out of the version's root-meta record, whose room the set would take from the root's own
 # extended attributes ( spec section 4.1 ). Fields may be added under "v": 1
 INNER_MOUNTS_FILE_NAME = '.reverberator_inner_mounts'
-# the way out of a lost or unreadable set, said after the file's path, by remembered_inner_mounts() and by the scan's placement of a cut
-# backup's list, which takes the set from the file (place_lone_private_list()): with every inner disk mounted, an empty set pauses none,
-# and each is remembered again as it is seen
+# the way out of a lost or unreadable set, said after the file's path, by remembered_inner_mounts() (a file that cannot be read or is no
+# record, or not there where the database lost the set) and, for a file that cannot be read (an OSError, after the system's words) or is
+# no record, by the scan's placement of a cut backup's list, which takes the set from the file (place_lone_private_list()): with every
+# inner disk mounted, an empty set pauses none, and each is remembered again as it is seen. With no file the placement fails nothing: it
+# keeps the database's set
 INNER_MOUNTS_WAY_OUT = 'which inner disks are unmounted cannot be told; mount the job\'s inner disks, then write {"v": 1, "inner_mounts": []} into it to go on'
 # what a temp the file is written in before it is renamed into place has after INNER_MOUNTS_FILE_NAME, then random hex; the job's
 # vault scan removes one a kill left ( read_job_vault() )
@@ -6389,7 +6391,8 @@ def remembered_inner_mounts(manifest:'VaultManifest', newest_path:'str | None') 
 	'''
 	The inner mount points a batch remembers (folder rels ending with /): manifest's, when it has recorded them (a commit records them,
 	and so does the scan's placement of a cut backup's change list, from the job vault's file, so after a placement over a database that
-	names the version before they are the placed version's: place_lone_private_list()); else those its job
+	names the version before they are the placed version's where that file is there; with no file the placement keeps the database's
+	set: place_lone_private_list()); else those its job
 	vault's INNER_MOUNTS_FILE_NAME holds (keep_inner_mounts_file()); else those the root-meta record of newest_path, the newest
 	committed version's folder, holds (record_root_meta()): the set itself in a record 0.55.6 wrote, and none in one from 0.55.7 on
 	(it has xattrs_left_out), which leaves the set to the file. So a manifest lost or removed while an inner disk is unmounted
@@ -8879,7 +8882,8 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	it. A failed look raises VaultScanError (layout_look_failed()), with command too, but a listing of the job vault that finds it gone
 	(ENOENT, ENOTDIR), which a command reads as no version folder, and an entry gone during the walk (first_version_link()).
 	Each refusal says what is wrong and the way out, and says that nothing is changed (but a hot journal beside the database, which
-	recorded_layout()'s read-write open rolls back before this check, as any open of it does: said once here, not in each text): the first
+	the daemon's recorded_layout() rolls back, its open being read-write, before this check; a command's read-only open rolls nothing back:
+	said once here, not in each text): the first
 	and third end with
 	LAYOUT_REFUSAL_WAY_OUT, the second with LAYOUT_LOST_DATABASE_WAY_OUT, and the fourth, the fifth and step 4's write their own (what the
 	vault's own records leave untold, which a 0.54 vault whose lists are hidden can meet too: no run of 0.55.9). The scan's own text for a list whose
@@ -9208,7 +9212,9 @@ def list_whose_folder_does_not_show(job_vault:str, lists:list, listed:bool) -> s
 	refusal removes nothing (the scan's steps before it may have placed a visible orphan's list, which removes that list's own emptied
 	private folder, or renamed a pending previous list, as they do whenever the scan reads on). It is raised by the scan alone
 	(read_job_vault_r()), before its removal of the private folders; where no version folder and no database show either,
-	layout_refusal() refuses the state before any open, writing nothing, with its text opening `change lists with no version folder on a pool:` (Q79 (a)), which names the private folder.
+	layout_refusal() refuses the state before the database is opened, writing nothing but what the layout look's open of a file at the
+	database's path that is no database does (read-write: a hot journal beside it is rolled back), with its text opening `change lists
+	with no version folder on a pool:` (Q79 (a)), which names the private folder.
 	Once every disk is listed the folder shows and the scan places the list (place_lone_private_list()). The vault cannot tell that state
 	from a folder gone for good (a disk lost, a folder removed by hand), so the step keeps every copy in both. listed: whether a version
 	shows.
@@ -10480,8 +10486,8 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 	files out of the next version, with no line (round 0.56.2's spec section 1, the companion). Where the file reads, its set is written into
 	the database and committed (set_inner_mounts(), written only where it differs, _set_meta(): nearly every placement writes nothing); a file
 	not there leaves the database's set, with no line; one that cannot be read (OSError) or is no record (ValueError) fails the placement
-	before anything is begun, naming the file and the error (where it is no record, with remembered_inner_mounts()'s way out,
-	INNER_MOUNTS_WAY_OUT), and the next attempt tries again. Then current_version
+	before anything is begun, naming the file and the error, then remembered_inner_mounts()'s way out
+	(INNER_MOUNTS_WAY_OUT), and the next attempt tries again. Then current_version
 	made to name orphan where it is absent or names a version below it (swap_current_version(), then fsync_vault_folder(), the commit's own two
 	steps; a link already naming it is not swapped again, and a text that names no version, or a higher one, is left, as
 	move_current_version_forward() leaves it); one walk of orphan, as the rows count it (measure_version(), from no inode seen), and, where a
@@ -10518,7 +10524,7 @@ def place_lone_private_list(job_vault:str, listing:VaultListing, orphan:str, man
 		try:
 			mounts = read_inner_mounts_file(job_vault)
 		except OSError as e:
-			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read: {e.strerror or e}') from e
+			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read: {e.strerror or e}: {INNER_MOUNTS_WAY_OUT}') from e
 		except ValueError as e:
 			raise VaultScanError(f'cannot place the change list of {name}: {os.path.join(job_vault, INNER_MOUNTS_FILE_NAME)} cannot be read ({e}): {INNER_MOUNTS_WAY_OUT}') from e
 		if mounts is not None:
@@ -10737,8 +10743,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	refusal's step keeps the version's private list it names (T-A, T-B, T-C), as the removal would take it; T-C names a list of a folder of
 	0.56's prefix only where current_version names the folder, so one elsewhere goes with its folder at that removal (round 0.56.1, [Q105]). On
 	a mergerfs pool a whole list in a private folder of the write's mark whose version folder does not show (a disk out of the pool's list at
-	the first look can hide that folder) is refused before that removal, and the refusal removes nothing (a placement before it in the same scan
-	removes only that list's own emptied private folder), its step keeping it (list_whose_folder_does_not_show(), round 0.56.2, Q117 (ii)
+	the first look can hide that folder) is refused before that removal, and the refusal removes nothing (the scan's steps before it remove no data: a link swap or a leftover
+	temporary link, a skeleton renamed over an empty folder, a placement's own emptied private folder), its step keeping it (list_whose_folder_does_not_show(), round 0.56.2, Q117 (ii)
 	(c), chief's decision of 2026-12-17); off a pool the removal takes it, as no disk there hides a folder. A
 	removal that fails is logged and its folder left, the tree rolled forward all the same, as 0.56 had it (remove_unfinished_change_lists():
 	no whole list of the orphan is left there to place, round 0.56.2).
@@ -10983,7 +10989,8 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	showed again.
 
 	A vault that is there is checked first (check_vault_layout(), which makes nothing but a lost staging folder again, and rolls a hot
-	journal of the vault database back, as any open of it does: recorded_layout()), before its
+	journal of the vault database back where the daemon's read-write open of it (recorded_layout()) finds one: a command's read-only open
+	rolls nothing back), before its
 	manifest is opened and anything in it is repaired or made: one this release does not read (0.54's, one whose conversion from it has
 	not ended, one of version folders with no change list and no layout whose database or staging folder is not there, or, on a
 	mergerfs pool, one of version folders with no vault database, staging folder or not (a file that is no database counts as none there; the
@@ -11009,9 +11016,13 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	removes that list's own emptied private folder); on a mergerfs pool, so does a whole list in a private folder of the write's mark whose
 	version folder does not show (list_whose_folder_does_not_show(), round 0.56.2, Q117 (ii) (c)), which a disk out of the pool's list can
 	hide: the refusal removes nothing, the steps before it as above, and, where no version folder and no database show either,
-	layout_refusal() refuses it before any open with its text opening `change lists with no version folder on a pool:` (Q79 (a)), naming the private folder, and nothing is written; a
+	layout_refusal() refuses it before the database is opened with its text opening `change lists with no version folder on a pool:` (Q79
+	(a)), naming the private folder, and writes nothing but a hot journal's rollback beside a file at the database's path that is no
+	database (the layout look opens that read-write); a
 	private folder whose removal fails is logged and left, as on 0.56. A raise
-	before the scan's removals has deleted nothing but a placed list's emptied private folder (place_change_list()); a later one (read_job_vault_r()) has deleted at most what goes by its name alone (the unfinished
+	before the scan's removals has removed no data, though earlier steps may have written or replaced (a link swap or the removal of a
+	leftover temporary link, a skeleton renamed over an empty folder at a version's name, a placed list's own emptied private folder:
+	place_change_list()); a later one (read_job_vault_r()) has deleted at most what goes by its name alone (the unfinished
 	change-list folders and inner mount points' temps, and staging's garbage), the one incomplete version it found (a skeleton, or a lone V0
 	that is a first backup's cut: it goes after those and before the stale lists, and one that fails, or a disk that leaves right after it,
 	raises after it), and, off a pool, the stale change lists, and, off a pool, where no version and no folder with no list shows (a vault started over), current_version,
@@ -12566,7 +12577,10 @@ TIME_UNITS = {b'ntfs3': 100, b'fuseblk': 100, b'cifs': 100}
 # the unit, in ns, at which a resumed restore compares a file it restored with its vault file's time (already_restored(), round 0.56.2, R7-2): 100,
 # whatever the target, as the finest unit coarser than a ns that any filesystem is known to cut a copy's time to is NTFS's and CIFS's 100 ns
 # (TIME_UNITS), and a pool's target may land on such a disk or another. Named, not taken from TIME_UNITS: a coarser row joining it later does not
-# widen this compare, which a measurement of a restore onto that type would decide
+# widen this compare, which a measurement of a restore onto that type would decide. What it covers: a target that keeps ns, or cuts to 100 ns
+# (NTFS, CIFS), keeps a copy's time in its vault file's 100-ns bucket. A target that cuts coarser (1 s: ext2, ext4 with 128-byte inodes; FAT's
+# 2 s; exFAT's 10 ms, from memory of those formats, not run) almost never does, so a resumed run copies such a file again, as 0.56.1's exact
+# compare did: a cost, no wrong result
 RESTORE_TIME_UNIT = 100
 
 def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -> int:
@@ -12598,7 +12612,8 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 def times_differ(a:int, b:int, unit:int) -> bool:
 	'''
 	Whether two times in ns, a monitored one and one a vault keeps, differ at unit, the vault's (vault_time_unit()), or a restore's copy's and
-	the vault file's it was copied from, at 100 ns whatever the target (already_restored(), round 0.56.2): equal times cost one comparison,
+	the vault file's it was copied from, at 100 ns (already_restored(), round 0.56.2: it covers a target that keeps ns or cuts to 100 ns, NTFS
+	and CIFS; one that cuts coarser has its copies copied again at a resumed run, see RESTORE_TIME_UNIT): equal times cost one comparison,
 	and only times that differ are divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
 	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time that stays in its unit's bucket (t // unit) is not
 	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns.
@@ -13805,9 +13820,10 @@ def copy_new_folder_meta(source_folder:str, backup_folder_path:str, st, failed:l
 	vault the chmod writes ntfs3's again, V-LX step 4), as copy_file_meta() would set them. Each request is made on backup_folder_path itself, never followed: a link
 	there (the precondition is a real folder) fails the mode's, and copy_file_meta() then gives the link only its
 	owner and times. The folders above it are the callers' to keep real: a new version's folders (the complete copy
-	makes them), or folders WrittenFolders.settle() looked at. Anything else (attributes on either
-	side, ACLs among them, a folder that cannot be listed, a request that fails, no st) goes to copy_file_meta() from
-	the start, which writes its own lines and appends to failed as ever.
+	makes them), or folders WrittenFolders.settle() looked at. Anything else (a name in the source's whole listing, or one of the kernel's
+	namespaces on the vault folder, ACLs among them; a folder that cannot be listed, a request that fails, no st) goes to copy_file_meta()
+	from the start, which writes its own lines and appends to failed as ever. So on a monitored ntfs3 tree, whose folders each list
+	$LXUID, $LXGID and $LXMOD, no new folder takes the fast path: each goes to copy_file_meta(), as on 0.56.1.
 	'''
 	if st and os.name == 'posix':
 		try:
@@ -14309,7 +14325,8 @@ class VaultManifest:
 		a database lost or removed, discarded or started over since, whose readers take the job vault's file instead, or
 		with none the newest version's record (remembered_inner_mounts()). A commit records them, and so does the scan's
 		placement of a cut backup's change list, from the job vault's file, which held the set that commit had ready
-		(place_lone_private_list()): over a database naming the version before, the placed version's set, not that version's.
+		(place_lone_private_list()): over a database naming the version before, the placed version's set, not that version's, where the
+		file is there (with no file the placement keeps the database's set).
 		'''
 		row = self.conn.execute("SELECT value FROM meta WHERE key = 'inner_mounts'").fetchone()
 		return None if row is None else [stored_name(rel) for rel in json.loads(row[0])]
@@ -14820,11 +14837,13 @@ def same_contents(source_path:str, path:str, unit:int = 1) -> bool:
 	'''
 	Whether path, in the tree, holds the contents of the monitored entry at source_path, as the comparison judges them
 	(compare_monitor_entry(): the same link text, or the same size, mtime and tail, the mtime at unit, the vault's time unit, 1, exact, by
-	default), except that it compares the size of every entry that is not a link, a node's too, where compare_monitor_entry() compares one for a
-	regular file alone (round 0.56.2, spec §7: ntfs-3g with permissions reports a device node's size as 24, ext4 as 0): a node of two sizes is
-	copied, not linked or synced, which makes no version that changes nothing (spec §7 rules that not an issue). An entry with other contents, as a swap
-	the collapse cannot replay leaves one, never takes source_path's metadata, which would be another file's there. One
-	that cannot be looked at does not.
+	default), for a link and a regular file alone: any other entry (a FIFO, a socket, a device node, a folder) is never the same contents,
+	whatever its size and times, and is answered before any open, as hash_file() refuses what is not a regular file only after its open,
+	and a device node's open runs its driver's (a serial port's modem lines, a tape's rewind). A node is therefore copied, not linked
+	or synced, which makes no version that changes nothing (round 0.56.2, spec §7: no size of a node means anything, ntfs-3g with
+	permissions reporting a device node's as 24 and ext4 as 0; the answer was no for a node before as well, by that refusal). An entry
+	with other contents, as a swap the collapse cannot replay leaves one, never takes source_path's metadata, which would be another
+	file's there. One that cannot be looked at does not.
 	'''
 	try:
 		source, end = os.lstat(source_path), os.lstat(path)
@@ -14832,6 +14851,9 @@ def same_contents(source_path:str, path:str, unit:int = 1) -> bool:
 			return False
 		if stat.S_ISLNK(source.st_mode):
 			return os.readlink(source_path) == os.readlink(path)
+		# before any open: hash_file() opens a path before it refuses what is not a regular file, and a device node's open runs its driver's
+		if not stat.S_ISREG(source.st_mode):
+			return False
 		return (source.st_size == end.st_size and not times_differ(source.st_mtime_ns, end.st_mtime_ns, unit)
 			and hash_file(source_path,source.st_size) == hash_file(path,end.st_size))
 	except OSError:
@@ -20720,7 +20742,7 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 	source's listing, which ntfs-3g leaves it out of, and on a mergerfs pool from source's place on each mounted disk, the first
 	that decodes (version_root_record()); one that cannot be read or decoded, where no place gives one, is told to warn(why),
 	once, before that fallback; a record holds the names of the kernel's namespaces alone once read (decode_root_meta(): a record 0.56.1
-	wrote of a root on ntfs3 holds none of ntfs3's own), so that is what the top folder gets from it. Any other
+	wrote of a root on ntfs3 holds ntfs3's own names and reads back with none of them), so that is what the top folder gets from it. Any other
 	folder of a restore is a monitored folder's own and gets all its names, a copy of a vault inside the monitored tree
 	included. All of it is done on dest as
 	opened, not followed if it is a symlink: once another user owns the folder they could rename it and put a symlink in
@@ -20728,9 +20750,10 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 	on dest's handle named by dest's path), an error of the vault folder's own calls included (that one at once, nothing more done): one of
 	dest's own calls that fails other than as ENOENT does not end the rest, so a failed attribute write (ENOSPC, EIO) leaves the mode, the times and the owner given, the
 	owner last; but dest not where the restore made it is raised, a failure of
-	that folder (hand_over_folders()): its own open failing ENOENT or ENOTDIR (nothing there, or anything but a folder in its
-	place), or a call on it as opened failing ENOENT (a FUSE pool such as mergerfs answers the open of a folder already gone
-	from what it cached, and the next call ENOENT), that one raised as FileNotFoundError naming dest, as the open's would.
+	that folder (hand_over_folders()): its own open failing ENOENT (nothing there) or ENOTDIR (anything but a folder in its place),
+	raised as the open's own FileNotFoundError or NotADirectoryError, or a call on it as opened failing ENOENT (a FUSE pool such as
+	mergerfs answers the open of a folder already gone from what it cached, and the next call ENOENT), that one raised as
+	FileNotFoundError naming dest, as the open's would.
 	(copy_file_meta() works by path, as the daemon's vault is no other user's to change.)
 	'''
 	try:
@@ -20992,7 +21015,9 @@ def already_restored(source:str, dest:str) -> bool:
 	Whether dest is what restoring source, a vault file or a user's symlink, leaves: a regular file, or a symlink with
 	source's text, of source's type and mode, size, owner and extended attributes (extended_attributes()), and its mtime within one 100-ns
 	unit (times_differ() at RESTORE_TIME_UNIT), whatever filesystem holds dest: NTFS, and a CIFS share, cut a copy's time to
-	100 ns (L1, V-LX step 9), and a pool's target may land on such a disk or another. Neither is followed. Asked only of a resumed run's
+	100 ns (L1, V-LX step 9), and a pool's target may land on such a disk or another. Neither is followed. A target that cuts coarser (a
+	second or more) almost never keeps a copy in its vault file's 100-ns bucket, so a resumed run copies that file again: a cost, no wrong
+	result, as the exact compare of 0.56.1 cost there (RESTORE_TIME_UNIT). Asked only of a resumed run's
 	entry at its final name, where a copy goes to a partial name first (partial_copy_path()): in a 'resume' run, after held_marker() bound
 	the target to this job, path and version, a file there is this restore's own cp -a of the same vault file; in an 'into root' run
 	(check_target()), whose marker is its own and whose target require_empty_root() found empty (held_marker() is not asked there), one

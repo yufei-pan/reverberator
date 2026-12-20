@@ -989,7 +989,7 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 		assert all(monitored == copy for monitored, copy in own.values()), own
 		# the premise spec section 7 measures (a pin): ntfs3's copy lists its own three names, which the daemon never compares, and nothing else
 		# lists any. A listing premise alone: at margin 0 a full comparison's window is V0's own start, every monitored entry's ctime is before it
-		# (l1_tree's utime and chown), so the five full comparisons below compare no attribute, and show nothing of what these names do to a
+		# (l1_tree's utime and the test's own chown of b), so the five full comparisons below compare no attribute, and show nothing of what these names do to a
 		# version; test_a_full_comparison_after_a_batch_on_real_ntfs3_makes_no_version is the test that does
 		assert names == {rel: [[], ['$LXGID', '$LXMOD', '$LXUID'] if vault.startswith('ntfs3') else []] for rel in ('a', 'd')}, names
 		for n in range(1, 6):
@@ -1081,7 +1081,7 @@ def test_a_move_into_a_new_folder_on_real_ntfs3_is_linked(tmp_path, monkeypatch,
 	# Renamed from test_a_move_into_a_new_folder_on_real_ntfs3_prints_what_is_linked, which printed and asserted only its premise (V1 is made). It
 	# now pins that n/a is linked (round 0.56.2, spec section 7: a name without a kernel namespace is a driver's own, which entry_metadata() leaves
 	# out, so same_file() matches the vault's copy, its time equal at 100 ns); 0.56.1 copied it, not linked, with Only Sync Attributes on and off
-	# (run in the test VM, 2026-12-17: the vault entry's own $LXUID, $LXGID and $LXMOD, which ntfs3 lists, differed from the monitored file's none).
+	# (run in the container against a stand-in for ntfs3's names, on the code this round started from, with the move test relaxed: n/a was copied; on real ntfs3 reasoned from the code, not run: the vault entry's own $LXUID, $LXGID and $LXMOD, which ntfs3 lists, differ from the monitored file's none; this test, V2, is owed).
 	# Test 6 on a real ntfs3 vault, Only Sync Attributes on and off: V0 of a (5,000 bytes, its mtime ending ...123456789), then mkdir n; mv a n/a,
 	# seen as a delete and a create (the watcher's events of a move into a folder made in the batch): V1's n/a is V0's a by inode. Printed first:
 	# whether it is, and the files copied or synced (the spy sees TreeWriter.copy() and file_meta() only, not a folder's)
