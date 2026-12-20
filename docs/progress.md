@@ -176,8 +176,10 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
   holding the temporary name, with no folder showing at the number after the newest listed version, makes the scan refuse with the same
   step; once the disk is listed the folder shows and the scan undoes the cut as at any cut before the rename (recommended: the same
   rule and text, a few lines in the same branch; it ends a silent short version; a hand-made private folder holding that name is the
-  only other way to reach it). (b) Leave it: a clause of the first-look entry, as for 0.56.1. Waits on it: one small change in Task 1b's
-  branch; nothing else. Words it bears on: the user's "the stop (a refusal that waits for a person, where 0.56 went on) ... go"
+  only other way to reach it); where the vault database is hidden with the versions, the layout check refuses so before the database is
+  opened (as Task 1b's fix does for a whole list), else the open writes a second database first. (b) Leave it: a clause of the
+  first-look entry, as for 0.56.1. Waits on it: one small change in Task 1b's two branches (the scan's and the layout check's); nothing
+  else. Words it bears on: the user's "the stop (a refusal that waits for a person, where 0.56 went on) ... go"
   (2026-12-17); (a) adds a state to chief's refusal, as (c) did.
 
 ## Candidates, never agreed
