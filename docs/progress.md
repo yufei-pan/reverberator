@@ -61,7 +61,7 @@ by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, f
 `specs/2026-12-17-r0562-design.md`, plan `plans/2026-12-17-r0562.md` (Tasks 1 to 20, with 1b and 3b), its ledger the git-ignored
 `.superpowers/sdd/2026-12-17-r0562/progress.md` there, its record `docs/progress/r0562.md`; the user's answers Q113 (a) and Q114 (a),
 "Finish, never undo (Recommended)" (2026-12-17), and chief's decisions on Q115, Q117 to Q121 and Q123 (Q122 Not an issue; all Closed) behind it. Where it stands
-(2026-12-20, 13:54 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
+(2026-12-20, 14:29 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
 what the refusal tells the person to do, a design check (the agent rules' step back, `.superpowers/design-checks/t1b-wayout-report.md`)
 redesigned that part, built in round 3 and re-reviewed (the design holds). Task 14b (spec §7, without its Q126 device part) built out of
 the plan's order while Task 1b waited, reviewed and fixed (267bcdc, 6f77c51; DONE but its device part). Task 3 (the companion) built (cc502e9, 89c2371), reviewed
@@ -100,7 +100,7 @@ every one 20 of 20 on the branch; a part of a refused folder holding only a file
 name every disk takes every part moves wherever the wrapper landed, mergerfs making the wrapper on the other disk), the record
 `.superpowers/sdd/2026-12-17-r0562/t16-vm-report.md` and `t16f-vm-report.md` in the worktree; the deferred entry "A cut can leave the
 version before without a held name's folder until the name can be written" removed once V-B6 ran (moved here from Task 19's gates).
-Task 17 next, its first commit Task 16's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
+Task 17 (spec §8, Q122 Not an issue: the deferred entry "A link the vault copies inside a pool onto an ntfs3 disk reads back slashed in an older version" closed, its pointers in "A symlink the vault can't hold is left out" and README line 76 removed) DONE (bb22620 with Task 16's leftovers, e3924ba; review approved, no fix round; its review found Q128). Task 18 next, its first commit Task 17's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
 on a real pool: the gate held, V4 exact in every run) run in the test VM (the record). For chief to see, the main session's calls: Task
 14b's reorder; R-W1 (the layout check's Q79 (a) text names a private folder's list) and that text's clause order (the file that is no
 database first); R7-4 (every attribute name a filesystem takes copied; a driver's names left out only where compared, recorded or
@@ -138,7 +138,7 @@ the pool refused the name of <entry> when its folder was renamed onto it in stag
 ran it (the NTFS option off for one start; a disk that takes the name listed first is no way out alone where the refusing disk holds the
 cut batch's tree) with the listed-first way out for the other shapes reasoned, not run, V-B6's way out the NTFS option off where design
 check B wrote "that disk first", the deferred entry's removal moved ahead of Task 19, and no shared LESSONS.md line (its lines 56, 73 and
-126 carry it). Q124 to Q127 below with chief. Next: Task 17, then Tasks 18 to 20 in the plan's order, Task 15's docs commit on Q125's answer (Task 14b's device part on Q126's answer). The row's history
+126 carry it). Q124 to Q128 below with chief. Next: Task 18, then Tasks 19 and 20 in the plan's order, Task 15's docs commit on Q125's answer (Task 14b's device part on Q126's answer). The row's history
 (rounds 0.55.6 to 0.56.1, and this round to 2026-12-19), word for word: `docs/progress/p1.md`; each round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -258,6 +258,20 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
   first-look entry, as for 0.56.1. Waits on it: one small change in Task 1b's two branches (the scan's and the layout check's); nothing
   else. Words it bears on: the user's "the stop (a refusal that waits for a person, where 0.56 went on) ... go"
   (2026-12-17); (a) adds a state to chief's refusal, as (c) did.
+- **Q128** (round 0.56.2, spec §8; Task 17's review, 2026-12-20, for chief): the approved known limitation "A vault's pool set to keep
+  paths during a backup can fail the attempt or break the pool" (chief's decisions Q50 (a), widened by Q94 (a)) says of its window (a
+  create policy that keeps paths, or `ignorepponrename` false, set on the vault's pool by hand after the job vault's wait, until the next
+  wait) "no committed version is wrong", and README line 62 "every committed version right". Read from the code, not run: in that window
+  a symlink whose text holds a backslash, held on a disk (ext4, say) where the job's staging folder is not, is kept by `link_or_copy()`'s
+  copy (its hard link answers EXDEV); the copy lands on an ntfs3 disk of the pool that holds staging, and where the version before's
+  folder is on that disk too the rename puts it there: the version before then reads that link slashed (`a\b` as `a/b`), with no line,
+  and a restore gives it back so. Closing Q122 (Task 17, e3924ba) left EXDEV to that entry, which does not say this. (a) One clause in the
+  entry and README line 62: such a link, copied so onto an ntfs3 disk, reads back with a slash for each backslash in the version before,
+  with no line (reasoned, not run) (recommended: the entry is otherwise untrue; the window needs a setting changed by hand during a backup,
+  staging missing from the link's disk, a backslash in a link's text and an ntfs3 disk in the pool, all together, and the next batch
+  waits). (b) Not an issue: no change to the entry, its reason added to Q122's record. (c) Code: read back `link_or_copy()`'s copy of a
+  link whose text holds a backslash and fail the attempt where it reads back slashed (Q122's own option (b), not built when Q122 was
+  ruled Not an issue). Waits on it: one docs edit (in Task 19's or 20's docs); nothing in the code under (a) or (b).
 
 ## Candidates, never agreed
 

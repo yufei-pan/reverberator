@@ -34,12 +34,15 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
   The link limit, read from the code (a side note asked, 2026-12-19): an older version holds an unchanged link by a forward link, not a
   hard link (`unfold()`, a forward link for each entry; a hard link only where the forward text is too long, some 800 folders deep on
   f2fs); a batch that changes or removes the link keeps the old inode in the version before alone (`record()`); only a move adds a lasting
-  name (`hl_record()`: the version before keeps one while the tree renames the inode), so one link's count is one more than the kept
-  versions in which a batch moved that same link. Reaching NTFS's limit takes about a thousand such moves of one link, every one of those
+  name (`hl_record()`: the version before keeps one while the tree renames the inode, and for a folder `hard_link_tree()` links each
+  entry under it), so one link's count is one more than the kept versions in which a batch moved that link or a folder above it (Task 17's
+  review, 2026-12-20). Reaching NTFS's limit takes about a thousand such moves, every one of those
   versions kept, on a pool mixing an ntfs-3g or ext4 disk that holds it with an ntfs3 disk the copy lands on: none known. A disk
   answering hard links with ENOSYS (sshfs) in a vault's pool beside an ntfs3 disk was not run and is none known. The deferred entry "A link
-  copied inside a pool onto an ntfs3 disk ..." closes as Not an issue with Task 17. The open question's full text is in this file at
-  15e8c52.
+  copied inside a pool onto an ntfs3 disk ..." closed as Not an issue with Task 17 (e3924ba, 2026-12-20). EXDEV, which the closing left
+  to the approved entry "A vault's pool set to keep paths during a backup can fail the attempt or break the pool", is Q128 (that entry's
+  "no committed version is wrong", for a backslash link copied onto an ntfs3 disk in its window). The open question's full text is in
+  this file at 15e8c52.
 - Q121 (a)'s condition (route B's two ways out run before its clause; chief's decision of 2026-12-17): held, 2026-12-19
   (V-B5, `docs/progress/r0562.md`): both ways put the version before's folder back. For chief to see (a Call to confirm): only way out (1), the NTFS disk mounted
   again without `windows_names`, lets the job go on; way out (2), a disk that takes the name listed first, puts the folder back (V0 reads
