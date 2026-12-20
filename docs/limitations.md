@@ -99,7 +99,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** 2026-10-26, the user's choice "Known limitation (Recommended)"; widened: chief's decision, 2026-11-22 (Q21
   (a), the disk taken out of a pool's list); widened: chief's decision, 2026-12-05 (Q34 (a), a restore's lazy unmounts);
   widened: chief's decision, 2026-12-07 (Q42 (a), Q51 (a)).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### Kernels without f2fs's checkpoint status
 
@@ -187,7 +187,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** the warning shows up often in the live logs.
 - **Approved:** 2026-10-26, the user's choice "Known limitation (Recommended)"; widened 2026-10-29, "Widen the known
   limitation (Recommended)", then for the older collapse shapes "Widen the known limitation (Recommended)".
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A move out of a folder that just left the tree is copied
 
@@ -378,7 +378,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a mount stays away for long; files missing from versions are traced to a folder left unwatched.
 - **Approved:** 2026-10-27, the user's choice "Known limitation (Recommended)"; widened by chief's decision, 2026-12-07
   (Q53 (a)).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### An xattr change lost while an inner mount was paused
 
@@ -421,7 +421,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   showing it would add parts for a state that already stalls the daemon.
 - **Revisit when:** a hung disk during a rename is seen on the live jobs.
 - **Approved:** 2026-11-05, the user's choice "Known limitation (Recommended)".
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A rewrite made while down that keeps size and mtime
 
@@ -540,8 +540,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   widened to a plain disk's mount point, as a pool's: chief's decision, 2026-12-07 (Q42 (a)).
   Q41 (a)'s part, a monitored folder that is itself a mount point watched again and its tree compared after its disk
   is mounted again: chief's decision, 2026-12-07; built by the lost root's way (the main session's calls C-g, C-r and C-y):
-  chief's decision, 2026-12-09 (reversed by "build Q41 (a) to its letter").
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  chief's decision, 2026-12-09 (undo words: "build Q41 (a) to its letter").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A disk mounted by hand under an unmounted fstab mount point waits
 
@@ -581,7 +581,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** 2026-10-29, the user's choice "Known limitation (Recommended)" (with "One warning, copy (Recommended)"
   for the warning); the swap shape's cost: "Correct the wording (Recommended)"; a batch taken between the renames (either
   warning, or a rename): chief's decision, 2026-12-06.
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A live database's files are copied one at a time
 
@@ -645,14 +645,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** 2026-11-04, the user's choice "All three (Recommended)"; 2026-11-17, the mark and its one retry built,
   the user's answer (through chief) "Build the retry (Recommended)"; 2026-11-26, the copy again at every comparison when
   the mode, owner or mtime is left different, the user's answer (through chief) "Accept it as built (Recommended)".
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
   Widened to files, round 0.56: the user's answer Q69 (a), 2026-12-09 (through chief), "The same for files (recommended). One
   retry, then the file is left with whatever attributes the vault did take, and the mark advances. One caveat you already
   accepted for folders: if the failed copy also left the mode or owner wrong, the file is still copied again at each
-  comparison." (reversed by "no retry for files"); a FIFO, a socket or a device node as a file: the main session's reading of
+  comparison." (undo words: "no retry for files"); a FIFO, a socket or a device node as a file: the main session's reading of
   "the same for files" (round 0.56's design, Calls to confirm 18): chief's decision, 2026-12-15 (Q86 (6)), as it extends the
-  user's answer, reversed by "treat a FIFO, a socket and a device node's refused attributes apart from files'". The retry within 10 s after the change, two more
-  versions once: chief's decision, 2026-12-13 (Q77 (a)), reversed by "add a retried-and-refused row value so a refused
+  user's answer; undo words: "treat a FIFO, a socket and a device node's refused attributes apart from files'". The retry within 10 s after the change, two more
+  versions once: chief's decision, 2026-12-13 (Q77 (a)); undo words: "add a retried-and-refused row value so a refused
   attribute is tried only once".
 
 ### On a mergerfs pool, a folder cloned to another disk can lose setgid
@@ -787,9 +787,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** 2026-11-06, "Accept (Recommended)"; widened to the cut copy kept over a lost database on a pool:
   chief's decision, 2026-11-15, on the user's words "Support pools with a limitation" (2026-11-04). The off-pool sentence
   corrected to round 0.56.1's code (off a pool the start goes on over a lost database only where `current_version` names the version
-  before the cut tree; the placement clause: Q105 (a), chief's decision, 2026-12-15): chief's decision, 2026-12-15 (spec Call 13),
-  reversed by "show me the three corrected limitation entries before they merge". The pool clause (from round 0.56.1 as off a pool), the link read on each disk: chief's decision, 2026-12-15 (Q106 (a);
-  its condition, VM test 1, held in the test VM on 2026-12-16), reversed by "do not read current_version on a pool".
+  before the cut tree; the placement clause: Q105 (a), chief's decision, 2026-12-15): chief's decision, 2026-12-15 (spec Call 13);
+  undo words: "show me the three corrected limitation entries before they merge". The pool clause (from round 0.56.1 as off a pool), the link read on each disk: chief's decision, 2026-12-15 (Q106 (a);
+  its condition, VM test 1, held in the test VM on 2026-12-16); undo words: "do not read current_version on a pool".
   The partial list of a release before 0.56.1 where `current_version` names its folder: chief's decision, 2026-12-16 (Q108 (a));
   undo words: "name an older release's private list in T-C only with a warning that it may be partial"; widened to 0.56 or an
   older release (0.55.9 by its code), to a vault database replaced by an older copy as well as a lost one, and to the version
@@ -933,7 +933,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   sentence, "A version then always reads as it was backed up": a link whose text the vault stores and gives back otherwise
   (ntfs3: a slash for a backslash) is a version that does not read as it was backed up (round 0.56.1's spec, §3, reads it so).
   The main session's calls in the body above (a restore's) and the rest of round 0.55.9's clauses: chief's decision,
-  2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A path the vault can't hold is left out
 
@@ -1169,11 +1169,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   was backed up."; it widens their pick of 2026-11-09 and Q60 (a), said of a name the vault cannot hold or store, to cover
   names the vault's own links misread, which the vault can store (the question said so).
   Q65's three cases, a name of a class NTFS refuses with windows_names whose write fails the attempt where the class rule
-  does not reach: chief's decision, 2026-12-09 (Q65 (a)), reversed by "read ntfs3's windows_names option on a pool".
+  does not reach: chief's decision, 2026-12-09 (Q65 (a)); undo words: "read ntfs3's windows_names option on a pool".
   The state of a held reserved name's move to a name the vault takes, with the option on, keeping both names in the newest
-  version: chief's decision, 2026-12-15 (Q86 (2)), reversed by "drop the old name when a held reserved name moves to a name the vault
+  version: chief's decision, 2026-12-15 (Q86 (2)); undo words: "drop the old name when a held reserved name moves to a name the vault
   takes".
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation
   entries").
 
 ### On a mergerfs pool, a name is judged by the pool's limit and its disks' filesystem types
@@ -1256,7 +1256,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   saw the option, read "One clause in the limitations entry and README; the disk's type joins the list once such a disk is
   in a pool and measured. Pools of ext4, XFS, f2fs or btrfs keep backing such names up as 0.55.8 does."
   The pool rule's other clauses, the main session's calls in the body above, and the rest of round 0.55.9's clauses: chief's
-  decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to a name the rules accept
 
@@ -1338,7 +1338,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     design's probe V-Q86 ran it on 0.56's code, and no VM test of this round's code runs it; on a pool reasoned from the
     code). The undo onto a name that is not UTF-8 on an NTFS disk was not refused (the test VM, the night of 2026-12-13 to
     12-14). Chief's decision, 2026-12-15 (Q86); route A off a pool stopped before the folder's rename and the two routes
-    deferred: chief's decision, 2026-12-15 (Q99 (a)), reversed by "run the design check of the two cut routes in this round".
+    deferred: chief's decision, 2026-12-15 (Q99 (a)); undo words: "run the design check of the two cut routes in this round".
     Every attempt whose writes meet the name fails so: under ff with the NTFS disk first, every attempt that makes a
     version, for a name at the top level, and every one whose change meets its folder, for a name below; under pfrd
     (the default since mergerfs 2.41.0) those whose write lands on the NTFS disk, at random, weighted by free space. So Q60's answer, that
@@ -1402,12 +1402,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   call C-ah, 2026-12-09: the user's answer, 2026-12-09 (through chief, a dialog pick), "As built (Recommended)" (Q63 (a); in
   the body above).
   The main session's calls in the body above, and the rest of round 0.55.9's clauses but C-ah's (above): chief's decision,
-  2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
   The undo of a folder's rename refused too, leaving the version before without that folder, on the one
-  route its body named (route A): chief's decision, 2026-12-15 (Q86 (3)); the round after 0.56 probes that route; reversed by "probe and fix
+  route its body named (route A): chief's decision, 2026-12-15 (Q86 (3)); the round after 0.56 probes that route; undo words: "probe and fix
   the refused undo's cut route before 0.56 rolls out". Round 0.56.1 probed it and, off a pool, stopped route A before the folder's
   rename (run in the container with a stand-in for ntfs3; the test VM's run is the round's gate); the two routes left (route B;
-  route A on a pool) deferred, the body naming them: chief's decision, 2026-12-15 (Q99 (a)), reversed by "run the design check
+  route A on a pool) deferred, the body naming them: chief's decision, 2026-12-15 (Q99 (a)); undo words: "run the design check
   of the two cut routes in this round".
 
 ### A held name moved to a name the rules refuse is in the newest version under neither name
@@ -1468,7 +1468,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   deferred to the next round: a held name moved to another refused name is in the newest version under neither name (the
   version before keeps it)." The off-pool windows_names case's move to a name the vault takes, keeping both names: pending
   chief's decision (Q86), 2026-12-15. The pointer to a held backslash name moved to another such name: chief's decision, 2026-12-15 (Q98 (a)
-  read with Q102 (a): the user's answers of that day, read together), reversed by "keep a held backslash name's source when its move's
+  read with Q102 (a): the user's answers of that day, read together); undo words: "keep a held backslash name's source when its move's
   target is left out".
 
 ### A vault that reports a longer name limit than it takes stops the job at a longer name
@@ -1497,7 +1497,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** such a disk is used in a vault's mergerfs pool.
 - **Approved:** the user's answer, 2026-12-07 (through chief), "Ask there too (Recommended)" (Q55 (a): off a pool the vault
   is asked by the same try as for Q48; on a pool, this entry).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A pool disk with a longer path stops a job whose vault holds an entry only the shorter disks can hold
 
@@ -1564,7 +1564,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** an operator meets the line and cannot shorten the path.
 - **Approved:** 2026-12-05, the user's answer (through chief) on Q39: "do the recommended option". The three cases not
   seen: the user's answer, 2026-12-07 (through chief), "Known limitation (Recommended)" (Q43 (a)).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A killed restore copies everything again
 
@@ -1644,7 +1644,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** 2026-11-07, "Drop the feature (Recommended)": 0.55.1 ships with every move into a new folder copied, as on
   0.55, and the no-copy move gets its own design later. Narrowed to what the link cannot cover: 2026-11-26, "Build it
   (Recommended)". The full read before a link on a cloning filesystem: chief's decision, 2026-12-07 (Q44 (a)).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A batch whose only changes are left out can still commit a version
 
@@ -1676,7 +1676,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   4,041 bytes, a case 0.55.6's length rule takes out of this entry; 2026-11-13, on the race: "Accept the race
   (Recommended)"; 2026-11-13, on the pool case: "Widen the entry (Recommended)"; on a folder the vault holds, moved out
   and back: chief's decision, 2026-12-07 (Q49 (a), Q58 (a)).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A file whose read fails only before its last 64 KiB makes a version at every comparison
 
@@ -1726,7 +1726,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   job starts again.
 - **Approved:** 2026-11-13, "Accept it (Recommended)"; widened to a disk of a pool unmounted at a backup's last flush:
   chief's decision, 2026-12-07 (Q52 (a)).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### An xattr change made while down, in a folder renamed during the start's walk
 
@@ -1827,7 +1827,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (a), a disk mounted at a disk the pool lists or over the restore's folder on one, and for a user other than root beyond
   a folder they cannot search); widened to a FUSE mount that refuses the restore's user, root too, and to a file restore's
   time from its start to its sync: chief's decision, 2026-12-07 (Q42 (a)).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A mount over a restore's folder, or inside the restored tree, that comes and goes is not seen
 
@@ -1972,7 +1972,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     folder on the disk out too, where another version or a folder with no change list shows, `the manifest of <job vault>
     records <version> as committed, but its folder does not show, which a disk out of the pool's list can hide. List every
     disk of the pool; ...` (with none showing, as when the lone version's folder and list are both on the disk out, the
-    `no version folder on a pool:` line below), removing nothing (the scan's repair of a cut rename, before it, may have renamed a staged skeleton), and once the disk is listed again the job goes on (read from
+    `no version folder on a pool:` line below), removing nothing (the scan's repair of a cut rename, before it, may have renamed a staged skeleton), whose way out moves the database out too, so the price the Q117 (ii) clause below names for a file of inner mount points lost with the disk holds after it as well (reasoned from the code, not run), and once the disk is listed again the job goes on (read from
     the code; the texts run in the container on the tests' fake pool). With the database on the disk out, from the release after 0.55.9 on, wherever the staging folder
     is (reasoned from the code, and the refusals and their way outs run in the container: on a real V0 backed up by the
     harness, its list, link, database and journal then moved away, staging moved away or left, and on the tests' fake pool
@@ -2001,17 +2001,21 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     committed, but no version folder shows, which a disk out of the pool's list can hide`, nothing removed (the staging repair before it may have finished a cut rename) and the version not forgotten:
     once every disk is listed the job goes on over the vault as it was, and with every disk listed and the versions and their change
     lists removed by hand (a list left showing with its folder removed is refused by the scan's listing, `<list> in <job vault>
-    names no folder there, and is not below the oldest committed version`, with its way out on a pool, below, before the `no version folder on a pool` line), or the disk holding them lost for good (a disk reaches this only once it is out of the pool's list: while it is listed and missing, the job waits for it, as for any missing disk), the way out is the database moved
+    names no folder there, and is not below the oldest committed version`, with its way out on a pool, below, before the `no version folder on a pool` line), or the disk holding them is lost for good (a disk reaches this only once it is out of the pool's list: while it is listed and missing, the job waits for it, as for any missing disk), the way out is the database moved
     aside, keeping it, and an empty file in its place, which starts the job at V0, after a restart of reverberator where it has
     listed the versions since (then `... shows no committed version, though this daemon found versions in it: not starting it again`
-    until it restarts; run in the container on the tests' fake pool). Where every version folder and the database are on the disk
+    until it restarts; run in the container on the tests' fake pool). Where a whole change list of a backup cut after its list had its
+    name also waits in a private `.reverberator-change-list-w-*` folder, that way out is followed by the refusal of Q117 (ii)'s clause
+    below (`<private folder> in <job vault> holds a whole change list of <version>, whose folder does not show ...`), in its form for
+    no version showing: its step, that private folder moved out of the job vault, keeping it, is the second step, and the job then
+    starts at V0 (each step run in the container on the tests' fake pool, the second leading to a V0 exact; the sixth text's own words end at the first). Where every version folder and the database are on the disk
     out while a change list shows on a listed disk (at the top of the job vault or, from round 0.56.2, a whole one in a private
     `.reverberator-change-list-w-*` folder, which the line then names: `holds change lists (one in the private folder <folder>) but no
-    version folder ...`), every attempt is refused before anything is opened (from round 0.56; with the private folder, from round 0.56.2), staging shown
+    version folder ...`), every attempt is refused before anything is opened (from the fix wave of 2026-12-14 in round 0.56, round 0.56's first build refusing it only at the scan, after the open had made an empty database; with the private folder, from round 0.56.2), staging shown
     or not, with `change lists with no version folder on a pool: <job vault> is on a mergerfs pool and holds change lists but no
-    version folder and no vault database, which a disk out of the pool's list can hide`, nothing written and no second database (its
+    version folder and no vault database, which a disk out of the pool's list can hide`, nothing written (but the rollback of a hot journal beside a file at the database's path that is no database, which the look opens read-write) and no second database (its
     own opening, as a status card cuts a reason at 40 characters and the sixth text's `no version folder on a pool:` would read
-    alike there; round 0.56 first refused it only at the scan, after the open had made an empty database); the line's way out, if it is
+    alike there); the line's way out, if it is
     still refused once every disk is listed, is to move a file at the database's path that is no database first (with the lists out, the
     next attempt's open would remove it), then the change lists, out of the job vault, keeping them, which starts the job at V0, with a restart of reverberator too where it has
     made or listed versions in this vault since it started (run in the container on the
@@ -2072,7 +2076,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     opening `no vault database on a pool:`, until the empty file is made), and the third, on a pool, a whole list whose version folder
     does not show, held by the scan's own refusal of the next clause (Q117 (ii)), raised after the vault database's open and before the
     scan's removal (or, where the database and every version folder are on the disk out too, by the layout check's line opening `change
-    lists with no version folder on a pool:`, before any open), until the disk is listed again or a person takes the refusal's way out;
+    lists with no version folder on a pool:`, before the database is opened; or, where the database, on a listed disk, records a version
+    while no version folder shows, first by the scan's line opening `no version folder on a pool:`, its way out, the database moved aside
+    and an empty file in its place, followed by this refusal, whose step, that private folder moved out, keeping it, then lets the job
+    start at V0: run in the container on the tests' fake pool), until the disk is listed again or a person takes the refusal's way out;
     a power cut between the rename and its private folder's flush can lose the rename, and the list is then at its temporary name,
     removed with its folder, the cut undone as one before the rename: the tree rolled forward, or, where the folder is a first
     backup's lone V0 or holds nothing but links to itself, the folder removed and that version made again by the next backup); the price
@@ -2100,7 +2107,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     out, which leads here), the step is the private folder alone, `move that private folder out of the job vault, keeping it, and the job
     starts at V0`: the database has no rows to set aside. Where the vault database and every version folder are on the disk out too (a
     create policy that keeps paths can place them all there), so that no version and no database show, the refusal comes from the layout
-    check before the database is opened, writing nothing (else the open would make a second database and its journal on a listed disk,
+    check before the database is opened, writing nothing but the rollback of a hot journal beside a file at the database's path that is no database, which its look opens read-write (else the open would make a second database and its journal on a listed disk,
     which once that disk is listed again could shadow the real one), and it is the `change lists with no version folder on a pool:` line
     of Q79 (a) above, with one parenthesis naming the private folder (`holds change lists (one in the private folder <folder>) but no
     version folder ...`), with its way out: a file at the database's path that is no database first, then the change lists, moved out of
@@ -2121,7 +2128,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     they led into the folder gone (run in the container on the tests' stand-in pool: the next version exact; with the database kept
     instead, that version lacked every entry the version before reached only through its links into the folder gone, one of them with no
     line, which is why the step moves the database out; where no version shows, the private folder moved out alone, and the next backup
-    made V0 again, exact). Every way out of this refusal is for a folder gone for good. A disk listed again after one was taken shows what
+    made V0 again, exact). Where the way out leaves the database holding no set of inner mount points (it holds none after a database
+    moved aside and made anew) and the job vault's file of them (`.reverberator_inner_mounts`) was lost with the disk too, with a newest
+    version that shows whose root record is from 0.55.7 on (such a record holds no set), every attempt after it fails in
+    `remembered_inner_mounts()` with its own line, naming the file and what to write: `<job vault>/.reverberator_inner_mounts is not there
+    and the vault database lost the inner mount points it held: which inner disks are unmounted cannot be told; mount the job's inner disks,
+    then write {"v": 1, "inner_mounts": []} into it to go on`, until a person writes the file (with no version showing it does not fail: no
+    set is wanted). The refusal texts above stay as they are, as that line follows the way out and says its own (reasoned from the code, not
+    run). Every way out of this refusal is for a folder gone for good. A disk listed again after one was taken shows what
     it held beside what the backups made since, and what the scan then says depends on what that was: where one folder was hidden and the
     database showed, back before any backup after the way out, that folder with no change list (its list went out with the private
     folder), which the scan reads as a cut, as `current_version` names the version before it (or, for a first backup's lone V0, is not
@@ -2191,18 +2205,17 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   off (reasoned).
 - **Revisit when:** a disk out of a pool's list at boot goes unnoticed.
 - **Approved:** chief's decision, 2026-12-07 (Q51 (a)).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
   The sentence on a pool mounted inside the monitored folder (its wait, and this limit for it): round 0.56's call under Q72 (a), the
   user's answer, 2026-12-09 (through chief), "The whole job waits (recommended)".
   Q79 (a): the user's answer, 2026-12-14, "Two more conditions (Recommended)" (the change list kept on a pool, the refusal of change
   lists with no version folder and no database, and the states that stay). The second and third states under What stays (a prune
   while an older version's folder is hidden, and only the link, staging or the inner mounts' file showing): chief's decision,
-  2026-12-15 (Q85 (a)), reversed by "add a third condition for a pool vault that shows only its link or a hand-made entry".
+  2026-12-15 (Q85 (a)); undo words: "add a third condition for a pool vault that shows only its link or a hand-made entry".
   Round 0.56.1's corrections to its code (the finish line's quotes, and the "roll it forward over what it committed" clause of the
-  fifth text's reason): chief's decision, 2026-12-15 (spec Call 13), reversed by "show me the three corrected limitation entries
+  fifth text's reason): chief's decision, 2026-12-15 (spec Call 13); undo words: "show me the three corrected limitation entries
   before they merge".
-  The empty file made before every disk is listed, under What stays (round 0.56.1): chief's decisions, 2026-12-15, Q90 (1), reversed
-  by "keep the pool's disk list across boots", and Q107 (a), reversed by "keep a private folder whose list an empty list at its name
+  The empty file made before every disk is listed, under What stays (round 0.56.1): chief's decisions, 2026-12-15, Q90 (1); undo words: "keep the pool's disk list across boots", and Q107 (a); undo words: "keep a private folder whose list an empty list at its name
   could stand for".
   Q114's clause: the user's answer, 2026-12-17 13:11 PST (Q114 (a), "Finish, never undo (Recommended)").
   Q117 (ii)'s clause: chief's decision, 2026-12-17 (Q117 (ii) (c)); undo words: "on a pool, remove a change list whose folder does not show
@@ -2288,10 +2301,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a mergerfs release fixes the abort (then each link a record makes is compared with its source's
   inode, as `link_kept()` does for its own link, in `link_or_copy()`, which `keep_entry()` calls for every record link), or a vault's pool is
   seen set to keep paths, or given an action policy that acts on one disk, during a backup.
-- **Approved:** chief's decision, 2026-12-07 (Q50 (a)); widened: chief's decision, 2026-12-15 (Q94 (a)), reversed by "check
-  the pool's options at every sync"; widened: chief's decision, 2026-12-15 (Q100 (a)), reversed by "give a held file's failed
+- **Approved:** chief's decision, 2026-12-07 (Q50 (a)); widened: chief's decision, 2026-12-15 (Q94 (a)); undo words: "check
+  the pool's options at every sync"; widened: chief's decision, 2026-12-15 (Q100 (a)); undo words: "give a held file's failed
   copy on a pool the held-name line".
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
   Narrowed to a pool set to keep paths during a backup, with the copies, the WARNING and the record's failure it then
   meets (from "A copy made where the vault refused a hard link" and the deferred entry "A record across a pool's disks
   under a create policy that keeps paths fails every attempt", closed by the wait): the wait is Q64 (a), the user's answer,
@@ -2316,7 +2329,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   and a comparison would record its files deleted.
 - **Revisit when:** an `Error scanning ... [Errno 2]` line names a folder that exists.
 - **Approved:** chief's decision, 2026-12-01 (Q28 (a), "Known limitation (Recommended)").
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A job vault path past 474 bytes stops every backup at the vault database
 
@@ -2334,7 +2347,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   database travels with the vault) for a rare case: vault paths are mostly tens of bytes.
 - **Revisit when:** a job's vault path has to be longer than that.
 - **Approved:** chief's decision, 2026-12-01 (Q30 (a), "Known limitation (Recommended)").
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A top folder's record that cannot be written twice in a row makes a version that changes nothing
 
@@ -2382,7 +2395,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** such empty versions, or a top folder's metadata missing from versions, are seen with a disk that is not
   failing.
 - **Approved:** chief's decision, 2026-12-07 (Q54 (a)).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A file restore killed or cut by a power cut during its copy leaves its partial copy
 
@@ -2399,7 +2412,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   file for a symlink, which needs a route of its own. A folder restore's marker covers it already.
 - **Revisit when:** such a file is found after a kill, or something kills file restores.
 - **Approved:** chief's decision, 2026-12-07 (Q47 (a)).
-  Round 0.55.9's clauses: chief's decision, 2026-12-09 (reversed by "take 0.55.9's pending clauses out of the limitation entries").
+  Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
 
 ### A touch of the top folder just before a backup reads it is kept but not named
 
@@ -2472,9 +2485,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   size count does, and counting the rows' own sizes would commit the batch, then stall at the first change under d and leave
   the unreadable files out of the size count silently.
 - **Revisit when:** reverberator is to run as a user other than root.
-- **Approved:** chief's decision, 2026-12-09 (Q68 (a)), reversed by "a design round for a daemon not run as root".
-  The 0555 folder: chief's decision, 2026-12-15 (Q83 (a)), reversed by "make a daemon not run as root handle a folder without owner
-  write". The retry without owner write: chief's decision, 2026-12-15 (Q86 (1)), reversed by "write a line when a refused attribute's
+- **Approved:** chief's decision, 2026-12-09 (Q68 (a)); undo words: "a design round for a daemon not run as root".
+  The 0555 folder: chief's decision, 2026-12-15 (Q83 (a)); undo words: "make a daemon not run as root handle a folder without owner
+  write". The retry without owner write: chief's decision, 2026-12-15 (Q86 (1)); undo words: "write a line when a refused attribute's
   retry sets nothing under a daemon not run as root".
 
 ### multiCMD looks at a running command about 600 times a second in its first seconds
@@ -2499,7 +2512,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** a multiCMD release wakes less in a command's first seconds; the floor then moves to it. `cp` and `rm` close
   their output when they exit, so the watch of a command of theirs is woken at once (read from 1.80's source, not run), and a multiCMD
   option that skips the first second's steps for such commands would remove most of the 590 wakeups a second: multiCMD's to give.
-- **Approved:** chief's decision, 2026-12-13 (Q80 (a)), reversed by "keep reverberator's multiCMD floor at 1.51 and the
+- **Approved:** chief's decision, 2026-12-13 (Q80 (a)); undo words: "keep reverberator's multiCMD floor at 1.51 and the
   polling entry deferred".
 
 ### On a mergerfs that gives no branch modes, a disk set read-only by its mode alone is not seen
@@ -2533,9 +2546,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   pool that 0.55.9 runs. Which mergerfs release first gives `user.mergerfs.branches` with the modes is not known: mergerfs's
   docs do not say, and neither the README nor docs/deps.md names an oldest supported release.
 - **Revisit when:** such a pool is met.
-- **Approved:** chief's decision, 2026-12-13 (Q75 (a)), reversed by "make a job wait on any pool whose disks' modes cannot
+- **Approved:** chief's decision, 2026-12-13 (Q75 (a)); undo words: "make a job wait on any pool whose disks' modes cannot
   be read". Round 0.56.1's correction to its code (the hand-over's looks: a split fails the attempt, which the next scan
-  finishes, in place of a committed version that reads wrong): chief's decision, 2026-12-15 (spec Call 13), reversed by "show
+  finishes, in place of a committed version that reads wrong): chief's decision, 2026-12-15 (spec Call 13); undo words: "show
   me the three corrected limitation entries before they merge".
 
 ### An extended attribute the vault does not take is left out without a line
@@ -2563,7 +2576,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   such an attribute is dropped silently. Telling it would need both sides' attributes read after every copy."; it narrows
   their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", said of an entry the vault cannot hold, to leaving such
   an attribute out without the warning. The ntfs-3g exception to "an owner, a mode or a time that cannot be kept is reported
-  too": chief's decision, 2026-12-15 (Q101 (a)), reversed by "report a mode or an owner that ntfs-3g without permissions does
+  too": chief's decision, 2026-12-15 (Q101 (a)); undo words: "report a mode or an owner that ntfs-3g without permissions does
   not keep".
 
 ### On a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found
@@ -2617,9 +2630,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the fix belongs in ntfs-3g (its upstream report drafted outside the repo, for the user's word).
 - **Revisit when:** a vault goes on a filesystem with coarser times, or such a change is found missed; for the time before 1970,
   a vault goes on ntfs-3g with such files, or an ntfs-3g release reads such a time back floored.
-- **Approved:** chief's decision, 2026-12-15 (Q96 (a)), reversed by "probe the vault's time unit once a batch". The CIFS
-  clause: chief's decision, 2026-12-17 (Q110 (a)), reversed by "take CIFS out of the time-unit table". The time before 1970 on
-  ntfs-3g: chief's decision, 2026-12-17 (Q109 (a)), reversed by "on a fuseblk vault compare a time before 1970 at the second,
+- **Approved:** chief's decision, 2026-12-15 (Q96 (a)); undo words: "probe the vault's time unit once a batch". The CIFS
+  clause: chief's decision, 2026-12-17 (Q110 (a)); undo words: "take CIFS out of the time-unit table". The time before 1970 on
+  ntfs-3g: chief's decision, 2026-12-17 (Q109 (a)); undo words: "on a fuseblk vault compare a time before 1970 at the second,
   toward zero".
 
 ### On ntfs-3g mounted without permissions, a mode or an owner is not kept
@@ -2678,7 +2691,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the name's changes are left out with the line; the README says to rename or remove such names."; it goes against their Q66
   (d) pick of 2026-12-09 ("A plain line and the stop") for these names, as the question said. Such a name moved to another
   name holding a backslash, or renamed inside a held folder whose name holds one, in the newest version under neither name:
-  chief's decision, 2026-12-15 (Q98 (a) read with Q102 (a)), reversed by "keep a held backslash name's source when its move's
+  chief's decision, 2026-12-15 (Q98 (a) read with Q102 (a)); undo words: "keep a held backslash name's source when its move's
   target is left out".
 
 ### A restore onto an ntfs3 target writes a backslash in a link's text as a slash
@@ -2763,7 +2776,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   stays. The planned fix is the pool record: pool-disks.json keeps each folder branch's disk as first listed (a field 0.56
   passes over) and judges the branch by it afterwards, /etc/fstab alone at a boot's first look; it also tells a mount at the
   job's place on a disk. A design check first, then the fix, in the round after 0.56.1. Deferred: chief's decision,
-  2026-12-15 (Q103 (a)), reversed by "build the pool record for folder branches in this round".
+  2026-12-15 (Q103 (a)); undo words: "build the pool record for folder branches in this round".
 - **Revisit when:** the round after 0.56.1 starts, or such a pool is met.
 
 ### A cut can leave the version before without a held name's folder until the name can be written
@@ -2793,7 +2806,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   not a narrow window: the rest of the batch, its copies included, runs in that time. The rare part is the name becoming refused
   before the next start. The planned fix: a design check of `exchange_in()` for a cut between its two renames (route B), and of the class rule on a pool,
   asked of each disk a name may land on (route A), then the fix it gives, in the round after 0.56.1. Deferred: chief's decision,
-  2026-12-15 (Q99 (a)), reversed by "run the design check of the two cut routes in this round".
+  2026-12-15 (Q99 (a)); undo words: "run the design check of the two cut routes in this round".
 - **Revisit when:** either route is met.
 
 ### A restore --in-place onto a pool whose rename policy picks one disk keeps what it moved aside in two parts
