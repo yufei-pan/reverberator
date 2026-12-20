@@ -2500,8 +2500,9 @@ def place_change_list(content_file_name:str, list_path:str, sync:bool = True) ->
 	lose the placement: docs/limitations.md, "A power cut right after a backup hides its version until the next start"; or one
 	read-only then holding part of the job vault), is logged with a WARNING. Where a disk could not be reached and the flush also kept
 	an error (the first one: a failed sync of a folder, or the mount of a disk out of the list that cannot be read), that error's
-	VAULT WRITE ERROR line, at error level, which the log alerts read, goes beside the warning. A rename that fails raises, and leaves the list in its private folder: the
-	job's next scan places it by its name (finish_r_commit(), which syncs off a pool too). A batch off a pool passes no sync (do_backup()).
+	VAULT WRITE ERROR line, at error level, which the log alerts read, goes beside the warning. A rename that fails raises, and
+	leaves the list in its private folder: the job's next scan places it by its name (finish_r_commit(), which syncs off a pool
+	too). A batch off a pool passes no sync (do_backup()).
 	'''
 	job_vault = os.path.dirname(os.path.abspath(content_file_name))
 	os.replace(list_path,content_file_name)
@@ -7128,7 +7129,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		# the vault is scanned before the monitored path is waited for (the scan only reads the vault): what a killed
 		# copy left in it goes now, though the path may be long in coming back. a scan that fails fails the attempt
 		def scan():
-			# the scan can change the vault: under the batch's locks (BackupLocks), so no restore reads it meanwhile. they
+			# the scan can change the vault: under BackupLocks, so no restore reads it meanwhile. they
 			# go before the wait for the monitored path: a disk that died is when a restore is wanted, and the versions read exact
 			# from here on, as the scan prepared a cut batch's roll-forward (prepare_roll_forward()). None when the job stops
 			# while it waits for them
@@ -8094,8 +8095,8 @@ def do_backup(backup_entries:dict,
 		unit.close()
 		raise
 	# the job's backup, restore and writing locks (BackupLocks; the writing lock from round 0.56.2), taken at the vault scan below where
-	# this backup is given no versions, else just before the estimate, and held to its end, so no restore reads the versions while they
-	# change: their span, and what a batch writes outside them, are said exactly in job_lock_path()'s docstring alone
+	# this backup is given no versions, else just before the estimate, and held (its span: job_lock_path()), so no restore reads the
+	# versions while they change
 	locks = BackupLocks(job_name, job=job)
 	# [Q105] the private folder of the change list, made before the copies' flush (the commit below) and None until then
 	private_folder = None
@@ -16350,28 +16351,22 @@ def change_list_path(version_path:str, size:int, inodes:int) -> str:
 def job_lock_path(job_name:str, kind:str, state_dir:str = None) -> str:
 	'''
 	The lock file of job_name in the state folder, of kind 'backup', 'restore', 'writing' or 'history':
-	- restore: restores hold it shared while they copy; a batch, exclusive, from before it changes the vault to its end.
-	- backup: a batch holds it exclusive from when it starts waiting for the restore lock to its end, and a restore,
-	  shared, only for the moment it takes the restore lock: a restore starting while a batch waits waits for that batch,
-	  so a stream of restores cannot hold its backup off for ever.
+	- restore: restores hold it shared while they copy; a batch or a scan (BackupLocks), exclusive, from before it changes
+	  the vault until it lets the writing lock go (below).
+	- backup: a batch or a scan (BackupLocks) holds it exclusive from when it starts waiting for the restore lock until it
+	  lets the writing lock go, and a restore, shared, only for the moment it takes the restore lock: a restore starting
+	  while a batch waits waits for that batch, so a stream of restores cannot hold its backup off for ever.
 	- writing (round 0.56.2, spec section 11; its span is said here alone, and the other texts point here): BackupLocks
-	  takes it exclusive once it holds both others, and lets it go first. A scan made apart from a batch (backuper()'s
-	  scan() at a job's start, and compare_scanned_folders()'s where it is given no versions) holds it for that scan alone.
-	  A batch (do_backup()) takes it just before its estimate, or, where it scans the vault first (given no versions), at
-	  that scan, and holds it to its end, but for one left with nothing to back up once it holds it, which lets it go
-	  before it records that: so it holds it whenever it changes a version folder or a private folder, and while it only
-	  counts too; one that scans first also holds it through its comparison. Written outside it: the comparisons' own
-	  transactions of the vault database (delta_generate_backup_entries(), in compare_scanned_folders() and in a batch
-	  that does not scan first); the record of a batch with nothing to back up (no_differences(): the vault database and
-	  the job vault's file of inner mount points), save in a batch that scanned first and found nothing before its
-	  estimate; and, before a batch, the backuper's record that a lost root matches nothing (record_matched() of 0, and
-	  its commit). None leaves a state that a rule of history's or restore's look for a cut reads: of the keys they write
-	  only the version key is read there, and a comparison (its rebuild too) names the version it compared with, the
-	  newest, which is listed. The probes off a pool (a name's, VaultNames.probe(), and a link's, of
-	  entries_all_drop_out()) run before it or under it, and write in staging alone, under names no rule reads as a cut
-	  prune's (staged_prune_folder()). History and restore only look at it (backup_is_running(): shared, let go at once)
-	  to ask whether a batch writes, as the backup lock is held by a batch that only waits for a restore too. No command
-	  holds it: a look takes it shared and lets it go at once, and it has no JOB_LOCK_WAITS line.
+	  takes it exclusive once it holds both others, and lets it go first. A scan made apart from a batch holds it for that
+	  scan. A batch holds it from before its first change of a version folder or a private folder (its estimate, or its
+	  vault scan where it scans first) to its end, or, left with nothing to back up once it holds it, until it finds that.
+	  A batch's other writes (records in the vault database, the job vault's file of inner mount points, staging's probes)
+	  can come before it, under it or after it; none leaves a state that history's or restore's look for a cut reads as
+	  one: of the database's keys that look reads the version key alone, which such a write sets to the newest version,
+	  listed, and a probe's name in staging is none a rule reads as a cut's. History and restore only look at it
+	  (backup_is_running(): shared, let go at once) to ask whether a batch writes, as the backup lock is held by a batch
+	  that only waits for a restore too. No command holds it: a look takes it shared and lets it go at once, and it has no
+	  JOB_LOCK_WAITS line.
 	- history: history and restores hold it shared all along, their pickers and prompts too; only the prune takes it,
 	  exclusive and without waiting, so pruning is postponed while they read and nothing else waits for them.
 	>>> job_lock_path('j', 'restore', '/x')
@@ -16464,8 +16459,8 @@ def backup_is_running(job_name:'str | None', state_dir:str = None) -> bool:
 
 class BackupLocks:
 	'''
-	A batch's exclusive hold on its job's backup, restore and writing locks, so no restore reads the vault while the batch
-	changes its version or private folders, and history and restore can tell a batch that writes from one that waits (the
+	A batch's or a scan's exclusive hold on its job's backup, restore and writing locks, so no restore reads the vault while
+	it changes its version or private folders, and history and restore can tell a batch that writes from one that waits (the
 	writing lock, round 0.56.2, spec section 11); when a batch or a scan holds them is said in job_lock_path(). take()
 	waits for them without ever blocking in flock, and release() lets them go; a missing state folder means no restore or
 	command can hold one, so the batch goes on without it. With job (a JobControl), the wait is the job's own: it shows

@@ -2250,13 +2250,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   makes through the pool, clearing staging and the repair of a name that is a folder on one disk and something else on another,
   leave a part with no wrong version on a pool of two disks, as the roll-forward compares the tree: reasoned), and the next
   attempt waits for it; a folder the backup removes under such a policy can keep a part on one disk as it was, which the
-  version committed holds unless the batch's sweep of what no row tracks meets it, and a folder it changes (a mode, an owner
-  or a time, through the pool) keeps the old attributes on the other disks' parts, which no sweep meets, as the sweep takes
+  version committed holds unless the batch's sweep of what no row tracks meets it, and a folder it changes (a mode, an owner,
+  times or extended attributes, through the pool) keeps the old ones on the other disks' parts, which no sweep meets, as the sweep takes
   only entries no row tracks (reasoned, not run; the sweep not traced). The policy `erofs` acts on no disk: by mergerfs's docs it
   refuses the write itself. Set after the job vault's wait passed, most writes of a backup it refuses fail the attempt, and the next
   attempt waits on the setting as above; a few go on with an error line (the prune keeps the oldest version; the scan keeps a
   staging folder it could not clear), and a mode, owner or time it refuses on a monitored entry's copy is logged and retried at a
-  later comparison, the batch committing (a symlink's time is not retried). Run in the test VM on mergerfs 2.42.0 (pool-P1): the `EROFS` refusal of
+  later comparison, the batch committing (a symlink's time is not retried); an extended attribute it refuses is logged the same
+  way and tried once more, at the next comparison that meets the entry, and then left, the copy keeping its old ones, where the
+  copy's mode, owner and mtime match the entry's (read from the code). Run in the test VM on mergerfs 2.42.0 (pool-P1): the `EROFS` refusal of
   a rename; the rest is reasoned from mergerfs's docs and the code, not run. Run in the test VM on a pool kept under epmfs from
   its start (round 0.55.9's code, before round 0.56's wait existed, mergerfs 2.42.0) for the copy, the WARNING and the record's failure; a setting
   changed during a backup is reasoned from the code. Where the entry kept across the disks is a folder
