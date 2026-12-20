@@ -61,7 +61,7 @@ by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, f
 `specs/2026-12-17-r0562-design.md`, plan `plans/2026-12-17-r0562.md` (Tasks 1 to 20, with 1b and 3b), its ledger the git-ignored
 `.superpowers/sdd/2026-12-17-r0562/progress.md` there, its record `docs/progress/r0562.md`; the user's answers Q113 (a) and Q114 (a),
 "Finish, never undo (Recommended)" (2026-12-17), and chief's decisions on Q115, Q117 to Q121 and Q123 (Q122 Not an issue; all Closed) behind it. Where it stands
-(2026-12-20, 14:29 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
+(2026-12-20, 15:30 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
 what the refusal tells the person to do, a design check (the agent rules' step back, `.superpowers/design-checks/t1b-wayout-report.md`)
 redesigned that part, built in round 3 and re-reviewed (the design holds). Task 14b (spec §7, without its Q126 device part) built out of
 the plan's order while Task 1b waited, reviewed and fixed (267bcdc, 6f77c51; DONE but its device part). Task 3 (the companion) built (cc502e9, 89c2371), reviewed
@@ -100,7 +100,7 @@ every one 20 of 20 on the branch; a part of a refused folder holding only a file
 name every disk takes every part moves wherever the wrapper landed, mergerfs making the wrapper on the other disk), the record
 `.superpowers/sdd/2026-12-17-r0562/t16-vm-report.md` and `t16f-vm-report.md` in the worktree; the deferred entry "A cut can leave the
 version before without a held name's folder until the name can be written" removed once V-B6 ran (moved here from Task 19's gates).
-Task 17 (spec §8, Q122 Not an issue: the deferred entry "A link the vault copies inside a pool onto an ntfs3 disk reads back slashed in an older version" closed, its pointers in "A symlink the vault can't hold is left out" and README line 76 removed) DONE (bb22620 with Task 16's leftovers, e3924ba; review approved, no fix round; its review found Q128). Task 18 next, its first commit Task 17's leftovers. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
+Task 17 (spec §8, Q122 Not an issue: the deferred entry "A link the vault copies inside a pool onto an ntfs3 disk reads back slashed in an older version" closed, its pointers in "A symlink the vault can't hold is left out" and README line 76 removed) DONE (bb22620 with Task 16's leftovers, e3924ba; review approved, no fix round; its review found Q128). Task 18 (spec §12, Q115 (a): history and restore warn during the daemon's T-B and T-C refusals) BUILT (175bd39 with Task 17's leftovers, c94a676), its review Needs fixes: two behaviour findings in this part (a regression, the version key's number overwritten so history goes silent beside a cut commit, run; T-B's line after a hand-over cut, where the daemon never refuses, run), so, by chief's note on Q115, a design check before any fix round (`.superpowers/design-checks/t18-report.md`): it recommends the commands repeat the refusal the daemon recorded, Q129 below; Task 18 waits on Q129 (c94a676 reverted under its (1) or (3), fixed under (2)). Task 19 (the VM gates) next meanwhile. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
 on a real pool: the gate held, V4 exact in every run) run in the test VM (the record). For chief to see, the main session's calls: Task
 14b's reorder; R-W1 (the layout check's Q79 (a) text names a private folder's list) and that text's clause order (the file that is no
 database first); R7-4 (every attribute name a filesystem takes copied; a driver's names left out only where compared, recorded or
@@ -138,7 +138,7 @@ the pool refused the name of <entry> when its folder was renamed onto it in stag
 ran it (the NTFS option off for one start; a disk that takes the name listed first is no way out alone where the refusing disk holds the
 cut batch's tree) with the listed-first way out for the other shapes reasoned, not run, V-B6's way out the NTFS option off where design
 check B wrote "that disk first", the deferred entry's removal moved ahead of Task 19, and no shared LESSONS.md line (its lines 56, 73 and
-126 carry it). Q124 to Q128 below with chief. Next: Task 18, then Tasks 19 and 20 in the plan's order, Task 15's docs commit on Q125's answer (Task 14b's device part on Q126's answer). The row's history
+126 carry it). Q124 to Q129 below with chief. Next: Task 19 (the VM gates), Task 18 on Q129's answer, then Task 20, Task 15's docs commit on Q125's answer (Task 14b's device part on Q126's answer). The row's history
 (rounds 0.55.6 to 0.56.1, and this round to 2026-12-19), word for word: `docs/progress/p1.md`; each round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -272,6 +272,34 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
   waits). (b) Not an issue: no change to the entry, its reason added to Q122's record. (c) Code: read back `link_or_copy()`'s copy of a
   link whose text holds a backslash and fail the attempt where it reads back slashed (Q122's own option (b), not built when Q122 was
   ruled Not an issue). Waits on it: one docs edit (in Task 19's or 20's docs); nothing in the code under (a) or (b).
+- **Q129** (round 0.56.2, spec §12; Q115 reopened by the step back chief's note of 2026-12-17 called, for chief; 2026-12-20): how do
+  history and restore tell a person that the daemon refuses the vault? Task 18 built Q115 (a) (c94a676: the commands work out T-B's
+  and T-C's states from their own reads, the version key read at every command's check with its 1-s wait). Its first review found two
+  behaviour findings in this part: a regression (the key's version number overwritten by the staged-links loop, so history goes silent,
+  exit 0, where it warned of a backup cut after its commit, run in the container), and T-B's line printed after a hand-over cut, where
+  the daemon repairs the state and never refuses (run); its second opinions found more leads of the same kind, and a probe showed the new
+  tests' T-B state is refused by another of the daemon's lines, not T-B. Chief's note: "if the build's reviews find one more behaviour
+  finding in this part, a fresh agent checks it before another fix round ..., weighing 'the commands print the refusal the daemon itself
+  recorded' as one candidate". The design check (`.superpowers/design-checks/t18-report.md`, git-ignored, in the worktree): the warning is
+  needed, the commands' own judgement is not; every finding of the spec's three re-reads, the review and the eight slices is that one
+  class (a command judging the daemon's states at another time than the daemon), and each later change to the scan would be made twice.
+  (1) They repeat the refusal the daemon recorded: the daemon keeps its vault scan's last refusal, text and time, in the job's status
+  record (`job-<name>.json`, which history and restore already read at their start) until a scan reads the vault, written inside the scan
+  under its locks; history and restore add it to their warning (exit 1, a folder restore held); §12's two rules and the key's read at
+  every check go (about 25 lines in, 100 of c94a676's out) (recommended: the daemon decides a refusal and the commands show it, the
+  agent rules' principle 10; it ends every finding here; lighter on every command; the operator gets the refusal's own step). Its price:
+  nothing is said until the daemon's scan has refused (a vault changed by hand while the daemon is stopped, or running with no attempt
+  since, and from its start to the end of its first scan), as on 0.56.1: a known limitation with this decision as its approval; a
+  refusal put right by hand is repeated, with its time, until the next scan (the next attempt, at most an hour, or a restart); and it
+  widens Q115 (a): every refusal of the vault's scan is repeated, not T-B and T-C alone. Undo words: "history and restore work out T-B's
+  and T-C's states themselves, as spec §12 of 2026-12-17 writes them". (2) Keep Q115 (a) as built, with a fix round (the regression, T-B
+  passing over the hand-over cut, the verified leads, the tests' states made the daemon's): warns before the daemon has looked; leaves
+  the class open and the 1-s wait at every check. (3) Chief's undo words of 2026-12-17: "leave history and restore silent while the
+  daemon refuses with T-B or T-C, with one README line" (naming `status` and the log): a known limitation. Waits on it: Task 18 (under
+  (1) or (3) a rebuild with c94a676 reverted and 175bd39 kept; under (2) its fix round); Task 20 and the final review after it; Task
+  19's VM gates do not wait. Words it touches: chief's Q115 (a), "history and restore warn under T-B and under T-C, each by its rule, as
+  §12 writes them" (2026-12-17), and its note; the user's "simpler and smarter is better" and "as light and as fast as possible"
+  (2026-11-03) and "easy browse / restore" (2026-11-04), which (1) serves and none of the three reverses.
 
 ## Candidates, never agreed
 
