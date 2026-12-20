@@ -2569,22 +2569,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   comparison that finds nothing makes no version there (run in the container against a stand-in for the cut: no version in three
   full comparisons on ntfs3, at the daemon's 10-s margin; and in the test VM, 2026-12-17: no version in five full comparisons on
   each setup, on ntfs3 with and without `windows_names` and on ntfs-3g with `permissions`, each with Only Sync Attributes on and
-  off, the copy's time read back cut to 100 ns on both drivers; run with the comparison's margin at 0 s, not the daemon's 10 s
-  (see the next sentence), so the daemon's 10-s margin was not run there); a time before 1970 on ntfs-3g is the exception (below).
-  On ntfs3 that holds unless a full comparison compares an entry's extended attributes, which it does for an entry changed since the time
-  recorded as matched, less 10 s: a committed batch records its read time (a quiet
-  batch is taken once the minimum snapshot delay, 60 s by default, has passed with no event, so its entries are older), so
-  only an entry changed within 10 s of a batch's read or after it counts, and after a batch that records none (a path it could
-  not read, a folder not watched, a paused inner mount) every entry changed since the earlier time does (after a lost root,
-  every entry). ntfs3's copy lists attributes of its own that the monitored file lacks, so such an entry commits attribute rows,
-  which the deferred entry "On a vault on ntfs3, the driver's own attributes make versions that change nothing" describes
-  (run in the test VM, 2026-12-17: after a batch that recorded its read time a full comparison made no version, after one
-  that carried the earlier time it made one of attribute rows for the file the batch changed). So on an NTFS vault, or a mergerfs pool
+  off, the copy's time read back cut to 100 ns on both drivers; run with the comparison's margin at 0 s, not the daemon's 10 s,
+  so the daemon's 10-s margin was not run there); a time before 1970 on ntfs-3g is the exception (below). So on an NTFS vault, or a mergerfs pool
   with an NTFS disk at the vault's place (then for every file of the job), a change inside one 100-ns unit that keeps the size
   and the last 64 KiB is not found: a change made with no event (while reverberator was down, or through a mapping) by a full
   comparison; and a touch that moves the mtime inside one unit, nothing else changed, which an attrib event alone reports, makes
-  no version on ntfs-3g with `permissions` (on ntfs3 it makes a version of attribute rows, the deferred entry's fourth outcome;
-  both reasoned from the code, not run). On a pool with one NTFS disk, a file whose copy is on another disk, which keeps ns,
+  no version either (reasoned from the code, not run). On a pool with one NTFS disk, a file whose copy is on another disk, which keeps ns,
   then keeps its old time in the version, 1 to 99 ns off the monitored one, after a full comparison or a touch alone in its
   batch; a touch in a batch that makes a version for other changes is synced with them, which sets the monitored time exactly
   on that copy (the new time is found there; an NTFS copy takes the cut one; reasoned from the code, not run). So too on any
@@ -2625,46 +2615,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   clause: chief's decision, 2026-12-17 (Q110 (a)), reversed by "take CIFS out of the time-unit table". The time before 1970 on
   ntfs-3g: chief's decision, 2026-12-17 (Q109 (a)), reversed by "on a fuseblk vault compare a time before 1970 at the second,
   toward zero".
-
-### On a vault on ntfs3, the driver's own attributes make versions that change nothing
-
-- **Kind:** deferred.
-- **What the operator sees:** ntfs3 keeps an entry's owner and mode in extended attributes of its own and lists them (found
-  in the test VM's run of 2026-12-14, the oracle of round 0.56; on this round's code, 2026-12-17: `$LXGID`, `$LXMOD` and `$LXUID`
-  listed on the copy's file and folder, none on the monitored entry; only those three names were seen listed), and the daemon
-  compares a vault entry's listed attributes as the entry's own, so round 0.56.1's fix of the time ("On a vault on NTFS or a CIFS share, a
-  change inside one 100-ns unit is not found") is partial on a vault on ntfs3. Measured on this round's code too, in the test
-  VM, 2026-12-17: (1), with Only Sync Attributes on and off, and (3) in both of its cases, run with Only Sync Attributes on, its default (off not run)
-  (no version where the batch recorded its read time, a version of attribute rows for the changed file where it carried the
-  earlier time; what each such row costs with Only Sync Attributes off, a whole copy, is reasoned, not run); (2) and (4)
-  reasoned from that listing and the code, not run:
-  (1) a file moved into a folder made in the same batch is copied whole, not linked from the version before, so the no-copy
-  move's saving is lost; (2) a file moved into a folder the version already holds, whose bytes match, has its attributes
-  synced (Only Sync Attributes on) or is copied whole (off), for nothing; (3) a full comparison commits a version of attribute
-  rows for each entry whose attributes it compares, a sync each with Only Sync Attributes, a whole copy each without: an entry
-  changed since the time recorded as matched, less 10 s. A committed batch records its read time as that time (a quiet batch is
-  taken once the minimum snapshot delay, 60 s by default, has passed with no event, so its entries are older), so after such
-  a batch only an entry changed within 10 s of the batch's read or after it counts (a batch the maximum snapshot delay takes
-  while writes go on, or a minimum snapshot delay under 10 s), and a full comparison with no batch since makes no version; a
-  batch that records none (a path it could not read, a folder not watched, a paused inner mount) leaves the earlier time, and
-  every entry changed since then counts at the next full comparison (after a lost root, every entry); (4) an attrib event that
-  changes nothing (a chmod to the mode the file has, a chown to its owner, a link made to the file, a touch that moves the time
-  inside one 100-ns unit) also makes a version of attribute rows, as the check that drops such an event keeps it while the
-  two entries' attribute lists differ, which they do on ntfs3 (on ntfs-3g with `permissions` and on a pool's disk that keeps
-  ns the check drops it, and no version is made). Under Keep N Versions each version of (3) and (4) pushes an older one out.
-  This is no worse than round 0.56, which copied every file at every full comparison there. The names are ntfs3's: ntfs-3g
-  mounted with `permissions` (fuseblk) lists none, on the monitored entry or the copy (measured in the test VM, 2026-12-17,
-  for V0's a and d, in the step that pins the time). README line 75 names this entry.
-- **Why:** the fix is a by-type set of the vault's own attribute names beside `TIME_UNITS`, left out of the vault side of
-  the comparisons of an entry's attributes and of `drop_xattrs_missing_from()`, which would otherwise remove them at a
-  sync; it needs ntfs3's answers to the removal and the setting of those names first (a probe in the test VM), and a design
-  part with unmeasured premises does not belong in a fix round. Nothing reads wrong meanwhile (reasoned, not run): the
-  versions and copies made are redundant, not wrong, as a sync's removal of those names, if ntfs3 answers it, is followed by
-  the sync's chmod, which ntfs3 answers by writing them again (from memory of the driver's setattr, not read here; its answers
-  to a removal and to a set are unmeasured, and the probe measures them), and until the fix they cost writes and space, and
-  under Keep N Versions history, against "as light and as fast as possible" (2026-11-03).
-- **Revisit when:** the round after 0.56.1, which starts with that probe and builds the by-type set after it, or an ntfs3
-  vault is found making versions of attribute rows.
 
 ### On ntfs-3g mounted without permissions, a mode or an owner is not kept
 

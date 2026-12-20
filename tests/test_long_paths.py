@@ -5383,6 +5383,263 @@ def test_a_scan_of_a_folder_takes_the_vaults_unit_on_a_manifest_it_opens(job, fa
 		assert entries[at(job, 'd/c')].event == 'modify'
 
 
+# ---- round 0.56.2, spec section 7 (V-LX and V-LX2, the test VM, 2026-12-17 and 2026-12-19; the main session's rulings of 2026-12-19, R7-1 and
+# R7-2): an extended attribute's name is compared, recorded and removed only where it starts with one of the kernel's namespaces
+# (rv.XATTR_NAMESPACES), so the names ntfs3 lists of its own ($LXUID, $LXGID, $LXMOD and $LXDEV, an entry's owner, group, mode and device
+# number) make no version and are never removed; a resumed restore compares times at 100 ns; a size is compared for a regular file alone.
+# ntfs3_names() stands in for ntfs3's listing, which the container's filesystems cannot hold (they refuse a name without a namespace)
+
+# one name in each of the eight namespaces include/uapi/linux/xattr.h defines, which every listing keeps: test 1 pins rv.XATTR_NAMESPACES by them
+EACH_NAMESPACE = ('btrfs.probe', 'gnu.probe', 'os2.probe', 'osx.probe', 'security.probe', 'system.probe', 'trusted.probe', 'user.probe')
+# a name a Windows system writes into an entry's extended attributes, which ntfs3 lists as it lists its own (spec section 7, Opus F2: from memory of
+# the driver's source, not run)
+ESBCACHE = '$KERNEL.PURGE.ESBCACHE'
+# the names ntfs3_names() answers a set or a removal of itself: those it lists of its own
+NTFS3_OWN = ('$LXUID', '$LXGID', '$LXMOD', '$LXDEV', ESBCACHE)
+
+
+def ntfs3_names(monkeypatch, root, extra=()) -> dict:
+	'''
+	A stand-in for the extended attributes ntfs3 lists of its own (V-LX, the test VM, 2026-12-17), by os.listxattr, os.getxattr, os.setxattr and
+	os.removexattr, each wrapping the one current at this setup (conftest's and root_meta_store()'s stand-ins keep answering): every entry at or
+	under root but a symlink (ntfs3 lists none on a link until its owner is set) lists, beside its own names, $LXUID, $LXGID and $LXMOD, with
+	$LXDEV on a character or block device node and ESBCACHE on a regular file, and the names of extra; their values as V-LX read them, the
+	entry's owner, group, mode and device number (major << 20 | minor) as little-endian 32-bit numbers from its stat at the call (so a chmod
+	writes them again, as ntfs3's does: V-LX step 4), ESBCACHE's and extra's fixed. A descriptor is the file it names. A set or a removal of one
+	of NTFS3_OWN is answered here: done at or under root (nothing kept: the values follow the stat), EOPNOTSUPP elsewhere, as ext4 refuses one
+	(V-LX step 8). Returns the calls it answered: 'list' (the paths whose listing it added to), 'get', 'set' and 'remove' ((name, path) each).
+	'''
+	root = os.path.abspath(root)
+	calls = {'list': [], 'get': [], 'set': [], 'remove': []}
+	answered = set(NTFS3_OWN) | set(extra)
+	real_list, real_get, real_set, real_remove = os.listxattr, os.getxattr, os.setxattr, os.removexattr
+	def named(path):
+		return os.readlink(f'/proc/self/fd/{path}') if isinstance(path, int) else os.path.abspath(os.fsdecode(path))
+	def under(where):
+		return where == root or where.startswith(root + '/')
+	def names_of(path, follow_symlinks):
+		# where path is, and the names and values this stand-in lists for it: none where it is not at or under root
+		where = named(path)
+		if not under(where):
+			return where, {}
+		st = os.fstat(path) if isinstance(path, int) else os.stat(where, follow_symlinks=follow_symlinks)
+		if stat.S_ISLNK(st.st_mode):
+			return where, {}
+		values = {'$LXUID': st.st_uid.to_bytes(4, 'little'), '$LXGID': st.st_gid.to_bytes(4, 'little'), '$LXMOD': st.st_mode.to_bytes(4, 'little')}
+		if stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode):
+			values['$LXDEV'] = (os.major(st.st_rdev) << 20 | os.minor(st.st_rdev)).to_bytes(4, 'little')
+		if stat.S_ISREG(st.st_mode):
+			values[ESBCACHE] = b'\x01\x00\x00\x00'
+		values.update((name, b'1') for name in extra)
+		return where, values
+	def listxattr(path=None, *, follow_symlinks=True):
+		found = real_list(path, follow_symlinks=follow_symlinks)
+		if path is None:
+			return found
+		where, values = names_of(path, follow_symlinks)
+		if values:
+			calls['list'].append(where)
+		return found + [name for name in values if name not in found]
+	def getxattr(path, attribute, *, follow_symlinks=True):
+		where, values = names_of(path, follow_symlinks) if attribute in answered else (None, {})
+		if attribute not in values:
+			return real_get(path, attribute, follow_symlinks=follow_symlinks)
+		calls['get'].append((attribute, where))
+		return values[attribute]
+	def changing(kind, real):
+		def change(path, attribute, *args, follow_symlinks=True):
+			if attribute not in NTFS3_OWN:
+				return real(path, attribute, *args, follow_symlinks=follow_symlinks)
+			where = named(path)
+			calls[kind].append((attribute, where))
+			if not under(where):
+				raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP), where)
+		return change
+	monkeypatch.setattr(os, 'listxattr', listxattr)
+	monkeypatch.setattr(os, 'getxattr', getxattr)
+	monkeypatch.setattr(os, 'setxattr', changing('set', real_set))
+	monkeypatch.setattr(os, 'removexattr', changing('remove', real_remove))
+	return calls
+
+
+@pytest.mark.parametrize('listing', ['xattr_names', 'xattrs_differ', 'entry_metadata', 'entry_metadata_of_a_descriptor', 'extended_attributes'])
+def test_a_listing_leaves_out_a_name_without_a_kernel_namespace(tmp_path, monkeypatch, listing):
+	# FAILS: 0.56.1 counts $LXUID, $LXGID, $LXMOD and $KERNEL.PURGE.ESBCACHE as the entry's own; a name of each of the eight namespaces counted.
+	# Spec section 7's test 1: a regular file under a root whose entries list ntfs3's own names (ntfs3_names()), beside one name of each of the eight
+	# namespaces (the stand-in's too: the container refuses most of them to uid 65534). Each listing reads the eight and none of ntfs3's:
+	# xattr_names(), entry_metadata() of the path and of a descriptor, extended_attributes(); xattrs_differ() reads the values of the eight alone
+	# (the names it compares) and finds no difference between the file and a twin under the root at another mode, which ntfs3 lists as $LXMOD
+	root = tmp_path / 'root'
+	root.mkdir()
+	path, twin = str(root / 'f'), str(root / 'twin')
+	for each, mode in ((path, 0o644), (twin, 0o600)):
+		write(each, 'f')
+		os.chmod(each, mode)
+	calls = ntfs3_names(monkeypatch, str(root), EACH_NAMESPACE)
+	differ = None
+	if listing == 'xattr_names':
+		found = rv.xattr_names(path)
+	elif listing == 'xattrs_differ':
+		differ = rv.xattrs_differ(path, twin)
+		found = [name for name, where in calls['get'] if where == path]
+	elif listing == 'entry_metadata':
+		found = [name for name, _ in rv.entry_metadata(path)[4]]
+	elif listing == 'entry_metadata_of_a_descriptor':
+		fd = os.open(path, os.O_RDONLY)
+		try:
+			found = [name for name, _ in rv.entry_metadata(fd)[4]]
+		finally:
+			os.close(fd)
+	else:
+		found = list(rv.extended_attributes(path))
+	assert calls['list'] and sorted(found) == sorted(EACH_NAMESPACE)
+	assert differ in (None, False)
+
+
+def test_a_sync_onto_a_vault_entry_listing_ntfs3s_names_removes_none(tmp_path, monkeypatch):
+	# FAILS: 0.56.1's drop_xattrs_missing_from() removes all three, and $KERNEL.PURGE.ESBCACHE of the file.
+	# Spec section 7's test 2: copy_file_meta() from a monitored file and folder outside the root, holding no extended attribute, onto their copies
+	# under a root whose entries list ntfs3's own names (ntfs3_names(): a vault on ntfs3): no removal of a name the copies list without a namespace,
+	# and the sync done, the modes copied. On ntfs3 the sync's chmod writes the three again (V-LX steps 4 and 7), so 0.56.1's removals left the copy
+	# right too: they are calls the rule spares, and a removal no sync makes
+	monitored, vault = tmp_path / 'monitored', tmp_path / 'vault'
+	for top in (monitored, vault):
+		(top / 'd').mkdir(parents=True)
+		write(str(top / 'f'), 'f')
+	for rel, mode in (('f', 0o640), ('d', 0o750)):
+		os.chmod(monitored / rel, mode)
+	calls = ntfs3_names(monkeypatch, str(vault))
+	assert [rv.copy_file_meta(str(monitored / rel), str(vault / rel)) for rel in ('f', 'd')] == [True, True]
+	assert calls['list'] and calls['remove'] == []
+	assert [stat.S_IMODE(os.lstat(vault / rel).st_mode) for rel in ('f', 'd')] == [0o640, 0o750]
+
+
+@pytest.mark.parametrize('source', ['listing', 'record'])
+def test_restore_folder_meta_sets_no_name_without_a_namespace(tmp_path, monkeypatch, source):
+	# FAILS: 0.56.1 tries a set of each (the container refusing it silently).
+	# Spec section 7's test 3: restore_folder_meta() of a version folder under a root whose entries list ntfs3's own names (ntfs3_names(): a vault on
+	# ntfs3) onto a folder a restore made outside it: [listing] from the vault folder's listing; [record] with top, from the version's record of the
+	# monitored root (root_meta_store()'s), holding $LXUID, $LXGID and $LXMOD as 0.56.1 recorded an ntfs3 root (V-LX's extra (a)) beside user.a.
+	# Neither tries a set of a name without a namespace, and the folder gets its mode, the vault folder's or the record's
+	from tests.test_restore_in_place import root_meta_store
+	store, _ = root_meta_store(monkeypatch)
+	vault = tmp_path / 'vault'
+	held, dest = vault / 'V0--x', tmp_path / 'out'
+	held.mkdir(parents=True)
+	dest.mkdir()
+	os.chmod(held, 0o750)
+	owner = os.geteuid().to_bytes(4, 'little'), os.getegid().to_bytes(4, 'little')
+	store[os.path.realpath(held)] = rv.encode_root_meta(rv.RootMeta(os.geteuid(), os.getegid(), 0o710, 1, 2, {'$LXUID': owner[0],
+		'$LXGID': owner[1], '$LXMOD': (stat.S_IFDIR | 0o710).to_bytes(4, 'little'), 'user.a': b'1'}, None, False))
+	calls = ntfs3_names(monkeypatch, str(vault))
+	assert rv.restore_folder_meta(str(held), str(dest), top=source == 'record') is None
+	assert calls['list'] and calls['set'] == []
+	assert stat.S_IMODE(os.lstat(dest).st_mode) == (0o710 if source == 'record' else 0o750)
+
+
+def test_a_root_record_holding_ntfs3s_names_reads_without_them():
+	# FAILS: 0.56.1's decode_root_meta() keeps them, and root_meta_differs() against a reading without them is True.
+	# Spec section 7's test 4, point (a): a record 0.56.1 wrote of a monitored root that is a folder on ntfs3 holds $LXUID, $LXGID and $LXMOD (V-LX's
+	# extra (a), its values those of that run's 0750 1000:1000 folder) beside user.a: read, it holds user.a alone, so the root as a batch now reads
+	# it, without them, is no change, and the upgrade makes no version
+	owner = (1000).to_bytes(4, 'little')
+	record = rv.encode_root_meta(rv.RootMeta(1000, 1000, 0o750, 3, 4, {'$LXUID': owner, '$LXGID': owner, '$LXMOD': b'\xe8A\x00\x00', 'user.a': b'1'},
+		None, False))
+	kept = rv.decode_root_meta(record)
+	assert kept.xattrs == {'user.a': b'1'}
+	assert not rv.root_meta_differs(kept, rv.RootMeta(1000, 1000, 0o750, 9, 4, {'user.a': b'1'}, None, False))
+
+
+@pytest.mark.parametrize('dest', ['inside_one_unit', 'across_a_boundary', 'equal'])
+def test_already_restored_compares_the_mtime_at_100_ns(tmp_path, dest):
+	# FAILS: [inside_one_unit] 0.56.1 compares exactly. pin: [across_a_boundary] False on both; [equal] True on both.
+	# Spec section 7's test 5, point (c) (R7-2): a resumed restore's look at a file it restored compares the mtime at 100 ns, whatever the target
+	# (NTFS keeps 100-ns units, a CIFS share too, and a pool's disk may be either), the rest as before. On the container's own filesystem, with no
+	# stand-in: the vault file's mtime L1_MTIME_NS (...789, offset 89 of its unit) and the restored file's 89 ns below it (...700, NTFS's cut, L1):
+	# True; 1 ns apart across a unit's boundary (...800 and ...799): False; equal: True
+	source, copy = str(tmp_path / 'source'), str(tmp_path / 'copy')
+	times = {'inside_one_unit': (L1_MTIME_NS, L1_MTIME_NS // 100 * 100), 'across_a_boundary': (L1_MTIME_NS + 11, L1_MTIME_NS + 10),
+		'equal': (L1_MTIME_NS, L1_MTIME_NS)}[dest]
+	for path, mtime_ns in zip((source, copy), times):
+		write(path, 'same')
+		os.chmod(path, 0o640)
+		os.utime(path, ns=(mtime_ns, mtime_ns))
+	assert rv.already_restored(source, copy) == (dest != 'across_a_boundary')
+
+
+@pytest.mark.parametrize('osa', [True, False], ids=['osa', 'no_osa'])
+@pytest.mark.parametrize('side', ['vault', 'monitored'])
+def test_ntfs3s_own_names_make_no_version_and_a_move_is_linked(job, fake_pool, root_records, monkeypatch, side, osa):
+	# FAILS: 0.56.1 makes a version of attribute rows at the full comparison and at the chmod's batch, and copies n/a.
+	# Spec section 7's test 6, with Only Sync Attributes on and off, on a stand-in of ntfs3's own names (ntfs3_names()): [vault] listed on a vault the
+	# mount table types ntfs3, its copies cut to 100 ns (cut_to_100_ns()): the deferred entry's outcomes (1), (3) and (4); [monitored] listed on the
+	# monitored tree, the vault untyped (outcome (5): an ext4, XFS or f2fs vault refuses such a name, as the stand-in does off its root). V0 of a
+	# (5,000 bytes), b and d/c; b changed and its batch, which records its read time, then a full comparison at once, inside the daemon's 10-s
+	# margin: no version; a chmod of b to its own mode and its batch: no version (the attrib drops out); mkdir n; mv a n/a, seen as a delete and a
+	# create, and its batch: its n/a is the version before's a by inode, nothing copied or synced to it; then a full comparison: no version
+	typed = side == 'vault'
+	cut = cut_to_100_ns(monkeypatch, job.job_vault) if typed else None
+	if typed:
+		fake_pool.add_mount(job.vault, 'ntfs3')
+	calls = ntfs3_names(monkeypatch, job.job_vault if typed else job.monitor)
+	l1_tree(job, {'a': 'a' * 5000, 'b': 'b', 'd/c': 'c'})
+	versions = run_backup(job, only_sync_attributes=osa)
+	assert len(versions) == 1 and (cut or not typed)
+	write(at(job, 'b'), 'b, changed')
+	versions = watched(job, ('modify', at(job, 'b')), matched_since=time.time_ns(), only_sync_attributes=osa)
+	assert len(versions) == 2
+	assert run_backup(job, only_sync_attributes=osa) == versions
+	os.chmod(at(job, 'b'), stat.S_IMODE(os.lstat(at(job, 'b')).st_mode))
+	assert watched(job, ('attrib', at(job, 'b')), only_sync_attributes=osa) == versions
+	os.mkdir(at(job, 'n'))
+	os.rename(at(job, 'a'), at(job, 'n/a'))
+	writes = writes_to_the_version(monkeypatch)
+	versions = watched(job, ('delete', at(job, 'a')), ('create', at(job, 'n') + '/'), only_sync_attributes=osa)
+	assert len(versions) == 3 and reads_the_file_before(versions[-1], 'n/a', 'a') and writes == []
+	assert run_backup(job, only_sync_attributes=osa) == versions
+	assert calls['list']
+
+
+@pytest.mark.parametrize('kind', ['character_device', 'fifo', 'regular_file'])
+def test_a_size_is_compared_for_a_regular_file_alone(tmp_path, kind):
+	# FAILS: [character_device] [fifo] 0.56.1 answers modify for a size of 24 against 0. pin: [regular_file] modify on both.
+	# Spec section 7's test 7, the size of a node: ntfs-3g with permissions reports a device node's size as 24 (0 on ext4: V-LX2 (b) and (c)), which
+	# the row read from the vault holds, so 0.56.1 made a version of modify rows for each node at every full comparison there. compare_monitor_entry()
+	# of a monitored entry against its row holding a size of 24, its mtime, mode and owner the entry's: a character device node (an os.stat_result
+	# made here, as mknod needs root) of size 0: None; a FIFO (mkfifo) of size 0: None; a regular file of 3 bytes: modify
+	path = str(tmp_path / kind)
+	if kind == 'character_device':
+		st = os.stat_result((stat.S_IFCHR | 0o640, 1, 1, 1, os.geteuid(), os.getegid(), 0, 1, 1, 1), {'st_mtime_ns': L1_MTIME_NS,
+			'st_rdev': os.makedev(240, 7)})
+	else:
+		if kind == 'fifo':
+			os.mkfifo(path, 0o640)
+		else:
+			write(path, 'abc')
+		st = os.lstat(path)
+	record = rv.ManifestRecord(rv.entry_kind(st.st_mode), 24, st.st_mtime_ns, st.st_mode, st.st_uid, st.st_gid, None, None, 0)
+	assert rv.compare_monitor_entry(path, st, record) == ('modify' if kind == 'regular_file' else None)
+
+
+def test_the_oracle_reads_no_name_without_a_namespace(tmp_path, monkeypatch):
+	# FAILS: on the base the oracle's xattrs_of() lists them.
+	# Spec section 7's test 8: the crash and pool tests' oracle (tests/vault_oracle.py) reads an entry's extended attributes, and a version's record
+	# of the monitored root, by the daemon's rule (rv.XATTR_NAMESPACES): a file under a root whose entries list ntfs3's own names (ntfs3_names()) reads
+	# as holding none, and a record holding $LXUID, $LXGID and $LXMOD beside user.a (as 0.56.1 recorded an ntfs3 root) as holding user.a alone
+	from tests.test_restore_in_place import root_meta_store
+	from tests.vault_oracle import root_record_view, xattrs_of
+	store, _ = root_meta_store(monkeypatch)
+	version = tmp_path / 'vault' / 'V0--x'
+	version.mkdir(parents=True)
+	write(str(version / 'f'), 'f')
+	owner = os.geteuid().to_bytes(4, 'little')
+	store[os.path.realpath(version)] = rv.encode_root_meta(rv.RootMeta(os.geteuid(), os.geteuid(), 0o750, 1, 2, {'$LXUID': owner, '$LXGID': owner,
+		'$LXMOD': (stat.S_IFDIR | 0o750).to_bytes(4, 'little'), 'user.a': b'1'}, None, False))
+	calls = ntfs3_names(monkeypatch, str(tmp_path / 'vault'))
+	assert xattrs_of(str(version / 'f')) == () and calls['list']
+	assert root_record_view(str(version)).xattrs == (('user.a', b'1'),)
+
+
 # ---- round 0.56.1, spec section 6 [Q99 (a), chief's decision of 2026-12-15]: off a pool, TreeWriter.exchange_in() asks the batch's name rule
 # (its vault_names, the batch's VaultNames) before its first act, of the name the rename writes (the last name of the path), so a held name the
 # vault's rules now refuse stops the attempt with the plain line and that folder not renamed, where 0.56's refused rename and refused undo left

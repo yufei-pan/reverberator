@@ -1,7 +1,9 @@
 '''
 The independent oracle of the crash runs: what a vault's kept versions hold, read with plain os calls and rules of its
-own. Its reading imports nothing from reverberator, so a wrong rule there cannot hide here (the row oracle, rows_match_vault(), uses the
-daemon's name rules, which it imports where it is called).
+own. Its reading imports nothing from reverberator, so a wrong rule there cannot hide here, but for two definitions it takes where it
+reads them: the row oracle, rows_match_vault(), uses the daemon's name rules, and xattrs_of() and root_record_view() keep an extended
+attribute only where its name starts with one of the kernel's namespaces (rv.XATTR_NAMESPACES, round 0.56.2, spec §7: one definition, as
+a name without one is a driver's own, ntfs3's $LXUID, $LXGID, $LXMOD and $LXDEV, which the daemon neither compares, records nor removes).
 
 A version is read through the daemon link of design R, by its exact text and nothing looser: the forward link
 ('../'*(depth) + next version's folder name + '/' + its own path). Any other link is a user's link and is read as a link,
@@ -40,14 +42,13 @@ KEPT_NAMES = {'current_version', '.reverberator_manifest.sqlite', '.reverberator
 	'.reverberator_pending_transactions.nsv', 'journal.tsv', '.reverberator_inner_mounts'}
 # The filesystem types of an NTFS disk, as the mount table gives them and the daemon reads them (NAMES_AS_UTF16 in reverberator.py): ntfs3, and
 # fuseblk, which is how ntfs-3g's mount shows and which counts whatever it holds. What each driver does to an entry it holds, as the VM gate's runs
-# found it (Task 24, step 8, both drivers, mergerfs 2.42.0): both keep a time to 100 ns; ntfs3 stores an entry's mode and owner in extended
-# attributes of its own (LX_ATTRIBUTES: the names ntfs3 may list, three of them listed in the run of 2026-12-17 and $LXDEV by none, the set only
-# excluding names; lstat shows the mode and owner as stored); ntfs-3g, with no `permissions`
+# found it (Task 24, step 8, both drivers, mergerfs 2.42.0): both keep a time to 100 ns; ntfs-3g, with no `permissions`
 # option, keeps no mode and no owner, and shows every entry with the mount's own (taken from the disk's root, exact as the mount's umask gives
 # files and folders alike: no test sets fmask or dmask apart). An entry that one of these disks holds is judged as that
-# (ntfs_judged()); an entry any other disk holds is judged whole, as before
+# (ntfs_judged()); an entry any other disk holds is judged whole, as before. ntfs3 lists extended attributes of its own ($LXUID, $LXGID, $LXMOD
+# and $LXDEV: its records of an entry's owner, group, mode and device number, V-LX), which no view holds: xattrs_of() reads none without a
+# kernel namespace, on any disk
 NTFS_TYPES = ('ntfs3', 'fuseblk')
-LX_ATTRIBUTES = ('$LXUID', '$LXGID', '$LXMOD', '$LXDEV')
 # an NTFS disk that holds entries: its path (the mount of a vault on it, or a pool's branch), its filesystem type, and, for ntfs-3g, the (mode, uid,
 # gid) it shows for every entry, as its own root does
 NtfsDisk = namedtuple('NtfsDisk', ['path', 'fstype', 'shown'])
@@ -177,10 +178,13 @@ def landing(job_vault: str, folder_name: str, rel: str):
 
 def xattrs_of(path: str, skip_prefix: str = None) -> tuple:
 	'''
-	The extended attributes of path itself, never followed, sorted. A filesystem without them (ENOTSUP, which a mergerfs pool with
-	xattr=nosys gives too, as the kernel's FUSE answers it for mergerfs's ENOSYS; or ENOSYS) has none, as reverberator's
-	xattr_names() reads it; any other error of the list is raised, so a list that cannot be read never reads as none.
+	The extended attributes of path itself, never followed, sorted: those whose name starts with one of the kernel's namespaces
+	(rv.XATTR_NAMESPACES, the daemon's one definition) and not with skip_prefix. A name without a namespace is a driver's own (ntfs3's
+	$LXUID, $LXGID, $LXMOD and $LXDEV, its records of an entry's owner, group, mode and device number), which a version neither holds nor is judged by. A filesystem without
+	them (ENOTSUP, which a mergerfs pool with xattr=nosys gives too, as the kernel's FUSE answers it for mergerfs's ENOSYS; or ENOSYS) has
+	none, as reverberator's xattr_names() reads it; any other error of the list is raised, so a list that cannot be read never reads as none.
 	'''
+	import reverberator as rv
 	try:
 		names = os.listxattr(path, follow_symlinks=False)
 	except OSError as e:
@@ -188,7 +192,7 @@ def xattrs_of(path: str, skip_prefix: str = None) -> tuple:
 			raise
 		return ()
 	return tuple(sorted((name, os.getxattr(path, name, follow_symlinks=False)) for name in names
-		if skip_prefix is None or not name.startswith(skip_prefix)))
+		if name.startswith(rv.XATTR_NAMESPACES) and (skip_prefix is None or not name.startswith(skip_prefix))))
 
 
 def sha256_of(path: str) -> str:
@@ -254,13 +258,16 @@ def record_places(version_path: str) -> list:
 def root_record_view(version_path: str) -> EntryView:
 	'''
 	What the version's record of the monitored root says, in the form snapshot_tree() gives the root: read by its name where a whole-job
-	restore reads it (record_places()), the first that decodes; with none, the first error, as a view no expected one equals.
+	restore reads it (record_places()), the first that decodes, its extended attributes those of the kernel's namespaces (rv.XATTR_NAMESPACES:
+	a record 0.56.1 wrote of a root on ntfs3 holds ntfs3's own names, which the daemon reads it without); with none, the first error, as a
+	view no expected one equals.
 	'''
+	import reverberator as rv
 	failure = None
 	for place in record_places(version_path):
 		try:
 			record = json.loads(os.getxattr(place, ROOT_RECORD, follow_symlinks=False))
-			xattrs = tuple(sorted((name, base64.b64decode(value)) for name, value in record['xattrs'].items()))
+			xattrs = tuple(sorted((name, base64.b64decode(value)) for name, value in record['xattrs'].items() if name.startswith(rv.XATTR_NAMESPACES)))
 			return EntryView('root', None, record['mode'], record['uid'], record['gid'], record['mtime_ns'], xattrs)
 		except (OSError, ValueError, KeyError, TypeError) as e:
 			failure = failure or e
@@ -429,19 +436,19 @@ def ntfs_holder(job_vault: str):
 
 def ntfs_judged(view: EntryView, disk: NtfsDisk, held: bool) -> EntryView:
 	'''
-	view for a compare of an entry that the NTFS disk holds, as that disk stores it. Its time is cut to 100 ns, which is all the disk keeps. Then, of
-	a view read from the disk (held), ntfs3's own attributes are left out (LX_ATTRIBUTES: it stores the mode and owner there, and lstat shows them as
-	stored, so those stay compared); of a view of what the entry should be (not held), the mode and owner an ntfs-3g disk shows for every entry
-	(its root's, disk.shown; a link's mode stays None). A kind, a content hash, a link's text and every other attribute are compared as they are.
+	view for a compare of an entry that the NTFS disk holds, as that disk stores it. Its time is cut to 100 ns, which is all the disk keeps. Then,
+	of a view of what the entry should be (not held), the mode and owner an ntfs-3g disk shows for every entry (its root's, disk.shown; a link's
+	mode stays None). A kind, a content hash, a link's text and every attribute are compared as they are: ntfs3's own attributes are in no view,
+	as xattrs_of() reads none without a kernel namespace, and the mode and owner it stores in them are lstat's, compared as stored.
 	The root record and a link that leads nowhere are not an NTFS disk's to store, and stay as they are.
 
 	Examples:
-		>>> held = EntryView('f', 'hash', 0o644, 0, 0, 1797234143062640600, (('$LXGID', b'0'), ('$LXMOD', b'1'), ('user.tag', b'x')))
+		>>> held = EntryView('f', 'hash', 0o644, 0, 0, 1797234143062640600, (('user.tag', b'x'),))
 		>>> should = EntryView('f', 'hash', 0o644, 0, 0, 1797234143062640611, (('user.tag', b'x'),))
 		>>> ntfs3 = NtfsDisk('/mnt/n', 'ntfs3', None)
 		>>> ntfs_judged(held, ntfs3, True) == ntfs_judged(should, ntfs3, False)
 		True
-		>>> ntfs_judged(held._replace(xattrs=(('$LXMOD', b'1'),)), ntfs3, True) == ntfs_judged(should, ntfs3, False)
+		>>> ntfs_judged(held._replace(xattrs=()), ntfs3, True) == ntfs_judged(should, ntfs3, False)
 		False
 		>>> ntfs_judged(held, ntfs3, True) == ntfs_judged(should._replace(mode=0o600), ntfs3, False)
 		False
@@ -461,10 +468,7 @@ def ntfs_judged(view: EntryView, disk: NtfsDisk, held: bool) -> EntryView:
 	changes = {}
 	if view.mtime_ns is not None:
 		changes['mtime_ns'] = view.mtime_ns // 100 * 100
-	if held:
-		if disk.fstype == 'ntfs3' and view.xattrs:
-			changes['xattrs'] = tuple(pair for pair in view.xattrs if pair[0] not in LX_ATTRIBUTES)
-	elif disk.fstype == 'fuseblk' and disk.shown is not None:
+	if not held and disk.fstype == 'fuseblk' and disk.shown is not None:
 		changes.update(mode=None if view.mode is None else disk.shown[0], uid=disk.shown[1], gid=disk.shown[2])
 	return view._replace(**changes)
 
@@ -511,7 +515,7 @@ def check_vault(job_vault: str, expected: dict, allowed_new: set, folder_times: 
 	What is wrong with job_vault, as lines; empty means exact.
 
 	An entry that an NTFS disk holds (a vault on an NTFS mount, or a pool that has one in its list: ntfs_holder()) is compared as that disk
-	stores it (ntfs_judged(): a time to 100 ns, ntfs3's own attributes, ntfs-3g's fixed mode and owner), and the version folder's mode and owner
+	stores it (ntfs_judged(): a time to 100 ns, ntfs-3g's fixed mode and owner; ntfs3's own attributes are in no view, xattrs_of()), and the version folder's mode and owner
 	against what the disk shows or, where the job vault's part the pool shows is such a disk's, against its part on a disk of another kind;
 	an entry on any other disk is compared whole. unfinished_tree: a version folder with no list, one number after the newest listed
 	version, is the cut batch's tree that a stopped attempt left for the next attempt's roll-forward (unfinished_tree_of()): not counted as a

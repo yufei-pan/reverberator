@@ -12567,7 +12567,8 @@ def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -
 
 def times_differ(a:int, b:int, unit:int) -> bool:
 	'''
-	Whether two times in ns, a monitored one and one a vault keeps, differ at unit, the vault's (vault_time_unit()): equal times cost one comparison,
+	Whether two times in ns, a monitored one and one a vault keeps, differ at unit, the vault's (vault_time_unit()), or a restore's copy's and
+	the vault file's it was copied from, at 100 ns whatever the target (already_restored(), round 0.56.2): equal times cost one comparison,
 	and only times that differ are divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
 	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time that stays in its unit's bucket (t // unit) is not
 	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns.
@@ -13674,12 +13675,13 @@ def stop_copies(mcae:multiCMD.AsyncExecutor, pending:list, version_path:str, dis
 
 def entry_metadata(path:'str | int') -> tuple:
 	'''
-	What copy_file_meta() copies, except its access time, of the entry at path, by lstat, never followed: ('link', uid, gid,
-	mtime_ns) for a symlink, else (st_mode, uid, gid, mtime_ns, its extended attributes as sorted (name, value) pairs), so
-	two entries with equal ones need no copy between them. The access time is left out on purpose: a renamed move keeps the
-	old inode's, and a vault entry kept as it is, or linked, for equal ones keeps its own as that move does. A filesystem
-	without extended attributes has none. path may be an open file's descriptor: then the file it names, by fstat and
-	through it. Raises OSError.
+	What copy_file_meta() copies, except its access time and the names a driver lists of its own, of the entry at path, by lstat, never
+	followed: ('link', uid, gid, mtime_ns) for a symlink, else (st_mode, uid, gid, mtime_ns, its extended attributes of the kernel's namespaces
+	(xattr_names()) as sorted (name, value) pairs), so two entries with equal ones need no copy between them. The access time is left out on
+	purpose: a renamed move keeps the old inode's, and a vault entry kept as it is, or linked, for equal ones keeps its own as that move does. A
+	driver's own names (ntfs3's $LXUID, $LXGID and $LXMOD) hold what lstat shows, so they are left out too: on an ntfs3 vault a moved file is
+	linked, not copied. A filesystem without extended attributes has none. path may be an open file's descriptor: then the file it names, by
+	fstat and through it. Raises OSError.
 
 	Examples:
 		>>> import tempfile
@@ -13700,29 +13702,46 @@ def entry_metadata(path:'str | int') -> tuple:
 	return (st.st_mode, st.st_uid, st.st_gid, st.st_mtime_ns,
 		tuple(sorted((name, os.getxattr(path, name, **no_follow)) for name in xattr_names(path))))
 
+# the prefixes of the kernel's extended attribute namespaces, as include/uapi/linux/xattr.h defines them (its eight XATTR_*_PREFIX strings, read on
+# 2026-12-19 in Linux 6.12.122's copy of the header, and the same eight in Linux's master by a summary of it; os2. is JFS's, which lists an OS/2
+# attribute under it, from memory of its source, not read). A listed name is compared, recorded and removed only where it starts with one of them
+# (round 0.56.2, spec §7: xattr_names(), and through it entry_metadata(), copy_new_folder_meta()'s fast path, root_meta_now() and
+# drop_xattrs_missing_from()'s look at the vault entry; xattrs_differ(), extended_attributes() and restore_folder_meta()'s listing, which keep
+# errno rules of their own; decode_root_meta()). A name without one is a driver's own, which no call by a namespace's rules wrote: ntfs3 lists an
+# NTFS entry's raw extended attributes so, $LXUID, $LXGID and $LXMOD, which hold the entry's owner, group and mode, which lstat shows, and $LXDEV
+# a device node's number (V-LX, the test VM, 2026-12-17; on Linux 7.0.14 ntfs3 does not read $LXDEV back, V-LX2: spec §7, "Device nodes"),
+# and, from memory of its source (it lists every name of the entry's $EA; not read), any other a Windows or WSL1 system wrote there, such as
+# $KERNEL.PURGE.ESBCACHE or LXATTRB. Compared as the entry's own, ntfs3's made a version that changes nothing at a comparison of an ntfs3
+# vault's entry, or of a monitored ntfs3 entry against a vault that refuses them, and a move was copied, not linked. copystat() and cp -a still copy every name where a filesystem takes it. A FUSE program's data of its own under a name
+# without a namespace is passed over the same way (none is known: spec §7, point (e)). A namespace joins as the header gains one
+XATTR_NAMESPACES = ('btrfs.', 'gnu.', 'os2.', 'osx.', 'security.', 'system.', 'trusted.', 'user.')
+
 def xattr_names(path:'str | int') -> list:
 	'''
-	The names of the extended attributes of path itself, never followed, or of the file an open descriptor names. A
-	filesystem without them (ENOTSUP, which a mergerfs pool with xattr=nosys gives too, as the kernel's FUSE answers it for
-	mergerfs's ENOSYS; or ENOSYS) has none. Raises OSError.
+	The names of the extended attributes of path itself, never followed, or of the file an open descriptor names, that start with one of the
+	kernel's namespaces (XATTR_NAMESPACES): a name without one is a driver's own (ntfs3's $LXUID, $LXGID, $LXMOD and $LXDEV, its records of an
+	entry's owner, group, mode and device number), never compared, recorded or removed. A filesystem without them (ENOTSUP, which a mergerfs pool with xattr=nosys gives too, as
+	the kernel's FUSE answers it for mergerfs's ENOSYS; or ENOSYS) has none. Raises OSError.
 	'''
 	try:
 		# Python refuses follow_symlinks beside a descriptor (ValueError), which names its file anyway
-		return os.listxattr(path) if isinstance(path, int) else os.listxattr(path, follow_symlinks=False)
+		names = os.listxattr(path) if isinstance(path, int) else os.listxattr(path, follow_symlinks=False)
 	except OSError as e:
 		if e.errno not in (errno.ENOTSUP, errno.ENOSYS):
 			raise
 		return []
+	return [name for name in names if name.startswith(XATTR_NAMESPACES)]
 
 def drop_xattrs_missing_from(source:str, dest:str):
 	'''
-	Remove from dest, never followed, the extended attributes source lacks: copystat() only sets those source has, so
-	without this an attribute removed from the monitored entry (setfattr -x, or an ACL by setfacl -b, which is
-	system.posix_acl_access) would stay on the vault's entry and come back on a restore. Every namespace is treated as
-	copystat() treats it, security.* and system.* too, and one this filesystem or user cannot remove is left as
-	copystat() leaves one it cannot set. A source whose filesystem keeps none (ENOTSUP, as a mergerfs pool switched to
-	xattr=nosys answers through the kernel; ENOSYS) says nothing of which it lacks, so dest keeps them all, as copystat()
-	leaves them. Raises OSError otherwise.
+	Remove from dest, never followed, the extended attributes of the kernel's namespaces (xattr_names()) that source lacks: copystat() only
+	sets those source has, so without this an attribute removed from the monitored entry (setfattr -x, or an ACL by setfacl -b, which is
+	system.posix_acl_access) would stay on the vault's entry and come back on a restore. Every one of the kernel's namespaces is treated as
+	copystat() treats it, security.* and system.* too, and one this filesystem or user cannot remove is left as copystat() leaves one it
+	cannot set. A name without a namespace, a driver's own, is never removed: ntfs3's hold the entry's owner, group and mode, which a removal
+	would turn to the mount's 0755 root:root at the next load had copystat()'s chmod not written them again (V-LX). Source is listed whole, as
+	a name it holds is one dest keeps. A source whose filesystem keeps none (ENOTSUP, as a mergerfs pool switched to xattr=nosys answers
+	through the kernel; ENOSYS) says nothing of which it lacks, so dest keeps them all, as copystat() leaves them. Raises OSError otherwise.
 	'''
 	names = xattr_names(dest)
 	if not names:
@@ -13746,7 +13765,8 @@ def copy_new_folder_meta(source_folder:str, backup_folder_path:str, st, failed:l
 	'''
 	copy_file_meta() of the folder source_folder onto the folder backup_folder_path of a version being written, st being
 	source_folder's lstat (False or None when there is none): its owner, mode and times by a
-	request each, from st, when neither has extended attributes (a filesystem that keeps none has none: xattr_names()),
+	request each, from st, when neither has extended attributes of the kernel's namespaces (a filesystem that keeps none has none, and a
+	name a driver lists of its own is none: xattr_names(); on an ntfs3 vault the chmod writes ntfs3's again, V-LX step 4),
 	as copy_file_meta() would set them. Each request is made on backup_folder_path itself, never followed: a link
 	there (the precondition is a real folder) fails the mode's, and copy_file_meta() then gives the link only its
 	owner and times. The folders above it are the callers' to keep real: a new version's folders (the complete copy
@@ -13768,8 +13788,9 @@ def copy_new_folder_meta(source_folder:str, backup_folder_path:str, st, failed:l
 
 def copy_file_meta(source_file:str,backup_file_path:str,failed:list = None):
 	'''
-	Copy source_file's mode, times, owner and extended attributes onto backup_file_path, which keeps none source_file
-	lacks (drop_xattrs_missing_from()). A symlink at backup_file_path is never followed, even named with a trailing / as
+	Copy source_file's mode, times, owner and extended attributes onto backup_file_path, which keeps none of the kernel's namespaces that
+	source_file lacks (drop_xattrs_missing_from(); a name a driver lists of its own, ntfs3's, stays as the driver keeps it, and copystat()
+	copies every name source_file lists where backup_file_path's filesystem takes it). A symlink at backup_file_path is never followed, even named with a trailing / as
 	a folder's rel is: it gets only its own owner and times, from source_file's own (by lstat), as a link has no mode or
 	extended attributes of its own here. A symlink source_file onto anything else is refused, with an error line: what
 	it leads to is another entry, whose metadata is not its own. Returns whether it worked; an error line says why not.
@@ -14907,6 +14928,9 @@ def compare_monitor_entry(monitor_entry:str, monitor_stat:os.stat_result, record
 	as the folders the batch wrote into have moved times their records do not hold yet (WrittenFolders gives them).
 	unit is the vault's time unit (VaultManifest.time_unit; 1, exact, by default): a file's mtime, and a folder's under folder_times, is compared
 	with the record's at it (times_differ()), as a record read from the vault holds the copy's time, which NTFS cuts to 100 ns.
+	A size is compared for a regular file alone (kind 'f'; round 0.56.2, spec §7): no other kind's means anything, and ntfs-3g with
+	permissions reports a device node's as 24 where ext4 reports 0 (V-LX2 (b) and (c), the test VM, 2026-12-19), so a node's row read from
+	such a vault made a modify at every full comparison; an 'o' entry (a FIFO, a socket, a device node) is compared by its mtime, mode and owner.
 	A row of a 0.54 referenced backup's link (kind 'r') is of no kind a monitored entry has, so it is a 'modify', and the file
 	gets its copy: the tree holds what the versions lead to, and that link holds nothing.
 	tail, when not None, is a regular file's last HASH_SIZE bytes, which the caller read through a handle of its own (b'' for an
@@ -14924,7 +14948,7 @@ def compare_monitor_entry(monitor_entry:str, monitor_stat:os.stat_result, record
 			return 'modify'
 		# a link has a mode of its own on no filesystem here, but an owner ( lchown )
 		return 'attrib' if (monitor_stat.st_uid, monitor_stat.st_gid) != (record.uid, record.gid) else None
-	if monitor_stat.st_size != record.size or times_differ(monitor_stat.st_mtime_ns, record.mtime_ns, unit):
+	if (kind == 'f' and monitor_stat.st_size != record.size) or times_differ(monitor_stat.st_mtime_ns, record.mtime_ns, unit):
 		return 'modify'
 	# the tail catches contents rewritten in place without moving the mtime
 	if kind == 'f' and (hash_file(monitor_entry, monitor_stat.st_size) if tail is None else tail_digest(tail)) != record.hash:
@@ -14991,10 +15015,13 @@ def compare_entry(monitor_entry:str, rel:str, record:ManifestRecord, version_pat
 
 def xattrs_differ(monitor_entry:str, vault_entry:str) -> bool:
 	'''
-	Whether the extended attributes of monitor_entry and those of vault_entry, neither followed, differ in a name or a
-	value. One whose filesystem keeps none (ENOTSUP, ENOSYS) differs from nothing: copy_file_meta() could not make the two agree. A name
-	listed whose value reads as ENODATA (gone since the listing, or mergerfs with security_capability=false, which lists
-	security.capability and gives no value) is left out, as copystat() leaves it. Raises OSError.
+	Whether the extended attributes of the kernel's namespaces (XATTR_NAMESPACES) of monitor_entry and those of vault_entry, neither
+	followed, differ in a name or a value. A name a driver lists of its own, without a namespace, is left out on both sides: ntfs3's $LXUID,
+	$LXGID and $LXMOD hold what lstat shows, which compare_monitor_entry() compares, and on one side alone (an ntfs3 vault's copy, or a
+	monitored ntfs3 entry whose vault refuses them) made an attrib that changes nothing (V-LX). One whose filesystem keeps none (ENOTSUP,
+	ENOSYS) differs from nothing: copy_file_meta() could not make the two agree. A name listed whose value reads as ENODATA (gone since the
+	listing, or mergerfs with security_capability=false, which lists security.capability and gives no value) is left out, as copystat()
+	leaves it. Raises OSError.
 	'''
 	def attributes(path, follow):
 		path = path.rstrip('/') or path
@@ -15006,6 +15033,8 @@ def xattrs_differ(monitor_entry:str, vault_entry:str) -> bool:
 			raise
 		pairs = []
 		for name in names:
+			if not name.startswith(XATTR_NAMESPACES):
+				continue
 			try:
 				pairs.append((name, os.getxattr(path, name, follow_symlinks=follow)))
 			except OSError as e:
@@ -16398,7 +16427,16 @@ def decode_root_meta(data:bytes) -> RootMeta:
 	xattrs_left_out is there (null included) and neither true nor false: a record that says it is 0.55.7's must not read as one
 	from before, which says nothing of what it left out. Its inner mounts are None unless the field is a list of names: one that
 	is damaged costs only itself, not the root's metadata. Its xattrs_left_out is None when the field is not there (a record
-	from before 0.55.7).
+	from before 0.55.7). Its extended attributes are those of the kernel's namespaces (XATTR_NAMESPACES) alone: a record 0.56.1 wrote of
+	a root on ntfs3 holds ntfs3's own $LXUID, $LXGID and $LXMOD (V-LX), which hold what the record's owner and mode fields hold, so
+	root_meta_differs() (through load_root_meta()) and a whole-job restore's names (restore_folder_meta(), through version_root_record())
+	read it as a root reads now (root_meta_now()): no version after the upgrade, and no set of a name a driver keeps of its own. Such a name
+	is not decoded, so one whose value is not base64 costs nothing.
+
+	Examples:
+		>>> held = RootMeta(1, 2, 0o750, 3, 4, {'$LXMOD': b'\\xe8A\\x00\\x00', 'user.a': b'1'}, None, False)
+		>>> decode_root_meta(encode_root_meta(held)) == held._replace(xattrs={'user.a': b'1'})
+		True
 	'''
 	record = json.loads(data.decode('ascii'))
 	if not isinstance(record, dict) or record.get('v') != 1:
@@ -16421,7 +16459,8 @@ def decode_root_meta(data:bytes) -> RootMeta:
 		mounts = [stored_name(rel) for rel in mounts]
 	else:
 		mounts = None
-	return RootMeta(*numbers, {name: base64.b64decode(value, validate=True) for name, value in xattrs.items()}, mounts, left_out)
+	return RootMeta(*numbers, {name: base64.b64decode(value, validate=True) for name, value in xattrs.items() if name.startswith(XATTR_NAMESPACES)},
+		mounts, left_out)
 
 def load_root_meta(version_path:str) -> RootMeta:
 	'''The monitored root's metadata version_path holds (record_root_meta()); OSError when it cannot be read, ValueError (or UnicodeDecodeError) when it is not a record.'''
@@ -16475,8 +16514,9 @@ ROOT_META_TROUBLE = {}
 def root_meta_now(monitor_path:str, xattrs:bool = True) -> RootMeta:
 	'''
 	The monitored root's own metadata now, as a record keeps it (record_root_meta()): read from the folder monitor_path names (a link to
-	it is followed), its owner, mode (permission bits), times and extended attributes, those under ROOT_META_PREFIX left out and one
-	removed since its listing (ENODATA) too; none read with xattrs False ({}). No inner mounts, and xattrs_left_out False. Raises OSError.
+	it is followed), its owner, mode (permission bits), times and extended attributes of the kernel's namespaces (xattr_names(): ntfs3's
+	own names on a root on ntfs3 are none), those under ROOT_META_PREFIX left out and one removed since its listing (ENODATA) too; none
+	read with xattrs False ({}). No inner mounts, and xattrs_left_out False. Raises OSError.
 	'''
 	real = os.path.realpath(monitor_path)
 	st = os.lstat(real)
@@ -20629,14 +20669,16 @@ def restore_failure(resolved:ResolvedEntry, version:KeptVersion):
 
 def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 	'''
-	Give dest, a folder a restore made, the vault folder source's extended attributes, mode and times, then its owner
-	as the very last step: its own, all of them as it holds them. With top, dest is a whole job's top folder and source
+	Give dest, a folder a restore made, the vault folder source's extended attributes of the kernel's namespaces (XATTR_NAMESPACES), mode
+	and times, then its owner as the very last step: its own, all of them as it holds them. A name a driver lists of its own is never set:
+	ntfs3's on an ntfs3 vault's folder hold what its mode and owner hold, which dest gets by its own calls (V-LX). With top, dest is a whole job's top folder and source
 	its version folder, which holds the monitored root's metadata: that is given instead, and none of the daemon's
 	trusted.reverberator.* names; source's own when it holds no record. The record is read by its name, not looked for in
 	source's listing, which ntfs-3g leaves it out of, and on a mergerfs pool from source's place on each mounted disk, the first
 	that decodes (version_root_record()); one that cannot be read or decoded, where no place gives one, is told to warn(why),
-	once, before that fallback. Any other folder of a restore is a monitored
-	folder's own and gets all its names, a copy of a vault inside the monitored tree included. All of it is done on dest as
+	once, before that fallback; a record 0.56.1 wrote holds no name a driver keeps of its own once read (decode_root_meta()). Any other
+	folder of a restore is a monitored folder's own and gets all its names of a namespace, a copy of a vault inside the monitored tree
+	included. All of it is done on dest as
 	opened, not followed if it is a symlink: once another user owns the folder they could rename it and put a symlink in
 	its place, and nothing may reach through that. None once all of it is done, else the first error, for the warning (one of a call
 	on dest's handle named by dest's path), an error of the vault folder's own calls included (that one at once, nothing more done): one of
@@ -20666,7 +20708,7 @@ def restore_folder_meta(source:str, dest:str, top:bool = False, warn = None):
 	try:
 		# the vault folder's own calls answer here, each error the warning's reason; only dest's, on fd, reach the handler below
 		try:
-			names = os.listxattr(source, follow_symlinks=False)
+			names = [name for name in os.listxattr(source, follow_symlinks=False) if name.startswith(XATTR_NAMESPACES)]
 		except OSError as e:
 			if e.errno not in (errno.ENOTSUP, errno.ENODATA, errno.EINVAL):
 				return str(e)
@@ -20887,23 +20929,34 @@ def folder_refusal(st:os.stat_result):
 	return None
 
 def extended_attributes(path:str) -> dict:
-	'''The extended attributes of path itself (a symlink is not followed) as name -> value, without the SELinux label, which the policy gives a new file whatever the copy says.'''
+	'''
+	The extended attributes of path itself (a symlink is not followed) as name -> value, those of the kernel's namespaces (XATTR_NAMESPACES)
+	alone, without the SELinux label, which the policy gives a new file whatever the copy says: a name a driver lists of its own (ntfs3's,
+	on an ntfs3 vault's file or on a restore's copy on an ntfs3 target) holds what lstat shows, and on one side alone made a restore run
+	again copy every file (V-LX step 9).
+	'''
 	try:
 		names = os.listxattr(path, follow_symlinks=False)
 	except OSError as e:
 		if e.errno not in (errno.ENOTSUP, errno.ENODATA, errno.EINVAL):
 			raise
 		return {}
-	return {name: os.getxattr(path, name, follow_symlinks=False) for name in names if name != 'security.selinux'}
+	return {name: os.getxattr(path, name, follow_symlinks=False) for name in names if name != 'security.selinux' and name.startswith(XATTR_NAMESPACES)}
 
 def already_restored(source:str, dest:str) -> bool:
 	'''
 	Whether dest is what restoring source, a vault file or a user's symlink, leaves: a regular file, or a symlink with
-	source's text, of source's type and mode, size, mtime, owner and extended attributes. Neither is followed.
+	source's text, of source's type and mode, size, owner and extended attributes (extended_attributes()), and its mtime within one 100-ns
+	unit (times_differ() at the largest unit of TIME_UNITS), whatever filesystem holds dest: NTFS, and a CIFS share, cut a copy's time to
+	100 ns (L1, V-LX step 9), and a pool's target may land on such a disk or another. Neither is followed. Asked only of a resumed run's
+	entry at its final name, after held_marker() bound the target to this job, path and version, where a copy goes to a partial name first
+	(partial_copy_path()): it is this restore's own cp -a of the same vault file, and a foreign file equal in all the rest with an mtime
+	inside one 100-ns unit is no real case (round 0.56.2, spec §7, R7-2).
 	'''
 	try:
 		held, there = os.lstat(source), os.lstat(dest)
-		if (there.st_mode, there.st_size, there.st_mtime_ns, there.st_uid, there.st_gid) != (held.st_mode, held.st_size, held.st_mtime_ns, held.st_uid, held.st_gid):
+		if ((there.st_mode, there.st_size, there.st_uid, there.st_gid) != (held.st_mode, held.st_size, held.st_uid, held.st_gid)
+				or times_differ(there.st_mtime_ns, held.st_mtime_ns, max(TIME_UNITS.values()))):
 			return False
 		if extended_attributes(source) != extended_attributes(dest):
 			return False
