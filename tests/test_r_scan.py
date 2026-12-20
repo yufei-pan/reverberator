@@ -224,6 +224,42 @@ def test_a_lost_manifest_over_a_committed_version_with_no_list_meets_t_c(r_job, 
 	assert check_vault(vault, expected, set()) == []
 
 
+@pytest.mark.parametrize('version', ['a_first_backup', 'a_later_version'])
+def test_a_commit_removes_nothing_in_its_private_folder_but_the_folder(r_job, root_records, monkeypatch, version):
+	# FAILS: 0.56.1's place_change_list() (and 3edd201's, this task's parent) calls discard_change_list() after its rename: two os.remove() of
+	# names already gone (the list moved, the temporary name renamed before it), each failing with ENOENT, then the folder's rmdir (the first
+	# failure is the assert on the calls). Spec 13: [a_first_backup] seed_monitor() then run_backup() (V0); [a_later_version] two_versions(),
+	# then a third batch changing a/x.txt (V2). Stand-ins of os.remove and os.rmdir, each wrapping the function current here, record each call
+	# on a path in a folder of CHANGE_LIST_FOLDER_PREFIX, or on such a folder, during that batch: one rmdir, of the batch's private folder (of
+	# WHOLE_LIST_FOLDER_PREFIX, in the job vault), and nothing else; the private folder gone, every version exact
+	if version == 'a_first_backup':
+		seed_monitor(r_job, {'a/x.txt': 'x0', 'b/y.txt': 'y0'})
+		expected, entries = {0: snapshot_tree(r_job.monitor)}, None
+	else:
+		expected = two_versions(r_job)
+		put_text(r_job.monitor, 'a/x.txt', 'changed in 2')
+		expected[2] = snapshot_tree(r_job.monitor)
+		entries = OrderedDict([event_entry(r_job, 'a/x.txt', 'modify')])
+	calls = []
+	def private(path):
+		return os.path.basename(os.fspath(path)).startswith(rv.CHANGE_LIST_FOLDER_PREFIX)
+	def recording(name, real):
+		def call(path, *args, **kwargs):
+			if private(path) or private(os.path.dirname(os.fspath(path))):
+				calls.append((name, os.fspath(path)))
+			return real(path, *args, **kwargs)
+		return call
+	with monkeypatch.context() as stand_in:
+		stand_in.setattr(os, 'remove', recording('remove', os.remove))
+		stand_in.setattr(os, 'rmdir', recording('rmdir', os.rmdir))
+		run_backup(r_job, entries)
+	assert [name for name, _ in calls] == ['rmdir'], calls
+	folder = calls[0][1]
+	assert os.path.dirname(folder) == r_job.job_vault and os.path.basename(folder).startswith(rv.WHOLE_LIST_FOLDER_PREFIX)
+	assert not os.path.lexists(folder) and not [name for name in os.listdir(r_job.job_vault) if private(name)]
+	assert check_vault(r_job.job_vault, expected, set()) == []
+
+
 # ---- S3: the orphan at the number after the newest
 
 @pytest.mark.parametrize('links', [False, True], ids=['empty', 'links naming themselves'])

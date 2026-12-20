@@ -933,10 +933,6 @@ class Shape:
 		'''The runs the sweep takes of a batch of these steps: planned_runs()'s and window_runs()'s.'''
 		return planned_runs(trace, self.disks) + window_runs(trace, self.disks)
 
-	def refused_as_planned(self, job, outcome) -> 'list | None':
-		'''For a retry that did not commit (outcome): None where the shape plans no such refusal, else what is wrong with it, as lines (none: it passes).'''
-		return None
-
 	def keep_failed(self) -> bool:
 		'''True once: one failed run's images are kept.'''
 		try:
@@ -1050,17 +1046,13 @@ class MixedBatchManifestLost(MixedBatch):
 	before that rename leaves only the temporary name, or the folder empty, which is never placed. Otherwise current_version, read on each
 	disk, decides as off a pool: a cut before the link's swap (in the prune or the hand-over, or past the last record's flush) leaves it
 	naming the version before, so a skeleton is removed and the tree rolled forward, as above. One run's cut leaves one list of the folder
-	at most, so the sweep never reaches the refusal for several lists in private folders of the write's mark (T-C (i) naming each), which
-	tests/test_r_scan.py pins (test_two_private_lists_of_a_folder_with_no_list_are_each_named). refused_as_planned() would pass such a
-	refusal where it names every list of that folder the cut left and the refused retry removed nothing the cut left at the job vault's top,
-	counting it in <base>/<name>-refused.txt, which the sweep's test prints once the file exists (no run of this sweep writes it). Any
-	other refusal fails the run, as before, a T-C (i) naming one list among them.
+	at most, so the sweep never reaches several whole lists of one folder in private folders of the write's mark, of which the scan places
+	one (round 0.56.2, spec section 1; 0.56.1 refused them with T-C (i)), which tests/test_r_scan.py pins
+	(test_of_several_whole_lists_one_is_placed). A refusal of the retry fails the run, as for every shape.
 	'''
 	batch = 'mixed-manifest-lost'
 	folder_times = False
 	database = 'lost'
-	# T-C's opening and its variant (i) for several lists, after the folder's name and the job vault's
-	REFUSED = 'has no change list, and neither the vault database nor current_version says it is a backup cut off; private folders hold '
 
 	def planned(self, trace: list) -> list:
 		# each disk lies between the last flush and the kill: a kill before the first record has every disk put back before it, and one past the
@@ -1075,36 +1067,7 @@ class MixedBatchManifestLost(MixedBatch):
 	def again(self, job, fault, points=None):
 		lose_the_manifest(job)
 		open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
-		self.left = self.at_the_top(job)
 		return super().again(job, fault, points)
-
-	@staticmethod
-	def at_the_top(job) -> set:
-		'''
-		What the job vault shows at its top, through the pool, but the database's files and staging: the version folders, change lists, private
-		folders (with what each holds) and current_version a cut left. The scan's staging repair, which runs before any refusal, renames a
-		hand-over's parts out of staging into a version's name, which adds names here and removes none.
-		'''
-		names = {name for name in os.listdir(job.job_vault) if not name.startswith(rv.MANIFEST_FILE_NAME) and name != rv.STAGING_NAME}
-		return names | {f'{name}/{inner}' for name in names if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX) for inner in os.listdir(os.path.join(job.job_vault, name))}
-
-	def refused_as_planned(self, job, outcome) -> 'list | None':
-		# [Q105] (a): T-C (i) for several lists, counted, passes where it names every list of its folder the cut left in a private folder of the
-		# write's mark, and the refused retry removed nothing the cut left; one such list is placed, so a T-C (i) naming one is no plan's
-		if outcome.error is None or self.REFUSED not in outcome.error:
-			return None
-		named = re.search(r'(V\d+--\S+) in ' + re.escape(job.job_vault) + ' has no change list', outcome.error)
-		lists = [entry for entry in self.left if named is not None and entry.startswith(rv.WHOLE_LIST_FOLDER_PREFIX) and '/' in entry
-			and rv.change_list_names(entry.partition('/')[2], named[1])]
-		if len(lists) < 2 or not all(os.path.join(job.job_vault, entry) in outcome.error for entry in lists):
-			return [f'the retry refused with T-C (i) for several lists names not every list of its folder the cut left, or there are fewer than two: {outcome.error}']
-		gone = sorted(self.left - self.at_the_top(job))
-		if gone:
-			return [f'the retry refused with T-C removed {gone}']
-		# counted only where nothing the cut left is gone: the sweep prints the count as "nothing the cut left removed"
-		with open(os.path.join(self.base, f'{self.name}-refused.txt'), 'a') as f:
-			f.write('1\n')
-		return []
 
 
 def run_uncut(shape: Shape, work: str, cut_fault=None) -> tuple:
@@ -1198,8 +1161,7 @@ def one_run(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, ret
 				retry_fault(module)
 		again = shape.again(job, fault_after, CutPoints(job.job_vault, pool))
 		if again.error is not None or again.committed is not True:
-			refused = shape.refused_as_planned(job, again)
-			lines += [f'the retry: {again.error or again}'] if refused is None else refused
+			lines += [f'the retry: {again.error or again}']
 		else:
 			lines += judged(shape, job, work, f'{kill} {cuts}')
 			if rows:
@@ -1390,15 +1352,7 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 		runs = random.Random(SEED).sample(runs, -(-SAMPLE_RUNS // len(SHAPES))) + window_runs(trace, shape.disks)[-1:]
 	with open(os.path.join(shape.base, f'{shape.name}.jsonl'), 'w') as f:
 		f.write(json.dumps({'shape': shape.name, 'seed': SEED, 'steps': len(trace), 'flushes': flushes_of(trace), 'boundaries': sorted(boundaries(trace)), 'planned': total, 'running': len(runs)}) + '\n')
-	# the runs a shape plans to be refused (refused_as_planned()) count themselves here: T-C (i) over a lost manifest where several lists of the
-	# folder wait in private folders (a lone one is placed [Q105] (a)); a run of MixedBatchManifestLost leaves one list at most, so none writes the file
-	refused = os.path.join(shape.base, f'{shape.name}-refused.txt')
-	with contextlib.suppress(FileNotFoundError):
-		os.remove(refused)
 	wrong = run_all(shape, runs, held)
-	if os.path.exists(refused):
-		with open(refused) as f:
-			print(f'{shape.name}: {len(f.readlines())} of {len(runs)} runs refused with T-C as planned, nothing the cut left removed')
 	print(f'{shape.name}: {len(runs)} of {total} runs on {len(trace)} steps in {time.monotonic() - started:.0f} s; {len(wrong)} wrong')
 	# the runs whose retry's scan logged the placement's WARNING (PLACED_MARK; one whose placement then failed counts too): above 0 with the
 	# database kept from round 0.56.2 on (the window's runs; 0 on 0.56.1, which rolls those states forward), and over a lost database on both

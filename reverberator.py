@@ -2490,7 +2490,7 @@ def place_change_list(content_file_name:str, list_path:str, sync:bool = True) ->
 	or one finish_r_commit() found at the name the database gives (a list of an older release's private folder too, which flushed it before
 	the commit point; whole but for a 0-byte one that 0.56's failed header write left, which it committed with no rows: docs/deps.md's tsvz
 	entry), or the whole list of a folder with no list that place_lone_private_list() takes from a private folder of the write's mark whatever
-	the database names [Q105] (a), at the name one walk of that folder gives (round 0.56.2, Q113 (a)). Then, with sync, the job vault fsynced, and the private folder removed, with or without sync. The folder's flush asks the pool's own
+	the database names [Q105] (a), at the name one walk of that folder gives (round 0.56.2, Q113 (a)). Then, with sync, the job vault fsynced, and the private folder removed, with or without sync: its rmdir alone (round 0.56.2, spec section 13), as each of those folders holds that list alone, and a folder that still holds something is left to the scan, which removes it. The folder's flush asks the pool's own
 	check (fsync_vault_folder()), and flushes each disk it listed and each disk out of the list still mounted; the placement comes after the version's commit point, or, where the scan places a list whatever the database names (place_lone_private_list()), the version is kept as made and not undone, so a pool not whole is the next wait's (committed=True):
 	a failed sync of the folder, or a disk of the pool the flush could not reach (one unmounted then, where a power cut can
 	lose the placement: docs/limitations.md, "A power cut right after a backup hides its version until the next start"; or one
@@ -2506,7 +2506,9 @@ def place_change_list(content_file_name:str, list_path:str, sync:bool = True) ->
 			fsync_vault_folder(job_vault, committed=True)
 		except (OSError, PoolNotReady) as e:
 			backuperTeeLogToTl(content_file_name,f'Could not sync the folder of {content_file_name} to disk: {e}',warning=True)
-	discard_change_list(list_path)
+	# the folder alone: the rename took the list, and the temporary name was renamed to it before (round 0.56.2, spec section 13)
+	with contextlib.suppress(OSError):
+		os.rmdir(os.path.dirname(list_path))
 
 def discard_change_list(list_path:str) -> None:
 	'''
@@ -2514,7 +2516,8 @@ def discard_change_list(list_path:str) -> None:
 	the list, the temporary name it was written under (CHANGE_LIST_TEMP_NAME) [Q105], then the folder; so a failed write leaves no folder to
 	the next scan, and a failure after the rename no list at its name in a private folder.
 	'''
-	# empty once the list is in place; one a crash leaves, or one not emptied here, is removed by the job's next scan
+	# a failure's clean up (a placed list's folder is removed by place_change_list() alone); one a crash leaves, or one not emptied here,
+	# is removed by the job's next scan
 	for path in (list_path, os.path.join(os.path.dirname(list_path), CHANGE_LIST_TEMP_NAME)):
 		with contextlib.suppress(OSError):
 			os.remove(path)
@@ -9471,7 +9474,7 @@ def current_version_on_disks(job_vault:str) -> 'str | None':
 		return max(numbered, key=vault_version_number)
 	return names[0] if names else None
 
-def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'str | None', vouches:bool) -> bool:
+def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'str | None') -> bool:
 	'''
 	Whether the one version folder with no change list that the scan's count rule lets stand (the one after the newest listed version, or a lone
 	V0), named name, is a backup cut off, which the scan finishes as 0.56 did (a skeleton removed, a tree rolled forward, a lone V0 removed): the
@@ -9480,10 +9483,8 @@ def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'st
 	mergerfs pool current_version_on_disks() [Q106] (a)) names the newest, and current_version does not name the folder itself: a hand-over runs
 	only after the attempt's comparison committed the newest version's name, and the link is swapped only after a commit point, so over a
 	database lost after the cut it still names the version before. Where no version shows (newest None), it is a first backup's cut only where
-	the vault has no current_version, which a first commit makes. vouches: whether current_version is taken as a record, as the scan takes it,
-	on a pool too; without it (Q106 (c)'s reading, where the link cannot be relied on) the database alone vouches for a tree or a skeleton, and
-	nothing for a lone V0. Anything else is refused with T-C (folder_not_vouched()), as a version whose list is lost and a backup cut off can
-	look alike.
+	the vault has no current_version, which a first commit makes. Anything else is refused with T-C (folder_not_vouched()), as a version whose
+	list is lost and a backup cut off can look alike.
 	States it would finish wrongly, on a pool as off one, which the spec names (What stays: Q105's four states and the two it rules Not an
 	issue, six of the sweep's 54; its paragraph "Why the link may vouch" gives the reason): a commit cut after its commit point and before
 	current_version's swap, the database then lost: the link still names the version before, which vouches, so the tree, a committed
@@ -9496,17 +9497,15 @@ def orphan_is_cut(name:str, newest:'str | None', recorded:'str | None', link:'st
 
 	Examples:
 		>>> V2, V3 = 'V2--2021-01-02_00-00-00_-0800', 'V3--2021-01-03_00-00-00_-0800'
-		>>> [orphan_is_cut(V3, V2, recorded, link, True) for recorded, link in ((V2, V2), (V2, None), (None, V2), (V2, V3), (None, V3), (None, None), (None, 'V1--x'))]
+		>>> [orphan_is_cut(V3, V2, recorded, link) for recorded, link in ((V2, V2), (V2, None), (None, V2), (V2, V3), (None, V3), (None, None), (None, 'V1--x'))]
 		[True, True, True, False, False, False, False]
-		>>> [orphan_is_cut(V3, V2, recorded, link, False) for recorded, link in ((V2, V3), (V2, None), (None, V2), (None, None))]
-		[True, True, False, False]
 		>>> V0 = 'V0--2021-01-01_00-00-00_-0800'
-		>>> [orphan_is_cut(V0, None, None, link, vouches) for link, vouches in ((None, True), (V0, True), ('V1--x', True), (None, False))]
-		[True, False, False, False]
+		>>> [orphan_is_cut(V0, None, None, link) for link in (None, V0, 'V1--x')]
+		[True, False, False]
 	'''
 	if newest is None:
-		return vouches and link is None
-	return (not vouches or link != name) and (recorded == newest or (vouches and link == newest))
+		return link is None
+	return link != name and (recorded == newest or link == newest)
 
 def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it:bool, skeleton:bool, tree:bool, pool:bool) -> str:
 	'''
@@ -11120,10 +11119,10 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		if pooled:
 			# [Q106] (a): the link the pool shows can be a stale copy, so it is read on each listed disk, the highest number taken; and, as the
 			# whole read is acted on only with every disk there all along, the pool is checked after it: a disk out of the list meanwhile was not
-			# read, and its link may be the newest. The link so read is a record as off a pool (vouches True below, and T-C's link_names_it)
+			# read, and its link may be the newest. The link so read is a record as off a pool (orphan_is_cut() below, and T-C's link_names_it)
 			link = current_version_on_disks(job_vault)
 			guard.require()
-		cut = orphan_is_cut(orphan_name, None if newest is None else os.path.basename(listing.versions[newest].path), manifest.recorded_version(), link, True)
+		cut = orphan_is_cut(orphan_name, None if newest is None else os.path.basename(listing.versions[newest].path), manifest.recorded_version(), link)
 		try:
 			# a lone V0 that is a first backup's cut goes, whatever it holds, as 0.56 had it
 			bare = (cut and newest is None) or is_skeleton(orphan)
