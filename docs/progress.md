@@ -61,9 +61,18 @@ by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, f
 `specs/2026-12-17-r0562-design.md`, plan `plans/2026-12-17-r0562.md` (Tasks 1 to 20, with 1b and 3b), its ledger the git-ignored
 `.superpowers/sdd/2026-12-17-r0562/progress.md` there, its record `docs/progress/r0562.md`; the user's answers Q113 (a) and Q114 (a),
 "Finish, never undo (Recommended)" (2026-12-17), and chief's decisions on Q115, Q117 to Q121 and Q123 (Q122 Not an issue; all Closed) behind it. Where it stands
-(2026-12-19): Task 1 done (a42c252, f79dbdf, its wording passes 701dc35 and 6bb2975); Task 1b built (6d1728f), reviewed (approved; the second opinions found a refusal that came after a database was written where the database is hidden too, and the way out's order), fixed twice (c0bd11c, c0749e9; each re-review approved), its findings every round in what the refusal tells the person to do, so a design check (the agent rules' step back, design-checks/t1b-wayout-report.md) redesigned that part: the layout door prints the fourth text (Q79 (a)) naming the private folder, the scan two plain endings, one docs sentence for a disk listed again; built in round 3 (488726f), re-reviewed: the design holds, wording only, carried into Task 3's first commit; Task 1b DONE (6bb2975..488726f); Q127 below from its review; Task 14b (spec §7, without its Q126 part) built out of the plan's order while Task 1b waited (267bcdc), reviewed (approved, minor), its fix round running (for chief to see: that reorder, and the fourth text's reach, both the main session's calls); the first VM
-session (Task 2) run, both parts; §7's design written from it (e900b16), its fresh reader next, with Q126's part; Q124 to Q126 below
-with chief. Next: Task 1b's review, then Task 3, Task 3b, §7's reader and task, and Tasks 4 to 20 in the plan's order. The row's history
+(2026-12-19, 20:02 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
+what the refusal tells the person to do, a design check (the agent rules' step back, `.superpowers/design-checks/t1b-wayout-report.md`)
+redesigned that part, built in round 3 and re-reviewed (the design holds). Task 14b (spec §7, without its Q126 device part) built out of
+the plan's order while Task 1b waited, reviewed and fixed (267bcdc, 6f77c51). Task 3 (the companion) built (cc502e9, 89c2371), reviewed
+(approved); a combined fix round of Tasks 3 and 14b running. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
+on a real pool: the gate held, V4 exact in every run) run in the test VM (the record). For chief to see, the main session's calls: Task
+14b's reorder; R-W1 (the layout check's Q79 (a) text names a private folder's list) and that text's clause order (the file that is no
+database first); R7-4 (every attribute name a filesystem takes copied; a driver's names left out only where compared, recorded or
+removed); the approved Q96 entry's two ntfs3 clauses removed and its touch clause; Q117 (i)'s condition read as held (V-S1-b showed the
+mix the clause names, under one condition of the pool's order, nothing beyond it); Q114's clause says "with no line" where the run shows
+the placement's WARNING (which does not say the tree was half-reverted). Q124 to Q127 below with chief. Next: the combined fix round's
+re-review, then Tasks 4 to 13 and 15 to 20 in the plan's order (Task 14b's device part on Q126's answer). The row's history
 (rounds 0.55.6 to 0.56.1, and this round to 2026-12-19), word for word: `docs/progress/p1.md`; each round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
