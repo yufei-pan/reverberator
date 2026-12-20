@@ -6311,7 +6311,11 @@ INNER_MOUNTS_TEMP_INFIX = '.tmp-'
 def read_inner_mounts_file(job_vault:str) -> 'list | None':
 	'''
 	The inner mount points (folder rels ending with /) job_vault's INNER_MOUNTS_FILE_NAME holds; None when it is not there.
-	Raises OSError when it cannot be read, ValueError (UnicodeDecodeError among them) when it is not a version 1 record of them.
+	Raises OSError when it cannot be read, ValueError (UnicodeDecodeError among them) when it is not a version 1 record of them: a
+	record whose name is not one keep_inner_mounts_file() writes (a folder below the monitored path, as os.path.relpath() gives an inner
+	mount point, then /: no empty, . or .. part, no / at its start, no NUL) is none, so a record written by hand with such a name is
+	refused here, before a placement commits it to the vault database, where paused_inner_mounts() would meet it at every attempt, even
+	once the file is mended (round 0.56.2).
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as job_vault:
@@ -6319,6 +6323,17 @@ def read_inner_mounts_file(job_vault:str) -> 'list | None':
 		...     keep_inner_mounts_file(job_vault, ['disk/', 'bad\\udcff/'])
 		...     before, read_inner_mounts_file(job_vault)
 		(None, ['disk/', 'bad\\udcff/'])
+		>>> with tempfile.TemporaryDirectory() as job_vault:
+		...     refused = []
+		...     for rel in ('disk', '/disk/', '../disk/', 'a/./disk/', 'a//disk/', 'di\\x00sk/'):
+		...         with open(os.path.join(job_vault, INNER_MOUNTS_FILE_NAME), 'w') as f:
+		...             _ = f.write(json.dumps({'v': 1, 'inner_mounts': ['a/', rel]}))
+		...         try:
+		...             _ = read_inner_mounts_file(job_vault)
+		...         except ValueError:
+		...             refused.append(rel)
+		...     len(refused)
+		6
 	'''
 	try:
 		with open(os.path.join(job_vault, INNER_MOUNTS_FILE_NAME), 'rb') as f:
@@ -6329,7 +6344,10 @@ def read_inner_mounts_file(job_vault:str) -> 'list | None':
 	mounts = record.get('inner_mounts') if isinstance(record, dict) and record.get('v') == 1 else None
 	if not isinstance(mounts, list) or not all(isinstance(rel, str) for rel in mounts):
 		raise ValueError('not a version 1 record of inner mount points')
-	return [stored_name(rel) for rel in mounts]
+	rels = [stored_name(rel) for rel in mounts]
+	if not all(rel.endswith('/') and '\0' not in rel and all(part not in ('', '.', '..') for part in rel[:-1].split('/')) for rel in rels):
+		raise ValueError('not a version 1 record of inner mount points')
+	return rels
 
 def keep_inner_mounts_file(job_vault:str, rels:list) -> None:
 	'''
@@ -8882,8 +8900,8 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 	it. A failed look raises VaultScanError (layout_look_failed()), with command too, but a listing of the job vault that finds it gone
 	(ENOENT, ENOTDIR), which a command reads as no version folder, and an entry gone during the walk (first_version_link()).
 	Each refusal says what is wrong and the way out, and says that nothing is changed (but a hot journal beside the database, which
-	the daemon's recorded_layout() rolls back, its open being read-write, before this check; a command's read-only open rolls nothing back:
-	said once here, not in each text): the first
+	the daemon's first read-write open of the database rolls back before this check: recorded_layout() when check_vault_layout() opens it,
+	the manifest's own open when the caller has one; a command's read-only open rolls nothing back: said once here, not in each text): the first
 	and third end with
 	LAYOUT_REFUSAL_WAY_OUT, the second with LAYOUT_LOST_DATABASE_WAY_OUT, and the fourth, the fifth and step 4's write their own (what the
 	vault's own records leave untold, which a 0.54 vault whose lists are hidden can meet too: no run of 0.55.9). The scan's own text for a list whose
@@ -10743,8 +10761,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	refusal's step keeps the version's private list it names (T-A, T-B, T-C), as the removal would take it; T-C names a list of a folder of
 	0.56's prefix only where current_version names the folder, so one elsewhere goes with its folder at that removal (round 0.56.1, [Q105]). On
 	a mergerfs pool a whole list in a private folder of the write's mark whose version folder does not show (a disk out of the pool's list at
-	the first look can hide that folder) is refused before that removal, and the refusal removes nothing (the scan's steps before it remove no data: a link swap or a leftover
-	temporary link, a skeleton renamed over an empty folder, a placement's own emptied private folder), its step keeping it (list_whose_folder_does_not_show(), round 0.56.2, Q117 (ii)
+	the first look can hide that folder) is refused before that removal, and the refusal removes nothing (the scan's steps before it remove no
+	data, though they may have written or replaced: a link swap or a leftover temporary link, a skeleton renamed over an empty folder, a
+	previous list's rename (finish_previous_list()), a placement's rename of the newest list and its own emptied private folder), its step keeping it (list_whose_folder_does_not_show(), round 0.56.2, Q117 (ii)
 	(c), chief's decision of 2026-12-17); off a pool the removal takes it, as no disk there hides a folder. A
 	removal that fails is logged and its folder left, the tree rolled forward all the same, as 0.56 had it (remove_unfinished_change_lists():
 	no whole list of the orphan is left there to place, round 0.56.2).
@@ -10784,7 +10803,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 				# skeleton, so the text does not say nothing is changed); the way out was run in the container on the tests' fake pool (round 0.56). No restart
 				# clause: read_vault_whole() has refused a vault shown empty to a daemon that listed or committed versions in it (VAULTS_WITH_VERSIONS),
 				# so this one has done neither
-				raise VaultScanError(f"no version folder on a pool: the vault database of {job_vault} records {named} as committed, but no version folder shows, which a disk out of the pool's list can hide. Nothing in the vault is removed. List every disk of the pool; if it is still refused with every disk listed and the versions and their change lists were removed by hand, or the disk holding them is lost for good, move {MANIFEST_FILE_NAME} in the job vault aside, keeping it, and make an empty file in its place, which lets the job start at V0")
+				raise VaultScanError(f"no version folder on a pool: the vault database of {job_vault} records {named} as committed, but no version folder shows, which a disk out of the pool's list can hide. Nothing in the vault is removed. List every disk of the pool; if it is still refused with every disk listed and the versions and their change lists were removed by hand, or the disk holding them is lost for good, move {MANIFEST_FILE_NAME} in the job vault aside, keeping it, and make an empty file in its place, which lets the job start at V0, or, where a whole change list of that version waits in a private folder, that folder moved out too, keeping it")
 		else:
 			# every version removed by hand, the hidden files kept: off a pool read_vault_whole() has shown it is no disk hiding them. A list of
 			# the named version that a private folder holds is that version's only copy, which the private folders' removal below would take
@@ -10988,9 +11007,9 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	(VAULTS_WITH_VERSIONS): it fails then, before anything is deleted, as a backup would start a whole V0 beside them once they
 	showed again.
 
-	A vault that is there is checked first (check_vault_layout(), which makes nothing but a lost staging folder again, and rolls a hot
-	journal of the vault database back where the daemon's read-write open of it (recorded_layout()) finds one: a command's read-only open
-	rolls nothing back), before its
+	A vault that is there is checked first (check_vault_layout(), which makes nothing but a lost staging folder again; a hot journal of
+	the vault database is rolled back by the first read-write open of the database, recorded_layout() when this check opens it, the
+	manifest's own open when the caller has one: a command's read-only open rolls nothing back), before its
 	manifest is opened and anything in it is repaired or made: one this release does not read (0.54's, one whose conversion from it has
 	not ended, one of version folders with no change list and no layout whose database or staging folder is not there, or, on a
 	mergerfs pool, one of version folders with no vault database, staging folder or not (a file that is no database counts as none there; the
@@ -11018,9 +11037,12 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	hide: the refusal removes nothing, the steps before it as above, and, where no version folder and no database show either,
 	layout_refusal() refuses it before the database is opened with its text opening `change lists with no version folder on a pool:` (Q79
 	(a)), naming the private folder, and writes nothing but a hot journal's rollback beside a file at the database's path that is no
-	database (the layout look opens that read-write); a
+	database (by the first read-write open of the database: recorded_layout() when the layout check opens it, the manifest's own open when
+	the caller has one); a
 	private folder whose removal fails is logged and left, as on 0.56. A raise
-	before the scan's removals has removed no data, though earlier steps may have written or replaced (a link swap or the removal of a
+	before the scan's removals has removed no data but what the manifest's open discards before the scan begins (a file at the database's
+	path that is no database, with its journal: VaultManifest; on a pool the layout check refuses first wherever a version folder or a change
+	list shows), though earlier steps may have written or replaced (a link swap or the removal of a
 	leftover temporary link, a skeleton renamed over an empty folder at a version's name, a placed list's own emptied private folder:
 	place_change_list()); a later one (read_job_vault_r()) has deleted at most what goes by its name alone (the unfinished
 	change-list folders and inner mount points' temps, and staging's garbage), the one incomplete version it found (a skeleton, or a lone V0
@@ -12578,9 +12600,10 @@ TIME_UNITS = {b'ntfs3': 100, b'fuseblk': 100, b'cifs': 100}
 # whatever the target, as the finest unit coarser than a ns that any filesystem is known to cut a copy's time to is NTFS's and CIFS's 100 ns
 # (TIME_UNITS), and a pool's target may land on such a disk or another. Named, not taken from TIME_UNITS: a coarser row joining it later does not
 # widen this compare, which a measurement of a restore onto that type would decide. What it covers: a target that keeps ns, or cuts to 100 ns
-# (NTFS, CIFS), keeps a copy's time in its vault file's 100-ns bucket. A target that cuts coarser (1 s: ext2, ext4 with 128-byte inodes; FAT's
-# 2 s; exFAT's 10 ms, from memory of those formats, not run) almost never does, so a resumed run copies such a file again, as 0.56.1's exact
-# compare did: a cost, no wrong result
+# (NTFS, CIFS), keeps a copy's time in its vault file's 100-ns bucket. A target that cuts coarser than 100 ns (1 s: ext2, ext4 with 128-byte
+# inodes, measured in the test VM, 2026-12-17; FAT's 2 s and exFAT's 10 ms, from memory of those formats, not run) moves it out of that bucket
+# where the vault file's time is finer than the target's unit (100 ns or more past a multiple of it), nearly always, so a resumed run copies
+# such a file again, as 0.56.1's exact compare did: a cost, no wrong result
 RESTORE_TIME_UNIT = 100
 
 def vault_time_unit(mount_table:list, job_vault:str, state:'PoolState | None') -> int:
@@ -12613,7 +12636,8 @@ def times_differ(a:int, b:int, unit:int) -> bool:
 	'''
 	Whether two times in ns, a monitored one and one a vault keeps, differ at unit, the vault's (vault_time_unit()), or a restore's copy's and
 	the vault file's it was copied from, at 100 ns (already_restored(), round 0.56.2: it covers a target that keeps ns or cuts to 100 ns, NTFS
-	and CIFS; one that cuts coarser has its copies copied again at a resumed run, see RESTORE_TIME_UNIT): equal times cost one comparison,
+	and CIFS; one that cuts coarser than 100 ns (1 s, 2 s or 10 ms) has a copy copied again at a resumed run where the vault file's time is
+	finer than its unit, see RESTORE_TIME_UNIT): equal times cost one comparison,
 	and only times that differ are divided. Floor division on both sides keeps a time and its copy's, cut to a multiple of unit by floor, in one
 	unit, and a time no cut reached (a pool disk that keeps ns, a FUSE cache) in the same one: a time that stays in its unit's bucket (t // unit) is not
 	seen (Q96 (a)), and one that crosses a bucket's boundary is, even by 1 ns.
@@ -21014,10 +21038,11 @@ def already_restored(source:str, dest:str) -> bool:
 	'''
 	Whether dest is what restoring source, a vault file or a user's symlink, leaves: a regular file, or a symlink with
 	source's text, of source's type and mode, size, owner and extended attributes (extended_attributes()), and its mtime within one 100-ns
-	unit (times_differ() at RESTORE_TIME_UNIT), whatever filesystem holds dest: NTFS, and a CIFS share, cut a copy's time to
-	100 ns (L1, V-LX step 9), and a pool's target may land on such a disk or another. Neither is followed. A target that cuts coarser (a
-	second or more) almost never keeps a copy in its vault file's 100-ns bucket, so a resumed run copies that file again: a cost, no wrong
-	result, as the exact compare of 0.56.1 cost there (RESTORE_TIME_UNIT). Asked only of a resumed run's
+	unit (times_differ() at RESTORE_TIME_UNIT), the one unit whatever filesystem holds dest, which keeps a copy's time there on a target
+	that keeps ns or cuts it to 100 ns, as NTFS and a CIFS share do (L1, V-LX step 9); a pool's target may land on such a disk or another.
+	Neither is followed. A target that cuts coarser than 100 ns (1 s, 2 s or 10 ms) moves a copy out of its vault file's 100-ns bucket where
+	the vault file's time is finer than its unit, nearly always, so a resumed run copies that file again: a cost, no wrong result, as the
+	exact compare of 0.56.1 cost there (RESTORE_TIME_UNIT). Asked only of a resumed run's
 	entry at its final name, where a copy goes to a partial name first (partial_copy_path()): in a 'resume' run, after held_marker() bound
 	the target to this job, path and version, a file there is this restore's own cp -a of the same vault file; in an 'into root' run
 	(check_target()), whose marker is its own and whose target require_empty_root() found empty (held_marker() is not asked there), one

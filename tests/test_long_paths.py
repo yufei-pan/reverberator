@@ -5673,15 +5673,18 @@ def test_a_size_is_compared_for_a_regular_file_alone(tmp_path, kind):
 	assert rv.compare_monitor_entry(path, st, record) == ('modify' if kind == 'regular_file' else None)
 
 
-@pytest.mark.parametrize('kind', ['character_device', 'fifo', 'regular_file'])
+@pytest.mark.parametrize('kind', ['character_device', 'fifo', 'socket', 'folder', 'regular_file'])
 def test_same_contents_opens_no_entry_that_is_not_a_regular_file(tmp_path, monkeypatch, kind):
-	# FAILS: [character_device] [fifo] 89c2371's same_contents() hashes an entry of equal size and mtime that is not a regular file, and
-	# hash_file() opens it before it refuses it (a device node's open runs its driver's open(): a serial port's modem lines, a tape's rewind):
-	# the stand-in sees the opens, 'assert [...] == []'. pin: [regular_file] True, the two files opened once each, on both.
+	# FAILS: [character_device] [fifo] [socket] [folder] 89c2371's same_contents() hashes an entry of equal size and mtime that is not a regular
+	# file, and hash_file() opens it before it refuses it (a device node's open runs its driver's open(): a serial port's modem lines, a tape's
+	# rewind): the stand-in sees the opens, 'assert [...] == []'. pin: [regular_file] True, the two files opened once each, on both.
 	# A pre-existing open, made not to happen (the main session's ruling after Task 14b's review): same_contents() of a monitored entry and the copy
 	# the version holds, each a character device node (the container's /dev/null twice: both lstat the same node, size 0 and one mtime; never opened
-	# here, the stand-in refuses at once), a FIFO each (equal size and mtime set) or a regular file each (the same bytes, the same mtime). The
-	# answer is False for both nodes with no open() of either, True for the files, which are opened by the hash
+	# here, the stand-in refuses at once), a FIFO, a socket (made by mknod) or an empty folder each (equal size and mtime set; the same branch
+	# answers all three: Haiku's point 2 on Task 3's last fix, P9) or a regular file each (the same bytes, the same mtime). The answer is False
+	# for the nodes and the folders with no open() of either, True for the files, which are opened by the hash. The stand-in records and refuses
+	# only an open of the two paths made by this test's own thread, so another thread's open meanwhile (of /dev/null too) cannot fail it
+	# (Opus's nit on that fix, P3)
 	if kind == 'character_device':
 		source = copy = '/dev/null'
 	else:
@@ -5689,14 +5692,20 @@ def test_same_contents_opens_no_entry_that_is_not_a_regular_file(tmp_path, monke
 		for path in (source, copy):
 			if kind == 'fifo':
 				os.mkfifo(path, 0o640)
+			elif kind == 'socket':
+				os.mknod(path, stat.S_IFSOCK | 0o640)
+			elif kind == 'folder':
+				os.mkdir(path)
 			else:
 				write(path, 'same')
 			os.utime(path, ns=(L1_MTIME_NS, L1_MTIME_NS))
-	opened, real = [], os.open
+		assert os.lstat(source).st_size == os.lstat(copy).st_size
+	opened, real, caller = [], os.open, threading.get_ident()
 	def open_recording(path, *args, **kwargs):
-		opened.append(os.fspath(path))
-		if kind == 'character_device':
-			raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+		if os.fspath(path) in (source, copy) and threading.get_ident() == caller:
+			opened.append(os.fspath(path))
+			if kind == 'character_device':
+				raise OSError(errno.EIO, os.strerror(errno.EIO), path)
 		return real(path, *args, **kwargs)
 	monkeypatch.setattr(os, 'open', open_recording)
 	assert rv.same_contents(source, copy) == (kind == 'regular_file')
@@ -5705,8 +5714,8 @@ def test_same_contents_opens_no_entry_that_is_not_a_regular_file(tmp_path, monke
 
 
 def test_the_oracle_reads_no_name_without_a_namespace(tmp_path, monkeypatch):
-	# FAILS: on the base, 8d1b8bd (before 267bcdc's filter), the oracle's xattrs_of() lists them; from 267bcdc on, 488726f among them, it filters
-	# by the namespaces and this passes.
+	# FAILS: on the base, 8d1b8bd, the oracle's xattrs_of() lists them; the filter by the namespaces came in with 267bcdc, so the test passes from
+	# there on, 488726f included.
 	# Spec section 7's test 8: the crash and pool tests' oracle (tests/vault_oracle.py) reads an entry's extended attributes, and a version's record
 	# of the monitored root, by the daemon's rule (rv.XATTR_NAMESPACES): a file under a root whose entries list ntfs3's own names (ntfs3_names()) reads
 	# as holding none, and a record holding $LXUID, $LXGID and $LXMOD beside user.a (as 0.56.1 recorded an ntfs3 root) as holding user.a alone

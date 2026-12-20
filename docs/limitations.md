@@ -2008,12 +2008,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     name also waits in a private `.reverberator-change-list-w-*` folder, that way out is followed by the refusal of Q117 (ii)'s clause
     below (`<private folder> in <job vault> holds a whole change list of <version>, whose folder does not show ...`), in its form for
     no version showing: its step, that private folder moved out of the job vault, keeping it, is the second step, and the job then
-    starts at V0 (each step run in the container on the tests' fake pool, the second leading to a V0 exact; the sixth text's own words end at the first). Where every version folder and the database are on the disk
+    starts at V0 (each step run in the container on the tests' fake pool, the second leading to a V0 exact; the sixth text's own words name both, from round 0.56.2: `... which lets the job start at V0, or, where a whole change list of that version waits in a private folder, that folder moved out too, keeping it`). Where every version folder and the database are on the disk
     out while a change list shows on a listed disk (at the top of the job vault or, from round 0.56.2, a whole one in a private
     `.reverberator-change-list-w-*` folder, which the line then names: `holds change lists (one in the private folder <folder>) but no
-    version folder ...`), every attempt is refused before anything is opened (from the fix wave of 2026-12-14 in round 0.56, round 0.56's first build refusing it only at the scan, after the open had made an empty database; with the private folder, from round 0.56.2), staging shown
+    version folder ...`), every attempt is refused before the database is opened (from the fix wave of 2026-12-14 in round 0.56, round 0.56's first build refusing it only at the scan, after the open had made an empty database, as that round's review ran it in the container: the record of commit 2a845c1; with the private folder, from round 0.56.2), staging shown
     or not, with `change lists with no version folder on a pool: <job vault> is on a mergerfs pool and holds change lists but no
-    version folder and no vault database, which a disk out of the pool's list can hide`, nothing written (but the rollback of a hot journal beside a file at the database's path that is no database, which the look opens read-write) and no second database (its
+    version folder and no vault database, which a disk out of the pool's list can hide`, nothing written (but the rollback of a hot journal beside a file at the database's path that is no database, which the look opens read-write: reasoned from the code, not run) and no second database (its
     own opening, as a status card cuts a reason at 40 characters and the sixth text's `no version folder on a pool:` would read
     alike there); the line's way out, if it is
     still refused once every disk is listed, is to move a file at the database's path that is no database first (with the lists out, the
@@ -2107,7 +2107,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     out, which leads here), the step is the private folder alone, `move that private folder out of the job vault, keeping it, and the job
     starts at V0`: the database has no rows to set aside. Where the vault database and every version folder are on the disk out too (a
     create policy that keeps paths can place them all there), so that no version and no database show, the refusal comes from the layout
-    check before the database is opened, writing nothing but the rollback of a hot journal beside a file at the database's path that is no database, which its look opens read-write (else the open would make a second database and its journal on a listed disk,
+    check before the database is opened, writing nothing but the rollback of a hot journal beside a file at the database's path that is no database, which its look opens read-write (reasoned from the code, not run; else the open would make a second database and its journal on a listed disk,
     which once that disk is listed again could shadow the real one), and it is the `change lists with no version folder on a pool:` line
     of Q79 (a) above, with one parenthesis naming the private folder (`holds change lists (one in the private folder <folder>) but no
     version folder ...`), with its way out: a file at the database's path that is no database first, then the change lists, moved out of
@@ -2138,7 +2138,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     run). Every way out of this refusal is for a folder gone for good. A disk listed again after one was taken shows what
     it held beside what the backups made since, and what the scan then says depends on what that was: where one folder was hidden and the
     database showed, back before any backup after the way out, that folder with no change list (its list went out with the private
-    folder), which the scan reads as a cut, as `current_version` names the version before it (or, for a first backup's lone V0, is not
+    folder), which the scan reads as a cut, as the vault database or `current_version` names the version before it (or, for a first backup's lone V0, `current_version` is not
     there), and rolls forward, or removes where it is a skeleton or that lone V0, the job going on (reasoned from the code, not run); back
     after one, two version folders of one number, every attempt refused until the older one is moved out of the job vault, keeping
     it (run in the container on the tests' stand-in pool); where it held more (other versions, the vault database), the states under "What

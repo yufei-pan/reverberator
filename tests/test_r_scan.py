@@ -1813,7 +1813,8 @@ def no_version_folder_on_a_pool(job_vault, named):
 	return (f"no version folder on a pool: the vault database of {job_vault} records {named} as committed, but no version folder shows, which a "
 		"disk out of the pool's list can hide. Nothing in the vault is removed. List every disk of the pool; if it is still refused with every "
 		f'disk listed and the versions and their change lists were removed by hand, or the disk holding them is lost for good, move {MANIFEST} in '
-		'the job vault aside, keeping it, and make an empty file in its place, which lets the job start at V0')
+		'the job vault aside, keeping it, and make an empty file in its place, which lets the job start at V0, or, where a whole change list of '
+		'that version waits in a private folder, that folder moved out too, keeping it')
 
 
 SIXTH_CASES = ('the versions hidden', 'the versions removed by hand', 'the versions removed by hand after they showed again', 'the folders removed, their change lists left')
@@ -5015,6 +5016,16 @@ def test_on_a_pool_a_whole_list_of_0_56s_prefix_whose_folder_does_not_show_is_re
 	assert f'Removing unfinished change list: {os.path.join(vault, older)}' in out and privates(r_job) == []
 
 
+def database_inner_mounts(job_vault):
+	"""The inner mount points the vault database holds (None where never recorded), read through a read-only connection of its own."""
+	conn = sqlite3.connect(f'file:{os.path.join(job_vault, MANIFEST)}?mode=ro', uri=True)
+	try:
+		row = conn.execute("SELECT value FROM meta WHERE key = 'inner_mounts'").fetchone()
+	finally:
+		conn.close()
+	return None if row is None else json.loads(row[0])
+
+
 @pytest.mark.parametrize('cut_before', ['the_links_swap', 'the_walk', 'the_previous_lists_rename', 'the_lists_placement'])
 def test_a_placement_cut_at_each_step_is_finished_by_the_next_scan(r_job, root_records, monkeypatch, cut_before):  # Review Focus 2
 	# FAILS: 0.56.1 rolls V3 forward (the database names V2): none of these steps is reached (DID NOT RAISE). The plan's Review Focus 2: a
@@ -5026,7 +5037,9 @@ def test_a_placement_cut_at_each_step_is_finished_by_the_next_scan(r_job, root_r
 	# pin: [the_links_swap] on Task 1's commit, where the cut comes before the placement's first act, so the next scan places as it always
 	# does; Task 3 (spec 1, the companion) puts the commit's record of inner mount points before it, written and committed: the job vault's
 	# file here names an inner mount the database does not (d/, no folder of the tree), so in every case the companion writes before the cut,
-	# which Task 1's code never reads (the database's set comes first), and a cut right after that commit is finished like the others
+	# which Task 1's code never reads (the database's set comes first), and a cut right after that commit is finished like the others. The
+	# database's set is read after the cut and after the next scan (database_inner_mounts()): ['d/'] at both, so the companion moved after
+	# the link's swap fails [the_links_swap] at the first read, and dropped fails every case (Astra's point 6 on Task 3's last fix, P22)
 	vault = r_job.job_vault
 	expected, path = cut_once_its_list_has_its_name(r_job)
 	rv.keep_inner_mounts_file(vault, ['d/'])
@@ -5062,9 +5075,11 @@ def test_a_placement_cut_at_each_step_is_finished_by_the_next_scan(r_job, root_r
 	assert reached
 	linked = v2 if cut_before == 'the_links_swap' else v3
 	assert os.readlink(current) == os.path.basename(linked) and list_of(r_job, 3) is None and len(privates(r_job)) == 1
+	assert database_inner_mounts(vault) == ['d/']
 	info = rv.get_vault_info(vault)
 	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2, 3], (info.tree, list(info.vault_info_dict))
 	assert os.readlink(current) == os.path.basename(v3) and len(swaps) == 1 and privates(r_job) == []
+	assert database_inner_mounts(vault) == ['d/']
 	assert list_of(r_job, 3) == walked_name(v3) and list_of(r_job, 2) == measured_name(v2, v3)
 	assert check_vault(vault, expected, set()) == []
 	put_text(r_job.monitor, 'c.txt', 'changed in 4')
