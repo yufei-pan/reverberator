@@ -316,7 +316,8 @@ def test_the_scans_repair_of_a_cut_between_two_renames_hears_it(r_job, errseq, m
 	capsys.readouterr()
 	with pytest.raises(rv.JobFailure) as failed:
 		rv.get_vault_info(r_job.job_vault)
-	assert met == [r_job.job_vault] and 'the scan of' in failed.value.reason and 'stops here' in failed.value.reason
+	# the step's one ending (Task 13's leftovers; on 907c45d it ended "; the next attempt goes on with it")
+	assert met == [r_job.job_vault] and failed.value.reason.endswith(f'so the scan of {r_job.job_vault} stops here, and the next attempt goes on, or names what is next')
 	assert len(vault_write_errors(capsys.readouterr().out)) == 1
 
 
@@ -2075,6 +2076,29 @@ def test_a_pool_branch_gone_while_a_skeleton_is_removed_fails_the_scan_that_a_ba
 	assert first_batch(r_job, info) is True
 	assert len(folders_numbered(r_job, 1)) == 1
 	rv.get_vault_info(r_job.job_vault)
+
+
+@pytest.mark.unit
+def test_a_skeleton_the_scan_cannot_remove_fails_the_scan_with_the_steps_one_ending(r_job, fake_pool, monkeypatch):
+	# FAILS: on 907c45d at the text, which ended "and a backup would make a version of its number beside it" and said nothing of the next attempt
+	# (Task 13's leftovers: every printed step of the vault scan ends "and the next attempt goes on, or names what is next"). A hand-over's
+	# skeleton beside V0, which the scan takes for a cut's and removes, on the stand-in pool as the test above has it; its rm -rf fails (a
+	# stand-in for remove_orphan() answering rm's line, asserted reached): VaultScanError with the line, the skeleton kept
+	pool_vault(r_job, fake_pool)
+	base(r_job)
+	skeleton, name = skeleton_beside_v0(r_job)
+	why = f"rm: cannot remove '{skeleton}/big.txt': Permission denied"
+	reached = []
+	def refused(job_vault, path):
+		reached.append(path)
+		return why
+	monkeypatch.setattr(rv, 'remove_orphan', refused)
+	with pytest.raises(rv.VaultScanError) as failed:
+		rv.get_vault_info(r_job.job_vault)
+	assert reached == [skeleton]
+	assert failed.value.reason == (f'cannot remove the incomplete version {skeleton} ({why}), and a backup would make a version of its number beside it: '
+		'the scan stops here, and the next attempt goes on, or names what is next')
+	assert os.path.isdir(skeleton)
 
 
 @pytest.mark.unit

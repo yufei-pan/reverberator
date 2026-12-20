@@ -3213,7 +3213,7 @@ def test_t_bs_listless_folders_name_the_private_folders_holding_a_list_of_each(r
 	# FAILS on 0c5003c at the exact text, first at refused_at_both_doors(): T-B's step moved each folder with no list out with no word of the
 	# private folder holding its whole list (Task 4's review, M2; fix round 1), so following it (the folders and the database moved out) left
 	# the list to the next scan's removal of the private folders, by their name: lost off a pool (the cut version came back with no rows), and
-	# on a pool a second refusal followed, of the folder that does not show, where T-B says the job starts at V0 (both reasoned from the code
+	# on a pool a second refusal followed, of the folder that does not show, where T-B said the job starts at V0 (both reasoned from the code
 	# by the review, not run: the run on 0c5003c fails at the text). V0 to V2 committed, V0's and
 	# V1's lists each moved into a private folder of the write's mark (WHOLE_LIST_FOLDER_PREFIX + 'v0', 'v1'), V2's folder and list removed
 	# (the database names V2, whose folder does not show; no version shows, V0 and V1 are folders with no list: the shape of the 'no_version_shows'

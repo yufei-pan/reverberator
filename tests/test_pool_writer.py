@@ -3138,8 +3138,9 @@ def job_branches(job):
 @needs_mergerfs
 def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_path, capsys):
 	# FAILS: 0.56.1 says "taken meanwhile" (<target> was taken meanwhile, right after what was there was moved aside to <aside>: ...), as
-	# Task 2 item 2's run showed in the test VM (2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two f2fs disks), and run again it leaves
-	# two folders moved aside, neither whole; 9e8215c moves one disk's part and says its long line after it. From the design check of that
+	# Task 2 item 2's run showed in the test VM (2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two disks), and with category.action set
+	# to epall after that split, run again it moved the rest aside under a second name, two folders, neither whole; 9e8215c moves one disk's
+	# part and says its long line after it; 907c45d's frame ended "put the pool right as that says". From the design check of that
 	# line, the restore asks the pool before it moves the folder, as the job vault's wait does (pool_splits_move_aside()): the action policies
 	# are the wait's reason, in the restore's frame, naming the pool and its way out; nothing moved; the way out as the line gives it (the
 	# setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there (run with epall set before the first

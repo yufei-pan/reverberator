@@ -2893,3 +2893,20 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   as "unbounded waits of <module> by in_workers" at the run's end), so the gates' VM run gives the number to bound it from.
 - **Revisit when:** the round after 0.56.2 starts (its bound sized from the gates' recorded times, about twice the slowest), or a sweep
   hangs.
+
+### restore --in-place does not ask the daemon's record of a pool's disks
+
+- **Kind:** deferred.
+- **What the operator sees:** a restore `--in-place` of anything but a regular file on a mergerfs pool asks the pool before it moves
+  it aside, as the job vault's wait asks it (README line 134), but not the daemon's record of the disks each pool mount has listed
+  (`POOL_DISKS_FILE_NAME` in the state folder, which the wait asks in the daemon). A disk taken out of the pool's list through its
+  control file while still mounted is not seen: the restore moves the listed disks' parts aside and writes the version, exit 0, and
+  that disk's part, under the old name, merges with the restored folder when the disk is listed again (reasoned from the code, not
+  run). The command's pool warning does name such a disk where the job vault is on the same pool (`vault_pool_warning()`, which
+  reads that record), but the move goes on after it.
+- **Why:** passing the command's read-only copy of the record into the look is more than plumbing: that copy gives a read-only
+  disk's reason in the command's voice, which speaks of a backup a split leaves short, wrong in a restore's refusal; a record file
+  the restoring user cannot read becomes a reason too, which would refuse every such restore by a user who cannot read the state
+  folder; and the daemon writes no record before kernel 6.8 (no unique mount ids). The state needs a disk taken out of the pool's
+  list by hand while still mounted, and any writer to the pool meets it alike (Task 13's re-review, its step back).
+- **Revisit when:** the round after 0.56.2 starts, or such a restore is met.
