@@ -153,8 +153,9 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
   compares no `st_rdev`. The number stays on the disk in `$LXDEV`; the driver cannot read it back. A monitored tree on ntfs3 meets the
   same: its device nodes read 0:0 after a remount, and are backed up so (§7's fresh read, 2026-12-19). (a) On an ntfs3 vault, or a pool
   with an ntfs3 disk at the vault's place, a character or block device node is left out with its NOT BACKED UP line (the driver cannot
-  read its device number back), by the mount table's type, as Q102 (a) leaves out a backslash name there; and on a monitored ntfs3
-  tree, a character or block device node that reads 0:0 is left out with the same line (0:0 is no device); README and a known
+  read its device number back), by the mount table's type, as Q102 (a) leaves out a backslash name there; and on the monitored side,
+  a character or block device node that reads 0:0 is left out with the same line, on any filesystem, with no look at the mount table
+  (0:0 is no device; it is what a monitored ntfs3 tree's nodes read after a remount); README and a known
   limitation say so; revisit when a kernel release reads `$LXDEV` back (recommended: the
   smallest change that ends a silent wrong result, under the user's "Accept: leave it out, warn (Recommended)" of 2026-11-09; built in
   §7's task; nodes already in older versions keep 0:0, which the entry says). (b) A known limitation only: a README line that ntfs3
