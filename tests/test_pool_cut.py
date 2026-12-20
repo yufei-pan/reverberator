@@ -40,7 +40,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
-from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
+from tests.conftest import note_wait_seconds, REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kill_own_group, KillPoints, MUTATING_EVENTS, retry, run_do_backup
 from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_until, write_rule
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
@@ -803,8 +803,9 @@ class Pool:
 	each worker. mergerfs's stderr goes to work/mergerfs.err, a new one at each start; broken() says what went wrong under the pool that no
 	oracle reads.
 	'''
-	# the seconds mergerfs has to end after its lazy unmount, and again after its kill: the stop's own bound since it was written, kept, with no
-	# measured spread behind it
+	# the seconds mergerfs has to end after its lazy unmount, and again after its kill: a hang stop around a wait that ends in seconds in a healthy
+	# run (an unmount), its 30 s not yet measured: each of its two waits is recorded (note_wait_seconds(), round 0.56.2 spec section 15 item 13),
+	# and the round after sets it from the gates' run
 	STOP_SECONDS = 30
 
 	def __init__(self, root: str, work: str, disks: int, template: str = None, options: str = MERGERFS_OPTIONS):
@@ -828,10 +829,14 @@ class Pool:
 		with open(self.errors, 'wb') as errors:
 			self.mergerfs = subprocess.Popen(['mergerfs', '-f', ':'.join(self.branches), self.vault, '-o', self.options], stdout=subprocess.DEVNULL, stderr=errors)
 		self.stopped = False
-		deadline = time.monotonic() + 30
+		# 30 s: a hang stop around a wait that ends in seconds in a healthy run (a mount's start), not yet measured: recorded under the label
+		# round 0.56.2 spec section 15 item 13 gives it, which the round after sets the bound from
+		waited = time.monotonic()
+		deadline = waited + 30
 		while not os.path.ismount(self.vault):
 			assert self.mergerfs.poll() is None and time.monotonic() < deadline, 'mergerfs did not start'
 			time.sleep(0.002)
+		note_wait_seconds(time.monotonic() - waited, 'test_pool_cut_800')
 
 	def exited(self) -> str:
 		'''The line of a mergerfs that exited: its status (-6, SIGABRT, for an assertion of its node table) and its stderr's end.'''
@@ -849,16 +854,21 @@ class Pool:
 			return
 		gone = self.mergerfs.poll() is not None
 		subprocess.run(['umount', '-l', self.vault], check=True)
+		waited = time.monotonic()
 		try:
 			self.mergerfs.wait(self.STOP_SECONDS)
 		except subprocess.TimeoutExpired:
+			note_wait_seconds(time.monotonic() - waited, 'STOP_SECONDS')
 			# the lazy unmount ends mergerfs only once nothing holds the mount, and a program stuck in a request mergerfs has taken holds it for
 			# good (a kill does not end such a program: crash_child.in_child()). mergerfs's own end closes /dev/fuse, which aborts the connection
 			# and ends every request it held, the program with it. Still reported: the raise is the stop's own
 			self.stopped = True
 			self.mergerfs.kill()
+			waited = time.monotonic()
 			self.mergerfs.wait(self.STOP_SECONDS)
+			note_wait_seconds(time.monotonic() - waited, 'STOP_SECONDS')
 			raise
+		note_wait_seconds(time.monotonic() - waited, 'STOP_SECONDS')
 		self.stopped = True
 		if gone:
 			self.exits.append(self.exited())
@@ -1070,6 +1080,65 @@ class MixedBatchManifestLost(MixedBatch):
 		return super().again(job, fault, points)
 
 
+# what the changed file holds at the retry of MixedBatchManifestLostChanged
+CHANGED_BEFORE_THE_RETRY = 'changed between the cut and the retry'
+
+
+class MixedBatchManifestLostChanged(MixedBatchManifestLost):
+	'''
+	Round 0.56.1's F2 state, which no shape of the sweep reached (round 0.56.2 spec section 15 item 3): batch 3 cut at each kill point from the
+	step that gives its change list its own name in its private folder to its commit point, every disk put back at the kill, so each disk holds
+	that list whole at its name and the vault database names the version before; then the database lost as the parent's again() loses it, and
+	a file of the monitored tree changed before the retry. The retry's scan places the list (round 0.56.1 [Q105] (a); from round 0.56.2 whatever
+	the database names, the user's answer of 2026-12-17, Q113 (a)): V3 is batch 3's as it was made, and the retry's comparison makes a newer
+	version holding the changed file. 0.56 removed such a private folder and rolled the tree forward, as the tree was at the retry: V3 held the
+	changed file. The window is found by what each step does, with no name 0.56 lacks, so the same shape runs on 0.56's code: on this branch the
+	rename of the list from its temporary name, its last step before the commit; on 0.56 the open that wrote the list at its own name, then the
+	steps up to the commit. Every worker of the sweep shares the monitored tree (off the pool, only read), so its runs go through
+	with_its_own_monitored_tree().
+	'''
+	batch = 'mixed-manifest-lost-changed'
+
+	def __init__(self, disks: int, options: dict = None):
+		super().__init__(disks, options)
+		# the view of the monitored tree again() changed, a version made from it holds
+		self.changed = None
+
+	def planned(self, trace: list) -> list:
+		named = next(number for number, step in enumerate(trace, 1) if step[0] in ('rename', 'open') and len(step) > 1
+			and os.path.dirname(step[-1]).startswith(rv.CHANGE_LIST_FOLDER_PREFIX) and rv.parse_change_list_name(os.path.basename(step[-1])) is not None)
+		committed = next(number for number, step in enumerate(trace, 1) if number > named and step[0] == 'commit')
+		# killed with named to committed - 1 steps done: the list at its name, the commit not run; each disk synced at the kill
+		return [(kill, *[kill] * self.disks) for kill in range(named, committed)]
+
+	def changed_rel(self) -> str:
+		'''The file again() changes: the first, by name, of batch 3's readable files with a plain name.'''
+		return min(rel for rel, entry in self.wanted[3].items() if entry.kind == 'f' and not rel.endswith(UNREADABLE) and rel.isascii() and rel.isprintable())
+
+	def again(self, job, fault, points=None):
+		# MixedBatch's retry, re-implemented here as the parent's runs it at once: the file's change goes between the database's loss and the retry
+		lose_the_manifest(job)
+		open(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), 'x').close()
+		put_text(job.monitor, self.changed_rel(), CHANGED_BEFORE_THE_RETRY)
+		self.changed = expected_of(snapshot_tree(job.monitor), self.wanted[3])
+		return retry(job, fault=fault, options=self.options, points=points)
+
+	def wrong(self, job) -> tuple:
+		'''
+		As MixedBatch.wrong(), with a wanted of its own: V1 to V3 as built, and each version above 3 (the retry's, and any further one of the
+		comparison's) holding the changed tree's view, the kept ones the newest KEEP. after_retries() would map those to batch 3's view, which
+		would call the version the retry makes wrong.
+		'''
+		from tests.crash_batches import KEEP, link_shape_wrong
+		job_vault = job.job_vault
+		newest = max((number for number in map(version_number, os.listdir(job_vault)) if number is not None), default=3)
+		views = {**self.wanted, **{number: self.changed for number in range(4, newest + 1)}}
+		wanted = {number: views[number] for number in range(max(1, newest - KEEP + 1), newest + 1)}
+		lines = (check_vault(job_vault, wanted, set(), folder_times=self.folder_times, free_file_meta=bool(self.options.get('only_sync_attributes')))
+			+ view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault))
+		return lines, wanted
+
+
 def run_uncut(shape: Shape, work: str, cut_fault=None) -> tuple:
 	'''(the steps of the batch with nothing cut, the bytes its images hold at the end).'''
 	job = shape.job_paths()
@@ -1184,7 +1253,9 @@ def in_workers(jobs: list) -> list:
 	such end to wait for: the worker itself exits, unless it is stalled in a FUSE call of its own (below), and what a stuck crash child it forked
 	holds is no longer anything the call reads.
 	The wait for the worker's own exit has no bound: a worker stalled in a FUSE call of its own would stall it for good, silently (not the
-	spec's case, a crash child; a bound needs a worker's run time, which nothing has measured, and is deferred).
+	spec's case, a crash child; a bound needs a worker's run time, which nothing has measured, and is deferred to the round after 0.56.2). Each
+	worker's seconds from its fork to its reap are recorded (note_wait_seconds(), 'in_workers'), which that round bounds it from: the workers are
+	reaped in order, so a worker that ended before one forked earlier counts to that one's reap, an upper bound of its own run.
 	'''
 	sys.stdout.flush()
 	sys.stderr.flush()
@@ -1192,6 +1263,7 @@ def in_workers(jobs: list) -> list:
 		children = []
 		for number, job in enumerate(jobs):
 			path = os.path.join(folder, str(number))
+			forked = time.monotonic()
 			pid = os.fork()
 			if pid == 0:
 				# every path of the forked worker ends in os._exit(): one that returned would run on as a second pytest session. Status 1 unless the
@@ -1210,10 +1282,11 @@ def in_workers(jobs: list) -> list:
 							f.write(traceback.format_exc().encode(errors='backslashreplace'))
 				finally:
 					os._exit(status)
-			children.append((pid, path))
+			children.append((pid, path, forked))
 		failures = []
-		for pid, path in children:
+		for pid, path, forked in children:
 			_, status = os.waitpid(pid, 0)
+			note_wait_seconds(time.monotonic() - forked, 'in_workers')
 			try:
 				with open(path, 'rb') as f:
 					failure = f.read().decode(errors='replace')
@@ -1363,6 +1436,51 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 	# the window's run is cut between the change list's rename and the commit point, whichever database the retry meets, so a gate in which the
 	# window is never reached (the kill beyond it, or the trace's shape changed) fails here instead of passing every run it did make
 	assert placed > 0, f'{shape.name}, database {shape.database}: no retry of its {len(runs)} runs logged a placement, though the window run is cut before the commit'
+
+
+def with_its_own_monitored_tree(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, retry_fault=None) -> list:
+	'''
+	one_run() over the worker's own copy of the monitored tree (cp -a of it as the template left it, owners, modes, times and extended attributes
+	with it), bind-mounted at the job's monitored folder in the worker's mount namespace (private_mounts()) and taken off at the run's end: every
+	worker shares that tree, which the sweep's other shapes only read, and a shape that changes it before its retry would change it under the
+	other workers' runs.
+	'''
+	monitor = shape.job_paths().monitor
+	copy = os.path.join(work, 'monitored')
+	os.makedirs(work, exist_ok=True)
+	shutil.rmtree(copy, ignore_errors=True)
+	subprocess.run(['cp', '-a', monitor, copy], check=True)
+	subprocess.run(['mount', '--bind', copy, monitor], check=True)
+	try:
+		return one_run(shape, work, kill, cuts, cut_fault, retry_fault)
+	finally:
+		subprocess.run(['umount', monitor], check=True)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_commit_cut_once_its_list_has_its_name_over_a_lost_database_and_a_changed_tree_keeps_the_batch_as_made():
+	# FAILS: on 0.56 (bd36835's code), which removes a private folder whose list no database names and rolls the cut tree forward from the tree
+	# as it is at the retry: V3 holds the changed file where it must hold batch 3's (the runs' wrong lines). Passes on 0.56.1 and on this branch,
+	# whose retry's scan places the list (each run logs the placement). Round 0.56.2 spec section 15 item 3: round 0.56.1's F2 state, which no
+	# shape of the sweep reached (MixedBatchManifestLostChanged: batch 3 cut at each kill point from its change list's own name to its commit
+	# point, every disk put back at the kill, the vault database then lost, a monitored file changed before the retry): 0 wrong. Every run of
+	# the window, which on this branch is one; on 0.56 the window is the list's write at its own name and the steps after it, up to the commit.
+	# Not run in the build: its run on 0.56 is on a scratch copy of bd36835 in the test VM, and on the branch the VM gate's
+	refuse_under_xdist()
+	shape = MixedBatchManifestLostChanged(2)
+	os.makedirs(shape.base, exist_ok=True)
+	shape.build_template(None)
+	trace, held = steps_of(shape)
+	runs = shape.planned(trace)
+	assert runs, 'no step of the batch lies between its change list taking its own name and its commit point'
+	with open(os.path.join(shape.base, f'{shape.name}.jsonl'), 'w') as f:
+		f.write(json.dumps({'shape': shape.name, 'seed': SEED, 'steps': len(trace), 'running': len(runs)}) + '\n')
+	wrong = run_all(shape, runs, held, runner=with_its_own_monitored_tree)
+	assert not wrong, f'{len(wrong)} of {len(runs)} runs wrong: {wrong[:3]}'
+	with open(os.path.join(shape.base, f'{shape.name}.jsonl')) as f:
+		placed = sum(1 for line in f if json.loads(line).get('placed'))
+	assert placed == len(runs), f'{shape.name}: the retry placed the list in {placed} of {len(runs)} runs'
 
 
 # --- the controls: the test must see what it claims to ---
@@ -2040,14 +2158,21 @@ def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_rev
 				a, b = rv.read_pool_branches(inner)
 				write_rule(job)
 				proc = run_reverberator(job.rule_path)
+				# 30 s here and for the record below: a hang stop around a wait that ends in seconds in a healthy run (a first commit; a record
+				# the daemon's thread writes), not yet measured: each recorded under the label round 0.56.2 spec section 15 item 13 gives it,
+				# which the round after sets the bound from
+				waited = time.monotonic()
 				wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
+				note_wait_seconds(time.monotonic() - waited, 'test_pool_cut_2033')
 				v0 = committed_versions(job)[0]
 				assert os.path.isfile(os.path.join(v0, 'inner', 'x.txt')) and os.path.isfile(os.path.join(v0, 'inner', 'a.txt'))
 				# the record the restarted daemon reads, written by the daemon's own thread once a batch's wait looked at the inner pool
-				deadline = time.monotonic() + 30
+				waited = time.monotonic()
+				deadline = waited + 30
 				recorded = sorted([os.path.realpath(a), os.path.realpath(b)])
 				while daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') != recorded and time.monotonic() < deadline:
 					time.sleep(0.5)
+				note_wait_seconds(time.monotonic() - waited, 'test_pool_cut_2037')
 				if getattr(rv, 'batch_inner_pools', None) is not None:
 					# silent for the 0.55.9 run, which records no inner pool; on the branch a record that never lists both disks would fail
 					# later as 'backed up with b out ... x.txt recorded deleted', the wrong reason (final review, t19-3)

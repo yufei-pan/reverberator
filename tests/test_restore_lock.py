@@ -161,8 +161,11 @@ def test_pruning_resumes_after_the_holding_process_is_killed(job, tmp_path):
 	env = dict(os.environ, REVERB_STATE_DIR=str(tmp_path / 'state'), PYTHONPATH=os.path.dirname(rv.__file__))
 	proc = subprocess.Popen([sys.executable, '-c', code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
 	try:
-		# a child that never gets there must fail the test, not hang it
-		assert select.select([proc.stdout], [], [], 10)[0], 'the holding process never took the lock'
+		# a child that never gets there must fail the test, not hang it. poll(), not select(), as tests/crash_child.py waits: select() raises
+		# ValueError for a descriptor of 1024 or more, which a process holding many files open reaches (round 0.56.2 spec section 15 item 9)
+		waiting = select.poll()
+		waiting.register(proc.stdout, select.POLLIN)
+		assert waiting.poll(10 * 1000), 'the holding process never took the lock'
 		assert proc.stdout.readline().strip() == b'held'
 		run_backup(job, _change(job, 3), keep_n_versions=3)
 		assert _numbers(job) == [0, 1, 2, 3]

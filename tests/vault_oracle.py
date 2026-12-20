@@ -223,6 +223,11 @@ def mounted_branches(branches: list, table: list) -> list:
 	'''
 	The branches, in their order, whose real path is a mount point of table (mounts()' form): a branch that is not one is a bare folder
 	of the disk above, where a batch's hidden writes can sit, and the daemon's restore does not read it (version_root_record()).
+	The daemon judges alike wherever every mounted branch has a statx mount id (kernel 6.8 or newer): it takes a disk of the pool's list for
+	mounted where statx gives its real path a unique mount id and the mount root flag (pool_state()'s ids, mount_id_at(), statx_mount()),
+	which a path has where the mount table lists a mount that is not hidden under a later one; before 6.8 it reads mountinfo's ids at that
+	path, as this does. The two part where the daemon passes over a mounted disk of its own accord: one whose statx fails, or an f2fs disk
+	whose checkpoint reports an error (reasoned, not run).
 
 	Examples:
 		>>> mounted_branches(['/', '/not/a/mount', '/proc'], [('/', 'ext4'), ('/proc', 'proc')])

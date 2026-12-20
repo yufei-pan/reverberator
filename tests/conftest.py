@@ -25,7 +25,8 @@ REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
 # slowest of each module and kind at the session's end and removes the file. By module and kind, as the figures are read differently:
 # the pool-cut module (run alone, its own session) gives the bound; every kill_run and retry line of the other modules (one -n session) is
 # checked against it; and a direct caller's line (history-recheck's Lockstep, whose child pauses at every vault change; pool-writer's) is
-# kept apart from its module's kill_run and retry lines, which it would otherwise hide (the reviews of Task 16)
+# kept apart from its module's kill_run and retry lines, which it would otherwise hide (the reviews of Task 16). From round 0.56.2 the file also
+# holds the harness's waits under their 30-s bounds, a kind of their own (note_wait_seconds())
 CHILD_SECONDS = 'REVERB_CHILD_SECONDS'
 # the file, in the process that named it
 OWN_CHILD_SECONDS = None
@@ -39,6 +40,18 @@ def note_child_seconds(seconds:float, kind:str) -> None:
 		module = os.environ.get('PYTEST_CURRENT_TEST', '?').split('::')[0]
 		with open(path, 'a', encoding='utf-8') as f:
 			f.write(f'{seconds:.3f} {kind} {module}\n')
+
+
+def note_wait_seconds(seconds:float, bound:str) -> None:
+	'''
+	One wait's seconds, the label of the bound it waits under and its test module, a line of a second kind in the session's file (CHILD_SECONDS),
+	`<seconds> wait:<bound> <module>`; nothing where no session named one. Round 0.56.2 spec section 15 items 12 and 13: the nine 30-s bounds of
+	the harness (a hang stop around a wait that ends in seconds in a healthy run, its 30 s not yet measured), each called after its wait with its
+	label (the constant's own name where the bound is one, KILLED_GONE_SECONDS and STOP_SECONDS; else <module>_<line>, the line spec section 15
+	gives it), and in_workers()'s wait for its workers, which has no bound ('in_workers'). The gates' whole-suite run prints the slowest of each
+	(pytest_terminal_summary()), and the round after sets each bound from them.
+	'''
+	note_child_seconds(seconds, f'wait:{bound}')
 
 # the layers of the full-test-suite spec (docs/superpowers/specs/2026-08-12-full-test-suite-design.md), by what a test does:
 # unit in-process (it may spawn a helper such as cp, or a child that only runs library code; it may need root only for a
@@ -274,8 +287,8 @@ def pytest_configure(config):
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
-	# the slowest crash child of each test module and kind of the session, one line each, which round 0.56.1's Task 19 reads (CHILD_SECONDS); no
-	# line where none ran
+	# the slowest crash child of each test module and kind of the session, one line each, which round 0.56.1's Task 19 reads (CHILD_SECONDS); and
+	# the slowest wait of each module and bound (note_wait_seconds()), which round 0.56.2's gates read. No line where none ran
 	if OWN_CHILD_SECONDS is None:
 		return
 	runs = {}
@@ -284,7 +297,14 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
 			seconds, kind, module = line.rstrip('\n').split(' ', 2)
 			runs.setdefault((module, kind), []).append(float(seconds))
 	for (module, kind), seconds in sorted(runs.items()):
-		terminalreporter.write_line(f'crash children of {module} by {kind}: {len(seconds)}, the slowest {max(seconds):.3f} s from its fork to the end of its pipe (in_child())')
+		bound = kind.removeprefix('wait:')
+		if bound == kind:
+			terminalreporter.write_line(f'crash children of {module} by {kind}: {len(seconds)}, the slowest {max(seconds):.3f} s from its fork to the end of its pipe (in_child())')
+		elif bound == 'in_workers':
+			terminalreporter.write_line(f'unbounded waits of {module} by in_workers: {len(seconds)}, the slowest {max(seconds):.3f} s')
+		else:
+			# each bound noted is one of the nine of round 0.56.2 spec section 15 item 13, all of 30 s
+			terminalreporter.write_line(f'bounded waits of {module} by {bound}: {len(seconds)}, the slowest {max(seconds):.3f} s (a bound of 30 s)')
 
 
 def pytest_unconfigure(config):

@@ -20,7 +20,7 @@ import traceback
 from collections import Counter, namedtuple, OrderedDict
 
 import reverberator as rv
-from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS, note_child_seconds, stop_fs_signature_monitor
+from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS, note_child_seconds, note_wait_seconds, stop_fs_signature_monitor
 from tests.crash_batches import OPTIONS, UNREADABLE, batch3_of
 
 # killed: SIGKILL ended it. committed: do_backup's answer, None when it did not return. steps: the calls counted, None when
@@ -42,20 +42,30 @@ WRITING_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 # (0.284 s) and tests/test_tree_writer.py (0.013 s), recorded in that session, are under it too. tests/test_history_recheck.py's Lockstep
 # passes none: its child waits at every vault change for its reader, which bounds each wait itself (STEP_SECONDS there)
 CHILD_ANSWER_SECONDS = 3.408
-# the seconds a crash child that ended, or that the deadline killed, has to be reaped, and then its process group to be gone: the group wait's own
-# bound since this module was written, kept, with no measured spread behind it, the kill and the group's end taking about 10 ms in the unit test
-# of the deadline. What outlasts it is a child waiting in the kernel for a FUSE request its filesystem has taken, which a kill does not end (round
-# 0.56.1 review of Task 20, from the kernel's request_wait_answer(), not run), or a member of the group doing so
+# the seconds a crash child that ended, or that the deadline killed, has to be reaped, and then its process group to be gone: a hang stop around
+# a wait that ends in seconds in a healthy run (a reap; the kill and the group's end take about 10 ms in the unit test of the deadline), its 30 s
+# not yet measured: each of its two waits is recorded (note_wait_seconds(), round 0.56.2 spec section 15 item 13), and the round after sets it
+# from the gates' whole-suite run. What outlasts it is a child waiting in the kernel for a FUSE request its filesystem has taken, which a kill
+# does not end (round 0.56.1 review of Task 20, from the kernel's request_wait_answer(), not run), or a member of the group doing so
 KILLED_GONE_SECONDS = 30
+# the write end of a crash child's answer, set in the child right after its fork (in_child()), None in the runner: kill_own_group() writes
+# KILL_POINT_BYTE to it before its killpg, so the parent counts a SIGKILL as a kill point only where the answer is exactly that byte, and names
+# any other SIGKILL as one from outside (round 0.56.2 spec section 15 item 11). A kill from outside that lands between the byte and the killpg
+# reads as the kill point, which it all but is: the child dies at the same place (reasoned)
+ANSWER_FD = None
+KILL_POINT_BYTE = b'k'
 
 
 def kill_own_group() -> None:
 	'''
 	SIGKILL to the process group of this forked child, as a power cut or a kill ends the batch (kill_run() made the child its group's leader with
 	os.setpgid(0, 0)). Run in the test runner's own process, killpg(0) would kill the runner's whole group and its shell (a sweep of the tests that could
-	reach it, 2026-12-13), so the child's being its group's leader is asserted first, at each place a fault kills.
+	reach it, 2026-12-13), so the child's being its group's leader is asserted first, at each place a fault kills. The child's answer gets
+	KILL_POINT_BYTE first, which tells the parent the SIGKILL is this one (ANSWER_FD).
 	'''
 	assert os.getpgrp() == os.getpid(), 'killpg(0) outside the forked child that is its own process group'
+	if ANSWER_FD is not None:
+		os.write(ANSWER_FD, KILL_POINT_BYTE)
 	os.killpg(0, signal.SIGKILL)
 
 
@@ -200,6 +210,8 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	request its filesystem has taken is not ended by SIGKILL (the kernel waits such a request out: from its source, not run), and a blocking
 	waitpid() would stall for good, silently, as the read did. What ends such a child is the filesystem's own end, which closes /dev/fuse
 	(test_pool_cut.py's Pool.stop() kills its mergerfs); a caller that owns one does that after the failure.
+	A child ended by SIGKILL is killed at its kill point (Outcome.killed) only where its answer is KILL_POINT_BYTE, which kill_own_group() writes
+	before its killpg; any other SIGKILL fails the call, naming a kill from outside (round 0.56.2 spec section 15 item 11).
 	'''
 	# a real syncfs would flush the live filesystem under /tmp: only isolated_runtime()'s fixture makes a fork safe
 	assert rv.sync_vault_filesystems is not REAL_SYNC_VAULT_FILESYSTEMS, 'a kill run outside isolated_runtime()'
@@ -216,6 +228,8 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 		# except clause, or by the write) would run on as a second pytest session. A child with no answer written reads as "ended with no result"
 		try:
 			try:
+				global ANSWER_FD
+				ANSWER_FD = writer
 				os.close(reader)
 				os.setpgid(0, 0)
 				points = points or KillPoints(job.job_vault, kill_at, before_kill, flush_at)
@@ -236,6 +250,13 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			os.write(writer, json.dumps(result).encode())
 		finally:
 			os._exit(0)
+	# the child's group made here too, so the deadline's killpg below finds it whenever the child's own setpgid() comes (a child stalled before
+	# it would leave no group of its number, the killpg raising ProcessLookupError with the child running on: round 0.56.2 spec section 15 item
+	# 10). ESRCH: the child is gone already, and its end is read below. EACCES (a child that ran execve) cannot arise: the child never execs
+	try:
+		os.setpgid(pid, pid)
+	except ProcessLookupError:
+		pass
 	os.close(writer)
 	named = f'the crash child {pid} ({kind}, {getattr(work, "__qualname__", work)})'
 	# ended: the pipe's end came (the child and every process that held its write end are gone) within the deadline
@@ -278,7 +299,9 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	try:
 		waiting = select.poll()
 		waiting.register(exited, select.POLLIN)
+		waited = time.monotonic()
 		gone = bool(waiting.poll(KILLED_GONE_SECONDS * 1000))
+		note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS')
 	finally:
 		os.close(exited)
 	if not gone:
@@ -287,7 +310,8 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			'so the filesystem has to end first')
 	_, status = os.waitpid(pid, 0)
 	# until the group is gone: its cp or rm could still be writing into the vault
-	gone_by = time.monotonic() + KILLED_GONE_SECONDS
+	waited = time.monotonic()
+	gone_by = waited + KILLED_GONE_SECONDS
 	while True:
 		try:
 			os.killpg(pid, 0)
@@ -297,10 +321,17 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			break
 		assert time.monotonic() < gone_by, f'{named} {ending}, and a member of its process group is still there {KILLED_GONE_SECONDS} s later'
 		time.sleep(0.001)
+	note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS')
 	# before the branch below, which would take the deadline's SIGKILL for a kill point reached, and a sweep would pass with its child stuck
 	if not ended:
 		raise AssertionError(f'{named} {verdict}: killed with its process group')
 	if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL:
+		# a kill point's, by its byte alone (kill_own_group()): a SIGKILL from outside (the kernel's OOM killer, a memory cap, a person) before any
+		# kill point is no cut the run planned, and the child that wrote its whole answer and was killed before its exit is no kill point either.
+		# A child killed after the byte writes no answer of its own, so json.loads() below is reached only by a child that was not killed
+		if written != KILL_POINT_BYTE:
+			raise AssertionError(f'{named} was killed by a SIGKILL from outside it, at no kill point (kill_own_group() writes {KILL_POINT_BYTE!r} '
+				f'before its own): its answer read {written[:200]!r}')
 		return Outcome(True, None, None, {}, None)
 	if not written:
 		return Outcome(False, None, None, {}, f'the crash child ended with no result, status {status:#x}')

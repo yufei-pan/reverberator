@@ -82,8 +82,11 @@ class Lockstep:
 		self.outcome = in_child(self.job, None, work, self.stop_at_each_change)
 
 	def wait(self):
-		ready, _, _ = select.select([self.stop_read], [], [], STEP_SECONDS)
-		assert ready, 'the batch made no step'
+		# poll(), not select(), as tests/crash_child.py waits: select() raises ValueError for a descriptor of 1024 or more, which a process holding
+		# many files open reaches (round 0.56.2 spec section 15 item 9)
+		waiting = select.poll()
+		waiting.register(self.stop_read, select.POLLIN)
+		assert waiting.poll(STEP_SECONDS * 1000), 'the batch made no step'
 		if os.read(self.stop_read, 1) == b'e':
 			self.finished = True
 

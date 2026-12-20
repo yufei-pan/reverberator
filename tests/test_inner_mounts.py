@@ -2175,9 +2175,95 @@ def test_a_relists_walk_that_could_not_start_logs_and_holds_the_folder_unless_it
 		shutil.rmtree(inner)
 		assert rv.quiet_look(inner, listings={}) == 'gone'
 	elif case in ('the race, EIO', 'the race, EACCES'):
-		# still held at the next take while the error lasts: its look answers 'failing' (EIO) or 'refused' (EACCES) without asking the parent, and
-		# retry_unwatched() passes such a top and keeps it unwatched
+		# the look a take makes answers 'failing' (EIO) or 'refused' (EACCES) while the error lasts, without asking the parent. That a take passes
+		# such a top and keeps it unwatched, and walks it at the take its look reads a folder, is the real watcher's test below
+		# (test_a_relists_folder_held_while_its_look_fails_is_walked_at_the_take_its_look_reads; round 0.56.2 spec section 15 item 7)
 		assert rv.quiet_look(inner, listings={}) == ('failing' if case == 'the race, EIO' else 'refused')
+
+
+@pytest.mark.inotify
+@pytest.mark.parametrize('error', ['EIO', 'EACCES'])
+def test_a_relists_folder_held_while_its_look_fails_is_walked_at_the_take_its_look_reads(tmp_path, fake_pool, monkeypatch, error):
+	# pin (this change's parent passes it: round 0.56.2 spec section 15 item 7, the test the comment above deferred, the code as it was; a stand-in
+	# look answering 'gone' at the first take fails it, run once at the build). A real watcher thread (watchFolder(), as tests/
+	# test_moves_into_new_folders.py drives one) on the monitored folder <m>, a fake pool at <m>/inner over disks a and b, b out of its list at the
+	# start, so inner/only_b, b's folder, is not in the pool's listing then (a stand-in listing leaves it out, as mergerfs does) and gets no watch.
+	# b listed again and a monitor pass: the relist's walk of inner starts with its own watch, which a stand-in fails with EIO or EACCES (an errno
+	# other than ENOENT or ENOTDIR): its 'Failed to add watch' line at error level, inner left in unwatched with what it holds, the scan of inner
+	# queued all the same. At the first take a stand-in of quiet_look() answers 'failing' (EIO) or 'refused' (EACCES): retry_unwatched() passes
+	# inner and keeps it, as the second take's look of it shows. At the second take its look reads a folder: the take walks it, inner/only_b gets
+	# its watch, the scan of inner is queued after it, and a file made in inner/only_b afterwards is queued
+	monitor, inner = _an_inner_pool(tmp_path, fake_pool)
+	only_b = os.path.join(inner, 'only_b')
+	os.mkdir(only_b)
+	fake_pool.leave(inner, 'b')
+	code = getattr(errno, error)
+	# b_out: the pool's listing of inner leaves only_b out; refuse: the watch of inner fails with code; relisted: the relist's walk is over, so a
+	# look at inner is a take's
+	state = {'b_out': True, 'refuse': False, 'relisted': False}
+	refused, looks = [], []
+	real_scandir, real_add_watch, real_look = os.scandir, rv.inotify_simple.INotify.add_watch, rv.quiet_look
+	def scandir(name='.'):
+		listing = real_scandir(name)
+		if state['b_out']:
+			path = os.readlink(f'/proc/self/fd/{name}') if isinstance(name, int) else os.path.abspath(os.fsdecode(name))
+			if path.rstrip('/') == inner:
+				return _ListingWithout(listing, 'only_b')
+		return listing
+	def add_watch(inotify, path, mask):
+		if state['refuse'] and os.fsdecode(path).rstrip('/') == inner:
+			refused.append(path)
+			raise OSError(code, os.strerror(code), path)
+		return real_add_watch(inotify, path, mask)
+	def quiet_look(path, follow=False, listings=None):
+		answer = real_look(path, follow, listings)
+		if state['relisted'] and os.fspath(path).rstrip('/') == inner:
+			if not looks:
+				answer = 'failing' if error == 'EIO' else 'refused'
+			looks.append(answer)
+		return answer
+	lines = []
+	monkeypatch.setattr(os, 'scandir', scandir)
+	monkeypatch.setattr(rv.inotify_simple.INotify, 'add_watch', add_watch)
+	monkeypatch.setattr(rv, 'quiet_look', quiet_look)
+	monkeypatch.setattr(rv, 'watcherTeeLogToTl', lambda path, message, **kwargs: lines.append((message, 'error' if kwargs.get('error') else 'info')))
+	queue, lock, watching = rv.ChangeEventQueue(monitor), threading.Lock(), threading.Event()
+	events = lambda: [(event.event, event.path) for event in _events(queue, lock)]
+	thread = threading.Thread(target=rv.watchFolder, kwargs=dict(monitor_path=monitor, to_process=queue, to_process_lock=lock,
+		to_process_flag=threading.Event(), irm=rv.inotify_resource_manager(), min_snapshot_delay_seconds=0.05, max_shapshot_delay_seconds=60,
+		watching=watching), daemon=True)
+	thread.start()
+	try:
+		assert watching.wait(10), 'the watcher did not start'
+		state['refuse'] = True
+		fake_pool.come_back(inner, 'b')
+		state['b_out'] = False
+		rv.FS_SIGNATURE_MONITOR.wake()
+		wait_until(lambda: ('scan', inner) in events(), message='the relist queued no scan of inner')
+		state['refuse'] = False
+		state['relisted'] = True
+		assert refused == [inner], refused
+		assert [line for line in lines if line[1] == 'error'] == [(f'Failed to add watch for {inner}: {OSError(code, os.strerror(code), inner)}', 'error')], lines
+		# the first take: its look fails, and inner is kept
+		with lock:
+			queue.take()
+		wait_until(lambda: len(looks) == 1, message='the first take did not look at inner')
+		assert looks == ['failing' if error == 'EIO' else 'refused'] and ('scan', inner) not in events(), (looks, events())
+		# the second take: inner still unwatched, its look reads a folder, and the take walks it
+		with lock:
+			queue.take()
+		wait_until(lambda: len(looks) == 2, message='the second take did not look at inner: it was not kept unwatched')
+		wait_until(lambda: ('scan', inner) in events(), message='the second take queued no scan of inner')
+		assert looks[1] == 'folder', looks
+		made = os.path.join(only_b, 'new.txt')
+		with open(made, 'w') as f:
+			f.write('made once the take walked inner')
+		wait_until(lambda: any(path == made for _, path in events()), message='no event of the file made in inner/only_b: its folder has no watch')
+		assert [line for line in lines if line[1] == 'error'] == [(f'Failed to add watch for {inner}: {OSError(code, os.strerror(code), inner)}', 'error')], lines
+	finally:
+		rv.GREEN_LIGHT.clear()
+		thread.join(timeout=5)
+		rv.GREEN_LIGHT.set()
 
 
 # ---- round 0.56, spec §13 (Task 8): a mergerfs pool mounted inside the monitored tree joins the batch's waits and guard (Q72 (a), the user's

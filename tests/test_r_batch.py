@@ -1101,6 +1101,66 @@ def test_a_child_that_never_answers_is_killed_and_named_within_its_deadline(r_jo
 		os.killpg(child, 0)
 
 
+def test_a_child_whose_own_setpgid_stalls_past_the_deadline_is_killed(r_job, tmp_path, monkeypatch):
+	# FAILS: on 0.56.1 the parent makes no process group for the child: the child's own os.setpgid(0, 0), stalled past the deadline, has not run,
+	# so no group of its number is there, and the deadline's killpg raises ProcessLookupError with the child running on.
+	# Round 0.56.2 spec section 15 item 10. os.setpgid is stood in for before the fork, which the child inherits: a call of the child's form
+	# (0, 0) writes the child's pid to a file and sleeps 2 s first, the parent's (pid, pid) passes through. With a deadline of 0.2 s the kill
+	# ends the child before its own call: no ProcessLookupError, the call names the child, and no child is left
+	started = str(tmp_path / 'started')
+	real_setpgid = os.setpgid
+	parents = []
+	def setpgid(pid, pgrp):
+		if (pid, pgrp) == (0, 0):
+			with open(started, 'w') as f:
+				f.write(str(os.getpid()))
+			# 2 s: ten times the deadline, so a call that waited for the child is told from one that did not
+			time.sleep(2)
+		else:
+			parents.append((pid, pgrp))
+		return real_setpgid(pid, pgrp)
+	begun = time.monotonic()
+	with monkeypatch.context() as patch:
+		patch.setattr(os, 'setpgid', setpgid)
+		with pytest.raises(AssertionError) as failed:
+			in_child(r_job, None, lambda: True, deadline=0.2)
+	took = time.monotonic() - begun
+	# both stand-ins were reached: the child's call stalled (its file, written before its sleep), and the parent made the group itself
+	child = None
+	with contextlib.suppress(FileNotFoundError, ValueError):
+		with open(started) as f:
+			child = int(f.read())
+	assert child is not None, f'the child never reached its own setpgid(): {failed.value}'
+	assert parents == [(child, child)], parents
+	assert f'the crash child {child} (direct, ' in str(failed.value) and 'gave no answer within 0.2 s' in str(failed.value), failed.value
+	# the kill, not the child's 2 s: the deadline and the reap take well under it
+	assert took < 2, took
+	# the child and its group are gone, and the child was reaped
+	with pytest.raises(ProcessLookupError):
+		os.killpg(child, 0)
+	with pytest.raises(ChildProcessError):
+		os.waitpid(child, os.WNOHANG)
+
+
+def test_a_child_killed_from_outside_before_any_kill_point_is_named_so(r_job, tmp_path):
+	# FAILS: on 0.56.1 in_child() counts every SIGKILL as a kill point reached: a child killed from outside before any kill point (the kernel's
+	# OOM killer, a memory cap, a person) returns Outcome(killed=True), and a sweep takes it for a cut it planned (DID NOT RAISE).
+	# Round 0.56.2 spec section 15 item 11: the child's fault sends SIGKILL to its own pid before any kill point, a file written first shows it
+	# was reached; the call fails naming a kill from outside
+	killing = str(tmp_path / 'killing')
+	def fault(module):
+		with open(killing, 'w') as f:
+			f.write(str(os.getpid()))
+		os.kill(os.getpid(), signal.SIGKILL)
+	with pytest.raises(AssertionError) as failed:
+		in_child(r_job, None, lambda: True, fault, deadline=10)
+	with open(killing) as f:
+		child = int(f.read())
+	assert f'the crash child {child} (direct, ' in str(failed.value) and 'was killed by a SIGKILL from outside it, at no kill point' in str(failed.value), failed.value
+	with pytest.raises(ChildProcessError):
+		os.waitpid(child, os.WNOHANG)
+
+
 def test_a_child_that_answered_and_cannot_finish_exiting_is_killed_and_named_within_its_deadline(r_job, tmp_path):
 	# FAILS: on 9cc0c01 the deadline bounds the child's first byte, and the read that follows waits for the pipe's end, which the process below
 	# holds for 6 s: the call returns its outcome at 6 s and raises nothing (DID NOT RAISE).
