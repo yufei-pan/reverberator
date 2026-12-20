@@ -790,11 +790,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   before the cut tree; the placement clause: Q105 (a), chief's decision, 2026-12-15): chief's decision, 2026-12-15 (spec Call 13),
   reversed by "show me the three corrected limitation entries before they merge". The pool clause (from round 0.56.1 as off a pool), the link read on each disk: chief's decision, 2026-12-15 (Q106 (a);
   its condition, VM test 1, held in the test VM on 2026-12-16), reversed by "do not read current_version on a pool".
-  The partial list of a release before 0.56.1 where `current_version` names its folder: chief's decision, 2026-12-16 (Q108 (a)),
-  reversed by "name an older release's private list in T-C only with a warning that it may be partial"; widened to 0.56 or an
+  The partial list of a release before 0.56.1 where `current_version` names its folder: chief's decision, 2026-12-16 (Q108 (a));
+  undo words: "name an older release's private list in T-C only with a warning that it may be partial"; widened to 0.56 or an
   older release (0.55.9 by its code), to a vault database replaced by an older copy as well as a lost one, and to the version
   before's list left under the name its own commit measured (so a size limit counts it at its size, as the newest, until it is
-  pruned): chief's decision, 2026-12-17 (Q108 (a)), reversed by "name an older release's private list in T-C only with a warning
+  pruned): chief's decision, 2026-12-17 (Q108 (a)); undo words: "name an older release's private list in T-C only with a warning
   that it may be partial".
   The placement whatever the vault database names: the user's answer, 2026-12-17 (Q113 (a), "Finish, never undo (Recommended)").
 
@@ -1992,28 +1992,28 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     together with the database, and reading the vault without the database, which records what was committed, makes a second
     database on a listed disk; 0.56 then took that version's folder for a cut batch's tree and rolled it forward over what it
     committed, run: a file deleted since lost, one changed again since read wrong, and two lists for that version once the disk
-    is listed again; from round 0.56.1 the scan refuses that folder, removing nothing (its steps before may have finished a cut rename or renamed a pending previous list), with `<version> in <job vault> has no
+    is listed again; from round 0.56.1 the scan refuses that folder, removing nothing (its steps before may have finished a cut rename, renamed a pending previous list, or placed a list, which removes that list's own emptied private folder), with `<version> in <job vault> has no
     change list, and neither the vault database nor current_version says it is a backup cut off ...` and a step that keeps it, the
     empty file's way out leading there too, as `current_version`, read on each listed disk, names that folder, which its commit
     made it name, or shows on none: read from the code, run in the container on the tests' fake pool). Where the database shows
     on a listed disk and records a version, but no version folder shows (the disk out holds every version folder and list), the
     scan refuses the vault too, with `no version folder on a pool: the vault database of <job vault> records <version> as
     committed, but no version folder shows, which a disk out of the pool's list can hide`, nothing removed (the staging repair before it may have finished a cut rename) and the version not forgotten:
-    once every disk is listed the job goes on over the vault as it was, and with every disk there and the versions really
-    removed by hand, or their disk lost for good (their change lists too: a list left showing with its folder removed is refused by the scan's listing, `<list> in <job vault>
-    names no folder there, and is not below the oldest committed version`, with its way out on a pool, below, before the `no version folder on a pool` line) the way out is the database moved
+    once every disk is listed the job goes on over the vault as it was, and with every disk listed and the versions and their change
+    lists removed by hand (a list left showing with its folder removed is refused by the scan's listing, `<list> in <job vault>
+    names no folder there, and is not below the oldest committed version`, with its way out on a pool, below, before the `no version folder on a pool` line), or the disk holding them lost for good (a disk reaches this only once it is out of the pool's list: while it is listed and missing, the job waits for it, as for any missing disk), the way out is the database moved
     aside, keeping it, and an empty file in its place, which starts the job at V0, after a restart of reverberator where it has
     listed the versions since (then `... shows no committed version, though this daemon found versions in it: not starting it again`
     until it restarts; run in the container on the tests' fake pool). Where every version folder and the database are on the disk
     out while a change list shows on a listed disk (at the top of the job vault or, from round 0.56.2, a whole one in a private
     `.reverberator-change-list-w-*` folder, which the line then names: `holds change lists (one in the private folder <folder>) but no
-    version folder ...`), every attempt is refused from round 0.56 before anything is opened, staging shown
+    version folder ...`), every attempt is refused before anything is opened (from round 0.56; with the private folder, from round 0.56.2), staging shown
     or not, with `change lists with no version folder on a pool: <job vault> is on a mergerfs pool and holds change lists but no
     version folder and no vault database, which a disk out of the pool's list can hide`, nothing written and no second database (its
     own opening, as a status card cuts a reason at 40 characters and the sixth text's `no version folder on a pool:` would read
     alike there; round 0.56 first refused it only at the scan, after the open had made an empty database); the line's way out, if it is
-    still refused once every disk is listed, is to move the change lists, and a file at the database's path that is no database
-    (the open would remove it), out of the job vault, keeping them, which starts the job at V0, with a restart of reverberator too where it has
+    still refused once every disk is listed, is to move a file at the database's path that is no database first (with the lists out, the
+    next attempt's open would remove it), then the change lists, out of the job vault, keeping them, which starts the job at V0, with a restart of reverberator too where it has
     made or listed versions in this vault since it started (run in the container on the
     tests' fake pool: refused twice at both doors, staging hidden and shown; the disk listed again, the job backs up on the vault as it
     was, one database; the versions gone for good, the lists moved out, a new V0).
@@ -2067,10 +2067,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     boots (the Why below). Chief's decision, 2026-12-15 (Q90 (1) and Q107 (a)).
   - What stays from round 0.56.2, Q114's clause: from round 0.56.2 a backup cut between its change list's rename to its name and its
     commit point, or whose database write failed at the commit, is kept as it was made, on any vault (the next scan places its list, whatever the vault database names,
-    but for the two cases that a refusal holds before any scan: a first backup's lone V0 over a database removed outright, and, on a pool,
-    a lost database with an older version's list showing, until the empty file is made, and, on a pool, a whole list whose version
-    folder does not show, which the refusals of the next clause (Q117 (ii)) keep until the disk is listed again or a person moves the
-    folder out;
+    but for three cases that a refusal holds: two at the layout check, before any scan (a first backup's lone V0 over a database removed
+    outright, by the line opening `no change list:`, and, on a pool, a lost database with an older version's list showing, by the line
+    opening `no vault database on a pool:`, until the empty file is made), and the third, on a pool, a whole list whose version folder
+    does not show, held by the scan's own refusal of the next clause (Q117 (ii)), raised after the vault database's open and before the
+    scan's removal (or, where the database and every version folder are on the disk out too, by the layout check's line opening `change
+    lists with no version folder on a pool:`, before any open), until the disk is listed again or a person takes the refusal's way out;
     a power cut between the rename and its private folder's flush can lose the rename, and the list is then at its temporary name,
     removed with its folder, the cut undone as one before the rename: the tree rolled forward, or, where the folder is a first
     backup's lone V0 or holds nothing but links to itself, the folder removed and that version made again by the next backup); the price
@@ -2101,19 +2103,19 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     check before the database is opened, writing nothing (else the open would make a second database and its journal on a listed disk,
     which once that disk is listed again could shadow the real one), and it is the `change lists with no version folder on a pool:` line
     of Q79 (a) above, with one parenthesis naming the private folder (`holds change lists (one in the private folder <folder>) but no
-    version folder ...`), with its way out: the change lists, and a file at the database's path that is no database, moved out of the
-    job vault, keeping them, and a restart of reverberator where it has made or listed versions in this vault; the job then starts at V0
+    version folder ...`), with its way out: a file at the database's path that is no database first, then the change lists, moved out of
+    the job vault, keeping them, and a restart of reverberator where it has made or listed versions in this vault; the job then starts at V0
     (run in the container on the tests' stand-in pool, moving the private folder out, or its list alone, the scan then removing the
     emptied folder).
     Once the disk is listed again the folder shows and the scan places the list, the cut backup kept as it was made (run in the container on
     the tests' stand-in pool, for a V3 and a first backup's V0, with the database and every version out too or not; on a real pool, the VM
     test of round 0.56.2's gates). The vault cannot tell that state from a folder really gone (the disk lost for good, or the
     folder removed by hand), so the refusal comes there too, and stays with every disk listed. Then the step's second half lets the job go
-    on, in its order: the vault database moved out of the job vault, keeping it, and an empty file made at the database's path (its
-    journal, 0 bytes between backups, stays beside the empty file, and SQLite drops it at the next open, a hot one too: a probe run in the
-    container, not kept in the repo); then the private folder moved out, keeping it (the database first, as an attempt between the two
+    on, in its order: the vault database moved out of the job vault, keeping it, and an empty file made at the database's path; then the
+    private folder moved out, keeping it (the database first, as an attempt between the two
     steps still meets the private folder and is refused, where with the folder gone first it would read the old database, which names the
-    version before, and make a short next version); the next comparison reads the newest version that shows from the vault, as after a lost
+    version before, and make a short next version: reasoned from the code, the container having run that state as the database kept,
+    below, not as an attempt between the two steps); the next comparison reads the newest version that shows from the vault, as after a lost
     database (once, heavier than a batch on a large tree), and the next backup makes the cut version's number again from the tree as it is
     then, so a file changed twice since the cut loses its first state, as before Q113 (a), and the versions that show read short wherever
     they led into the folder gone (run in the container on the tests' stand-in pool: the next version exact; with the database kept
@@ -2121,7 +2123,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     line, which is why the step moves the database out; where no version shows, the private folder moved out alone, and the next backup
     made V0 again, exact). Every way out of this refusal is for a folder gone for good. A disk listed again after one was taken shows what
     it held beside what the backups made since, and what the scan then says depends on what that was: where one folder was hidden and the
-    database showed, two version folders of one number, every attempt refused until the older one is moved out of the job vault, keeping
+    database showed, back before any backup after the way out, that folder with no change list (its list went out with the private
+    folder), which the scan reads as a cut, as `current_version` names the version before it (or, for a first backup's lone V0, is not
+    there), and rolls forward, or removes where it is a skeleton or that lone V0, the job going on (reasoned from the code, not run); back
+    after one, two version folders of one number, every attempt refused until the older one is moved out of the job vault, keeping
     it (run in the container on the tests' stand-in pool); where it held more (other versions, the vault database), the states under "What
     stays from round 0.56" above (two folders of one number, a gap among the numbers, two database files of which the pool shows one),
     not run. The placement above holds only where the disk comes back before the way
@@ -2200,7 +2205,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   by "keep the pool's disk list across boots", and Q107 (a), reversed by "keep a private folder whose list an empty list at its name
   could stand for".
   Q114's clause: the user's answer, 2026-12-17 13:11 PST (Q114 (a), "Finish, never undo (Recommended)").
-  Q117 (ii)'s clause: chief's decision, 2026-12-17 (Q117 (ii) (c)), reversed by "on a pool, remove a change list whose folder does not show
+  Q117 (ii)'s clause: chief's decision, 2026-12-17 (Q117 (ii) (c)); undo words: "on a pool, remove a change list whose folder does not show
   and make that version again from the tree, as 0.56.1 does".
 
 ### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
