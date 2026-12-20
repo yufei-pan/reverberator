@@ -7126,8 +7126,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			return
 		vault_fs_flag = FS_SIGNATURE_MONITOR.register(vault_path,vault_path_signature)
 		wait_for_vault(vault_fs_flag)
-		# the vault is scanned before the monitored path is waited for (the scan only reads the vault): what a killed
-		# copy left in it goes now, though the path may be long in coming back. a scan that fails fails the attempt
+		# the vault is scanned before the monitored path is waited for, as get_vault_info() needs only the job vault: what a
+		# killed copy left in it goes now, though the path may be long in coming back. a scan that fails fails the attempt
 		def scan():
 			# the scan can change the vault: under BackupLocks, so no restore reads it meanwhile. they
 			# go before the wait for the monitored path: a disk that died is when a restore is wanted, and the versions read exact
@@ -16360,8 +16360,8 @@ def job_lock_path(job_name:str, kind:str, state_dir:str = None) -> str:
 	  takes it exclusive once it holds both others, and lets it go first. A scan made apart from a batch holds it for that
 	  scan. A batch holds it from before its first change of a version folder or a private folder (its estimate, or its
 	  vault scan where it scans first) to its end, or, left with nothing to back up once it holds it, until it finds that.
-	  A batch's other writes (records in the vault database, the job vault's file of inner mount points, staging's probes)
-	  can come before it, under it or after it; none leaves a state that history's or restore's look for a cut reads as
+	  A batch's other writes (such as records in the vault database, the job vault's file of inner mount points, staging's
+	  probes) can come before it, under it or after it; none leaves a state that history's or restore's look for a cut reads as
 	  one: of the database's keys that look reads the version key alone, which such a write sets to the newest version,
 	  listed, and a probe's name in staging is none a rule reads as a cut's. History and restore only look at it
 	  (backup_is_running(): shared, let go at once) to ask whether a batch writes, as the backup lock is held by a batch

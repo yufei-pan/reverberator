@@ -1595,19 +1595,20 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 	# the restore giving V1's bytes; staging holds a name of the prune's form holding V0's folder name; the next attempt's scan, apart from
 	# its batch, prunes V0 whatever the limits say (V1 the only committed version, no such name left), and the batch after it commits, the
 	# oracle clean. Written in round 0.56.2's Task 7, not run there: the VM session of Task 19 runs it.
-	# Round 0.56.2 (spec section 15 item 4), 'record' forced both ways, where pfrd left it to the link's disk (half the runs each):
-	# category.create=ff set at runtime once V0 is committed (set at mount time, V0 would land on one disk, and the folder needs a part on each),
-	# and the hook sets read-only the disk the skeleton's forward link of the folder was made on (read back on each disk just before the
-	# record's first rename moves it to staging) in one case, the other disk in the other.
+	# Round 0.56.2 (spec section 15 item 4), 'record' forced both ways, where pfrd left it to the link's disk (half the runs each): the hook
+	# sets read-only the disk the skeleton's forward link of the folder was made on (read back on each disk just before the record's first
+	# rename moves it to staging) in one case, the other disk in the other. The pool keeps pfrd: the holder the hooked rename moves is built
+	# after V0 (make_staged_folder()'s mkdir and a symlink an entry, all of mergerfs's create category), and under ff every part of it would
+	# land on the first disk, so it would never have a part on each; pfrd spreads them (where it put them on one disk, the test says so: run
+	# again).
 	# FAILS: [before_a_records_folder_rename-the_links_disk] on 0.56: the link's rename back fails, the cut record warns (as above; a pin on
-	# this change's parent, which has the warning). pin: [before_a_records_folder_rename-the_other_disk] the look fails the attempt, the link
-	# put back: no warning, exit 0
+	# this change's parent, which has the warning); round 0.56.1's VM runs of the unforced case failed so on 0.56 wherever pfrd put the link
+	# on the disk set read-only (8 of 11 runs, then 6 of 8), and the forced case is expected, not yet run (Task 19 step 7). pin:
+	# [before_a_records_folder_rename-the_other_disk] the look fails the attempt, the link put back: no warning, exit 0
 	from tests.test_history import cut_prune, cut_warning, recorded_in
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
 		expected, changed = read_only_shape(job, pool)
-		if at == 'record':
-			set_pool_option(pool.vault, 'category.create', 'ff')
 		folder = os.path.dirname(changed)
 		options = dict(OPTIONS)
 		if at == 'prune':
@@ -1645,7 +1646,8 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 			source_path, target_path = os.path.abspath(os.fsdecode(source)), os.path.abspath(os.fsdecode(target))
 			if at == 'record' and not links and source_path == os.path.join(previous, folder) and os.path.dirname(target_path) == staging:
 				links.append([branch for branch in pool.branches if os.path.islink(on_branch(job, branch, os.path.basename(previous), folder))])
-			# the first such rename: the undo of 'record' renames the link from staging onto the same target
+			# the first such rename, exchange_in()'s of the holder onto the version before's folder: the undo of 'record' renames the link from
+			# staging onto the same target after it
 			if not hooked and reached(source_path, target_path):
 				holding = parts_on_disks(pool, job, source_path)
 				hooked.append((source_path, holding))

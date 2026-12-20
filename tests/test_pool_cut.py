@@ -803,9 +803,9 @@ class Pool:
 	each worker. mergerfs's stderr goes to work/mergerfs.err, a new one at each start; broken() says what went wrong under the pool that no
 	oracle reads.
 	'''
-	# the seconds mergerfs has to end after its lazy unmount, and again after its kill: a hang stop around a wait that ends in seconds in a healthy
-	# run (an unmount), its 30 s not yet measured: each of its two waits is recorded (note_wait_seconds(), round 0.56.2 spec section 15 item 13),
-	# and the round after sets it from the gates' run
+	# the seconds mergerfs has to end after its lazy unmount, and again after its kill (end_mergerfs()): a hang stop around a wait that ends in
+	# seconds in a healthy run (an unmount), its 30 s not yet measured: each of its two waits is recorded, before its outcome
+	# (note_wait_seconds(), round 0.56.2 spec section 15 item 13), and the round after sets it from the gates' run
 	STOP_SECONDS = 30
 
 	def __init__(self, root: str, work: str, disks: int, template: str = None, options: str = MERGERFS_OPTIONS):
@@ -829,14 +829,18 @@ class Pool:
 		with open(self.errors, 'wb') as errors:
 			self.mergerfs = subprocess.Popen(['mergerfs', '-f', ':'.join(self.branches), self.vault, '-o', self.options], stdout=subprocess.DEVNULL, stderr=errors)
 		self.stopped = False
-		# 30 s: a hang stop around a wait that ends in seconds in a healthy run (a mount's start), not yet measured: recorded under the label
-		# round 0.56.2 spec section 15 item 13 gives it, which the round after sets the bound from
+		# 30 s: a hang stop around a wait that ends in seconds in a healthy run (a mount's start), not yet measured: recorded under its label
+		# (round 0.56.2 spec section 15 item 13), before any failure, which the round after sets the bound from. A mergerfs that did not
+		# start by then is ended here, killed and reaped: nothing else holds its Popen (__enter__() closes the images and raises)
 		waited = time.monotonic()
 		deadline = waited + 30
 		while not os.path.ismount(self.vault):
-			assert self.mergerfs.poll() is None and time.monotonic() < deadline, 'mergerfs did not start'
+			if self.mergerfs.poll() is not None or time.monotonic() >= deadline:
+				note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:Pool.start', 30)
+				self.end_mergerfs()
+				raise AssertionError('mergerfs did not start')
 			time.sleep(0.002)
-		note_wait_seconds(time.monotonic() - waited, 'test_pool_cut_800')
+		note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:Pool.start', 30)
 
 	def exited(self) -> str:
 		'''The line of a mergerfs that exited: its status (-6, SIGABRT, for an assertion of its node table) and its stderr's end.'''
@@ -858,20 +862,30 @@ class Pool:
 		try:
 			self.mergerfs.wait(self.STOP_SECONDS)
 		except subprocess.TimeoutExpired:
-			note_wait_seconds(time.monotonic() - waited, 'STOP_SECONDS')
+			note_wait_seconds(time.monotonic() - waited, 'STOP_SECONDS', self.STOP_SECONDS)
 			# the lazy unmount ends mergerfs only once nothing holds the mount, and a program stuck in a request mergerfs has taken holds it for
 			# good (a kill does not end such a program: crash_child.in_child()). mergerfs's own end closes /dev/fuse, which aborts the connection
 			# and ends every request it held, the program with it. Still reported: the raise is the stop's own
-			self.stopped = True
-			self.mergerfs.kill()
-			waited = time.monotonic()
-			self.mergerfs.wait(self.STOP_SECONDS)
-			note_wait_seconds(time.monotonic() - waited, 'STOP_SECONDS')
+			self.end_mergerfs()
 			raise
-		note_wait_seconds(time.monotonic() - waited, 'STOP_SECONDS')
+		note_wait_seconds(time.monotonic() - waited, 'STOP_SECONDS', self.STOP_SECONDS)
 		self.stopped = True
 		if gone:
 			self.exits.append(self.exited())
+
+	def end_mergerfs(self) -> None:
+		'''
+		The mergerfs of the last start() killed and reaped, for a mergerfs a lazy unmount did not end (stop()) and one that did not start
+		(start()): the pool counts as stopped. Its wait is bounded by STOP_SECONDS and recorded before its outcome; one that outlasts it, a
+		mergerfs the kernel holds past its SIGKILL, raises TimeoutExpired, and is reaped by subprocess's own clean-up once it ends.
+		'''
+		self.stopped = True
+		self.mergerfs.kill()
+		waited = time.monotonic()
+		try:
+			self.mergerfs.wait(self.STOP_SECONDS)
+		finally:
+			note_wait_seconds(time.monotonic() - waited, 'STOP_SECONDS', self.STOP_SECONDS)
 
 	def broken(self) -> list:
 		'''What went wrong under the pool that the oracle does not read, as lines: each mergerfs that exited before its umount, the one now among them, once, and each stray rm (CutPoints). A run with any is wrong.'''
@@ -1105,9 +1119,12 @@ class MixedBatchManifestLostChanged(MixedBatchManifestLost):
 		self.changed = None
 
 	def planned(self, trace: list) -> list:
-		named = next(number for number, step in enumerate(trace, 1) if step[0] in ('rename', 'open') and len(step) > 1
-			and os.path.dirname(step[-1]).startswith(rv.CHANGE_LIST_FOLDER_PREFIX) and rv.parse_change_list_name(os.path.basename(step[-1])) is not None)
-		committed = next(number for number, step in enumerate(trace, 1) if number > named and step[0] == 'commit')
+		# None where the trace holds no such step, so the test's own assert on an empty plan names what is missing
+		named = next((number for number, step in enumerate(trace, 1) if step[0] in ('rename', 'open') and len(step) > 1
+			and os.path.dirname(step[-1]).startswith(rv.CHANGE_LIST_FOLDER_PREFIX) and rv.parse_change_list_name(os.path.basename(step[-1])) is not None), None)
+		committed = None if named is None else next((number for number, step in enumerate(trace, 1) if number > named and step[0] == 'commit'), None)
+		if committed is None:
+			return []
 		# killed with named to committed - 1 steps done: the list at its name, the commit not run; each disk synced at the kill
 		return [(kill, *[kill] * self.disks) for kill in range(named, committed)]
 
@@ -1136,6 +1153,9 @@ class MixedBatchManifestLostChanged(MixedBatchManifestLost):
 		wanted = {number: views[number] for number in range(max(1, newest - KEEP + 1), newest + 1)}
 		lines = (check_vault(job_vault, wanted, set(), folder_times=self.folder_times, free_file_meta=bool(self.options.get('only_sync_attributes')))
 			+ view_truth.wrong_lists(job_vault) + link_shape_wrong(job_vault))
+		if newest <= 3:
+			# a retry that never saw the changed tree makes no version above 3, and V1 to V3 alone would read right: the state is not reached
+			lines.append(f'no version above 3 (the newest {newest}): the retry made none from the tree changed before it')
 		return lines, wanted
 
 
@@ -1286,7 +1306,7 @@ def in_workers(jobs: list) -> list:
 		failures = []
 		for pid, path, forked in children:
 			_, status = os.waitpid(pid, 0)
-			note_wait_seconds(time.monotonic() - forked, 'in_workers')
+			note_wait_seconds(time.monotonic() - forked, 'in_workers', None)
 			try:
 				with open(path, 'rb') as f:
 					failure = f.read().decode(errors='replace')
@@ -1342,8 +1362,9 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 					try:
 						lines = runner(shape, work, kill, tuple(cuts), cut_fault, retry_fault)
 					except Exception:
-						# the rig failed (a mount, an image, or a crash child that gave no answer, did not end after its answer or outlived its kill, which in_child() raises for), which is
-						# the test's own and no run gone wrong: kept apart from the wrong ones
+						# the rig failed (a mount, an image, or a crash child that gave no answer, did not end after its answer, outlived its kill or was
+						# killed from outside at no kill point, which in_child() raises for), which is the test's own and no run gone wrong: kept apart from
+						# the wrong ones
 						lines, rig = [], traceback.format_exc()
 					f.write(json.dumps({'shape': shape.name, 'kill': kill, 'cuts': cuts, 'wrong': lines[:8], 'rig': rig, 'seconds': round(time.monotonic() - started, 3),
 						'placed': os.path.exists(placed)}) + '\n')
@@ -1365,7 +1386,8 @@ def run_all(shape: Shape, runs: list, held: int, tag: str = '', cut_fault=None, 
 						rigs.append(row)
 			os.remove(f'{results}.{number}')
 	shutil.rmtree(os.path.join(shape.base, 'work'), ignore_errors=True)
-	assert not rigs, (f'the rig failed (a mount or an image, before any reading of the vault; or a crash child that gave no answer, did not end after its answer or was still there after its kill) '
+	assert not rigs, (f'the rig failed (a mount or an image, before any reading of the vault; or a crash child that gave no answer, did not end after its answer, was still there after its kill '
+		f'or was killed from outside at no kill point) '
 		f'in {len(rigs)} of {len(runs)} runs; the first, run {rigs[0]["kill"]} {rigs[0]["cuts"]}, ended with {rigs[0]["rig"].strip().splitlines()[-1]}:\n{rigs[0]["rig"]}')
 	return wrong
 
@@ -1440,8 +1462,8 @@ def test_a_cut_at_any_step_of_each_disk_leaves_every_version_exact(name, request
 
 def with_its_own_monitored_tree(shape: Shape, work: str, kill: int, cuts: tuple, cut_fault=None, retry_fault=None) -> list:
 	'''
-	one_run() over the worker's own copy of the monitored tree (cp -a of it as the template left it, owners, modes, times and extended attributes
-	with it), bind-mounted at the job's monitored folder in the worker's mount namespace (private_mounts()) and taken off at the run's end: every
+	one_run() over the worker's own copy of the monitored tree (cp -a of root/monitor, off the pool and outside the template, as the build left
+	it, owners, modes, times and extended attributes with it), bind-mounted at the job's monitored folder in the worker's mount namespace (private_mounts()) and taken off at the run's end: every
 	worker shares that tree, which the sweep's other shapes only read, and a shape that changes it before its retry would change it under the
 	other workers' runs.
 	'''
@@ -1461,12 +1483,13 @@ def with_its_own_monitored_tree(shape: Shape, work: str, kill: int, cuts: tuple,
 @needs_mergerfs
 def test_a_commit_cut_once_its_list_has_its_name_over_a_lost_database_and_a_changed_tree_keeps_the_batch_as_made():
 	# FAILS: on 0.56 (bd36835's code), which removes a private folder whose list no database names and rolls the cut tree forward from the tree
-	# as it is at the retry: V3 holds the changed file where it must hold batch 3's (the runs' wrong lines). Passes on 0.56.1 and on this branch,
-	# whose retry's scan places the list (each run logs the placement). Round 0.56.2 spec section 15 item 3: round 0.56.1's F2 state, which no
-	# shape of the sweep reached (MixedBatchManifestLostChanged: batch 3 cut at each kill point from its change list's own name to its commit
-	# point, every disk put back at the kill, the vault database then lost, a monitored file changed before the retry): 0 wrong. Every run of
-	# the window, which on this branch is one; on 0.56 the window is the list's write at its own name and the steps after it, up to the commit.
-	# Not run in the build: its run on 0.56 is on a scratch copy of bd36835 in the test VM, and on the branch the VM gate's
+	# as it is at the retry: V3 holds the changed file where it must hold batch 3's (the runs' wrong lines), and no version above 3 is made.
+	# Expected to pass on 0.56.1 and on this branch, whose retry's scan places the list (each run logs the placement), and so 0 wrong. All three
+	# expected, not yet run (Task 19 step 7). Round 0.56.2 spec section 15 item 3: round 0.56.1's F2 state, which no shape of the sweep reached
+	# (MixedBatchManifestLostChanged: batch 3 cut at each kill point from its change list's own name to its commit point, every disk put back at
+	# the kill, the vault database then lost, a monitored file changed before the retry). Every run of the window, which on this branch is one;
+	# on 0.56 the window is the list's write at its own name and the steps after it, up to the commit. Not run in the build: its run on 0.56 is
+	# on a scratch copy of bd36835 in the test VM, and its run on the branch the VM gate's (Task 19 step 7)
 	refuse_under_xdist()
 	shape = MixedBatchManifestLostChanged(2)
 	os.makedirs(shape.base, exist_ok=True)
@@ -2159,11 +2182,13 @@ def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_rev
 				write_rule(job)
 				proc = run_reverberator(job.rule_path)
 				# 30 s here and for the record below: a hang stop around a wait that ends in seconds in a healthy run (a first commit; a record
-				# the daemon's thread writes), not yet measured: each recorded under the label round 0.56.2 spec section 15 item 13 gives it,
-				# which the round after sets the bound from
+				# the daemon's thread writes), not yet measured: each recorded, before its outcome, under the label round 0.56.2 spec section 15
+				# item 13 gives it, which the round after sets the bound from
 				waited = time.monotonic()
-				wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
-				note_wait_seconds(time.monotonic() - waited, 'test_pool_cut_2033')
+				try:
+					wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
+				finally:
+					note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete:first_version', 30)
 				v0 = committed_versions(job)[0]
 				assert os.path.isfile(os.path.join(v0, 'inner', 'x.txt')) and os.path.isfile(os.path.join(v0, 'inner', 'a.txt'))
 				# the record the restarted daemon reads, written by the daemon's own thread once a batch's wait looked at the inner pool
@@ -2172,7 +2197,7 @@ def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_rev
 				recorded = sorted([os.path.realpath(a), os.path.realpath(b)])
 				while daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') != recorded and time.monotonic() < deadline:
 					time.sleep(0.5)
-				note_wait_seconds(time.monotonic() - waited, 'test_pool_cut_2037')
+				note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete:record', 30)
 				if getattr(rv, 'batch_inner_pools', None) is not None:
 					# silent for the 0.55.9 run, which records no inner pool; on the branch a record that never lists both disks would fail
 					# later as 'backed up with b out ... x.txt recorded deleted', the wrong reason (final review, t19-3)

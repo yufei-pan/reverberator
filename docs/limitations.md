@@ -896,7 +896,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
     run; the failure's own text names the entry). While the vault may be incomplete (a disk of its pool missing, failed or
     out of its list), a folder restore with any of these failures keeps its marker and a private target instead, whatever
-    it failed, and offers a run again (README line 131). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
+    it failed, and offers a run again (README line 132). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
     user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
     stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
     below, not a restore onto them).
@@ -2656,7 +2656,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   each such version pushes an older one out, so history shrinks to the last N full comparisons. Versions give the mount's mode
   and owner, with no line (run in the same test: 0777 root:root in every version, no line naming a mode, an owner or
   permissions); so does a restore for every entry below the folder it restores into (reasoned from the code, not run), while a
-  whole-job restore, run as root with a record it can read (README line 131), gives its top folder the record's mode, owner and
+  whole-job restore, run as root with a record it can read (README line 132), gives its top folder the record's mode, owner and
   mtime, from a vault on ntfs-3g without `permissions` too (Task 10's; run in the test VM, 2026-12-17: 0750, the monitored
   root's owner and its mtime). The
   step: mount ntfs-3g with `-o permissions`, which keeps owners and modes, across a remount too (so the probe of 2026-12-15
@@ -2779,7 +2779,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     renames, its link there moved to staging first. A kill or power cut between them, then the name refused before the next
     start (windows_names turned on, say): each start's scan puts the link back, the vault refuses it, and every attempt fails
     with that entry's line. The version before reads without that folder meanwhile, and history and restore warn of the cut
-    (README line 137). That entry's way out (off a pool, the vault mounted without the option for one start) puts the link back
+    (README line 138). That entry's way out (off a pool, the vault mounted without the option for one start) puts the link back
     and the attempt commits (run off a pool in the container with a stand-in for ntfs3, on this round's code; on ntfs3 in the
     test VM the design's probe V-Q86 ran it on 0.56's code, and no VM test of this round's code runs it).
   - Route A on a pool: a cut attempt that left the held name's parent a real folder in the version before while the name could
@@ -2848,9 +2848,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### The pool-cut sweep waits for its workers with no time limit
 
 - **Kind:** deferred.
-- **What the operator sees:** the VM's pool-cut sweep (tests/test_pool_cut.py, `in_workers()`) forks one worker a shape and reaps each
-  with `os.waitpid(pid, 0)`, which has no bound: a worker that hangs (a mount that never answers, a child stuck in the kernel) holds the
-  sweep, and the gates' run with it, until a person stops it, where the sweep's other waits end within 30 s and name what they waited for.
+- **What the operator sees:** the VM's pool-cut sweep (tests/test_pool_cut.py, `in_workers()`) forks its workers, one a core as far as
+  the scratch folder allows (fewer under memory pressure: `run_all()`), and reaps each with `os.waitpid(pid, 0)`, which has no bound: a
+  worker stalled in a FUSE call of its own (a mount that never answers it) holds the sweep, and the gates' run with it, until a person
+  stops it, where the sweep's other waits end within 30 s and name what they waited for (a crash child stuck in the kernel among them,
+  which `in_child()` bounds).
 - **Why:** a bound needs a number with a reason, and nothing has measured how long a healthy worker runs. From round 0.56.2 each
   worker's seconds from its fork to its reap are recorded beside the other bounded waits (`note_wait_seconds(..., 'in_workers')`, printed
   as "unbounded waits of <module> by in_workers" at the run's end), so the gates' VM run gives the number to bound it from.

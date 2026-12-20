@@ -1497,7 +1497,7 @@ def test_a_restore_waiting_for_a_batch_checks_under_its_lock(job, tmp_path, caps
 	# recorded under the label round 0.56.2 spec section 15 item 13 gives it, which the round after sets the bound from
 	waited = time.monotonic()
 	threads[0].join(30)
-	note_wait_seconds(time.monotonic() - waited, 'test_restore_1490')
+	note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_waiting_for_a_batch_checks_under_its_lock', 30)
 	assert not threads[0].is_alive() and [type(e) for e in died] == [RuntimeError] and blocked.is_set()
 	v2 = [name for name in os.listdir(job.job_vault) if rv.vault_version_number(name) == 2 and rv.is_version_folder_name(name)]
 	assert (code, after_the_waits(job, err)) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, committed_unplaced(2)))
@@ -1922,7 +1922,7 @@ def test_a_restore_of_a_path_a_batch_it_waited_for_backed_up_restores_it(job, tm
 	# recorded under the label round 0.56.2 spec section 15 item 13 gives it, which the round after sets the bound from
 	waited = time.monotonic()
 	threads[0].join(30)
-	note_wait_seconds(time.monotonic() - waited, 'test_restore_1868')
+	note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_path_a_batch_it_waited_for_backed_up_restores_it', 30)
 	assert not threads[0].is_alive() and died == [] and blocked.is_set()
 	assert (code, after_the_waits(job, err)) == (0, '') and tree(out) == {'c.txt': 'c'}
 	assert [kept.number for kept in versions(job)] == [0, 1, 2]
@@ -2149,7 +2149,7 @@ def test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_wai
 					deadline = waited + 30
 					while not backup_lock_taken(job_name, state_dir) and time.monotonic() < deadline:
 						time.sleep(0.01)
-					note_wait_seconds(time.monotonic() - waited, 'test_restore_2042')
+					note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_waits_for_its_lock:take', 30)
 					assert backup_lock_taken(job_name, state_dir), 'the batch never took the backup lock'
 					assert not rv.backup_is_running(job_name, state_dir)
 				yield
@@ -2162,7 +2162,7 @@ def test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_wai
 				for thread in taking:
 					waited = time.monotonic()
 					thread.join(30)
-					note_wait_seconds(time.monotonic() - waited, 'test_restore_2053')
+					note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_waits_for_its_lock:join', 30)
 	monkeypatch.setattr(rv, 'command_restore_locks', locks)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/nothing.txt', destination(tmp_path))
 	assert taking and not taking[0].is_alive()

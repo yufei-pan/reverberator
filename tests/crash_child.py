@@ -43,7 +43,7 @@ WRITING_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 # passes none: its child waits at every vault change for its reader, which bounds each wait itself (STEP_SECONDS there)
 CHILD_ANSWER_SECONDS = 3.408
 # the seconds a crash child that ended, or that the deadline killed, has to be reaped, and then its process group to be gone: a hang stop around
-# a wait that ends in seconds in a healthy run (a reap; the kill and the group's end take about 10 ms in the unit test of the deadline), its 30 s
+# a wait that ends in seconds in a healthy run (a reap, the kill and the group's end; none of them measured), its 30 s
 # not yet measured: each of its two waits is recorded (note_wait_seconds(), round 0.56.2 spec section 15 item 13), and the round after sets it
 # from the gates' whole-suite run. What outlasts it is a child waiting in the kernel for a FUSE request its filesystem has taken, which a kill
 # does not end (round 0.56.1 review of Task 20, from the kernel's request_wait_answer(), not run), or a member of the group doing so
@@ -301,7 +301,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 		waiting.register(exited, select.POLLIN)
 		waited = time.monotonic()
 		gone = bool(waiting.poll(KILLED_GONE_SECONDS * 1000))
-		note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS')
+		note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS', KILLED_GONE_SECONDS)
 	finally:
 		os.close(exited)
 	if not gone:
@@ -319,16 +319,20 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			break
 		except PermissionError:
 			break
-		assert time.monotonic() < gone_by, f'{named} {ending}, and a member of its process group is still there {KILLED_GONE_SECONDS} s later'
+		if time.monotonic() >= gone_by:
+			# recorded before the failure, as the reap's wait above is, so a wait that reached its bound is in the record too
+			note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS', KILLED_GONE_SECONDS)
+			raise AssertionError(f'{named} {ending}, and a member of its process group is still there {KILLED_GONE_SECONDS} s later')
 		time.sleep(0.001)
-	note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS')
+	note_wait_seconds(time.monotonic() - waited, 'KILLED_GONE_SECONDS', KILLED_GONE_SECONDS)
 	# before the branch below, which would take the deadline's SIGKILL for a kill point reached, and a sweep would pass with its child stuck
 	if not ended:
 		raise AssertionError(f'{named} {verdict}: killed with its process group')
 	if os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL:
 		# a kill point's, by its byte alone (kill_own_group()): a SIGKILL from outside (the kernel's OOM killer, a memory cap, a person) before any
 		# kill point is no cut the run planned, and the child that wrote its whole answer and was killed before its exit is no kill point either.
-		# A child killed after the byte writes no answer of its own, so json.loads() below is reached only by a child that was not killed
+		# A child killed after the byte writes no answer of its own, so json.loads() below is reached by a child that no SIGKILL ended: one that
+		# was not killed, or one another signal ended after its whole answer, whose answer is then read as a normal end
 		if written != KILL_POINT_BYTE:
 			raise AssertionError(f'{named} was killed by a SIGKILL from outside it, at no kill point (kill_own_group() writes {KILL_POINT_BYTE!r} '
 				f'before its own): its answer read {written[:200]!r}')
