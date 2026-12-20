@@ -765,7 +765,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault database nor
   current_version says it is a backup cut off ...` and a step that keeps it (read from the code, run in the container on the
   tests' stand-in pool, the link on one of its disks), and the start goes on where no such folder shows; where no version's list shows (what a first backup's cut leaves before its list was
-  placed), with `no change list: ...`, whose way out is to move the version folders out of the job vault, keeping them, and
+  placed), with `no change list: ...`, whose way out is to move the private folders the line names, where one shows, and then the
+  version folders out of the job vault, keeping them, and
   to restart reverberator if it has been running since it last listed them, and the start then backs up a new V0 (run on a
   stand-in pool).
   From round 0.56.1, on a pool or off one, where `current_version` names that refused folder and the one list of it in a private
@@ -1980,7 +1981,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     no version's change list shows (the run's vault held V0 alone, its list, link, database and staging on the disk out)
     every attempt is refused with `no change list: <job vault> holds version folders but no change list, and its vault
     database is not there or gives no layout, so which versions were committed cannot be told`, nothing is written, and the
-    line's way out, if it is still refused once every disk is listed, is to move the version folders out of the job vault,
+    line's way out, if it is still refused once every disk is listed, is to move the private folders the line names, where one
+    shows, and then the version folders out of the job vault,
     keeping them, and to restart reverberator if it has been running since it last listed them (it refuses a vault that shows
     no committed version once it has listed versions in it, `... not starting it again`; run in the container: the same daemon
     refused, restarted backs up); where a version's list shows with a version folder, every attempt is refused with `no vault database on a pool: <job
@@ -2005,10 +2007,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     aside, keeping it, and an empty file in its place, which starts the job at V0, after a restart of reverberator where it has
     listed the versions since (then `... shows no committed version, though this daemon found versions in it: not starting it again`
     until it restarts; run in the container on the tests' fake pool). Where a whole change list of a backup cut after its list had its
-    name also waits in a private `.reverberator-change-list-w-*` folder, that way out is followed by the refusal of Q117 (ii)'s clause
-    below (`<private folder> in <job vault> holds a whole change list of <version>, whose folder does not show ...`), in its form for
-    no version showing: its step, that private folder moved out of the job vault, keeping it, is the second step, and the job then
-    starts at V0 (each step run in the container on the tests' fake pool, the second leading to a V0 exact; the sixth text's own words name both, from round 0.56.2: `... which lets the job start at V0, or, where a whole change list of that version waits in a private folder, that folder moved out too, keeping it`). Where every version folder and the database are on the disk
+    name, of any version, also waits in a private `.reverberator-change-list-w-*` folder, the sixth text names that folder, first
+    among what it moves out (from round 0.56.2: `... move <private folder>, which holds a whole change list, out of the job vault,
+    keeping it, and move <database> in the job vault aside, keeping it, and make an empty file in its place, which lets the job start at
+    V0`, with no such clause where no private folder holds one), and the job then starts at V0 exact with no second refusal (run in the
+    container on the tests' fake pool); where the database is moved aside and the empty file made first, that way out is followed
+    by the refusal of Q117 (ii)'s clause below (`<private folder> in <job vault> holds a whole change list of <version>, whose
+    folder does not show ...`), in its form for no version showing: its step, that private folder moved out of the job vault, keeping
+    it, is the second step, and the job then starts at V0 (each step run in the container on the tests' fake pool, the second leading
+    to a V0 exact). Where every version folder and the database are on the disk
     out while a change list shows on a listed disk (at the top of the job vault or, from round 0.56.2, a whole one in a private
     `.reverberator-change-list-w-*` folder, which the line then names: `holds change lists (one in the private folder <folder>) but no
     version folder ...`), every attempt is refused before the database is opened (from the fix wave of 2026-12-14 in round 0.56, round 0.56's first build refusing it only at the scan, after the open had made an empty database, as that round's review ran it in the container: the record of commit 2a845c1; with the private folder, from round 0.56.2), staging shown
@@ -2138,7 +2145,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     run). Every way out of this refusal is for a folder gone for good. A disk listed again after one was taken shows what
     it held beside what the backups made since, and what the scan then says depends on what that was: where one folder was hidden and the
     database showed, back before any backup after the way out, that folder with no change list (its list went out with the private
-    folder), which the scan reads as a cut, as the vault database or `current_version` names the version before it (or, for a first backup's lone V0, `current_version` is not
+    folder), which the scan reads as a cut, as the vault database or `current_version` names the version before it and `current_version` does not name that folder (or, for a first backup's lone V0, `current_version` is not
     there), and rolls forward, or removes where it is a skeleton or that lone V0, the job going on (reasoned from the code, not run); back
     after one, two version folders of one number, every attempt refused until the older one is moved out of the job vault, keeping
     it (run in the container on the tests' stand-in pool); where it held more (other versions, the vault database), the states under "What
