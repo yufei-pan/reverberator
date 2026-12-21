@@ -730,10 +730,12 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   of the vault), `history` and `restore` repeat its refusal (its line, the time of that refusal, and how to have the daemon
   look again), exit 1 where the command goes on, a folder restore held (a restore that stops before it copies exits 2 after the
   warning: of a path no version then shows, or a --version or --at that then picks no kept version holding the path), as the job's status record keeps
-  it until a scan of the daemon's reads the vault or the daemon starts again (README line 138). They judge no refusal of their own, so two states read
+  it until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job, which replaces the
+  record (README line 138). They judge no refusal of their own, so two states read
   otherwise. A vault changed by hand into a state the daemon refuses (a version's folder and its change list moved away, say)
   while the daemon is stopped, or running with no scan since (an attempt scans at its start, and its backups again only
-  while the vault holds no version), and from the daemon's start, or a reboot's, to the end of its first scan: nothing is said of a
+  while the vault holds no version), and from the start of a daemon's first attempt of the job, after a start or a reboot, to the end of
+  that attempt's scan: nothing is said of a
   refusal, exit 0, as on 0.56.1, while what the commands show may be short (a file only the hidden version holds reads
   never backed up; an older version restores without what it led into the missing one for). And a refusal put right by
   hand is still repeated, with its time, until the daemon's next scan: its next attempt (at most an hour later) or a
@@ -826,6 +828,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   pruned): chief's decision, 2026-12-17 (Q108 (a)); undo words: "name an older release's private list in T-C only with a warning
   that it may be partial".
   The placement whatever the vault database names: the user's answer, 2026-12-17 (Q113 (a), "Finish, never undo (Recommended)").
+  Off a pool, a first backup's lone V0 whose whole list waits in a private folder of its write placed over a database removed by hand:
+  chief's decision, 2026-12-20 (Q124 (b)); undo words: "refuse a lone first backup whose whole list waits after the vault database was
+  removed by hand, as a clause of the first-look entry".
 
 ### A monitored tree on a pool: a clone's folder time comes with no event
 
@@ -2280,24 +2285,30 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     hidden one, every start refused on two folders of one number once the disk is listed again; and, where the database and every version
     are on the disk out too, a second database made on a listed disk first): where the number its private
     folder's name carries (the write names it: `.reverberator-change-list-w-<n>-<random>`, n the version the write is for) is above the newest version
-    listed and no folder of it shows (a cut whose folder a disk out of the pool's list hides is always above the newest listed: the scan refuses
-    it before any later version is made, and where the same disk hides versions before it too the newest listed is lower still), with the same
+    listed and no folder of it shows (a cut whose folder a disk out of the pool's list hides while its private folder shows is always above the
+    newest listed: the scan refuses it before any later version is made, and where the same disk hides versions before it too the newest
+    listed is lower still; with the private folder hidden too, nothing of the cut shows, the state this entry is named for), with the same
     step and endings and its own opening, `<private folder> in <job vault> holds a change list
     a backup was writing when it was cut, and no folder of V<n> shows. A disk out of the pool's list can hide its folder: ...`, and, with the
     vault database and every version folder out too, at the layout check by the `change lists with no version folder on a pool:` line,
-    whose parenthesis names the folder as `one a backup was writing, in the private folder <folder>` (run in the container on the tests'
+    whatever the private folder's name (a number is not needed where no version shows at all), whose parenthesis names the folder as `one a
+    backup was writing, in the private folder <folder>` (run in the container on the tests'
     stand-in pool, for a V3 and a first backup's V0, both doors, both ways on; on a real pool, the VM test of round 0.56.2's gates, written
     and not run). Once the
     disk is listed again the folder shows and the scan undoes the cut as at any cut before the rename: the private folder removed, the tree
     rolled forward, or removed where it is a skeleton or a lone V0. With that folder showing, a temporary name is removed as before: so
     where the disk out at the first look held the private folder and not the version's folder (the mirror state: the scan rolls the version
     forward and commits it, and once the disk is listed the private folder shows beside it), and where the scan's removal of such a folder
-    failed while its version's folder showed (logged, left, the tree rolled forward, the version committed): no refusal, the folder removed at
-    the next scan (run in the container on the stand-in pool); so is a numbered folder whose number is at or below the newest listed version,
+    failed while its version's folder showed (logged, left, the tree rolled forward, the version committed; or, where that version is a
+    skeleton or a lone V0 the scan would remove, the version kept with the folder and the scan stopped, `cannot remove the incomplete version
+    <folder> (the removal of its private folder <name> failed, and the two go together) ...`, so the next attempt tries both again): no
+    refusal, the folder removed at the next scan (run in the container on the stand-in pool); so is a numbered folder whose number is at or below the newest listed version,
     that version committed or since pruned (a removal that failed through a whole retention cycle: run in the container on the stand-in
     pool, V0 pruned). A private folder with no number in its name (a cut under 0.56.1, or under an
-    earlier build of this round) holding a temporary name is removed as on 0.56.1, whether its version's folder shows or not, so that cut
-    keeps V-S1-c's outcome above where a disk hides its folder (reasoned from the code; run in the container on the stand-in pool to the removal). Off a pool
+    earlier build of this round) holding a temporary name is removed by the scan as on 0.56.1, whether its version's folder shows or not, so
+    that cut keeps V-S1-c's outcome above where a disk hides its folder (reasoned from the code; run in the container on the stand-in pool to
+    the removal), but for the state where the vault database and every version folder are out too, which the layout check refuses as above
+    (run in the container). Off a pool
     nothing changes for either: no disk there can hide a folder, so such a list is removed as an unfinished attempt's, as on 0.56.1.
   - What stays from round 0.56.2, Q117 (iii)'s clause: in the third state under "What stays from round 0.56" above (every version
     folder, change list and the database on the disk out, a stale `current_version` showing on a listed one), the first look also
@@ -2388,7 +2399,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Q114's clause, a lone first backup off a pool placed: chief's decision, 2026-12-20 (Q124 (b)); undo words: "refuse a lone first backup
   whose whole list waits after the vault database was removed by hand, as a clause of the first-look entry".
   Q117 (ii)'s clause, a list at its temporary name refused too: chief's decision, 2026-12-20 (Q127 (a)); undo words: "leave a cut inside
-  the list's write on a disk out of the pool's list as a clause of the first-look entry, as 0.56.1".
+  the list's write on a disk out of the pool's list as a clause of the first-look entry, as 0.56.1". The key it is refused by (the
+  number the private folder's name carries, refused by the scan only above the newest version listed where no folder of it shows, at the
+  layout check whatever the folder's name), and a skeleton or lone V0 kept with a private folder of its number that the scan could not
+  remove: the main session's rulings of 2026-12-20 (Task 1c and its leftovers), put to chief.
 
 ### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
 

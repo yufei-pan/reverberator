@@ -286,7 +286,7 @@ def test_a_scans_refusal_of_a_held_name_is_kept_as_the_line_the_daemon_reports(j
 	# OSError(EINVAL) naming a name that is not UTF-8 in V1; the daemon's own path (the_daemons_job(), its next attempt an hour on) until its
 	# record says retrying: that record's vault_refusal reason is its detail, held_name_line()'s line for the error. Task 1c's fix round 1:
 	# the line is asked for once for that error (a recording stand-in of held_name_line()), where on 7b353e4 the scan's keep and the failure
-	# branch each asked, two calls (`assert [error, error] == [error]` at the last assertion but one below)
+	# branch each asked, two calls (`assert asked == raised[:1]`, the second assertion below, failing with two calls where one is due)
 	cut_shape(job)
 	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 3600)
 	# held_name_line() judges the name by its part alone: any version folder's name above it
