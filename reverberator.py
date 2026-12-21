@@ -8347,7 +8347,8 @@ def do_backup(backup_entries:dict,
 		# whether the classes of name NTFS reserves are asked, from the type of the vault's mount in the batch's table (round 0.56, spec 3); and
 		# from the same table, off a pool and on one, the mount whose type reads a backslash in a link back as a slash ( VaultNames.slashes,
 		# round 0.56.1, spec §3 [Q102] )
-		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table)
+		# [Q126] with the job name and the batch's reported set, so the device rule's door ( cp_af_copy_path() ) logs its line once a batch
+		vault_names = VaultNames(job_vault, pool_guard.covers(job_vault), pool_guard, mount_table=mount_table, job_name=job_name, reported=reported)
 		# the vault's time unit (round 0.56.1, spec §2), by the type of the mount holding the vault in the same table (on a pool, of the mounts of
 		# its disks at the vault's place: the pool's own mount, fuse.mergerfs, names no unit): every comparison of the batch takes a monitored
 		# time against one the vault keeps at it, so a copy whose time the vault's filesystem cut (NTFS) compares as the file's own
@@ -8486,9 +8487,10 @@ def do_backup(backup_entries:dict,
 						manifest.add(relativePath,dirty=True)
 						os.makedirs(backupEntryPath,exist_ok=True)
 						folders.append((monitorEntry,backupEntryPath))
-					elif cp_af_copy_path(monitorEntry,backupEntryPath,mcae,pending):
+					elif cp_af_copy_path(monitorEntry,backupEntryPath,mcae,pending,names=vault_names):
 						# a file's row is made only once its copy is queued: nothing is when its source went since the walk listed it ( a short
-						# lived file ), and a row for a file the version lacks would be committed as unverified
+						# lived file ), or [Q126] when it is a device node the vault's filesystem cannot keep, left out with its line, and a row
+						# for a file the version lacks would be committed as unverified
 						manifest.add(relativePath,dirty=True)
 				for rel, answer in too_long:
 					report_path_too_long(job_name,os.path.join(monitor_path,rel.rstrip('/')),reported,False,name=answer)
@@ -12476,6 +12478,60 @@ def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None'
 		reported.add(key)
 	job_log(job_name, f'NOT BACKED UP: {path}: {cause}; left out of this version')
 
+def device_left_out(st:os.stat_result, names:'VaultNames | None') -> 'str | None':
+	'''
+	[Q126] The cause of the NOT BACKED UP line of a monitored entry whose lstat is st where the batch's name rule names (VaultNames.devices) a
+	mount at the job vault's place that does not read a device node's number back once it loads the node again (DEVICE_NUMBERS_LOST: ntfs3
+	before Linux 7.1): a character or block device node whose number (st_rdev) is not 0:0, which a version would hold as 0:0 after the vault's
+	next mount, and restore so with no line, the line's own words; None for anything else, a node at 0:0 among it (an overlayfs whiteout is a
+	real c 0:0, which reads back right), and with names None or its devices None (no table, or no such mount). On a pool the disk is named
+	after its type, as NAME_BACKSLASH's cause names it. The monitored side has no rule: a monitored ntfs3 tree's nodes read 0:0 once it is
+	mounted again, before any reader, and are backed up as they read (round 0.56.2, spec section 7, Q126 (a), chief's decision of 2026-12-20;
+	the monitored half the main session's pick). Cost: an attribute test a call, and with devices set a mode test.
+
+	Examples:
+		>>> from types import SimpleNamespace
+		>>> names = SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False)
+		>>> def node(kind, rdev):
+		...     return os.stat_result((kind | 0o640, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': rdev})
+		>>> device_left_out(node(stat.S_IFCHR, os.makedev(1, 3)), names)
+		"the vault's filesystem (ntfs3) does not read a device number back once it loads the node again"
+		>>> device_left_out(node(stat.S_IFBLK, os.makedev(7, 0)), SimpleNamespace(devices=('/mnt/disk2', 'ntfs3'), pooled=True))
+		"the vault's filesystem (ntfs3 on the pool's disk /mnt/disk2) does not read a device number back once it loads the node again"
+		>>> [device_left_out(node(kind, rdev), given) for kind, rdev, given in ((stat.S_IFCHR, 0, names), (stat.S_IFBLK, 0, names),
+		...     (stat.S_IFIFO, 0, names), (stat.S_IFREG, 0, names), (stat.S_IFCHR, os.makedev(1, 3), SimpleNamespace(devices=None, pooled=False)),
+		...     (stat.S_IFCHR, os.makedev(1, 3), None))]
+		[None, None, None, None, None, None]
+	'''
+	if names is None or names.devices is None or not (stat.S_ISCHR(st.st_mode) or stat.S_ISBLK(st.st_mode)) or st.st_rdev == 0:
+		return None
+	point, fstype = names.devices
+	where = f"{fstype} on the pool's disk {point}" if names.pooled else fstype
+	return f"the vault's filesystem ({where}) does not read a device number back once it loads the node again"
+
+def report_device_left_out(job_name:str, path:str, cause:str, reported:'set | None') -> None:
+	'''
+	[Q126] The NOT BACKED UP line of path, a device node left out of the version (device_left_out()'s cause), once per batch through reported
+	(None: always), by the key ('refused device', path), never the plain path, in report_link_refused()'s form: a node left out is no file the
+	comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. It has no row, so
+	each full comparison finds it again and logs its line once.
+
+	Examples:
+		>>> reported = set()
+		>>> cause = "the vault's filesystem (ntfs3) does not read a device number back once it loads the node again"
+		>>> report_device_left_out('job', '/m/n', cause, reported)  # doctest: +ELLIPSIS
+		[ERROR] ... NOT BACKED UP: /m/n: the vault's filesystem (ntfs3) does not read a device number back once it loads the node again; left out of this version
+		>>> report_device_left_out('job', '/m/n', cause, reported)
+		>>> reported, unreadable_reported(reported)
+		({('refused device', '/m/n')}, False)
+	'''
+	key = ('refused device', path)
+	if reported is not None:
+		if key in reported:
+			return
+		reported.add(key)
+	job_log(job_name, f'NOT BACKED UP: {path}: {cause}; left out of this version')
+
 def unreadable_reported(reported:set) -> bool:
 	'''
 	Whether reported, what a batch has logged, holds a plain path: a file or folder the comparison or the copy could not read, so the
@@ -12542,7 +12598,7 @@ def monitored_stat(path:str) -> 'os.stat_result | bool':
 	os.lstat() of path in the monitored tree, as given (a folder's trailing / kept: a link to a folder is followed by it, a file or a link to one
 	is no folder, as os.path.lexists() answers): its result; False only when nothing is there (ENOENT, ENOTDIR); True when the look failed
 	otherwise (EACCES, EIO), so the copy is tried, and its own failure says what it was (monitored_there()). cp_af_copy_path() takes the kind of
-	its source from the result, so a copy costs the one lstat it always made.
+	its source from the result, and asks its device rule of it [Q126] (device_left_out()), so a copy costs the one lstat it always made.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
@@ -12888,7 +12944,9 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   rule's path judges; off a pool they pass its backslash step alone [Q98], every other rule judging them as any name;
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
 	   folder's attrib changes it (a folder's create or modify: below), as does a regular file that opens and reads, and an entry
-	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for the attrib of a regular file or of a
+	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for a character or block device node the vault's
+	   filesystem cannot keep (device_left_out(), vault_names' devices [Q126]: round 0.56.2, spec section 7), which drops out with its NOT
+	   BACKED UP line, as its copy is left out (cp_af_copy_path()), unless the parent below says it is a change, and but for the attrib of a regular file or of a
 	   folder that changes nothing (spec 9, p2e), which drops out with no line: its row is there and the entry is what the row
 	   says, as a full comparison compares them (its times, and a file's tail, included), its extended attributes are those of
 	   its place in newest_path, and that place still holds what the row says, one lstat of it (vault_copy_matches(): a file's
@@ -13121,6 +13179,14 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if stat.S_ISDIR(mode) and key.endswith('/') and values.event == 'attrib' and matches_row(path, st, as_folder_entry(os.path.relpath(path, monitor_path)), copy=True):
 			# spec 9 (p2e): an attrib of a folder whose row, extended attributes and copy in the version are what it is changes nothing
 			continue
+		# [Q126] a device node the vault's filesystem cannot keep: its copy is left out with its line ( cp_af_copy_path() ), so it drops out,
+		# with that line, but under a folder the version has no row of, which the replay copies whole
+		cause = device_left_out(st, vault_names)
+		if cause is not None:
+			if under_untracked_folder(path):
+				return False
+			lines.append(('refused device', path, cause))
+			continue
 		if not stat.S_ISREG(mode):
 			return False
 		try:
@@ -13205,6 +13271,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 		if kind == 'refused':
 			# a link the vault refuses: a key of its own, never the plain path, so it holds no matched time (report_link_refused())
 			report_link_refused(job_name, path, error, reported)
+			continue
+		if kind == 'refused device':
+			# [Q126] a device node the vault's filesystem cannot keep: a key of its own too (report_device_left_out())
+			report_device_left_out(job_name, path, error, reported)
 			continue
 		if path in reported:
 			continue
@@ -13301,6 +13371,16 @@ NAMES_AS_UTF16 = frozenset({b'ntfs3', b'fuseblk'})
 # R1, 3 of 3: the link a\b read back as a/b, ../V1--x/a\b as ../V1--x/a/b); not fuseblk, as ntfs-3g kept every text with and without it
 # (V-R1). A type joins once its read-back is measured, as types join NAMES_AS_UTF16
 BACKSLASH_AS_SLASH = frozenset({b'ntfs3'})
+# [Q126] the filesystem types, as the mount table names them, that do not read a device node's number back once they load the node again, so
+# that a version's copy of a character or block device node would read as 0:0 after the vault's next mount, and restore so, with no line: such
+# a node is left out there ( VaultNames.devices, device_left_out() ), judged by the type with no write. ntfs3 writes the number into the node's
+# $LXDEV attribute and, before Linux 7.1, cannot read it back: its lookup of $LXDEV asks with a length one byte too long (V-LX2 (a) and (c), the
+# test VM on 7.0.14, 2026-12-19: c 240 7 and b 240 8 read 0:0 after a remount, made by mknod or by cp -a; the length read in v7.0.14's
+# fs/ntfs3/xattr.c), which bb82fe0872de ("fs/ntfs3: fix $LXDEV xattr lookup", first in Linux 7.1) fixes. The rule holds on every kernel: a
+# vault written under a fixed kernel may be read under one without it, and a gate on the running kernel would judge the writer, not the
+# reader (round 0.56.2, spec section 7, Q126 (a), chief's decision of 2026-12-20). Not fuseblk: ntfs-3g with permissions keeps the numbers
+# (V-LX2 (b)). A type joins once its loss is measured, as types join NAMES_AS_UTF16
+DEVICE_NUMBERS_LOST = frozenset({b'ntfs3'})
 # the time unit, in ns, of each filesystem type (as the mount table names it) that keeps a copy's times coarser than a monitored file's (round
 # 0.56.1, spec §2): NTFS keeps them in 100-ns units, and both drivers cut a copy's time to one (L1, the test VM's run of 2026-12-14: the monitored
 # 1797234351784360917, the copy's ...900, on ntfs3 and on ntfs-3g, whose mount on a block device shows as fuseblk). A type joins once its cut is
@@ -13599,7 +13679,8 @@ def unstoring_disk(mount_table:list, places:list, types:frozenset = NAMES_AS_UTF
 	'''
 	[Q60] The first disk of a mergerfs pool that cannot store a name whose bytes are not UTF-8 or, with types BACKSLASH_AS_SLASH [Q102], the
 	first mount that reads a backslash in a link's text back as a slash, on a pool or off one (VaultNames.slashes: a pool's disks' places, or the
-	job vault's own path alone, whose mount it names the same way): (its mount point, its filesystem type) of the mount holding the first of
+	job vault's own path alone, whose mount it names the same way), or, with types DEVICE_NUMBERS_LOST [Q126], the first that reads a device
+	node's number back as 0:0 (VaultNames.devices, the same places): (its mount point, its filesystem type) of the mount holding the first of
 	places (pool_places() of the job vault, in the pool's order) whose type is one of types, NAMES_AS_UTF16 unless given; None when none is. The
 	mount holding a place is the deepest at or above it (mount_fingerprint()), so a disk mounted under a branch at or above the job vault's
 	place on it, which a write there reaches, counts, and one mounted beside it does not. mount_table is parse_mount_table()'s.
@@ -13663,22 +13744,35 @@ class VaultNames:
 	table, with no read of its own. Where it is set, refused() leaves out a name holding a backslash with a cause of its own (NAME_BACKSLASH),
 	once every other rule of the part that holds the backslash let that name through (the step runs per part, in rel's order, as refused()
 	says), judged by the type with no write: off a pool after the class probes, so windows_names keeps its "(Invalid argument)".
+	devices (round 0.56.2, spec section 7) [Q126]: (mount point, type) of the first mount, of a type of DEVICE_NUMBERS_LOST (ntfs3), that does
+	not read a device node's number back once it loads the node again, over the places slashes reads, by one more unstoring_disk() call on the
+	same table; None where no such mount is there, and where slashes has no table or state to read. Where it is set, device_left_out() leaves
+	out a character or block device node whose number is not 0:0, at the one door of every copy of the monitored tree into a version
+	(cp_af_copy_path(), given this object: V0's walk, TreeWriter.copy()) and at the drop-out check (entries_all_drop_out()). job_name and
+	reported, the batch's job name and its set of what it logged (do_backup()'s), let that door log the line once a batch
+	(report_device_left_out()), as the doors that ask refused() log theirs; None where they are not given (the doctests' and the tests'
+	constructions, which give no table either, so no node is left out there).
 	'''
-	def __init__(self, job_vault:str, pooled:bool, guard:'PoolGuard | None' = None, *, mount_table:list = None):
+	def __init__(self, job_vault:str, pooled:bool, guard:'PoolGuard | None' = None, *, mount_table:list = None, job_name:str = None,
+			reported:'set | None' = None):
 		self.job_vault = job_vault
 		self.pooled = pooled
 		self.guard = guard
+		self.job_name = job_name
+		self.reported = reported
 		root = os.path.realpath(job_vault) if mount_table else None
 		# the type read as the pool checks read it (fingerprint[4:5]): a fingerprint the table gives names its type fifth
 		fingerprint = None if pooled or root is None else mount_fingerprint(mount_table, root)
 		self.reserved = fingerprint is not None and not NAMES_AS_UTF16.isdisjoint(fingerprint[4:5])
 		# [Q102] the mount whose type reads a link's backslash back as a slash: off a pool the vault's own, on a pool the first such disk at
 		# the job vault's place, from the step's state of the pool (state_of() None, which pool_places() cannot take, lists no place)
-		self.slashes = None
+		self.slashes = self.devices = None
 		if root is not None:
 			state = None if not pooled or guard is None else guard.state_of(job_vault)
 			places = [root] if not pooled else [] if state is None else pool_places(root, state)
 			self.slashes = unstoring_disk(mount_table, places, types=BACKSLASH_AS_SLASH)
+			# [Q126] the mount that reads a device node's number back as 0:0, over the same places
+			self.devices = unstoring_disk(mount_table, places, types=DEVICE_NUMBERS_LOST)
 		try:
 			limit = os.pathconf(job_vault, 'PC_NAME_MAX')
 		except OSError as e:
@@ -13781,6 +13875,11 @@ class VaultNames:
 			>>> VaultNames(tempfile.gettempdir(), False, mount_table=table).slashes == (table[1][0], 'ntfs3')
 			True
 			>>> [VaultNames(tempfile.gettempdir(), pooled, mount_table=given).slashes for pooled, given in ((True, table), (False, []), (False, None))]
+			[None, None, None]
+			>>> # [Q126] devices from the same table and places: the vault's own mount typed ntfs3, and None where slashes reads nothing
+			>>> VaultNames(tempfile.gettempdir(), False, mount_table=table).devices == (table[1][0], 'ntfs3')
+			True
+			>>> [VaultNames(tempfile.gettempdir(), pooled, mount_table=given).devices for pooled, given in ((True, table), (False, []), (False, None))]
 			[None, None, None]
 			>>> # the classes of a name (WINDOWS_RESERVED's order: a reserved character, a control character, a last space or dot, a device name)
 			>>> [''.join('x' if pattern.search(name) else '-' for pattern, _ in WINDOWS_RESERVED) for name in ('a:b', 'Icon\\r', 'a. ', 'lpt9.x', 'CON.a:b',
@@ -13980,7 +14079,7 @@ def copy_command(source_path:str, dest_path:str) -> list:
 	'''
 	return ['env', 'LC_ALL=C', 'cp', '-af', '--reflink=auto', '--sparse=always', source_path, dest_path]
 
-def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at):
+def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = ...,pending:list = None,look = kind_at,names:'VaultNames | None' = None):
 	'''
 	Copy source_path to dest_path with cp -a, written under partial_copy_path(dest_path): dest_path stays as it is until
 	the copy succeeded, so a failed copy never loses what the version held there. look is how the destination's side is looked at:
@@ -13996,8 +14095,12 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 	(EIO) counts as a link: its copy is tried, and finish_copies() (or link_read_back_slashed()) reads
 	the source's text, which a source that is no link answers with EINVAL (the copy placed as any other). Returns False when nothing is copied:
 	its source is gone (ENOENT or ENOTDIR, monitored_stat(): a look at it that fails otherwise tries the copy, whose own failure says what it
-	was), or dest_path exists and is '/' or, not being a link, a subpath of the source. A version's replay comes through TreeWriter.copy(), which has
-	made dest_path's folders; only V0 and a restore can find them missing.
+	was), or dest_path exists and is '/' or, not being a link, a subpath of the source; or [Q126], with names (the batch's VaultNames, which a
+	backup's copies of the monitored tree pass: V0's walk, TreeWriter.copy(); a restore's do not), its source is a device node the vault's
+	filesystem cannot keep (device_left_out(), from the same lstat), logged once a batch with its NOT BACKED UP line
+	(report_device_left_out(), the job name and the batch's reported set names carries) before any write, as for a source gone: no row is
+	made, and a node the version holds stays as it is, with its record (round 0.56.2, spec section 7, Q126 (a)). A version's replay comes
+	through TreeWriter.copy(), which has made dest_path's folders; only V0 and a restore can find them missing.
 	'''
 	global DEBUG
 	if mcae is not ... and pending is None:
@@ -14011,6 +14114,12 @@ def cp_af_copy_path(source_path:str,dest_path:str,mcae:multiCMD.AsyncExecutor = 
 		# and dropping it would lose that reference for nothing
 		backuperTeeLogToTl(path=source_path,error=True,message=f'Not copying {source_path} to {dest_path}: source no longer exists')
 		return False
+	if seen is not True:
+		# [Q126] a device node the vault's filesystem reads back as 0:0 once it loads it again: left out with its line, before any write
+		cause = device_left_out(seen, names)
+		if cause is not None:
+			report_device_left_out(names.job_name, source_path, cause, names.reported)
+			return False
 	# only after the return above, as False has no st_mode: a source whose look failed (True) may be a link, which finish_copies() reads back
 	# (one readlink where the look failed; a source that is no link answers EINVAL there, and its copy is placed as before)
 	link = seen is True or stat.S_ISLNK(seen.st_mode)
@@ -17961,7 +18070,8 @@ class TreeWriter:
 	RENAME_EXCHANGE sets it too. links is the number of forward links the hand-over made, the start of the sizes (BatchSizes).
 
 	vault_names, when given, is the batch's name rule (VaultNames, do_backup()'s), which exchange_in() asks off a pool before it renames a folder
-	into the previous version (round 0.56.1, spec section 6); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
+	into the previous version (round 0.56.1, spec section 6), and copy() hands to cp_af_copy_path() for its device rule [Q126] (round 0.56.2,
+	spec section 7); None asks nothing, so a writer made without it (a restore's, a test's) works as before.
 	'''
 	def __init__(self, tree:str, previous:str = None, job_vault:str = None, manifest:'VaultManifest' = None, links:int = 0, pooled:bool = None, vault_names:'VaultNames' = None):
 		self.tree = tree
@@ -18474,11 +18584,15 @@ class TreeWriter:
 			raise NotARealFolder(f'the folders above {self.path(rel)} cannot be made in the version')
 
 	def copy(self, source:str, rel:str, mcae:multiCMD.AsyncExecutor, pending:list):
-		'''Queue a copy of source to rel on mcae (cp_af_copy_path()), which place() or discard_temp() ends: its task, or False when nothing is copied.'''
+		'''
+		Queue a copy of source to rel on mcae (cp_af_copy_path()), which place() or discard_temp() ends: its task, or False when nothing is copied.
+		[Q126] The batch's name rule (vault_names) goes with it, whose device rule leaves out a node the vault's filesystem cannot keep, with its
+		line, the version keeping what it holds there.
+		'''
 		self.record(rel, True)
 		self.flush_if_needed()
 		self._folders_for_copy(source, rel)
-		return cp_af_copy_path(source_path=source,dest_path=self.path(rel),mcae=mcae,pending=pending,look=kind_in_version)
+		return cp_af_copy_path(source_path=source,dest_path=self.path(rel),mcae=mcae,pending=pending,look=kind_in_version,names=self.vault_names)
 
 	def link_kept(self, kept_rel:str, source:str, rel:str, pending:list, kept:tuple) -> bool:
 		'''

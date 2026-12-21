@@ -226,7 +226,7 @@ def test_failed_backup_leaves_no_copy_running(job, poll_fast, monkeypatch, first
 	monkeypatch.setattr(rv.multiCMD, 'AsyncExecutor', RecordingExecutor)
 	tasks = []
 	started = []
-	def slow_copy(source_path, dest_path, mcae=..., pending=None, look=None):
+	def slow_copy(source_path, dest_path, mcae=..., pending=None, look=None, names=None):
 		# the first copy is still running when the second one fails to reach the vault
 		if tasks:
 			deadline = time.monotonic() + 10
@@ -401,7 +401,7 @@ def test_stuck_copy_bounds_the_wait(job, poll_fast, monkeypatch, capsys):
 			return self.tasks
 	monkeypatch.setattr(rv.multiCMD, 'AsyncExecutor', StubbornExecutor)
 	tasks = []
-	def slow_copy(source_path, dest_path, mcae=..., pending=None, look=None):
+	def slow_copy(source_path, dest_path, mcae=..., pending=None, look=None, names=None):
 		if tasks:
 			raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), dest_path)
 		tasks.append(mcae.run_command(['sleep', '30']))
@@ -457,7 +457,7 @@ class _DoneTask:
 def test_interrupted_complete_v0_leaves_its_partial_files_to_the_sweep(job, poll_fast, monkeypatch):
 	# unlinking each partial file of a large first backup would only hold up the stop: the uncommitted version goes whole
 	seed_monitor(job, {f'f{i}.txt': str(i) for i in range(20)})
-	def copy(source_path, dest_path, mcae=..., pending=None):
+	def copy(source_path, dest_path, mcae=..., pending=None, look=None, names=None):
 		temp = rv.partial_copy_path(dest_path)
 		open(temp, 'w').write('part')
 		pending.append(rv.PendingCopy(_DoneTask(), source_path, temp, dest_path))

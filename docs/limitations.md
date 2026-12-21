@@ -731,7 +731,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   look again), exit 1 where the command goes on, a folder restore held (a restore that stops before it copies exits 2 after the
   warning: of a path no version then shows, or a --version or --at that then picks no kept version holding the path), as the job's status record keeps
   it until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job, which replaces the
-  record (README line 138). They judge no refusal of their own, so two states read
+  record (README line 139). They judge no refusal of their own, so two states read
   otherwise. A vault changed by hand into a state the daemon refuses (a version's folder and its change list moved away, say)
   while the daemon is stopped, or running with no scan since (an attempt scans at its start, and its backups again only
   while the vault holds no version), and from the start of a daemon's first attempt of the job, after a start or a reboot, to the end of
@@ -929,7 +929,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
     run; the failure's own text names the entry). While the vault may be incomplete (a disk of its pool missing, failed or
     out of its list), a folder restore with any of these failures keeps its marker and a private target instead, whatever
-    it failed, and offers a run again (README line 132). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
+    it failed, and offers a run again (README line 133). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
     user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
     stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
     below, not a restore onto them).
@@ -1397,7 +1397,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
     before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
     create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
-    before reads without that folder, and history and restore warn of the cut (README line 138; history exits 1: restore's
+    before reads without that folder, and history and restore warn of the cut (README line 139; history exits 1: restore's
     warning is the same check, reasoned). The way out for a name `windows_names` refuses is the NTFS disk mounted without it
     until an attempt commits, which puts the folder back, the version before whole again (run on 0.56.1's code in the test VM,
     2026-12-19, VM probe V-B5: off a pool, the vault on ntfs3, and on a pool of an ntfs3 disk listed first and an ext4 one under
@@ -2833,7 +2833,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   each such version pushes an older one out, so history shrinks to the last N full comparisons. Versions give the mount's mode
   and owner, with no line (run in the same test: 0777 root:root in every version, no line naming a mode, an owner or
   permissions); so does a restore for every entry below the folder it restores into (reasoned from the code, not run), while a
-  whole-job restore, run as root with a record it can read (README line 132), gives its top folder the record's mode, owner and
+  whole-job restore, run as root with a record it can read (README line 133), gives its top folder the record's mode, owner and
   mtime, from a vault on ntfs-3g without `permissions` too (Task 10's; run in the test VM, 2026-12-17: 0750, the monitored
   root's owner and its mtime). The
   step: mount ntfs-3g with `-o permissions`, which keeps owners and modes, across a remount too (so the probe of 2026-12-15
@@ -2879,6 +2879,34 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   name holding a backslash, or renamed inside a held folder whose name holds one, in the newest version under neither name:
   chief's decision, 2026-12-15 (Q98 (a) read with Q102 (a)); undo words: "keep a held backslash name's source when its move's
   target is left out".
+
+### On an ntfs3 vault a device node is left out, and a node a version already holds, or a monitored ntfs3 tree holds, reads 0:0 after a mount
+
+- **Kind:** known limitation.
+- **What the operator sees:** from round 0.56.2, on a vault the mount table types ntfs3, or a mergerfs pool with an ntfs3 disk at the job
+  vault's place, a character or block device node whose number is not 0:0 is left out of every version with the line `NOT BACKED UP:
+  <path>: the vault's filesystem (ntfs3) does not read a device number back once it loads the node again; left out of this version` (on a
+  pool `(ntfs3 on the pool's disk <disk>)`), once per backup that meets it (it has no row, so each full comparison meets it again), and a
+  backup whose only changes are such nodes makes no version (README line 23; run in the container against a stand-in that answers a FIFO's
+  lstat as a node's, as mknod needs root there; the test VM's test V6 written and not run until round 0.56.2's gates). A node at 0:0 is kept:
+  an overlayfs whiteout is a real `c 0:0`, which reads back right. A node a version already holds (backed up by 0.56.1 or before, or while
+  the vault's disk was of another type) stays as it is and reads 0:0 once the vault is mounted again, so a restore of it makes `c 0:0` or
+  `b 0:0`, exit 0, with no line (V-LX2 (c), the test VM on Linux 7.0.14, 2026-12-19, on 0.56.1's code); a change of it is left out with
+  the line. On the monitored side, a tree on ntfs3 reads its nodes 0:0 once that tree is mounted again, and they are backed up as they
+  read, to any vault, with no line (reasoned from V-LX2 (a), not run; V6 written for it): the source's driver lost the number before any
+  reader. A node can be made again by hand after a restore (`mknod`); a vault on ext4, XFS or f2fs, or on ntfs-3g with `permissions`
+  (V-LX2 (b)), keeps device numbers.
+- **Why:** ntfs3 writes a node's number into its `$LXDEV` attribute and, before Linux 7.1, cannot read it back once it loads the inode
+  again: its lookup of `$LXDEV` asks with a length one byte too long (`sizeof("$$LXDEV") - 1`, in v7.0.14's `fs/ntfs3/xattr.c`), which
+  bb82fe0872de ("fs/ntfs3: fix $LXDEV xattr lookup", first in Linux 7.1, not in 7.0.y) fixes. A version holding such a node would read as
+  `c 0:0` after the vault's next mount and restore so with no line; left out, the line says so. The rule holds on every kernel: a vault
+  written under a fixed kernel may be read under one without it, and a gate on the running kernel would judge the writer, not the reader.
+  A monitored tree's nodes read 0:0 at the source, before any reader, so leaving them out would lose the node too.
+- **Revisit when:** the kernels that read such a vault carry that fix (Linux 7.1 and later, or a backport).
+- **Approved:** chief's decision, 2026-12-20 (Q126 (a)), for the vault side, a node at 0:0 kept (chief's note: an overlayfs whiteout is a
+  real `c 0:0`, which reads back right); the monitored half (no rule, a monitored ntfs3 tree's nodes backed up as they read), the main
+  session's pick for the half chief's decision left, put to chief. Undo words: "leave device nodes on an ntfs3 vault as they are, with one
+  README line that ntfs3 loses device numbers on a remount".
 
 ### The pool check judges each disk by the mount at its root
 
@@ -2958,13 +2986,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** a restore `--in-place` of anything but a regular file on a mergerfs pool asks the pool before it moves
-  it aside, as the job vault's wait asks it (README line 134), but not the daemon's record of the disks each pool mount has listed
+  it aside, as the job vault's wait asks it (README line 135), but not the daemon's record of the disks each pool mount has listed
   (`POOL_DISKS_FILE_NAME` in the state folder, which the wait asks in the daemon). A disk taken out of the pool's list through its
   control file while still mounted is not seen: the restore moves the listed disks' parts aside, and that disk's part, under the old
   name, merges with the restored folder when the disk is listed again (reasoned from the code, not run). Where the job vault is on
   the same pool and the daemon's record names that disk (from kernel 6.8, a disk the daemon saw the pool list in this boot), the
   command's pool warning names it (`vault_pool_warning()`, which reads that record): the move goes on after it, a folder's version is
-  then held private (the vault may be incomplete) and the restore exits 1, as README line 138 says, and a single entry other than a
+  then held private (the vault may be incomplete) and the restore exits 1, as README line 139 says, and a single entry other than a
   folder is placed and exits 1; elsewhere (the job vault off that pool, a kernel before 6.8, or a disk the record never held) no line
   about that disk is printed, and that disk changes nothing in the exit: what else refuses the restore or makes it exit 1 is as README
   lines 134 and 138 say (the target's own pool refusing before the move, nothing moved; the vault's pool warning, under which a folder's
@@ -2982,7 +3010,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** a restore `--in-place` of a symlink on a mergerfs pool asks the pool about the link's folder, not the link
-  (README line 134), because the look resolves the path it is given and would follow the link. Under mergerfs's default create policy
+  (README line 135), because the look resolves the path it is given and would follow the link. Under mergerfs's default create policy
   (pfrd) a link sits on one disk, so two states are refused where the move would be whole: a read-only disk that holds the folder but
   not the link (`disk <b> of pool <pool> is read-only and holds part of <folder>: waiting for it to be writable (...)`, the wait's
   words with the folder named), and a link on one disk under a policy that acts on one disk (the action policies' text). Nothing was

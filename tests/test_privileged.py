@@ -1217,7 +1217,8 @@ def test_a_whole_job_restore_from_ntfs_3g_gives_the_roots_record(tmp_path, capsy
 # alone. The VM gate's (Task 19 step 5), not run in the container, each run on 0.56.1 first; each reaches the code through the daemon's
 # doors (run_backup(), watched()) or the restore command. Each step prints a T9 line before it is asserted. Run in the test VM, 2026-12-20,
 # each on 0.56.1 and 20 times on the branch (c94a676's code; V4 with 905d96e's tests, its fix): V1 to V5, and V6's ntfs-3g case, each as its
-# comment says. The device nodes' ntfs3 cases are not written yet: they join test_device_nodes_on_real_ntfs with Q126's answer's build
+# comment says. The device nodes' ntfs3 cases (Q126 (a), chief's decision of 2026-12-20, the vault side; the monitored half a pin) joined
+# test_device_nodes_on_real_ntfs with the device part's build, written and not run yet (Task 19's session B)
 
 
 @contextlib.contextmanager
@@ -1460,46 +1461,78 @@ def test_a_root_record_0_56_1_wrote_of_real_ntfs3_makes_no_version_after_the_upg
 		assert now == versions
 
 
-@pytest.mark.parametrize('driver', ['ntfs-3g'])
+@pytest.mark.parametrize('driver', ['ntfs-3g', 'ntfs3', 'ntfs3_monitored'])
 def test_device_nodes_on_real_ntfs(tmp_path, capsys, driver):
 	# FAILS: [ntfs-3g] 0.56.1 makes a version of modify rows for the two device nodes at each full comparison: ntfs-3g with permissions reports a
 	# device node's size as 24, which the row read from the vault holds, against the monitored node's 0 (V-LX2 (b) and (c), run on 0.56.1's code
-	# in the test VM, 2026-12-19); its restore is right there, a pin.
-	# V6, V-LX2 (c) on the branch, the size of a node (spec section 7): a job whose monitored folder is on an ext4 image holding a.txt and, in dev/,
-	# c 240 7, b 240 8 and a FIFO, each 0640 1000:1000, and whose vault is on an NTFS image mounted by driver (ntfs-3g with permissions, fuseblk:
-	# t9_disks()): V0, then two full comparisons, each after the vault's remount: no version; a restore of V0 gives the nodes 240:7 and 240:8. The
-	# ntfs3 cases (ntfs3 reads a node's device number back as 0:0 once it loads it again) are Q126's, decided (chief's decision of 2026-12-20,
-	# the vault side), its device part still to be built: they join this test with that build
-	label = {'ntfs-3g': 'ntfs-3g_permissions'}[driver]
-	with t9_disks(tmp_path, monitored='ext4', vault=label) as disks:
+	# in the test VM, 2026-12-19); its restore is right there, a pin. [ntfs3] [Q126] 0.56.1 backs c and b up into V0 with no line, a restore of V0
+	# after the vault's remount gives them as 0:0 (V-LX2 (c)), and its full comparisons make a version of attribute rows ($LXDEV compared,
+	# inside the attribute window), so it fails at V0's names. pin: [ntfs3_monitored] [Q126] the monitored half (no rule: the main session's pick
+	# for the half chief's decision of 2026-12-20 left) backs the nodes up as they read on both, 0:0.
+	# V6, V-LX2 (c) on the branch (spec section 7): a job whose monitored folder holds a.txt and, in dev/, c 240 7, b 240 8 and a FIFO, each 0640
+	# 1000:1000. [ntfs-3g] the size of a node: the monitored folder on ext4, the vault on an NTFS image mounted by ntfs-3g with permissions (fuseblk:
+	# t9_disks()): V0, then two full comparisons, each after the vault's remount: no version; a restore of V0 gives the nodes 240:7 and 240:8.
+	# [ntfs3] Q126 (a), chief's decision of 2026-12-20, the vault side: the monitored folder on ext4 holding w too, c 0 0 (a whiteout's number),
+	# the vault on ntfs3: V0 holds a.txt, dev, dev/p and dev/w, c's and b's NOT BACKED UP lines (the vault's filesystem cannot read their numbers
+	# back), no node with a number in any version, no version at the two full comparisons after the vault's remounts (each with those two lines
+	# again), and a restore of V0 gives w as c 0:0 and no c or b. [ntfs3_monitored] the monitored folder on ntfs3, the nodes made there and that
+	# disk mounted again before V0, so they read 0:0 (V-LX2 (a), the premise, printed and asserted), the vault on ext4: V0 holds c and b as they
+	# read, c 0:0 and b 0:0, with no line, and a restore of V0 gives them so. Written with the device part's build; [ntfs3] and [ntfs3_monitored]
+	# not run yet (Task 19's session B)
+	vault_side = driver != 'ntfs3_monitored'
+	label = {'ntfs-3g': 'ntfs-3g_permissions', 'ntfs3': 'ntfs3', 'ntfs3_monitored': 'ntfs3'}[driver]
+	disks_made = t9_disks(tmp_path, monitored='ext4', vault=label) if vault_side else t9_disks(tmp_path, monitored=label, vault='ext4')
+	with disks_made as disks:
 		job = e1_job(disks['monitored'], disks['vault'], 'v6')
 		seed_monitor(job, {'a.txt': 'a'})
 		os.mkdir(os.path.join(job.monitor, 'dev'))
-		for name, kind, device in (('c', stat.S_IFCHR, os.makedev(240, 7)), ('b', stat.S_IFBLK, os.makedev(240, 8)), ('p', stat.S_IFIFO, 0)):
+		nodes = [('c', stat.S_IFCHR, os.makedev(240, 7)), ('b', stat.S_IFBLK, os.makedev(240, 8)), ('p', stat.S_IFIFO, 0)]
+		if driver == 'ntfs3':
+			# [Q126] a node at 0:0, as an overlayfs whiteout is: kept on an ntfs3 vault, as it reads back right
+			nodes.append(('w', stat.S_IFCHR, 0))
+		for name, kind, device in nodes:
 			path = os.path.join(job.monitor, 'dev', name)
 			os.mknod(path, kind | 0o640, device)
 			os.chmod(path, 0o640)
 			os.chown(path, 1000, 1000)
+		if driver == 'ntfs3_monitored':
+			# [Q126] the premise (V-LX2 (a)): once ntfs3 loads them again, the monitored nodes read 0:0
+			remount(tmp_path, 'monitored', label)
+			read_back = {name: (os.major(st.st_rdev), os.minor(st.st_rdev)) for name, st in ((name, os.lstat(os.path.join(job.monitor, 'dev', name)))
+				for name in ('c', 'b'))}
+			t9(driver, 'V6: the monitored nodes after the remount:', read_back)
+			assert read_back == {'c': (0, 0), 'b': (0, 0)}
 		capsys.readouterr()
 		versions = full_comparison(job)
-		for n in (1, 2):
-			remount(tmp_path, 'vault', label)
-			# the premise of 0.56.1's failure (V-LX2 (b)): the vault's nodes report a size of 24, the monitored ones 0; printed, not asserted, as a
-			# driver that reports 0 is no failure of the daemon, only of this test's claim on 0.56.1
-			t9(driver, f"V6: the vault copies' sizes after remount {n}:",
-				{name: os.lstat(os.path.join(versions[0], 'dev', name)).st_size for name in ('c', 'b', 'p')})
-			now = full_comparison(job)
-			t9(driver, f'V6: the full comparison after remount {n}:', len(now) - len(versions), 'versions', changes(now[-1]) if now != versions else [])
-			assert now == versions
-		assert name_lines(capsys, strict=True) == {}
+		left_out = {}
+		if driver == 'ntfs3':
+			# [Q126] c and b left out with their line, the whiteout-like w kept
+			left_out = {rv.shown(os.path.join(job.monitor, 'dev', name)): "the vault's filesystem (ntfs3) does not read a device number back once it "
+				'loads the node again' for name in ('c', 'b')}
+			names = version_names(job, 0)
+			t9(driver, "V6: V0's names", names)
+			assert names == ['a.txt', 'dev', 'dev/p', 'dev/w']
+		assert name_lines(capsys, strict=True) == left_out
+		if vault_side:
+			for n in (1, 2):
+				remount(tmp_path, 'vault', label)
+				# the premise of 0.56.1's failure on ntfs-3g (V-LX2 (b)): the vault's nodes report a size of 24, the monitored ones 0; printed, not
+				# asserted, as a driver that reports 0 is no failure of the daemon, only of this test's claim on 0.56.1
+				held = [name for name in ('c', 'b', 'p', 'w') if os.path.lexists(os.path.join(versions[0], 'dev', name))]
+				t9(driver, f"V6: the vault copies' sizes after remount {n}:", {name: os.lstat(os.path.join(versions[0], 'dev', name)).st_size for name in held})
+				now = full_comparison(job)
+				t9(driver, f'V6: the full comparison after remount {n}:', len(now) - len(versions), 'versions', changes(now[-1]) if now != versions else [])
+				assert now == versions
+				assert name_lines(capsys, strict=True) == left_out
 		write_rule(job)
 		out = os.path.join(str(tmp_path), 'out')
 		os.mkdir(out)
 		code = rv.run_command(['restore', job.monitor + '/', out, '--version', '0', '--rule', job.rule_path, '--state_dir', os.path.join(str(tmp_path), 'state')])
-		nodes = {name: (stat.S_IFMT(st.st_mode), os.major(st.st_rdev), os.minor(st.st_rdev))
-			for name, st in ((name, os.lstat(os.path.join(out, 'v6', 'dev', name))) for name in ('c', 'b'))}
-		t9(driver, 'V6: a restore of V0', code, nodes)
-		assert (code, nodes) == (0, {'c': (stat.S_IFCHR, 240, 7), 'b': (stat.S_IFBLK, 240, 8)})
+		restored = {name: (stat.S_IFMT(st.st_mode), os.major(st.st_rdev), os.minor(st.st_rdev))
+			for name, st in ((name, os.lstat(os.path.join(out, 'v6', 'dev', name))) for name in ('c', 'b', 'w') if os.path.lexists(os.path.join(out, 'v6', 'dev', name)))}
+		t9(driver, 'V6: a restore of V0', code, restored)
+		assert (code, restored) == (0, {'ntfs-3g': {'c': (stat.S_IFCHR, 240, 7), 'b': (stat.S_IFBLK, 240, 8)}, 'ntfs3': {'w': (stat.S_IFCHR, 0, 0)},
+			'ntfs3_monitored': {'c': (stat.S_IFCHR, 0, 0), 'b': (stat.S_IFBLK, 0, 0)}}[driver])
 
 
 # ---- round 0.56.1, spec section 6 [Q99 (a), chief's decision of 2026-12-15]: off a pool, exchange_in() asks the batch's name rule before its
