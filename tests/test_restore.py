@@ -2213,11 +2213,12 @@ class CuttingTerminal(Terminal):
 
 def test_rule_3s_warning_of_a_commit_cut_while_a_restore_waits_at_its_prompt(job, tmp_path, capsys, monkeypatch, root_records):
 	# pin: as on 0.56.1, the restore's check comes under its restore lock, after its Continue? prompt, so a cut made while it waits there is
-	# warned of. Spec 12's pin of that check, which now reads the job's status record there too (none here): cut_shape()'s V0 and V1, the
-	# monitored path emptied, a whole-job restore --in-place of V1, from a terminal; while it waits at its prompt, a commit of V2 deleting
-	# a.txt is cut after its commit point (a_commit_cut_before_its_placement(): the vault database names V2, whose change list is not
-	# placed), then the answer y: the warning gives rule (3)'s line after the prompt, the restore of V1 goes on, held, exit 1, its summary
-	# naming the cut
+	# warned of (the line's text is round 0.56.2's: rule (3)'s with no pool cause off a pool, spec section 17). Spec 12's pin of that check,
+	# which now reads the job's status record there too (none here): cut_shape()'s V0 and V1, the monitored path emptied, a whole-job restore
+	# --in-place of V1, from a terminal; while it waits at its prompt, a commit of V2 deleting a.txt is cut after its commit point
+	# (a_commit_cut_before_its_placement(): the vault database names V2, whose change list is not placed), then the answer y: the warning
+	# gives rule (3)'s line after the prompt, the restore of V1 goes on, held, exit 1, its summary naming the cut, its marker kept in the
+	# monitored path and that folder private (0700), as for every warned state (Task 18's review leftovers: a pin on 5a022c2)
 	cut_shape(job)
 	for name in os.listdir(job.monitor):
 		path = os.path.join(job.monitor, name)
@@ -2233,3 +2234,4 @@ def test_rule_3s_warning_of_a_commit_cut_while_a_restore_waits_at_its_prompt(job
 	assert code == rv.EXIT_COMMAND_FAILED, (code, stdout, err)
 	assert err.endswith(f'Continue? [y/N] {cut_warning(job, committed_unplaced(2))}'), err
 	assert f'The vault may be incomplete: {committed_unplaced(2)}. So entries this run did not meet may be missing' in stdout, stdout
+	assert os.path.lexists(os.path.join(job.monitor, rv.RESTORE_MARKER_NAME)) and stat.S_IMODE(os.lstat(job.monitor).st_mode) == 0o700

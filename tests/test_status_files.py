@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import threading
@@ -230,13 +231,21 @@ def test_the_vault_scans_refusal_is_kept_in_the_jobs_record_through_the_next_sta
 	# record holds vault_refusal: the scan's VaultScanError's whole text (the record's detail, which the FAILED line logs; T-B's or T-C's own)
 	# and the time of that scan, after the job began and before that record; the next attempt's start (state starting, detail emptied) keeps
 	# it, and that attempt's refused scan writes its own time. [t_b] Then the refusal's own step (V3's folder and its list put back): the next
-	# attempt's scan reads the vault, the key goes, and no record after that holds one or says retrying
+	# attempt's scan reads the vault, the key goes, and no record after that holds one or says retrying. Task 18's review leftovers (pins on
+	# 5a022c2): the scan's refusal is kept once, under its locks, and not again by the failure branch (every record from the first that holds
+	# it to the first retrying one holds the same time: the backuper's scan_refused); and the key is still in the record while the next
+	# attempt's scan runs (a stand-in around get_vault_info() reads the record as each scan begins: none at the first, the key at the second)
 	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 0.3)
 	if state == 't_b':
 		v3, folder, listed = v3_and_its_list_moved_out(job, tmp_path)
 		opening = t_b_opening(job, v3)
 	else:
 		opening = t_c_opening(job, v3_with_no_list(job))
+	real_get_vault_info, seen = rv.get_vault_info, []
+	def get_vault_info(*args, **kwargs):
+		seen.append('vault_refusal' in (_read(tmp_path / 'state' / f'job-{job.job_name}.json') or {}))
+		return real_get_vault_info(*args, **kwargs)
+	monkeypatch.setattr(rv, 'get_vault_info', get_vault_info)
 	began = time.time()
 	with the_daemons_job(job) as records:
 		retrying = lambda: [record for record in records if record['state'] == 'retrying']
@@ -246,6 +255,9 @@ def test_the_vault_scans_refusal_is_kept_in_the_jobs_record_through_the_next_sta
 		refusal = first['vault_refusal']
 		assert refusal['reason'] == first['detail'] and refusal['reason'].startswith(opening), refusal
 		assert began <= refusal['time'] <= first['updated'], (began, refusal, first)
+		holding = [record for record in records[:records.index(first) + 1] if 'vault_refusal' in record]
+		assert all(record['vault_refusal'] == refusal for record in holding), holding
+		assert seen[:2] == [False, True], seen
 		# the next attempt's start keeps it, detail emptied; its scan's refusal is a new one, with its own time
 		between = records[records.index(first) + 1:records.index(second)]
 		started = [record for record in between if record['state'] == 'starting']
@@ -259,6 +271,68 @@ def test_the_vault_scans_refusal_is_kept_in_the_jobs_record_through_the_next_sta
 	if state == 't_b':
 		cleared = next(index for index in range(put_right, len(records)) if 'vault_refusal' not in records[index])
 		assert all('vault_refusal' not in record and record['state'] != 'retrying' for record in records[cleared:]), records[cleared:]
+
+
+@pytest.mark.unit
+def test_a_scans_refusal_of_a_held_name_is_kept_as_the_line_the_daemon_reports(job, tmp_path, board, monkeypatch, poll_fast, root_records):
+	# FAILS: 5a022c2 (Task 18's code) keeps the VaultScanError's own text, where the daemon's FAILED line and the record's detail give
+	# held_name_line()'s (the first assertion below). Task 18's review leftovers: a scan's refusal that wraps a write of a name the vault's
+	# filesystem refuses (as repair_pool_vault()'s put-back or prepare_roll_forward() wrap such an OSError in a VaultScanError) is kept as the
+	# line the daemon reports for it, the one value job_failure_reason() gives both, so history and restore repeat that line's way out (the
+	# user's Q66 (d), a plain line). cut_shape()'s V0 and V1; a stand-in of get_vault_info() (asserted reached) raises a VaultScanError from an
+	# OSError(EINVAL) naming a name that is not UTF-8 in V1; the daemon's own path (the_daemons_job(), its next attempt an hour on) until its
+	# record says retrying: that record's vault_refusal reason is its detail, held_name_line()'s line for the error
+	cut_shape(job)
+	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 3600)
+	# held_name_line() judges the name by its part alone: any version folder's name above it
+	held = OSError(errno.EINVAL, os.strerror(errno.EINVAL), os.path.join(job.job_vault, 'V1--2021-01-01_00-00-00_-0800', os.fsdecode(b'caf\xe9')))
+	raised = []
+	def get_vault_info(*args, **kwargs):
+		try:
+			raise held
+		except OSError as e:
+			refusal = rv.VaultScanError(f'cannot make the tree ready for its roll-forward: {e}')
+			raised.append(refusal)
+			raise refusal from e
+	monkeypatch.setattr(rv, 'get_vault_info', get_vault_info)
+	with the_daemons_job(job) as records:
+		wait_until(lambda: any(record['state'] == 'retrying' for record in records), timeout=30, message='the job did not fail')
+	assert raised
+	line = rv.held_name_line(raised[0], job.job_vault)
+	assert line is not None and line != raised[0].reason
+	retrying = next(record for record in records if record['state'] == 'retrying')
+	assert retrying['detail'] == line and retrying.get('vault_refusal', {}).get('reason') == line, retrying
+
+
+@pytest.mark.unit
+def test_a_refusal_a_batch_raises_is_kept_in_the_jobs_record(job, tmp_path, board, monkeypatch, poll_fast, root_records):
+	# pin: 5a022c2 (Task 18's code) keeps it, as no test showed (Task 18's review): the backuper's failure branch keeps a VaultScanError a
+	# batch raised (its own open's layout check, do_backup(), or the start's), which no scan of the attempt kept (scan_refused). cut_shape()'s
+	# V0 and V1 with c.txt made since; a stand-in of check_vault_layout() lets its first call, the attempt's scan's (get_vault_info()), through
+	# and refuses the next, the batch's own open's (asserted: two calls); the daemon's own path (the_daemons_job(), its next attempt an hour
+	# on) until its record says retrying. That record holds vault_refusal with the stand-in's text (its detail) and a time after the attempt
+	# began and before that record; every record before it that holds one (the keep publishes its own, then the failure the retrying one)
+	# holds that same refusal: one keep
+	cut_shape(job)
+	write(job, 'c.txt', 'c')
+	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 3600)
+	real_check, calls = rv.check_vault_layout, []
+	text = f'not on design R: {job.job_vault} is refused by a stand-in at the batch'
+	def check_vault_layout(*args, **kwargs):
+		calls.append(args[0])
+		if len(calls) > 1:
+			raise rv.VaultScanError(text)
+		return real_check(*args, **kwargs)
+	monkeypatch.setattr(rv, 'check_vault_layout', check_vault_layout)
+	began = time.time()
+	with the_daemons_job(job) as records:
+		wait_until(lambda: any(record['state'] == 'retrying' for record in records), timeout=30, message='the job did not fail')
+	assert calls == [job.job_vault, job.job_vault], calls
+	index = next(index for index, record in enumerate(records) if record['state'] == 'retrying')
+	retrying = records[index]
+	assert retrying['detail'] == text and retrying.get('vault_refusal', {}).get('reason') == text, retrying
+	assert began <= retrying['vault_refusal']['time'] <= retrying['updated'], (began, retrying)
+	assert all(record['vault_refusal'] == retrying['vault_refusal'] for record in records[:index] if 'vault_refusal' in record), records[:index]
 
 
 @pytest.mark.unit

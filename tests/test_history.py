@@ -2677,13 +2677,14 @@ def the_daemons_job(job):
 	'''
 	The daemon's own path for job, in this process: run_job() of a JobControl whose attempts each run the real backuper() (no watcher, no
 	skip list), as job_attempt_starter() starts it, its status records written by rv.STATUS_BOARD, which the caller sets. Yields the records
-	written, in the order written (each as its JSON reads back); at the end the job is stopped as a daemon's stop stops it (GREEN_LIGHT).
+	written, in the order written (each as its JSON reads back, appended once its file is written, so every record listed is on the disk);
+	at the end the job is stopped as a daemon's stop stops it (GREEN_LIGHT).
 	'''
 	board = rv.STATUS_BOARD
 	records, write_job = [], board.write_job
 	def kept(name, record):
-		records.append(json.loads(json.dumps(record)))
 		write_job(name, record)
+		records.append(json.loads(json.dumps(record)))
 	board.write_job = kept
 	queue, lock, flag, ready = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(), threading.Event()
 	ready.set()
@@ -2707,11 +2708,13 @@ def the_daemons_job(job):
 def daemon_refusal(reason, scanned, retry_at=None, alive=True):
 	'''
 	The problem history and restore give for a refusal the job's status record keeps (round 0.56.2, spec section 12): reason, the daemon's
-	text, at scanned, its scan's time; with alive, its next attempt (at retry_at where given) or a restart, else its start.
+	text, at scanned, its scan's time; with alive, a restart, or its next attempt at retry_at where given (a live record's retry time: none
+	where an attempt is under way, or the record is older than the running daemon), else its start.
 	'''
-	if alive:
-		at = '' if retry_at is None else f', at {rv.show_time(retry_at, True)},'
-		again = f'once that is put right, restart reverberator, or wait for its next attempt{at} to have it scan the vault again'
+	if alive and retry_at is not None:
+		again = f'once that is put right, restart reverberator, or wait for its next attempt, at {rv.show_time(retry_at, True)}, to have it scan the vault again'
+	elif alive:
+		again = 'once that is put right, restart reverberator to have it scan the vault again'
 	else:
 		again = 'reverberator is not running: once that is put right, start it to have it scan the vault again'
 	return f"the daemon's last scan of the vault, at {rv.show_time(scanned)}, refused it: {reason} ({again})"
@@ -2721,20 +2724,21 @@ REFUSED = ("the manifest of <job vault> records V3--<time> as committed, but its
 	'it is gone for good, move <database> out of the job vault, keeping it, and the next attempt goes on, or names what is next')
 
 
-def a_kept_refusal(tmp_path, job, state='retrying', alive=True, **fields):
+def a_kept_refusal(tmp_path, job, state='retrying', alive=True, older=False, **fields):
 	'''
-	The job's status record as the daemon writes it while it keeps a refusal of the vault (StatusBoard's own writer, which writes its
-	daemon.json naming this process: alive as status judges it; with alive False rewritten with another start time, the record a stopped
-	daemon's pid, taken by another process, leaves): [retrying] the refused attempt's, its next one an hour on; [starting] the next attempt's
-	start (no retry_at, detail emptied); fields over them. Its scan's time ten minutes ago, REFUSED as its text. The record.
+	The job's status record as the daemon writes it while it keeps a refusal of the vault (StatusBoard's own writer, its daemon.json then
+	rewritten naming this process, started two hours ago, before the record: alive as status judges it, and the record a live one; with
+	older, started now, after the record (a record older than the running daemon, which status reads as last known: its job not in that
+	daemon's rules, or the moment before its first write); with alive False with another start time, the record a stopped daemon's pid,
+	taken by another process, leaves): [retrying] the refused attempt's, its next one an hour on; [starting] the next attempt's start (no
+	retry_at, detail emptied); fields over them. Its scan's time ten minutes ago, REFUSED as its text. The record.
 	'''
 	board = rv.StatusBoard(state_dir(tmp_path), job.rule_path)
-	if not alive:
-		ticks = rv.process_start_ticks(os.getpid())
-		board.write_file('daemon.json', {'pid': os.getpid(), 'start_ticks': ticks + 1, 'version': rv.__version__, 'started_at': time.time() - 7200,
-			'rule_path': job.rule_path})
-		assert not rv.read_status(state_dir(tmp_path)).alive
+	ticks = rv.process_start_ticks(os.getpid())
 	now = time.time()
+	board.write_file('daemon.json', {'pid': os.getpid(), 'start_ticks': ticks if alive else ticks + 1, 'version': rv.__version__,
+		'started_at': now if older else now - 7200, 'rule_path': job.rule_path})
+	assert rv.read_status(state_dir(tmp_path)).alive == alive
 	scanned = now - 600
 	record = {'job': job.job_name, 'state': state, 'detail': REFUSED if state == 'retrying' else '', 'since': scanned,
 		'retry_at': now + 3600 if state == 'retrying' else None, 'failures': 1 if state == 'retrying' else 0, 'last_success': None,
@@ -2744,20 +2748,27 @@ def a_kept_refusal(tmp_path, job, state='retrying', alive=True, **fields):
 	return record
 
 
-@pytest.mark.parametrize('daemon', ['retrying', 'its_next_attempt_started', 'not_running', 'during_a_retrys_scan'])
+@pytest.mark.parametrize('daemon', ['retrying', 'its_next_attempt_started', 'not_running', 'during_a_retrys_scan', 'a_record_older_than_the_daemon'])
 def test_history_repeats_the_refusal_the_jobs_status_record_keeps(job, tmp_path, capsys, monkeypatch, root_records, daemon):
-	# FAILS: 0.56.1 (and 175bd39, this task's parent) reads no vault_refusal: history of b.txt shows its rows, silent, exit 0. Spec 12: the
-	# command repeats what the daemon's record keeps and judges no vault state, so the vault here is cut_shape()'s, healthy (V0, V1); the
-	# job's record as the daemon writes it while it keeps a refusal (a_kept_refusal()): [retrying] the daemon alive, its next attempt an
+	# FAILS: 0.56.1 (and 175bd39, Task 18's parent) reads no vault_refusal: history of b.txt shows its rows, silent, exit 0. On 5a022c2 (Task
+	# 18's code): [its_next_attempt_started] [during_a_retrys_scan] the line offers "or wait for its next attempt" with no time, where spec 12
+	# names the next attempt only at a live record's retry time; [a_record_older_than_the_daemon] it offers the old daemon's retry time as
+	# the next attempt (alive judged by read_status() alone, not by status's job_record_last_known()); pin: [retrying] [not_running]. Spec
+	# 12: the command repeats what the daemon's record keeps and judges no vault state, so the vault here is cut_shape()'s, healthy (V0, V1);
+	# the job's record as the daemon writes it while it keeps a refusal (a_kept_refusal()): [retrying] the daemon alive, its next attempt an
 	# hour on; [its_next_attempt_started] alive, its next attempt begun (state starting, no retry_at); [not_running] the record left by a
 	# daemon that is not alive as status judges it (its pid's start time another's); [during_a_retrys_scan] as [its_next_attempt_started],
 	# with the job's backup and writing locks held, as that attempt's scan holds them (the refusal is a dated report, said whether or not a
-	# batch writes). History shows its rows, then warns with the daemon's text, its scan's local time and how to have the daemon look again
-	# (its next attempt, at its time where the record gives one, or a restart; where it is not alive, its start): ': <job vault> may be
-	# incomplete', exit 1
+	# batch writes); [a_record_older_than_the_daemon] a retrying record whose retry time has passed, the daemon alive and started after it
+	# (status calls it last known). History shows its rows, then warns with the daemon's text, its scan's local time and how to have the
+	# daemon look again (a restart, or its next attempt at the record's retry time where the record is live and gives one; where it is not
+	# alive, its start): ': <job vault> may be incomplete', exit 1
 	cut_shape(job)
-	record = a_kept_refusal(tmp_path, job, 'retrying' if daemon == 'retrying' else 'starting', alive=daemon != 'not_running')
-	expected = cut_warning(job, daemon_refusal(REFUSED, record['vault_refusal']['time'], record['retry_at'], alive=daemon != 'not_running'))
+	older = daemon == 'a_record_older_than_the_daemon'
+	fields = {'retry_at': time.time() - 300} if older else {}
+	record = a_kept_refusal(tmp_path, job, 'retrying' if daemon in ('retrying', 'a_record_older_than_the_daemon') else 'starting',
+		alive=daemon != 'not_running', older=older, **fields)
+	expected = cut_warning(job, daemon_refusal(REFUSED, record['vault_refusal']['time'], None if older else record['retry_at'], alive=daemon != 'not_running'))
 	holder = []
 	if daemon == 'during_a_retrys_scan':
 		monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: pytest.fail('history waited for the scan'))

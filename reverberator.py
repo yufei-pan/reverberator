@@ -7309,9 +7309,9 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 					vault_info = get_vault_info(job_vault)
 				except VaultScanError as e:
 					# [Q129] the refusal kept in the job's status record for history and restore to repeat, before the locks go, so a restore
-					# that waited for them sees it at its check (round 0.56.2, spec section 12)
+					# that waited for them sees it at its check (round 0.56.2, spec section 12), as the failure below reports it
 					if job is not None:
-						job.keep_vault_refusal(e.reason)
+						job.keep_vault_refusal(job_failure_reason(e, job_vault))
 						scan_refused = True
 					raise
 				if job is not None:
@@ -7517,7 +7517,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				log_events_to_journal(backupEntries,journalPath)
 	except JobFailure as e:
 		# [Q66] a write of a name the vault's filesystem refuses, which a wrapper re-worded: one plain line naming the entry and its way out
-		reason = held_name_line(e, os.path.join(vault_path, job_name)) or e.reason
+		reason = job_failure_reason(e, os.path.join(vault_path, job_name))
 		backuperTeeLogToTl(job_name, f'Job failed: {reason}', error=True)
 		if job is None:
 			GREEN_LIGHT.clear()
@@ -7531,7 +7531,7 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			if isinstance(e, VaultScanError) and not scan_refused:
 				# [Q129] a refusal a batch raised, kept for history and restore a moment after its locks are free (the next attempt's scan,
 				# under them, keeps it again where it stands); the scan's own is kept already. PoolNotReady is no scan's refusal
-				job.keep_vault_refusal(e.reason)
+				job.keep_vault_refusal(reason)
 			job.fail(reason, e.permanent)
 	except Exception as e:
 		# [Q66] a write of a name the vault's filesystem refuses (a held name's forward link, spec 4): one plain line, no traceback
@@ -13383,6 +13383,14 @@ def held_name_line(error:BaseException, job_vault:str) -> 'str | None':
 	except Exception:
 		# total: the raw line stays
 		return None
+
+def job_failure_reason(error:JobFailure, job_vault:str) -> str:
+	'''
+	The reason error fails a job's attempt with, as the daemon logs it (Job failed: <reason>), its status record shows it and, for a refusal of
+	the vault, history and restore repeat it [Q129]: held_name_line()'s line where what failed is a write of a name the vault's filesystem
+	refuses, which a wrapper re-worded [Q66], else error's own reason. One value for all three (round 0.56.2, Task 18's review).
+	'''
+	return held_name_line(error, job_vault) or error.reason
 
 def unstoring_disk(mount_table:list, places:list, types:frozenset = NAMES_AS_UTF16) -> 'tuple | None':
 	'''
@@ -21022,8 +21030,9 @@ def daemon_refusal_problem(job:str, state_dir:str = None) -> 'str | None':
 	[Q129] The daemon's last refusal of job's vault, as its status record in state_dir keeps it (vault_refusal: the VaultScanError's whole
 	text and the time of that scan, JobControl.keep_vault_refusal(), kept until a scan reads the vault), as one problem of
 	cut_backup_warning() (round 0.56.2, spec section 12): the daemon's text with its scan's local time, then how to have the daemon look
-	again once that is put right, as a folder restore is held on a refusal that may be put right already: its next attempt (at the record's
-	retry_at where it holds one) or a restart, where the daemon is alive as status judges it (read_status()); else its start. None, nothing
+	again once that is put right, as a folder restore is held on a refusal that may be put right already: where the daemon is alive as status
+	judges it (read_status()), a restart, or its next attempt at the record's retry_at where the record sets one and is no older than the
+	running daemon (status's last known, job_record_last_known(): an older daemon's time); else its start. None, nothing
 	said, as on 0.56.1, where the record is missing, cannot be read, does not parse or holds no such key (or one of another shape), read as
 	status reads a job's record (read_json_record()). The command judges no state of the vault: the text is the daemon's, dated by it. One
 	small file read; the daemon's own record only where a refusal is kept.
@@ -21043,12 +21052,16 @@ def daemon_refusal_problem(job:str, state_dir:str = None) -> 'str | None':
 	refusal = record.get('vault_refusal') if record is not None else None
 	if not isinstance(refusal, dict) or not isinstance(refusal.get('reason'), str) or record_number(refusal, 'time') is None:
 		return None
-	if read_status(folder).alive:
-		retry_at = record_number(record, 'retry_at')
-		at = f', at {show_time(retry_at, True)},' if retry_at is not None else ''
-		again = f'once that is put right, restart reverberator, or wait for its next attempt{at} to have it scan the vault again'
-	else:
+	status = read_status(folder)
+	retry_at = record_number(record, 'retry_at')
+	if not status.alive:
 		again = 'reverberator is not running: once that is put right, start it to have it scan the vault again'
+	elif retry_at is not None and not job_record_last_known(record, True, status.record['started_at']):
+		# the next attempt only from a live record that sets one: an attempt under way has none, and a record older than the running daemon
+		# (status's last known) holds an older daemon's time
+		again = f'once that is put right, restart reverberator, or wait for its next attempt, at {show_time(retry_at, True)}, to have it scan the vault again'
+	else:
+		again = 'once that is put right, restart reverberator to have it scan the vault again'
 	return f"the daemon's last scan of the vault, at {show_time(record_number(refusal, 'time'))}, refused it: {refusal['reason']} ({again})"
 
 def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, state_dir:str = None, under_restore_lock:bool = False) -> 'str | None':
