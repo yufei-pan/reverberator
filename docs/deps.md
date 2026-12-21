@@ -32,6 +32,26 @@ A union filesystem over several disks (branches), which a vault or a monitored f
 - in tests only: the branch list's `-` (take a branch out) and `+>` (append one) edits of `user.mergerfs.branches`, and the list
   set whole with a branch's mode `RO`, then `RW` again (its docs; run on 2.42.0 in round 0.56's test VM session, each mode read back as set); `user.mergerfs.minfreespace`; `link-exdev` and `rename-exdev` set at
   runtime (a symlink mode, then `passthrough`); `func.rename` and `func.rmdir` set at runtime to `epmfs` (`func.rename` back to `epall` too).
+- read on a branch folder, never through the pool, from round 0.56.2: mergerfs's branch marker, the entry `.mergerfs.branch` in the
+  folder (one `os.lstat()`, any kind) or the attribute `user.mergerfs.branch` on it (one `os.getxattr()` that follows no link; present
+  whatever its value, empty too), `MERGERFS_BRANCH_MARKER_FILE` and `MERGERFS_BRANCH_MARKER_XATTR` (`branch_mount()`). Asked only of a
+  branch that is no mount root and whose holding mount is off the root filesystem's device (a bind of a root-filesystem folder counts
+  as the root filesystem), at every look of `pool_state()` (the daemon's waits, guards and flushes, the commands' warning, the restore's
+  look) and at `fsync_vault_folder()`'s look at a disk out of the list; ENOENT, ENOTDIR, ENODATA and ENOTSUP read as no marker, any other
+  error as the pool's "cannot be read". Its docs (config/branches-mount-timeout: "These files and xattrs are used to help mergerfs know
+  whether or not a directory happens to be a branch or is the underlying directory mount point") give five rules for the start's wait
+  that option makes: a branch is mounted with the attribute `user.mergerfs.branch`; with the file `.mergerfs.branch`; not mounted with
+  the attribute `user.mergerfs.branch_mounts_here`; not mounted with the file `.mergerfs.branch_mounts_here`; and mounted where its st_dev
+  differs from the mergerfs mount point's. We take the first two, read at every look on our own account where mergerfs reads them while
+  it starts (its FAQ calls its checks "startup safeguards, not continuous checks", and its docs say nothing of the names' stability), and
+  judge nothing by the other three: the two "not mounted" markers add nothing where only a positive marker counts, and the st_dev rule
+  takes a bare mount point for a disk wherever the pool's mount point is on another filesystem. Its docs' setup of a bare mount point
+  (config/branches, "permissions and mode": `chown root:root`, `chmod 0000`, the `branch_mounts_here` attribute and `chattr +i`, of which
+  "The `chattr` is likely to only work on EXT{2,3,4} filesystems but will restrict even `root`") is what README line 77 names to keep a
+  marker out of one. 2.42.0 takes `branches-mount-timeout=2,branches-mount-timeout-fail=true`, and its own start takes a folder branch
+  as ready when it is on another device than the pool's mount point or carries either marker; a stale unmarked folder on the pool's own
+  disk waits the timeout, and with `-fail` mergerfs exits 1 (V-A3, the test VM, 2026-12-19). We set neither option: our check is our
+  own, at every look.
 
 **Quirks and pitfalls.**
 - An option name it does not know answers ENODATA (pinned on 2.42.0), so a mergerfs older than an option reads it as absent:
@@ -124,6 +144,14 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   read there, not run).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
+- mergerfs lists folder branches as given (V-A1, 2.42.0, the test VM, 2026-12-19): each is held by its disk's mount, not a mount root,
+  which is why 0.56.1's check took every folder branch for not mounted. Through the pool (V-A2, the same session and 2026-12-20) the
+  marker file shows at the pool's root as an entry of the tree, so a job whose monitored tree holds the pool's root backs it up as a file;
+  the attribute is listed at the pool's root only where it is on the first branch, never reads there (ENODATA), and never reaches a
+  version; neither makes a version or an error line at a batch with nothing changed. A marker made while its disk is out, in the bare
+  mount point on another mounted disk, is taken for the disk by our check, and the pool writes into that folder
+  (V-A9 (i), 2026-12-20: 7 of 10 files written through the pool landed there under the default create policy, hidden once the disk was
+  mounted again).
 - The pool's name limit is that of the disk holding a name (a look, link, rename or unlink of a name on that disk, as run under
   pfrd and epmfs); the pool reports its disks' smallest (run: 255 over two f2fs disks, and 60 beside a disk of 60-byte names).
   A limit of 0 or less is read as none (`VaultNames`, in the code); whether mergerfs leaves a disk that reports 0 out of that

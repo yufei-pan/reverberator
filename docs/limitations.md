@@ -526,6 +526,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   to keep that version out; or list the disk in fstab, to have it checked. Seen in the test VM with a plain unmount on
   0.55.8; 0.55.9's look is run in the container with a link pointed elsewhere, and its unmounts are the release's VM
   tests.
+  A disk mounted outside /etc/fstab at exactly the job's place on a pool's disk, below that disk's root, is not checked: when it leaves, the batch records the files there as deleted (a
+  monitored pool), as for a plain disk outside fstab; one that /etc/fstab names is waited for, as an fstab mount (README
+  line 77; read from the code, not run; carried from the deferred "The pool check judges each disk by the mount at its
+  root", which round 0.56.2 fixed).
 - **Why:** such mounts are not known to reverberator without reading systemd units or autofs maps, and an N/A signature
   asks for no check of the filesystem at the path. What has the comparisons read every entry's extended attributes is
   the matched time the vault already stores, set to 0 (the folder now at the path may not be the one the time was
@@ -542,6 +546,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   is mounted again: chief's decision, 2026-12-07; built by the lost root's way (the main session's calls C-g, C-r and C-y):
   chief's decision, 2026-12-09 (undo words: "build Q41 (a) to its letter").
   Round 0.55.9's clauses: chief's decision, 2026-12-09 (undo words: "take 0.55.9's pending clauses out of the limitation entries").
+  The clause of a disk mounted outside /etc/fstab at the job's place on a pool's disk: chief's decision, 2026-12-17 (Q120 (a));
+  undo words: "keep a record for a disk mounted outside fstab at a job's place on a pool's disk".
 
 ### A disk mounted by hand under an unmounted fstab mount point waits
 
@@ -2920,44 +2926,45 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the entry says so" (chief, 2026-12-20), and the main session's pick (2026-12-20) dropped it, as this entry says, put to chief. Undo words: "leave device nodes on an ntfs3 vault as they are, with one
   README line that ntfs3 loses device numbers on a remount".
 
-### The pool check judges each disk by the mount at its root
+### A pool's folder counts as a disk only with mergerfs's branch marker
 
-- **Kind:** deferred.
-- **What the operator sees:** `pool_state()` takes a pool disk that is not the root of a mount as not mounted, so a mergerfs pool
-  over folders on mounted disks (`/mnt/disk1/media:/mnt/disk2/media`, a common layout) holds the job with `disks
-  /mnt/disk1/media, /mnt/disk2/media of pool <pool> are not mounted`, though both disks are mounted: one whose vault or
-  monitored path is on such a pool waits for good, as in earlier releases, and, from round 0.56, so does one with such a pool
-  mounted inside its monitored tree, which round 0.55.9 backed up. That wait does not end as the user's pick for a disk an
-  inner pool loses says (Q72 (a), 2026-12-09: "The wait ends when the disk is listed again, or when you remount the inner
-  pool without it, which then records its files as deleted"), as the pool lists those folders all along: the way out is
-  to give mergerfs the disks' mount points as its branches, or bind mounts of those folders, each checked as a mounted
-  disk, as statx sees a bind mount's root as a mount root (run in the test VM, 2026-12-17: such a pool does not wait, and a
-  bind mount lazily unmounted and left so is waited for until it is mounted again) (README line 77): only where each bind is
-  made once its disk is mounted, as the check takes any bind mount for a mounted disk, so one made while its disk is out, over
-  that disk's empty folder on the root disk, is not seen as unmounted (a blind spot of this check, reasoned from the code, not
-  run; the pool record first planned, below, would keep folder branches' disks and not judge a bind branch, a mount root, so the design
-  check took bind branches in: Q118's design judges them as today). `history` and `restore` on a vault on such a pool warn of those disks and exit 1, and a whole-job restore from it gives
-  the top folder the version folder's own owner, mode and times, as the record is read only from the disks judged mounted
-  (round 0.56.1's spec §4); so too where the record sits only on a disk the check takes for not mounted though it is, an f2fs disk
-  whose checkpoint reports an error or one whose statx fails, which a whole-job restore then reports and exits 1 for
-  (`vault_pool_warning()`), whatever `--accept` says, `version_root_record()` passing that disk over and the restored folder getting
-  the version folder's own record (read from the code, not run; the final review's re-read of the gate's fix, corrected in round
-  0.56.2). Read from the code; the pool check's `are not mounted` line was run on a real pool over two f2fs disks' folders, with
-  /etc/fstab naming the disks and not (the design's probe pool-P2, round 0.56.1's spec §8). And a mount at exactly the job's place on a pool's disk,
-  below the disk's root, and that /etc/fstab does not name, is not judged: when its disk leaves, the batch records the files there as deleted (also for
-  plain disks, where the fstab rule of `vault_disk_problem()` waits only for a mount point /etc/fstab names). No vault of the
-  user's is on a pool, and no job of the user's monitors a tree holding a mergerfs pool (checked 2026-12-15, before go-live).
-- **Why:** no rule from the mount table and /etc/fstab of the moment tells a folder branch from the bare mount point a disk
-  leaves when it is out, which a pool writes into, hidden once the disk is back: judged by the mount holding it, such a point
-  is a folder of the disk above it (pool-P2: a stale folder there read as `/`'s, and a write through the pool landed in it);
-  judged by the longest /etc/fstab point at or above it, a branch that is the mount point of a disk mounted outside
-  /etc/fstab under a disk it names reads as a folder of that disk (reasoned). 0.56's check, which waits in both states,
-  stays. The planned fix is Q118's (round 0.56.2's spec §9): its design check (A) advises against the pool record first planned
-  here (pool-disks.json keeping each folder branch's disk as first listed), which would fill an identity check from the thing
-  it checks, is empty at a boot's first look, and would let a command with no record file decide otherwise than the daemon; its
-  recommended answer reads mergerfs's own branch marker at every look instead, with Q119's and Q120's clauses for what stays.
-  Deferred: chief's decision, 2026-12-15 (Q103 (a)); undo words: "build the pool record for folder branches in this round".
-- **Revisit when:** the round after 0.56.1 starts, or such a pool is met.
+- **Kind:** known limitation.
+- **What the operator sees:** from round 0.56.2 a mergerfs pool whose disks are folders of mounted disks, not their mount points
+  (`/mnt/disk1/media:/mnt/disk2/media`), holds its jobs with `disk <folder> of pool <pool> is not mounted` (or `disks <folder>, <folder>
+  of pool <pool> are not mounted`), as on 0.56.1, until each such folder carries mergerfs's branch marker (`touch
+  <folder>/.mergerfs.branch`, or the attribute `user.mergerfs.branch` with any value or none, made while its disk is mounted; README line
+  77); a folder of the root filesystem, or one held by a bind mount of a root-filesystem folder, is never taken for a disk. Marked, such a
+  pool is judged at every look as a pool of mount points is (run in the test VM, 2026-12-20, V-A4 to V-A8: a vault on such a pool, a lazy
+  unmount, a failed f2fs disk under a marked folder, the whole-job restore, and the user's Q72 (a) wait for a disk out of an inner pool's
+  list, which ends when the disk is listed again or the pool is mounted again without it; each failed on 0.56.1 at the wait). A marker in
+  the folder a disk leaves when it is out (its bare mount point, on another mounted disk), made, copied or written there (a `touch`, a
+  copy, or a write through the pool that lands in it while the disk is out), is taken for the disk: the pool then writes to the disk
+  beneath, hidden once the disk is back, and the marker stays, so each later outage reads as there too (run in the test VM, 2026-12-20, V-A9
+  (i): a marker touched in such a folder on another mounted disk was taken for the disk, 7 of 10 files written through the pool landed in
+  it, and they and the marker stayed there, out of the pool's view, once the disk was mounted again; a second outage read as there too; a
+  step whose view of the pool was taken before the outage failed once with `was mounted again during this step`). A bind mount made then,
+  over that folder, is taken for the disk too (its root is a mount root, judged as 0.56.1 judges it), stays on the folder beneath after the
+  disk is mounted again, and the pool goes on writing there until the bind is undone (run in the test VM, 2026-12-19, V-A9 (ii), on 0.56.1's
+  code, which judges a bind the same way: a file made through the pool landed on the folder beneath, not on the disk). Where the monitored
+  tree holds the pool's root (the monitored folder is the pool's root, or the pool is mounted inside it), the marker file is an entry of the
+  tree and is backed up with it (run in the test VM, 2026-12-20: V-A2's batch half, and V-A8), and a pool root emptied for a whole-job
+  restore in place (README line 134) loses it with the rest, after which the pool waits until it is marked again (reasoned, not run); the
+  attribute never reaches a version, and neither form makes a version or an error line at a batch with nothing changed (run, V-A2's batch
+  half). On a kernel before 6.8 a disk mounted again under a running step is not seen by that step, as for a disk at a mount point
+  ("Kernels before 6.8 and the pool check"; reasoned from the code, not run).
+- **Why:** nothing the kernel reports tells a folder of a disk from the mount point the disk leaves when it is out; only something stored
+  on the disk can, and reverberator writing that itself would vouch for whatever is there; mergerfs's docs suggest locking a bare mount
+  point (`chattr +i`, or mode 0000) so nothing lands in it, which README line 77 names. Q118's design (round 0.56.2's spec section 9) reads
+  mergerfs's own marker, on the folder, at every look, and stores nothing, so the daemon and the commands decide alike, a boot's first look
+  included; design check A advised against the pool record first planned (a record of each folder branch's disk as first listed), which
+  would fill an identity check from the thing it checks, is empty at a boot's first look, and would let a command with no record file
+  decide otherwise than the daemon.
+- **Revisit when:** mergerfs reports whether a branch is on its intended filesystem, or such a pool is met.
+- **Approved:** chief's decision, 2026-12-17 (Q119 (a)); undo words: "do not count a marked folder as a disk: a pool of folder branches
+  waits, as on 0.56.1". The bind sentence as run (V-A9 (ii)): chief's decision, 2026-12-20 (Q125 (a)); undo words: "also hold a pool
+  whose bind branch's source is on the root filesystem's device". This entry replaces the deferred "The pool check judges each disk by
+  the mount at its root" (deferred by chief's decision of 2026-12-15, Q103 (a)), fixed in round 0.56.2 by Q118 (a) (chief's decision,
+  2026-12-17); its other residue is a clause of "Vault disks mounted outside fstab" (Q120 (a)).
 
 ### Off a pool, the newest version folder removed by hand makes the next version leave out what the version before reached through it
 
