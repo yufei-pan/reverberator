@@ -23298,7 +23298,7 @@ def pool_splits_move_aside(target:str, link:bool = False) -> 'str | None':
 	folder's path: the look resolves the path it is given, which would follow the link, and a disk holding the link holds its folder (a
 	read-only disk's reason then names that folder). So a read-only disk that holds the folder but not the link, or a link on one disk under
 	a policy that acts on one disk, is refused where the move would be whole (the reason is true and its way out works: the setfattr, run on
-	0.56.1's code in the test VM for a folder, and the remount, reasoned; deferred,
+	0.56.1's code in the test VM for a folder, and the remount and the mode set back to RW, run in the test VM for a folder, 2026-12-20; deferred,
 	docs/limitations.md, "restore --in-place of a symlink on a pool asks about its folder").
 	First a mount at target's own place on a disk of the pool (pool_places(), against the mount table: a disk mounted there, a bind or a
 	tmpfs, or a disk of the pool's own list nested there; at a pool's root, whose places are its disks' own roots, none is asked), which
@@ -23317,8 +23317,8 @@ def pool_splits_move_aside(target:str, link:bool = False) -> 'str | None':
 	Mergerfs passes over a read-only disk, and a policy that acts on one disk, in a rename and answers done once any disk renamed its part,
 	and a disk it cannot see (not mounted) shows none of its part (docs/deps.md; run in the test VM, 2026-12-17, mergerfs 2.42.0,
 	func.rename=epmfs over two disks, where the policies set to epall before the restore made it move every disk's part, one aside holding
-	all: docs/progress/r0562.md; a disk remounted read-only: run for the daemon's own renames, round 0.56's VM gate, not for a restore; a disk
-	listed RO by its mode: mergerfs's docs; a disk not mounted: reasoned, not run). A folder whose parts all sit on one disk is refused too,
+	all: docs/progress/r0562.md; a disk remounted read-only: run for the daemon's own renames, round 0.56's VM gate, and for a restore on
+	0.56.1's code in the test VM, 2026-12-20, as was a disk listed RO by its mode; a disk not mounted: reasoned, not run). A folder whose parts all sit on one disk is refused too,
 	under a policy that acts on one disk, though its rename would be whole: the restore's own chmod, chown and times of the folder it makes
 	face the same policies, as the wait's.
 	Of the wait's questions it does not ask the create policy (the aside is in target's own folder, which every disk holding a part of target

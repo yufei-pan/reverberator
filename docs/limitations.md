@@ -2911,8 +2911,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (pfrd) a link sits on one disk, so two states are refused where the move would be whole: a read-only disk that holds the folder but
   not the link (`disk <b> of pool <pool> is read-only and holds part of <folder>: waiting for it to be writable (...)`, the wait's
   words with the folder named), and a link on one disk under a policy that acts on one disk (the action policies' text). Nothing was
-  moved, exit 1; the reason is true and its way out works (the setfattr, run on 0.56.1's code in the test VM for a folder; the remount,
-  reasoned), after which the same restore goes on. Both
+  moved, exit 1; the reason is true and its way out works (the setfattr, run on 0.56.1's code in the test VM for a folder; the remount
+  and the mode set back to RW, run in the test VM for a folder, 2026-12-20), after which the same restore goes on. Both
   states are rare: a member disk read-only, or an action policy other than all or epall (reasoned from the code, and the stand-in
   pool's tests, not run on a real pool).
 - **Why:** `pool_state()`'s `realpath`, `mergerfs_mount()` and the `statvfs` of the place all follow a link, so a look of the link

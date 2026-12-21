@@ -1486,12 +1486,13 @@ def with_its_own_monitored_tree(shape: Shape, work: str, kill: int, cuts: tuple,
 def test_a_commit_cut_once_its_list_has_its_name_over_a_lost_database_and_a_changed_tree_keeps_the_batch_as_made():
 	# FAILS: on 0.56 (bd36835's code), which removes a private folder whose list no database names and rolls the cut tree forward from the tree
 	# as it is at the retry: V3 holds the changed file where it must hold batch 3's (the runs' wrong lines), and no version above 3 is made.
-	# Expected to pass on 0.56.1 and on this branch, whose retry's scan places the list (each run logs the placement), and so 0 wrong. All three
-	# expected, not yet run (Task 19 step 7). Round 0.56.2 spec section 15 item 3: round 0.56.1's F2 state, which no shape of the sweep reached
+	# Passes on 0.56.1 and on this branch, whose retry's scan places the list (each run logs the placement), and so 0 wrong. Run in the test VM,
+	# 2026-12-20: on 0.56 2 runs, both wrong, as above; on 0.56.1 and on the branch 1 run each, 0 wrong, the list placed; on the branch 20 runs of
+	# 20. Round 0.56.2 spec section 15 item 3: round 0.56.1's F2 state, which no shape of the sweep reached
 	# (MixedBatchManifestLostChanged: batch 3 cut at each kill point from its change list's own name to its commit point, every disk put back at
 	# the kill, the vault database then lost, a monitored file changed before the retry). Every run of the window, which on this branch is one;
-	# on 0.56 the window is the list's write at its own name and the steps after it, up to the commit. Not run in the build: its run on 0.56 is
-	# on a scratch copy of bd36835 in the test VM, and its run on the branch the VM gate's (Task 19 step 7)
+	# on 0.56 the window is the list's write at its own name and the steps after it, up to the commit. Not run in the build: the test VM ran it,
+	# on 0.56 with bd36835's reverberator.py beside this tree's tests (Task 19 step 7)
 	refuse_under_xdist()
 	shape = MixedBatchManifestLostChanged(2)
 	os.makedirs(shape.base, exist_ok=True)

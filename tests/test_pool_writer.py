@@ -1610,7 +1610,8 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 	# again).
 	# FAILS: [before_a_records_folder_rename-the_links_disk] on 0.56: the link's rename back fails, the cut record warns (as above; a pin on
 	# this change's parent, which has the warning); round 0.56.1's VM runs of the unforced case failed so on 0.56 wherever pfrd put the link
-	# on the disk set read-only (8 of 11 runs, then 6 of 8), and the forced case is expected, not yet run (Task 19 step 7). pin:
+	# on the disk set read-only (8 of 11 runs, then 6 of 8), and the forced case ran in the test VM, 2026-12-20 (Task 19 step 7): on 0.56 it fails
+	# at history's assertion, exit 0 with no warning, and the pin below passes; on the branch 20 runs of 20 for each. pin:
 	# [before_a_records_folder_rename-the_other_disk] the look fails the attempt, the link put back: no warning, exit 0
 	from tests.test_history import cut_prune, cut_warning, recorded_in
 	with exdev_pool() as pool:
@@ -1767,8 +1768,9 @@ def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over(capsys)
 	# list), history exiting 1. Which disk's part the rename moved is the free space's choice, read at run time: a file of the part moved (V0
 	# no longer shows it, nor does any listed version) is never backed up for the restore, exit 2 after the same warning, as
 	# tests/test_restore.py's test of a cut hand-over has it; one of the part kept (V0 still shows it) is restored from V0, exit 1. The changed
-	# file is on the first disk (read_only_shape()), so in one set or the other. A pin on 0.56.1, by reading (not run: the VM gate's); a
-	# failure there is a finding of its own
+	# file is on the first disk (read_only_shape()), so in one set or the other. A pin on 0.56.1, by reading: its run there in the test VM,
+	# 2026-12-20, fails earlier, at the wait's reason (the job_vault_wait_reason() assertion above), whose text round 0.56.2's Task 10 changed,
+	# so this part is not reached on 0.56.1; on the branch 20 runs of 20
 	from tests.test_history import cut_warning, handed_over
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
@@ -3366,7 +3368,8 @@ def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_
 	# line, the restore asks the pool before it moves the folder, as the job vault's wait does (pool_splits_move_aside()): the action policies
 	# are the wait's reason, in the restore's frame, naming the pool and its way out; nothing moved; the way out as the line gives it (the
 	# setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there (run with epall set before the first
-	# restore: docs/progress/r0562.md). Not run in the container: Task 19 step 3 runs it in the test VM
+	# restore: docs/progress/r0562.md). Not run in the container. Run in the test VM, 2026-12-20 (Task 19 step 3): on 0.56.1 it fails as above
+	# ("taken meanwhile"); on the branch 20 runs of 20
 	from tests.test_restore_pool import action_policies_refusal
 	with exdev_pool(f'{MERGERFS_OPTIONS},func.rename=epmfs') as pool:
 		job, target, there = in_place_on_a_real_pool(pool, tmp_path)
@@ -3384,13 +3387,14 @@ def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_
 def test_in_place_restore_on_a_real_pool_with_a_read_only_disk(how, tmp_path, capsys):
 	# FAILS: on 0.56.1, whose restore moves disk a's part aside (mergerfs's action policies pass over a disk mounted read-only, under the
 	# default epall the rename then moves the writable disks' parts and answers done: docs/deps.md, run on 2.42.0 for the daemon's renames with
-	# a remounted disk; a disk listed RO is passed over by mergerfs's docs, not run) and says "taken meanwhile" (reasoned from that run and the
-	# epmfs one, not run for a restore), and on 9e8215c, which says its long line after the move, naming no disk. Round 0.56.2, spec section 5:
+	# a remounted disk; a disk listed RO is passed over by mergerfs's docs) and says "taken meanwhile" (run in the test VM, 2026-12-20, both
+	# cases), and on 9e8215c, which says its long line after the move, naming no disk. Round 0.56.2, spec section 5:
 	# the monitored folder mon/proj on a pool under mergerfs's default action policies (epall), disk b made read-only by a remount, or by its
 	# mode RO in the pool's list. The restore --in-place of V0 asks the pool first (pool_state() with vault, the job vault's wait's look): refused
 	# with the wait's reason for disk b in the restore's frame, with its way out, nothing moved; b writable again (the policy being epall
-	# already: no setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there. Not run in the container:
-	# Task 19 step 3 runs it in the test VM
+	# already: no setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there. Not run in the container.
+	# Run in the test VM, 2026-12-20 (Task 19 step 3): on the branch 20 runs of 20 in each case, the remount and the mode set back each ending in
+	# exit 0 with one folder moved aside holding all of it
 	from tests.test_restore_pool import read_only_refusal
 	with exdev_pool() as pool:
 		job, target, there = in_place_on_a_real_pool(pool, tmp_path)
