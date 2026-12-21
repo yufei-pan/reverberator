@@ -2285,7 +2285,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     stays from round 0.56" above (two folders of one number, a gap among the numbers, two database files of which the pool shows one),
     not run. The placement above holds only where the disk comes back before the way
     out is taken. A list of a version that shows and a list an older release wrote (0.56's mark, the prefix alone, which may be part of one)
-    whose folder does not show go at the scan's removal, as before (0.56.1 does the same).
+    whose folder does not show go at the scan's removal, as before (0.56.1 does the same). So does a whole list of a version at or below the
+    newest one listed (committed, or since pruned, its private folder's removal having failed once and been logged): a cut whose folder a
+    disk out of the pool's list hides is always above the newest listed, as the scan refuses it before any later version is made, so the
+    refusal is for a version above it, or where no version is listed (run in the container on the tests' stand-in pool).
   - What stays from round 0.56.2, Q131 (b)'s clause, a cut inside the list's write: on a pool, a backup cut inside its change list's write
     (a list at its temporary name, the cut before the rename) whose version folder a disk out of the pool's list at the daemon's first look
     hides keeps 0.56.1's outcome: the scan removes the list with its private folder (`Removing unfinished change list: <private folder>`)

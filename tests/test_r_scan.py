@@ -5873,10 +5873,12 @@ def test_off_a_pool_a_whole_list_whose_folder_does_not_show_is_removed_and_the_s
 
 
 def test_on_a_pool_a_temporary_name_whose_folder_does_not_show_is_removed(r_job, root_records, fake_pool, capsys):  # Task 1b
-	# pin: passes on Task 1's code and after it: a temporary name is no list (the write gives a list its name only once whole), so the refusal
-	# of a whole list whose folder does not show leaves it to the removal, as on 0.56.1: the approved first-look entry's clause (a backup cut
-	# inside its list's write whose version folder a disk out of the pool's list hides: the list goes with its private folder; reasoned from
-	# VM probe V-S1-c, which ran a whole list). On the stand-in pool (asserted), V3 cut inside its list's write
+	# pin: passes on Task 1's code and on this one (a temporary name is no list: the write gives a list its name only once whole, so the
+	# refusal of a whole list whose folder does not show leaves it to the removal, as on 0.56.1: the approved first-look entry's clause, a
+	# backup cut inside its list's write whose version folder a disk out of the pool's list hides: the list goes with its private folder;
+	# reasoned from VM probe V-S1-c, which ran a whole list); FAILS on 2e1079b, where that refusal had been widened to it ('reverberator.
+	# VaultScanError: <private folder> in <job vault> holds a change list a backup was writing when it was cut, and no folder of V3 shows.
+	# A disk out of the pool's list can hide its folder: ...'). On the stand-in pool (asserted), V3 cut inside its list's write
 	# (cut_with_its_folder_hidden(temporary=True): its private folder holds only CHANGE_LIST_TEMP_NAME), its folder moved out of the
 	# job vault: the scan logs the private folder's removal, refuses nothing, and returns V0 to V2 and no tree, no private folder left
 	vault = r_job.job_vault
@@ -5900,6 +5902,42 @@ def a_version_the_scan_removes_with_a_private_folder_beside_it(r_job, fake_pool,
 	folder's name and path, the version's folder). version 'a_first_backups_v0': a first backup killed inside its list's write
 	(cut_in_its_lists_write()), its private folder holding the temporary name, the lone V0 a first backup's cut; 'a_skeleton': V0 to V2 (V2
 	changing b/y.txt), then an empty V3 (a skeleton) and a private folder holding the temporary name, made by hand (a batch cut inside its
+def test_on_a_pool_a_whole_list_of_a_version_since_pruned_is_removed_not_refused(r_job, root_records, fake_pool, capsys):  # Task 1b, final review's fix wave
+	# FAILS on 2e1079b at the scan after the prune ('reverberator.VaultScanError: <private folder> in <job vault> holds a whole change list of
+	# <V0>, whose folder does not show. A disk out of the pool's list can hide its folder: ...'): the refusal took every whole list whose
+	# version folder does not show, with no look at the newest version listed, so a list of a version committed and since pruned, whose
+	# private folder a removal could not remove (logged, left), stopped every attempt until a person moved the vault database out (a full
+	# read-back at the next comparison, for nothing). A cut whose folder a disk out of the pool's list hides is always above the newest
+	# listed version (the scan refuses it before any later version is made), so a list at or below it is no such cut, and its removal is
+	# 0.56.1's. V0 and V1 backed up, V0's change list kept aside, then a third version made with two kept (V0 pruned, V1 and V2 listed), and
+	# V0's list put back into a private folder of the write's mark (the second of two lists of V0, or a T-A attempt's, whose removal failed
+	# once: made after the prune, as a scan with V0 listed removes such a folder), the stand-in pool's mount table over the vault (asserted):
+	# the scan refuses nothing, logs the folder's removal, and lists V1 and V2, exact. pin (the same file's
+	# test_on_a_pool_a_whole_list_whose_folder_does_not_show_is_kept_and_the_job_refused): a list above the newest listed is still refused
+	vault = r_job.job_vault
+	expected = two_versions(r_job)
+	name = list_of(r_job, 0)
+	saved = os.path.join(r_job.root, 'the list of V0')
+	shutil.copyfile(os.path.join(vault, name), saved)
+	put_text(r_job.monitor, 'c.txt', 'changed in 2')
+	expected[2] = snapshot_tree(r_job.monitor)
+	run_backup(r_job, keep_n_versions=2)
+	assert [version_number(entry) for entry in sorted(os.listdir(vault)) if rv.is_version_folder_name(entry)] == [1, 2]
+	private = f'{rv.WHOLE_LIST_FOLDER_PREFIX}abcdefgh'
+	os.mkdir(os.path.join(vault, private))
+	shutil.copyfile(saved, os.path.join(vault, private, name))
+	assert os.listdir(os.path.join(vault, private)) == [name]
+	for branch in fake_pool.add(r_job.vault, ['a', 'b']):
+		os.makedirs(os.path.join(branch, r_job.job_name))
+	assert rv.PoolGuard([vault]).covers(vault)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	capsys.readouterr()
+	info = rv.get_vault_info(vault)
+	assert f'Removing unfinished change list: {os.path.join(vault, private)}' in capsys.readouterr().out and privates(r_job) == []
+	assert info.tree is None and list(info.vault_info_dict) == [1, 2], (info.tree, list(info.vault_info_dict))
+	assert kept_versions_wrong(r_job, {1: expected[1], 2: expected[2]}) == []
+
+
 	list's write after it recorded a whole deleted tree).
 	'''
 	vault = r_job.job_vault
