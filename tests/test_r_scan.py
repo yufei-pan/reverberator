@@ -3654,7 +3654,7 @@ def test_a_cut_tree_over_a_lost_database_rolls_forward_only_where_the_link_vouch
 	# FAILS: [removed] 0.56 rolls the tree forward (run: d61dc2-rule's 'T4 with the link removed too'; here no refusal, 'DID NOT RAISE'): T-C (iv)
 	# with its versions-before clause, nothing changed but the database the first open makes.
 	# pin: [names_the_version_before] rolled forward, exact, on 0.56 and here: current_version, swapped only after V2's commit point, names the
-	# newest listed version. pin: [made_again] current_version removed, then made again by hand naming V2 (os.symlink, as README line 90's ln -sfn
+	# newest listed version. pin: [made_again] current_version removed, then made again by hand naming V2 (os.symlink, as README line 91's ln -sfn
 	# for a tree known cut): rolled forward, exact (the build's; on 0.56, which reads no link, too). Spec 1, test 5, off a pool: V0 to V2, a batch
 	# cut right after its hand-over, the vault database removed (cut_tree_over_a_lost_database())
 	vault = r_job.job_vault
@@ -4465,7 +4465,7 @@ def test_a_current_version_made_by_hand_vouches_by_its_folder_name(r_job, root_r
 	# FAILS: [no_such_folder] 0.56 reads no link and rolls the tree forward (here no refusal, 'DID NOT RAISE'): a link that names no version
 	# folder vouches for nothing, T-C (iv). # pin: the four forms (0.56 rolls the tree forward whatever the link says), which fail here if the
 	# link's text is compared whole. Review Focus 1: a cut tree at V3 over a removed database (cut_tree_over_a_lost_database()), current_version
-	# made by hand (os.symlink) in that form, as README line 90 tells an operator to point it: each names V2 by its last part, so the tree
+	# made by hand (os.symlink) in that form, as README line 91 tells an operator to point it: each names V2 by its last part, so the tree
 	# is rolled forward, exact
 	vault = r_job.job_vault
 	expected, tree = cut_tree_over_a_lost_database(r_job)

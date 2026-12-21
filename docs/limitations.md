@@ -737,7 +737,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   look again), exit 1 where the command goes on, a folder restore held (a restore that stops before it copies exits 2 after the
   warning: of a path no version then shows, or a --version or --at that then picks no kept version holding the path), as the job's status record keeps
   it until a scan of the daemon's reads the vault or a daemon started again begins its first attempt of the job, which replaces the
-  record (README line 139). They judge no refusal of their own, so two states read
+  record (README line 140). They judge no refusal of their own, so two states read
   otherwise. A vault changed by hand into a state the daemon refuses (a version's folder and its change list moved away, say)
   while the daemon is stopped, or running with no scan since (an attempt scans at its start, and its backups again only
   while the vault holds no version), and from the start of a daemon's first attempt of the job, after a start or a reboot, to the end of
@@ -935,7 +935,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     stores such a name, so a restore made afresh on such a mount (the target moved aside) takes it (read from the drivers, not
     run; the failure's own text names the entry). While the vault may be incomplete (a disk of its pool missing, failed or
     out of its list), a folder restore with any of these failures keeps its marker and a private target instead, whatever
-    it failed, and offers a run again (README line 133). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
+    it failed, and offers a run again (README line 134). Chief's decision, 2026-12-09, on the main session's call of that day, beyond the
     user's pick of 2026-11-09 and Q60's answer, which speak of the backup (the restore's steps run in the container with a
     stand-in target that refuses with EINVAL and EILSEQ; the drivers' answers to such a name, in the test VM, 2026-12-08, as
     below, not a restore onto them).
@@ -1403,7 +1403,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     Route B stays: on ntfs3, or on a pool, a kill or power cut between the two renames that take a folder into the version
     before, and that name refused before the next start (`windows_names` turned on; on a pool a disk that refuses it where the
     create policy writes): every attempt fails with the line above at the scan's put-back of the folder's link, the version
-    before reads without that folder, and history and restore warn of the cut (README line 139; history exits 1: restore's
+    before reads without that folder, and history and restore warn of the cut (README line 140; history exits 1: restore's
     warning is the same check, reasoned). The way out for a name `windows_names` refuses is the NTFS disk mounted without it
     until an attempt commits, which puts the folder back, the version before whole again (run on 0.56.1's code in the test VM,
     2026-12-19, VM probe V-B5: off a pool, the vault on ntfs3, and on a pool of an ntfs3 disk listed first and an ext4 one under
@@ -2853,7 +2853,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   each such version pushes an older one out, so history shrinks to the last N full comparisons. Versions give the mount's mode
   and owner, with no line (run in the same test: 0777 root:root in every version, no line naming a mode, an owner or
   permissions); so does a restore for every entry below the folder it restores into (reasoned from the code, not run), while a
-  whole-job restore, run as root with a record it can read (README line 133), gives its top folder the record's mode, owner and
+  whole-job restore, run as root with a record it can read (README line 134), gives its top folder the record's mode, owner and
   mtime, from a vault on ntfs-3g without `permissions` too (Task 10's; run in the test VM, 2026-12-17: 0750, the monitored
   root's owner and its mtime). The
   step: mount ntfs-3g with `-o permissions`, which keeps owners and modes, across a remount too (so the probe of 2026-12-15
@@ -2867,6 +2867,39 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   and nothing warns at run time."; it narrows their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", said of
   an entry the vault cannot hold, to leaving a mode and an owner that ntfs-3g without the option does not keep without the
   warning (the question said so).
+
+### A vault on a CIFS share keeps no owners
+
+- **Kind:** known limitation.
+- **What the operator sees:** on a vault the mount table types cifs, the share keeps no owners, and without SMB3's POSIX extensions
+  no modes either. Run in the test VM, 2026-12-20, on one Samba 4.22.11 share over SMB 3.1.1 (loopback, guest, `force user = root`,
+  kernel 7.0.14), with a job whose monitored tree held files of modes 0600, 0644 and 0755 owned by 0, 1000 and 65534 (round 0.56.2's
+  code, Task 19's session A): without unix extensions (mounted `nounix`, with `uid=1000,gid=1000,file_mode=0644,dir_mode=0755`)
+  every entry shows the mount's mode and owner, and chmod and chown answer success and keep nothing, so every full comparison makes a
+  version holding an attribute row for each entry whose mode or owner is not the mount's (three full comparisons, one such version each,
+  of 8 rows; no line names a mode or an owner); with SMB3's POSIX extensions (Samba's `smb3 unix extensions = yes`, mounted `-o
+  posix`) modes are kept and owners are not (chown answers `Invalid argument` as guest, as a Samba user, and with `noperm` or
+  `cifsacl`; with `idsfromsid` it answers success and the new owner reads back from the client's cache alone, the server's file
+  keeping its own), so every full comparison still makes such a version, of a row for each entry not owned by the owner the share
+  shows (6 rows), and each copy of such an entry logs `Copied <file> to <copy> without all of its metadata: cp: failed to preserve
+  ownership for '<...>': Invalid argument` (a WARNING), cp clearing the copy's group and other bits. Under Keep N Versions each such
+  version pushes an older one out, so history shrinks to the last N full comparisons. A share takes no `trusted.*` attribute, with
+  or without `posix` (`user.*` is taken), so the monitored root's own record is not kept: each first backup logs `[ERROR] ... Cannot
+  keep the metadata of <monitored root> on <V0>: [Errno 95] Operation not supported: '<V0>'; the version keeps the record its folder
+  holds, or with none a whole-job restore of it gives the top folder the version folder's own`, and a whole-job restore then gives the
+  top folder the version folder's own owner, mode and times (from that line, not run). Two mount options are needed for a first
+  version at all: `nobrl`, as the vault database otherwise answers `database is locked` in every journal mode, and `mfsymlinks`, as
+  the vault's own links otherwise fail (`Operation not supported` without `posix`; with it, `Permission denied` once a folder of the
+  name a link holds is there in the same folder, as for `current_version`); README line 78 names them. A time is kept to 100 ns ("On
+  a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found"). Not run: a server that keeps owners (Samba with the
+  share's users mapped, or Windows' SID mapping), other servers' locking and links, and a mount option beyond those named.
+- **Why:** the share cannot keep the owners, and without `posix` the modes; a code route (on a vault typed cifs, compare no owner,
+  and no mode without `posix`) would need to know what the share keeps, a probe of the vault each batch, against "as light and as fast
+  as possible" (2026-11-03), the same trade the user made for ntfs-3g without `permissions` (Q97 (a), "README line, no code").
+- **Revisit when:** a vault goes on CIFS.
+- **Approved:** chief's decision, 2026-12-20 (Q130 (a)); undo words: "on a vault typed cifs, compare no owner, and no mode without
+  posix". As the user's Q97 (a) for ntfs-3g, it narrows their pick of 2026-11-09, "Accept: leave it out, warn (Recommended)", said of an
+  entry the vault cannot hold, to leaving an owner (and, without `posix`, a mode) that a CIFS share does not keep without the warning.
 
 ### On an ntfs3 vault, or a pool with an ntfs3 disk at its place, a name holding a backslash that a version already holds keeps its last copy, and the versions before read it slashed
 
@@ -2956,7 +2989,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   code, which judges a bind the same way: a file made through the pool landed on the folder beneath, not on the disk). Where the monitored
   tree holds the pool's root (the monitored folder is the pool's root, or the pool is mounted inside it), the marker file is an entry of the
   tree and is backed up with it (run in the test VM, 2026-12-20: V-A2's batch half, and V-A8), and a pool root emptied for a whole-job
-  restore in place (README line 134) loses it with the rest, after which the pool waits until it is marked again (reasoned, not run); the
+  restore in place (README line 135) loses it with the rest, after which the pool waits until it is marked again (reasoned, not run); the
   attribute never reaches a version, and neither form makes a version or an error line at a batch with nothing changed (run, V-A2's batch
   half). On a kernel before 6.8 a disk mounted again under a running step is not seen by that step, as for a disk at a mount point
   ("Kernels before 6.8 and the pool check"; reasoned from the code, not run).
@@ -3013,16 +3046,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** a restore `--in-place` of anything but a regular file on a mergerfs pool asks the pool before it moves
-  it aside, as the job vault's wait asks it (README line 135), but not the daemon's record of the disks each pool mount has listed
+  it aside, as the job vault's wait asks it (README line 136), but not the daemon's record of the disks each pool mount has listed
   (`POOL_DISKS_FILE_NAME` in the state folder, which the wait asks in the daemon). A disk taken out of the pool's list through its
   control file while still mounted is not seen: the restore moves the listed disks' parts aside, and that disk's part, under the old
   name, merges with the restored folder when the disk is listed again (reasoned from the code, not run). Where the job vault is on
   the same pool and the daemon's record names that disk (from kernel 6.8, a disk the daemon saw the pool list in this boot), the
   command's pool warning names it (`vault_pool_warning()`, which reads that record): the move goes on after it, a folder's version is
-  then held private (the vault may be incomplete) and the restore exits 1, as README line 139 says, and a single entry other than a
+  then held private (the vault may be incomplete) and the restore exits 1, as README line 140 says, and a single entry other than a
   folder is placed and exits 1; elsewhere (the job vault off that pool, a kernel before 6.8, or a disk the record never held) no line
   about that disk is printed, and that disk changes nothing in the exit: what else refuses the restore or makes it exit 1 is as README
-  lines 134 and 138 say (the target's own pool refusing before the move, nothing moved; the vault's pool warning, under which a folder's
+  lines 136 and 140 say (the target's own pool refusing before the move, nothing moved; the vault's pool warning, under which a folder's
   version is held; a backup cut part way, off a pool too).
 - **Why:** passing the command's read-only copy of the record into the look is more than plumbing: that copy gives a read-only
   disk's reason in the command's voice, which speaks of a backup a split leaves short, wrong in a restore's refusal; a record file
@@ -3037,7 +3070,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 
 - **Kind:** deferred.
 - **What the operator sees:** a restore `--in-place` of a symlink on a mergerfs pool asks the pool about the link's folder, not the link
-  (README line 135), because the look resolves the path it is given and would follow the link. Under mergerfs's default create policy
+  (README line 136), because the look resolves the path it is given and would follow the link. Under mergerfs's default create policy
   (pfrd) a link sits on one disk, so two states are refused where the move would be whole: a read-only disk that holds the folder but
   not the link (`disk <b> of pool <pool> is read-only and holds part of <folder>: waiting for it to be writable (...)`, the wait's
   words with the folder named), and a link on one disk under a policy that acts on one disk (the action policies' text). Nothing was
