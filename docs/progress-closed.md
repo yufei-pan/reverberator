@@ -81,6 +81,15 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     are not kept, so each full comparison makes a version for entries not owned by the mount's owner; the root's record is not kept)
     and a known limitation approved by this decision, as the user's Q97 (a) for ntfs-3g; revisit when a vault goes on CIFS (Task
     19c). Undo words: "on a vault typed cifs, compare no owner, and no mode without posix".
+- Q131 (round 0.56.2; the main session's two calls R-T1c-1 and R-T14bd-1 in approved entries, reworded 2026-12-21 after the round's
+  final review quoted the user's words of 2026-12-17 that its second call reversed on a pool): chief's decision, Mon 2026-12-21 02:37
+  PST: (b), in place of chief's own Q127 (a). Q127's code, tests and docs are reverted in the final review's fix wave (the numbered
+  private folder name, its key and refusal, the kept skeleton's stop, and their README, limitations and lessons clauses go); Q124 (b) and
+  Q117 (ii) (c)'s refusal of a whole list stay; the cut inside the list's write on a pool keeps 0.56.1's outcome, written as a clause of
+  the approved first-look entry. Chief's why: built, Q127 (a) needed a stop that puts back, for one state on a pool, the stop the user's
+  answer of 2026-12-17 removed (Q113 (a)), which its question had not named; (b) keeps their words and takes parts out. Undo words (the
+  user's own word, as they would put back a stop their answer removed): "keep Q127's refusal and the stop as built in round 0.56.2, with
+  the step added to the stop's line".
 - Q122 (spec §8: a backslash link held on a pool disk, whose hard link for the version before that disk refuses, its copy landing on the
   pool's ntfs3 disk): Not an issue, the main session's ruling of 2026-12-19 under chief's note of 2026-12-17 (a Call to confirm). VM probe
   V-B4 (the first VM session's second part; `docs/progress/r0562.md`): through the pool the link stays on the disk holding it, its text
