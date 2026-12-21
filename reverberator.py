@@ -11213,7 +11213,10 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	its step keeping the list. On a mergerfs pool a manifest that names a version is refused instead, nothing written by the refusal (the
 	sixth text, after the manifest's open and the staging repair that precede it), as a disk out of the pool's list can hide every version
 	folder and list at the daemon's first look; its step names, first, the private folders of the write's mark that hold a whole change list
-	of any version (the look of the later refusal, list_whose_folder_does_not_show(); round 0.56.2, fix round 1), where one shows, and a look
+	of any version (the look of the later refusal, list_whose_folder_does_not_show(); round 0.56.2, fix round 1), then those of either
+	prefix that hold a change list of the version the database names (as T-B names them: the version's only copy this scan can see, which
+	the next attempt's removal of the private folders would take once the database names none; one of 0.56's prefix holds one the first look
+	does not take), where one shows, and a look
 	that fails raises VaultScanError ('cannot read a private folder of <job vault>, nothing in the vault is removed: ...'). Where it names
 	none (that step's way out, or T-B's pool form, leaves an empty database), current_version goes as off a pool (round 0.56.2, spec
 	section 3), after every refusal of the scan has passed (the hidden-list check above all, so a refusal removes nothing) and right
@@ -11261,16 +11264,26 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 				# so this one has done neither. Round 0.56.2, fix round 1: where a private folder of the write's mark holds a whole change list,
 				# of any version (the look the scan's later refusal makes, list_whose_folder_does_not_show(): with no version shown, every
 				# whole list there is hidden), the step names it, first, as that refusal would otherwise follow with its own step (no
-				# second refusal for a person who followed this one); a failed look is no absence of the list; with none showing, no clause
+				# second refusal for a person who followed this one); a failed look is no absence of the list; with none showing, no clause.
+				# Also named, of either prefix as T-B names them, the folders holding a change list of the version the database names (the
+				# version's only copy this scan can see, which the next attempt's removal of the private folders would take, the database
+				# then naming none: a folder of 0.56's prefix, which a release before 0.56.1 wrote its list in, holds one the whole-list look
+				# does not take); one look of each kind, on this refusing path only
 				try:
 					whole = private_change_lists(listing.unfinished, None, whole=True)
+					its_own = private_change_lists(listing.unfinished, named)
 				except OSError as e:
 					raise VaultScanError(f'cannot read a private folder of {job_vault}, nothing in the vault is removed: {e}')
 				folders = list(dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in whole))
+				of_named = [name for name in dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in its_own) if name not in folders]
 				moved = ''
-				if folders:
-					one = len(folders) == 1
-					moved = f'{", ".join(folders)}, which {"holds a whole change list" if one else "hold whole change lists"}, out of the job vault, keeping {"it" if one else "them"}, and move '
+				if folders or of_named:
+					holding = []
+					if folders:
+						holding.append(f'{", ".join(folders)}, which {"holds a whole change list" if len(folders) == 1 else "hold whole change lists"}')
+					if of_named:
+						holding.append(f'{", ".join(of_named)}, which {"holds" if len(of_named) == 1 else "hold"} a change list of {named}')
+					moved = f'{", and ".join(holding)}, out of the job vault, keeping {"it" if len(folders) + len(of_named) == 1 else "them"}, and move '
 				# [Q117] under (c) for (iv), a stop left after this way out is taken against its order, this step gains one sentence
 				raise VaultScanError(f"no version folder on a pool: the vault database of {job_vault} records {named} as committed, but no version folder shows, which a disk out of the pool's list can hide. Nothing in the vault is removed. List every disk of the pool; if it is still refused with every disk listed and the versions and their change lists were removed by hand, or the disk holding them is lost for good, move {moved}{MANIFEST_FILE_NAME} in the job vault aside, keeping it, and make an empty file in its place, and the next attempt goes on, or names what is next")
 			# round 0.56.2 (spec section 3): the database names no version (the sixth text's way out, or T-B's pool form, leaves an empty one),
@@ -11401,6 +11414,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		# versions before it too the newest listed is lower still; the refusal's step has the person move the vault database out for nothing
 		# otherwise. With no version listed every whole list is hidden
 		shown = {os.path.basename(entry.path) for entry in listing.versions.values()} | {os.path.basename(path) for path in listing.orphans}
+		listed_newest = max(listing.versions) if listing.versions else None
+		hidden = []
 		try:
 			for path in private_change_lists(listing.unfinished, None, whole=True):
 				folder = parse_change_list_name(os.path.basename(path))[1]
@@ -11418,8 +11433,6 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		# meanwhile may hold versions, and on_vault_branches() lists the disks once, at its start. Removed on each listed disk directly
 		# (through the pool a disk's copy could stay), the pool told right after (forget_pool_cache()), as after the scan's repairs made
 		# directly on a disk (the tree's and the skeleton's renames, remove_shadowed_links()), since the next commit's swap renames onto this
-		listed_newest = max(listing.versions) if listing.versions else None
-		hidden = []
 		# same name (staging's removals need none: a name used once, once_only_name(), is never named again), though the removal failed on one
 		# disk and went on the others (until it is told, a look through the pool shows the link for about a second, and that swap renames onto
 		# a name vacated behind the pool, a shape like the one docs/deps.md records aborting mergerfs, there for a folder with nodes under it,

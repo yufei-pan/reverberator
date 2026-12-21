@@ -2363,16 +2363,22 @@ def a_change_backed_up(job, expected, number):
 	run_backup(job, OrderedDict([event_entry(job, 'c.txt', 'modify')]))
 
 
-def no_version_folder_on_a_pool(job_vault, named, privates=()):
+def no_version_folder_on_a_pool(job_vault, named, privates=(), of_named=()):
 	"""
 	The refusal, on a mergerfs pool, of a vault whose database records a committed version and no version folder shows; privates, the names
 	of the marked private folders that hold a whole change list (of any version, as the scan's later refusal asks), which the step moves out
-	first (round 0.56.2, fix round 1), keeping them: with none, no clause.
+	first (round 0.56.2, fix round 1), keeping them: with none, no clause. of_named (the final review's fix wave), the names of the private
+	folders of either prefix that hold a change list of the named version and no whole one of any version (a folder of 0.56's prefix, say),
+	named after those, as T-B names the folders holding that version's list.
 	"""
 	moved = ''
-	if privates:
-		held = 'holds a whole change list' if len(privates) == 1 else 'hold whole change lists'
-		moved = f'{", ".join(privates)}, which {held}, out of the job vault, keeping {"it" if len(privates) == 1 else "them"}, and move '
+	if privates or of_named:
+		holding = []
+		if privates:
+			holding.append(f'{", ".join(privates)}, which {"holds a whole change list" if len(privates) == 1 else "hold whole change lists"}')
+		if of_named:
+			holding.append(f'{", ".join(of_named)}, which {"holds" if len(of_named) == 1 else "hold"} a change list of {named}')
+		moved = f'{", and ".join(holding)}, out of the job vault, keeping {"it" if len(privates) + len(of_named) == 1 else "them"}, and move '
 	return (f"no version folder on a pool: the vault database of {job_vault} records {named} as committed, but no version folder shows, which a "
 		"disk out of the pool's list can hide. Nothing in the vault is removed. List every disk of the pool; if it is still refused with every "
 		f'disk listed and the versions and their change lists were removed by hand, or the disk holding them is lost for good, move {moved}{MANIFEST} '
@@ -5896,12 +5902,6 @@ def test_on_a_pool_a_temporary_name_whose_folder_does_not_show_is_removed(r_job,
 	assert f'Removing unfinished change list: {os.path.join(vault, private)}' in out and privates(r_job) == []
 
 
-def a_version_the_scan_removes_with_a_private_folder_beside_it(r_job, fake_pool, version) -> tuple:
-	'''
-	The states of the two tests below, on the stand-in pool of two disks (asserted): (what each version holds, the version's number, its private
-	folder's name and path, the version's folder). version 'a_first_backups_v0': a first backup killed inside its list's write
-	(cut_in_its_lists_write()), its private folder holding the temporary name, the lone V0 a first backup's cut; 'a_skeleton': V0 to V2 (V2
-	changing b/y.txt), then an empty V3 (a skeleton) and a private folder holding the temporary name, made by hand (a batch cut inside its
 def test_on_a_pool_a_whole_list_of_a_version_since_pruned_is_removed_not_refused(r_job, root_records, fake_pool, capsys):  # Task 1b, final review's fix wave
 	# FAILS on 2e1079b at the scan after the prune ('reverberator.VaultScanError: <private folder> in <job vault> holds a whole change list of
 	# <V0>, whose folder does not show. A disk out of the pool's list can hide its folder: ...'): the refusal took every whole list whose
@@ -5938,6 +5938,12 @@ def test_on_a_pool_a_whole_list_of_a_version_since_pruned_is_removed_not_refused
 	assert kept_versions_wrong(r_job, {1: expected[1], 2: expected[2]}) == []
 
 
+def a_version_the_scan_removes_with_a_private_folder_beside_it(r_job, fake_pool, version) -> tuple:
+	'''
+	The states of the two tests below, on the stand-in pool of two disks (asserted): (what each version holds, the version's number, its private
+	folder's name and path, the version's folder). version 'a_first_backups_v0': a first backup killed inside its list's write
+	(cut_in_its_lists_write()), its private folder holding the temporary name, the lone V0 a first backup's cut; 'a_skeleton': V0 to V2 (V2
+	changing b/y.txt), then an empty V3 (a skeleton) and a private folder holding the temporary name, made by hand (a batch cut inside its
 	list's write after it recorded a whole deleted tree).
 	'''
 	vault = r_job.job_vault
@@ -6298,6 +6304,54 @@ def test_on_a_pool_the_sixth_texts_step_names_the_private_folder_and_the_job_the
 	assert [version_number(entry) for entry in sorted(os.listdir(vault)) if rv.is_version_folder_name(entry)] == [0]
 	assert kept_versions_wrong(r_job, {0: expected[3]}) == []
 	assert list_of(r_job, 0) == walked_name(folder_of(r_job, 0)) and privates(r_job) == []
+
+
+@pytest.mark.parametrize('prefix', ['0.56s_prefix', 'the_mark'])
+def test_on_a_pool_the_sixth_texts_step_names_the_private_folder_holding_the_named_versions_list_of_either_prefix(r_job, root_records, fake_pool, prefix):  # the final review's fix wave
+	# FAILS: [0.56s_prefix] on 2e1079b at the first refusal's text (refused_at_both_doors()'s comparison: the text due names the folder, '...
+	# which holds a change list of <V2>, out of the job vault, keeping it, and move <the database> in the job vault aside ...', and the text
+	# given goes straight to 'move <the database> in the job vault aside'): the sixth text named only the private folders of the write's
+	# mark that hold a whole list, so a folder of 0.56's prefix (a release before 0.56.1 wrote its list at its name there, a kill inside the
+	# write leaving part of one) holding the version the database names was neither named nor kept: a person who followed the way out (the
+	# database moved aside, an empty file made) had the next attempt's scan, which then reads a vault started over, remove that folder by its
+	# name, with the only copy of V2's list this scan can see (a first backup cut under 0.56 and a pre-0.56.1 crash between the database's
+	# commit and the list's rename leave it so). T-B names the folders holding the named version's list of either prefix; the sixth text now
+	# does too. pin: [the_mark] a marked folder holding V2's list is named as before, as the whole list it is (the text of the test above).
+	# The stand-in pool (asserted): V0 to V2 backed up, V2's change list copied into a private folder (of 0.56's prefix alone, or of the
+	# mark), every version folder, list and the link then on the disk out, the database (naming V2), staging and that folder showing. Refused at
+	# both doors with the sixth text naming the folder; the step followed in its order (the folder moved out, a scan between the two acts
+	# refused with the sixth text with no clause; then the database aside and an empty file in its place): no second refusal, the job starts at
+	# V0, exact, and the folder kept whole outside
+	vault = r_job.job_vault
+	branches = fake_pool.add(r_job.vault, ['a', 'b'])
+	for branch in branches:
+		os.makedirs(os.path.join(branch, r_job.job_name))
+	assert rv.PoolGuard([vault]).covers(vault)
+	expected = two_versions(r_job)
+	a_change_backed_up(r_job, expected, 2)
+	named = os.path.basename(folder_of(r_job, 2))
+	name = list_of(r_job, 2)
+	private = (rv.CHANGE_LIST_FOLDER_PREFIX if prefix == '0.56s_prefix' else rv.WHOLE_LIST_FOLDER_PREFIX) + 'abcdefgh'
+	os.mkdir(os.path.join(vault, private))
+	shutil.copyfile(os.path.join(vault, name), os.path.join(vault, private, name))
+	move_out(r_job, lambda entry: not entry.startswith(rv.CHANGE_LIST_FOLDER_PREFIX) and not entry.startswith(MANIFEST) and entry != rv.STAGING_NAME)
+	assert sorted(entry for entry in os.listdir(vault) if not entry.startswith(MANIFEST)) == sorted([private, rv.STAGING_NAME])
+	assert recorded_version_of(r_job) == named
+	text = no_version_folder_on_a_pool(vault, named, [private]) if prefix == 'the_mark' else no_version_folder_on_a_pool(vault, named, of_named=[private])
+	refused_at_both_doors(r_job, text, branches)
+	assert os.listdir(os.path.join(vault, private)) == [name]
+	kept = os.path.join(r_job.root, 'kept')
+	os.makedirs(kept)
+	shutil.move(os.path.join(vault, private), os.path.join(kept, private))
+	refused_at_both_doors(r_job, no_version_folder_on_a_pool(vault, named), branches)
+	shutil.move(os.path.join(vault, MANIFEST), os.path.join(kept, MANIFEST))
+	open(os.path.join(vault, MANIFEST), 'x').close()
+	info = rv.get_vault_info(vault)
+	assert info.tree is None and list(info.vault_info_dict) == [], (info.tree, list(info.vault_info_dict))
+	run_backup(r_job)
+	assert [version_number(entry) for entry in sorted(os.listdir(vault)) if rv.is_version_folder_name(entry)] == [0]
+	assert kept_versions_wrong(r_job, {0: expected[2]}) == []
+	assert privates(r_job) == [] and os.listdir(os.path.join(kept, private)) == [name]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason='root reads a folder of mode 000: this runs unprivileged (the container)')

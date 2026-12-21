@@ -2105,10 +2105,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     name, of any version, also waits in a private `.reverberator-change-list-w-*` folder, the sixth text names that folder, first
     among what it moves out (from round 0.56.2: `... move <private folder>, which holds a whole change list, out of the job vault,
     keeping it, and move <database> in the job vault aside, keeping it, and make an empty file in its place, and the next attempt goes
-    on, or names what is next`, with no such clause where no private folder holds one; a private folder holding a list at its temporary
-    name, a backup cut inside its list's write, whose name carries a version's number, is named after those, with its number: `<private
-    folder>, which holds a change list a backup was writing for V<n>`, as the scan's later refusal of Q117 (ii)'s clause below would
-    otherwise follow, and one with no number in its name is not, the scan removing it), and the job then starts at V0 exact with no second refusal (run in the
+    on, or names what is next`, with no such clause where no private folder holds one; a private folder of either prefix holding a change
+    list of the version the database names, which a whole-list look does not take where it is of 0.56's prefix (a release before 0.56.1
+    wrote its list at its name there, and a kill inside the write left part of one), is named after those, as T-B names the folders
+    holding a version's list: `<private folder>, which holds a change list of <version>`, the version's only copy this scan can see, which the
+    next attempt's removal of the private folders would take once the database names none), and the job then starts at V0 exact with no second refusal (run in the
     container on the tests' fake pool); where the database is moved aside and the empty file made first, that way out is followed
     by the refusal of Q117 (ii)'s clause below (`<private folder> in <job vault> holds a whole change list of <version>, whose
     folder does not show ...`), in its form for no version showing: its step, that private folder moved out of the job vault, keeping
