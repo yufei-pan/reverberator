@@ -1106,7 +1106,7 @@ def test_a_child_whose_own_setpgid_stalls_past_the_deadline_is_killed(r_job, tmp
 	# so no group of its number is there, and the deadline's killpg raises ProcessLookupError with the child running on.
 	# Round 0.56.2 spec section 15 item 10. os.setpgid is stood in for before the fork, which the child inherits: a call of the child's form
 	# (0, 0) writes the child's pid to a file and sleeps 20 s first, the parent's (pid, pid) passes through. With a deadline of 2 s (the test
-	# above's: long past the stand-in's start, its fork, its sleep and its file taking milliseconds, and short for a unit test) the kill ends the
+	# above's: long past the stand-in's start, its fork and its file taking milliseconds, and short for a unit test) the kill ends the
 	# child before its own call: no ProcessLookupError, the call names the child, and no child is left
 	started = str(tmp_path / 'started')
 	real_setpgid = os.setpgid

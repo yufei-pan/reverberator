@@ -3632,7 +3632,7 @@ def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record
 					held.append(None)
 			print('V-A7: the record on the disks a and b:', [value is not None for value in held])
 			record = next((value for value in held if value is not None), None)
-			assert record is not None, 'the root record is on neither disk\'s copy of V0 (the line above shows which)'
+			assert record is not None, 'the root record is on neither disk\'s copy of V0 (the V-A7 line printed in this test shows which)'
 			assert rv.decode_root_meta(record).mode == 0o750
 			if not os.path.isdir(places[0]):
 				os.makedirs(places[0])

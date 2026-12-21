@@ -2938,7 +2938,8 @@ def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, 
 	# which no keep_inner_mounts_file() write holds: Task 4's review, Neon's second point and Astra's fourth; fix round 1), which passes the
 	# check, is committed by the placement, and fails every later attempt at inner_folder_look()'s os.lstat() with UnicodeEncodeError even
 	# once the file is mended: 'DID NOT RAISE'.
-	# pin: [absent] the file removed: placed, the database's set, V2's ['d2/'], left, with no inner-mounts line, as on Task 1's commit.
+	# pin: [absent] the file removed: placed, with no file to read, so the database's set stays V2's ['d2/'] (what the test asserts), as on
+	# Task 1's commit.
 	# Spec 1, the companion, test 5 (d) [R62-30]: V3's set ['d2/', 'd3/'] in the job vault's file, V2's ['d2/'] in the database. [no_record] the
 	# file not JSON; [nul_name] a version 1 record of 'd2/' and 'd3\x00/'; [no_folder_path] one of 'd2/' and '../d3/'; [lone_surrogate] one of 'd2/' and 'd3\ud800/'; [eio] a
 	# read_inner_mounts_file() stand-in raising OSError(EIO) once (asserted reached; the real function back before the next scan, as one

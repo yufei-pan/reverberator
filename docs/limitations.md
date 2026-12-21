@@ -2107,8 +2107,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     keeping it, and move <database> in the job vault aside, keeping it, and make an empty file in its place, and the next attempt goes
     on, or names what is next`, with no such clause where no private folder holds one; a private folder of either prefix holding a change
     list of the version the database names, which a whole-list look does not take where it is of 0.56's prefix (a release before 0.56.1
-    wrote its list at its name there, and a kill inside the write left part of one), is named after those, as T-B names the folders
-    holding a version's list: `<private folder>, which holds a change list of <version>`, the version's only copy this scan can see, which the
+    wrote its list at its name there, and a kill inside the write left part of one), is named after those, in the sixth text's own
+    words, `<private folder>, which holds a change list of <version>` (T-B names the same folders in its own form, `<private folder>
+    (its change list)`), the version's only copy this scan can see, which the
     next attempt's removal of the private folders would take once the database names none), and the job then starts at V0 exact with no second refusal (run in the
     container on the tests' fake pool); where the database is moved aside and the empty file made first, that way out is followed
     by the refusal of Q117 (ii)'s clause below (`<private folder> in <job vault> holds a whole change list of <version>, whose
@@ -2117,9 +2118,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     to a V0 exact). Where every version folder and the database are on the disk
     out while a change list shows on a listed disk (at the top of the job vault or, from round 0.56.2, a whole one in a private
     `.reverberator-change-list-w-*` folder, which the line then names: `holds change lists (one in the private folder <folder>) but no
-    version folder ...`), every attempt is refused before the database is opened (from the fix wave of 2026-12-14 in round 0.56, round 0.56's first build refusing it only at the scan, after the open had made an empty database, as that round's review ran it in the container: the record of commit 2a845c1; with the private folder, from round 0.56.2), staging shown
+    version folder ...`, or `holds a change list (in the private folder <folder>) but no version folder ...` where that list is the only
+    one shown, the way out then saying `its change list` and `keeping it`), every attempt is refused before the database is opened (from the fix wave of 2026-12-14 in round 0.56, round 0.56's first build refusing it only at the scan, after the open had made an empty database, as that round's review ran it in the container: the record of commit 2a845c1; with the private folder, from round 0.56.2), staging shown
     or not, with `change lists with no version folder on a pool: <job vault> is on a mergerfs pool and holds change lists but no
-    version folder and no vault database, which a disk out of the pool's list can hide`, nothing written (but the rollback of a hot journal beside a file at the database's path that is no database, which the look opens read-write: reasoned from the code, not run) and no second database (its
+    version folder and no vault database, which a disk out of the pool's list can hide` (`holds a change list` where one shows), nothing written (but the rollback of a hot journal beside a file at the database's path that is no database, which the look opens read-write: reasoned from the code, not run) and no second database (its
     own opening, as a status card cuts a reason at 40 characters and the sixth text's `no version folder on a pool:` would read
     alike there); the line's way out, if it is
     still refused once every disk is listed, is to move a file at the database's path that is no database first (with the lists out, the
@@ -2251,7 +2253,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     check before the database is opened, writing nothing but the rollback of a hot journal beside a file at the database's path that is no database, which its look opens read-write (reasoned from the code, not run; else the open would make a second database and its journal on a listed disk,
     which once that disk is listed again could shadow the real one), and it is the `change lists with no version folder on a pool:` line
     of Q79 (a) above, with one parenthesis naming the private folder (`holds change lists (one in the private folder <folder>) but no
-    version folder ...`), with its way out: a file at the database's path that is no database first, then the change lists, moved out of
+    version folder ...`, `holds a change list (in the private folder <folder>) ...` for a single list), with its way out: a file at the database's path that is no database first, then the change lists, moved out of
     the job vault, keeping them, and a restart of reverberator where it has made or listed versions in this vault; the job then starts at V0
     (run in the container on the tests' stand-in pool, moving the private folder out, or its list alone, the scan then removing the
     emptied folder).
@@ -3074,8 +3076,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** deferred.
 - **What the operator sees:** a restore of a folder into a new folder (a destination given, not `--in-place`) on a mergerfs pool whose
   action policies act on one disk (`category.action` other than all or epall, `func.rename=epmfs`, say) is asked nothing: the job
-  vault's wait would hold for such a pool, and the in-place restore asks it (README line 136), but a restore into a new folder looks
-  at no pool. Its hand-over gives the restored folder its mode, owner and times by `chmod`, `chown` and the times' call through the
+  vault's wait would hold for such a pool, and the in-place restore asks it (README line 136), but a restore into a new folder lists the
+  pool's disks and syncs them (README line 134) and asks the pool none of the wait's questions, its action policies among them. Its hand-over gives the restored folder its mode, owner and times by `chmod`, `chown` and the times' call through the
   pool, which under such a policy may reach one disk's part of the folder only: the restore's private mode 0700 and the copying user's
   owner may stay on the other disks' parts, and whichever part mergerfs's getattr shows then decides what the restored folder reads as
   (reasoned from the code, not run). The files and folders restored are whole either way.

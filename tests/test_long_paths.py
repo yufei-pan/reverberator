@@ -5918,14 +5918,15 @@ def test_the_oracle_takes_a_marked_folder_off_the_root_filesystem_for_its_disk(t
 	# backup is a first, and V-A8's vault is on no pool). The oracle's own rule, as the daemon's: a branch is mounted where it is a mount
 	# point of the table, or a folder carrying the marker (an entry .mergerfs.branch of any kind, here a file, a dangling symlink or a folder,
 	# so a look that follows links or takes regular files alone fails it; or the attribute user.mergerfs.branch, any value) on a device other
-	# than the root filesystem's (os.stat() stood in for, asserted reached, to give two of the folders a device of their own and one the
-	# root's: a folder below a bind of one). A branch gone, and an unmarked folder off the root filesystem, are not mounted
+	# than the root filesystem's (os.stat() stood in for, asserted reached, to give three of the folders a device of their own and one the
+	# root's: a folder below a bind of one; [attribute] the marked folder answers a value and the emptied one an empty value, both counted).
+	# A branch gone, and an unmarked folder off the root filesystem, are not mounted
 	from tests.vault_oracle import mounted_branches
-	marked, unmarked, on_the_root, mount_point, gone = (str(tmp_path / name) for name in ('marked', 'unmarked', 'on-the-root', 'disk', 'gone'))
-	for folder in (marked, unmarked, on_the_root, mount_point):
+	marked, emptied, unmarked, on_the_root, mount_point, gone = (str(tmp_path / name) for name in ('marked', 'emptied', 'unmarked', 'on-the-root', 'disk', 'gone'))
+	for folder in (marked, emptied, unmarked, on_the_root, mount_point):
 		os.mkdir(folder)
-	attributed = {os.path.realpath(folder) for folder in (marked, on_the_root)} if marker == 'attribute' else set()
-	for folder in (marked, on_the_root):
+	attributed = {os.path.realpath(folder) for folder in (marked, emptied, on_the_root)} if marker == 'attribute' else set()
+	for folder in (marked, emptied, on_the_root):
 		entry = os.path.join(folder, '.mergerfs.branch')
 		if marker == 'file':
 			write(entry, '')
@@ -5935,7 +5936,7 @@ def test_the_oracle_takes_a_marked_folder_off_the_root_filesystem_for_its_disk(t
 			os.mkdir(entry)
 	real_stat, real_getxattr, asked = os.stat, os.getxattr, []
 	root_device = real_stat('/').st_dev
-	devices = {os.path.realpath(marked): root_device + 1, os.path.realpath(unmarked): root_device + 1, os.path.realpath(on_the_root): root_device}
+	devices = {os.path.realpath(marked): root_device + 1, os.path.realpath(emptied): root_device + 1, os.path.realpath(unmarked): root_device + 1, os.path.realpath(on_the_root): root_device}
 	def stat_of(path, *args, **kwargs):
 		found = real_stat(path, *args, **kwargs)
 		if isinstance(path, (str, bytes, os.PathLike)) and os.path.realpath(os.fsdecode(path)) in devices:
@@ -5947,13 +5948,14 @@ def test_the_oracle_takes_a_marked_folder_off_the_root_filesystem_for_its_disk(t
 	def getxattr_of(path, name, *args, **kwargs):
 		if os.fsdecode(name) == 'user.mergerfs.branch' and os.path.realpath(os.fsdecode(path)) in attributed:
 			asked.append(path)
-			# any value: the folder that counts as mounted answers one, the folder on the root's device an empty one
-			return b'1' if os.path.realpath(os.fsdecode(path)) == os.path.realpath(marked) else b''
+			# any value: one folder that counts as mounted answers a value, another an empty one (a truthiness check would drop it), and the
+			# folder on the root's device answers one too, so the device alone leaves it out
+			return b'' if os.path.realpath(os.fsdecode(path)) == os.path.realpath(emptied) else b'1'
 		return real_getxattr(path, name, *args, **kwargs)
 	monkeypatch.setattr(os, 'stat', stat_of)
 	monkeypatch.setattr(os, 'getxattr', getxattr_of)
 	table = [('/', 'ext4'), (os.path.realpath(mount_point), 'xfs')]
-	assert mounted_branches([marked, unmarked, on_the_root, mount_point, gone], table) == [marked, mount_point]
+	assert mounted_branches([marked, emptied, unmarked, on_the_root, mount_point, gone], table) == [marked, emptied, mount_point]
 	assert asked
 
 
@@ -5962,8 +5964,9 @@ def test_the_oracle_takes_a_marked_folder_off_the_root_filesystem_for_its_disk(t
 # vault's rules now refuse stops the attempt with the plain line and that folder not renamed, where 0.56's refused rename and refused undo left
 # the version before without that folder (route A of the held-name entry's clause). Route B (off a pool a cut between exchange_in()'s two renames, then the
 # option turned on; on a pool a disk refusing the name where the create policy writes it) has no code (round 0.56.2, Q121 (a): a clause of the held-name entry), and route A on a pool is stopped by
-# exchange_in()'s rename inside staging, before any rename into the version before (a RENAME_EXCHANGE on the version before's link comes
-# first, which a filesystem with none refuses and changes nothing; round 0.56.2, spec section 10: the block after this one): the tests here pin, off a pool, what stays, and, on a pool, a delete past a fallen limit
+# exchange_in()'s rename inside staging, before any rename into the version before (on a pool no RENAME_EXCHANGE is tried: the writer's
+# two_renames starts as pooled; off a pool one on the version before's link comes first, which a filesystem with none refuses and changes
+# nothing; round 0.56.2, spec section 10: the block after this one): the tests here pin, off a pool, what stays, and, on a pool, a delete past a fallen limit
 # (test_on_a_pool_a_held_folder_past_a_fallen_limit_is_deleted). name_limited_vault() is set as the probe d61names-probe set it: windows (windows_names, turned on after the cut),
 # writes_only, no_exchange (ntfs3 answers a RENAME_EXCHANGE with EINVAL, with and without the option, so the writer takes two renames) and
 # rename_onto [EINVAL, EINVAL] (a rename onto the name refused, and the undo onto it refused too)

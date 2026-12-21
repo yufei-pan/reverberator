@@ -2458,8 +2458,9 @@ def flush_vault_disks(job_vault:str, job_name:str) -> list:
 # takes for a version or a change list, and removed by get_vault_info()
 # when a crash leaves it, whatever it holds (the temporary name of a list cut in its write among it, or nothing: a cut in the window before
 # the list's write [Q105]); on a mergerfs pool, where a disk out of the pool's list can hide the folder of the version a private folder
-# was written for, a whole list in it whose version folder shows nowhere is refused first and kept (list_whose_folder_does_not_show(),
-# round 0.56.2; the temporary name of a list cut in its write is not, and goes with its folder as on 0.56.1). From round 0.56.1 on its name
+# was written for, a whole list in it whose version folder shows nowhere, and whose version is above the newest one listed (or none is
+# listed), is refused first and kept (list_whose_folder_does_not_show(), round 0.56.2; one at or below the newest listed, a version since pruned, goes
+# with its folder at the removal, and so does the temporary name of a list cut in its write, as on 0.56.1). From round 0.56.1 on its name
 # begins with WHOLE_LIST_FOLDER_PREFIX, which begins with this prefix: every look by this prefix (the scan's removal, finish_r_commit()'s
 # look for a list the database names, the naming of a version's private lists by T-A and T-B) takes both kinds, an older release's too;
 # T-C's naming takes both kinds only where current_version names the folder, and none elsewhere, as the placement of a whole list by its
@@ -5925,7 +5926,7 @@ def read_only_way_out(disk:str, branch:bool, folder:str = None) -> str:
 	reason gives them, which the job vault's wait waits on and a restore in place prints before it moves aside anything but a regular file (pool_splits_move_aside()):
 	the remount, and an NTFS disk that Windows left hibernated, which Linux mounts read-only, needs its hibernation ended. branch: the pool's
 	list names disk, or with folder given that folder of disk, whose mount point disk then is (a branch's mode in the list may be what makes
-	it read-only: set back to RW; or the disk taken out of the list, the pool mounted again), and not a disk nested below one, which the
+	it read-only: set back to RW; or the disk taken out of the list, or with folder given that folder, the pool mounted again), and not a disk nested below one, which the
 	pool's list does not name. folder: the branch is a folder of disk, not its
 	mount point (round 0.56.2, spec section 9: a folder carrying mergerfs's branch marker): the remount asks the disk's mount point, which the
 	kernel accepts where a folder's is refused (EINVAL: not a mount root), and the mode in the list is the folder's.
@@ -9192,7 +9193,7 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 		...     private = os.path.join(job_vault, WHOLE_LIST_FOLDER_PREFIX + 'x')
 		...     os.mkdir(private)
 		...     open(os.path.join(private, 'V0--2021-01-01_00-00-00_-0800--1_B-1_ino' + CONTENT_FILE_EXTENSION_NAME), 'w').close()
-		...     [layout_refusal(job_vault, None, False, pool=True)[0][:40], f'holds change lists (one in the private folder {WHOLE_LIST_FOLDER_PREFIX}x) but no version folder' in layout_refusal(job_vault, None, False, pool=True)[0],
+		...     [layout_refusal(job_vault, None, False, pool=True)[0][:40], f'holds a change list (in the private folder {WHOLE_LIST_FOLDER_PREFIX}x) but no version folder' in layout_refusal(job_vault, None, False, pool=True)[0],
 		...         layout_refusal(job_vault, None, False, database=True, pool=True), layout_refusal(job_vault, None, False),
 		...         layout_refusal(job_vault, None, False, pool=True, command=True)]
 		['change lists with no version folder on a', True, (None, False), (None, False), (None, False)]
@@ -9259,14 +9260,17 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 					and entry.is_dir(follow_symlinks=False)], None, whole=True)
 			except OSError as e:
 				raise layout_look_failed(job_vault, e.filename or job_vault, e)
-			if lists or any(names_a_change_list(entry.name, None, entry.is_dir(follow_symlinks=False)) for entry in listed):
+			top = sum(1 for entry in listed if names_a_change_list(entry.name, None, entry.is_dir(follow_symlinks=False)))
+			if lists or top:
 				private_folders = list(dict.fromkeys(os.path.basename(os.path.dirname(path)) for path in lists))
-				where = '' if not private_folders else (f' (one in the private folder {private_folders[0]})' if len(private_folders) == 1
+				# a count, a plural and "it" or "them" follow the number of lists shown: exactly one reads "a change list", "its change list" and "keeping it"
+				one = len(lists) + top == 1
+				where = '' if not private_folders else (f' ({"" if one else "one "}in the private folder {private_folders[0]})' if len(private_folders) == 1
 					else f' (one in each of the private folders {", ".join(private_folders)})')
-				return (f"change lists with no version folder on a pool: {job_vault} is on a mergerfs pool and holds change lists{where} but no version "
+				return (f'change lists with no version folder on a pool: {job_vault} is on a mergerfs pool and holds {"a change list" if one else "change lists"}{where} but no version '
 					"folder and no vault database, which a disk out of the pool's list can hide. Nothing in the vault is changed. List every disk of the "
 					f'pool; if it is still refused with every disk listed, move a file at {os.path.join(job_vault, MANIFEST_FILE_NAME)} that is no database '
-					'first, then its change lists, out of the job vault, keeping them (restart reverberator too, if it has made or listed versions in '
+					f'first, then its change list{"" if one else "s"}, out of the job vault, keeping {"it" if one else "them"} (restart reverberator too, if it has made or listed versions in '
 					'this vault since it started), and the next attempt goes on, or names what is next'), False
 		return None, False
 	folders = set(versions)
@@ -9538,7 +9542,7 @@ def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'lis
 	remove once it reads, and the vault database, whose record of that version is what the scan cannot finish; on a pool an empty file takes
 	the database's place, as a vault of versions with no database on a pool is refused (layout_refusal()). listless is given (a list, empty
 	or not) only where no version shows: the folders with no change list that show, moved out too, as with no version the next scan would
-	refuse one (with current_version naming it) or take it for a first backup's cut; None where versions show. The step ends "and the next attempt goes on, or names what is next", as T-A's
+	refuse one (by the count rule, or by T-C for a lone V0 with a link) or take it for a first backup's cut (a lone V0 with no link); None where versions show. The step ends "and the next attempt goes on, or names what is next", as T-A's
 	does (round 0.56.2, Task 13's third fix round: it said the job goes on from the newest version that shows, or starts at V0, where a second
 	refusal can follow, as the one below does), and where versions show a parenthesis before it says they read short wherever they led into the
 	version named.
@@ -11162,7 +11166,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	the manifest's rows, or, over a manifest that does not describe the newest version, as a lost one, by the link's text. Of the one orphan
 	there may be (the count rule, refused_orphans(): at the one after the newest version, or a lone V0), its list is placed first, whatever the
 	manifest or current_version names (after the finish of the commit the manifest names, whose refusals T-A and T-B come first: where it
-	names a newer version whose folder does not show and no version shows, T-B's step moves that orphan and its whole list out, keeping them),
+	names a newer version whose folder does not show and no version shows, T-B's step moves that orphan and the private folders holding a
+	change list of it, of either prefix, out, keeping them),
 	where a private folder of the write's mark holds a list of it, which the write names only once whole
 	and on the disk (place_lone_private_list() [Q105] (a), round 0.56.2's spec section 1, Q113 (a): a backup cut from its list's rename on is
 	kept as it made it, never undone): the listing is then read again and this step run again from it, the placed version listed; of several
@@ -11217,8 +11222,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	folder and list at the daemon's first look; its step names, first, the private folders of the write's mark that hold a whole change list
 	of any version (the look of the later refusal, list_whose_folder_does_not_show(); round 0.56.2, fix round 1), then those of either
 	prefix that hold a change list of the version the database names (as T-B names them: the version's only copy this scan can see, which
-	the next attempt's removal of the private folders would take once the database names none; one of 0.56's prefix holds one the first look
-	does not take), where one shows, and a look
+	the next attempt's removal of the private folders would take once the database names none; one of 0.56's prefix holds one the
+	whole-list look does not take), where one shows, and a look
 	that fails raises VaultScanError ('cannot read a private folder of <job vault>, nothing in the vault is removed: ...'). Where it names
 	none (that step's way out, or T-B's pool form, leaves an empty database), current_version goes as off a pool (round 0.56.2, spec
 	section 3), after every refusal of the scan has passed (the hidden-list check above all, so a refusal removes nothing) and right
@@ -11353,12 +11358,13 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			# beside a V3 removed by hand, could then come back only with no rows); with none, 0.56.1's text. They are named first (fix
 			# round 1: no refusal stands between the two moves, so a retry there, with the folder gone and a private folder still there,
 			# would remove that folder by its name and the list with it, off a pool, where with the folder still there it is refused as
-			# before; on a pool such a whole list is refused at that retry instead, nothing removed, list_whose_folder_does_not_show())
+			# before; on a pool such a whole list, of a version above the newest listed (or with none listed), is refused at that retry
+			# instead, nothing removed, list_whose_folder_does_not_show())
 			folders = refused_privates(job_vault, listing, refused)
 			held = ''
 			if folders:
-				held = f'{", ".join(folders)}, which {"holds a change list" if len(folders) == 1 else "hold change lists"} of them, and '
-			# "has" and "it" where one folder is named and nothing else moves with it, "have" and "them" otherwise (the final review's fix wave)
+				held = f'{", ".join(folders)}, which {"holds a change list" if len(folders) == 1 else "hold change lists"} of {"it" if len(listing.orphans) == 1 else "them"}, and '
+			# "has" for one folder named, "have" for more; "of it" for one folder; "keeping it" for one folder with no private folder moving with it, "keeping them" otherwise
 			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} {"has" if len(listing.orphans) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is there, move {held}what is wrong out of the job vault, keeping {"it" if len(listing.orphans) == 1 and not folders else "them"}, and the next attempt goes on, or names what is next)')
 		# [Q105] (a), Q113 (a): whatever the database names, a whole list of the orphan in a private folder of the write's mark is placed (of
 		# several, the first by path), before the rule below could roll it forward, or remove it, and the list with its folder

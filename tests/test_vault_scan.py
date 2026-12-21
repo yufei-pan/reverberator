@@ -1284,8 +1284,9 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 	# by the count rule, naming V4's private folder to move out with it, nothing removed; the step followed in the text's order (the private
 	# folder, then V4, kept): the next scan reads V0 to V2, and the next backup (a whole-tree comparison, as the first batch after a start is)
 	# commits V3. [two_folders] V0's list moved into a private folder of the write's mark in place of V0's own (V0 is a folder with no list
-	# too, so of two or more every one is refused): both folders and both private folders named, the plural forms ("hold change lists", "them")
-	# pinned literally, the private folders in the order of the folders, and the next scan reads V1 and V2, the next backup committing V3. The
+	# too, so of two or more every one is refused): both folders and both private folders named, the plural forms ("hold change lists", "of them", "keeping them")
+	# pinned literally ([one_folder]: "holds a change list of it"), the private folders in the order of the folders, and the next scan reads V1
+	# and V2, the next backup committing V3. The
 	# lists the private folders hold are read before the two refused scans and compared, byte for byte, with the kept copies after the step:
 	# this pins that the refusals and the step leave each list as it was (Task 4's leftovers, Q3)
 	vault = job.job_vault
@@ -1313,7 +1314,9 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 	rv.VAULTS_WITH_VERSIONS.clear()
 	text = (f'{", ".join(folders)} in {vault} {"has" if len(folders) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off (if it '
 		f'is still refused once every disk of the vault is there, move {", ".join(held)}, which {"holds a change list" if len(held) == 1 else "hold change lists"} '
-		'of them, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)')
+		f'of {"it" if len(folders) == 1 else "them"}, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)')
+	if refused == 'one_folder':
+		assert f'move {held[0]}, which holds a change list of it, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)' in text
 	if refused == 'two_folders':
 		assert f'move {held[0]}, {held[1]}, which hold change lists of them, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)' in text
 	# nothing removed: every entry of the job vault but the vault database's own files (the version folders and lists that show, V4's folder, current_version, staging,
@@ -1338,6 +1341,24 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 	# a whole-tree comparison, as the daemon's first batch after a start is: the emptied database describes no version
 	run_backup(job)
 	assert [entry.number for entry in rv.list_versions(vault)] == ([1, 2, 3] if refused == 'two_folders' else [0, 1, 2, 3])
+
+
+@pytest.mark.parametrize('refused', ['one_folder', 'two_folders'])
+def test_the_count_rules_refusal_with_no_private_folder_to_move_has_no_held_clause_and_keeps_it_or_them(tmp_path, refused):
+	# pin (the count rule's grammar, round 0.56.2): with no private folder holding a change list of a refused folder the text has no held
+	# clause ("which holds a change list of it"), and "has"/"have" and "keeping it"/"keeping them" follow the number of folders refused
+	# (the test above pins the texts that name private folders: its "keeping them" holds for one folder too, as a private folder moves with it).
+	# V0 to V2 committed, then one folder with no change list two numbers past the newest (V4), or two (V4 and V5): the scan is refused at
+	# the count rule, nothing removed
+	job = three_versions(tmp_path)
+	folders = [os.path.basename(write_incomplete_version(job, number, {'x': 'y'})) for number in ((4,) if refused == 'one_folder' else (4, 5))]
+	before = vault_names(job)
+	with pytest.raises(rv.VaultScanError) as raised:
+		rv.get_vault_info(job.job_vault)
+	assert raised.value.reason == (f'{", ".join(folders)} in {job.job_vault} {"has" if len(folders) == 1 else "have"} no change list, and only one, '
+		'at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is there, move what is '
+		f'wrong out of the job vault, keeping {"it" if len(folders) == 1 else "them"}, and the next attempt goes on, or names what is next)')
+	assert vault_names(job) == before
 
 
 @pytest.mark.parametrize('step', ['manifest', 'swap'])

@@ -1882,10 +1882,11 @@ def test_a_restore_warns_of_a_change_list_not_in_place_naming_the_pools_cause_on
 def test_history_and_restore_warn_of_a_whole_list_that_waits(job, tmp_path, capsys, root_records, fake_pool, database):
 	# FAILS: [names_v2] [emptied] [removed] [pool_empty_file] 0.56.1 (as on 4e40d92, this task's parent) exits 2 with "never backed up" alone
 	# for new3.txt. [names_v3] rule (3)'s one warning first, without the pool cause off a pool (spec section 17: 0.56.1 prints that cause on any
-	# vault, so this case fails there at its exact-text assert, as 0.56.2's); [after_the_scan] restored, exit 0, no warning (fails on 0.56.1
-	# too: its placement gate leaves V3 a tree there).
+	# vault, so this case fails there at its exact-text assert, the text due having no such cause off a pool); [after_the_scan] restored, exit 0,
+	# no warning (fails on 0.56.1 too: its placement gate leaves V3 a tree there).
 	# Spec 2, the restore half of tests/test_history.py's test of this name (its states, a_whole_list_waits()): a restore of new3.txt, which V3
-	# alone holds, warns with the fourth rule's line naming V3 and its private folder, then says new3.txt was never backed up, exit 2
+	# alone holds, warns with the fourth rule's line naming V3 and its private folder ([names_v3]: rule (3)'s line, which names no folder),
+	# then says new3.txt was never backed up, exit 2
 	private = a_whole_list_waits(job, fake_pool, database)
 	out = destination(tmp_path)
 	if database == 'after_the_scan':
@@ -1952,8 +1953,9 @@ def test_a_restore_of_a_version_a_batch_it_waited_for_committed_restores_it(job,
 	threads, died, blocked = a_batch_runs_while_the_restore_waits(job, monkeypatch, ('b.txt', 'modify'), cut=False)
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '2')
-	# 30 s: a hang stop around a wait that ends in seconds in a healthy run (the batch thread's end, once it committed), not yet measured:
-	# recorded under the label round 0.56.2 spec section 15 item 13 gives it, which the round after sets the bound from
+	# 30 s: a hang stop around a wait that ends in seconds in a healthy run (the batch thread's end, once it committed), not yet measured: a
+	# wait of its own, not one of the nine bounds of round 0.56.2's spec section 15 item 13, recorded under its label so that the round after
+	# can set the bound from it
 	waited = time.monotonic()
 	threads[0].join(30)
 	note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_version_a_batch_it_waited_for_committed_restores_it', 30)

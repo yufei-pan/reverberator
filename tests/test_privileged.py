@@ -989,8 +989,8 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 			for rel in ('a', 'b', 'd', 'd/c')}
 		t9(vault, osa, 'V0: owner, group and mode, monitored then copy:', own)
 		assert all(monitored == copy for monitored, copy in own.values()), own
-		# the premise spec section 7 measures (a pin): ntfs3's copy lists its own three names, which the daemon never compares, and nothing else
-		# lists any (asserted for a and d only: b and d/c are not listed here). A listing premise alone: at margin 0 a full comparison's window is V0's own start, every monitored entry's ctime is before it
+		# the premise spec section 7 measures (a pin): ntfs3's copy lists its own three names, which the daemon never compares, and
+		# a and d list none else (asserted for a and d only: b and d/c are not listed here). A listing premise alone: at margin 0 a full comparison's window is V0's own start, every monitored entry's ctime is before it
 		# (l1_tree's utime and the test's own chown of b), so the five full comparisons below compare no attribute, and show nothing of what these names do to a
 		# version; test_a_full_comparison_after_a_batch_on_real_ntfs3_makes_no_version is the test that does
 		assert names == {rel: [[], ['$LXGID', '$LXMOD', '$LXUID'] if vault.startswith('ntfs3') else []] for rel in ('a', 'd')}, names

@@ -2245,8 +2245,8 @@ def test_history_and_restore_warn_of_a_whole_list_that_waits(job, tmp_path, caps
 	# backed up, exit 0; restore of it exit 2 with no warning (the restore half: tests/test_restore.py's test of this name). [names_v3] and
 	# [after_the_scan] are 0.56.2's cases that fail on 0.56.1 too (neither is a pin there): 0.56.1 prints rule (3)'s pool clause off a pool too,
 	# which [names_v3] expects without (rule (3)'s one warning, committed_unplaced(3); the fourth rule's line of V3 is dropped beside it), and
-	# its placement gate leaves V3 a tree where the database names V2, the newest listed, which [after_the_scan] has placed: no warning, exit 0,
-	# V3 shown.
+	# its placement gate leaves V3 a tree where the database names V2, the newest listed, so the scan [after_the_scan] runs first does not
+	# place V3's list as 0.56.2's does, and that case, which expects no warning, exit 0 and V3 shown after the scan, fails there.
 	# Spec 2, the fourth rule (a_whole_list_waits()'s states): history of new3.txt, which V3 alone holds, says never backed up, with the fourth
 	# rule's line naming V3 and its private folder, then ': <job vault> may be incomplete', exit 1
 	private = a_whole_list_waits(job, fake_pool, database)

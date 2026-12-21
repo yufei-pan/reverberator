@@ -323,9 +323,9 @@ def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesyst
 	# places the list whatever the database names (spec 1, the user's answer of 2026-12-17, Q113 (a); the gates' run, Task 19 step 18 selects
 	# these with -k "change_lists_write and kept"). Run so in the test VM in Task 19's session B: on 0.56.1 (its module under ce795e6's tests)
 	# 1 of 6 kill points wrong on each of f2fs, ext4 and XFS, the commit's, the list at its name not placed; on ce795e6, 0 of 6 on each.
-	# pin: [removed] passes on 0.56.1 (e4b2801) as run in the test VM on c122ac6, round 0.56.1's branch before its release (below, 0 of 6
-	# wrong); session B's run of 0.56.1's module under ce795e6's tests states no [removed] result. It passes on c75a135 too: Task 20's gates on
-	# c75a135, 2026-12-21, runs 4a and 8e (all six cases).
+	# pin: [removed] passed in the test VM on c122ac6, round 0.56.1's branch before its release (below, 0 of 6 wrong): that run's code is
+	# c122ac6's, not 0.56.1 as released (e4b2801); session B's run of 0.56.1's module under ce795e6's tests states no [removed] result. It
+	# passes on c75a135: Task 20's gates on c75a135, 2026-12-21, runs 4a and 8e (all six cases).
 	# [removed] is round 0.56.1's case, as it was written:
 	# FAILS on 0.56, the base of round 0.56.1's Task 4: where the remount left the list at its name, the retry over the lost database rolls the tree forward, V3's list
 	# a new file (not the private one's inode), where this expects the private list placed. Run in the test VM on c122ac6, 2026-12-17: on 0.56 it fails
