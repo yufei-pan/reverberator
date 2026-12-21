@@ -68,7 +68,7 @@ harness's nine 30-s bounds set from the gates' measured waits). The round after 
 `r0563` from main f2cf03e. Done: its first spec, `specs/2026-12-21-r0563-design.md` (e31cd85); the spec check by a fresh reader with
 three second opinions; two design checks (the scan's parts; what a restore on a pool asks); the test VM's probes of the restore states
 on 0.56.2 (both states real). The main session's rulings on all of it, for the spec's revision, are in the worktree's git-ignored
-`.superpowers/r0563/rulings.md` (R1 to R20), beside every report they cite. Next, once the hold lifts: the spec revised from the
+`.superpowers/r0563/rulings.md` (R1 to R23), beside every report they cite; R21: the full pool-cut sweep failed 2 of its 56 tests in the test VM on 0.56.2's code (a crash child past its 3.408-s answer bound, under load), to run down before the harness bounds are set. Next, once the hold lifts: the spec revised from the
 rulings by a fresh agent (D1 by the database recording the tree folder's inode; D7, the harness bounds; D8, one pool look before any
 write for every restore onto a pool, after a VM probe), its re-read, then the plan. Q133 waits for the user. The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
