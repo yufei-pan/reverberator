@@ -2833,9 +2833,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   every vault this limit; all for a change with no event inside 100 ns that keeps the size and the tail (the approved "A
   rewrite made while down that keeps size and mtime" is the same class). The time before 1970 on ntfs-3g: such times are likely rare
   (a judgment, not measured), a rule in the time compare for one driver's read-back would be a second rule beside the unit's, and
-  the fix belongs in ntfs-3g (its upstream report drafted outside the repo, for the user's word).
+  the fix belongs in ntfs-3g (reported upstream as `tuxera/ntfs-3g#253`, posted on the user's answer of 2026-12-20, "yes post
+  it").
 - **Revisit when:** a vault goes on a filesystem with coarser times, or such a change is found missed; for the time before 1970,
-  a vault goes on ntfs-3g with such files, or an ntfs-3g release reads such a time back floored.
+  a vault goes on ntfs-3g with such files, or an ntfs-3g release reads such a time back floored, which would come from the report
+  `tuxera/ntfs-3g#253` (https://github.com/tuxera/ntfs-3g/issues/253).
 - **Approved:** chief's decision, 2026-12-15 (Q96 (a)); undo words: "probe the vault's time unit once a batch". The CIFS
   clause: chief's decision, 2026-12-17 (Q110 (a)); undo words: "take CIFS out of the time-unit table". The time before 1970 on
   ntfs-3g: chief's decision, 2026-12-17 (Q109 (a)); undo words: "on a fuseblk vault compare a time before 1970 at the second,
