@@ -1218,7 +1218,8 @@ def test_a_whole_job_restore_from_ntfs_3g_gives_the_roots_record(tmp_path, capsy
 # doors (run_backup(), watched()) or the restore command. Each step prints a T9 line before it is asserted. Run in the test VM, 2026-12-20,
 # each on 0.56.1 and 20 times on the branch (c94a676's code; V4 with 905d96e's tests, its fix): V1 to V5, and V6's ntfs-3g case, each as its
 # comment says. The device nodes' ntfs3 cases (Q126 (a), chief's decision of 2026-12-20, the vault side; the monitored half a pin) joined
-# test_device_nodes_on_real_ntfs with the device part's build, written and not run yet (Task 19's session B)
+# test_device_nodes_on_real_ntfs with the device part's build, which changed its body; its three cases ran in Task 19's session B, on 0.56.1
+# and 20 times on ce795e6's code under Linux 7.0.14, each as its comment says
 
 
 @contextlib.contextmanager
@@ -1465,12 +1466,14 @@ def test_a_root_record_0_56_1_wrote_of_real_ntfs3_makes_no_version_after_the_upg
 def test_device_nodes_on_real_ntfs(tmp_path, capsys, driver):
 	# FAILS: [ntfs-3g] 0.56.1 makes a version of modify rows for the two device nodes at each full comparison: ntfs-3g with permissions reports a
 	# device node's size as 24, which the row read from the vault holds, against the monitored node's 0 (V-LX2 (b) and (c), run on 0.56.1's code
-	# in the test VM, 2026-12-19); its restore is right there, a pin. [ntfs3] [Q126] reasoned, not run as this test: 0.56.1 copies c and b into
-	# V0 with no line, so it fails at V0's names (V-LX2 (c), run on 0.56.1's code in the test VM, 2026-12-19, by its own steps: the nodes in V0,
-	# a restore of V0 after the vault's remount giving them as 0:0, and its full comparisons making a version of attribute rows, $LXDEV compared,
-	# inside the attribute window). pin: [ntfs3_monitored] [Q126] the monitored half (no rule: the main session's pick for the half chief's
-	# decision of 2026-12-20 left) backs the nodes up as they read on both, 0:0: its 0.56.1 outcome is reasoned, not run (0.56.1's compare reads
-	# no st_rdev, V-LX2 (c)), as is the branch's, until Task 19's session B.
+	# in the test VM, 2026-12-19); its restore is right there, a pin. [ntfs3] [Q126] 0.56.1 copies c and b into V0 with no line, so it fails at
+	# V0's names (V-LX2 (c), run on 0.56.1's code in the test VM, 2026-12-19, by its own steps: the nodes in V0, a restore of V0 after the
+	# vault's remount giving them as 0:0, and its full comparisons making a version of attribute rows, $LXDEV compared, inside the attribute
+	# window). pin: [ntfs3_monitored] [Q126] the monitored half (no rule: the main session's pick for the half chief's decision of 2026-12-20
+	# left) backs the nodes up as they read on both, 0:0 (0.56.1's compare reads no st_rdev, V-LX2 (c)). Run in the test VM in Task 19's session
+	# B, under Linux 7.0.14, each case once on 0.56.1 (its module under ce795e6's tests) and 20 times on ce795e6's code: [ntfs-3g] fails on
+	# 0.56.1 after the vault's first remount (sizes 24, modify rows for c and b), [ntfs3] fails at V0's names (V0 holds dev/b and dev/c),
+	# [ntfs3_monitored] passes there, the premise holding (the nodes read 0:0 after the remount); all three 20 of 20 on the branch.
 	# V6, V-LX2 (c) on the branch (spec section 7): a job whose monitored folder holds a.txt and, in dev/, c 240 7, b 240 8 and a FIFO, each 0640
 	# 1000:1000. [ntfs-3g] the size of a node: the monitored folder on ext4, the vault on an NTFS image mounted by ntfs-3g with permissions (fuseblk:
 	# t9_disks()): V0, then two full comparisons, each after the vault's remount: no version; a restore of V0 gives the nodes 240:7 and 240:8.
@@ -1479,8 +1482,8 @@ def test_device_nodes_on_real_ntfs(tmp_path, capsys, driver):
 	# back), no node with a number in any version, no version at the two full comparisons after the vault's remounts (each with those two lines
 	# again), and a restore of V0 gives w as c 0:0 and no c or b. [ntfs3_monitored] the monitored folder on ntfs3, the nodes made there and that
 	# disk mounted again before V0, so they read 0:0 (V-LX2 (a), the premise, printed and asserted), the vault on ext4: V0 holds c and b as they
-	# read, c 0:0 and b 0:0, with no line, and a restore of V0 gives them so. Written with the device part's build; [ntfs3] and [ntfs3_monitored]
-	# not run yet (Task 19's session B)
+	# read, c 0:0 and b 0:0, with no line, and a restore of V0 gives them so. Written with the device part's build; run as the FAILS line above
+	# says (Task 19's session B)
 	vault_side = driver != 'ntfs3_monitored'
 	label = {'ntfs-3g': 'ntfs-3g_permissions', 'ntfs3': 'ntfs3', 'ntfs3_monitored': 'ntfs3'}[driver]
 	disks_made = t9_disks(tmp_path, monitored='ext4', vault=label) if vault_side else t9_disks(tmp_path, monitored=label, vault='ext4')

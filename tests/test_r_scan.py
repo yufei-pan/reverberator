@@ -6215,8 +6215,9 @@ def test_on_a_pool_a_scan_refusal_that_a_disk_leaving_during_the_scan_causes_is_
 	# The a_skeleton state of a_version_with_a_private_folder_of_its_number() on the stand-in pool (asserted): V0 to V2, an empty V3 and a
 	# private folder numbered 3. The stand-in pool's leave() hides no files, so the scan's removal of the private folder (a shutil.rmtree
 	# stand-in, asserted reached) does what a real disk's departure does to V2's folder, held by that disk alone: it moves the folder out of
-	# the vault, so the walk finds the folder gone (its root, which the vault's listing no longer shows) and fails, and then fails as the
-	# removal does, FileNotFoundError. [leaves_during_the_scan] takes the second disk out of the pool's list there too. The folder and the
+	# the vault, then fails as the removal does, FileNotFoundError, which the scan logs and goes on past; the walk that gives V2 its folder
+	# times back then finds V2's folder gone (its root, which the vault's listing no longer shows: a FolderGone) and fails, OSError(EIO),
+	# the refusal's cause. [leaves_during_the_scan] takes the second disk out of the pool's list there too. The folder and the
 	# disk back, the next scan removes both and lists V0 to V2
 	vault = r_job.job_vault
 	_, number, private, folder, cut = a_version_with_a_private_folder_of_its_number(r_job, fake_pool, 'a_skeleton', True)
@@ -6244,6 +6245,9 @@ def test_on_a_pool_a_scan_refusal_that_a_disk_leaving_during_the_scan_causes_is_
 			with pytest.raises(rv.PoolNotReady) as waited:
 				rv.get_vault_info(vault)
 			assert not waited.value.permanent and branches[1] in waited.value.reason, waited.value.reason
+			# the wait came from the folder-times walk's refusal, so a change that met the departure elsewhere first would show here
+			cause = waited.value.__cause__
+			assert isinstance(cause, rv.VaultScanError) and cause.reason.startswith(f'cannot give back the folder times of {before}: '), cause
 		else:
 			with pytest.raises(rv.VaultScanError) as refused:
 				rv.get_vault_info(vault)

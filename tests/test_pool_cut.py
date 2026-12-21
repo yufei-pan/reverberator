@@ -2808,8 +2808,10 @@ def test_a_whole_list_whose_folder_is_on_a_disk_out_at_the_first_look_is_kept_an
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_list_at_its_temporary_name_whose_folder_is_on_a_disk_out_at_the_first_look_is_refused_and_the_cut_undone_once_the_disk_is_listed():
-	# FAILS: reasoned, not run: 350a0c7 (Task 1c's parent), as 0.56.1, removes the private folder as an unfinished attempt's at the first look
-	# and the scan goes on, which the 350a0c7 container run of the stand-in pool's twin of this state showed ('DID NOT RAISE'); the outcome
+	# FAILS: 350a0c7 (Task 1c's parent), as 0.56.1, removes the private folder as an unfinished attempt's at the first look and the scan
+	# goes on, which the 350a0c7 container run of the stand-in pool's twin of this state showed ('DID NOT RAISE'), and this test showed on
+	# 0.56.1 in the test VM in Task 19's session B (0.56.1's module under ce795e6's tests: 'DID NOT RAISE VaultScanError' at the first
+	# look, its log removing the private folder there; on ce795e6 it passed, 20 of 20); the outcome
 	# after it on 0.56.1 is V-S1-c's (the version before short, the next batch leaving out what it led into and making a second folder
 	# numbered 3, then every start refused once the disk was listed again), but V-S1-c ran a whole list in that folder: for a temporary name
 	# that outcome follows from the removal, which 0.56.1 makes the same way for both, and has not been run. Round 0.56.2's Task 1c (Q127 (a),
@@ -2822,7 +2824,7 @@ def test_a_list_at_its_temporary_name_whose_folder_is_on_a_disk_out_at_the_first
 	# run_backup()) with Task 1b's step (a_list_being_written_whose_folder_does_not_show(): its opening naming the private folder and V3, the
 	# number its name carries, which no folder shows), nothing written on either disk; b listed again: the next scan undoes the cut as at any
 	# cut before the rename (the private folder removed, V3 returned as the tree), the next backup rolls it forward, and V0 to V3 are exact
-	# (V3 made from the tree, unchanged since the cut). Written here, not run: it is the VM gate's, Task 19's session B
+	# (V3 made from the tree, unchanged since the cut). Run in the test VM in Task 19's session B, as the FAILS line says
 	with real_pool() as root:
 		job = create_job(root)
 		vault = job.job_vault

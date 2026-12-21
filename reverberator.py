@@ -5671,7 +5671,8 @@ def pool_state(path:str, mount_table:list = None, fstab:list = None, record:'Poo
 		branch = os.path.realpath(branch)
 		try:
 			# [Q118] a branch is its disk where something is mounted at it, or a folder carrying mergerfs's branch marker on a mount off the root
-			# filesystem: its disk is the mount holding it, whose f2fs check names the branch by its resolved path
+			# filesystem: its disk is the mount holding it, which the f2fs check reads (f2fs_failed(), a yes or no); the failed line below is
+			# this function's own, naming the branch by its resolved path
 			disk, mount_id = branch_mount(mount_table, branch)
 			if mount_id is None:
 				unmounted.append(branch)
@@ -11812,9 +11813,11 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 			# round 0.56.2 (Task 19c, fix round 1): a disk that left the pool since this scan began hides what it holds from every look the
 			# scan makes through the pool, and the refusals read_job_vault_r() makes from such a look (a walk that fails, a folder or a list no
 			# longer showing) are then the departure's, not the vault's: the pool's wait, which names the disk, as read_vault_whole() makes it
-			# for its read, here for every refusal after that read. This guard is the scan's own, made before the layout check: a disk out of
-			# the pool's list before the scan began is no problem to it (the daemon never saw that disk in the pool), so the refusals such a
-			# disk causes stay refusals ("A disk already out of a pool's list when the daemon first looks is not seen")
+			# for its read, here for every refusal read_job_vault_r() raises, the one of a cut rename's finish before that read included
+			# (repair_pool_vault()'s, 'cannot finish a cut rename'). This guard is the scan's own, made before the layout check: a disk out of
+			# the pool's list before the scan began that the daemon never saw in the pool is no problem to it, so the refusals such a disk
+			# causes stay refusals ("A disk already out of a pool's list when the daemon first looks is not seen"); one the daemon saw there
+			# is the guard's problem from the scan's start, a wait
 			problem = guard.problem()
 			if problem:
 				raise PoolNotReady(problem) from e
@@ -21383,8 +21386,8 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 def daemon_refusal_problem(job:str, state_dir:str = None) -> 'str | None':
 	'''
 	[Q129] The daemon's last refusal of job's vault, as its status record in state_dir keeps it (vault_refusal: the VaultScanError's whole
-	text, as the daemon's failure reports it, and the time it was kept, JobControl.keep_vault_refusal(), kept until a scan reads the vault or
-	the daemon starts again: a scan's refusal, or one a batch raised), as one problem of cut_backup_warning() (round 0.56.2, spec section 12): the daemon's text with
+	text, as the daemon's failure reports it, and the time it was kept, JobControl.keep_vault_refusal(), kept until a scan of the daemon's
+	reads the vault or a daemon started again begins its first attempt of the job: a scan's refusal, or one a batch raised), as one problem of cut_backup_warning() (round 0.56.2, spec section 12): the daemon's text with
 	the refusal's local time, then how to have the daemon look again once what it says is put right, as a folder restore is held on a refusal
 	that may be put right already: where the daemon is alive as status judges it (read_status()), a restart, or its next attempt at the
 	record's retry_at where the record sets one and is no older than the running daemon (status's last known, job_record_last_known(): an

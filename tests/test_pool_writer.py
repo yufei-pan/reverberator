@@ -1601,7 +1601,8 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 	# before the batch), taken out once looked at; history and a restore of the changed file from V1 warn of the cut prune of V0, exit 1,
 	# the restore giving V1's bytes; staging holds a name of the prune's form holding V0's folder name; the next attempt's scan, apart from
 	# its batch, prunes V0 whatever the limits say (V1 the only committed version, no such name left), and the batch after it commits, the
-	# oracle clean. Written in round 0.56.2's Task 7, not run there: the VM session of Task 19 runs it.
+	# oracle clean. Written in round 0.56.2's Task 7, not run there; run in the test VM in Task 19's session B: on 0.56.1 (its module under
+	# ce795e6's tests) it fails at history's and the restore's assertion, exit 0 with no warning, and on ce795e6 it passed, 20 of 20.
 	# Round 0.56.2 (spec section 15 item 4), 'record' forced both ways, where pfrd left it to the link's disk (half the runs each): the hook
 	# sets read-only the disk the skeleton's forward link of the folder was made on (read back on each disk just before the record's first
 	# rename moves it to staging) in one case, the other disk in the other. The pool keeps pfrd: the holder the hooked rename moves is built
@@ -3252,10 +3253,12 @@ def test_a_moved_folder_a_location_pattern_now_skips_is_removed_on_a_pool(monkey
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_vault_started_over_by_hand_on_a_real_pool_loses_current_version_on_each_disk(monkeypatch):
-	# FAILS (reasoned from the code, not run: this test skips outside the VM, and Task 19's gate runs it): on 0.56.1 (and on round 0.56.2
-	# before spec 3) the link stays on the disk the commit's swap wrote, with no line: the WARNING's count, 0, is the first failure; the
-	# second state's refusal is not raised there either ('DID NOT RAISE'). Spec 3, the VM test, P2's shape on a real mergerfs pool
-	# (real_pool(): two f2fs disks, pfrd): V0 and V1 backed up, current_version on exactly one disk (the commit's own swap, asserted); every
+	# FAILS: on 0.56.1 at the first state's refusal, the sixth text's wording (0.56.1's says "Nothing in the vault is changed" and ends
+	# "which lets the job start at V0"; this round's says "is removed" and ends naming the next attempt): run in the test VM in Task 19's
+	# session B (0.56.1's module under ce795e6's tests), its first failure there; on ce795e6 it passed, 20 of 20. Past that point,
+	# reasoned from the code, not run: on 0.56.1 (and on round 0.56.2 before spec 3) the link stays on the disk the commit's swap wrote,
+	# with no line, so the WARNING's count would read 0, and the second state's refusal is not raised there either ('DID NOT RAISE').
+	# Spec 3, the VM test, P2's shape on a real mergerfs pool (real_pool(): two f2fs disks, pfrd): V0 and V1 backed up, current_version on exactly one disk (the commit's own swap, asserted); every
 	# version folder and change list removed by hand through the pool, current_version left; a fresh daemon. The scan refuses with the
 	# sixth text, both disks' job folders as they were (each folder's own entry too; the database and its journal aside); its way out
 	# taken (the vault database moved aside, keeping it, and an empty file made in its place): the scan reads no version, logs the pool's

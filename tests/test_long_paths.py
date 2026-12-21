@@ -5748,8 +5748,9 @@ def test_the_oracle_reads_no_name_without_a_namespace(tmp_path, monkeypatch):
 # ntfs3, or a pool with an ntfs3 disk at its place, a character or block device node whose number is not 0:0 is left out with its NOT BACKED UP
 # line, as ntfs3 before Linux 7.1 reads every node's number back as 0:0 once it loads it again (V-LX2, the test VM, 2026-12-19); a node at 0:0 is
 # kept (an overlayfs whiteout is a real c 0:0, which reads back right). The container cannot make a device node (mknod needs CAP_MKNOD), so
-# device_nodes() answers a FIFO's lstat as a node's; the VM test V6 (tests/test_privileged.py) runs real ones: its ntfs-3g case ran (20 of 20 on
-# the branch, failing on 0.56.1), its ntfs3 cases are written and not run before the round's second VM session
+# device_nodes() answers a FIFO's lstat as a node's; the VM test V6 (tests/test_privileged.py) runs real ones: its three cases ran in the test VM
+# in Task 19's session B, on ce795e6's code under Linux 7.0.14, 20 of 20 each, its ntfs-3g and ntfs3 cases failing on 0.56.1 and its monitored
+# ntfs3 case a pin there
 
 # the cause in the NOT BACKED UP line of such a node on a vault typed ntfs3 off a pool
 DEVICE_LINE = "the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"

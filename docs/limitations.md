@@ -2947,14 +2947,16 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   loads the node again; the vault keeps what it holds of it, and this version adds nothing of it` (on a pool `(ntfs3 on the pool's disk
   <disk>)`), on every kernel, once per backup that meets it (it has no row, so each full comparison meets it again), a backup whose only
   changes are such nodes makes no version, and the size estimate charges such a node nothing (README line 23; run in the container against
-  a stand-in that answers a FIFO's lstat as a node's, as mknod needs root there; the test VM's test V6: its ntfs-3g case ran, 20 of 20 on
-  the branch and failing on 0.56.1, its ntfs3 cases are written and not run before the round's second VM session). A batch whose mount table cannot be read has no such rule, as it has none of the name rules that read the table, and
+  a stand-in that answers a FIFO's lstat as a node's, as mknod needs root there; the test VM's test V6, run in Task 19's session B on
+  ce795e6's code under Linux 7.0.14: its ntfs-3g and ntfs3 cases 20 of 20 on the branch and failing on 0.56.1, its monitored ntfs3 case a
+  pin). A batch whose mount table cannot be read has no such rule, as it has none of the name rules that read the table, and
   copies such a node (reasoned from the code, not run). A node at 0:0 is kept:
   an overlayfs whiteout is a real `c 0:0`, which reads back right. A node a version already holds (backed up by 0.56.1 or before, or while
   the vault's disk was of another type) stays as it is and reads 0:0 once the vault is mounted again, so a restore of it makes `c 0:0` or
   `b 0:0`, exit 0, with no line (V-LX2 (c), the test VM on Linux 7.0.14, 2026-12-19, on 0.56.1's code); a change of it is left out with
   the line. On the monitored side, a tree on ntfs3 reads its nodes 0:0 once that tree is mounted again, and they are backed up as they
-  read, to any vault, with no line (reasoned from V-LX2 (a), not run; V6 written for it): the source's driver lost the number before any
+  read, to any vault, with no line (V6's monitored case, run onto an ext4 vault in Task 19's session B: the nodes read 0:0 after the tree's
+  remount, V0 holds them so and a restore gives them so; other vaults reasoned): the source's driver lost the number before any
   reader. A node can be made again by hand after a restore (`mknod`); a vault on ext4, XFS or f2fs, or on ntfs-3g with `permissions`
   (V-LX2 (b)), keeps device numbers. On ntfs-3g without `permissions` (its default, which keeps no mode or owner: "On ntfs-3g mounted
   without permissions, a mode or an owner is not kept") device nodes were not measured, and this rule does not cover it (fuseblk is no type
