@@ -62,8 +62,9 @@ limits are kept outside this public repo, in the agent's private notes beside it
 decisions on Q115, Q117 to Q121 and Q123 to Q131 (Closed): every task done, the final review's one fix wave and its residual pass, the release gates green
 twice in the test VM (the second on the fix head e878ff9), the way back to 0.56.1 run in all six states; its record
 `docs/progress/r0562.md`. What it leaves for the round after: the six deferred entries whose "Revisit when" names the round after
-0.56.2, and the record's "For the round after" (the watch test that fails now and then). Next: the round after 0.56.2, its spec from
-those, when chief's order of work reaches it. The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
+0.56.2, and the record's "For the round after" (the watch test that fails now and then). The round after 0.56.2 (0.56.3
+proposed) started on 2026-12-21 on branch `r0563` from main f2cf03e: its spec, `specs/2026-12-21-r0563-design.md`, is being
+written from those seven items; next, the spec check by a fresh reader, then the plan. The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
