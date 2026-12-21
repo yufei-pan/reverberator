@@ -46,9 +46,8 @@ from tests.harness import committed_versions, create_job, event_entry, run_backu
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
 from tests.test_crash_harness import lose_the_manifest
 from tests.test_pool_writer import EPMFS_OPTIONS, MERGERFS_OPTIONS, needs_mergerfs, pool_writer, real_pool
-from tests.test_r_scan import (a_change_backed_up, a_list_being_written_whose_folder_does_not_show, cut_in_its_lists_write, cut_once_its_list_has_its_name,
-	cut_third_batch, empty_manifest, folder_of, folder_of_its_list_not_shown, kept_versions_wrong, list_of, no_database_on_a_pool, not_at_its_name, not_vouched,
-	two_versions, untouched, walked_name, zero_list)
+from tests.test_r_scan import (a_change_backed_up, cut_once_its_list_has_its_name, cut_third_batch, empty_manifest, folder_of, folder_of_its_list_not_shown,
+	kept_versions_wrong, list_of, no_database_on_a_pool, not_at_its_name, not_vouched, two_versions, untouched, walked_name, zero_list)
 from tests.test_tree_writer import a_vault as a_vault_of_two_names
 from tests.vault_oracle import check_vault, read_view, rows_match_vault, sha256_of, snapshot_tree, version_number
 
@@ -2798,79 +2797,5 @@ def test_a_whole_list_whose_folder_is_on_a_disk_out_at_the_first_look_is_kept_an
 		expected[4] = snapshot_tree(job.monitor)
 		# a whole-tree batch, as a daemon's attempt makes first (a batch of named entries alone would name V4's list from the database's
 		# rows, which still describe V2)
-		run_backup(job)
-		assert check_vault(vault, expected, set()) == []
-
-
-# --- Q127 (a) on a real pool: a list at its temporary name whose version folder is on a disk out at the first look (round 0.56.2, Task 1c;
-# VM probe V-S1-c's state, the cut inside the list's write) ---
-
-@pytest.mark.privileged
-@needs_mergerfs
-def test_a_list_at_its_temporary_name_whose_folder_is_on_a_disk_out_at_the_first_look_is_refused_and_the_cut_undone_once_the_disk_is_listed():
-	# FAILS: 350a0c7 (Task 1c's parent), as 0.56.1, removes the private folder as an unfinished attempt's at the first look and the scan
-	# goes on, which the 350a0c7 container run of the stand-in pool's twin of this state showed ('DID NOT RAISE'), and this test showed on
-	# 0.56.1 in the test VM in Task 19's session B (0.56.1's module under ce795e6's tests: 'DID NOT RAISE VaultScanError' at the first
-	# look, its log removing the private folder there; on ce795e6 it passed, 20 of 20); the outcome
-	# after it on 0.56.1 is V-S1-c's (the version before short, the next batch leaving out what it led into and making a second folder
-	# numbered 3, then every start refused once the disk was listed again), but V-S1-c ran a whole list in that folder: for a temporary name
-	# that outcome follows from the removal, which 0.56.1 makes the same way for both, and has not been run. Round 0.56.2's Task 1c (Q127 (a),
-	# chief's decision of 2026-12-20; the key from its fix round 1: the number V3 in the private folder's name), V-S1-c's state for the cut
-	# inside the list's write on a real mergerfs pool (real_pool()'s: two f2fs disks, pfrd): V0 to V2 written and
-	# V3 killed inside its change list's write (cut_in_its_lists_write(): its marked private folder, named for V3, holds only the temporary
-	# name, the database naming V2), with b out of the pool's list, so every entry of the job vault is on a; then V3's folder copied to b by
-	# cp -a and removed from a (its private folder left on a), as V-S1-c moved it, the pool mounted again over both disks, so nothing it
-	# cached shows, and b taken out of its list (a daemon's first look: no record holds b). The scan refuses at both doors (get_vault_info(),
-	# run_backup()) with Task 1b's step (a_list_being_written_whose_folder_does_not_show(): its opening naming the private folder and V3, the
-	# number its name carries, which no folder shows), nothing written on either disk; b listed again: the next scan undoes the cut as at any
-	# cut before the rename (the private folder removed, V3 returned as the tree), the next backup rolls it forward, and V0 to V3 are exact
-	# (V3 made from the tree, unchanged since the cut). Run in the test VM in Task 19's session B, as the FAILS line says
-	with real_pool() as root:
-		job = create_job(root)
-		vault = job.job_vault
-		control = os.path.join(job.vault, rv.MERGERFS_CONTROL_FILE)
-		a, b = rv.read_pool_branches(job.vault)
-		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
-		expected = cut_in_its_lists_write(job)
-		on_a, on_b = os.path.join(a, job.job_name), os.path.join(b, job.job_name)
-		[private] = [entry for entry in os.listdir(on_a) if entry.startswith(rv.WHOLE_LIST_FOLDER_PREFIX)]
-		assert os.listdir(os.path.join(on_a, private)) == [rv.CHANGE_LIST_TEMP_NAME] and not os.path.lexists(on_b)
-		[named] = [entry for entry in os.listdir(on_a) if entry.startswith('V3--') and os.path.isdir(os.path.join(on_a, entry))]
-		os.mkdir(on_b)
-		shutil.copystat(on_a, on_b)
-		st = os.lstat(on_a)
-		os.chown(on_b, st.st_uid, st.st_gid)
-		subprocess.run(['cp', '-a', os.path.join(on_a, named), on_b], check=True)
-		shutil.rmtree(os.path.join(on_a, named))
-		# the cut attempt's handles closed, so the pool unmounts
-		gc.collect()
-		subprocess.run(['fusermount3', '-u', job.vault], check=True)
-		subprocess.run(['mergerfs', f'{a}:{b}', job.vault, '-o', MERGERFS_OPTIONS], check=True)
-		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
-		assert rv.read_pool_branches(job.vault) == [a]
-		assert named not in os.listdir(vault) and private in os.listdir(vault)
-		rv.VAULTS_WITH_VERSIONS.clear()
-		# nothing written: every entry of each disk's folder as it was (untouched()), the vault database among those on a
-		before = (untouched(on_a), untouched(on_b))
-		for door in (lambda: rv.get_vault_info(vault), lambda: run_backup(job)):
-			with pytest.raises(rv.VaultScanError) as refused:
-				door()
-			assert refused.value.reason == a_list_being_written_whose_folder_does_not_show(vault, private, 3) and not refused.value.permanent
-			assert (untouched(on_a), untouched(on_b)) == before
-		os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
-		assert rv.read_pool_branches(job.vault) == [a, b]
-		info = rv.get_vault_info(vault)
-		assert info.tree == os.path.join(vault, named) and list(info.vault_info_dict) == [0, 1, 2], (info.tree, list(info.vault_info_dict))
-		assert not [entry for entry in os.listdir(vault) if entry.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
-		# the batch takes the tree that scan returned (the daemon's own order: its scan hands the batch its VaultInfo), and rolls V3 forward
-		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info,
-			matched_since=time.time_ns(), only_sync_attributes=False, keep_n_versions=0, backup_size_limit='0')
-		manifest.close()
-		assert committed is True
-		assert [version_number(entry) for entry in sorted(os.listdir(vault)) if rv.is_version_folder_name(entry)] == [0, 1, 2, 3]
-		assert check_vault(vault, expected, set()) == []
-		# and a change made since is the next version's, exact
-		put_text(job.monitor, 'c.txt', 'changed in 4')
-		expected[4] = snapshot_tree(job.monitor)
 		run_backup(job)
 		assert check_vault(vault, expected, set()) == []
