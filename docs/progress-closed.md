@@ -26,6 +26,45 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 ## Closed
 
+- Q124 to Q130 (round 0.56.2; spec §1, §2, §7, §8, §9 and §12, and Task 19's VM gate), chief's decisions, Sun 2026-12-20 17:01 PST
+  (not the user's words; the user may reverse each; a limitation's Approved field says "chief's decision, 2026-12-20"; chief read the
+  questions as written and did not run their figures or probes again; the questions' full text is in docs/progress.md at 73111bd).
+  - Q124 (b): off a pool, the layout check lets a lone V0 pass where a private folder of the write's mark holds a whole list of it, so
+    the scan places it as any later version's (Task 1c). Chief: the user's answer of 2026-12-17 points this way and (a) would narrow it.
+    Undo words: "refuse a lone first backup whose whole list waits after the vault database was removed by hand, as a clause of the
+    first-look entry".
+  - Q125 (a): the bind sentence as run, in the entry and README line 77 ("a bind mount made then stays on the folder beneath after the
+    disk is mounted again, and the pool goes on writing there until the bind is undone"); the rest of Q118 (a) and Q119 (a) as decided
+    (Task 15's docs commit). Undo words: "also hold a pool whose bind branch's source is on the root filesystem's device".
+  - Q126 (a) for the vault side: on an ntfs3 vault, or a pool with an ntfs3 disk at the vault's place, a character or block device node
+    is left out with its NOT BACKED UP line; the known limitation approved by this decision (Task 14b's device part). The monitored-side
+    half was not decided as written: "0:0 is no device" does not hold, as an overlayfs whiteout is a real character device 0:0 (chief
+    read one on the host under Docker's overlay2), which 0.56.1 backs up and restores right; chief left the half to the main session:
+    left out only where its own filesystem is ntfs3 by the mount table, or dropped with the entry saying so. The main session's pick
+    (2026-12-20, a Call to confirm): dropped; a monitored ntfs3 tree's nodes read 0:0 after a remount and are backed up as they read
+    (the source's driver lost the number before any reader; leaving them out would lose the node too). Chief's note taken: on an ntfs3
+    vault a node whose own number is 0:0 reads back right, so it is kept; only a node with another number is left out. Undo words:
+    "leave device nodes on an ntfs3 vault as they are, with one README line that ntfs3 loses device numbers on a remount". Whether
+    mainline's ntfs3 reads `$LXDEV` back is the main session's own call to read; a draft for its maintainers only as a question row.
+  - Q127 (a): chief's (c) of Q117 (ii) widened to the cut inside the list's write: on a pool, a marked private folder holding the
+    temporary name with no folder showing at the number after the newest listed version makes the scan refuse with the same step and
+    text, and the layout check so before the database is opened where the database is hidden with the versions (Task 1c). Undo words:
+    "leave a cut inside the list's write on a disk out of the pool's list as a clause of the first-look entry, as 0.56.1".
+  - Q128 (a): one clause in the approved entry "A vault's pool set to keep paths during a backup can fail the attempt or break the
+    pool" and README line 62, marked reasoned, not run: in that window a symlink whose text holds a backslash, copied onto an ntfs3 disk,
+    reads back with a slash for each backslash in the version before, with no line (Task 19c). Undo words: "read back link_or_copy()'s
+    copy of a link whose text holds a backslash and fail the attempt where it reads back slashed".
+  - Q129 (1), in place of Q115 (a): history and restore repeat the refusal the daemon recorded (the daemon keeps its vault scan's last
+    refusal, text and time, in the job's status record until a scan reads the vault; the commands add it to their warning, exit 1, a
+    folder restore held); §12's two rules and the version key's read at every check go; the known limitation in it (nothing said until
+    the daemon's scan has refused; a refusal put right by hand repeated until the next scan) approved by this decision. Chief's note:
+    the repeated line says how to have the daemon look again (a restart), as a folder restore is held on a refusal that may already be
+    put right. c94a676 reverted (345fe8f), Task 18 rebuilt. Undo words: "history and restore work out T-B's and T-C's states
+    themselves, as spec §12 of 2026-12-17 writes them".
+  - Q130 (a): a vault on a CIFS share: a README line (mount with `nobrl` and `mfsymlinks`, and `posix` where the server has it; owners
+    are not kept, so each full comparison makes a version for entries not owned by the mount's owner; the root's record is not kept)
+    and a known limitation approved by this decision, as the user's Q97 (a) for ntfs-3g; revisit when a vault goes on CIFS (Task
+    19c). Undo words: "on a vault typed cifs, compare no owner, and no mode without posix".
 - Q122 (spec §8: a backslash link held on a pool disk, whose hard link for the version before that disk refuses, its copy landing on the
   pool's ntfs3 disk): Not an issue, the main session's ruling of 2026-12-19 under chief's note of 2026-12-17 (a Call to confirm). VM probe
   V-B4 (the first VM session's second part; `docs/progress/r0562.md`): through the pool the link stays on the disk holding it, its text
