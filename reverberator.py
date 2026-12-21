@@ -11309,7 +11309,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	walks that measure the placed version and the previous version's list (place_lone_private_list() [Q105] (a)), the private folders'
 	removal where a tree is to be rolled forward, right after it (a disk that left the pool's list during it would hide its part of the tree
 	from the repair), the skeleton's removal or its keep (below),
-	right before it (which covers the judgement and the walk that gives the folder times back) and right after a removal, and the tree's repair (its links
+	right before it (which covers the judgement and the view of the walk that gives the folder times back; a walk that fails because a disk left the
+	pool's list during the scan is no refusal of the vault but the pool's wait, which get_vault_info() makes of any refusal the scan raises while
+	its own guard has a problem) and right after a removal, and the tree's repair (its links
 	given back are checked before the first is written), whose last check is at the end of prepare_roll_forward(): a batch that reuses the
 	scan, with a guard of its own made once every disk is back, never gets the view of a scan taken with a disk gone. What goes by its name
 	alone (the private list folders, staging once
@@ -11334,7 +11336,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	no whole list of the orphan is left there to place, round 0.56.2); [Q127] on a pool a skeleton or a lone V0 whose number a private folder
 	so left carries is kept, the scan stopping as for a skeleton it cannot remove, so the next attempt finds that folder of its number showing
 	and tries both again (round 0.56.2, Task 1c's leftovers), after the version before's folder times are given back and the pool is checked,
-	as before a removal (a disk out names itself there, the pool's wait, not the stop).
+	as before a removal (a disk that left the pool's list during the scan names itself there, or at the walk that gives the folder times back,
+	which get_vault_info() makes the pool's wait too: the pool's wait, not the stop).
 	Any other orphan is an error, before anything is removed: the count rule's refusal, whose step names the private folders holding a change
 	list of a refused folder to move out with it, first (refused_privates(), round 0.56.2, spec section 2: the removal of the private folders
 	would take its whole list once the step is done; fix round 1: and a retry between the two moves, with the folder gone and a private
@@ -11776,7 +11779,11 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 	made in the tree replaced by version n's entries), before a flush or a guard check of the roll-forward, or an OSError, a sqlite3 error or a VersionLookError of one of
 	its steps (read_job_vault_r() wraps them: 'cannot make the tree ... ready for its roll-forward'), can raise: its own steps, which the next scan goes on with. The caller's job then fails its attempt, with its FAILED marker: no backup prunes or writes on a partial view. A disk of the vault's mergerfs pool missing or read-only
 	(holding part of the job vault) once the vault was read, or mounted again since the read began, raises PoolNotReady the same way, with the same
-	deletions behind it. Any scan that can reach such a vault changes it: its caller holds the job's locks (BackupLocks).
+	deletions behind it. So does a VaultScanError of read_job_vault_r() while this scan's own guard (made before the layout check) has a
+	problem: a disk that left the pool's list since the scan began hides what it holds from every look the scan makes through the pool, so a
+	refusal made from such a look (a walk that fails, a folder or a list no longer showing) is the pool's wait, which names the disk, as
+	read_vault_whole() makes it for its read; a refusal with no problem to the guard, as for a disk out of the pool's list before the scan
+	began, which the daemon never saw in the pool, stays a refusal. Any scan that can reach such a vault changes it: its caller holds the job's locks (BackupLocks).
 	'''
 	# job vault subfolder should follow: V{version}--{ISO8601ish time}
 	# ex. V0--2021-01-01_00-00-00_-0800
@@ -11801,6 +11808,17 @@ def get_vault_info(job_vault_path:str,manifest:'VaultManifest' = None) -> VaultI
 			manifest = VaultManifest(job_vault_path)
 		try:
 			return read_job_vault_r(job_vault_path, manifest, os.path.basename(job_vault_path))
+		except VaultScanError as e:
+			# round 0.56.2 (Task 19c, fix round 1): a disk that left the pool since this scan began hides what it holds from every look the
+			# scan makes through the pool, and the refusals read_job_vault_r() makes from such a look (a walk that fails, a folder or a list no
+			# longer showing) are then the departure's, not the vault's: the pool's wait, which names the disk, as read_vault_whole() makes it
+			# for its read, here for every refusal after that read. This guard is the scan's own, made before the layout check: a disk out of
+			# the pool's list before the scan began is no problem to it (the daemon never saw that disk in the pool), so the refusals such a
+			# disk causes stay refusals ("A disk already out of a pool's list when the daemon first looks is not seen")
+			problem = guard.problem()
+			if problem:
+				raise PoolNotReady(problem) from e
+			raise
 		finally:
 			if own_manifest:
 				manifest.close()

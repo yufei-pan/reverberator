@@ -6202,6 +6202,61 @@ def test_on_a_pool_a_disk_that_leaves_during_the_private_folders_removal_is_wait
 	assert info.tree is None and list(info.vault_info_dict) == list(range(number)), (info.tree, list(info.vault_info_dict))
 
 
+@pytest.mark.parametrize('disk', ['leaves_during_the_scan', 'was_out_at_the_first_look'])
+def test_on_a_pool_a_scan_refusal_that_a_disk_leaving_during_the_scan_causes_is_the_pools_wait_and_one_with_no_such_disk_stays_a_refusal(r_job,
+		root_records, fake_pool, monkeypatch, disk):  # Task 19c, fix round 1
+	# FAILS: [leaves_during_the_scan] on af63f2e ('reverberator.VaultScanError: cannot give back the folder times of <V2>: [Errno 5] cannot read
+	# ... in <V2>' instead of PoolNotReady): the scan checks the pool before it keeps or removes a skeleton, but after the walk that gives the
+	# version before's folder times back, and where that version's folder is held by the disk that left, the walk raises first and the disk's
+	# departure is kept as the daemon's refusal of the vault, which history and restore repeat. get_vault_info() asks its guard for the pool's
+	# problem where the scan raises a refusal, as read_vault_whole() does for its read, so every refusal a departing disk causes is the pool's
+	# wait. pin: [was_out_at_the_first_look] on af63f2e and after: the same walk fails with the second disk out of the pool's list from before
+	# the scan began, which the daemon never saw in the pool (its guard has no problem), so the refusal stays.
+	# The a_skeleton state of a_version_with_a_private_folder_of_its_number() on the stand-in pool (asserted): V0 to V2, an empty V3 and a
+	# private folder numbered 3. The stand-in pool's leave() hides no files, so the scan's removal of the private folder (a shutil.rmtree
+	# stand-in, asserted reached) does what a real disk's departure does to V2's folder, held by that disk alone: it moves the folder out of
+	# the vault, so the walk finds the folder gone (its root, which the vault's listing no longer shows) and fails, and then fails as the
+	# removal does, FileNotFoundError. [leaves_during_the_scan] takes the second disk out of the pool's list there too. The folder and the
+	# disk back, the next scan removes both and lists V0 to V2
+	vault = r_job.job_vault
+	_, number, private, folder, cut = a_version_with_a_private_folder_of_its_number(r_job, fake_pool, 'a_skeleton', True)
+	branches = fake_pool.pools[os.path.realpath(r_job.vault)][:]
+	before = folder_of(r_job, 2)
+	hidden = os.path.join(r_job.root, 'the disk out of the list')
+	os.makedirs(hidden)
+	if disk == 'was_out_at_the_first_look':
+		# out of the pool's list, and a fresh daemon's record of the pool's disks (it never saw the disk), as test_a_list_on_a_disk_out_at_the_first_look_is_placed_over_the_tree_a_roll_forward_began() has it
+		fake_pool.leave(r_job.vault, branches[1])
+		monkeypatch.setattr(rv, 'POOL_BRANCHES', rv.PoolBranches())
+	reached = []
+	real_rmtree = shutil.rmtree
+	def rmtree(path, *args, **kwargs):
+		if os.fspath(path) == folder:
+			reached.append(path)
+			os.rename(before, os.path.join(hidden, os.path.basename(before)))
+			if disk == 'leaves_during_the_scan':
+				fake_pool.leave(r_job.vault, branches[1])
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+		return real_rmtree(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.shutil, 'rmtree', rmtree)
+		if disk == 'leaves_during_the_scan':
+			with pytest.raises(rv.PoolNotReady) as waited:
+				rv.get_vault_info(vault)
+			assert not waited.value.permanent and branches[1] in waited.value.reason, waited.value.reason
+		else:
+			with pytest.raises(rv.VaultScanError) as refused:
+				rv.get_vault_info(vault)
+			assert refused.value.reason.startswith(f'cannot give back the folder times of {before}: '), refused.value.reason
+	assert reached and os.path.isdir(cut) and os.listdir(folder) == [rv.CHANGE_LIST_TEMP_NAME]
+	os.rename(os.path.join(hidden, os.path.basename(before)), before)
+	if disk == 'leaves_during_the_scan':
+		fake_pool.come_back(r_job.vault, branches[1])
+	info = rv.get_vault_info(vault)
+	assert privates(r_job) == [] and not os.path.lexists(cut)
+	assert info.tree is None and list(info.vault_info_dict) == list(range(number)), (info.tree, list(info.vault_info_dict))
+
+
 def test_on_a_pool_a_kept_skeleton_still_gives_the_version_before_its_folder_times_back(r_job, root_records, fake_pool, monkeypatch):  # Task 14b's device part's leftovers, Q127
 	# FAILS: on dcf997a the version before's folder keeps the time a cut batch moved it to while the skeleton is kept ('assert <moved> ==
 	# <recorded>'): the keep skipped give_back_folder_times(), which every scan that removes a skeleton runs first, so while the stop holds a

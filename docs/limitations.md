@@ -2310,8 +2310,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     V0 of its number that the scan would remove, the version is kept with the folder and the scan stops, `cannot remove the incomplete
     version <folder> (the removal of its private folder <name> failed, and the two go together) ...`, a refusal the daemon keeps and history
     and restore repeat, exit 1, until a scan reads the vault, and the next attempt tries both again (run in the container on the stand-in
-    pool; a disk out of the pool's list by then is the pool's wait instead, as the scan checks the pool before it keeps or removes such a
-    version); a temporary name is removed as before too where a numbered folder's number is at or below the newest listed version,
+    pool; a disk that leaves the pool's list during the scan is the pool's wait instead, as the scan checks the pool before it keeps or
+    removes such a version and makes the pool's wait of any refusal it raises while a disk has left since it began, the walk that gives the
+    version before its folder times back among them: run in the container on the stand-in pool, whose departing disk hides no file, so the
+    walk's failure is stood in for by moving the folder away); a temporary name is removed as before too where a numbered folder's number is at or below the newest listed version,
     that version committed or since pruned (a removal that failed through a whole retention cycle: run in the container on the stand-in
     pool, V0 pruned). A private folder with no number in its name (a cut under 0.56.1, or under an
     earlier build of this round) holding a temporary name is removed by the scan as on 0.56.1, whether its version's folder shows or not, so
