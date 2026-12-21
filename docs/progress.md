@@ -62,9 +62,15 @@ limits are kept outside this public repo, in the agent's private notes beside it
 decisions on Q115, Q117 to Q121 and Q123 to Q131 (Closed): every task done, the final review's one fix wave and its residual pass, the release gates green
 twice in the test VM (the second on the fix head e878ff9), the way back to 0.56.1 run in all six states; its record
 `docs/progress/r0562.md`. What it leaves for the round after: the six deferred entries whose "Revisit when" names the round after
-0.56.2, and the record's "For the round after" (the watch test that fails now and then). The round after 0.56.2 (0.56.3
-proposed) started on 2026-12-21 on branch `r0563` from main f2cf03e: its spec, `specs/2026-12-21-r0563-design.md`, is being
-written from those seven items; next, the spec check by a fresh reader, then the plan. The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
+0.56.2, the record's "For the round after" (the watch test that fails now and then), and the 0.56.2 spec's section 15 item 13 (the
+harness's nine 30-s bounds set from the gates' measured waits). The round after 0.56.2 (0.56.3 proposed): PAUSED on the user's hold of
+2026-12-21 (all sessions, through chief, to save usage while the subagent model table changes; only their word lifts it). On branch
+`r0563` from main f2cf03e. Done: its first spec, `specs/2026-12-21-r0563-design.md` (e31cd85); the spec check by a fresh reader with
+three second opinions; two design checks (the scan's parts; what a restore on a pool asks); the test VM's probes of the restore states
+on 0.56.2 (both states real). The main session's rulings on all of it, for the spec's revision, are in the worktree's git-ignored
+`.superpowers/r0563/rulings.md` (R1 to R20), beside every report they cite. Next, once the hold lifts: the spec revised from the
+rulings by a fresh agent (D1 by the database recording the tree folder's inode; D7, the harness bounds; D8, one pool look before any
+write for every restore onto a pool, after a VM probe), its re-read, then the plan. Q133 waits for the user. The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
@@ -111,7 +117,21 @@ session sends it).
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-- None open. Q132 was answered by the user on 2026-12-21, "Roll out now (Recommended)" (Closed: `docs/progress-closed.md`).
+- **Q133 (row P1, the round after 0.56.2): keep "restore --in-place of a symlink on a pool asks about its folder" as a known
+  limitation?** What the operator sees: an in-place restore of a symlink on a mergerfs pool asks the pool about the link's folder, not
+  the link, so two rare states are refused (exit 1, nothing moved) where the move would be whole: a member disk read-only that holds
+  the folder but not the link, and a link on one disk under an action policy that acts on one disk (`func.rename=epmfs`, say). The
+  reason printed is true. Three ways out work: the link moved aside by hand (`mv link link.mine`), then the same restore (run: exit 0,
+  nothing asked); a restore of the link into a folder; or the pool put right (the policy set to epall serves every folder on the pool;
+  a remount serves the folders with a part on that disk). Why not fix: asking the link's own place needs a no-follow branch in the pool
+  look that the daemon's wait, its guards and every command's warning share, for two states that need a member disk read-only or a
+  non-default policy; no smaller exact route was found (design check, 2026-12-21). Your pool is on mergerfs's default policies, so
+  only the read-only state could reach you. Revisit when: such a restore is met. The user's words it touches: "Support pools with a
+  limitation" (2026-11-04); it turns a deferred entry into a known limitation. Waits on it: the entry's kind and README line 136's
+  pointer and text; nothing is built either way.
+  - (a) A known limitation, its entry and README naming the three ways out (Recommended).
+  - (b) Fix it this round: the look asks the link's own place on each disk.
+  - (c) Deferred again, to the round after this one.
 
 ## Candidates, never agreed
 
