@@ -2254,17 +2254,23 @@ def test_history_and_restore_warn_of_a_whole_list_that_waits(job, tmp_path, caps
 	assert err == cut_warning(job, committed_unplaced(3) if database == 'names_v3' else fourth_rule(3, [private]))
 
 
-@pytest.mark.parametrize('case', ['lone_v0_database_removed', 'pool_database_removed_another_list_showing'])
+@pytest.mark.parametrize('case', ['pool_lone_v0_database_removed', 'pool_database_removed_another_list_showing'])
 def test_a_whole_list_the_daemon_refuses_before_any_scan_is_warned_of(job, tmp_path, capsys, root_records, fake_pool, case):
 	# FAILS: 0.56.1 is silent, exit 0 (as on 4e40d92, this task's parent). Spec 2: the fourth rule holds where the daemon's own refusal, before
-	# any scan, stands in front of the placement, as its text's end ("or the daemon's refusal says how") says. [lone_v0_database_removed] a first
-	# backup's lone V0 cut once its list had its name (cut_once_its_list_has_its_name(first=True)), its vault database then removed outright,
-	# off a pool: the daemon refuses with the fourth text (asserted: 'no change list:'); history of a/x.txt, which V0 alone holds, says never
-	# backed up and warns naming V0 and its private folder, exit 1. [pool_database_removed_another_list_showing] on the stand-in pool,
-	# a_whole_list_waits()'s V3, the database removed outright with V0 to V2's lists showing: the daemon refuses with the fifth text (asserted:
-	# 'no vault database on a pool:'); history of new3.txt warns naming V3, exit 1
+	# any scan, stands in front of the placement, as its text's end ("or the daemon's refusal says how") says. [pool_lone_v0_database_removed]
+	# on the stand-in pool, a first backup's lone V0 cut once its list had its name (cut_once_its_list_has_its_name(first=True)), its vault
+	# database then removed outright: the daemon refuses with the fourth text (asserted: 'no change list:'); history of a/x.txt, which V0 alone
+	# holds, says never backed up and warns naming V0 and its private folder, exit 1 (round 0.56.2's Task 1c moved this case onto the stand-in
+	# pool, as [lone_v0_database_removed] ran it off a pool: there the daemon no longer refuses it, Q124 (b), chief's decision of 2026-12-20,
+	# but places the list, and tests/test_r_scan.py's
+	# test_off_a_pool_a_first_backups_v0_cut_once_its_list_was_whole_is_placed_over_a_database_removed has history's warning before that scan).
+	# [pool_database_removed_another_list_showing] on the stand-in pool, a_whole_list_waits()'s V3, the database removed outright with V0 to
+	# V2's lists showing: the daemon refuses with the fifth text (asserted: 'no vault database on a pool:'); history of new3.txt warns naming
+	# V3, exit 1
 	vault = job.job_vault
-	if case == 'lone_v0_database_removed':
+	if case == 'pool_lone_v0_database_removed':
+		fake_pool.add(job.vault, ['a', 'b'])
+		assert rv.PoolGuard([vault]).covers(vault)
 		_, path = cut_once_its_list_has_its_name(job, first=True)
 		private, number, rel, refusal = os.path.dirname(path), 0, 'a/x.txt', 'no change list:'
 		write_rule(job)
