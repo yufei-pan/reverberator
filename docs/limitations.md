@@ -730,20 +730,25 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   of the vault), `history` and `restore` repeat its refusal (its line, the time of that refusal, and how to have the daemon
   look again), exit 1 where the command goes on, a folder restore held (a restore that stops before it copies exits 2 after the
   warning: of a path no version then shows, or a --version or --at that then picks no kept version holding the path), as the job's status record keeps
-  it until a scan of the daemon's reads the vault (README line 138). They judge no refusal of their own, so two states read
+  it until a scan of the daemon's reads the vault or the daemon starts again (README line 138). They judge no refusal of their own, so two states read
   otherwise. A vault changed by hand into a state the daemon refuses (a version's folder and its change list moved away, say)
   while the daemon is stopped, or running with no scan since (an attempt scans at its start, and its backups again only
   while the vault holds no version), and from the daemon's start, or a reboot's, to the end of its first scan: nothing is said of a
   refusal, exit 0, as on 0.56.1, while what the commands show may be short (a file only the hidden version holds reads
   never backed up; an older version restores without what it led into the missing one for). And a refusal put right by
   hand is still repeated, with its time, until the daemon's next scan: its next attempt (at most an hour later) or a
-  restart.
+  restart. In the moments after a daemon's start, a record an older daemon left, which the running one has not yet replaced with its own
+  first record of the job, is repeated with a restart as the only way on (the next attempt it names is the older daemon's, so it is not
+  offered). The cost: while a refusal is kept, each history or restore reads the state folder as `status` does (`read_status()`: the daemon's
+  record and every job's record), to tell whether the daemon is alive and when it started, besides the job's record; with none kept it reads the job's
+  record alone.
 - **Why:** the daemon alone judges its refusals, and a command repeats the one it recorded for one small file read; a
   command's own judgement of the daemon's states, built first (round 0.56.2, spec section 12 of 2026-12-17), drew a finding
   at every review, each a command judging the daemon's states at another time than the daemon, and every later change to
   the scan would have been made twice.
 - **Revisit when:** a refusal state is found that arises with the daemon running and no scan to follow.
-- **Approved:** chief's decision, 2026-12-20 (Q129 (1)).
+- **Approved:** chief's decision, 2026-12-20 (Q129 (1)); undo words: "history and restore work out T-B's and T-C's states themselves, as
+  spec section 12 of 2026-12-17 writes them".
 
 ### A kill can leave a version folder's own time moved
 
@@ -772,8 +777,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the database names, the version as that backup made it and the version before's list (if there is one) renamed to the size it
   measures; otherwise, with `current_version` removed too (but for a lone V0 with no link, which is removed as a first backup's cut
   too, and made again by the next backup), or naming anything else, the tree is refused and left as it is, with `<version> in <job vault> has no change list, and neither the vault
-  database nor current_version says it is a backup cut off ...` and a step that keeps it; a first backup's lone V0 over a database
-  removed outright, with no other version's list at its name, is refused before the scan with `no change list: ...`, as below), and
+  database nor current_version says it is a backup cut off ...` and a step that keeps it; on a pool, a first backup's lone V0 over a
+  database removed outright, with no other version's list at its name, is refused before the scan with `no change list: ...`, as below,
+  and off a pool too unless a private folder of its write holds its whole list, which the scan then places), and
   where it rolls the tree forward removes such a copy, and the file is left out of the version with its line. From the release after 0.55.9 on, a vault on a pool whose database is lost is
   first refused with nothing written, as a disk out of the pool's list can hide the database: where a version's change
   list shows, with `no vault database on a pool: ...`, and once every disk is listed, an empty file made at the database's
@@ -941,7 +947,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     with a stand-in that reads a backslash in a link's text under the job vault back as a slash (off a pool typed ntfs3 and
     xfs; a fake pool of xfs and ntfs3 under ff, each first); on real ntfs3 and ntfs-3g in the test VM, 2026-12-20, with and
     without `windows_names` (on ntfs3 the link left out and no version at the full comparison after it, on ntfs-3g the link
-    kept), 20 runs of each case, every one passing, where 0.56.1 made a version on ntfs3 at that full comparison. A
+    kept), 20 runs of each case, every one passing (c94a676's code and tests), where 0.56.1 made a version on ntfs3 at that full comparison. A
     restore reads such a link back too (round 0.56.2): a symlink of the vault whose text holds a backslash, restored onto a
     target whose filesystem gives each backslash back as a slash (ntfs3, with and without `windows_names`, as V-R1 measured
     for the vault's own links), is named (`FAILED <rel>: not restored: the target's filesystem reads a backslash in a link's
@@ -950,8 +956,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     the vault's link gone or no link, or the copy no link, which are placed as before) names the entry with the path and the
     error, a run again offered (one readlink a link restored, one more of its copy where its text holds a backslash; run in the
     container with a stand-in for the target's read-back; onto a real ntfs3 target in the test VM, 2026-12-20, with and
-    without `windows_names`, a folder holding such a link and the link itself, 20 runs of each case, every one passing, where
-    0.56.1 restored the link slashed, exit 0).
+    without `windows_names`, a folder holding such a link and the link itself, 20 runs of each case, every one passing (c94a676's
+    code, with 905d96e's tests), where 0.56.1 restored the link with exit 0 and a link placed; that the placed link was slashed is
+    reasoned, the run having read no link text).
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
   another way (its text in a file with a marker) would add code, and browsing would show a file where the link was. Before
   0.55.2 such a link stopped every backup of the job until it was gone.

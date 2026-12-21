@@ -2158,8 +2158,8 @@ def test_the_fourth_texts_step_names_the_private_folders_and_keeps_the_list_they
 	# move of it: no scan reaches the kept folder, so no byte compare of it here (it could not fail). On the stand-in pool (asserted) from
 	# round 0.56.2's Task 1c: off a pool this lone V0 is no longer refused (Q124 (b), chief's decision of 2026-12-20: the layout check lets it
 	# pass, and the scan places its whole list, test_off_a_pool_a_first_backups_v0_cut_once_its_list_was_whole_is_placed_over_a_database_removed),
-	# while on a pool it is refused as before; the step's text and its two moves are the same there (a retry between them meets a marked whole
-	# list refused, on a pool, nothing removed)
+	# while on a pool it is refused as before; the step's text and its two moves are the same there (a retry between them, with V0 gone and
+	# a marked whole list still there, would be refused on a pool, nothing removed: by the code's reading, the test does not run it)
 	vault = job.job_vault
 	branches = fake_pool.add(job.vault, ['a', 'b'])
 	for branch in branches:
@@ -4040,7 +4040,8 @@ def test_the_sweep_reads_no_committed_version_wrong_and_removes_no_version_folde
 	# waits in one, over a database removed) expects the fourth text naming it (sweep_refusal()). Round 0.56.2's Task 1c (Q124 (b), chief's
 	# decision of 2026-12-20): that lone V0 is now placed, off a pool, its two states ('lone V0, list private, cut before the link' with the
 	# database removed, link kept or removed) 'right' where they were 'fourth', so 22 'right' and 6 fourth of the 44 above; those two FAIL on
-	# 350a0c7 (Task 1c's parent): its scan raises the fourth text's VaultScanError where 'right' expects none
+	# 350a0c7 (Task 1c's parent): its scan raises the fourth text's VaultScanError where 'right' expects none. Of all 54 states now (SWEEP_OUTCOMES):
+	# 32 'right', 4 T-A, 2 T-B, 8 T-C, 6 'fourth' and 2 residual
 	shape, database, link = state
 	outcome = SWEEP_OUTCOMES[state]
 	vault = r_job.job_vault
@@ -4944,8 +4945,9 @@ def test_the_version_a_scan_placed_is_kept_by_that_scan_and_has_its_link(r_job, 
 	# FAILS on the base (Task 4): nothing is placed there: [a_first_backup] V0 removed as a first backup's cut (no current_version);
 	# [a_later_version] V3 returned as a cut batch's tree (current_version names V2), its list not at its name after the scan. Spec Q105 (a),
 	# §1 test 11: a commit cut at current_version's swap (past its list's rename and its commit point; the link absent for a first backup,
-	# naming V2 for V3), the vault database then lost (emptied for a first backup, as a removed one there, with no change list showing, meets the
-	# layout check's fourth text first; removed for V3): the scan places the list, reads the listing again and runs the orphan step from it,
+	# naming V2 for V3), the vault database then lost (emptied for a first backup: a removed one there, with no change list showing, met the
+	# layout check's fourth text first, until round 0.56.2's Task 1c (Q124 (b)) let a lone V0 whose whole list waits pass off a pool, as here;
+	# removed for V3): the scan places the list, reads the listing again and runs the orphan step from it,
 	# so after that same scan the version's folder and its list are there (a newest of None carried over from the first pass would take the
 	# placed V0 for a skeleton and remove it, its list left behind), current_version names it, with one placement line; then a next batch cut
 	# before its own commit (at prepare_change_list()) is rolled forward, exact, as current_version names the newest version (with no link the
@@ -5757,7 +5759,7 @@ def a_list_being_written_whose_folder_does_not_show(vault, private, number, list
 
 def cut_with_its_folder_hidden(job, hidden, temporary=False, first=False):
 	"""
-	VM probe V-S1-c's state, as a disk out of the pool's list at the daemon's first look leaves it: V3 changing a/x.txt cut once its list had its
+	The state of VM probe V-S1-c (which ran a whole list; with temporary it is that state for the cut inside the list's write, reasoned), as a disk out of the pool's list at the daemon's first look leaves it: V3 changing a/x.txt cut once its list had its
 	name (cut_once_its_list_has_its_name(): the database and current_version naming V2), or, with first, a first backup's V0 cut so (the
 	database naming none, no current_version), or, with temporary, V3 (with first, a first backup's V0) cut inside its list's write
 	(cut_in_its_lists_write(): its private folder holds only the temporary name); that version's folder then moved into hidden, out of the job
@@ -5902,11 +5904,12 @@ def test_on_a_pool_a_temporary_name_whose_folder_does_not_show_is_kept_and_the_j
 	# FAILS: [each] on 350a0c7 (Task 1c's parent: Task 1b's rule, a whole list alone) the scan removes the private folder as an unfinished
 	# attempt's and goes on: 'DID NOT RAISE' at refused_at_both_doors()'s first door. Renamed from
 	# test_on_a_pool_a_temporary_name_whose_folder_does_not_show_is_removed, Task 1b's pin of that removal ([v3] alone), turned round: round
-	# 0.56.2's Task 1c (Q127 (a), chief's decision of 2026-12-20) widens Task 1b's refusal to the cut inside the list's write, which VM probe
-	# V-S1-c's state gives the same outcome on 0.56.1 (the version before short, the next version leaving out what it led into, then two
-	# folders of one number). On the stand-in pool (asserted), [v3] V3 cut inside its list's write (the database naming V2), [a_first_backups_v0]
-	# a first backup's V0 so (the database naming none), its private folder holding only CHANGE_LIST_TEMP_NAME, the version's folder moved out of
-	# the job vault (cut_with_its_folder_hidden(temporary=True)): no folder at the number after the newest listed version (V3, or V0 with none).
+	# 0.56.2's Task 1c (Q127 (a), chief's decision of 2026-12-20) widens Task 1b's refusal to the cut inside the list's write, whose outcome
+	# on 0.56.1 is reasoned to be VM probe V-S1-c's (V-S1-c ran a whole list; the removal is the same for both kinds: the version before
+	# short, the next version leaving out what it led into, then two folders of one number). On the stand-in pool (asserted), [v3] V3 cut
+	# inside its list's write (the database naming V2), [a_first_backups_v0] a first backup's V0 so (the database naming none), its private
+	# folder, named for that version, holding only CHANGE_LIST_TEMP_NAME, the version's folder moved out of the job vault
+	# (cut_with_its_folder_hidden(temporary=True)): no folder of that number (V3, or V0) shows.
 	# Refused twice at both doors (get_vault_info(), run_backup()) with Task 1b's step, its opening naming the private folder and that number
 	# (a_list_being_written_whose_folder_does_not_show(); [v3] the database's ending, [a_first_backups_v0] the V0 ending), nothing changed: the
 	# private folder still holds the temporary name, no folder of that number is made, each disk's job folder untouched.
@@ -5914,7 +5917,7 @@ def test_on_a_pool_a_temporary_name_whose_folder_does_not_show_is_kept_and_the_j
 	# and [v3] V3 returned as the tree, which the next backup rolls forward, exact, or [a_first_backups_v0] V0 removed as a first backup's cut
 	# and made again by the next backup, exact. [the_folder_gone_for_good] the step followed in its order: [v3] the vault database moved out,
 	# kept, an empty file at its path, an attempt between the two steps refused still (the same text), then the private folder moved out,
-	# kept: the scan goes on with V0 to V2 and no tree, and the next backup makes V3 again from the tree, exact; [a_first_backups_v0] the
+	# kept: the scan goes on with V0 to V2 and no tree, and the next backup makes V3 again from the monitored tree (the cut folder gone for good), exact; [a_first_backups_v0] the
 	# private folder moved out alone: the scan goes on with no version, and the next backup makes V0, exact
 	first = version == 'a_first_backups_v0'
 	number = 0 if first else 3
@@ -5958,9 +5961,12 @@ def test_on_a_pool_a_temporary_name_whose_folder_does_not_show_is_kept_and_the_j
 	shutil.move(os.path.join(vault, private), os.path.join(kept, private))
 	info = rv.get_vault_info(vault)
 	assert info.tree is None and list(info.vault_info_dict) == list(range(number)), (info.tree, list(info.vault_info_dict))
-	# the next folder's name is a later second's than the one gone, whose name V2's forward links hold, as it always is outside a test
+	# the next folder's name must differ from the gone one's (a later second's, as it always is outside a test), which V2's forward links name: a
+	# name taken again within the second would make those links lead into the new folder as if it were the one gone
 	wait_until(lambda: rv.datetime.datetime.now().astimezone().strftime(rv.VAULT_TIMESTAMP_FORMAT) != named.partition('--')[2], timeout=2)
-	run_backup(r_job)
+	# the committed versions are those the backup's own result lists (each with its change list), not only the folders the vault holds
+	committed = run_backup(r_job)
+	assert [version_number(os.path.basename(path)) for path in committed] == list(range(number + 1))
 	assert [version_number(entry) for entry in sorted(os.listdir(vault)) if rv.is_version_folder_name(entry)] == list(range(number + 1))
 	assert kept_versions_wrong(r_job, {number: expected[number]}) == []
 	assert os.listdir(os.path.join(kept, private)) == [rv.CHANGE_LIST_TEMP_NAME]
@@ -6255,26 +6261,32 @@ def test_off_a_pool_a_first_backups_v0_cut_once_its_list_was_whole_is_placed_ove
 	# mark holds a whole list of it, so the open makes a database and the scan places that list, as it places any later version's. A first
 	# backup of a/x.txt, b/y.txt and c.txt cut once its list had its name (cut_once_its_list_has_its_name(first=True)), the vault database then
 	# removed by hand, a fresh daemon. Before the scan, history of a/x.txt warns with the fourth rule (V0 and its private folder), exit 1, as
-	# before (the rule is unchanged: true until the scan places the list). The scan: no refusal, the placement's WARNING naming V0 and its private
-	# folder, V0's list at its walk's name, current_version naming V0, no private folder left, V0 exact; history of a/x.txt then shows V0, no
+	# before (the rule is unchanged: true until the scan places the list), the history rows of V0 not yet shown. The scan: no refusal, the placement's WARNING naming V0 and its private
+	# folder, V0's list at its walk's name holding the bytes the cut backup wrote, current_version naming V0, no private folder left, V0 exact; history of a/x.txt then shows V0, no
 	# warning, exit 0; and a backup of a/x.txt changed makes V1, every version exact
 	from tests.test_history import fourth_rule, cut_warning, history
 	vault = r_job.job_vault
 	assert not rv.PoolGuard([vault]).covers(vault)
 	expected, path = cut_once_its_list_has_its_name(r_job, first=True)
 	private = os.path.dirname(path)
+	with open(path, 'rb') as f:
+		cut_list = f.read()
 	lose_manifest(r_job)
 	rv.VAULTS_WITH_VERSIONS.clear()
 	write_rule(r_job)
 	named = os.path.basename(folder_of(r_job, 0))
 	code, out, err = history(tmp_path, capsys, f'{r_job.monitor}/a/x.txt')
 	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(r_job, fourth_rule(0, [private]))), (code, out, err)
+	# the state before the scan shows no row of V0, as on the stand-in pool's twin of this case (test_history.py): V0's list is not at its name yet
+	assert out.split('\n')[1:] == [f'{r_job.monitor}/a/x.txt was never backed up', ''], out
 	capsys.readouterr()
 	info = rv.get_vault_info(vault)
 	out = capsys.readouterr().out
 	assert info.tree is None and list(info.vault_info_dict) == [0], (info.tree, list(info.vault_info_dict))
 	assert placed_warnings(out) == [placing(vault, named, private)]
 	assert list_of(r_job, 0) == walked_name(folder_of(r_job, 0)) and privates(r_job) == []
+	with open(os.path.join(vault, list_of(r_job, 0)), 'rb') as f:
+		assert f.read() == cut_list
 	assert os.readlink(os.path.join(vault, 'current_version')) == named
 	assert check_vault(vault, expected, set()) == []
 	code, out, err = history(tmp_path, capsys, f'{r_job.monitor}/a/x.txt')

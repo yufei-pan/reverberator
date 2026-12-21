@@ -2180,7 +2180,7 @@ def test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_wai
 # ---- round 0.56.2, spec section 12 (Q129 (1), chief's decision of 2026-12-20): a restore repeats the refusal the daemon's status record keeps
 
 def test_a_folder_restore_repeats_the_refusal_the_jobs_status_record_keeps_and_is_held(job, tmp_path, capsys, root_records):
-	# FAILS: 0.56.1 (and 175bd39, this task's parent) reads no vault_refusal: the restore of q from V0 completes, no marker, exit 0. Spec 12:
+	# FAILS: 0.56.1 (and 6934c1f, the parent of Task 18's rebuilt build; 175bd39 was the reverted build's) reads no vault_refusal: the restore of q from V0 completes, no marker, exit 0. Spec 12:
 	# cut_shape()'s V0 and V1 (the command judges no vault state), the job's record as the daemon writes it while it keeps a refusal, alive
 	# and retrying (a_kept_refusal()): a folder restore of q from V0 warns under its restore lock with the daemon's text, its scan's time and
 	# its next attempt's (exit 1), restores V0's f, and is held as for every warned state: its marker kept, the target private (0700), its

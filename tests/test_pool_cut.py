@@ -2860,6 +2860,15 @@ def test_a_list_at_its_temporary_name_whose_folder_is_on_a_disk_out_at_the_first
 		info = rv.get_vault_info(vault)
 		assert info.tree == os.path.join(vault, named) and list(info.vault_info_dict) == [0, 1, 2], (info.tree, list(info.vault_info_dict))
 		assert not [entry for entry in os.listdir(vault) if entry.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
-		run_backup(job)
+		# the batch takes the tree that scan returned (the daemon's own order: its scan hands the batch its VaultInfo), and rolls V3 forward
+		_, manifest, committed = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info,
+			matched_since=time.time_ns(), only_sync_attributes=False, keep_n_versions=0, backup_size_limit='0')
+		manifest.close()
+		assert committed is True
 		assert [version_number(entry) for entry in sorted(os.listdir(vault)) if rv.is_version_folder_name(entry)] == [0, 1, 2, 3]
+		assert check_vault(vault, expected, set()) == []
+		# and a change made since is the next version's, exact
+		put_text(job.monitor, 'c.txt', 'changed in 4')
+		expected[4] = snapshot_tree(job.monitor)
+		run_backup(job)
 		assert check_vault(vault, expected, set()) == []

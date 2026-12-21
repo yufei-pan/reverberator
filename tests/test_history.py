@@ -2261,7 +2261,9 @@ def test_a_whole_list_the_daemon_refuses_before_any_scan_is_warned_of(job, tmp_p
 	# on the stand-in pool, a first backup's lone V0 cut once its list had its name (cut_once_its_list_has_its_name(first=True)), its vault
 	# database then removed outright: the daemon refuses with the fourth text (asserted: 'no change list:'); history of a/x.txt, which V0 alone
 	# holds, says never backed up and warns naming V0 and its private folder, exit 1 (round 0.56.2's Task 1c moved this case onto the stand-in
-	# pool, as [lone_v0_database_removed] ran it off a pool: there the daemon no longer refuses it, Q124 (b), chief's decision of 2026-12-20,
+	# pool, as [lone_v0_database_removed] ran it off a pool: on 350a0c7 (Task 1c's parent) this case is a pin, passing there, as the fourth
+	# rule is older and the daemon's refusal on a pool is the same; it fails on 4e40d92 and 0.56.1. Off a pool the daemon no longer refuses
+	# it, Q124 (b), chief's decision of 2026-12-20,
 	# but places the list, and tests/test_r_scan.py's
 	# test_off_a_pool_a_first_backups_v0_cut_once_its_list_was_whole_is_placed_over_a_database_removed has history's warning before that scan).
 	# [pool_database_removed_another_list_showing] on the stand-in pool, a_whole_list_waits()'s V3, the database removed outright with V0 to
@@ -2684,7 +2686,8 @@ def the_daemons_job(job):
 	The daemon's own path for job, in this process: run_job() of a JobControl whose attempts each run the real backuper() alone (where
 	job_attempt_starter() starts a watcher beside it; no skip list either), its status records written by rv.STATUS_BOARD, which the caller
 	sets. Yields the records
-	written, in the order written (each as its JSON reads back, appended once its file is written, so every record listed is on the disk);
+	written, in the order written (each as its JSON reads back, appended once its write was made: a write that fails is logged and the record
+	is listed all the same, as StatusBoard.write_file() never raises);
 	at the end the job is stopped as a daemon's stop stops it (GREEN_LIGHT).
 	'''
 	board = rv.STATUS_BOARD
@@ -2757,10 +2760,12 @@ def a_kept_refusal(tmp_path, job, state='retrying', alive=True, older=False, **f
 
 @pytest.mark.parametrize('daemon', ['retrying', 'its_next_attempt_started', 'not_running', 'during_a_retrys_scan', 'a_record_older_than_the_daemon'])
 def test_history_repeats_the_refusal_the_jobs_status_record_keeps(job, tmp_path, capsys, monkeypatch, root_records, daemon):
-	# FAILS: 0.56.1 (and 175bd39, Task 18's parent) reads no vault_refusal: history of b.txt shows its rows, silent, exit 0. On 5a022c2 (Task
+	# FAILS: 0.56.1 (and 6934c1f, the parent of Task 18's rebuilt build; 175bd39 was the reverted build's) reads no vault_refusal: history of b.txt shows its rows, silent, exit 0. On 5a022c2 (Task
 	# 18's code): [its_next_attempt_started] [during_a_retrys_scan] the line offers "or wait for its next attempt" with no time, where spec 12
 	# names the next attempt only at a live record's retry time; [a_record_older_than_the_daemon] it offers the old daemon's retry time as
-	# the next attempt (alive judged by read_status() alone, not by status's job_record_last_known()); pin: [retrying] [not_running]. Spec
+	# the next attempt (alive judged by read_status() alone, not by status's job_record_last_known()); [retrying] and [not_running] pin that
+	# code's behaviour, but fail on 5a022c2 too, by the line's words alone (350a0c7 gave its opening and the not-running form their present
+	# words: "the daemon's last refusal of the vault, at <time>: ...", "start reverberator, which is not running"). Spec
 	# 12: the command repeats what the daemon's record keeps and judges no vault state, so the vault here is cut_shape()'s, healthy (V0, V1);
 	# the job's record as the daemon writes it while it keeps a refusal (a_kept_refusal()): [retrying] the daemon alive, its next attempt an
 	# hour on; [its_next_attempt_started] alive, its next attempt begun (state starting, no retry_at); [not_running] the record left by a
@@ -2824,7 +2829,7 @@ def test_history_and_restore_say_nothing_of_a_record_with_no_refusal(job, tmp_pa
 
 
 def test_after_the_daemons_attempt_on_a_refused_vault_history_of_a_path_repeats_its_refusal(job, tmp_path, capsys, monkeypatch, root_records):
-	# FAILS: 0.56.1 (and 175bd39, this task's parent): the daemon's record holds its refusal only as the retrying state's detail, which history
+	# FAILS: 0.56.1 (and 6934c1f, the parent of Task 18's rebuilt build; 175bd39 was the reverted build's): the daemon's record holds its refusal only as the retrying state's detail, which history
 	# does not read: history of b.txt shows its rows, silent, exit 0. Spec 12, end to end: T-B's state as the daemon refuses it
 	# (v3_and_its_list_moved_out()), then the daemon's own path (the_daemons_job(): run_job() with the real backuper() alone, no watcher, its
 	# status board in history's state folder, its first retry an hour on) until its record says retrying; then history of b.txt, which V0 to V2

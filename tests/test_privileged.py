@@ -893,8 +893,8 @@ def test_a_held_reserved_name_off_a_pool_and_its_way_out(tmp_path, capsys, drive
 # that showed what 0.56.1 made of them, which printed and asserted only their premise then, now assert what they find (V-N1's listing of the
 # attribute names, a pin of its premise; the move into a new folder, linked; the full comparison after a batch in its two cases, no version), and
 # the move and the full comparison's matched_time_carried case fail on 0.56.1. The ntfs-3g case of the pre-1970 test prints what it finds and
-# asserts only its premise: recorded, not asserted,
-# so a pass of it says nothing of a version (a known limitation, Q109 (a)), and it does not fail on 0.56 either
+# asserts one version for each full comparison (the known limitation, Q109 (a): each comparison makes a version, as on 0.56.1), so a pass
+# of it says that the limitation holds and no more, and it does not fail on 0.56 either
 
 # V-N1's vaults, as (E1_PROBE_FILESYSTEMS' key, mount options past loop): ntfs3 with and without windows_names, ntfs-3g with permissions (without
 # it: test_ntfs_3g_without_permissions_keeps_the_mounts_mode_and_owner_and_says_nothing), ext4 the control
@@ -1006,8 +1006,8 @@ def test_a_time_before_1970_on_each_ntfs_driver_makes_no_version(tmp_path, capsy
 	# FAILS: [ntfs3] 0.56 makes a version (V1) at the first full comparison after V0 (the copy's cut time; run in the test VM, 2026-12-17, where the test failed
 	# there, so a later one's is by the code). pin: [ntfs-3g_permissions_a_version_each_time] a known
 	# limitation's: each full comparison makes a version, as on 0.56.1 (passes there, by the measured run below), run in Task 19 step 8 of
-	# round 0.56.2; the id was ntfs-3g_permissions_recorded_not_asserted until round 0.56.2 (spec section 18), when that case asserted its
-	# premise alone.
+	# round 0.56.2; the id was ntfs-3g_permissions_recorded_not_asserted until round 0.56.2 (spec section 18): until then that case
+	# asserted its premise alone, and it asserts one version for each full comparison now.
 	# Review Focus 3 on each driver: one file, old, its mtime -123456789 ns, its copy's read-back time printed and asserted. [ntfs3]: a floor
 	# cut, -123456800 (to 100 ns), which times_differ() keeps in the monitored time's unit, as the container's stand-in cuts it (a cut toward
 	# zero, -123456700, would make a version at each full comparison); V0, then three full comparisons make no version (the floor measured in
@@ -1468,7 +1468,8 @@ def test_device_nodes_on_real_ntfs(tmp_path, capsys, driver):
 	# V6, V-LX2 (c) on the branch, the size of a node (spec section 7): a job whose monitored folder is on an ext4 image holding a.txt and, in dev/,
 	# c 240 7, b 240 8 and a FIFO, each 0640 1000:1000, and whose vault is on an NTFS image mounted by driver (ntfs-3g with permissions, fuseblk:
 	# t9_disks()): V0, then two full comparisons, each after the vault's remount: no version; a restore of V0 gives the nodes 240:7 and 240:8. The
-	# ntfs3 cases (ntfs3 reads a node's device number back as 0:0 once it loads it again) are Q126's, open: they join this test with its answer
+	# ntfs3 cases (ntfs3 reads a node's device number back as 0:0 once it loads it again) are Q126's, decided (chief's decision of 2026-12-20,
+	# the vault side), its device part still to be built: they join this test with that build
 	label = {'ntfs-3g': 'ntfs-3g_permissions'}[driver]
 	with t9_disks(tmp_path, monitored='ext4', vault=label) as disks:
 		job = e1_job(disks['monitored'], disks['vault'], 'v6')
