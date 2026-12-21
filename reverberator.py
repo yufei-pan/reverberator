@@ -20792,21 +20792,16 @@ def whole_lists_waiting(job_vault:str, listed:list, unlisted:set) -> tuple:
 def cut_backup_problems(job_vault:str, versions:list) -> list:
 	'''
 	What a backup cut part way left in job_vault that reads short until the daemon's next scan finishes it, told by the scan's own rules
-	(spec section 7, round 0.56.1), and, from round 0.56.2 (spec section 12), what the daemon's T-B and T-C refusals leave reading short: the
-	texts of the problems, [] for none, in this order: the fifth rule's, T-B's (6.), rule (1)'s, rule (2)'s, the looks that failed (staging's,
-	its entries', then the fourth rule's), the fourth rule's, rule (3)'s (or the vault database's read that failed), T-C's (7.). versions is
-	the command's own list of kept versions (list_versions()). The job vault is listed once, first (version_folders_without_list()), and that
-	listing kept; then staging, once, whatever stands (not there: nothing; where it cannot be listed, that is a problem of its own, as a cut
-	cannot then be told: round 0.56.2, spec section 4), for the fifth rule (5., below), and the rest is looked at all the same; then the vault
-	database's version key, once, whatever stands (read_command_version(): an lstat, a read-only open and one query, waiting up to 1 s for a
-	lock; round 0.56.2, spec section 12, where 0.56.1 read it only beside a version folder with no change list), the one value rule (3), T-B
-	and T-C judge, fresh at the check: a read that fails is held for rule (3)'s place, and T-B and T-C say nothing then. Every state rules
-	(1) to (4) and T-C tell has a version folder standing in it with no change list (the tree a cut hand-over or record leaves, the folder of
-	a commit whose list was not placed, the folder of a backup cut once its list was whole, or one no record vouches for), so with none no
-	other staged entry, no private list and no database key but T-B's can be a cut the next scan finishes or a refusal that reads short, and
-	the result is the fifth rule's lines, T-B's and staging's problem alone, with the private folders not listed and a read of the database
-	that failed not said: a lock past the wait, a hot journal or a file that is no database, met where nothing was cut, is no warning (but
-	the wait for a lock is made at every check). Of staging's top level alone, nothing below it read:
+	(spec section 7, round 0.56.1): the texts of the problems, [] for none, in this order: the fifth rule's, rule (1)'s, rule (2)'s, the
+	looks that failed (staging's, its entries', then the fourth rule's), the fourth rule's, rule (3)'s. versions is the command's own list of
+	kept versions (list_versions()). The job vault is listed once, first (version_folders_without_list()), and that listing kept; then
+	staging, once, whatever stands (not there: nothing; where it cannot be listed, that is a problem of its own, as a cut cannot then be
+	told: round 0.56.2, spec section 4), for the fifth rule (5., below), and the rest is looked at all the same. Every state rules (1) to (4)
+	tell has a version folder standing in it with no change list (the tree a cut hand-over or record leaves, the folder of a commit whose
+	list was not placed, or the folder of a backup cut once its list was whole), so with none no other staged entry, no private list and no
+	database key can be a cut the next scan finishes, and the result is the fifth rule's lines and staging's problem alone, with the
+	private folders not listed and the database not read: a lock, a hot journal or a file that is no database, met where nothing was cut,
+	is no warning. Of staging's top level alone, nothing below it read:
 	1. each hand-over's skeleton (skel-<V>) whose next version stands with no change list (handed_over_to(), which repair_pool_vault(),
 	   finish_tree_rename() and finish_skeleton_rename() act on): cut past its tree's rename, V reads short or not at all (its folder is
 	   absent between the tree's rename and the skeleton's), as does every older version where it leads into V, until the scan renames the
@@ -20835,13 +20830,12 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	   number (above the newest of versions), so a version committed since changes nothing here, as it has its list and so is not one of the
 	   listing's folders with none (a kept version whose list leaves the pool's view during a long output is not told: what history showed
 	   of it was whole when read). A database that cannot be read (a lock past the
-	   wait, a hot journal, a file that is no database) is a problem of its own here, beside a folder with no list alone (read before the
-	   early return and held for this place), as such a cut cannot then be told, with the way out where it is a hot journal (a write was cut
-	   and left its journal, which the daemon rolls back at its next open of the vault once its disk takes writes); one whose named folder is
-	   not there, where the named version is above the newest listed one (finish_r_commit() raises T-B only there; at or below it nothing is
-	   raised, and a list of it that names no folder, not below the oldest version, is refused by read_job_vault()'s own line), is the scan's
-	   refusal (T-B), which this rule passes over and T-B's rule (6.) warns of (0.56.1 said nothing, silent in a refused state, as on 0.56);
-	   and a
+	   wait, a hot journal, a file that is no database) is a problem of its own, as such a cut cannot then be told, with the way out where it
+	   is a hot journal (a write was cut and left its journal, which the daemon rolls back at its next open of the vault once its disk takes
+	   writes); one whose named folder is not there, where the named version is above the newest listed one (finish_r_commit() raises T-B
+	   only there; at or below it nothing is raised, and a list of it that names no folder, not below the oldest version, is refused by read_job_vault()'s own line), is
+	   the scan's refusal (T-B), whose own text says that the versions before read short where they led into the missing folder, and says
+	   nothing here (silent in a refused state, as on 0.56); and a
 	   job vault past SQLite's path limit says nothing for the database: the daemon fails every backup of it at the database's open, before
 	   any write, so no commit can be cut there and the database is never warned of; a hand-over or a record cut that was left in its
 	   staging folder before the vault moved past the limit is warned of there as anywhere.
@@ -20866,28 +20860,10 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	   backup committed since history listed them is in it; Task 7's leftovers), the newer ones removed by hand, which the daemon never
 	   prunes (prune_tree_version()), the line says the prune waits for a backup to make a newer one. Its look is staging's one listing,
 	   made where no folder stands with no list too, so its lines come first, before that early return.
-	6. (round 0.56.2, spec section 12, Q115 (a), chief's decision of 2026-12-17) T-B: where at least one version is kept, the version the
-	   vault database names (rule (3)'s guard: a version folder's name, so a database naming none says nothing) above the newest of versions,
-	   with no entry of the listing named exactly so (a placed list's name only begins with it): the scan refuses with T-B
-	   (finish_r_commit(), named_folder_not_shown()), the folder moved away or on a disk of the vault's pool out of its list, and the versions
-	   before read short wherever they led into it until it is put back or the refusal's step is taken. With no version kept no older version
-	   reads short, and it says nothing. Made before the early return, as T-B's state leaves no folder with no change list, its line after the
-	   fifth rule's.
-	7. (round 0.56.2, spec section 12, Q115 (a)) T-C: the one version folder of the listing with no change list that the scan's count rule
-	   lets stand (refused_orphans(): the one after the newest of versions, or a lone V0 with none kept), not the version the database names
-	   (rule (3)'s), with no whole list of it waiting in a private folder of the write's mark (the fourth rule's look, the same listing), and
-	   not vouched for as a backup cut off by orphan_is_cut() with that version and current_version, read as the scan reads it: whether
-	   job_vault is on a mergerfs pool by mergerfs_mount() of the mount table (read_mount_table()), then current_version_on_disks() on a pool
-	   (the branch list, then one readlink a listed disk), else current_version_name(): the scan refuses it with T-C (folder_not_vouched()), as
-	   a version whose change list is lost and a backup cut off look alike, and if it is such a version it does not show until that refusal's
-	   step is taken. A read here that fails (an OSError of the mount table; a VaultScanError: an entry that is no link, a readlink or a
-	   branch list that fails) is a problem of its own, its reason, then that whether that version is a backup cut off cannot be told.
 	Each problem is found whatever the others are: an entry that cannot be read, or a staging folder that cannot be listed, does not end the
 	look. What is listed: the job vault once here, again by handed_over_to() for each skeleton and by walk_version() for each link of rule
 	(2); staging once, whatever stands; each private folder of the write's mark once, with one lstat a list in it of a folder with no change
-	list (rule 4). What else is read: the vault database's version key once, whatever stands (6., rule (3), 7.); and, for T-C alone, the
-	mount table and current_version (on a pool the branch list and one readlink a listed disk). Raises OSError where the job vault cannot be
-	listed or looked at.
+	list (rule 4). Raises OSError where the job vault cannot be listed or looked at.
 	'''
 	# made once and kept: the fourth rule takes the private folders from it too
 	listed = os.listdir(job_vault)
@@ -20912,33 +20888,8 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	# so a version a backup committed since history listed its versions counts; looked at only beside a cut prune
 	only = bool(cut_prunes) and len({name for name in listed if is_version_folder_name(name)} - unlisted) == 1
 	fifth = [cut_prune_problem(folder, only) for folder in cut_prunes]
-	# [Q115] (a), chief's decision of 2026-12-17 (round 0.56.2, spec section 12): the vault database's version key, read once, here, before
-	# the early return, fresh at the check (0.56.1 read it only beside a version folder with no change list, after the rules below): rule
-	# (3), T-B's rule and T-C's judge this one value. A read that fails is held for rule (3)'s place, its line said only beside a folder
-	# with no list (none at all where the job vault is past SQLite's path limit), as on 0.56.1, and T-B and T-C say nothing then
-	database = os.path.join(job_vault, MANIFEST_FILE_NAME)
-	failed, unread = False, []
-	try:
-		named = read_command_version(job_vault)
-	except (sqlite3.Error, OSError) as e:
-		named, failed = None, True
-		if sqlite_path_too_long(database, e) is None:
-			error = e.strerror if isinstance(e, OSError) and e.strerror else e
-			# a write a kill cut leaves its journal, which a read-only open cannot roll back: it lasts until the daemon next opens the vault,
-			# once its disk takes writes. The sqlite3 module raises some errors of its own, which have no sqlite_errorcode
-			way_out = ' (a write was cut and left its journal, which the daemon rolls back at its next open of the vault once its disk takes writes)' if getattr(e, 'sqlite_errorcode', None) == sqlite3.SQLITE_READONLY_ROLLBACK else ''
-			unread.append(f'{database} cannot be read: {error}, so a backup cut after its commit cannot be told{way_out}')
-	number = vault_version_number(named) if named is not None and is_version_folder_name(named) else None
-	newest = max((kept.number for kept in versions), default=-1)
-	# [Q115] T-B's rule (6.): the database names a version above the newest kept one whose folder no entry of this listing is named (a placed
-	# list's name only begins with it): the daemon's T-B refusal (finish_r_commit()), whose versions before read short wherever they led into
-	# it. With no version kept nothing reads short, and it says nothing
-	named_gone = []
-	if versions and number is not None and number > newest and named not in listed:
-		named_gone.append(f"the vault database names V{number}, whose folder does not show (moved away, or on a disk of the vault's pool out of its list): "
-			"older versions read short wherever they led into it, until it is put back, or the daemon's refusal says how")
 	if not unlisted:
-		return fifth + named_gone + unlooked
+		return fifth + unlooked
 	for name in staged:
 		path = os.path.join(staging, name)
 		if name.startswith(SKELETON_PREFIX):
@@ -20993,12 +20944,20 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	fourth = {folder: (f'a backup of V{vault_version_number(folder)} was cut once its change list was whole, which waits in {", ".join(paths)}: '
 		f"V{vault_version_number(folder)} does not show until the daemon's next scan places it, or the daemon's refusal says how")
 		for folder, paths in sorted(waiting.items(), key=lambda item: (vault_version_number(item[0]), item[0]))}
-	problems = fifth + named_gone + handed + recorded + unlooked + looked + list(fourth.values())
-	if failed:
-		# rule (3)'s place: the database's read that failed (held above), after the fourth rule's lines, which stand beside it; T-C says
-		# nothing, as the version the key names is not known
-		return problems + unread
-	if number is not None and number > newest and named in unlisted:
+	problems = fifth + handed + recorded + unlooked + looked + list(fourth.values())
+	database = os.path.join(job_vault, MANIFEST_FILE_NAME)
+	try:
+		named = read_command_version(job_vault)
+	except (sqlite3.Error, OSError) as e:
+		if sqlite_path_too_long(database, e) is not None:
+			return problems
+		error = e.strerror if isinstance(e, OSError) and e.strerror else e
+		# a write a kill cut leaves its journal, which a read-only open cannot roll back: it lasts until the daemon next opens the vault,
+		# once its disk takes writes. The sqlite3 module raises some errors of its own, which have no sqlite_errorcode
+		way_out = ' (a write was cut and left its journal, which the daemon rolls back at its next open of the vault once its disk takes writes)' if getattr(e, 'sqlite_errorcode', None) == sqlite3.SQLITE_READONLY_ROLLBACK else ''
+		return problems + [f'{database} cannot be read: {error}, so a backup cut after its commit cannot be told{way_out}']
+	number = vault_version_number(named) if named is not None and is_version_folder_name(named) else None
+	if number is not None and number > max((kept.number for kept in versions), default=-1) and named in unlisted:
 		try:
 			standing = stat.S_ISDIR(os.lstat(os.path.join(job_vault, named)).st_mode)
 		except (FileNotFoundError, NotADirectoryError):
@@ -21014,26 +20973,6 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 			if mergerfs_mount(current_mount_table(), job_vault) is not None:
 				cause += ", or a disk of the vault's pool, out of its list, that holds it"
 			problems.append(f"the vault database names V{number}, whose change list is not in place ({cause}): it does not show until the daemon's next scan places one, or says how")
-	# [Q115] T-C's rule (7.): the one folder with no change list the scan's count rule lets stand (refused_orphans(): the one after the newest
-	# kept version, or a lone V0), not the one the database names (rule (3)'s), with no whole list of it waiting (the fourth rule's), and not
-	# vouched for as a backup cut off by orphan_is_cut(), with current_version read as the scan reads it: on a mergerfs pool on each listed
-	# disk, else through the job vault. The daemon refuses it with T-C (folder_not_vouched()): a version whose change list is lost reads as
-	# not there until that refusal's step is taken
-	if not refused_orphans(sorted(unlisted), newest + 1):
-		[orphan] = unlisted
-		if orphan != named and orphan not in waiting:
-			untold = f', so whether V{newest + 1} is a backup cut off cannot be told'
-			try:
-				link = (current_version_on_disks if mergerfs_mount(read_mount_table(), job_vault) is not None else current_version_name)(job_vault)
-			except VaultScanError as e:
-				problems.append(e.reason + untold)
-			except OSError as e:
-				# read_mount_table()'s, the one read here that raises an OSError (the link's reads raise VaultScanError)
-				problems.append(f'{MOUNTINFO_PATH} cannot be read: {e.strerror or e}{untold}')
-			else:
-				if not orphan_is_cut(orphan, max(versions, key=lambda kept: kept.number).name if versions else None, named, link):
-					problems.append(f'V{newest + 1} stands with no change list, and neither the vault database nor current_version says it is a backup '
-						"cut off: if it is a version whose change list is lost, it does not show until the daemon's refusal's step is taken")
 	return problems
 
 def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, state_dir:str = None) -> 'str | None':
@@ -21060,7 +20999,7 @@ def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, st
 	return text
 
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job writes (holds its writing lock; from round 0.56.2 a batch that only waits for a restore does not count, where 0.56.1, asking the backup lock, exited 0 beside it), a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list), or, from round 0.56.2 (spec section 12; 0.56.1 exited 0 there), the daemon's T-B refusal, the vault database naming a version above the newest kept one whose folder does not show (cut_backup_problems()'s rule 6., where a version is kept), or its T-C refusal, the version folder with no change list after the newest kept one (or a lone V0) that neither the vault database nor current_version vouches for as a backup cut off (its rule 7.); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder and, from round 0.56.2, the vault database's version key alone are read, for a cut prune and T-B, and a read of the key that fails is not said), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there), or, for T-C, the mount table or current_version (on a pool, the branch list or a disk's link), cannot be read, as such a cut cannot then be told. The version key is read at every check, after the output, its wait of up to 1 s for a lock included (round 0.56.2, spec section 12; 0.56.1 read it only beside a version folder with no change list).'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job writes (holds its writing lock; from round 0.56.2 a batch that only waits for a restore does not count, where 0.56.1, asking the backup lock, exited 0 beside it), a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told.'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -23516,13 +23455,9 @@ def restore_command(args) -> int:
 	(the vault database names it: a commit cut before its list was placed, or a disk of the vault's pool, out of its list, that holds the
 	list), or a backup cut once its change list was whole waits in a private folder of the write's mark (round 0.56.2, the fourth rule), or
 	a prune cut after its rename stands while its version does (round 0.56.2, the fifth rule), or the staging folder cannot be listed,
-	whatever stands (round 0.56.2), or the daemon's T-B or T-C refusal stands (round 0.56.2, spec section 12: the vault database naming a
-	version above the newest kept one whose folder does not show, where a version is kept; the version folder with no change list after the
-	newest kept one, or a lone V0, that neither the vault database nor current_version vouches for as a backup cut off), or, beside a
-	version folder with no change list (the tree such a cut leaves: with none, the staging folder and, from round 0.56.2, the vault
-	database's version key alone are read, for a cut prune and T-B, and a read of the key that fails is not said), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; not a job vault past
-	SQLite's path limit, where no commit is cut), or, for T-C, the mount table or current_version (on a pool, the branch list or a disk's
-	link) cannot be read (cut_backup_warning(), warned once, under the restore lock, before the
+	whatever stands (round 0.56.2), or, beside a version folder with no change list (the tree such a cut leaves: with none, the staging
+	folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; not a job vault past
+	SQLite's path limit, where no commit is cut) cannot be read (cut_backup_warning(), warned once, under the restore lock, before the
 	restore's report, and held as a pool's problem is); EXIT_USAGE when it cannot start, a path no version shows among it (never backed
 	up), which is said after that warning, as the cut can be why, and after the wait for a running backup, whose versions it lists again: a
 	path that backup made shows, and is restored; likewise a version asked for with --version that is not kept ("V3 is not kept"), or that

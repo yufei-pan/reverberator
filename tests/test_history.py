@@ -6,7 +6,6 @@ import sqlite3
 import sys
 import threading
 import time
-import urllib.parse
 from collections import OrderedDict, deque
 import pytest
 import TSVZ
@@ -1716,8 +1715,7 @@ def a_version_folder_with_no_change_list(job, above=1):
 	An empty folder, with no change list, numbered above (1: the next version) over the newest kept one, beside the kept ones: the state every
 	rule of the check needs (the tree a cut hand-over or record leaves, or the folder of a commit whose list was not placed), made bare, so
 	that a state which says nothing of a cut by itself (a staging folder that cannot be read, a database that cannot be read) is looked at
-	beside one. The check reads staging and, from round 0.56.2 (spec section 12), the database's version key whatever stands, and says that
-	the database cannot be read only beside such a folder. Its path.
+	beside one. The check reads staging and the database only beside such a folder. Its path.
 	'''
 	path = os.path.join(job.job_vault, f'V{versions(job)[-1].number + above}--{NEXT}')
 	os.mkdir(path)
@@ -1726,16 +1724,14 @@ def a_version_folder_with_no_change_list(job, above=1):
 
 def test_history_after_a_hand_over_cut_past_its_tree_rename_warns_and_exits_1(job, tmp_path, capsys, monkeypatch):
 	# FAILS: 0.56 exits 0 with stderr empty. A hand-over cut past its tree's rename: V1's name is not there, so no version shows a.txt (V0
-	# leads into V1 for it), which history says was never backed up, with no word of the cut. Rule (1)'s problem: the next version, V2,
-	# stands with no change list (rule (3) is silent, as the folder of the version the database names, V1, is not there); from round 0.56.2
-	# (spec section 12) T-B's line comes first, as the vault database names V1, whose folder is not there, and the spec reads T-B's text as
-	# true in this state too (V0 reads short where it led into V1 until the scan puts V1 back)
+	# leads into V1 for it), which history says was never backed up, with no word of the cut. Rule (1)'s problem alone: the next version, V2,
+	# stands with no change list (rule (3) is silent, as the folder of the version the database names, V1, is not there)
 	cut_shape(job)
 	hand_over_by_hand(job, monkeypatch, cut='tree')
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/a.txt')
 	assert code == rv.EXIT_COMMAND_FAILED
 	assert out.split('\n')[1:] == [f'{job.monitor}/a.txt was never backed up', '']
-	assert err == cut_warning(job, t_b(1), handed_over(1))
+	assert err == cut_warning(job, handed_over(1))
 
 
 @pytest.mark.parametrize('split', ['tree', 'skeleton'])
@@ -1771,8 +1767,8 @@ def reads_counted(monkeypatch):
 	order, what being 'listdir', 'scandir' or 'connect': the stand-ins wrap the functions current here. 0.56, which has no such function,
 	reads nothing in it. Round 0.56.1's check reads the job vault's listing first and, where no version folder stands with no change list,
 	nothing else; from round 0.56.2 (spec section 4, the fifth rule) it lists staging's top right after it, there too, for a prune cut after
-	its rename and for a staging folder that cannot be listed (said whatever stands), and (spec section 12) then reads the vault database's
-	version key, there too, for T-B's rule, and nothing more (no_folder_with_no_list_reads()): checked() gives what it read.
+	its rename and for a staging folder that cannot be listed (said whatever stands), and nothing more (no_folder_with_no_list_reads()):
+	checked() gives what it read.
 	'''
 	reads = []
 	def inside_the_check():
@@ -1798,19 +1794,13 @@ def checked(reads):
 	return [(what, path) for what, path, inside in reads if inside]
 
 
-def no_folder_with_no_list_reads(job, database=True):
+def no_folder_with_no_list_reads(job):
 	'''
 	What the check reads where no version folder stands with no change list, as checked() gives it: the job vault's listing, then, from
 	round 0.56.2 (spec section 4), staging's, for the fifth rule and for a staging folder that cannot be listed, said whatever stands
-	(counted whether it answers or not); then, from round 0.56.2 (spec section 12), the vault database's version key, its one read-only open
-	(read_command_version(), counted whether it answers or not: a lock past its wait, a file that is no database, a folder), for T-B's rule;
-	0.56.1 read the job vault's alone. Without database, where nothing opens the database (a stand-in of read_command_version()).
+	(counted whether it answers or not); 0.56.1 read the job vault's alone.
 	'''
-	reads = [('listdir', os.path.abspath(job.job_vault)), ('listdir', os.path.abspath(rv.staging_path(job.job_vault)))]
-	if database:
-		path = os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME)
-		reads.append(('connect', f'file:{urllib.parse.quote(os.fsencode(path))}?mode=ro'))
-	return reads
+	return [('listdir', os.path.abspath(job.job_vault)), ('listdir', os.path.abspath(rv.staging_path(job.job_vault)))]
 
 
 BESIDE = '_beside_an_unrelated_version_folder_with_no_change_list'
@@ -1825,16 +1815,13 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 	# committed V2, V1 whole. [swapped_out_link_folder_held] after a whole hand-over, the record of d into V1 cut after exchange_in()'s second
 	# rename: V1 holds the folder d, and the forward link it swapped out is in staging. [staging_absent] and [staging_empty]: no version folder
 	# stands with no change list, so the check lists the job vault once and, from round 0.56.2 (spec section 4, the fifth rule), staging's top
-	# once, gone or empty, then (spec section 12) reads the vault database's version key once, for T-B's rule, and reads nothing else
-	# (no_folder_with_no_list_reads(); a counter of os.listdir, os.scandir and sqlite3.connect, by whether cut_backup_problems() read it, which
-	# 0.56 lacks: none there; 0.56.1 read the job vault's listing alone). [after_the_scan] a hand-over cut past its tree's rename, then get_vault_info(), which renames the skeleton in.
+	# once, gone or empty, and reads nothing else (no_folder_with_no_list_reads(); a counter of os.listdir, os.scandir and sqlite3.connect, by
+	# whether cut_backup_problems() read it, which 0.56 lacks: none there; 0.56.1 read the job vault's listing alone). [after_the_scan] a hand-over cut past its tree's rename, then get_vault_info(), which renames the skeleton in.
 	# [named_version_folder_and_list_gone] the database names V2, whose folder and list were removed: the scan's refusal (T-B), no read short
-	# for a cut, rule (3) silent; from round 0.56.2 (spec section 12, Q115 (a)) T-B's rule warns of it, as V1 and V0 read short wherever they
-	# led into V2: T-B's line naming V2, exit 1 (0.56.1 said nothing, exit 0). The three that need no such folder are also run beside an
-	# unrelated one (an empty folder numbered two above the newest kept version, so it is neither a hand-over's next version nor the version
-	# the database names, nor the one after the newest that T-C's rule looks at), which lets the check go on to staging and the database: each
-	# rule's own pass-over then holds the silence the gate would otherwise hold for it (rule (1) a skeleton whose next version does not stand
-	# or has its list, rule (3) a named version whose folder is gone), and T-B's line is the only one beside it
+	# for a cut, rule (3) silent. The three that need no such folder are also run beside an unrelated one (an empty folder numbered two above the
+	# newest kept version, so it is neither a hand-over's next version nor the version the database names), which lets the check go on to staging and
+	# the database: each rule's own pass-over then holds the silence the gate would otherwise hold for it (rule (1) a skeleton whose next version does
+	# not stand or has its list, rule (3) a named version whose folder is gone)
 	case, beside, _ = case.partition(BESIDE)
 	cut_shape(job, ('d/x', 'x'))
 	staging = rv.staging_path(job.job_vault)
@@ -1878,14 +1865,10 @@ def test_no_warning_where_no_cut_stands(job, tmp_path, capsys, monkeypatch, case
 		assert len(rv.version_folders_without_list(os.listdir(job.job_vault))) == 1
 	rel = 'd/x' if case == 'swapped_out_link_folder_held' else 'a.txt'
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/{rel}')
-	if case == 'named_version_folder_and_list_gone':
-		assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, t_b(2))), (code, out, err)
-	else:
-		assert (code, err) == (0, ''), (code, out, err)
-	assert out.split('\n')[1].startswith('V')
+	assert (code, err) == (0, '') and out.split('\n')[1].startswith('V')
 	if reads is not None:
 		# the stand-ins were reached (the command's own reads), and the check read the job vault's listing, once, then staging's top, once
-		# (the fifth rule's), then the database's version key, once (T-B's rule), and nothing else
+		# (the fifth rule's), and nothing else: no database
 		assert reads and checked(reads) == no_folder_with_no_list_reads(job)
 
 
@@ -2044,9 +2027,8 @@ def test_staging_that_cannot_be_read_warns_whatever_stands_and_a_database_only_b
 	# in either, exit 0, the check reading the job vault's listing alone, as the test's old name (..._warn_only_beside_a_version_folder_with_no_
 	# change_list) had it. From round 0.56.2 (spec section 4) staging is listed whatever stands, for the fifth rule, so one that cannot be read
 	# warns as beside such a folder, exit 1 (a check that could not look says so); the database that is no database, no cut it tells able to
-	# stand, says nothing, exit 0: from round 0.56.2 (spec section 12) its version key is read there too, for T-B's rule, and a read that fails
-	# is said only beside such a folder, as on 0.56.1; in each the check reads the job vault's listing, staging's and the database's key,
-	# nothing else (a count of the reads, reads_counted(), no_folder_with_no_list_reads())
+	# stand, is not read, exit 0; in each the check reads the job vault's listing and staging's, nothing else (no database: a count of the
+	# reads, reads_counted(), no_folder_with_no_list_reads())
 	cut_shape(job)
 	if beside != 'none':
 		a_version_folder_with_no_change_list(job)
@@ -2100,11 +2082,9 @@ def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_trace
 	# [a_version_folder_with_no_change_list] FAILS: 38e520e reads e.sqlite_errorcode on any sqlite3.Error, which the module raises itself for some
 	# errors (a value that does not decode: "Could not decode to UTF-8 column ...") with no such attribute: history ends in an AttributeError. A
 	# stand-in of read_command_version() raises such an error beside a version folder with no change list: the warning says the database cannot
-	# be read, with no way out (it is no hot journal), exit 1. [none] the same error with no such folder: no warning, exit 0, as 0.56. Until
-	# round 0.56.2 the database was not read there at all (the stand-in never called); from round 0.56.2 (spec section 12) the stand-in is
-	# called, once, as the key is read at every check for T-B's rule, and its failure is said only beside such a folder, so the check reads
-	# the job vault's listing, staging's (the fifth rule) and, through the stand-in, which opens nothing, the key, and nothing else
-	# (no_folder_with_no_list_reads() with no database open)
+	# be read, with no way out (it is no hot journal), exit 1. [none] the same error with no such folder: the database is not read at all (the
+	# stand-in is never called, and the check reads the job vault's listing and, from round 0.56.2, staging's for the fifth rule, nothing
+	# else: no_folder_with_no_list_reads()), so no warning, exit 0, as 0.56
 	cut_shape(job)
 	if beside != 'none':
 		a_version_folder_with_no_change_list(job)
@@ -2120,7 +2100,7 @@ def test_a_version_read_that_fails_with_no_sqlite_error_code_is_told_not_a_trace
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
 	assert out.split('\n')[1].startswith('V1 ')
 	if beside == 'none':
-		assert (code, err) == (0, '') and called == [job.job_vault] and checked(reads) == no_folder_with_no_list_reads(job, database=False)
+		assert (code, err) == (0, '') and called == [] and checked(reads) == no_folder_with_no_list_reads(job)
 	else:
 		assert code == rv.EXIT_COMMAND_FAILED and called == [job.job_vault]
 		assert err == cut_warning(job, f'{database} cannot be read: {error}, so a backup cut after its commit cannot be told')
@@ -2133,8 +2113,8 @@ def test_a_version_key_that_is_not_text_names_no_version(job, tmp_path, capsys):
 	# raises TypeError on bytes where it reads the version's number (finish_r_commit()'s vault_version_number()), failing each attempt (off a
 	# pool with no version folder, no folder with no list and no entry in a private folder, the scan forgets the key and the vault starts at V0:
 	# read_command_version()'s docstring), so the command's None leaves out no backup cut after its commit whose list or tree the daemon would
-	# place (rule (3)); a cut rename the scan's first step, repair_pool_vault(), can finish is none the key tells. Beside a version folder with no change list (the state in which rule (3)
-	# judges the key), the version key a BLOB holding the name of that very folder (as text it would be rule (3)'s problem, the folder standing
+	# place (rule (3)); a cut rename the scan's first step, repair_pool_vault(), can finish is none the key tells. Beside a version folder with no change list (the state in which the check
+	# reads the database), the version key a BLOB holding the name of that very folder (as text it would be rule (3)'s problem, the folder standing
 	# with no list): read_command_version() answers None, and history says nothing, exit 0, as for a key that is not there
 	cut_shape(job)
 	named = os.path.basename(a_version_folder_with_no_change_list(job))
@@ -2439,16 +2419,14 @@ def test_history_and_restore_warn_of_a_prune_cut_after_its_rename(job, tmp_path,
 def test_the_only_version_kept_with_a_cut_prune_gets_the_second_form(job, tmp_path, capsys, fake_pool, monkeypatch, root_records):
 	# FAILS: 0.56.1 is silent, exit 0 (as on 585bce5, this task's parent). Spec 4, the fifth rule's second form: the cut of
 	# a_prune_cut_after_its_rename(), then V1 and V2 removed by hand, folders and lists (a person's act; V0 holds its own copies, no link into
-	# them), so V0 is the only version kept, which the daemon never prunes: history of D/x.txt lists V0 and warns with the second form, exit 1.
-	# From round 0.56.2 (spec section 12) T-B's line follows it: the vault database still names V2, whose folder was removed, which the
-	# daemon refuses with T-B
+	# them), so V0 is the only version kept, which the daemon never prunes: history of D/x.txt lists V0 and warns with the second form, exit 1
 	a_prune_cut_after_its_rename(job, fake_pool, monkeypatch)
 	for number in (1, 2):
 		os.remove(os.path.join(job.job_vault, list_of(job, number)))
 		shutil.rmtree(folder_of(job, number))
 	write_rule(job)
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/D/x.txt')
-	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, cut_prune(0, only=True), t_b(2))), (code, out, err)
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, cut_prune(0, only=True))), (code, out, err)
 	assert out.split('\n')[1].startswith('V0 ')
 
 
@@ -2636,184 +2614,3 @@ def test_the_fifth_rules_line_comes_first_beside_a_version_folder_with_no_change
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
 	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, cut_prune(0), committed_unplaced(2))), (code, out, err)
 	assert out.split('\n')[1].startswith('V1 ')
-
-
-# ---- round 0.56.2, spec section 12 (Q115 (a), chief's decision of 2026-12-17): history and restore warn during the daemon's T-B and T-C
-# refusals, from one read of the version key at their check
-
-def t_b(number):
-	'''T-B's line (round 0.56.2, spec 12): the vault database names V<number>, above the newest kept version, whose folder does not show.'''
-	return (f"the vault database names V{number}, whose folder does not show (moved away, or on a disk of the vault's pool out of its list): "
-		"older versions read short wherever they led into it, until it is put back, or the daemon's refusal says how")
-
-
-def t_c(number):
-	'''T-C's line (round 0.56.2, spec 12): V<number> stands with no change list, and neither record vouches for it as a backup cut off.'''
-	return (f'V{number} stands with no change list, and neither the vault database nor current_version says it is a backup cut off: if it '
-		"is a version whose change list is lost, it does not show until the daemon's refusal's step is taken")
-
-
-def v3_moved_out(job, tmp_path):
-	'''
-	T-B's state, off a pool: cut_shape()'s V0 and V1 (V0 holds b.txt and the folder q, with f, itself, and leads into V1 for a.txt), then V2
-	of a new c.txt and V3 of b.txt changed, committed; V3's folder then moved out of the job vault, its change list left there (a name that
-	only begins with the folder's). The vault database names V3, V0 to V2 are kept, and no version shows a.txt or c.txt, which V2 led into
-	V3 for. The rule written (by cut_shape()). V3 as it was listed.
-	'''
-	cut_shape(job)
-	write(job, 'c.txt', 'c2')
-	backup(job, ('c.txt', 'create'))
-	write(job, 'b.txt', 'b3')
-	backup(job, ('b.txt', 'modify'))
-	v3 = versions(job)[-1]
-	assert v3.number == 3 and recorded_version(job) == v3.name
-	os.rename(v3.path, str(tmp_path / 'moved_out'))
-	assert [kept.number for kept in versions(job)] == [0, 1, 2] and os.path.isfile(v3.change_list)
-	return v3
-
-
-def restore_never_backed_up(tmp_path, capsys, path):
-	'''A restore of path with no version asked for into a new folder under tmp_path, with history()'s rule and state folder: (exit code, stderr, that folder).'''
-	folder = tmp_path / f'out_{len(os.listdir(tmp_path))}'
-	folder.mkdir()
-	capsys.readouterr()
-	code = rv.run_command(['restore', path, str(folder), '--rule', str(tmp_path / 'rule.tsv'), '--state_dir', state_dir(tmp_path)])
-	return code, capsys.readouterr().err, folder
-
-
-@pytest.mark.parametrize('where', ['off_a_pool', 'stand_in_pool'])
-@pytest.mark.parametrize('stray', [False, True])
-def test_history_and_restore_warn_of_t_bs_state(job, tmp_path, capsys, fake_pool, root_records, where, stray):
-	# FAILS: 0.56.1 is silent, exit 0 (as is 175bd39, this task's parent): with no version folder standing with no change list its check returns
-	# before the database, and beside one (the stray) rule (3) passes over a named version whose folder is gone. Spec 12, T-B's rule:
-	# v3_moved_out() (V3 committed, its folder moved out, the database naming it: the daemon refuses with T-B), [stand_in_pool] the stand-in
-	# pool then put at the job's Vault Path, every disk listed; with stray, an empty folder with no change list numbered two above the newest
-	# kept version (V4: neither the version the database names nor the one after the newest, which T-C's rule looks at). History of b.txt,
-	# which V0 to V2 show, lists them and warns with T-B's line naming V3, exit 1; a folder restore of q from V0, which holds it itself,
-	# restores it and warns, exit 1, its marker kept; a restore of a.txt, which only V3 held (V0 to V2 lead into it), warns, then says it was
-	# never backed up, exit 2 (as spec 2's rule for a path no version then shows), nothing restored, no marker. T-B's line alone beside the stray
-	v3_moved_out(job, tmp_path)
-	if where == 'stand_in_pool':
-		fake_pool.add(job.vault, ['a', 'b'])
-		assert rv.mergerfs_mount(rv.current_mount_table(), job.job_vault) is not None
-	if stray:
-		assert os.path.basename(a_version_folder_with_no_change_list(job, above=2)).startswith('V4--')
-	warning = cut_warning(job, t_b(3))
-	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
-	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning), (code, out, err)
-	assert any(line.startswith('V0 ') for line in out.split('\n')), out
-	code, err, restored = restore_file(tmp_path, capsys, f'{job.monitor}/q', 0, 'q_from_v0')
-	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning), (code, err)
-	assert sorted(os.listdir(restored / 'q')) == sorted(['f', rv.RESTORE_MARKER_NAME])
-	with open(restored / 'q' / 'f', encoding='utf-8') as f:
-		assert f.read() == 'f'
-	code, err, folder = restore_never_backed_up(tmp_path, capsys, f'{job.monitor}/a.txt')
-	assert (code, err) == (rv.EXIT_USAGE, warning + f'{job.monitor}/a.txt was never backed up\n'), (code, err)
-	assert os.listdir(folder) == []
-
-
-def test_t_b_says_nothing_with_no_version_kept(job, tmp_path, capsys, root_records):
-	# pin: 0.56.1 is silent too. Spec 12: T-B's rule needs a version kept, as with none no older version reads short (the daemon starts over
-	# off a pool, or refuses with the listless step). v3_moved_out(), then every kept version's folder moved out too, the database still
-	# naming V3: history of b.txt says it was never backed up, exit 0, no warning; a restore of it says so, exit 2, no warning
-	v3_moved_out(job, tmp_path)
-	for kept in versions(job):
-		os.rename(kept.path, str(tmp_path / f'moved_out_{kept.number}'))
-	assert versions(job) == [] and rv.vault_version_number(recorded_version(job)) == 3
-	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
-	assert (code, err) == (0, '') and out.split('\n')[1:] == [f'{job.monitor}/b.txt was never backed up', ''], (code, out, err)
-	code, err, folder = restore_never_backed_up(tmp_path, capsys, f'{job.monitor}/b.txt')
-	assert (code, err) == (rv.EXIT_USAGE, f'{job.monitor}/b.txt was never backed up\n') and os.listdir(folder) == []
-
-
-def v3_with_no_list(job, at='place_change_list'):
-	'''
-	T-C's state: cut_third_batch()'s V0 to V2, then V3 changing a/x.txt and making new3.txt, its commit cut as rv.<at> is called
-	(place_change_list(): the vault database and current_version naming V3; swap_current_version(): the database naming V3, the link still
-	V2, as a commit cut before its swap leaves it), its private folder then removed (its change list lost) and the database emptied
-	(empty_manifest()): V3 stands with no change list, the one after the newest kept version, V2, and the database names no version. The rule
-	written. V3's folder name.
-	'''
-	cut_third_batch(job, (('a/x.txt', 'changed in 3'), ('new3.txt', 'new in 3')), at=at)
-	[private] = private_folders(job)
-	shutil.rmtree(private)
-	empty_manifest(job)
-	write_rule(job)
-	[v3] = rv.version_folders_without_list(os.listdir(job.job_vault))
-	assert rv.vault_version_number(v3) == 3 and [kept.number for kept in versions(job)] == [0, 1, 2]
-	assert rv.read_command_version(job.job_vault) is None
-	return v3
-
-
-def test_history_and_restore_warn_of_t_cs_state(job, tmp_path, capsys, root_records):
-	# FAILS: 0.56.1 is silent, exit 0 (as is 175bd39, this task's parent): beside a version folder with no change list its check reads the
-	# database for rule (3) alone, which an emptied one, naming no version, never meets. Spec 12, T-C's rule: v3_with_no_list() (V3 standing
-	# with no change list, the database emptied, current_version naming V3: the daemon refuses with T-C (ii)): history of new3.txt, which V3
-	# alone holds, says it was never backed up and warns with T-C's line naming V3, exit 1; a restore of it warns, then says so, exit 2
-	v3 = v3_with_no_list(job)
-	assert rv.current_version_name(job.job_vault) == v3
-	warning = cut_warning(job, t_c(3))
-	code, out, err = history(tmp_path, capsys, f'{job.monitor}/new3.txt')
-	assert (code, err) == (rv.EXIT_COMMAND_FAILED, warning), (code, out, err)
-	assert out.split('\n')[1:] == [f'{job.monitor}/new3.txt was never backed up', '']
-	code, err, folder = restore_never_backed_up(tmp_path, capsys, f'{job.monitor}/new3.txt')
-	assert (code, err) == (rv.EXIT_USAGE, warning + f'{job.monitor}/new3.txt was never backed up\n') and os.listdir(folder) == []
-
-
-@pytest.mark.parametrize('link', ['removed', 'naming_v2'])
-def test_history_and_restore_warn_of_t_cs_state_with_no_link(job, tmp_path, capsys, root_records, link):  # [Q115]
-	# FAILS: [removed] 0.56.1 is silent, exit 0 (as is 175bd39, this task's parent); under Q115 (a) it warns, exit 1, and under (b) (T-C only
-	# where the link names the folder) this case is silent, the one test that tells the two answers apart. pin: [naming_v2] silent, exit 0,
-	# under every answer. Spec 12: v3_with_no_list(at='swap_current_version') (V3 standing with no change list, the database emptied,
-	# current_version still naming V2), then [removed] current_version removed, so it names neither V3 nor V2 and orphan_is_cut() says no cut:
-	# history of new3.txt warns with T-C's line naming V3, exit 1, and a restore of it warns, then says it was never backed up, exit 2;
-	# [naming_v2] the link naming V2, the newest kept version: a cut batch's tree, which the daemon rolls forward, so history says nothing,
-	# exit 0, and a restore only that it was never backed up, exit 2
-	v3_with_no_list(job, at='swap_current_version')
-	assert rv.vault_version_number(rv.current_version_name(job.job_vault)) == 2
-	if link == 'removed':
-		os.remove(os.path.join(job.job_vault, 'current_version'))
-	warning = cut_warning(job, t_c(3)) if link == 'removed' else ''
-	code, out, err = history(tmp_path, capsys, f'{job.monitor}/new3.txt')
-	assert (code, err) == (rv.EXIT_COMMAND_FAILED if warning else 0, warning), (code, out, err)
-	assert out.split('\n')[1:] == [f'{job.monitor}/new3.txt was never backed up', '']
-	code, err, folder = restore_never_backed_up(tmp_path, capsys, f'{job.monitor}/new3.txt')
-	assert (code, err) == (rv.EXIT_USAGE, warning + f'{job.monitor}/new3.txt was never backed up\n') and os.listdir(folder) == []
-
-
-def test_t_cs_read_of_a_disks_current_version_that_is_a_regular_file_is_a_line(job, tmp_path, capsys, fake_pool, root_records):
-	# FAILS: 0.56.1 is silent, exit 0 (as is 175bd39, this task's parent). Spec 12: T-C's rule reads current_version as the daemon's scan does,
-	# on a pool on each listed disk (current_version_on_disks()), whose VaultScanError is a problem of its own, not a traceback.
-	# v3_with_no_list(), then the stand-in pool put at the job's Vault Path, every disk listed, and a regular file named current_version at
-	# the job vault's place on its first disk: history of new3.txt warns with that read's reason (no_link_error() of that path) and ', so
-	# whether V3 is a backup cut off cannot be told', exit 1, no traceback
-	v3_with_no_list(job)
-	first, _ = fake_pool.add(job.vault, ['a', 'b'])
-	assert rv.mergerfs_mount(rv.read_mount_table(), job.job_vault) is not None
-	place = os.path.join(first, os.path.relpath(job.job_vault, job.vault))
-	os.makedirs(place)
-	planted = os.path.join(place, 'current_version')
-	with open(planted, 'w', encoding='utf-8') as f:
-		f.write('V3')
-	reason = f"{planted} is no link, which the daemon's own never is: it is left as it is (move it away, and the next attempt goes on, or names what is next)"
-	code, out, err = history(tmp_path, capsys, f'{job.monitor}/new3.txt')
-	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, f'{reason}, so whether V3 is a backup cut off cannot be told')), (code, out, err)
-	assert out.split('\n')[1:] == [f'{job.monitor}/new3.txt was never backed up', '']
-
-
-def test_a_version_key_stored_as_a_blob_names_none_in_t_bs_state(job, tmp_path, capsys, root_records):
-	# pin: 0.56.1 is silent too (no version folder stands with no change list), as in its own pin of a key that is not text beside one
-	# (test_a_version_key_that_is_not_text_names_no_version). Spec 12: T-B's rule judges the one value read_command_version() gives, which takes
-	# a value that is no text for no version. v3_moved_out(), then the version key stored as a BLOB of V3's folder name (as text: T-B's
-	# state): read_command_version() answers None, and history of b.txt says nothing, exit 0
-	v3 = v3_moved_out(job, tmp_path)
-	conn = sqlite3.connect(os.path.join(job.job_vault, rv.MANIFEST_FILE_NAME), isolation_level=None)
-	try:
-		conn.execute("UPDATE meta SET value = ? WHERE key = 'version'", (v3.name.encode(),))
-		assert isinstance(conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()[0], bytes)
-	finally:
-		conn.close()
-	assert rv.read_command_version(job.job_vault) is None
-	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
-	assert (code, err) == (0, ''), (code, out, err)
-	assert any(line.startswith('V0 ') for line in out.split('\n')), out
