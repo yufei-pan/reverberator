@@ -181,21 +181,7 @@ session sends it).
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-- **Q112** (Q109 (a)'s upstream report, for the user through chief): post the report to ntfs-3g that its `ntfs2timespec()` reads a time
-  before 1970 that is not a whole second back truncated toward zero (-0.123456789 s as 0, -1.5 s as -1 s; the time on disk is right by
-  its source, so only the read-back is wrong)? The draft, with a one-function floor-division patch offered as untested, is outside the
-  repo: the git-ignored `.superpowers/q109/ntfs3g-report-draft.md` of the worktree `.worktrees/r0561` (its notes beside it). Read from
-  ntfs-3g's current source (its `edge` branch and newest release, unchanged in substance since 2010) and checked by compiling the two
-  functions alone; measured once on a mount (the test VM, 2026-12-17). Its tracker has no issue or pull request on it, no template, and
-  no rule on AI-written reports; the draft ends with a line that an AI assistant helped. Before posting, the test VM's ntfs-3g version
-  fills its one placeholder, and its shell steps are run as written (the next round's VM session). (a) Post it after that run, chief
-  posting the exact text the user saw (recommended: the bug costs any tool that compares times a copy at every run, and the fix is
-  small). (b) Do not post it. Waits on it: nothing in the code; the entry's "Revisit when" names an ntfs-3g release that reads such a time
-  back floored. Chief, 2026-12-17: once that run has filled the placeholder and the steps ran as written, one line to chief, who then
-  reads the draft and takes that exact text to the user. Done 2026-12-20 (16:54 PST): the run filled the placeholder (ntfs-3g 2022.10.3, Debian's 1:2022.10.3-5+deb13u3) and ran the ten lines as written (all as the draft says; the on-disk time -1234568, right), the draft's "What was run" made true; the line sent to chief. Chief read the draft whole and checked it against upstream (2026-12-20,
-  17:01 PST): one defect, the patch's hunk header (its hunk holds 14 old and 19 new lines, not 15 and 20; `git apply` called it
-  corrupt), fixed that line alone and checked with `git apply --check` against the release's file (ntfs-3g 2026.12.17, byte-equal to
-  `edge`); the question is now with the user, through chief: chief posts it, they post it, or it is not posted.
+- None open (2026-12-20: Q112 answered by the user and posted; Q124 to Q130 decided by chief).
 
 ## Candidates, never agreed
 

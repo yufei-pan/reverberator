@@ -26,6 +26,16 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 ## Closed
 
+- Q112 (Q109 (a)'s upstream report: ntfs-3g's `ntfs2timespec()` reads a time before 1970 that is not a whole second back truncated
+  toward zero): the user's answer, 2026-12-20 (about 17:09 PST, typed to chief after chief showed them the whole text with its fixed
+  hunk header): "yes post it". Chief posted it at 17:10 PST from the draft (`.worktrees/r0561/.superpowers/q109/ntfs3g-report-draft.md`,
+  git-ignored; its title line as the title, its body from its version line down): https://github.com/tuxera/ntfs-3g/issues/253.
+  Before it: the test VM's run (2026-12-20) filled the draft's version line (ntfs-3g 2022.10.3) and ran its ten shell lines as written,
+  all as it says; chief read it whole against upstream (the file byte-equal at the 2026.12.17 release and on `edge`; no issue or pull
+  request on it; no rule on AI-written reports) and found one defect, the patch's hunk header, which the main session fixed alone and
+  checked with `git apply --check` against the release's file. The entry's "Revisit when" gains the issue (Task 19c). Replies reach the
+  user's mail; nothing more is posted there without their word for that exact text. The open question's full text is in
+  docs/progress.md at d7f0748.
 - Q124 to Q130 (round 0.56.2; spec §1, §2, §7, §8, §9 and §12, and Task 19's VM gate), chief's decisions, Sun 2026-12-20 17:01 PST
   (not the user's words; the user may reverse each; a limitation's Approved field says "chief's decision, 2026-12-20"; chief read the
   questions as written and did not run their figures or probes again; the questions' full text is in docs/progress.md at 73111bd).
