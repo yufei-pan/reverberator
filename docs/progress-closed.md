@@ -45,7 +45,13 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
     (the source's driver lost the number before any reader; leaving them out would lose the node too). Chief's note taken: on an ntfs3
     vault a node whose own number is 0:0 reads back right, so it is kept; only a node with another number is left out. Undo words:
     "leave device nodes on an ntfs3 vault as they are, with one README line that ntfs3 loses device numbers on a remount". Whether
-    mainline's ntfs3 reads `$LXDEV` back is the main session's own call to read; a draft for its maintainers only as a question row.
+    mainline's ntfs3 reads `$LXDEV` back was the main session's own call to read; a draft for its maintainers only as a question row.
+    Read 2026-12-20 (the files themselves, from the kernel's own trees): mainline fixed it in bb82fe0872de, "fs/ntfs3: fix $LXDEV
+    xattr lookup" (2026-04-07, first in Linux 7.1; no stable tag), the one-line change of the lookup's length from
+    `sizeof("$$LXDEV") - 1` to `sizeof("$LXDEV") - 1`; v7.0.14's own `fs/ntfs3/xattr.c` still has the long length (line 1034). No
+    report is needed; the entry's "Revisit when" names the fix (kernels that read such a vault, 7.1 and later or a backport). The rule
+    stays as decided on every kernel (a vault written on a fixed kernel may be read on one without it; the main session's call, a Call
+    to confirm).
   - Q127 (a): chief's (c) of Q117 (ii) widened to the cut inside the list's write: on a pool, a marked private folder holding the
     temporary name with no folder showing at the number after the newest listed version makes the scan refuse with the same step and
     text, and the layout check so before the database is opened where the database is hidden with the versions (Task 1c). Undo words:
