@@ -2808,17 +2808,21 @@ def test_a_whole_list_whose_folder_is_on_a_disk_out_at_the_first_look_is_kept_an
 @pytest.mark.privileged
 @needs_mergerfs
 def test_a_list_at_its_temporary_name_whose_folder_is_on_a_disk_out_at_the_first_look_is_refused_and_the_cut_undone_once_the_disk_is_listed():
-	# FAILS: 350a0c7 (Task 1c's parent), as 0.56.1, removes the private folder as an unfinished attempt's at the first look and the scan goes on
-	# (here 'DID NOT RAISE'); V-S1-c then saw the version before short, the next batch leave out what it led into and make a second folder
-	# numbered 3, and every start refused once the disk was listed again. Round 0.56.2's Task 1c (Q127 (a), chief's decision of 2026-12-20),
-	# V-S1-c's state for the cut inside the list's write on a real mergerfs pool (real_pool()'s: two f2fs disks, pfrd): V0 to V2 written and
-	# V3 killed inside its change list's write (cut_in_its_lists_write(): its marked private folder holds only the temporary name, the database
-	# naming V2), with b out of the pool's list, so every entry of the job vault is on a; then V3's folder copied to b by cp -a and removed from
-	# a (its private folder left on a), as V-S1-c moved it, the pool mounted again over both disks, so nothing it cached shows, and b taken out
-	# of its list (a daemon's first look: no record holds b). The scan refuses at both doors (get_vault_info(), run_backup()) with Task 1b's
-	# step (a_list_being_written_whose_folder_does_not_show(): its opening naming the private folder and V3), nothing written on either disk;
-	# b listed again: the next scan undoes the cut as at any cut before the rename (the private folder removed, V3 returned as the tree), the
-	# next backup rolls it forward, and V0 to V3 are exact (V3 made from the tree, unchanged since the cut). The VM gate's (Task 19's session B)
+	# FAILS: reasoned, not run: 350a0c7 (Task 1c's parent), as 0.56.1, removes the private folder as an unfinished attempt's at the first look
+	# and the scan goes on, which the 350a0c7 container run of the stand-in pool's twin of this state showed ('DID NOT RAISE'); the outcome
+	# after it on 0.56.1 is V-S1-c's (the version before short, the next batch leaving out what it led into and making a second folder
+	# numbered 3, then every start refused once the disk was listed again), but V-S1-c ran a whole list in that folder: for a temporary name
+	# that outcome follows from the removal, which 0.56.1 makes the same way for both, and has not been run. Round 0.56.2's Task 1c (Q127 (a),
+	# chief's decision of 2026-12-20; the key from its fix round 1: the number V3 in the private folder's name), V-S1-c's state for the cut
+	# inside the list's write on a real mergerfs pool (real_pool()'s: two f2fs disks, pfrd): V0 to V2 written and
+	# V3 killed inside its change list's write (cut_in_its_lists_write(): its marked private folder, named for V3, holds only the temporary
+	# name, the database naming V2), with b out of the pool's list, so every entry of the job vault is on a; then V3's folder copied to b by
+	# cp -a and removed from a (its private folder left on a), as V-S1-c moved it, the pool mounted again over both disks, so nothing it
+	# cached shows, and b taken out of its list (a daemon's first look: no record holds b). The scan refuses at both doors (get_vault_info(),
+	# run_backup()) with Task 1b's step (a_list_being_written_whose_folder_does_not_show(): its opening naming the private folder and V3, the
+	# number its name carries, which no folder shows), nothing written on either disk; b listed again: the next scan undoes the cut as at any
+	# cut before the rename (the private folder removed, V3 returned as the tree), the next backup rolls it forward, and V0 to V3 are exact
+	# (V3 made from the tree, unchanged since the cut). Written here, not run: it is the VM gate's, Task 19's session B
 	with real_pool() as root:
 		job = create_job(root)
 		vault = job.job_vault

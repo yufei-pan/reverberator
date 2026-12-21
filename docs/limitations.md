@@ -2087,7 +2087,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     name, of any version, also waits in a private `.reverberator-change-list-w-*` folder, the sixth text names that folder, first
     among what it moves out (from round 0.56.2: `... move <private folder>, which holds a whole change list, out of the job vault,
     keeping it, and move <database> in the job vault aside, keeping it, and make an empty file in its place, and the next attempt goes
-    on, or names what is next`, with no such clause where no private folder holds one), and the job then starts at V0 exact with no second refusal (run in the
+    on, or names what is next`, with no such clause where no private folder holds one; a private folder holding a list at its temporary
+    name, a backup cut inside its list's write, whose name carries a version's number, is named after those, with its number: `<private
+    folder>, which holds a change list a backup was writing for V<n>`, as the scan's later refusal of Q117 (ii)'s clause below would
+    otherwise follow, and one with no number in its name is not, the scan removing it), and the job then starts at V0 exact with no second refusal (run in the
     container on the tests' fake pool); where the database is moved aside and the empty file made first, that way out is followed
     by the refusal of Q117 (ii)'s clause below (`<private folder> in <job vault> holds a whole change list of <version>, whose
     folder does not show ...`), in its form for no version showing: its step, that private folder moved out of the job vault, keeping
@@ -2265,19 +2268,25 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     out is taken. A list of a version that shows and a list an older release wrote (0.56's mark, the prefix alone, which may be part of one)
     whose folder does not show go at the scan's removal, as before (0.56.1 does the same). A list at its temporary name (a cut inside the
     list's write, the cut before the rename) is refused the same way from round 0.56.2 (Q127 (a), chief's decision of 2026-12-20), as
-    V-S1-c's outcome follows it on 0.56.1 too (a second folder of that number, the version before reading short under its links into the
+    V-S1-c's outcome follows it on 0.56.1 too (reasoned from the code: V-S1-c ran a whole list, and 0.56.1's removal takes both kinds of
+    private folder by its name; a second folder of that number, the version before reading short under its links into the
     hidden one, every start refused on two folders of one number once the disk is listed again; and, where the database and every version
-    are on the disk out too, a second database made on a listed disk first): where no version folder shows at the number after the newest
-    one listed (V0 where none is), with the same step and endings and its own opening, `<private folder> in <job vault> holds a change list
+    are on the disk out too, a second database made on a listed disk first): where no version folder shows of the number its private
+    folder's name carries (the write names it: `.reverberator-change-list-w-<n>-<random>`, n the version the write is for), with the same
+    step and endings and its own opening, `<private folder> in <job vault> holds a change list
     a backup was writing when it was cut, and no folder of V<n> shows. A disk out of the pool's list can hide its folder: ...`, and, with the
     vault database and every version folder out too, at the layout check by the `change lists with no version folder on a pool:` line,
     whose parenthesis names the folder as `one a backup was writing, in the private folder <folder>` (run in the container on the tests'
-    stand-in pool, for a V3 and a first backup's V0, both doors, both ways on; on a real pool, the VM test of round 0.56.2's gates). Once the
+    stand-in pool, for a V3 and a first backup's V0, both doors, both ways on; on a real pool, the VM test of round 0.56.2's gates, written
+    and not run). Once the
     disk is listed again the folder shows and the scan undoes the cut as at any cut before the rename: the private folder removed, the tree
-    rolled forward, or removed where it is a skeleton or a lone V0. A temporary name tells no version, so the refusal asks that number: where
-    the scan's removal of such a folder failed while its version's folder showed (logged, left, the tree rolled forward), the scan after the
-    backup that committed that version refuses it the same way, as no folder shows at the number after the new newest one, and the step's
-    way out ends it (run in the container on the stand-in pool). With that folder showing, a temporary name is removed as before. Off a pool
+    rolled forward, or removed where it is a skeleton or a lone V0. With that folder showing, a temporary name is removed as before: so
+    where the disk out at the first look held the private folder and not the version's folder (the mirror state: the scan rolls the version
+    forward and commits it, and once the disk is listed the private folder shows beside it), and where the scan's removal of such a folder
+    failed while its version's folder showed (logged, left, the tree rolled forward, the version committed): no refusal, the folder removed at
+    the next scan (run in the container on the stand-in pool). A private folder with no number in its name (a cut under 0.56.1, or under an
+    earlier build of this round) holding a temporary name is removed as on 0.56.1, whether its version's folder shows or not, so that cut
+    keeps V-S1-c's outcome above where a disk hides its folder (reasoned from the code; run in the container on the stand-in pool to the removal). Off a pool
     nothing changes for either: no disk there can hide a folder, so such a list is removed as an unfinished attempt's, as on 0.56.1.
   - What stays from round 0.56.2, Q117 (iii)'s clause: in the third state under "What stays from round 0.56" above (every version
     folder, change list and the database on the disk out, a stale `current_version` showing on a listed one), the first look also
