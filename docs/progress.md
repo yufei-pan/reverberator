@@ -160,7 +160,7 @@ Next: the closing reading, after the busiest job's next large batch: that disk's
 user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13). State: a reading after each release (the latest, 0.56.1's two minutes
 after its start on 2026-12-17: resident 114 MB, none in swap, peak 178.5 MB, not idle); housekeepd takes the reading (case 572, the
 user's pick "Leave housekeepd a note (Recommended)"). Next: an idle reading at two days' uptime against 0.55.4's 163 MB anonymous and
-150 MB peak; if the anonymous total stays far above README line 117's "near 35 MB", find what holds the memory and correct the line.
+150 MB peak; if the anonymous total stays far above README line 118's "near 35 MB", find what holds the memory and correct the line.
 The readings, word for word: `docs/progress/p8.md`.
 
 **P24. The f2fs report: a checkpoint inside `symlink(2)` keeps a link with no target.** Source: Q7 (Closed), the report drafted
@@ -181,7 +181,22 @@ session sends it).
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-- None open (2026-12-20: Q112 answered by the user and posted; Q124 to Q130 decided by chief).
+- **Q131** (round 0.56.2, for chief; 2026-12-20, from the reviews of Tasks 1c, 14b's device part and 19c): two calls of the main session's
+  now stand in approved docs/limitations.md entries, worded "put to chief"; a known limitation needs its OK before it is written, so this
+  asks for it. (1) R-T1c-1, Q127's key: chief's Q127 (a) refused a cut inside the list's write where "no folder showing at the number
+  after the newest listed version"; built so, it refused a healthy vault where the disk out held the private folder and not the version
+  (run in the container) and after a failed removal, states the question had not named (it said a hand-made folder was the only other
+  way). The write now puts the version's number in its private folder's name (`.reverberator-change-list-w-<n>-<random>`, a stored name
+  0.56.1 reads as before), and the rule refuses only where that number is above the newest listed version and no folder of it shows; a
+  folder with no number (a cut made under 0.56.1 before the upgrade) is removed as 0.56.1 removes it, so such a cut keeps 0.56.1's outcome.
+  (2) R-T14bd-1, the stop: on a pool, where the scan cannot remove a private folder holding a list of a version it would remove (a
+  skeleton, or a first backup's lone V0), it keeps that version and fails the attempt with `cannot remove the incomplete version ...`, so
+  the next attempt tries both again (kept with no stop, the next backup would make a second folder of that number; reasoned from the code).
+  Its price: a removal that keeps failing (a disk's I/O errors, an immutable flag) stops every attempt where 0.56.1 went on, the line
+  naming the folder. (a) Both as built, the entries' clauses approved by this decision (recommended: (1) refuses exactly the state Q127
+  (a) was for, and nothing healthy; (2) turns a refusal for ever, which the first build of Task 1c made, into a retrying failure with a
+  true line). (b) Q127's undo words for (1) ("leave a cut inside the list's write on a disk out of the pool's list as a clause of the
+  first-look entry, as 0.56.1"), which also ends (2). Waits on it: the entries' Approved lines; nothing in the code under (a).
 
 ## Candidates, never agreed
 
