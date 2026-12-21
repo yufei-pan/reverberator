@@ -6181,6 +6181,37 @@ def test_on_a_pool_a_temporary_name_in_a_private_folder_with_no_number_is_remove
 	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2], (info.tree, list(info.vault_info_dict))
 
 
+@pytest.mark.parametrize('number', ['pruned_below_the_oldest_listed', 'at_the_newest_listed'])
+def test_on_a_pool_a_temporary_name_whose_number_is_not_above_the_newest_listed_version_is_removed(r_job, root_records, fake_pool, capsys, number):  # Task 1c, fix round 1, Q127
+	# FAILS: [pruned_below_the_oldest_listed] on d80001c and f8f4b1a (the key as first built on the private folder's number, which asked only
+	# for no folder of that number: 'VaultScanError: .reverberator-change-list-w-0-abcdefgh in <job vault> holds a change list a backup was writing when it was cut, and no folder of V0 shows'); [at_the_newest_listed] passes there, a pin. A cut whose folder a disk out of the
+	# pool's list hides is always above the newest listed version (the scan refuses it before any later version is made; with versions before
+	# it hidden too the newest listed is lower still), so a numbered private folder whose number is at or below the newest listed is a
+	# version committed, or since pruned, and no cut a disk hides: its removal is 0.56.1's. V0 to V2 made, keeping two versions
+	# (run_backup(keep_n_versions=2): V0 pruned by the third, V1 and V2 listed), then a private folder holding the temporary name made by hand
+	# (as a removal that kept failing left it) with the stand-in pool's mount table over the vault (asserted): numbered 0, [pruned_below_the_
+	# oldest_listed], or 2, the newest listed, [at_the_newest_listed]. The scan refuses nothing, logs the folder's removal, and lists V1 and V2,
+	# exact
+	vault = r_job.job_vault
+	expected = two_versions(r_job)
+	put_text(r_job.monitor, 'c.txt', 'changed in 2')
+	expected[2] = snapshot_tree(r_job.monitor)
+	run_backup(r_job, keep_n_versions=2)
+	assert [version_number(entry) for entry in sorted(os.listdir(vault)) if rv.is_version_folder_name(entry)] == [1, 2]
+	private = f'{rv.WHOLE_LIST_FOLDER_PREFIX}{0 if number == "pruned_below_the_oldest_listed" else 2}-abcdefgh'
+	os.mkdir(os.path.join(vault, private))
+	open(os.path.join(vault, private, rv.CHANGE_LIST_TEMP_NAME), 'w').close()
+	for branch in fake_pool.add(r_job.vault, ['a', 'b']):
+		os.makedirs(os.path.join(branch, r_job.job_name))
+	assert rv.PoolGuard([vault]).covers(vault)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	capsys.readouterr()
+	info = rv.get_vault_info(vault)
+	assert f'Removing unfinished change list: {os.path.join(vault, private)}' in capsys.readouterr().out and privates(r_job) == []
+	assert info.tree is None and list(info.vault_info_dict) == [1, 2], (info.tree, list(info.vault_info_dict))
+	assert kept_versions_wrong(r_job, {1: expected[1], 2: expected[2]}) == []
+
+
 @pytest.mark.parametrize('folder', ['3-ab1_cd2e', '0-x', '12345678', 'ab1_cd2e', '3-A', '3-'])
 def test_the_layout_check_on_a_pool_refuses_a_temporary_name_only_where_its_private_folder_carries_a_number(tmp_path, folder):  # Task 1c, fix round 1, Q127
 	# FAILS: [12345678], [ab1_cd2e], [3-A] and [3-] on 7b353e4, which refused any temporary name in a marked private folder where no version

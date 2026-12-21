@@ -2278,8 +2278,10 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     V-S1-c's outcome follows it on 0.56.1 too (reasoned from the code: V-S1-c ran a whole list, and 0.56.1's removal takes both kinds of
     private folder by its name; a second folder of that number, the version before reading short under its links into the
     hidden one, every start refused on two folders of one number once the disk is listed again; and, where the database and every version
-    are on the disk out too, a second database made on a listed disk first): where no version folder shows of the number its private
-    folder's name carries (the write names it: `.reverberator-change-list-w-<n>-<random>`, n the version the write is for), with the same
+    are on the disk out too, a second database made on a listed disk first): where the number its private
+    folder's name carries (the write names it: `.reverberator-change-list-w-<n>-<random>`, n the version the write is for) is above the newest version
+    listed and no folder of it shows (a cut whose folder a disk out of the pool's list hides is always above the newest listed: the scan refuses
+    it before any later version is made, and where the same disk hides versions before it too the newest listed is lower still), with the same
     step and endings and its own opening, `<private folder> in <job vault> holds a change list
     a backup was writing when it was cut, and no folder of V<n> shows. A disk out of the pool's list can hide its folder: ...`, and, with the
     vault database and every version folder out too, at the layout check by the `change lists with no version folder on a pool:` line,
@@ -2291,7 +2293,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     where the disk out at the first look held the private folder and not the version's folder (the mirror state: the scan rolls the version
     forward and commits it, and once the disk is listed the private folder shows beside it), and where the scan's removal of such a folder
     failed while its version's folder showed (logged, left, the tree rolled forward, the version committed): no refusal, the folder removed at
-    the next scan (run in the container on the stand-in pool). A private folder with no number in its name (a cut under 0.56.1, or under an
+    the next scan (run in the container on the stand-in pool); so is a numbered folder whose number is at or below the newest listed version,
+    that version committed or since pruned (a removal that failed through a whole retention cycle: run in the container on the stand-in
+    pool, V0 pruned). A private folder with no number in its name (a cut under 0.56.1, or under an
     earlier build of this round) holding a temporary name is removed as on 0.56.1, whether its version's folder shows or not, so that cut
     keeps V-S1-c's outcome above where a disk hides its folder (reasoned from the code; run in the container on the stand-in pool to the removal). Off a pool
     nothing changes for either: no disk there can hide a folder, so such a list is removed as an unfinished attempt's, as on 0.56.1.
