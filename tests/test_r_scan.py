@@ -1673,7 +1673,7 @@ def no_change_list(job_vault, privates=()):
 	such a whole list is refused there instead, nothing removed: with no database, by the text opening `change lists with no version folder
 	on a pool:`).
 	'''
-	moved = f'its private folders ({", ".join(privates)}) and its version folders' if privates else 'its version folders'
+	moved = f'its private folder{"" if len(privates) == 1 else "s"} ({", ".join(privates)}) and its version folders' if privates else 'its version folders'
 	return (f'no change list: {job_vault} holds version folders but no change list, and its vault database is not there or gives no layout, '
 		'so which versions were committed cannot be told. Nothing in the vault is changed. If it is still refused once every disk of the vault '
 		f'is there, move {moved} out of the job vault, keeping them, and restart reverberator if it has been running since it last '
@@ -2478,7 +2478,7 @@ OLDER_FOLDER_CASES = ('on a pool', 'on a pool, a prune meanwhile', 'off a pool')
 def test_on_a_pool_the_scan_keeps_a_list_below_the_oldest_whose_folder_does_not_show(job, request, root_records, case):
 	# FAILS: on ad102d6 [on a pool] the scan deletes V0's change list, whose number is below the oldest committed version that shows, as what
 	# a cut prune leaves, while a disk out of the pool's list hides V0's folder (a folder wholly on one disk, as a create policy that keeps
-	# paths places it), so once the disk is listed again V0's folder has no list and every attempt is refused ('... have no change list, and
+	# paths places it), so once the disk is listed again V0's folder has no list and every attempt is refused ('... has no change list, and
 	# only one, at the number after the newest version, can be a backup cut off') until a person moves it out. Q79 (a), the user's answer,
 	# 2026-12-14: on a mergerfs pool the scan keeps such a list, listed as nothing, and the attempt goes on (V3 committed meanwhile); with the
 	# folder shown again the scan lists V0 to V3 and every version reads whole (the oracle)
@@ -3465,10 +3465,10 @@ def not_vouched(vault, folder, pooled, private=(), link_names_it=False, skeleton
 	else:
 		# (iv)'s proof names both lines, each for what it proves (round 0.56.2, spec 1): a commit, or the scan's placement of its list
 		text += f': it is a version whose change list {lost}, or a backup cut off, and nothing in the vault tells which.'
-		step = (f'unless you know it was committed or its change list placed (the log holds Created new backup at {os.path.join(vault, folder)}, or '
+		step = (f'unless you know it was committed or its change list found whole and its placement begun (the log holds Created new backup at {os.path.join(vault, folder)}, or '
 			f'Placing the change list of {folder}), move it out of the job vault, keeping it'
 			+ (' (the versions before read short wherever they led into it)' if tree else '')
-			+ f', and the next attempt goes on, or names what is next; where it was committed or placed, make an empty file {os.path.join(vault, zero_list(folder))} '
+			+ f', and the next attempt goes on, or names what is next; where it was committed or its placement begun, make an empty file {os.path.join(vault, zero_list(folder))} '
 			'instead, which keeps it as the version it is, and the next attempt goes on, or names what is next')
 	step = first + step
 	return f'{text} {step[0].upper()}{step[1:]}'

@@ -2379,9 +2379,9 @@ def cut_prune(number, only=False):
 	'''The fifth rule's line (round 0.56.2, spec 4): a prune of V<number> cut after its rename; with only, V<number> the only version kept.'''
 	if only:
 		return (f'a prune of V{number} was cut after its rename: V{number} shows short, part of it in the staging folder; it is the only version '
-			'kept (the newer ones removed by hand), which the daemon never prunes, so that prune waits for a backup to make a newer one')
+			"kept, which the daemon never prunes, so that prune is finished once a newer version is kept, or the daemon's refusal says how")
 	return (f'a prune of V{number} was cut after its rename: V{number} shows short, part of it in the staging folder, until the '
-		"daemon's next scan or backup finishes that prune")
+		"daemon's next scan or backup finishes that prune, or the daemon's refusal says how")
 
 
 def restore_file(tmp_path, capsys, path, version, into):

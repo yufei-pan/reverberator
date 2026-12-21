@@ -6375,7 +6375,7 @@ def test_a_pooled_exchange_whose_rename_into_staging_leaves_the_folder_behind_st
 			watched(job, ('modify', os.path.join(job.monitor, 'd', 'a.txt')))
 	assert len(split) == 1
 	assert failure.value.reason == ('a disk of the pool refused the name of d when its folder was renamed onto it in staging (or is read-only): the '
-		f'version before is as it was; for a name a version holds from before, docs/limitations.md, "{rv.HELD_NAME_LIMITATION}", gives the way out')
+		f'version before is as it was; where the disk refused a name a version holds from before, docs/limitations.md, "{rv.HELD_NAME_LIMITATION}", gives the way out')
 	assert [pair for pair in renamed if any(path.startswith(previous + '/') for path in pair)] == []
 	assert os.readlink(os.path.join(previous, 'd')) == rv.forward_text('d', os.path.basename(version_folder(job, 1)))
 	versions = run_backup(job)

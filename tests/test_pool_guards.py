@@ -1232,7 +1232,7 @@ def test_a_read_only_disk_under_a_marked_folder_is_remounted_at_its_mount_point(
 		fake_pool.set_mode(pool, branches[0], 'RO')
 	state = rv.pool_state(path, vault=True)
 	way_out = (f'mount -o remount,rw {disks[0]}, or the mode of {branches[0]} set back to RW in user.mergerfs.branches; an NTFS disk that '
-		"Windows left hibernated is mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again")
+		f"Windows left hibernated is mounted read-only: end the hibernation, or take {branches[0]} out of the pool's list and mount the pool again")
 	reason = f'disk {branches[0]} of pool {pool} is read-only and holds part of {path}: waiting for it to be writable ({way_out})'
 	assert state.problem == reason and state.read_only == (branches[0],)
 	assert rv.pool_splits_move_aside(path) + '\n' == refusal(path, pool, reason)

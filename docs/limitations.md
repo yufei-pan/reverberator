@@ -1388,7 +1388,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     renamed onto its own name inside staging, which lands on the disks the rename onto the version before lands on, so a disk
     that refuses the name refuses it there, and the attempt fails with the line above, or, where one disk took the name and
     another kept its part, with `Job failed: a disk of the pool refused the name of <entry> when its folder was renamed onto it
-    in staging (or is read-only): the version before is as it was; for a name a version holds from before, docs/limitations.md,
+    in staging (or is read-only): the version before is as it was; where the disk refused a name a version holds from before, docs/limitations.md,
     "On a mergerfs pool, a name a version holds that the rules now refuse is kept as it is, except its delete and its move to
     a name the rules accept", gives the way out`, the version before whole either way (run in the container with a stand-in
     pool, for a name that is not UTF-8, a device name and a last dot; VM probe V-B2 ran that rename through mergerfs 2.42.0 in
@@ -3068,3 +3068,18 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   itself needs a no-follow place look in that shared function, which the job vault's wait and every command's pool warning ask
   too: more than a few lines, and not for a refusal that costs a remount (Task 14's review).
 - **Revisit when:** the round after 0.56.2 starts, or such a restore is met.
+
+### A folder restore into a new folder on a pool whose action policies act on one disk is asked nothing
+
+- **Kind:** deferred.
+- **What the operator sees:** a restore of a folder into a new folder (a destination given, not `--in-place`) on a mergerfs pool whose
+  action policies act on one disk (`category.action` other than all or epall, `func.rename=epmfs`, say) is asked nothing: the job
+  vault's wait would hold for such a pool, and the in-place restore asks it (README line 136), but a restore into a new folder looks
+  at no pool. Its hand-over gives the restored folder its mode, owner and times by `chmod`, `chown` and the times' call through the
+  pool, which under such a policy may reach one disk's part of the folder only: the restore's private mode 0700 and the copying user's
+  owner may stay on the other disks' parts, and whichever part mergerfs's getattr shows then decides what the restored folder reads as
+  (reasoned from the code, not run). The files and folders restored are whole either way.
+- **Why:** Task 13's design check found it and left it for the final review; nothing is moved aside in a restore into a new folder, so
+  the look that guards a move has nothing to guard there, and what the restore should ask or refuse for its hand-over is a design
+  question, not a few lines (reasoned, not run).
+- **Revisit when:** the round after 0.56.2 starts.

@@ -1910,7 +1910,7 @@ def test_a_rename_onto_a_name_one_disk_refuses_is_a_failed_attempt(tmp_path, mon
 			holder, on_ntfs = laid[0]
 			# rv.HELD_NAME_LIMITATION is the held-name entry's title, which 0.56.1 has too
 			assert failure.value.reason == (f'a disk of the pool refused the name of {held} when its folder was renamed onto it in staging (or is '
-				f'read-only): the version before is as it was; for a name a version holds from before, docs/limitations.md, "{rv.HELD_NAME_LIMITATION}", '
+				f'read-only): the version before is as it was; where the disk refused a name a version holds from before, docs/limitations.md, "{rv.HELD_NAME_LIMITATION}", '
 				'gives the way out')
 			# V0's link never renamed: not into staging and back
 			assert [pair for pair in renamed if os.path.abspath(kept) in pair] == []
@@ -2288,7 +2288,7 @@ def test_route_a_on_a_real_pool_keeps_the_version_before_whole(tmp_path, capsys,
 		before = committed_versions(job)
 		reason, out, _ = an_attempt(job, capsys)
 		partial = (f'a disk of the pool refused the name of p/{name} when its folder was renamed onto it in staging (or is read-only): the version '
-			f'before is as it was; for a name a version holds from before, docs/limitations.md, "{rv.HELD_NAME_LIMITATION}", gives the way out')
+			f'before is as it was; where the disk refused a name a version holds from before, docs/limitations.md, "{rv.HELD_NAME_LIMITATION}", gives the way out')
 		assert reason in (plain_line(f'p/{name}'), partial) and committed_versions(job) == before, (reason, out[-4000:])
 		assert os.path.islink(kept) and os.readlink(kept) == link, 'the version before lost its link'
 		assert moved_links(job) == [] and version_names(job, 0) == names

@@ -1268,7 +1268,7 @@ def test_a_scan_never_moves_the_link_back(tmp_path):
 	# alone), which the scan refuses before anything moves
 	lag_link(job, 1)
 	write_incomplete_version(job, 4, {'x': 'y'})
-	with pytest.raises(rv.VaultScanError, match='have no change list'):
+	with pytest.raises(rv.VaultScanError, match='has no change list'):
 		rv.get_vault_info(job.job_vault)
 	assert os.readlink(link) == version(job, 1).name
 
@@ -1311,7 +1311,7 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 	before = lists_in(vault)
 	assert len(before) == len(held) and all(before.values())
 	rv.VAULTS_WITH_VERSIONS.clear()
-	text = (f'{", ".join(folders)} in {vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it '
+	text = (f'{", ".join(folders)} in {vault} {"has" if len(folders) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off (if it '
 		f'is still refused once every disk of the vault is there, move {", ".join(held)}, which {"holds a change list" if len(held) == 1 else "hold change lists"} '
 		'of them, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)')
 	if refused == 'two_folders':

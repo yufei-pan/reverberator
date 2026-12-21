@@ -5934,14 +5934,14 @@ def read_only_way_out(disk:str, branch:bool, folder:str = None) -> str:
 		>>> print(read_only_way_out('/mnt/a', True))
 		mount -o remount,rw /mnt/a, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again
 		>>> print(read_only_way_out('/mnt/a', True, '/mnt/a/media'))
-		mount -o remount,rw /mnt/a, or the mode of /mnt/a/media set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again
+		mount -o remount,rw /mnt/a, or the mode of /mnt/a/media set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation, or take /mnt/a/media out of the pool's list and mount the pool again
 		>>> print(read_only_way_out('/mnt/a/inner', False))
 		mount -o remount,rw /mnt/a/inner; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation
 	'''
 	if branch:
-		mode = 'its mode' if folder is None else f'the mode of {folder}'
+		mode, out = ('its mode', 'the disk') if folder is None else (f'the mode of {folder}', folder)
 		return (f'mount -o remount,rw {disk}, or {mode} set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is '
-			"mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again")
+			f"mounted read-only: end the hibernation, or take {out} out of the pool's list and mount the pool again")
 	return f'mount -o remount,rw {disk}; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation'
 
 def action_policies_way_out(pool:str) -> str:
@@ -9182,7 +9182,7 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 		...     answers += [layout_refusal(job_vault, None, False, database=True, pool=True)]
 		...     os.mkdir(staging_path(job_vault))
 		...     answers + [layout_refusal(job_vault, None, False, pool=True)[0][:28], layout_refusal(job_vault, None, False, database=True, pool=True)]
-		[(None, False), (None, False), 'no change list:', 'its private folders (.reverberator-change-list-w-x) and its version folders', (None, True), (None, True), 'no vault database on a pool:', (None, True), 'no vault database on a pool:', (None, False)]
+		[(None, False), (None, False), 'no change list:', 'its private folder (.reverberator-change-list-w-x) and its version folders', (None, True), (None, True), 'no vault database on a pool:', (None, True), 'no vault database on a pool:', (None, False)]
 		>>> with tempfile.TemporaryDirectory() as job_vault:
 		...     open(change_list_path(os.path.join(job_vault, 'V0--2021-01-01_00-00-00_-0800'), 0, 1), 'w').close()
 		...     [layout_refusal(job_vault, None, False, pool=True)[0][:40], layout_refusal(job_vault, None, False, database=True, pool=True),
@@ -9293,7 +9293,7 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 		# started over, off a pool, and removes that folder by its name and the list with it, where one that finds the version folders still
 		# there is refused as before
 		privates = sorted(name for name in names if name.startswith(CHANGE_LIST_FOLDER_PREFIX))
-		moved = f'its private folders ({", ".join(privates)}) and its version folders' if privates else 'its version folders'
+		moved = f'its private folder{"" if len(privates) == 1 else "s"} ({", ".join(privates)}) and its version folders' if privates else 'its version folders'
 		return (f'no change list: {job_vault} holds version folders but no change list, and its vault database is not there or gives no layout, '
 			'so which versions were committed cannot be told. Nothing in the vault is changed. If it is still refused once every disk of the vault '
 			f'is there, move {moved} out of the job vault, keeping them, and restart reverberator if it has been running since it last '
@@ -9538,7 +9538,7 @@ def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'lis
 	remove once it reads, and the vault database, whose record of that version is what the scan cannot finish; on a pool an empty file takes
 	the database's place, as a vault of versions with no database on a pool is refused (layout_refusal()). listless is given (a list, empty
 	or not) only where no version shows: the folders with no change list that show, moved out too, as with no version the next scan would
-	take one for a first backup's cut; None where versions show. The step ends "and the next attempt goes on, or names what is next", as T-A's
+	refuse one (with current_version naming it) or take it for a first backup's cut; None where versions show. The step ends "and the next attempt goes on, or names what is next", as T-A's
 	does (round 0.56.2, Task 13's third fix round: it said the job goes on from the newest version that shows, or starts at V0, where a second
 	refusal can follow, as the one below does), and where versions show a parenthesis before it says they read short wherever they led into the
 	version named.
@@ -9547,7 +9547,7 @@ def named_folder_not_shown(job_vault:str, named:str, private:list, listless:'lis
 	folders goes by their name alone, off a pool, and a listless folder's whole list would go with it. On a pool a whole list of the write's
 	mark is refused instead, nothing removed: first by the sixth text, which names its folder while the database names the version
 	(read_job_vault_r()), then, once the database is moved, by list_whose_folder_does_not_show(): a second refusal, which the ending of this step ("and
-	the next attempt goes on, or names what is next") leaves open; neither looks at a folder of 0.56's prefix (both read whole lists alone), which the text's order alone keeps.
+	the next attempt goes on, or names what is next") leaves open; the sixth text names a folder of 0.56's prefix only where it holds the named version's list (as T-B does), and the later refusal reads whole lists alone, which the text's order alone keeps.
 	strays, where versions show, the folders with no change list that the next scan's count rule would refuse (refused_orphans(), the number
 	after the newest listed version being the one a cut backup can be), are moved out first, keeping them: the scan would meet them as a
 	second refusal; stray_privates, the private folders holding a change list of one of them (refused_privates()), with them (move_strays()).
@@ -9792,10 +9792,10 @@ def folder_not_vouched(job_vault:str, folder:str, *, private:list, link_names_it
 		# is logged before the placement's steps (place_lone_private_list()), so it does not show that they finished, nor a commit: it shows
 		# that the list was whole, the batch's tree complete, which is what keeping the folder as the version it is needs
 		text += f': it is a version whose change list {lost}, or a backup cut off, and nothing in the vault tells which.'
-		step = (f'unless you know it was committed or its change list placed (the log holds Created new backup at {os.path.join(job_vault, folder)}, or '
+		step = (f'unless you know it was committed or its change list found whole and its placement begun (the log holds Created new backup at {os.path.join(job_vault, folder)}, or '
 			f'Placing the change list of {folder}), move it out of the job vault, keeping it'
 			+ (' (the versions before read short wherever they led into it)' if tree else '')
-			+ f', and the next attempt goes on, or names what is next; where it was committed or placed, make an empty file {zero} instead, which keeps '
+			+ f', and the next attempt goes on, or names what is next; where it was committed or its placement begun, make an empty file {zero} instead, which keeps '
 			'it as the version it is, and the next attempt goes on, or names what is next')
 	step = first + step
 	return f'{text} {step[0].upper()}{step[1:]}'
@@ -11161,7 +11161,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	roll-forward's flush, the next scan removes it. A tree found is given that link back when it is made ready (prepare_roll_forward()): by
 	the manifest's rows, or, over a manifest that does not describe the newest version, as a lost one, by the link's text. Of the one orphan
 	there may be (the count rule, refused_orphans(): at the one after the newest version, or a lone V0), its list is placed first, whatever the
-	manifest or current_version names, where a private folder of the write's mark holds a list of it, which the write names only once whole
+	manifest or current_version names (after the finish of the commit the manifest names, whose refusals T-A and T-B come first: where it
+	names a newer version whose folder does not show and no version shows, T-B's step moves that orphan and its whole list out, keeping them),
+	where a private folder of the write's mark holds a list of it, which the write names only once whole
 	and on the disk (place_lone_private_list() [Q105] (a), round 0.56.2's spec section 1, Q113 (a): a backup cut from its list's rename on is
 	kept as it made it, never undone): the listing is then read again and this step run again from it, the placed version listed; of several
 	such lists the first by path is placed, with a WARNING saying how many, and the others' folders go at the removal below. Otherwise it is a
@@ -11356,7 +11358,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 			held = ''
 			if folders:
 				held = f'{", ".join(folders)}, which {"holds a change list" if len(folders) == 1 else "hold change lists"} of them, and '
-			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} have no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is there, move {held}what is wrong out of the job vault, keeping {"them" if folders else "it"}, and the next attempt goes on, or names what is next)')
+			# "has" and "it" where one folder is named and nothing else moves with it, "have" and "them" otherwise (the final review's fix wave)
+			raise VaultScanError(f'{", ".join(os.path.basename(path) for path in listing.orphans)} in {job_vault} {"has" if len(listing.orphans) == 1 else "have"} no change list, and only one, at the number after the newest version, can be a backup cut off (if it is still refused once every disk of the vault is there, move {held}what is wrong out of the job vault, keeping {"it" if len(listing.orphans) == 1 and not folders else "them"}, and the next attempt goes on, or names what is next)')
 		# [Q105] (a), Q113 (a): whatever the database names, a whole list of the orphan in a private folder of the write's mark is placed (of
 		# several, the first by path), before the rule below could roll it forward, or remove it, and the list with its folder
 		if not place_lone_private_list(job_vault, listing, orphan, manifest, guard):
@@ -11463,8 +11466,9 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	# version short, the part it moved in staging under a name that holds the version's folder name. The prune had decided, so the scan
 	# finishes it, whatever the job's limits say now, as a batch prunes: the history lock's check included (a history or restore reading the
 	# vault puts it off with the batch's own line, and it is carried to the batches, VaultInfo.cut_prune), PoolNotReady and JobFailure failing
-	# the attempt, as a batch's prune does (a disk keeping its part again among them). It comes after every refusal of the scan (a refusal
-	# removes nothing), after the started-over step (which runs only with no version listed, so the two never meet) and the private folders'
+	# the attempt, as a batch's prune does (a disk keeping its part again among them). It comes after the scan's refusals that come before
+	# any removal (a refusal removes nothing; the stops after it, the skeleton's and the tree's, come after the finish, so a scan that
+	# stops there has finished the prune, which was decided already), after the started-over step (which runs only with no version listed, so the two never meet) and the private folders'
 	# removal; its rename goes through the pool and its removal by a name used once (remove_staged()), so the pool needs no forget. The only
 	# version listed is never pruned (prune_tree_version()), and asking the lock for it would say a postponement of a prune that cannot
 	# happen: it is carried, and finished by the batch after the one that makes a newer version. The finish is said first, as the limits'
@@ -17073,7 +17077,7 @@ def prune_tree_version(vault_info_dict:OrderedDict, job_name:str, guard:PoolGuar
 def prune_oldest(vault_info_dict:OrderedDict, job_name:str, postponed:list = None, clock = time.monotonic, pool_guard:PoolGuard = None) -> tuple:
 	'''
 	prune_tree_version() (design R) with pool_guard, while no history or restore command holds the job's history lock; when one does,
-	postpone and return (0, 0) so the retention loops stop. Its caller holds the batch's locks (BackupLocks). Without a
+	postpone and return (0, 0) so the retention loops stop. Its caller holds the batch's or the scan's locks (BackupLocks). Without a
 	state folder nothing can hold the lock, so it prunes; any other failure to lock postpones too, with job_lock_unchecked()'s marker
 	(by clock), as no version is removed meanwhile and the vault keeps growing. postponed is a list a backup hands each of its calls: a
 	call that postpones appends why, and only the first of them logs it, so a backup says it once.
@@ -18200,7 +18204,7 @@ class TreeWriter:
 					holder = named
 				else:
 					raise JobFailure(f'a disk of the pool refused the name of {rel} when its folder was renamed onto it in staging (or is read-only): the '
-						f'version before is as it was; for a name a version holds from before, docs/limitations.md, "{HELD_NAME_LIMITATION}", gives the way out')
+						f'version before is as it was; where the disk refused a name a version holds from before, docs/limitations.md, "{HELD_NAME_LIMITATION}", gives the way out')
 			link = self.staged()
 			os.rename(kept, link)
 			try:
@@ -20971,20 +20975,20 @@ def cut_prune_problem(folder:str, only:bool) -> str:
 	The fifth rule's problem (cut_backup_problems(), round 0.56.2, spec section 4): a prune of the version whose folder is named folder was
 	cut after its rename, which the daemon's next scan or backup finishes (read_job_vault_r(), do_backup(): a finish a history or restore put
 	off, or whose rename failed, prune_tree_version()'s line, waits for the next of them); with only, that version is the only one kept,
-	which the daemon never prunes (prune_tree_version()), so the prune waits for a backup to make a newer one.
+	which the daemon never prunes (prune_tree_version()), so the prune is finished once a newer version is kept (a backup makes one, or the scan places a newer folder's whole list), or the daemon's refusal says how (the hedge rules (1) to (4) carry).
 
 	Examples:
 		>>> cut_prune_problem('V3--2021-01-01_00-00-00_-0800', False)
-		"a prune of V3 was cut after its rename: V3 shows short, part of it in the staging folder, until the daemon's next scan or backup finishes that prune"
+		"a prune of V3 was cut after its rename: V3 shows short, part of it in the staging folder, until the daemon's next scan or backup finishes that prune, or the daemon's refusal says how"
 		>>> cut_prune_problem('V3--2021-01-01_00-00-00_-0800', True)
-		'a prune of V3 was cut after its rename: V3 shows short, part of it in the staging folder; it is the only version kept (the newer ones removed by hand), which the daemon never prunes, so that prune waits for a backup to make a newer one'
+		"a prune of V3 was cut after its rename: V3 shows short, part of it in the staging folder; it is the only version kept, which the daemon never prunes, so that prune is finished once a newer version is kept, or the daemon's refusal says how"
 	'''
 	number = vault_version_number(folder)
 	if only:
 		return (f'a prune of V{number} was cut after its rename: V{number} shows short, part of it in the staging folder; it is the only version '
-			'kept (the newer ones removed by hand), which the daemon never prunes, so that prune waits for a backup to make a newer one')
+			"kept, which the daemon never prunes, so that prune is finished once a newer version is kept, or the daemon's refusal says how")
 	return (f'a prune of V{number} was cut after its rename: V{number} shows short, part of it in the staging folder, until the '
-		"daemon's next scan or backup finishes that prune")
+		"daemon's next scan or backup finishes that prune, or the daemon's refusal says how")
 
 def whole_lists_waiting(job_vault:str, listed:list, unlisted:set) -> tuple:
 	'''
@@ -21111,8 +21115,9 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 	   (read_job_vault_r()), or, where a history or restore put it off or its rename failed (prune_tree_version()'s line), a scan or a
 	   backup after it does (do_backup()'s retention step): one line a version (cut_prune_problem()), whatever the number of such names;
 	   where it is the only version folder with its change list in the job vault's listing (that listing's, not versions': a version a
-	   backup committed since history listed them is in it; Task 7's leftovers), the newer ones removed by hand, which the daemon never
-	   prunes (prune_tree_version()), the line says the prune waits for a backup to make a newer one. Its look is staging's one listing,
+	   backup committed since history listed them is in it; Task 7's leftovers), which the daemon never prunes (prune_tree_version()),
+	   the line says the prune is finished once a newer version is kept (a backup makes one, or the scan places a newer folder's whole list),
+	   with the hedge the other rules carry ("or the daemon's refusal says how"). Its look is staging's one listing,
 	   made where no folder stands with no list too, so its lines come first, before that early return.
 	Each problem is found whatever the others are: an entry that cannot be read, or a staging folder that cannot be listed, does not end the
 	look. What is listed: the job vault once here, again by handed_over_to() for each skeleton and by walk_version() for each link of rule
@@ -21848,9 +21853,10 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 	resumed, claim_restore_target()'s fchmod), takes its destination's place (replace_entry()).
 	A symlink's copy that succeeded (its PendingCopy's link) is read back before it is placed (link_read_back_slashed(); round 0.56.2,
 	spec section 6): where the target's filesystem gives a backslash of its text back as a slash, its partial copy goes and the entry fails
-	with LINK_SLASHED_ON_RESTORE, which no run again fixes; a readlink that fails otherwise than as the source gone or no link, or the copy
-	no link, fails the entry with the path it failed on and its error, a run again offered. Neither counts as restored, nothing is put at its
-	place, and the restore goes on. One readlink a symlink restored, and one a source whose first look failed and whose copy succeeded (it counts as a possible link,
+	with LINK_SLASHED_ON_RESTORE, which no run again fixes; a readlink that fails otherwise than as the source gone or no link fails the
+	entry with the path it failed on and its error, a run again offered; a copy that reads as no link (EINVAL: the source changed
+	between its look and the copy) is placed as it is. Neither failure counts as restored, nothing is put at its place, and
+	the restore goes on. One readlink a symlink restored, and one a source whose first look failed and whose copy succeeded (it counts as a possible link,
 	cp_af_copy_path()), one more where its text holds a backslash; nothing for a file or a folder that was looked at.
 	'''
 	done = 0
