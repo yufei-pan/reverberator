@@ -2311,7 +2311,7 @@ def _action_policies(pool):
 def test_a_real_pool_with_a_one_disk_action_policy_waits(capsys, monkeypatch, poll_fast):
 	# FAILS: 0.56 reads no category.action, so under func.rename=epmfs (create policy pfrd) the job makes V0 at once: no waiting marker. Run in
 	# the test VM, 2026-12-20: on 0.56.1 it fails at its first wait, as no marker carries the reason's text round 0.56.2's Task 10 changed; on the
-	# branch 20 runs of 20. VM (9) of round 0.56.1's spec, section 9 (it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build): mergerfs
+	# branch (c94a676's code and tests) 20 runs of 20. VM (9) of round 0.56.1's spec, section 9 (it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build): mergerfs
 	# 2.42.0 over two f2fs images (exdev_pool()), mounted with func.rename=epmfs after the pool tests' own options; category.action then lists
 	# epmfs (pool-P1 read epall,epmfs). The job waits before its first write, its marker naming that list and both ways to set it, and makes no
 	# version. category.action=epall set at runtime through the control file (the reason's way out; that setfattr's first run, pool-P1 having

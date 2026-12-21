@@ -726,12 +726,14 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### History and restore say nothing of a refusal the daemon has not made yet
 
 - **Kind:** known limitation.
-- **What the operator sees:** from round 0.56.2, while the daemon refuses a job's vault, `history` and `restore` repeat its
-  refusal (its line, the time of the scan that made it, and how to have the daemon look again), exit 1, a folder restore
-  held, as the job's status record keeps it until a scan of the daemon's reads the vault (README line 138). They judge no
-  refusal of their own, so two states read otherwise. A vault changed by hand into a state the daemon refuses (a version's
-  folder and its change list moved away, say) while the daemon is stopped, or running with no scan since (a healthy attempt
-  scans once, at its start), and from the daemon's start, or a reboot's, to the end of its first scan: nothing is said of a
+- **What the operator sees:** from round 0.56.2, while the daemon refuses a job's vault (its scan, or a backup's own check
+  of the vault), `history` and `restore` repeat its refusal (its line, the time of that refusal, and how to have the daemon
+  look again), exit 1 where the command goes on, a folder restore held (a restore that stops before it copies exits 2 after the
+  warning: of a path no version then shows, or a --version or --at that then picks no kept version holding the path), as the job's status record keeps
+  it until a scan of the daemon's reads the vault (README line 138). They judge no refusal of their own, so two states read
+  otherwise. A vault changed by hand into a state the daemon refuses (a version's folder and its change list moved away, say)
+  while the daemon is stopped, or running with no scan since (an attempt scans at its start, and its backups again only
+  while the vault holds no version), and from the daemon's start, or a reboot's, to the end of its first scan: nothing is said of a
   refusal, exit 0, as on 0.56.1, while what the commands show may be short (a file only the hidden version holds reads
   never backed up; an older version restores without what it led into the missing one for). And a refusal put right by
   hand is still repeated, with its time, until the daemon's next scan: its next attempt (at most an hour later) or a
@@ -937,7 +939,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     there (the copy's own disk decides, so a symlink's text is still not judged by disk type, as "On a mergerfs pool, a name is
     judged by the pool's limit and its disks' filesystem types" says). Run in the container
     with a stand-in that reads a backslash in a link's text under the job vault back as a slash (off a pool typed ntfs3 and
-    xfs; a fake pool of xfs and ntfs3 under ff, each first); on real ntfs3 and ntfs-3g, the test VM's (written, not run yet). A
+    xfs; a fake pool of xfs and ntfs3 under ff, each first); on real ntfs3 and ntfs-3g in the test VM, 2026-12-20, with and
+    without `windows_names` (on ntfs3 the link left out and no version at the full comparison after it, on ntfs-3g the link
+    kept), 20 runs of each case, every one passing, where 0.56.1 made a version on ntfs3 at that full comparison. A
     restore reads such a link back too (round 0.56.2): a symlink of the vault whose text holds a backslash, restored onto a
     target whose filesystem gives each backslash back as a slash (ntfs3, with and without `windows_names`, as V-R1 measured
     for the vault's own links), is named (`FAILED <rel>: not restored: the target's filesystem reads a backslash in a link's
@@ -945,7 +949,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     exits 1, asking for no run again, as for a link too long; a readlink of the vault's link or of its copy that fails (but
     the vault's link gone or no link, or the copy no link, which are placed as before) names the entry with the path and the
     error, a run again offered (one readlink a link restored, one more of its copy where its text holds a backslash; run in the
-    container with a stand-in for the target's read-back; onto a real ntfs3 target, the test VM's, written, not run yet).
+    container with a stand-in for the target's read-back; onto a real ntfs3 target in the test VM, 2026-12-20, with and
+    without `windows_names`, a folder holding such a link and the link itself, 20 runs of each case, every one passing, where
+    0.56.1 restored the link slashed, exit 0).
 - **Why:** a version holds a link as itself, so a vault that cannot hold its text cannot keep it browsable; keeping it
   another way (its text in a file with a marker) would add code, and browsing would show a file where the link was. Before
   0.55.2 such a link stopped every backup of the job until it was gone.
