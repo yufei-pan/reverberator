@@ -5751,7 +5751,7 @@ def test_the_oracle_reads_no_name_without_a_namespace(tmp_path, monkeypatch):
 # device_nodes() answers a FIFO's lstat as a node's; the VM test V6 (tests/test_privileged.py) runs real ones
 
 # the cause in the NOT BACKED UP line of such a node on a vault typed ntfs3 off a pool
-DEVICE_LINE = "the vault's filesystem (ntfs3) does not read a device number back once it loads the node again"
+DEVICE_LINE = "the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
 
 
 def device_nodes(monkeypatch, nodes) -> list:
@@ -5777,23 +5777,24 @@ def device_nodes(monkeypatch, nodes) -> list:
 
 
 @pytest.mark.parametrize('node', ['char_on_an_ntfs3_vault', 'block_on_an_ntfs3_vault', 'char_on_a_pool_with_an_ntfs3_disk', 'char_at_0_0_on_an_ntfs3_vault',
-	'char_at_0_0_on_xfs', 'char_on_xfs', 'fifo', 'regular_file'])
+	'block_at_0_0_on_an_ntfs3_vault', 'char_at_0_0_on_xfs', 'char_on_xfs', 'fifo', 'regular_file'])
 def test_a_device_node_on_an_ntfs3_vault_is_left_out(job, fake_pool, root_records, monkeypatch, capsys, node):
 	# [Q126] FAILS: [char_on_an_ntfs3_vault] [block_on_an_ntfs3_vault] [char_on_a_pool_with_an_ntfs3_disk] 0.56.1 has no such rule: V0 holds n, with
-	# no line. pin: [char_at_0_0_on_an_ntfs3_vault] [char_at_0_0_on_xfs] [char_on_xfs] [fifo] [regular_file] V0 holds n, with no line, on both.
+	# no line. pin: [char_at_0_0_on_an_ntfs3_vault] [block_at_0_0_on_an_ntfs3_vault] [char_at_0_0_on_xfs] [char_on_xfs] [fifo] [regular_file] V0
+	# holds n, with no line, on both ([block_at_0_0_on_an_ntfs3_vault] added with Task 14b's device part's leftovers).
 	# Spec section 7's test 9 as Q126 (a) was decided (chief's decision of 2026-12-20, the vault side; a node at 0:0 kept), through the daemon's door
 	# (run_backup(): V0's walk, whose copies cp_af_copy_path() makes, asking device_left_out() of each source's lstat): a monitored n beside a.txt, on
 	# a vault the mount table types ntfs3 (fake_pool.add_mount()) or xfs, or on a stand-in pool of an xfs disk and an ntfs3 one at its place
-	# (fake_pool.add()); n a character device node at 1:3, a block one at 7:0, or a character one at 0:0 (each a FIFO device_nodes() answers as the
-	# node, asserted reached), a FIFO or a regular file. A node at a number other than 0:0 on ntfs3 is left out of V0 with its NOT BACKED UP line,
-	# naming the disk on a pool; anything else is in V0, with no line
+	# (fake_pool.add()); n a character device node at 1:3, a block one at 7:0, or a character or block one at 0:0 (each a FIFO device_nodes()
+	# answers as the node, asserted reached), a FIFO or a regular file. A node at a number other than 0:0 on ntfs3 is left out of V0 with its NOT
+	# BACKED UP line, naming the disk on a pool; anything else is in V0, with no line
 	fstype, kind, rdev = {'char_on_an_ntfs3_vault': ('ntfs3', stat.S_IFCHR, os.makedev(1, 3)), 'block_on_an_ntfs3_vault': ('ntfs3', stat.S_IFBLK,
 		os.makedev(7, 0)), 'char_on_a_pool_with_an_ntfs3_disk': ('pool', stat.S_IFCHR, os.makedev(1, 3)), 'char_at_0_0_on_an_ntfs3_vault': ('ntfs3',
-		stat.S_IFCHR, 0), 'char_at_0_0_on_xfs': ('xfs', stat.S_IFCHR, 0), 'char_on_xfs': ('xfs', stat.S_IFCHR, os.makedev(1, 3)), 'fifo': ('ntfs3',
-		None, None), 'regular_file': ('ntfs3', None, None)}[node]
+		stat.S_IFCHR, 0), 'block_at_0_0_on_an_ntfs3_vault': ('ntfs3', stat.S_IFBLK, 0), 'char_at_0_0_on_xfs': ('xfs', stat.S_IFCHR, 0), 'char_on_xfs':
+		('xfs', stat.S_IFCHR, os.makedev(1, 3)), 'fifo': ('ntfs3', None, None), 'regular_file': ('ntfs3', None, None)}[node]
 	if fstype == 'pool':
 		disks = fake_pool.add(job.vault, ['a', 'b'], ['xfs', 'ntfs3'])
-		cause = f"the vault's filesystem (ntfs3 on the pool's disk {disks[1]}) does not read a device number back once it loads the node again"
+		cause = f"the vault's filesystem (ntfs3 on the pool's disk {disks[1]}) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
 	else:
 		fake_pool.add_mount(job.vault, fstype)
 		cause = DEVICE_LINE
@@ -5844,6 +5845,56 @@ def test_device_nodes_on_an_ntfs3_vault_are_left_out_at_each_door_and_a_whiteout
 	assert run_backup(job) == versions
 	assert name_lines(capsys) == {rv.shown(at(job, name)): DEVICE_LINE for name in ('dev/n', 'm')}
 	assert {at(job, name) for name in ('dev/n', 'dev/w', 'm', 'v')} <= set(answered)
+
+
+def test_a_device_nodes_line_is_true_where_the_version_keeps_what_was_at_its_path(job, fake_pool, root_records, monkeypatch, capsys):
+	# [Q126] FAILS: on dcf997a the line ends '; left out of this version', where the version made keeps n as the file V0 backed up there.
+	# On a vault the mount table types ntfs3: V0 of a.txt and n, a regular file; n then made a FIFO that device_nodes() answers as a character
+	# device node at 1:3 (asserted reached), and a batch of a.txt's modify and n's modify (the replay: TreeWriter.copy(), whose record() keeps
+	# the tree's n) makes V1, holding a.txt's change and n as the file it was, with n's one NOT BACKED UP line ending as NAME_BACKSLASH_END
+	# begins: the vault keeps what it holds of it, and this version adds nothing of it. Where nothing was at the path the same line is true: the
+	# door test above
+	fake_pool.add_mount(job.vault, 'ntfs3')
+	seed_monitor(job, {'a.txt': 'a', 'n': 'n'})
+	versions = run_backup(job)
+	assert len(versions) == 1 and read(os.path.join(versions[0], 'n')) == 'n'
+	os.remove(at(job, 'n'))
+	os.mkfifo(at(job, 'n'), 0o640)
+	write(at(job, 'a.txt'), 'a2')
+	answered = device_nodes(monkeypatch, {'n': (stat.S_IFCHR, os.makedev(1, 3))})
+	capsys.readouterr()
+	versions = watched(job, ('modify', at(job, 'a.txt')), ('modify', at(job, 'n')))
+	out = capsys.readouterr()
+	lines = [line for line in (out.out + out.err).splitlines() if 'NOT BACKED UP: ' in line]
+	assert len(versions) == 2 and read(os.path.join(versions[-1], 'a.txt')) == 'a2' and read(os.path.join(versions[-1], 'n')) == 'n'
+	assert len(lines) == 1 and lines[0].endswith(f'NOT BACKED UP: {rv.shown(at(job, "n"))}: {DEVICE_LINE}; the vault keeps what it holds of it, and this '
+		'version adds nothing of it'), lines
+	assert at(job, 'n') in answered
+
+
+@pytest.mark.parametrize('fstype', ['ntfs3', 'xfs'])
+def test_the_size_estimate_charges_nothing_for_a_device_node_the_copy_leaves_out(job, fake_pool, monkeypatch, fstype):
+	# [Q126] FAILS: [ntfs3] on dcf997a get_unskipped_size_inodes() charges each node an inode (and its blocks) though cp_af_copy_path() leaves it
+	# out, so against an inode limit a batch's estimate can prune an older version the copy did not need ('assert (<bytes>, 4) == (<bytes>, 2)').
+	# pin: [xfs] the nodes are copied, and charged, on both. The batch's name rule as do_backup() makes it (a VaultNames of the job vault over the
+	# mount table, here the stand-in's, typing the vault ntfs3 or xfs; its devices set on ntfs3 alone, asserted), and the estimate of the creates
+	# of dev/ (a folder holding a.txt and n) and of m, n and m FIFOs device_nodes() answers as character device nodes at 1:3 and 1:5 (asserted
+	# reached): on ntfs3 dev/ and dev/a.txt alone are charged, the walk's node and the entry's nothing
+	fake_pool.add_mount(job.vault, fstype)
+	os.makedirs(job.job_vault, exist_ok=True)
+	os.makedirs(at(job, 'dev'))
+	write(at(job, 'dev/a.txt'), 'a')
+	for rel in ('dev/n', 'm'):
+		os.mkfifo(at(job, rel), 0o640)
+	answered = device_nodes(monkeypatch, {'n': (stat.S_IFCHR, os.makedev(1, 3)), 'm': (stat.S_IFCHR, os.makedev(1, 5))})
+	names = rv.VaultNames(job.job_vault, False, mount_table=rv.current_mount_table())
+	assert (names.devices is not None) == (fstype == 'ntfs3'), names.devices
+	block = os.statvfs(job.job_vault).f_frsize
+	charged = [rv.vault_charge(os.lstat(at(job, rel)), block) for rel in ('dev', 'dev/a.txt', 'dev/n', 'm')]
+	expected = (sum(charged[:2]), 2) if fstype == 'ntfs3' else (sum(charged), 4)
+	entries = OrderedDict((path, rv.BackupEntryValues('t', 'create', None)) for path in (at(job, 'dev') + '/', at(job, 'm')))
+	assert rv.get_backup_size_inode(entries, False, job.job_vault, job.monitor, version_bytes=0, vault_names=names) == expected
+	assert {at(job, 'dev/n'), at(job, 'm')} <= set(answered)
 
 
 @pytest.mark.parametrize('marker', ['file', 'attribute', 'dangling_link', 'folder'])

@@ -1465,10 +1465,11 @@ def test_a_root_record_0_56_1_wrote_of_real_ntfs3_makes_no_version_after_the_upg
 def test_device_nodes_on_real_ntfs(tmp_path, capsys, driver):
 	# FAILS: [ntfs-3g] 0.56.1 makes a version of modify rows for the two device nodes at each full comparison: ntfs-3g with permissions reports a
 	# device node's size as 24, which the row read from the vault holds, against the monitored node's 0 (V-LX2 (b) and (c), run on 0.56.1's code
-	# in the test VM, 2026-12-19); its restore is right there, a pin. [ntfs3] [Q126] 0.56.1 backs c and b up into V0 with no line, a restore of V0
-	# after the vault's remount gives them as 0:0 (V-LX2 (c)), and its full comparisons make a version of attribute rows ($LXDEV compared,
-	# inside the attribute window), so it fails at V0's names. pin: [ntfs3_monitored] [Q126] the monitored half (no rule: the main session's pick
-	# for the half chief's decision of 2026-12-20 left) backs the nodes up as they read on both, 0:0.
+	# in the test VM, 2026-12-19); its restore is right there, a pin. [ntfs3] [Q126] reasoned, not run as this test: 0.56.1 copies c and b into
+	# V0 with no line, so it fails at V0's names (V-LX2 (c), run on 0.56.1's code in the test VM, 2026-12-19, by its own steps: the nodes in V0,
+	# a restore of V0 after the vault's remount giving them as 0:0, and its full comparisons making a version of attribute rows, $LXDEV compared,
+	# inside the attribute window). pin: [ntfs3_monitored] [Q126] the monitored half (no rule: the main session's pick for the half chief's
+	# decision of 2026-12-20 left) backs the nodes up as they read on both, 0:0.
 	# V6, V-LX2 (c) on the branch (spec section 7): a job whose monitored folder holds a.txt and, in dev/, c 240 7, b 240 8 and a FIFO, each 0640
 	# 1000:1000. [ntfs-3g] the size of a node: the monitored folder on ext4, the vault on an NTFS image mounted by ntfs-3g with permissions (fuseblk:
 	# t9_disks()): V0, then two full comparisons, each after the vault's remount: no version; a restore of V0 gives the nodes 240:7 and 240:8.
@@ -1507,8 +1508,8 @@ def test_device_nodes_on_real_ntfs(tmp_path, capsys, driver):
 		left_out = {}
 		if driver == 'ntfs3':
 			# [Q126] c and b left out with their line, the whiteout-like w kept
-			left_out = {rv.shown(os.path.join(job.monitor, 'dev', name)): "the vault's filesystem (ntfs3) does not read a device number back once it "
-				'loads the node again' for name in ('c', 'b')}
+			left_out = {rv.shown(os.path.join(job.monitor, 'dev', name)): "the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, "
+				'whose ntfs3 does not read a device number back once it loads the node again' for name in ('c', 'b')}
 			names = version_names(job, 0)
 			t9(driver, "V6: V0's names", names)
 			assert names == ['a.txt', 'dev', 'dev/p', 'dev/w']

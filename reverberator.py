@@ -9292,7 +9292,7 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 			# version folder, a listed disk the private folder alone), so it gets this text, which names the folder in one parenthesis; the
 			# private folders are listed also where a list shows at the top, to name them: one listing for each marked folder, on this refusing
 			# path only. A list at the temporary name is no whole list (private_change_lists(), whole), and no row of it names a version; it is
-			# refused here all the same through its private folder's number (see [Q127] below). Its own opening, as the sixth
+			# refused here all the same, whether or not its private folder's name carries a number (see [Q127] below). Its own opening, as the sixth
 			# text's ("no version folder on a pool:") shows alike on a status card, which cuts the reason at 40 characters; the restart clause is
 			# the fourth text's, as a daemon that made or listed versions here refuses the vault once they are gone (read_vault_whole()). The
 			# file at the database's path is named among what moves out, and first: with the lists out, the next attempt passes this check and its
@@ -9648,8 +9648,8 @@ def temporary_names_of_hidden_versions(temporary:list, newest:'int | None', show
 	still (with the private folder hidden too nothing of the cut shows, and later versions can be made: the state of the approved entry "A
 	disk already out of a pool's list when the daemon first looks is not seen", docs/limitations.md). A number at or below the newest
 	listed is a version committed, or since pruned (the versions listed run on without a gap), so its folder holds no cut a disk can hide: the
-	scan removes that private folder with its folder, as 0.56.1 does. So does a private folder with no number (a cut under 0.56.1, or under an
-	earlier build of this round).
+	scan removes that private folder, the version folder staying, as 0.56.1 does. So does a private folder with no number (a cut under 0.56.1,
+	or under an earlier build of this round).
 
 	Examples:
 		>>> temporary = [f'/v/j/{WHOLE_LIST_FOLDER_PREFIX}{rest}/{CHANGE_LIST_TEMP_NAME}' for rest in ('3-ab', '4-cd', '1-ef', 'gh')]
@@ -9718,9 +9718,11 @@ def list_whose_folder_does_not_show(job_vault:str, lists:list, listed:bool, writ
 	joined by '; '. Once every disk is listed the folder shows and the scan undoes the cut as at any cut before the rename (the private
 	folder removed, the tree rolled forward, or removed where it is a skeleton or a lone V0). Where the folder shows (the mirror state, the
 	disk out at the first look holding the private folder, a removal of the private folder that failed with its version committed
-	after, and one that failed beside a skeleton or a lone V0 of its number, which the scan then keeps with it, stopping: read_job_vault_r()),
-	or the number is at or below the newest listed version (that version committed, or since pruned: a cut whose folder is hidden
-	is always above it), the scan removes the private folder, as on 0.56.1, and refuses nothing.
+	after, and one that failed beside a skeleton or a lone V0 of its number), or the number is at or below the newest listed version (that
+	version committed, or since pruned: a cut whose folder is hidden is always above it), this check refuses nothing and the scan's removal
+	takes the private folder, as on 0.56.1. A removal that fails beside a skeleton or a lone V0 of its number is the one exception to the go
+	on: the scan's skeleton branch keeps that version with the private folder and stops (read_job_vault_r()), so the next attempt tries both
+	again.
 
 	Examples:
 		>>> V3 = 'V3--2021-01-03_00-00-00_-0800'
@@ -11306,8 +11308,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	(repair_pool_vault(), for any vault with leftovers in staging), the placement of a private list, right before its first act and after the
 	walks that measure the placed version and the previous version's list (place_lone_private_list() [Q105] (a)), the private folders'
 	removal where a tree is to be rolled forward, right after it (a disk that left the pool's list during it would hide its part of the tree
-	from the repair), the skeleton's removal,
-	right before it (which covers the judgement and the walk that gives the folder times back) and right after, and the tree's repair (its links
+	from the repair), the skeleton's removal or its keep (below),
+	right before it (which covers the judgement and the walk that gives the folder times back) and right after a removal, and the tree's repair (its links
 	given back are checked before the first is written), whose last check is at the end of prepare_roll_forward(): a batch that reuses the
 	scan, with a guard of its own made once every disk is back, never gets the view of a scan taken with a disk gone. What goes by its name
 	alone (the private list folders, staging once
@@ -11331,7 +11333,8 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	removal that fails is logged and its folder left, the tree rolled forward all the same, as 0.56 had it (remove_unfinished_change_lists():
 	no whole list of the orphan is left there to place, round 0.56.2); [Q127] on a pool a skeleton or a lone V0 whose number a private folder
 	so left carries is kept, the scan stopping as for a skeleton it cannot remove, so the next attempt finds that folder of its number showing
-	and tries both again (round 0.56.2, Task 1c's leftovers).
+	and tries both again (round 0.56.2, Task 1c's leftovers), after the version before's folder times are given back and the pool is checked,
+	as before a removal (a disk out names itself there, the pool's wait, not the stop).
 	Any other orphan is an error, before anything is removed: the count rule's refusal, whose step names the private folders holding a change
 	list of a refused folder to move out with it, first (refused_privates(), round 0.56.2, spec section 2: the removal of the private folders
 	would take its whole list once the step is done; fix round 1: and a retry between the two moves, with the folder gone and a private
@@ -11619,27 +11622,30 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	empty_staging(job_vault, os.path.basename(listing.orphans[0]) if listing.orphans else None, guard.covers(job_vault),
 		kept={os.path.basename(os.path.normpath(entry.path)) for entry in listing.versions.values()})
 	if skeleton is not None:
+		if newest is not None:
+			try:
+				give_back_folder_times(listing.versions[newest].path, manifest)
+			except OSError as e:
+				raise VaultScanError(f'cannot give back the folder times of {listing.versions[newest].path}: {e}')
+		# the judgement above (no real entry shows) and the walk that gave the folder times back are views taken after the whole read: a disk
+		# gone meanwhile hides what the tree holds, which the removal would take for nothing (or the tree itself, when the disk is back before
+		# the rm -rf), and folders it holds would keep the cut batch's times. So the check comes before the removal, and the skeleton stays
+		# for the next scan; and after it, as a disk that goes during the rm -rf keeps its part, which a batch would make a second version
+		# folder of the same number beside (every later start then fails on it until a person moves one). The check before comes before the
+		# keep below too: a private folder whose removal failed as its disk left the pool's list is then the pool's wait, which names the disk,
+		# not the keep's stop, which the daemon would keep as its refusal of the vault
+		guard.require()
 		# [Q127] on a pool, a private folder whose name carries the skeleton's number and which the removal above could not remove (logged) keeps
 		# the skeleton: removed alone, the next scan would find that folder with no folder of its number above the newest listed, which it
 		# refuses as a cut a disk out of the pool's list hides, and no attempt would try the removal again. Kept, the scan stops as for a
 		# skeleton it cannot remove (a batch would make a version of its number beside it), and the next attempt finds the version's folder
-		# showing, refuses neither and tries both again, as 0.56.1 tries the private folder again (round 0.56.2, Task 1c's leftovers). Off a
-		# pool nothing refuses such a folder, and the skeleton goes, as on 0.56.1
+		# showing, refuses neither and tries both again, as 0.56.1 tries the private folder again (round 0.56.2, Task 1c's leftovers); the
+		# version before's folder times are given back first, as for a skeleton removed. Off a pool nothing refuses such a folder, and the
+		# skeleton goes, as on 0.56.1
 		number = vault_version_number(os.path.basename(skeleton))
 		why = next((f'the removal of its private folder {os.path.basename(path)} failed, and the two go together' for path in left
 			if pooled and whole_list_folder_number(os.path.basename(path)) == number), None)
 		if why is None:
-			if newest is not None:
-				try:
-					give_back_folder_times(listing.versions[newest].path, manifest)
-				except OSError as e:
-					raise VaultScanError(f'cannot give back the folder times of {listing.versions[newest].path}: {e}')
-			# the judgement above (no real entry shows) and the walk that gave the folder times back are views taken after the whole read: a disk
-			# gone meanwhile hides what the tree holds, which the removal would take for nothing (or the tree itself, when the disk is back before
-			# the rm -rf), and folders it holds would keep the cut batch's times. So the check comes before the removal, and the skeleton stays
-			# for the next scan; and after it, as a disk that goes during the rm -rf keeps its part, which a batch would make a second version
-			# folder of the same number beside (every later start then fails on it until a person moves one)
-			guard.require()
 			why = remove_orphan(job_vault, skeleton)
 			guard.require()
 		if why is not None:
@@ -12481,9 +12487,10 @@ def report_link_refused(job_name:str, path:str, cause:str, reported:'set | None'
 def device_left_out(st:os.stat_result, names:'VaultNames | None') -> 'str | None':
 	'''
 	[Q126] The cause of the NOT BACKED UP line of a monitored entry whose lstat is st where the batch's name rule names (VaultNames.devices) a
-	mount at the job vault's place that does not read a device node's number back once it loads the node again (DEVICE_NUMBERS_LOST: ntfs3
-	before Linux 7.1): a character or block device node whose number (st_rdev) is not 0:0, which a version would hold as 0:0 after the vault's
-	next mount, and restore so with no line, the line's own words; None for anything else, a node at 0:0 among it (an overlayfs whiteout is a
+	mount at the job vault's place of a type that may not read a device node's number back once it loads the node again (DEVICE_NUMBERS_LOST:
+	ntfs3, which reads it back from Linux 7.1 on, though the vault may be read under an older kernel): a character or block device node whose
+	number (st_rdev) is not 0:0, which a version would hold as 0:0 after the vault's next mount under such a kernel, and restore so with no
+	line, the line's own words, true on every kernel; None for anything else, a node at 0:0 among it (an overlayfs whiteout is a
 	real c 0:0, which reads back right), and with names None or its devices None (no table, or no such mount). On a pool the disk is named
 	after its type, as NAME_BACKSLASH's cause names it. The monitored side has no rule: a monitored ntfs3 tree's nodes read 0:0 once it is
 	mounted again, before any reader, and are backed up as they read (round 0.56.2, spec section 7, Q126 (a), chief's decision of 2026-12-20;
@@ -12495,9 +12502,9 @@ def device_left_out(st:os.stat_result, names:'VaultNames | None') -> 'str | None
 		>>> def node(kind, rdev):
 		...     return os.stat_result((kind | 0o640, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': rdev})
 		>>> device_left_out(node(stat.S_IFCHR, os.makedev(1, 3)), names)
-		"the vault's filesystem (ntfs3) does not read a device number back once it loads the node again"
+		"the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
 		>>> device_left_out(node(stat.S_IFBLK, os.makedev(7, 0)), SimpleNamespace(devices=('/mnt/disk2', 'ntfs3'), pooled=True))
-		"the vault's filesystem (ntfs3 on the pool's disk /mnt/disk2) does not read a device number back once it loads the node again"
+		"the vault's filesystem (ntfs3 on the pool's disk /mnt/disk2) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
 		>>> [device_left_out(node(kind, rdev), given) for kind, rdev, given in ((stat.S_IFCHR, 0, names), (stat.S_IFBLK, 0, names),
 		...     (stat.S_IFIFO, 0, names), (stat.S_IFREG, 0, names), (stat.S_IFCHR, os.makedev(1, 3), SimpleNamespace(devices=None, pooled=False)),
 		...     (stat.S_IFCHR, os.makedev(1, 3), None))]
@@ -12507,20 +12514,23 @@ def device_left_out(st:os.stat_result, names:'VaultNames | None') -> 'str | None
 		return None
 	point, fstype = names.devices
 	where = f"{fstype} on the pool's disk {point}" if names.pooled else fstype
-	return f"the vault's filesystem ({where}) does not read a device number back once it loads the node again"
+	return f"the vault's filesystem ({where}) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
 
 def report_device_left_out(job_name:str, path:str, cause:str, reported:'set | None') -> None:
 	'''
 	[Q126] The NOT BACKED UP line of path, a device node left out of the version (device_left_out()'s cause), once per batch through reported
 	(None: always), by the key ('refused device', path), never the plain path, in report_link_refused()'s form: a node left out is no file the
 	comparison could not read (unreadable_reported()), so it does not hold the matched time, as a left-out name does not. It has no row, so
-	each full comparison finds it again and logs its line once.
+	each full comparison finds it again and logs its line once. Its ending is NAME_BACKSLASH_END's first words, true whether or not the
+	version holds a copy at that path (an older one at 0:0, or a file or folder that was there, stays as it was: TreeWriter.record()).
 
 	Examples:
+		>>> from types import SimpleNamespace
 		>>> reported = set()
-		>>> cause = "the vault's filesystem (ntfs3) does not read a device number back once it loads the node again"
+		>>> cause = device_left_out(os.stat_result((stat.S_IFCHR | 0o640, 1, 1, 1, 0, 0, 0, 1, 1, 1), {'st_rdev': os.makedev(1, 3)}),
+		...     SimpleNamespace(devices=('/mnt/vault', 'ntfs3'), pooled=False))
 		>>> report_device_left_out('job', '/m/n', cause, reported)  # doctest: +ELLIPSIS
-		[ERROR] ... NOT BACKED UP: /m/n: the vault's filesystem (ntfs3) does not read a device number back once it loads the node again; left out of this version
+		[ERROR] ... NOT BACKED UP: /m/n: the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again; the vault keeps what it holds of it, and this version adds nothing of it
 		>>> report_device_left_out('job', '/m/n', cause, reported)
 		>>> reported, unreadable_reported(reported)
 		({('refused device', '/m/n')}, False)
@@ -12530,7 +12540,7 @@ def report_device_left_out(job_name:str, path:str, cause:str, reported:'set | No
 		if key in reported:
 			return
 		reported.add(key)
-	job_log(job_name, f'NOT BACKED UP: {path}: {cause}; left out of this version')
+	job_log(job_name, f'NOT BACKED UP: {path}: {cause}; the vault keeps what it holds of it, and this version adds nothing of it')
 
 def unreadable_reported(reported:set) -> bool:
 	'''
@@ -12944,9 +12954,10 @@ def entries_all_drop_out(backup_entries:dict, monitor_path:str, newest_path:str,
 	   rule's path judges; off a pool they pass its backslash step alone [Q98], every other rule judging them as any name;
 	2. every other entry (a create, a modify or an attrib, of a folder too) has its monitored path looked at, one lstat: a
 	   folder's attrib changes it (a folder's create or modify: below), as does a regular file that opens and reads, and an entry
-	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for a character or block device node the vault's
+	   of another kind (a FIFO, a socket, a device, which cp -a copies as itself), but for two: a character or block device node the vault's
 	   filesystem cannot keep (device_left_out(), vault_names' devices [Q126]: round 0.56.2, spec section 7), which drops out with its NOT
-	   BACKED UP line, as its copy is left out (cp_af_copy_path()), unless the parent below says it is a change, and but for the attrib of a regular file or of a
+	   BACKED UP line, as its copy is left out (cp_af_copy_path()), unless its parent folder is one newest_path does not hold as a real
+	   folder (below: the replay then copies that folder whole, a change); and the attrib of a regular file or of a
 	   folder that changes nothing (spec 9, p2e), which drops out with no line: its row is there and the entry is what the row
 	   says, as a full comparison compares them (its times, and a file's tail, included), its extended attributes are those of
 	   its place in newest_path, and that place still holds what the row says, one lstat of it (vault_copy_matches(): a file's
@@ -13745,13 +13756,15 @@ class VaultNames:
 	once every other rule of the part that holds the backslash let that name through (the step runs per part, in rel's order, as refused()
 	says), judged by the type with no write: off a pool after the class probes, so windows_names keeps its "(Invalid argument)".
 	devices (round 0.56.2, spec section 7) [Q126]: (mount point, type) of the first mount, of a type of DEVICE_NUMBERS_LOST (ntfs3), that does
-	not read a device node's number back once it loads the node again, over the places slashes reads, by one more unstoring_disk() call on the
-	same table; None where no such mount is there, and where slashes has no table or state to read. Where it is set, device_left_out() leaves
-	out a character or block device node whose number is not 0:0, at the one door of every copy of the monitored tree into a version
-	(cp_af_copy_path(), given this object: V0's walk, TreeWriter.copy()) and at the drop-out check (entries_all_drop_out()). job_name and
+	not read a device node's number back once it loads the node again under a kernel before Linux 7.1, over the places slashes reads, by one
+	more unstoring_disk() call on the same table; None where no such mount is there, and where slashes has no table or state to read. Where it
+	is set, device_left_out() leaves out a character or block device node whose number is not 0:0, at the one door of every copy of the
+	monitored tree into a version (cp_af_copy_path(), given this object: V0's walk, TreeWriter.copy()), at the drop-out check
+	(entries_all_drop_out()) and in the size estimate, which charges such a node nothing (get_unskipped_size_inodes()). job_name and
 	reported, the batch's job name and its set of what it logged (do_backup()'s), let that door log the line once a batch
-	(report_device_left_out()), as the doors that ask refused() log theirs; None where they are not given (the doctests' and the tests'
-	constructions, which give no table either, so no node is left out there).
+	(report_device_left_out()), as the doors that ask refused() log theirs; None where they are not given (the doctests' and the tests' own
+	constructions, none of which reaches a door that logs: the doctests below that give a table read slashes and devices alone, and a test's
+	gives no table, so devices is None, or asks the size estimate alone, which logs nothing).
 	'''
 	def __init__(self, job_vault:str, pooled:bool, guard:'PoolGuard | None' = None, *, mount_table:list = None, job_name:str = None,
 			reported:'set | None' = None):
@@ -16637,7 +16650,8 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 	counted, as the replay copies each name of a hard-linked file on its own. version_bytes is the length of the version
 	folder's path (the length rule is asked of monitor_path's entries): what the replay leaves out (vault_path_too_long()) is
 	left out too, nothing for an entry the rule leaves out, and a folder of them not descended into. So is what the name rule leaves
-	out (vault_names.refused(), spec 5; None: no name rule), asked first.
+	out (vault_names.refused(), spec 5; None: no name rule), asked first, and a device node the copy leaves out (device_left_out() with
+	vault_names, round 0.56.2 [Q126]), so a batch's estimate does not prune a version for inodes the copy never makes.
 	leaving(rel, st), when given (do_backup()'s, for a batch with names), says of a regular file, by its rel in monitor_path and
 	the lstat made here, whether the copy step will find its old copy (old_copy()), which it then links: such a file is charged
 	nothing, no bytes and no inode, the entry itself when it is a file as each file of a folder's walk, as a hard link adds only
@@ -16663,6 +16677,9 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 		return 0, 0
 	if leaving is not None and stat.S_ISREG(st.st_mode) and leaving(entry_rel, st):
 		return 0, 0
+	# [Q126] a device node the copy leaves out (cp_af_copy_path() asks device_left_out() of the same lstat) takes nothing
+	if device_left_out(st, vault_names) is not None:
+		return 0, 0
 	size, inodes = vault_charge(st, block), 1
 	if not path.endswith('/'):
 		return size, inodes
@@ -16681,6 +16698,9 @@ def get_unskipped_size_inodes(path:str, skip_list:'SkipList', block:int, monitor
 			continue
 		# its rel in monitor_path as skip forms it
 		if leaving is not None and stat.S_ISREG(st.st_mode) and leaving(base + rel, st):
+			continue
+		# [Q126] as for the entry itself
+		if device_left_out(st, vault_names) is not None:
 			continue
 		size += vault_charge(st, block)
 		inodes += 1
@@ -16720,7 +16740,7 @@ def get_backup_size_inode(backup_entries:dict,only_sync_attributes:bool,last_vau
 			attrib below a folder no row tracks ( an error state ) replays that folder's create ( copy_untracked_folder() ), whose
 			walk can link the file: it is then charged whole though linked, the estimate high by that file
 		vault_names (VaultNames): the batch's name rule ( spec 5 ), None for none: what it leaves out is charged nothing, a folder with
-			all under it, as what the length rule leaves out
+			all under it, as what the length rule leaves out, and so is a device node the copy leaves out ( device_left_out() [Q126] )
 
 	Returns:
 		tuple: The bytes and the inodes the batch adds to the vault

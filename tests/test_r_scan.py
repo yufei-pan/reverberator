@@ -4024,8 +4024,9 @@ def test_the_sweep_reads_no_committed_version_wrong_and_removes_no_version_folde
 	# committed version wrong or lose a version folder, the six residual ones and the T-C ones of shapes 1 to 3 among them): no refusal there
 	# ('DID NOT RAISE'); and, from Task 5 (spec Q105 (a)), on Task 4's commit the ten states its placement turned 'right' (shapes 2 and 3 over a
 	# database lost or emptied, and shape 4 over an emptied one): the six T-C (i) ones refused there, Q105's four residual ones read as 0.56
-	# reads them. pin: the other 44 states, outside those ten, as on Task 4's commit (from Task 1c 22 'right' and 6 fourth, below): 20 'right', 4 T-A, 2 T-B, 8 fourth, 8 T-C (ii) and (iv) (of the 14 above), and
-	# 2 residual (shapes 5 and 6, emptied, link removed); the 36 that are not T-C read alike on Task 1's commit and on Task 4's. Spec 1,
+	# reads them. pin: the other 44 states, outside those ten: 22 'right', 4 T-A, 2 T-B, 6 fourth, 8 T-C (ii) and (iv) (of the 14 above), and
+	# 2 residual (shapes 5 and 6, emptied, link removed), as SWEEP_OUTCOMES reads them from Task 1c on (below); on Task 4's commit 20 'right'
+	# and 8 fourth, the rest the same; the 36 that are not T-C read alike on Task 1's commit and on Task 4's. Spec 1,
 	# test 7, off a pool: each state (sweep_state()), the monitored tree changed after
 	# the cut, then get_vault_info() and do_backup() of a tree it returns: the outcome is SWEEP_OUTCOMES's. 'right': every version the shape
 	# committed, and no other, shows and reads as it did when committed (made['views'], taken right after each commit but in 'V0 with no list, the named V1 gone', whose V0 view follows V1's removal; reads_changed(), through
@@ -6097,29 +6098,10 @@ def test_on_a_pool_a_version_the_scan_would_remove_is_kept_with_a_private_folder
 	# a whole deleted tree). The scan's removal of the private folder fails (a shutil.rmtree stand-in raising EACCES for it, asserted reached),
 	# logged. On the pool the scan keeps the version and the folder and stops with the text of a skeleton it cannot remove; then, the removal
 	# working again, the next scan removes both, lists the versions before it and no tree, and the next backup makes that version, exact. Off a
-	# pool the first scan removes the version and keeps the folder, and the next scan removes the folder; the next backup is the same
+	# pool the first scan removes the version with its line ('Removing incomplete orphan version (no content file)') and keeps the folder, and
+	# the next scan removes the folder; the next backup is the same
 	vault = r_job.job_vault
-	if where == 'on_a_pool':
-		for branch in fake_pool.add(r_job.vault, ['a', 'b']):
-			os.makedirs(os.path.join(branch, r_job.job_name))
-		assert rv.PoolGuard([vault]).covers(vault)
-	else:
-		assert not rv.PoolGuard([vault]).covers(vault)
-	if version == 'a_first_backups_v0':
-		expected, number = cut_in_its_lists_write(r_job, first=True), 0
-		[private] = privates(r_job)
-	else:
-		expected, number = two_versions(r_job), 3
-		put_text(r_job.monitor, 'b/y.txt', 'changed in 2')
-		expected[2] = snapshot_tree(r_job.monitor)
-		run_backup(r_job)
-		os.mkdir(new_folder(r_job, 3))
-		private = f'{rv.WHOLE_LIST_FOLDER_PREFIX}3-abcdefgh'
-		os.mkdir(os.path.join(vault, private))
-		open(os.path.join(vault, private, rv.CHANGE_LIST_TEMP_NAME), 'w').close()
-	assert rv.whole_list_folder_number(private) == number and os.listdir(os.path.join(vault, private)) == [rv.CHANGE_LIST_TEMP_NAME]
-	folder, cut = os.path.join(vault, private), folder_of(r_job, number)
-	rv.VAULTS_WITH_VERSIONS.clear()
+	expected, number, private, folder, cut = a_version_with_a_private_folder_of_its_number(r_job, fake_pool, version, where == 'on_a_pool')
 	reached = []
 	real_rmtree = shutil.rmtree
 	def rmtree(path, *args, **kwargs):
@@ -6140,7 +6122,9 @@ def test_on_a_pool_a_version_the_scan_would_remove_is_kept_with_a_private_folder
 		else:
 			info = rv.get_vault_info(vault)
 			assert not os.path.lexists(cut) and info.tree is None and list(info.vault_info_dict) == list(range(number))
-	assert reached and f'Failed to remove unfinished change list {folder}: ' in capsys.readouterr().out
+	out = capsys.readouterr().out
+	assert reached and f'Failed to remove unfinished change list {folder}: ' in out
+	assert (f'Removing incomplete orphan version (no content file): {cut}' in out) == (where == 'off_a_pool'), out
 	assert os.listdir(folder) == [rv.CHANGE_LIST_TEMP_NAME]
 	info = rv.get_vault_info(vault)
 	assert f'Removing unfinished change list: {folder}' in capsys.readouterr().out and privates(r_job) == [] and not os.path.lexists(cut)
@@ -6149,6 +6133,103 @@ def test_on_a_pool_a_version_the_scan_would_remove_is_kept_with_a_private_folder
 	expected[number] = snapshot_tree(r_job.monitor)
 	run_backup(r_job)
 	assert check_vault(vault, expected, set()) == []
+
+
+def a_version_with_a_private_folder_of_its_number(r_job, fake_pool, version, pooled) -> tuple:
+	'''
+	The states of test_on_a_pool_a_version_the_scan_would_remove_is_kept_with_a_private_folder_of_its_number_it_cannot_remove(), on the stand-in
+	pool of two disks (pooled, asserted) or off one: (what each version holds, the version's number, its private folder's name and path, the
+	version's folder). version 'a_first_backups_v0': a first backup killed inside its list's write (cut_in_its_lists_write()), its private
+	folder numbered 0 holding the temporary name, the lone V0 a first backup's cut; 'a_skeleton': V0 to V2 (V2 changing b/y.txt), then an empty
+	V3 (a skeleton) and a private folder numbered 3 holding the temporary name, made by hand (a batch cut inside its list's write after it
+	recorded a whole deleted tree).
+	'''
+	vault = r_job.job_vault
+	if pooled:
+		for branch in fake_pool.add(r_job.vault, ['a', 'b']):
+			os.makedirs(os.path.join(branch, r_job.job_name))
+		assert rv.PoolGuard([vault]).covers(vault)
+	else:
+		assert not rv.PoolGuard([vault]).covers(vault)
+	if version == 'a_first_backups_v0':
+		expected, number = cut_in_its_lists_write(r_job, first=True), 0
+		[private] = privates(r_job)
+	else:
+		expected, number = two_versions(r_job), 3
+		put_text(r_job.monitor, 'b/y.txt', 'changed in 2')
+		expected[2] = snapshot_tree(r_job.monitor)
+		run_backup(r_job)
+		os.mkdir(new_folder(r_job, 3))
+		private = f'{rv.WHOLE_LIST_FOLDER_PREFIX}3-abcdefgh'
+		os.mkdir(os.path.join(vault, private))
+		open(os.path.join(vault, private, rv.CHANGE_LIST_TEMP_NAME), 'w').close()
+	assert rv.whole_list_folder_number(private) == number and os.listdir(os.path.join(vault, private)) == [rv.CHANGE_LIST_TEMP_NAME]
+	rv.VAULTS_WITH_VERSIONS.clear()
+	return expected, number, private, os.path.join(vault, private), folder_of(r_job, number)
+
+
+@pytest.mark.parametrize('version', ['a_first_backups_v0', 'a_skeleton'])
+def test_on_a_pool_a_disk_that_leaves_during_the_private_folders_removal_is_waited_for_not_kept_as_the_versions_stop(r_job, root_records,
+		fake_pool, monkeypatch, version):  # Task 14b's device part's leftovers, Q127
+	# FAILS: [each] on dcf997a the scan raises the kept version's stop ('reverberator.VaultScanError: cannot remove the incomplete version ...
+	# (the removal of its private folder ... failed, and the two go together) ...'), which the daemon keeps as its refusal of the vault and
+	# history and restore repeat, exit 1: that stop came with no check of the pool before it, where 49b973b checked it first and failed the
+	# attempt with the pool's wait (PoolNotReady, which names the disk and is no refusal of the vault). The states of the test above, on the
+	# stand-in pool (asserted, a_version_with_a_private_folder_of_its_number()); the scan's removal of the private folder takes the second disk
+	# out of the pool's list (fake_pool.leave()) and fails (a shutil.rmtree stand-in raising FileNotFoundError, as Python's rmtree does where the
+	# folder's disk is gone; asserted reached). The scan raises PoolNotReady (not permanent), the version and the private folder kept; the disk
+	# listed again, the next scan removes both, lists the versions before it and no tree
+	vault = r_job.job_vault
+	_, number, private, folder, cut = a_version_with_a_private_folder_of_its_number(r_job, fake_pool, version, True)
+	branches = fake_pool.pools[os.path.realpath(r_job.vault)][:]
+	reached = []
+	real_rmtree = shutil.rmtree
+	def rmtree(path, *args, **kwargs):
+		if os.fspath(path) == folder:
+			reached.append(path)
+			fake_pool.leave(r_job.vault, branches[1])
+			raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
+		return real_rmtree(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.shutil, 'rmtree', rmtree)
+		with pytest.raises(rv.PoolNotReady) as waited:
+			rv.get_vault_info(vault)
+	assert reached and not waited.value.permanent
+	assert os.path.isdir(cut) and os.listdir(folder) == [rv.CHANGE_LIST_TEMP_NAME]
+	fake_pool.come_back(r_job.vault, branches[1])
+	info = rv.get_vault_info(vault)
+	assert privates(r_job) == [] and not os.path.lexists(cut)
+	assert info.tree is None and list(info.vault_info_dict) == list(range(number)), (info.tree, list(info.vault_info_dict))
+
+
+def test_on_a_pool_a_kept_skeleton_still_gives_the_version_before_its_folder_times_back(r_job, root_records, fake_pool, monkeypatch):  # Task 14b's device part's leftovers, Q127
+	# FAILS: on dcf997a the version before's folder keeps the time a cut batch moved it to while the skeleton is kept ('assert <moved> ==
+	# <recorded>'): the keep skipped give_back_folder_times(), which every scan that removes a skeleton runs first, so while the stop holds a
+	# restore of that version gives the folder the cut batch's time. The a_skeleton state of
+	# test_on_a_pool_a_version_the_scan_would_remove_is_kept_with_a_private_folder_of_its_number_it_cannot_remove() on the stand-in pool
+	# (a_version_with_a_private_folder_of_its_number()), with V2's folder b given another mtime first, as a cut batch recording into it leaves
+	# one; the private folder's removal fails (EACCES, asserted reached): the scan stops with the kept version's text, V3 kept, and b has its
+	# recorded mtime back
+	vault = r_job.job_vault
+	_, _, _, folder, cut = a_version_with_a_private_folder_of_its_number(r_job, fake_pool, 'a_skeleton', True)
+	b = os.path.join(folder_of(r_job, 2), 'b')
+	recorded = os.lstat(b).st_mtime_ns
+	os.utime(b, ns=(os.lstat(b).st_atime_ns, recorded + 7 * 10 ** 9), follow_symlinks=False)
+	assert os.lstat(b).st_mtime_ns != recorded
+	reached = []
+	real_rmtree = shutil.rmtree
+	def rmtree(path, *args, **kwargs):
+		if os.fspath(path) == folder:
+			reached.append(path)
+			raise OSError(errno.EACCES, os.strerror(errno.EACCES), path)
+		return real_rmtree(path, *args, **kwargs)
+	with monkeypatch.context() as patched:
+		patched.setattr(rv.shutil, 'rmtree', rmtree)
+		with pytest.raises(rv.VaultScanError) as stopped:
+			rv.get_vault_info(vault)
+	assert reached and stopped.value.reason.startswith(f'cannot remove the incomplete version {cut} (the removal of its private folder '), stopped.value.reason
+	assert os.path.isdir(cut)
+	assert os.lstat(b).st_mtime_ns == recorded
 
 
 @pytest.mark.parametrize('which', ['a_first_backup', 'a_later_version', 'a_roll_forward'])

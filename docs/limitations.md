@@ -2299,10 +2299,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
     rolled forward, or removed where it is a skeleton or a lone V0. With that folder showing, a temporary name is removed as before: so
     where the disk out at the first look held the private folder and not the version's folder (the mirror state: the scan rolls the version
     forward and commits it, and once the disk is listed the private folder shows beside it), and where the scan's removal of such a folder
-    failed while its version's folder showed (logged, left, the tree rolled forward, the version committed; or, where that version is a
-    skeleton or a lone V0 the scan would remove, the version kept with the folder and the scan stopped, `cannot remove the incomplete version
-    <folder> (the removal of its private folder <name> failed, and the two go together) ...`, so the next attempt tries both again): no
-    refusal, the folder removed at the next scan (run in the container on the stand-in pool); so is a numbered folder whose number is at or below the newest listed version,
+    failed while its version's folder showed (logged, left, the tree rolled forward, the version committed): no hidden cut is refused, and
+    the folder is removed at the next scan (run in the container on the stand-in pool). Where that removal fails beside a skeleton or a lone
+    V0 of its number that the scan would remove, the version is kept with the folder and the scan stops, `cannot remove the incomplete
+    version <folder> (the removal of its private folder <name> failed, and the two go together) ...`, a refusal the daemon keeps and history
+    and restore repeat, exit 1, until a scan reads the vault, and the next attempt tries both again (run in the container on the stand-in
+    pool; a disk out of the pool's list by then is the pool's wait instead, as the scan checks the pool before it keeps or removes such a
+    version); a temporary name is removed as before too where a numbered folder's number is at or below the newest listed version,
     that version committed or since pruned (a removal that failed through a whole retention cycle: run in the container on the stand-in
     pool, V0 pruned). A private folder with no number in its name (a cut under 0.56.1, or under an
     earlier build of this round) holding a temporary name is removed by the scan as on 0.56.1, whether its version's folder shows or not, so
@@ -2401,8 +2404,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   Q117 (ii)'s clause, a list at its temporary name refused too: chief's decision, 2026-12-20 (Q127 (a)); undo words: "leave a cut inside
   the list's write on a disk out of the pool's list as a clause of the first-look entry, as 0.56.1". The key it is refused by (the
   number the private folder's name carries, refused by the scan only above the newest version listed where no folder of it shows, at the
-  layout check whatever the folder's name), and a skeleton or lone V0 kept with a private folder of its number that the scan could not
-  remove: the main session's rulings of 2026-12-20 (Task 1c and its leftovers), put to chief.
+  layout check whatever the folder's name): the main session's ruling of 2026-12-20 (Task 1c), put to chief. A skeleton or lone V0 kept
+  with a private folder of its number that the scan could not remove, the scan stopping: the main session's ruling of 2026-12-20 on Task
+  1c's leftovers was to keep it with no stop; the build stopped the scan instead, as with no stop the next backup makes a second folder of
+  that number beside the kept one, and the main session kept the stop (2026-12-20), put to chief with its price: a removal that keeps
+  failing stops every attempt there, where 0.56.1 went on.
 
 ### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
 
@@ -2885,17 +2891,22 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Kind:** known limitation.
 - **What the operator sees:** from round 0.56.2, on a vault the mount table types ntfs3, or a mergerfs pool with an ntfs3 disk at the job
   vault's place, a character or block device node whose number is not 0:0 is left out of every version with the line `NOT BACKED UP:
-  <path>: the vault's filesystem (ntfs3) does not read a device number back once it loads the node again; left out of this version` (on a
-  pool `(ntfs3 on the pool's disk <disk>)`), once per backup that meets it (it has no row, so each full comparison meets it again), and a
-  backup whose only changes are such nodes makes no version (README line 23; run in the container against a stand-in that answers a FIFO's
-  lstat as a node's, as mknod needs root there; the test VM's test V6 written and not run until round 0.56.2's gates). A node at 0:0 is kept:
+  <path>: the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it
+  loads the node again; the vault keeps what it holds of it, and this version adds nothing of it` (on a pool `(ntfs3 on the pool's disk
+  <disk>)`), on every kernel, once per backup that meets it (it has no row, so each full comparison meets it again), a backup whose only
+  changes are such nodes makes no version, and the size estimate charges such a node nothing (README line 23; run in the container against
+  a stand-in that answers a FIFO's lstat as a node's, as mknod needs root there; the test VM's test V6 written and not run until round
+  0.56.2's gates). A batch whose mount table cannot be read has no such rule, as it has none of the name rules that read the table, and
+  copies such a node (reasoned from the code, not run). A node at 0:0 is kept:
   an overlayfs whiteout is a real `c 0:0`, which reads back right. A node a version already holds (backed up by 0.56.1 or before, or while
   the vault's disk was of another type) stays as it is and reads 0:0 once the vault is mounted again, so a restore of it makes `c 0:0` or
   `b 0:0`, exit 0, with no line (V-LX2 (c), the test VM on Linux 7.0.14, 2026-12-19, on 0.56.1's code); a change of it is left out with
   the line. On the monitored side, a tree on ntfs3 reads its nodes 0:0 once that tree is mounted again, and they are backed up as they
   read, to any vault, with no line (reasoned from V-LX2 (a), not run; V6 written for it): the source's driver lost the number before any
   reader. A node can be made again by hand after a restore (`mknod`); a vault on ext4, XFS or f2fs, or on ntfs-3g with `permissions`
-  (V-LX2 (b)), keeps device numbers.
+  (V-LX2 (b)), keeps device numbers. On ntfs-3g without `permissions` (its default, which keeps no mode or owner: "On ntfs-3g mounted
+  without permissions, a mode or an owner is not kept") device nodes were not measured, and this rule does not cover it (fuseblk is no type
+  of the rule).
 - **Why:** ntfs3 writes a node's number into its `$LXDEV` attribute and, before Linux 7.1, cannot read it back once it loads the inode
   again: its lookup of `$LXDEV` asks with a length one byte too long (`sizeof("$$LXDEV") - 1`, in v7.0.14's `fs/ntfs3/xattr.c`), which
   bb82fe0872de ("fs/ntfs3: fix $LXDEV xattr lookup", first in Linux 7.1, not in 7.0.y) fixes. A version holding such a node would read as
@@ -2904,8 +2915,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   A monitored tree's nodes read 0:0 at the source, before any reader, so leaving them out would lose the node too.
 - **Revisit when:** the kernels that read such a vault carry that fix (Linux 7.1 and later, or a backport).
 - **Approved:** chief's decision, 2026-12-20 (Q126 (a)), for the vault side, a node at 0:0 kept (chief's note: an overlayfs whiteout is a
-  real `c 0:0`, which reads back right); the monitored half (no rule, a monitored ntfs3 tree's nodes backed up as they read), the main
-  session's pick for the half chief's decision left, put to chief. Undo words: "leave device nodes on an ntfs3 vault as they are, with one
+  real `c 0:0`, which reads back right); the monitored half (no rule, a monitored ntfs3 tree's nodes backed up as they read): chief's
+  decision left it to the main session, left out only where its own filesystem is ntfs3 by the mount table "or that half is dropped and
+  the entry says so" (chief, 2026-12-20), and the main session's pick (2026-12-20) dropped it, as this entry says, put to chief. Undo words: "leave device nodes on an ntfs3 vault as they are, with one
   README line that ntfs3 loses device numbers on a remount".
 
 ### The pool check judges each disk by the mount at its root
