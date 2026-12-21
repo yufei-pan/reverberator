@@ -26,6 +26,14 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 ## Closed
 
+- Q132, roll out 0.56.2 (P1; branch `r0562`, built and gated): (a). The user's answer, Mon 2026-12-21 about 13:58 PST (through chief,
+  a dialog pick), "Roll out now (Recommended)", the option's text as they saw it: "reverberator merges the round into main, backs up
+  the rule file, restarts the live service by its runbook and checks its health; then it pushes after the leak check, on chief's OK."
+  The question named the gates green again in the test VM on the final fix head, by the main session's report (not rerun by chief),
+  the way back to 0.56.1 in all six states, and for the live jobs: a backup cut while its change list is placed is finished, never
+  undone; a prune cut after its rename is finished by the next scan; history and restore warn of a waiting list and repeat the
+  daemon's last refusal. Carried out 2026-12-21 14:03 PST (P1's row; the record `docs/progress/r0562.md`). The question's full text
+  is in docs/progress.md at c5d1a4c.
 - Q112 (Q109 (a)'s upstream report: ntfs-3g's `ntfs2timespec()` reads a time before 1970 that is not a whole second back truncated
   toward zero): the user's answer, 2026-12-20 (about 17:09 PST, typed to chief after chief showed them the whole text with its fixed
   hunk header): "yes post it". Chief posted it at 17:10 PST from the draft (`.worktrees/r0561/.superpowers/q109/ntfs3g-report-draft.md`,
@@ -627,6 +635,14 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 - Q3 and Q4 became rows P17 and P18 (2026-11-14): work for round 0.55.6, not questions for the user.
 
 Releases, newest first (the spec and plan of each are in `docs/superpowers/`):
+- 0.56.2, 2026-12-21 (the gates on e878ff9's code, run twice; main c5d1a4c at the roll-out, docs only after e878ff9): the round after
+  0.56.1, from its spec's sections and the entries 0.56.1 deferred: a commit cut while its change list is placed finished, never
+  undone, whatever the database names (Q113 (a), Q114 (a)); a prune cut after its rename finished by the next scan; history and
+  restore warning of a whole list that waits and of such a prune, and repeating the daemon's last refusal of the vault; a writing lock
+  per job; on a pool, a vault started over by hand losing `current_version` on each disk, `restore --in-place` asking the target's
+  pool before its move aside, a folder branch counted as its disk by mergerfs's marker, and a folder taken into the version before
+  renamed inside staging first; on ntfs3, the driver's own attributes left out and a restored link read back; its record
+  `docs/progress/r0562.md`.
 - 0.56.1, 2026-12-17 (the gates on 9a8071e's code; main fd08c61 at the roll-out, reverberator.py changed after 9a8071e in docstrings
   and comments only): the round after 0.56, from its spec's sections and the entries 0.56 deferred: a commit cut part way finished by
   its change list's exact name, the list written under a temporary name, `current_version` read on each listed disk of a pool, history

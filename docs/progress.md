@@ -55,91 +55,16 @@ limits are kept outside this public repo, in the agent's private notes beside it
 ## Open parts
 
 **P1. The deferred entries of `docs/limitations.md`.** Source: the entries whose kind is deferred, taken round by round by their
-"Revisit when". Behind it: a deferral is planned work; the user's pick 2026-11-14, "Fixes round (Recommended)". State: 0.56.1 live
-(2026-12-17, main fd08c61, pushed a9722f6). Round 0.56.2 (the round after 0.56.1, version 0.56.2 proposed) BUILDING since 2026-12-17
-by subagent-driven development on branch `r0562` (worktree `.worktrees/r0562`, from main e4b2801): spec
-`specs/2026-12-17-r0562-design.md`, plan `plans/2026-12-17-r0562.md` (Tasks 1 to 20, with 1b and 3b), its ledger the git-ignored
-`.superpowers/sdd/2026-12-17-r0562/progress.md` there, its record `docs/progress/r0562.md`; the user's answers Q113 (a) and Q114 (a),
-"Finish, never undo (Recommended)" (2026-12-17), and chief's decisions on Q115, Q117 to Q121 and Q123 (Q122 Not an issue), and on Q124 to Q130 (2026-12-20; Q129 (1) in place of Q115 (a); all Closed) behind it. Where it stands
-(2026-12-21, 04:25 PST): Task 1 done (a42c252..6bb2975). Task 1b done (6d1728f..488726f): fixed twice, then, its findings every round in
-what the refusal tells the person to do, a design check (the agent rules' step back, `.superpowers/design-checks/t1b-wayout-report.md`)
-redesigned that part, built in round 3 and re-reviewed (the design holds). Task 14b (spec §7, without its Q126 device part) built out of
-the plan's order while Task 1b waited, reviewed and fixed (267bcdc, 6f77c51; DONE; its device part, on chief's Q126 (a) for the vault side, DONE in 722d4af with Task 1c's leftovers in ff50b4c, review approved, its minor findings into Task 19c's first commit). Task 3 (the companion) built (cc502e9, 89c2371), reviewed
-(approved); one combined fix round of Tasks 3 and 14b (6648628, 6d8f7ef), re-reviewed: approved; Task 3 DONE. Task 4 (spec §2: history and restore warn of a whole list that waits; the refusals name the private folders to keep, and move them
-first) DONE (4e40d92, 0c5003c, 8f27ada, d541b84; one fix round). Task 5 (spec §3: on a pool a vault started over by hand loses
-current_version on each listed disk, after every refusal of the scan) DONE (23525d9 with Task 4's leftovers, 13c37c0, b9393ff, a3b472e;
-one fix round, re-review approved). Task 6 (spec §4, the daemon's part: a prune cut after its rename finished by the next scan, or carried to a backup)
-DONE (bbb48ff with Task 5's leftovers, d567ab8; review approved; its way back to 0.56.1 run in the container: 0.56.1 reads what it
-leaves). Task 7 (spec §4's fifth rule: history and restore warn of such a cut) DONE (585bce5 with Task 6's leftovers, a line before each
-finish and the moved part removed by a backup's finish; 608c052; review approved). Task 8 (spec §11: a batch holds a writing lock while
-it works on the vault, which history and restore look at in place of the backup lock) DONE (020e336 with Task 7's leftovers, 92b71b7;
-review approved; 0.56.1 run in the container beside the new lock file: it never opens it). Task 9 (spec §13, §14: a commit removes its
-private folder alone; `orphan_is_cut()` loses a parameter; the pool-cut sweep loses a pass path) DONE (3edd201, d9da0a7). Task 10 (spec
-§16: the pool wait's reason names links, times and extended attributes) DONE (2d88e9e, 2db3a80). Task 11 (spec §15: the deferred tests
-and the crash harness's items) DONE (582a52e, f326820; its item 12 a deferred entry, c1708c9); its VM tests run in Task 19. Each review
-approved with no fix round; each task's leftovers went into the next task's first commit. Task 12 (spec §17's minor items, §18's VM
-case, §8's and §9's deferred texts, and the first-look entry's clauses for Q117) DONE (1d7a2ac with Task 11's leftovers, 05ff46b, 20c61b5;
-one fix round, f4d2533: Q117 (i)'s clause for a removed file, a VM test's own check; re-review approved). Task 13 (spec §5: restore --in-place onto a pool whose move aside a disk
-would split) DONE (e3c4336 with Task 12's leftovers, cbc816e; three fix rounds, 9e8215c, 4676cfa, 907c45d, and a design check after the
-first, which redesigned it: the restore asks the target's pool before moving a folder aside, as the job vault's wait asks, and refuses
-there with the wait's own reason, in place of a line printed after the split; the last re-review approved, and its step back stopped the
-part there). Task 14 (spec §6, chief's decision Q123 (a): a restore reads back a link whose text holds a backslash and fails that entry
-where the target reads it back slashed) DONE (d97dc5e with Task 13's leftovers, 2086fe7; one fix round, 83377fa; re-review approved but
-wording, which goes into Task 15's first commit); its real-ntfs3 VM test runs in Task 19. Task 15 (spec §9, chief's decision Q118 (a):
-a pool's folder branch counts as its disk while it carries mergerfs's branch marker, read at every look) code DONE (cf0d75a with Task
-14's leftovers, 6c49e2c; one fix round, 64d30dc; re-review approved); its VM tests V-A4 to V-A8 ran in the test VM (fail at the wait on
-0.56.1, pass on the branch, each 20 of 20 after the fix), with V-A2's batch half (neither marker form makes a version or an error line;
-the file is backed up as a file of the tree, the attribute never reaches a version) and V-A9 (i) (a marked folder left on another disk
-at an out disk's place is taken for the disk, and what the pool writes there is hidden once the disk is back), the record
-`.superpowers/sdd/2026-12-17-r0562/t15-vm-report.md` and `t15f-vm-report.md` in the worktree; its docs commit (README line 77, the deps
-entry, Q119's and Q120's entries, the lessons) goes into Task 19c with Q125 (a)'s sentence. Task 16 (spec §10, Q121 (a): on a pool a folder taken into the version
-before is first renamed onto its own name inside staging, prototype R, V-B2 held; route B its clause in the held-name entry and README
-line 64, from V-B5) DONE (8447d8b with Task 15's leftovers, beb75ee, 2699246; one fix round, b0ca9ab; re-review approved); its VM tests
-ran in the test VM (the rewritten pool-writer pin and V-B6 fail on 0.56.1 and pass on the branch, the record cases and V-B5's pins pass,
-every one 20 of 20 on the branch; a part of a refused folder holding only a file stays on its disk, as one holding a folder, and for a
-name every disk takes every part moves wherever the wrapper landed, mergerfs making the wrapper on the other disk), the record
-`.superpowers/sdd/2026-12-17-r0562/t16-vm-report.md` and `t16f-vm-report.md` in the worktree; the deferred entry "A cut can leave the
-version before without a held name's folder until the name can be written" removed once V-B6 ran (moved here from Task 19's gates).
-Task 17 (spec §8, Q122 Not an issue: the deferred entry "A link the vault copies inside a pool onto an ntfs3 disk reads back slashed in an older version" closed, its pointers in "A symlink the vault can't hold is left out" and README line 76 removed) DONE (bb22620 with Task 16's leftovers, e3924ba; review approved, no fix round; its review found Q128). Task 18 (spec §12: history and restore during the daemon's refusals) first built on Q115 (a) (175bd39 with Task 17's leftovers, c94a676: the commands' own T-B and T-C rules), its review two behaviour findings in this part (a regression, the version key's number overwritten so history goes silent beside a cut commit, run; T-B's line after a hand-over cut, where the daemon never refuses, run), so, by chief's note on Q115, a design check before any fix round (`.superpowers/design-checks/t18-report.md`): it recommended the commands repeat the refusal the daemon recorded, which chief decided (Q129 (1), 2026-12-20); c94a676 reverted (345fe8f, 175bd39 kept), and Task 18 DONE on that design (351a5fe with Task 19's leftovers, bda21b4: the daemon keeps its vault scan's last refusal in the job's status record until a scan reads the vault, and history and restore repeat it with its time and how to have the daemon look again; review approved, no fix round, its minor findings into Task 1c's first commit). Task 19 (the VM gates) split: session A (items 3 to 8, run on c94a676's code and 905d96e's tests) DONE in the test VM (`t19a1-vm-report.md`, `t19a2-vm-report.md`): every test failing on its base as its comment says, or a pin passing, and passing on the branch, 20 of 20 for those new to the VM; two tests of the restore onto ntfs3 never reached their claim (the target's mount root 0777, which a restore refuses), fixed (905d96e) and run; a non-root user reads the pool's settings, so no refusal (Not an issue, run); a vault on CIFS, Q130 (a); V6's ntfs3 cases after Task 14b's device part; session B (items 1 and 2, with the VM tests of Tasks 1c, 5 and 14b's device part) DONE in the test VM on the code after Task 19c (`t19b1-vm-report.md`, `t19b2-vm-report.md`): every test failing on 0.56.1 as its comment says, or a pin passing, and passing on the branch, 20 of 20 for those new to the VM; the pool-cut sweep 0 wrong on both; V-S1-b's V4 exact in all 8 runs (Task 3b's gate held). Task 19 DONE. Task 2 (the first VM session, both parts) and Task 3b (V-S1-b and Q114's pin
-on a real pool: the gate held, V4 exact in every run) run in the test VM (the record). For chief to see, the main session's calls: Task
-14b's reorder; R-W1 (the layout check's Q79 (a) text names a private folder's list) and that text's clause order (the file that is no
-database first); R7-4 (every attribute name a filesystem takes copied; a driver's names left out only where compared, recorded or
-removed); the approved Q96 entry's two ntfs3 clauses removed and its touch clause; Q117 (i)'s condition read as held (V-S1-b showed the
-mix the clause names, under one condition of the pool's order, nothing beyond it); Q114's clause says "with no line" where the run shows
-the placement's WARNING (which does not say the tree was half-reverted); and from Tasks 4 to 11: approved docs/limitations.md entries
-edited (their wording made true of the code, a few line numbers); printed texts, log lines and a status text changed (each with its lessons
-entry); restore refusals of a version or time that does not hold the path now wait for a running backup, to warn of a cut first; a new
-lock file per job; and from Task 12: the first-look entry's Q117 clauses as written ((i) from V-S1-b: a file changed again reads as a mix
-only where the disk that was out comes before the disk holding the second backup's copy in the pool's order, a file removed whatever the
-order, reasoned; (iv) read as the clause alone, no sentence added to the sixth text's way out, as chief's undo words for (iv) name that
-change), Q114's clause corrected to the placement's WARNING the run printed, spec §17's three items for chief (the first-look entry's
-Approved line, the held-name entry's records, the held-moved entry's Approved as `chief's decision, 2026-12-15 (Q86 (2))`), and four
-printed texts (rule (3)'s pool cause only on a pool, T-A's ending, T-C (iii)'s cause with the hand-over named only off a pool, the sample
-rule file's comment); and from Task 13: spec §5 built as its design check redesigned it (the restore asks the pool before the move and
-refuses where the job vault's wait would wait for that path, with the wait's reason; a disk mounted at the target's own place refused too;
-it goes on off a pool, over a mount table that cannot be read, where mergerfs gives no modes, and for a regular file), so a folder
-wholly on one disk is refused under a one-disk action policy where 0.56.1 restored it, and whether a non-root user can read a pool's
-control file is to be run in Task 19 before that user's refusal is worded; every printed step of the vault scan and the layout check
-ends "and the next attempt goes on, or names what is next"; T-C (iii) names what the folder holds and no cause; three quotations of those
-texts inside approved docs/limitations.md entries made to match; and from Task 14: Commit A asks the restore's look the mount at the
-target's own place first, the target's own fstab rule, and anything but a regular file (a symlink by its folder, so a read-only disk
-holding the folder but not the link, or a link on one disk under a one-disk action policy, is refused where its move would be whole: a
-deferred entry, its fix a no-follow look in the pool check, not a known limitation); the restore does not ask the daemon's record of a
-pool's disks (a deferred entry); the refusal's frame "The problem, as the job vault's wait words it: ... once that is put right, run the
-restore again", "<place> is a mount point", the scan's shared look error and the prune's two texts given the one ending, the restore's two
-new FAILED lines, the approved symlink entry's restore clause and its Approved field gaining chief's decision of 2026-12-17 (Q123 (a)), one
-quotation in an approved entry made to match; and from Task 15: on a pool of marked folders a disk its mount makes read-only is named
-by its folder and its remount by the disk's mount point (a printed way out 0.56.1 never gave for a folder), a whole-job restore's new
-line "a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own" (shown in
-practice only with `--accept`, as a disk not read already holds a folder restore), the oracle of the tests judging marked folders on its
-own reading, and README to name both marker forms (V-A2's batch half); and from Task 16: on a pool a new attempt failure line, "a disk of
-the pool refused the name of <entry> when its folder was renamed onto it in staging (or is read-only): the version before is as it was;
-..." (named beside the look line where README and the keep-paths entry list a split rename's lines), route B's way out written as V-B5
-ran it (the NTFS option off for one start; a disk that takes the name listed first is no way out alone where the refusing disk holds the
-cut batch's tree) with the listed-first way out for the other shapes reasoned, not run, V-B6's way out the NTFS option off where design
-check B wrote "that disk first", the deferred entry's removal moved ahead of Task 19, and no shared LESSONS.md line (its lines 56, 73 and
-126 carry it); and from chief's decisions of 2026-12-20: Q126's monitored-side half dropped (chief left it to the main session: a monitored ntfs3 tree's nodes are backed up as they read, 0:0 after a remount), and on an ntfs3 vault a node whose own number is 0:0 kept (it reads back right; chief's note), the rule kept on kernels that carry ntfs3's fix (a vault may be read under a kernel without it); and from Task 18's rebuild: the status record's key `vault_refusal`, the line's words (the daemon's text, the time of its last refused scan, then a restart, its next attempt's time or its start), `status` unchanged, and the first build's lessons entry gone with its revert, a new one written; and from Task 1c (undone with Q127 by chief's decision Q131 (b), 2026-12-21, in the final review's fix wave; the record of what was built first): R-T1c-1, Q127's key made the version number the write then put in its private folder's name (`.reverberator-change-list-w-<n>-<random>`, a stored name: a lessons entry), a temporary name refused only where its number is above the newest listed version and no folder of it shows, as the first key (the number after the newest listed) refused a healthy vault where the disk out held the private folder and not the version (run in the container) or after a failed removal, which the question put to chief had not named; a folder written before the change (no number) removed as on 0.56.1, so a cut made under 0.56.1 before the upgrade keeps 0.56.1's outcome; and from Task 14b's device part (also undone by Q131 (b)): R-T14bd-1, on a pool a skeleton or a first backup's lone V0 whose private folder the scan cannot remove is kept and the attempt fails with `cannot remove the incomplete version ...`, so the next attempt tries both again (kept with no stop, the next backup would make a second folder of that number), its price that a removal that keeps failing stops every attempt where 0.56.1 went on; and the device rule held on every kernel, its line made true of a kernel from Linux 7.1 on, which reads the number back (bb82fe0872de). Q124 to Q130 decided by chief (2026-12-20; the Closed list in `docs/progress-closed.md`), each built in the task named there. Task 1c (Q124 (b): off a pool a lone V0's whole list placed; Q127 (a): on a pool a cut inside the list's write whose folder a disk out hides refused, undone by Q131 (b) on 2026-12-21) DONE (32a8cde and 350a0c7 with Task 18's leftovers, d37c927; one fix round, d80001c, f8f4b1a, 35e0202; re-review: every finding addressed, its minor findings into the next task's first commit). Task 19c (Task 15's docs commit with Q125 (a), Q128 (a)'s and Q130 (a)'s docs, Q112's issue in the ntfs-3g entry, with Task 14b's device part's leftovers first) DONE (e297563, 54ec6fc, 64fb1b8, 9db7db4, c4644b0; one fix round, 656d59c, ce795e6: on a pool a disk that leaves during the scan is the pool's wait, not a vault refusal; re-review approved). Task 20: the version 0.56.2 (e03d039 with Task 19c's leftovers, c75a135), its gates run in the test VM on c75a135 (`.superpowers/sdd/2026-12-17-r0562/gate-report.md`): the run back to 0.56.1 read and continued the vault in all six states (the plan's three, and this round's numbered private folder and status record key), the full pool-cut sweep 0 wrong in every shape, the crash and power-loss runs, the NTFS and real-pool tests all passing; one root-only test pinned 0.56.1's removal of a whole list, which the user's answer of 2026-12-17 replaced by its placement, and is to be turned round in the final review's fix wave and run again; one watch test failed now and then as in round 0.56.1's gates, unchanged this round. The final review (Opus, Haiku slices, Neon; Astra at its plan's limit) found the round ready with fixes, not mergeable as it stands: that test (fix it to the state an uncommitted attempt leaves, a list at its temporary name), and Q131, reworded on its finding that Q131's second call puts back, on a pool, a stop the user's answer of 2026-12-17 removed; five minor findings. The Haiku slices' findings triaged (most wording; a few weak pins; two behaviour fixes). Q131 decided by chief on 2026-12-21: (b), Q127's undo words, so the fix wave reverts Q127's code, tests and docs and writes the cut inside the list's write on a pool as a clause of the approved first-look entry. The fix wave (418d2be to 30edbe7): Q127's code, tests and docs reverted (the private folder named as 0.56.1 names it, the kept skeleton removed as on 0.56.1), and the cut inside the list's write on a pool written as a clause of the approved first-look entry; on a pool a whole list whose folder does not show refused only above the newest listed version (one at or below it, a committed or since-pruned version's, removed as on 0.56.1); the sixth text names the named version's private folders of either prefix; the stale test turned to the temporary name; weak pins, test comments, printed texts and docs made true, with lessons entries and one deferred entry (a restore into a new folder on a pool of one-disk action policies). Its scoped re-review found no behaviour finding; its wording residuals fixed (e143a39, e878ff9). The container suite shows the base's failures and no new one. Task 20's gates run again in the test VM on e878ff9 (2026-12-21, as the revert changed scan and batch code their first run ran before it; `.superpowers/sdd/2026-12-17-r0562/gate2-report.md`): every run green. The run back to 0.56.1 read and continued the vault in all six states (a clean run, a list placed under a database naming the version before, a staged prune name, the writing lock file, the private folder of a cut inside the list's write, named as 0.56.1 names it, and the status record's refusal key), `check_vault` silent after each; the whole suite as root 13,300 passed (90 skipped, as in the first run), the turned test among them; XFS, the full pool-cut sweep (0 wrong in every shape), the crash and power-loss runs on f2fs, ext4 and XFS, the real-pool, pool-writer, pool-pause and NTFS tests all passing; the watch test that fails now and then did not. No code changed after e878ff9. BUILT AND GATED. Next: the push request to chief, and on Q132 (the roll-out, for the user) the merge and the restart. The row's history
-(rounds 0.55.6 to 0.56.1, and this round to 2026-12-19), word for word: `docs/progress/p1.md`; each round's record beside it.
+"Revisit when". Behind it: a deferral is planned work; the user's pick 2026-11-14, "Fixes round (Recommended)". State: 0.56.2 live
+(2026-12-21, main c5d1a4c at the roll-out), on Q132 (a), the user's answer of 2026-12-21 (Closed). Round 0.56.2 (the round after
+0.56.1) was built by subagent-driven development on branch `r0562` from its spec `specs/2026-12-17-r0562-design.md` and plan
+`plans/2026-12-17-r0562.md`, on the user's answers Q113 (a) and Q114 (a), "Finish, never undo (Recommended)" (2026-12-17), and chief's
+decisions on Q115, Q117 to Q121 and Q123 to Q131 (Closed): every task done, the final review's one fix wave and its residual pass, the release gates green
+twice in the test VM (the second on the fix head e878ff9), the way back to 0.56.1 run in all six states; its record
+`docs/progress/r0562.md`. What it leaves for the round after: the six deferred entries whose "Revisit when" names the round after
+0.56.2, and the record's "For the round after" (the watch test that fails now and then). Next: the round after 0.56.2, its spec from
+those, when chief's order of work reaches it. The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
+round's record beside it.
 
 **P3. The no-copy move into a new folder.** Source: `specs/2026-11-23-no-copy-move-design.md` and `plans/2026-11-23-no-copy-move.md`;
 the known limitation "A folder or file moved into a new folder is copied whole". Behind it: the user's pick 2026-11-12, "Fixes +
@@ -157,10 +82,14 @@ Next: the closing reading, after the busiest job's next large batch: that disk's
 (no tail expected); the row closes with it. The readings and their reasoning, word for word: `docs/progress/p7.md`.
 
 **P8. Memory at uptime, against 0.55.4's baseline.** Source: `plans/2026-11-13-r0555.md`, Task 15 and the rollout. Behind it: the
-user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13). State: a reading after each release (the latest, 0.56.1's two minutes
-after its start on 2026-12-17: resident 114 MB, none in swap, peak 178.5 MB, not idle); housekeepd takes the reading (case 572, the
+user's pick "Trim, shrink, 2 arenas (Recommended)" (2026-11-13). State: a reading after each release (the latest, 0.56.2's about two minutes
+after its start on 2026-12-21: resident 114.7 MB, 104.4 MB of it anonymous, none in swap, peak 185.2 MB, not idle); housekeepd takes the reading (case 572, the
 user's pick "Leave housekeepd a note (Recommended)"). Next: an idle reading at two days' uptime against 0.55.4's 163 MB anonymous and
-150 MB peak; if the anonymous total stays far above README line 118's "near 35 MB", find what holds the memory and correct the line.
+150 MB peak, and one at four days; if the anonymous total stays far above README line 118's "near 35 MB", or grows, find what holds the
+memory and correct the line or bring it down (housekeepd notes for 2026-12-23 and 12-25, cases 1560 and 1561). A lead to run down with them (2026-12-21):
+systemd's line at 0.56.1's stop, after four days, gave the service's swap peak as 569.7 MB, the highest at any stop since 2026-11-26
+(none to 330.3 MB before it); swap holds only anonymous or shared memory, so the service's processes held at least that much at some point, the
+daemon or the children it runs (not told apart). Its memory peak (13.5 GB) counts the page cache and says nothing here.
 The readings, word for word: `docs/progress/p8.md`.
 
 **P24. The f2fs report: a checkpoint inside `symlink(2)` keeps a link with no target.** Source: Q7 (Closed), the report drafted
@@ -181,20 +110,7 @@ session sends it).
 
 The answered and decided questions, by round and one by one: `docs/progress-closed.md`.
 
-- **Q132** (round 0.56.2, for the user): roll out 0.56.2. The round is built and gated: the release gates ran again in the test VM on
-  the final review's fix head (e878ff9, 2026-12-21), every run green (P1's row; their first run, on c75a135, had passed but for one
-  stale test, since turned round). (a) Roll out now (recommended): merge
-  `r0562` into main, back up the rule file, restart the live service by its runbook and check its health, then push after the leak
-  check on chief's OK; the libraries as they are (the round changes only the version in `pyproject.toml`; the gates run with multiCMD
-  1.83). What changes for the live jobs (none of them is on a pool or on NTFS, so the pool, ntfs3 and restore-onto-a-pool parts are
-  not met): a backup cut while its change list is placed is finished, never undone, whatever the database names (the user's answer of
-  2026-12-17, Q113 (a) and Q114 (a)), so 0.56.1's gate, stop, flush and two refusals there are gone; a prune cut after its rename is
-  finished by the next scan; history and restore warn of a whole list that waits and of such a prune, and repeat the daemon's last
-  refusal of the vault with its time; each batch holds a new lock file of its job while it works on the vault (one open and flock a
-  batch), which history and restore look at in place of the backup lock; a commit removes its own private folder alone. The way back to
-  0.56.1 was run again on e878ff9: 0.56.1 read and continued the vault 0.56.2 left in all six states tried. (b) Wait. Waits on
-  it: the merge and the restart; nothing else.
-- Q131 was decided by chief on 2026-12-21 (b) (Closed: `docs/progress-closed.md`).
+- None open. Q132 was answered by the user on 2026-12-21, "Roll out now (Recommended)" (Closed: `docs/progress-closed.md`).
 
 ## Candidates, never agreed
 
