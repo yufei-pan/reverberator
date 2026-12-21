@@ -252,11 +252,10 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 			os._exit(0)
 	# the child's group made here too, so the deadline's killpg below finds it whenever the child's own setpgid() comes (a child stalled before
 	# it would leave no group of its number, the killpg raising ProcessLookupError with the child running on: round 0.56.2 spec section 15 item
-	# 10). ESRCH: the child is gone already, and its end is read below. EACCES (a child that ran execve) cannot arise: the child never execs
-	try:
-		os.setpgid(pid, pid)
-	except ProcessLookupError:
-		pass
+	# 10). No error is expected: the child is reaped only below, and a child that has exited and is not reaped is still found by its pid
+	# (run in the container: setpgid() on one gives no error; ESRCH needs a reaped child); EACCES (a child that ran execve) cannot arise: the
+	# child never execs
+	os.setpgid(pid, pid)
 	os.close(writer)
 	named = f'the crash child {pid} ({kind}, {getattr(work, "__qualname__", work)})'
 	# ended: the pipe's end came (the child and every process that held its write end are gone) within the deadline
@@ -291,7 +290,10 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	else:
 		os.killpg(pid, signal.SIGKILL)
 		# no byte by the deadline, or the answer in and the pipe's end not: its write end is still held by the child or by a process it forked
-		verdict = f'gave no answer within {deadline} s' if not written else f'answered, but it or a process it forked still held its pipe open {deadline} s after its fork'
+		# (a child that wrote only KILL_POINT_BYTE reached a kill point and never answered: kill_own_group() writes it before its killpg)
+		held = f'it or a process it forked still held its pipe open {deadline} s after its fork'
+		verdict = (f'gave no answer within {deadline} s' if not written else f'reached a kill point, but {held}' if written == KILL_POINT_BYTE
+			else f'answered, but {held}')
 		ending = f'was killed ({verdict})'
 	# waited for on the child's pidfd, which poll() answers at its exit, and only then reaped: a bare waitpid() blocks for good on a child the kill does
 	# not end (see the docstring), and the call would stall silently

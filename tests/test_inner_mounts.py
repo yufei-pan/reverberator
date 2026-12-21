@@ -2175,10 +2175,12 @@ def test_a_relists_walk_that_could_not_start_logs_and_holds_the_folder_unless_it
 		shutil.rmtree(inner)
 		assert rv.quiet_look(inner, listings={}) == 'gone'
 	elif case in ('the race, EIO', 'the race, EACCES'):
-		# the look a take makes answers 'failing' (EIO) or 'refused' (EACCES) while the error lasts, without asking the parent. That a take passes
-		# such a top and keeps it unwatched, and walks it at the take its look reads a folder, is the real watcher's test below
+		# the look a take makes answers 'failing' (EIO) or 'refused' (EACCES) while the error lasts, without asking the parent (the shared
+		# listings dict, which folder_gone() fills with a parent's listing, stays empty). That a take passes such a top and keeps it unwatched,
+		# and walks it at the take its look reads a folder, is the real watcher's test below
 		# (test_a_relists_folder_held_while_its_look_fails_is_walked_at_the_take_its_look_reads; round 0.56.2 spec section 15 item 7)
-		assert rv.quiet_look(inner, listings={}) == ('failing' if case == 'the race, EIO' else 'refused')
+		listings = {}
+		assert rv.quiet_look(inner, listings=listings) == ('failing' if case == 'the race, EIO' else 'refused') and listings == {}
 
 
 @pytest.mark.inotify
@@ -2880,7 +2882,7 @@ def test_a_placement_takes_the_files_set_of_inner_mount_points(job, root_records
 @pytest.mark.unit
 @pytest.mark.parametrize('where', ['no_pool', 'pool'])
 def test_an_inner_disk_first_remembered_by_a_placed_version_and_unmounted_is_paused(job, root_records, fake_pool, monkeypatch, where):  # test 5 (b)
-	# FAILS: on the base V3 is placed with the database's set, V2's, which has no d3/ (0.56.1 rolls V3 forward instead): the next comparison
+	# FAILS: on Task 1's commit V3 is placed with the database's set, V2's, which has no d3/ (0.56.1 rolls V3 forward instead): the next comparison
 	# takes d3/, emptied by its disk's unmount, for a folder emptied, and V4 holds a deletion row of d3/g.txt. Spec 1, the companion, test 5
 	# (b): an inner disk at d2/ from V0 on, and one at d3/ first remembered by V3's batch (in the job vault's file, not the database), which is
 	# cut once its list has its name; [pool] the vault on the stand-in pool (asserted). The disk at d3/ then unmounted in the fake table, its
@@ -2909,7 +2911,7 @@ def test_an_inner_disk_first_remembered_by_a_placed_version_and_unmounted_is_pau
 
 @pytest.mark.unit
 def test_a_placement_whose_set_matches_the_database_writes_nothing(job, root_records, monkeypatch):  # test 5 (c)
-	# pin: the cost (probe S5), on the base too, whose placement writes no set: an inner disk at d2/ from V0 on, so the job vault's file holds
+	# pin: the cost (probe S5), on Task 1's commit too, whose placement writes no set: an inner disk at d2/ from V0 on, so the job vault's file holds
 	# V3's set ['d2/'], the one the database holds, V2's; V3 cut once its list has its name and placed through a vault database the test
 	# opened: its Connection.total_changes is the same after the scan as before it (the companion's begin, set and commit write nothing where
 	# the set is the database's: _set_meta()), the set still ['d2/']
@@ -2928,7 +2930,7 @@ def test_a_placement_whose_set_matches_the_database_writes_nothing(job, root_rec
 @pytest.mark.unit
 @pytest.mark.parametrize('file', ['absent', 'no_record', 'nul_name', 'no_folder_path', 'lone_surrogate', 'eio'])
 def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, monkeypatch, file):  # test 5 (d)
-	# FAILS: [no_record] [eio] on the base V3 is placed with no read of the file (0.56.1 rolls it forward): 'DID NOT RAISE'. [eio] on the
+	# FAILS: [no_record] [eio] on Task 1's commit V3 is placed with no read of the file (0.56.1 rolls it forward): 'DID NOT RAISE'. [eio] on the
 	# companion's first build too (89c2371): its text ended at the system's words, with no way out, where [no_record]'s gave one.
 	# [nul_name] [no_folder_path] on Task 3's last fix (6d8f7ef) read_inner_mounts_file() takes any string for a name, and the placement
 	# commits the record to the database, where paused_inner_mounts() then meets it at every attempt: 'DID NOT RAISE' (Astra's point 2 on
@@ -2936,7 +2938,7 @@ def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, 
 	# which no keep_inner_mounts_file() write holds: Task 4's review, Neon's second point and Astra's fourth; fix round 1), which passes the
 	# check, is committed by the placement, and fails every later attempt at inner_folder_look()'s os.lstat() with UnicodeEncodeError even
 	# once the file is mended: 'DID NOT RAISE'.
-	# pin: [absent] the file removed: placed, the database's set, V2's ['d2/'], left, with no line, as on the base.
+	# pin: [absent] the file removed: placed, the database's set, V2's ['d2/'], left, with no inner-mounts line, as on Task 1's commit.
 	# Spec 1, the companion, test 5 (d) [R62-30]: V3's set ['d2/', 'd3/'] in the job vault's file, V2's ['d2/'] in the database. [no_record] the
 	# file not JSON; [nul_name] a version 1 record of 'd2/' and 'd3\x00/'; [no_folder_path] one of 'd2/' and '../d3/'; [lone_surrogate] one of 'd2/' and 'd3\ud800/'; [eio] a
 	# read_inner_mounts_file() stand-in raising OSError(EIO) once (asserted reached; the real function back before the next scan, as one
@@ -2995,7 +2997,7 @@ def test_a_placement_with_no_file_or_one_that_cannot_be_read(job, root_records, 
 
 @pytest.mark.unit
 def test_a_placement_whose_database_write_fails_leaves_no_transaction_open(job, root_records, monkeypatch):  # test 5 (e)
-	# FAILS: on the base the stand-in is never reached, its placement writing no set (0.56.1 rolls V3 forward instead): 'DID NOT RAISE'.
+	# FAILS: on Task 1's commit the stand-in is never reached, its placement writing no set (0.56.1 rolls V3 forward instead): 'DID NOT RAISE'.
 	# Spec 1, the companion, test 5 (e): V3's set ['d2/', 'd3/'] in the job vault's file, V2's ['d2/'] in the database;
 	# VaultManifest.set_inner_mounts() raising sqlite3.OperationalError once (asserted reached; the real method back before the next scan),
 	# through a vault database the test opened: the placement's failure ('cannot place the change list of V3: <the error>'), not permanent,

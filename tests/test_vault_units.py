@@ -2086,7 +2086,7 @@ def test_a_pool_branch_gone_while_a_skeleton_is_removed_fails_the_scan_that_a_ba
 @pytest.mark.unit
 def test_a_skeleton_the_scan_cannot_remove_fails_the_scan_with_the_steps_one_ending(r_job, fake_pool, monkeypatch):
 	# FAILS: on 907c45d at the text, which ended "and a backup would make a version of its number beside it" and said nothing of the next attempt
-	# (Task 13's leftovers: every printed step of the vault scan ends "and the next attempt goes on, or names what is next"). A hand-over's
+	# (Task 13's leftovers: each step a vault scan's refusal prints for a person to take ends "and the next attempt goes on, or names what is next"). A hand-over's
 	# skeleton beside V0, which the scan takes for a cut's and removes, on the stand-in pool as the test above has it; its rm -rf fails (a
 	# stand-in for remove_orphan() answering rm's line, asserted reached): VaultScanError with the line, the skeleton kept
 	pool_vault(r_job, fake_pool)

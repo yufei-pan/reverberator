@@ -5555,12 +5555,14 @@ def test_restore_folder_meta_sets_every_listed_name_and_a_record_holds_the_names
 def test_a_new_folders_fast_path_judges_its_source_by_the_whole_listing_and_its_vault_folder_by_the_namespaces(tmp_path, monkeypatch, lists):
 	# FAILS: [source_a_driver_name] 267bcdc's copy_new_folder_meta() lists its source by the namespaces too, so a folder whose source holds only a
 	# name without one takes the three requests, and copystat() never copies that name where the vault takes it, as it does for a file
-	# (the main session's ruling R7-4). pin: [vault_folder_a_driver_name] and [neither] take the three requests on both.
+	# (the main session's ruling R7-4). pin: [vault_folder_a_driver_name] and [neither] take the fast path on both.
 	# The folder-copy half of spec section 7's test 3, by R7-4's rule: copy_new_folder_meta() of a monitored folder onto its new folder in a version
 	# being written, the entries of one of the two roots listing ntfs3's own names (ntfs3_names(), $LXUID, $LXGID and $LXMOD on a folder):
 	# [source_a_driver_name] (a monitored folder on ntfs3) goes to copy_file_meta(), whose copystat() tries a set of each of the three on the vault
 	# folder (refused as ext4 refuses them, a failure it passes); [vault_folder_a_driver_name] (a vault on ntfs3, whose chmod writes the three
-	# again, V-LX step 4) and [neither] take the owner, mode and times by one request each, and copy_file_meta() is not called. A host that labels
+	# again, V-LX step 4) and [neither] take the fast path, and copy_file_meta() is not called (asserted, with the final mode and mtime: the
+	# fast path's requests for the owner and the times are not counted here, nor is a vault folder holding a name of a namespace, which the
+	# fast path must refuse: no case puts one there, and on a host that labels new files none of the cases reaches the fast path). A host that labels
 	# new files (security.selinux) lists that name, which is of a kernel namespace, on both folders: the source's whole listing then holds a
 	# name, so every case goes to copy_file_meta(), as on 0.56.1, and the route expected is read from the folders' real listings first
 	monitored, vault = tmp_path / 'monitored', tmp_path / 'vault'
@@ -5945,7 +5947,8 @@ def test_the_oracle_takes_a_marked_folder_off_the_root_filesystem_for_its_disk(t
 	def getxattr_of(path, name, *args, **kwargs):
 		if os.fsdecode(name) == 'user.mergerfs.branch' and os.path.realpath(os.fsdecode(path)) in attributed:
 			asked.append(path)
-			return b''
+			# any value: the folder that counts as mounted answers one, the folder on the root's device an empty one
+			return b'1' if os.path.realpath(os.fsdecode(path)) == os.path.realpath(marked) else b''
 		return real_getxattr(path, name, *args, **kwargs)
 	monkeypatch.setattr(os, 'stat', stat_of)
 	monkeypatch.setattr(os, 'getxattr', getxattr_of)
@@ -5957,10 +5960,10 @@ def test_the_oracle_takes_a_marked_folder_off_the_root_filesystem_for_its_disk(t
 # ---- round 0.56.1, spec section 6 [Q99 (a), chief's decision of 2026-12-15]: off a pool, TreeWriter.exchange_in() asks the batch's name rule
 # (its vault_names, the batch's VaultNames) before its first act, of the name the rename writes (the last name of the path), so a held name the
 # vault's rules now refuse stops the attempt with the plain line and that folder not renamed, where 0.56's refused rename and refused undo left
-# the version before without that folder (route A of the held-name entry's clause). Route B (a cut between exchange_in()'s two renames, then the
-# option turned on) has no code (round 0.56.2, Q121 (a): a clause of the held-name entry), and route A on a pool is stopped at the first
-# rename, the one inside staging, before any rename into the version before, by exchange_in()'s rename inside staging (round 0.56.2, spec
-# section 10: the block after this one): the tests here pin, off a pool, what stays, and, on a pool, a delete past a fallen limit
+# the version before without that folder (route A of the held-name entry's clause). Route B (off a pool a cut between exchange_in()'s two renames, then the
+# option turned on; on a pool a disk refusing the name where the create policy writes it) has no code (round 0.56.2, Q121 (a): a clause of the held-name entry), and route A on a pool is stopped by
+# exchange_in()'s rename inside staging, before any rename into the version before (a RENAME_EXCHANGE on the version before's link comes
+# first, which a filesystem with none refuses and changes nothing; round 0.56.2, spec section 10: the block after this one): the tests here pin, off a pool, what stays, and, on a pool, a delete past a fallen limit
 # (test_on_a_pool_a_held_folder_past_a_fallen_limit_is_deleted). name_limited_vault() is set as the probe d61names-probe set it: windows (windows_names, turned on after the cut),
 # writes_only, no_exchange (ntfs3 answers a RENAME_EXCHANGE with EINVAL, with and without the option, so the writer takes two renames) and
 # rename_onto [EINVAL, EINVAL] (a rename onto the name refused, and the undo onto it refused too)
@@ -6151,7 +6154,7 @@ def test_route_b_is_put_back_once_the_option_is_off(job, fake_pool, name_limited
 		stopped_with(job, capsys, 'p/CON')
 		assert not os.path.lexists(kept) and 'p/CON' not in version_names(job, 0)
 	assert [os.path.relpath(path, os.path.basename(previous)) for path in refused_at(name_limited_vault, 'symlink')] == ['p/CON'] * 2
-	# history and restore warn of the cut meanwhile (the held-name entry's route B clause says so)
+	# history and restore warn of the cut meanwhile (the held-name entry's route B clause says so; asserted here is the check they share, cut_backup_problems(), not their stderr or exit code)
 	assert rv.cut_backup_problems(job.job_vault, rv.list_versions(job.job_vault))
 	name_limited_vault.windows = False
 	reason, out, _ = an_attempt(job, capsys)
@@ -6442,7 +6445,7 @@ def test_route_b_on_a_pool_stops_with_the_plain_held_name_line(job, fake_pool, n
 	# a.txt; a batch changing p/CON/x cut between exchange_in()'s two renames at p/CON, the real ones (V0's link of p/CON moved to staging, the
 	# folder not in its place; from round 0.56.2 the folder is already in its folder of its own in staging); windows_names on (windows,
 	# writes_only): two attempts each fail with the plain line naming p/CON at the scan's put-back of that link, refused, V0 reads without p/CON,
-	# and history and restore warn of the cut (cut_backup_problems()); the refusal lifted, the next attempt puts the link back and commits, V0
+	# and history and restore warn of the cut (the check they share, cut_backup_problems(), asserted, not their stderr or exit code); the refusal lifted, the next attempt puts the link back and commits, V0
 	# whole and the newest version holding the change
 	vault = name_limited_vault
 	pool_of_types(job, fake_pool, vault, 'xfs', 'ntfs3')
@@ -7001,8 +7004,8 @@ def restore_command(job, capsys, path, *extra):
 	return code, captured.out, captured.err
 
 
-def a_backslash_link_in_v0(job, text='a\\b'):
-	'''V0 of proj/ok and proj/l, a link of text, on a vault that keeps the text; the link's monitored path.'''
+def a_link_in_v0(job, text='a\\b'):
+	'''V0 of proj/ok and proj/l, a link of text (a backslash by default), on a vault that keeps the text; the link's monitored path.'''
 	seed_monitor(job, {'proj/ok': 'ok'})
 	l, = in_monitor(job, 'proj/l')
 	os.symlink(text, l)
@@ -7045,7 +7048,7 @@ def test_a_restore_onto_a_target_that_slashes_a_backslash_link_fails_that_entry(
 	# LINK_SLASHED_ON_RESTORE, no run again offered, exit 1, nothing at its place and no partial file; in the first the rest (proj/ok)
 	# is restored and the restore is final, no marker left (asserted by this case alone: a link as the target writes no marker, so no
 	# run-again line prints there either way); in the second nothing else is (only proj/l is the target), so the destination holds nothing
-	l = a_backslash_link_in_v0(job)
+	l = a_link_in_v0(job)
 	out = str(tmp_path / 'out')
 	os.mkdir(out)
 	reached = target_reads(monkeypatch, job, slashed_by_the_target)
@@ -7067,7 +7070,7 @@ def test_a_restore_onto_a_target_that_slashes_a_backslash_link_fails_that_entry(
 def test_a_restored_link_with_no_backslash_is_placed_as_before(job, tmp_path, capsys):
 	# pin: asserts the outcome only (no stand-in, no count of readlink calls, which differ from 0.56.1's): proj restored into a destination, its
 	# link a/b placed as the vault holds it, exit 0
-	a_backslash_link_in_v0(job, 'a/b')
+	a_link_in_v0(job, 'a/b')
 	out = str(tmp_path / 'out')
 	os.mkdir(out)
 	code, stdout, stderr = restore_command(job, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
@@ -7086,7 +7089,7 @@ def test_a_restored_link_the_target_gives_back_as_it_is_or_as_another_text_is_pl
 	# back as the second of the two reads
 	def answer(where, path, text):
 		return 'x/y' if where == 'copy' and copy_reads == 'other_text' else text
-	a_backslash_link_in_v0(job)
+	a_link_in_v0(job)
 	out = str(tmp_path / 'out')
 	os.mkdir(out)
 	reached = target_reads(monkeypatch, job, answer)
@@ -7114,7 +7117,7 @@ def test_each_readlink_failure_of_a_restored_links_read_back(job, tmp_path, caps
 		if asked == where:
 			raise OSError(err, os.strerror(err), path)
 		return text
-	a_backslash_link_in_v0(job)
+	a_link_in_v0(job)
 	out = str(tmp_path / 'out')
 	os.mkdir(out)
 	reached = target_reads(monkeypatch, job, failing)

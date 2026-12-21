@@ -241,10 +241,14 @@ def test_the_vault_scans_refusal_is_kept_in_the_jobs_record_through_the_next_sta
 		opening = t_b_opening(job, v3)
 	else:
 		opening = t_c_opening(job, v3_with_no_list(job))
-	real_get_vault_info, seen = rv.get_vault_info, []
+	real_get_vault_info, seen, raised = rv.get_vault_info, [], []
 	def get_vault_info(*args, **kwargs):
 		seen.append('vault_refusal' in (_read(tmp_path / 'state' / f'job-{job.job_name}.json') or {}))
-		return real_get_vault_info(*args, **kwargs)
+		try:
+			return real_get_vault_info(*args, **kwargs)
+		except rv.VaultScanError as e:
+			raised.append(e.reason)
+			raise
 	monkeypatch.setattr(rv, 'get_vault_info', get_vault_info)
 	began = time.time()
 	with the_daemons_job(job) as records:
@@ -254,6 +258,8 @@ def test_the_vault_scans_refusal_is_kept_in_the_jobs_record_through_the_next_sta
 		assert 'vault_refusal' in first, first
 		refusal = first['vault_refusal']
 		assert refusal['reason'] == first['detail'] and refusal['reason'].startswith(opening), refusal
+		# the whole text of the first scan's refusal, not a prefix of it
+		assert raised and refusal['reason'] == raised[0], (refusal, raised)
 		assert began <= refusal['time'] <= first['updated'], (began, refusal, first)
 		# the scan's own keep is among them: a record before the retrying one holds the key, as the failure alone would publish it with the
 		# retrying one (the failure branch keeps none after a scan's keep)
@@ -280,7 +286,7 @@ def test_the_vault_scans_refusal_is_kept_in_the_jobs_record_through_the_next_sta
 def test_a_scans_refusal_of_a_held_name_is_kept_as_the_line_the_daemon_reports(job, tmp_path, board, monkeypatch, poll_fast, root_records):
 	# FAILS: 5a022c2 (Task 18's code) keeps the VaultScanError's own text, where the daemon's FAILED line and the record's detail give
 	# held_name_line()'s (the last assertion below, where the record's vault_refusal reason is the raw text: the first that fails there). Task 18's review leftovers: a scan's refusal that wraps a write of a name the vault's
-	# filesystem refuses (as repair_pool_vault()'s put-back or prepare_roll_forward() wrap such an OSError in a VaultScanError) is kept as the
+	# filesystem refuses (as read_job_vault_r() wraps an OSError of repair_pool_vault()'s renames, or of prepare_roll_forward()'s steps, in a VaultScanError) is kept as the
 	# line the daemon reports for it, the one value job_failure_reason() gives both, so history and restore repeat that line's way out (the
 	# user's Q66 (d), a plain line). cut_shape()'s V0 and V1; a stand-in of get_vault_info() (asserted reached) raises a VaultScanError from an
 	# OSError(EINVAL) naming a name that is not UTF-8 in V1; the daemon's own path (the_daemons_job(), its next attempt an hour on) until its

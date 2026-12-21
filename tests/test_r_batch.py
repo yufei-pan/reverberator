@@ -1105,8 +1105,9 @@ def test_a_child_whose_own_setpgid_stalls_past_the_deadline_is_killed(r_job, tmp
 	# FAILS: on 0.56.1 the parent makes no process group for the child: the child's own os.setpgid(0, 0), stalled past the deadline, has not run,
 	# so no group of its number is there, and the deadline's killpg raises ProcessLookupError with the child running on.
 	# Round 0.56.2 spec section 15 item 10. os.setpgid is stood in for before the fork, which the child inherits: a call of the child's form
-	# (0, 0) writes the child's pid to a file and sleeps 2 s first, the parent's (pid, pid) passes through. With a deadline of 0.2 s the kill
-	# ends the child before its own call: no ProcessLookupError, the call names the child, and no child is left
+	# (0, 0) writes the child's pid to a file and sleeps 20 s first, the parent's (pid, pid) passes through. With a deadline of 2 s (the test
+	# above's: long past the stand-in's start, its fork, its sleep and its file taking milliseconds, and short for a unit test) the kill ends the
+	# child before its own call: no ProcessLookupError, the call names the child, and no child is left
 	started = str(tmp_path / 'started')
 	real_setpgid = os.setpgid
 	parents = []
@@ -1114,8 +1115,8 @@ def test_a_child_whose_own_setpgid_stalls_past_the_deadline_is_killed(r_job, tmp
 		if (pid, pgrp) == (0, 0):
 			with open(started, 'w') as f:
 				f.write(str(os.getpid()))
-			# 2 s: ten times the deadline, so a call that waited for the child is told from one that did not
-			time.sleep(2)
+			# 20 s: ten times the deadline, so a call that waited for the child is told from one that did not
+			time.sleep(20)
 		else:
 			parents.append((pid, pgrp))
 		return real_setpgid(pid, pgrp)
@@ -1123,7 +1124,7 @@ def test_a_child_whose_own_setpgid_stalls_past_the_deadline_is_killed(r_job, tmp
 	with monkeypatch.context() as patch:
 		patch.setattr(os, 'setpgid', setpgid)
 		with pytest.raises(AssertionError) as failed:
-			in_child(r_job, None, lambda: True, deadline=0.2)
+			in_child(r_job, None, lambda: True, deadline=2)
 	took = time.monotonic() - begun
 	# both stand-ins were reached: the child's call stalled (its file, written before its sleep), and the parent made the group itself
 	child = None
@@ -1132,9 +1133,9 @@ def test_a_child_whose_own_setpgid_stalls_past_the_deadline_is_killed(r_job, tmp
 			child = int(f.read())
 	assert child is not None, f'the child never reached its own setpgid(): {failed.value}'
 	assert parents == [(child, child)], parents
-	assert f'the crash child {child} (direct, ' in str(failed.value) and 'gave no answer within 0.2 s' in str(failed.value), failed.value
-	# the kill, not the child's 2 s: the deadline and the reap take well under it
-	assert took < 2, took
+	assert f'the crash child {child} (direct, ' in str(failed.value) and 'gave no answer within 2 s' in str(failed.value), failed.value
+	# the kill, not the child's 20 s: the deadline and the reap take well under it (a busy host's margin included)
+	assert took < 10, took
 	# the child and its group are gone, and the child was reaped
 	with pytest.raises(ProcessLookupError):
 		os.killpg(child, 0)

@@ -195,7 +195,8 @@ def xattrs_of(path: str, skip_prefix: str = None) -> tuple:
 	'''
 	The extended attributes of path itself, never followed, sorted: those whose name starts with one of the kernel's namespaces
 	(namespaced(): rv.XATTR_NAMESPACES, the daemon's one definition) and not with skip_prefix. A name without a namespace is a driver's own (ntfs3's
-	$LXUID, $LXGID, $LXMOD and $LXDEV, its records of an entry's owner, group, mode and device number), which a version neither holds nor is judged by. A filesystem without
+	$LXUID, $LXGID, $LXMOD and $LXDEV, its records of an entry's owner, group, mode and device number), which a copy writes, as it writes every
+	name its source lists, and which the daemon never compares, records or removes, so a version is judged by none. A filesystem without
 	them (ENOTSUP, which a mergerfs pool with xattr=nosys gives too, as the kernel's FUSE answers it for mergerfs's ENOSYS; or ENOSYS) has
 	none, as reverberator's xattr_names() reads it; any other error of the list is raised, so a list that cannot be read never reads as none.
 	'''
@@ -237,8 +238,8 @@ def carries_branch_marker(folder: str) -> bool:
 	Whether folder (a real path) carries mergerfs's branch marker, read on the folder itself, never through the pool: an entry named
 	.mergerfs.branch in it, of any kind (one lstat), or else the attribute user.mergerfs.branch on it, whatever its value (not followed). An
 	error of the reads, ENOENT, ENOTDIR, ENODATA and ENOTSUP among them, reads as no marker. The daemon words any other as a disk it cannot
-	read (branch_mount(), pool_state()), and both pass that disk over, so the places a version's record is read from agree
-	(record_places(), the daemon's version_root_record()).
+	read (branch_mount(), pool_state()), and both pass that disk over, so the places a version's record is read from agree, but for the
+	differences mounted_branches() names (record_places(), the daemon's version_root_record()).
 
 	Examples:
 		>>> carries_branch_marker('/not/a/folder')
@@ -271,7 +272,11 @@ def mounted_branches(branches: list, table: list) -> list:
 	path. This judges by the mount points of its table and by st_dev, with no ids. The two may still differ where the daemon passes over a
 	mounted disk of its own accord (one whose statx fails, or an f2fs disk whose checkpoint reports an error: reasoned, not run), and where
 	st_dev, which this reads, is not mountinfo's major:minor, which the daemon reads: a marked folder in a btrfs subvolume of the root
-	filesystem that is not mounted on its own has the subvolume's st_dev, where mountinfo gives the root's (reasoned alike, not run).
+	filesystem that is not mounted on its own has the subvolume's st_dev, where mountinfo gives the root's (reasoned alike, not run); and
+	where a branch's mount point is covered by a later mount (a second filesystem mounted over a parent of it after it): the table still
+	lists it, so this counts it mounted, and a folder of the covering filesystem with no marker is then read as that disk's, where the
+	daemon's statx gives the covering mount's id without the mount root flag and reads the folder by its marker alone (reasoned, not run; the
+	rule predates round 0.56.2, and ntfs_holder() has the same difference).
 
 	Examples:
 		>>> mounted_branches(['/', '/not/a/mount', '/proc'], [('/', 'ext4'), ('/proc', 'proc')])
@@ -444,7 +449,8 @@ def ntfs_holder(job_vault: str):
 	mount the vault is on, or, on a mergerfs pool, a branch of it. The disk that holds an entry is the first of the pool's list that has the path,
 	the one the pool shows an entry of (mergerfs's search policy, ff). None when no disk of the vault is NTFS, which is every vault but those of the
 	tests that mount one, and when the mount table or the pool's list cannot be read: nothing is then judged as NTFS stores it, and a difference
-	reads as one.
+	reads as one. A branch's type is the deepest row of the table at its path, so a branch covered by a later mount (see mounted_branches())
+	takes the covered disk's type, where the pool writes into the covering filesystem: a topology no test makes (reasoned, not run).
 
 	Examples:
 		>>> import tempfile

@@ -1714,10 +1714,11 @@ def committed_unplaced(number, pool=False):
 
 def a_version_folder_with_no_change_list(job, above=1):
 	'''
-	An empty folder, with no change list, numbered above (1: the next version) over the newest kept one, beside the kept ones: the state every
-	rule of the check needs (the tree a cut hand-over or record leaves, or the folder of a commit whose list was not placed), made bare, so
-	that a state which says nothing of a cut by itself (a staging folder that cannot be read, a database that cannot be read) is looked at
-	beside one. The check reads staging and the database only beside such a folder. Its path.
+	An empty folder, with no change list, numbered above (1: the next version) over the newest kept one, beside the kept ones: the state the
+	rules of the check that look at a version folder with no list need (the tree a cut hand-over or record leaves, or the folder of a commit
+	whose list was not placed), made bare, so that a state which says nothing of a cut by itself (a staging folder that cannot be read, a
+	database that cannot be read) is looked at beside one. The check reads the database only beside such a folder; since round 0.56.2 it
+	lists staging whatever stands (its fifth rule needs no unlisted folder). Its path.
 	'''
 	path = os.path.join(job.job_vault, f'V{versions(job)[-1].number + above}--{NEXT}')
 	os.mkdir(path)
@@ -2241,8 +2242,11 @@ def a_whole_list_waits(job, fake_pool, database):
 @pytest.mark.parametrize('database', WAITING_STATES)
 def test_history_and_restore_warn_of_a_whole_list_that_waits(job, tmp_path, capsys, root_records, fake_pool, database):
 	# FAILS: [names_v2] [emptied] [removed] [pool_empty_file] 0.56.1 is silent (as on 4e40d92, this task's parent): history of new3.txt says never
-	# backed up, exit 0; restore of it exit 2 with no warning (the restore half: tests/test_restore.py's test of this name). pin: [names_v3]
-	# rule (3)'s one warning, as on 0.56.1 (the fourth rule's line of V3 is dropped beside it); [after_the_scan] none, exit 0, V3 shown.
+	# backed up, exit 0; restore of it exit 2 with no warning (the restore half: tests/test_restore.py's test of this name). [names_v3] and
+	# [after_the_scan] are 0.56.2's cases that fail on 0.56.1 too (neither is a pin there): 0.56.1 prints rule (3)'s pool clause off a pool too,
+	# which [names_v3] expects without (rule (3)'s one warning, committed_unplaced(3); the fourth rule's line of V3 is dropped beside it), and
+	# its placement gate leaves V3 a tree where the database names V2, the newest listed, which [after_the_scan] has placed: no warning, exit 0,
+	# V3 shown.
 	# Spec 2, the fourth rule (a_whole_list_waits()'s states): history of new3.txt, which V3 alone holds, says never backed up, with the fourth
 	# rule's line naming V3 and its private folder, then ': <job vault> may be incomplete', exit 1
 	private = a_whole_list_waits(job, fake_pool, database)
@@ -2795,7 +2799,7 @@ def test_history_repeats_the_refusal_the_jobs_status_record_keeps(job, tmp_path,
 		for fd in holder:
 			os.close(fd)
 	assert (code, err) == (rv.EXIT_COMMAND_FAILED, expected), (code, out, err)
-	assert out.split('\n')[1].startswith('V1 '), out
+	assert out.split('\n')[1].startswith('V1 ') and out.split('\n')[2].startswith('V0 '), out
 
 
 @pytest.mark.parametrize('record', ['none', 'not_json', 'no_key', 'another_shape'])
@@ -2822,7 +2826,7 @@ def test_history_and_restore_say_nothing_of_a_record_with_no_refusal(job, tmp_pa
 	assert rv.read_status(state_dir(tmp_path)).alive
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
 	assert (code, err) == (0, ''), (code, out, err)
-	assert out.split('\n')[1].startswith('V1 '), out
+	assert out.split('\n')[1].startswith('V1 ') and out.split('\n')[2].startswith('V0 '), out
 	code, err, restored = restore_file(tmp_path, capsys, f'{job.monitor}/q', 0, 'q_from_v0')
 	assert (code, err) == (0, ''), (code, err)
 	assert os.listdir(restored / 'q') == ['f']
@@ -2847,4 +2851,4 @@ def test_after_the_daemons_attempt_on_a_refused_vault_history_of_a_path_repeats_
 	# the scan's time where the record keeps one; on 0.56.1 none, where the first assertion below fails all the same
 	scanned = record.get('vault_refusal', {}).get('time', record['since'])
 	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, daemon_refusal(reason, scanned, record['retry_at']))), (code, out, err)
-	assert out.split('\n')[1].startswith('V1 '), out
+	assert out.split('\n')[1].startswith('V1 ') and out.split('\n')[2].startswith('V0 '), out

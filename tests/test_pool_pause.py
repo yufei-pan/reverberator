@@ -2311,7 +2311,7 @@ def _action_policies(pool):
 def test_a_real_pool_with_a_one_disk_action_policy_waits(capsys, monkeypatch, poll_fast):
 	# FAILS: 0.56 reads no category.action, so under func.rename=epmfs (create policy pfrd) the job makes V0 at once: no waiting marker. Run in
 	# the test VM, 2026-12-20: on 0.56.1 it fails at its first wait, as no marker carries the reason's text round 0.56.2's Task 10 changed; on the
-	# branch (c94a676's code and tests) 20 runs of 20. VM (9) of round 0.56.1's spec, section 9 (it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build): mergerfs
+	# branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 6). VM (9) of round 0.56.1's spec, section 9 (it needs root, mergerfs and REVERB_SCRATCH, and was not run in the build): mergerfs
 	# 2.42.0 over two f2fs images (exdev_pool()), mounted with func.rename=epmfs after the pool tests' own options; category.action then lists
 	# epmfs (pool-P1 read epall,epmfs). The job waits before its first write, its marker naming that list and both ways to set it, and makes no
 	# version. category.action=epall set at runtime through the control file (the reason's way out; that setfattr's first run, pool-P1 having
@@ -3014,9 +3014,10 @@ def test_a_folder_move_that_leaves_a_part_fails_and_is_redone(job, fake_pool, mo
 
 @pytest.mark.unit
 def test_a_prune_rename_that_leaves_a_part_keeps_the_list(job, fake_pool, monkeypatch):
-	# FAILS: on bbb48ff (round 0.56.2's Task 6's parent, 0.56.1's behaviour here) at the assert on the versions after the next scan,
-	# [0, 1, 2] == [1, 2]: that scan removes the staged name as any leftover, and V0 stays listed, short, until the next prune removes it
-	# (run in the container). It was first written against a base that looked at nothing after the prune's rename (0.55.9,
+	# FAILS: on bbb48ff (round 0.56.2's Task 6's parent, 0.56.1's behaviour here) at the assert on the refusal's reason (run in the container:
+	# its text ends 'and the next prune removes it again', where this expects '... the next attempt goes on, or names what is next'), before
+	# the next scan: that scan would remove the staged name as any leftover, and V0 stays listed, short, until the next prune removes it.
+	# It was first written against a base that looked at nothing after the prune's rename (0.55.9,
 	# round 0.56's base), which removed what reached staging, then V0's change list, leaving part of V0 under its name with no list. On the pool, three
 	# versions; the prune of V0 renames its folder into staging, and the stand-in leaves part of it under V0's name. The look finds it: a
 	# JobFailure before any removal, V0's change list kept. From round 0.56.2 (spec section 4) the next scan finishes that prune, the name it

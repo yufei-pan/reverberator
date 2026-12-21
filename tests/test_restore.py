@@ -1881,7 +1881,9 @@ def test_a_restore_warns_of_a_change_list_not_in_place_naming_the_pools_cause_on
 @pytest.mark.parametrize('database', WAITING_STATES)
 def test_history_and_restore_warn_of_a_whole_list_that_waits(job, tmp_path, capsys, root_records, fake_pool, database):
 	# FAILS: [names_v2] [emptied] [removed] [pool_empty_file] 0.56.1 (as on 4e40d92, this task's parent) exits 2 with "never backed up" alone
-	# for new3.txt. pin: [names_v3] rule (3)'s one warning first, as on 0.56.1; [after_the_scan] restored, exit 0, no warning.
+	# for new3.txt. [names_v3] rule (3)'s one warning first, without the pool cause off a pool (spec section 17: 0.56.1 prints that cause on any
+	# vault, so this case fails there at its exact-text assert, as 0.56.2's); [after_the_scan] restored, exit 0, no warning (fails on 0.56.1
+	# too: its placement gate leaves V3 a tree there).
 	# Spec 2, the restore half of tests/test_history.py's test of this name (its states, a_whole_list_waits()): a restore of new3.txt, which V3
 	# alone holds, warns with the fourth rule's line naming V3 and its private folder, then says new3.txt was never backed up, exit 2
 	private = a_whole_list_waits(job, fake_pool, database)
@@ -1900,7 +1902,8 @@ def test_a_restore_of_a_version_not_kept_warns_of_the_whole_list_that_waits_befo
 	# (choose_version() raises before the cut warning, which comes later, under the restore lock), so the person may take V3 for lost; the
 	# first failure line is in the fix round's report (Astra's sixth point; Task 4's triage, F5). Spec 2's state [names_v2] (a_whole_list_waits():
 	# V3 cut once its list had its name, the database naming V2): the fourth rule's warning, then the error, as a restore of a path no version
-	# shows does (test_a_restore_of_a_path_no_version_shows_checks_before_never_backed_up): same error, same exit 2. --at takes no such
+	# shows does (test_a_restore_of_a_path_no_version_shows_checks_before_never_backed_up): the warning, then the never-backed-up error, exit 2
+	# (with --version 3 the error is "V3 is not kept; ...", the exit 2 the same). --at takes no such
 	# raise for V3: a time at or after V3's is served by V2, the newest kept version holding the path, and the warning comes in the restore's
 	# own course (exit 1, restored, as test_a_commit_cut_before_its_placement_warns has it for --version 1); the cut version is the newest,
 	# so no time can need it among the kept ones, and the error "No kept version holding that path is from <time> or before" is about versions
@@ -1949,7 +1952,11 @@ def test_a_restore_of_a_version_a_batch_it_waited_for_committed_restores_it(job,
 	threads, died, blocked = a_batch_runs_while_the_restore_waits(job, monkeypatch, ('b.txt', 'modify'), cut=False)
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '2')
+	# 30 s: a hang stop around a wait that ends in seconds in a healthy run (the batch thread's end, once it committed), not yet measured:
+	# recorded under the label round 0.56.2 spec section 15 item 13 gives it, which the round after sets the bound from
+	waited = time.monotonic()
 	threads[0].join(30)
+	note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_version_a_batch_it_waited_for_committed_restores_it', 30)
 	assert not threads[0].is_alive() and died == [] and blocked.is_set()
 	assert [kept.number for kept in versions(job)] == [0, 1, 2]
 	assert (code, after_the_waits(job, err)) == (0, '') and tree(out) == {'b.txt': 'b2'}

@@ -323,16 +323,19 @@ def test_a_power_loss_in_the_change_lists_write_never_places_part_of_it(filesyst
 	# places the list whatever the database names (spec 1, the user's answer of 2026-12-17, Q113 (a); the gates' run, Task 19 step 18 selects
 	# these with -k "change_lists_write and kept"). Run so in the test VM in Task 19's session B: on 0.56.1 (its module under ce795e6's tests)
 	# 1 of 6 kill points wrong on each of f2fs, ext4 and XFS, the commit's, the list at its name not placed; on ce795e6, 0 of 6 on each.
-	# pin: [removed] passes on 0.56.1, as run in the test VM on c122ac6 (below) and again in session B, and here.
+	# pin: [removed] passes on 0.56.1 (e4b2801) as run in the test VM on c122ac6, round 0.56.1's branch before its release (below, 0 of 6
+	# wrong); session B's run of 0.56.1's module under ce795e6's tests states no [removed] result. It passes on c75a135 too: Task 20's gates on
+	# c75a135, 2026-12-21, runs 4a and 8e (all six cases).
 	# [removed] is round 0.56.1's case, as it was written:
-	# FAILS on the base (Task 4): where the remount left the list at its name, the retry over the lost database rolls the tree forward, V3's list
+	# FAILS on 0.56, the base of round 0.56.1's Task 4: where the remount left the list at its name, the retry over the lost database rolls the tree forward, V3's list
 	# a new file (not the private one's inode), where this expects the private list placed. Run in the test VM on c122ac6, 2026-12-17: on 0.56 it fails
 	# first at an AttributeError, rv.WHOLE_LIST_FOLDER_PREFIX, a name 0.56 lacks; with the two names the test reads added to a scratch copy of
 	# 0.56 as aliases (WHOLE_LIST_FOLDER_PREFIX = CHANGE_LIST_FOLDER_PREFIX, 0.56's own prefix, which its private folder carries, and
 	# CHANGE_LIST_TEMP_NAME = 'writing' + CONTENT_FILE_EXTENSION_NAME; informational, not 0.56 itself) it fails so on f2fs, ext4 and XFS, 1 of
 	# 4 kill points wrong (the commit's), the list at its name not placed. On 0.56's write
 	# a checkpoint inside the write keeps part of a list at its name (reasoned: the write's design check's power-cut rows; not seen in that
-	# run), which the placement would take. On the branch (c122ac6): 6 kill points, 0 wrong, on each of the three. Spec 1, VM test 6
+	# run), which the placement would take. On round 0.56.1's branch (c122ac6, before its release): 6 kill points, 0 wrong, on each of the
+	# three. Spec 1, VM test 6
 	# (Q105's write on the real filesystems; Task 19 step 18): batch 3 cut at each kill point from its change list's private folder's mkdir to
 	# its commit point (both found by what the step does, in an uncut run's trace), the filesystem checkpointed just before it (flush_at at the
 	# step before the kill's, as sweep()'s just_before: fsync is no kill point and the commit is, so at the commit's kill point the checkpoint

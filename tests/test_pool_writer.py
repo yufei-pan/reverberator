@@ -1612,8 +1612,8 @@ def test_a_disk_set_ro_before_a_rename_fails_the_attempt(at, ro, monkeypatch, ca
 	# FAILS: [before_a_records_folder_rename-the_links_disk] on 0.56: the link's rename back fails, the cut record warns (as above; a pin on
 	# this change's parent, which has the warning); round 0.56.1's VM runs of the unforced case failed so on 0.56 wherever pfrd put the link
 	# on the disk set read-only (8 of 11 runs, then 6 of 8), and the forced case ran in the test VM, 2026-12-20 (Task 19 step 7): on 0.56 it fails
-	# at history's assertion, exit 0 with no warning, and the pin below passes; on the branch (c94a676's code, with 905d96e's tests) 20 runs of
-	# 20 for each. pin:
+	# at history's assertion, exit 0 with no warning, and the pin below passes; on the branch (c94a676's code, reverted after by 345fe8f, with 905d96e's tests) 20 runs of
+	# 20 for each, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 4b). pin:
 	# [before_a_records_folder_rename-the_other_disk] the look fails the attempt, the link put back: no warning, exit 0
 	from tests.test_history import cut_prune, cut_warning, recorded_in
 	with exdev_pool() as pool:
@@ -1772,7 +1772,7 @@ def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over(capsys)
 	# tests/test_restore.py's test of a cut hand-over has it; one of the part kept (V0 still shows it) is restored from V0, exit 1. The changed
 	# file is on the first disk (read_only_shape()), so in one set or the other. A pin on 0.56.1, by reading: its run there in the test VM,
 	# 2026-12-20, fails earlier, at the wait's reason (the job_vault_wait_reason() assertion below), whose text round 0.56.2's Task 10 changed,
-	# so this part is not reached on 0.56.1; on the branch (c94a676's code and tests) 20 runs of 20
+	# so this part is not reached on 0.56.1; on the branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 4b)
 	from tests.test_history import cut_warning, handed_over
 	with exdev_pool() as pool:
 		job = create_job(pool.root)
@@ -1817,12 +1817,14 @@ def test_a_one_disk_rename_policy_set_after_the_wait_fails_the_hand_over(capsys)
 		warning = cut_warning(job, handed_over(0))
 		moved_files = [rel for rel in gone if before[rel].kind == 'f']
 		kept_files = sorted(rel for rel in before if rel in after and before[rel].kind == 'f')
-		assert moved_files or kept_files, (gone, sorted(after))
+		# both disks hold V0 files (read_only_shape()) and every file on the moved disk leaves V0's view, so each set has one
+		assert moved_files and kept_files, (gone, sorted(after))
 		if moved_files:
 			path = os.path.join(job.monitor, moved_files[0])
-			history, restored, _ = commands_read(job, capsys, moved_files[0])
+			history, restored, out = commands_read(job, capsys, moved_files[0])
 			assert history == (rv.EXIT_COMMAND_FAILED, f'job {job.job_name}, vault {job.job_vault}\n{path} was never backed up\n', warning), history
 			assert restored == (rv.EXIT_USAGE, '', f'{warning}{path} was never backed up\n'), restored
+			assert os.listdir(out) == []
 		if kept_files:
 			history, restored, out = commands_read(job, capsys, kept_files[0], 0)
 			assert (history[0], history[2], restored[0], restored[2]) == (rv.EXIT_COMMAND_FAILED, warning, rv.EXIT_COMMAND_FAILED, warning), (history, restored)
@@ -1854,8 +1856,8 @@ def test_a_rename_onto_a_name_one_disk_refuses_is_a_failed_attempt(tmp_path, mon
 	# (record(), its folder built in staging by hard links, which land on the ext4 disk). A hook makes VM P1's layout just before the staged
 	# folder's first rename, R's onto d\xff inside staging (<staging>/<6 hex>/d\xff), on the disks directly: the staged folder on both disks, a
 	# on the ext4 disk, b on the NTFS disk (the daemon's own creates do not put an entry there: under ff with the NTFS disk first the hand-over
-	# or the record of a folder above fails on the name first, spec §4; with it last every create lands on the ext4 disk; the layout cannot be
-	# laid at the rename onto V0's d\xff, as R's source then has the name NTFS cannot store). The rename through the pool answers done, the ext4
+	# or the record of a folder above fails on the name first, round 0.56's spec §4, docs/superpowers/specs/2026-12-09-r0560-design.md; with it
+	# last every create lands on the ext4 disk). The rename through the pool answers done, the ext4
 	# disk's part moved and b left under the staged name on the NTFS disk (V-B2's shape (ii)); the look finds it: JobFailure with R's line naming
 	# d\xff, V0's link never renamed, b still in the staged folder on the NTFS disk. The next scan removes what staging holds, and check_vault()
 	# and wrong_lists() give no line
@@ -2159,8 +2161,8 @@ def test_the_held_names_way_out_from_pfrd(tmp_path, capsys, driver, kind):
 def ntfs_mounted_again(pool, tmp_path, options):
 	'''
 	The pool's NTFS disk (ext4_and_ntfs_pool(), ntfs3) mounted again from its image at its mount point (each `mount -o loop` attaches a new
-	loop device), with options or none, under the running pool, the cut batch's handles closed first so it unmounts: up to 20 tries of the unmount, 0.5 s apart, as VM probe V-B5's run made
-	them (mergerfs can hold a branch's file for a moment after an attempt); the option read back from the mount table.
+	loop device), with options or none, under the running pool, the cut batch's handles closed first so it unmounts: 20 tries of the unmount, 0.5 s apart, as VM probe V-B5's run made them, then
+	one more that must work (mergerfs can hold a branch's file for a moment after an attempt); the option read back from the mount table.
 	'''
 	import gc
 	gc.collect()
@@ -3277,6 +3279,9 @@ def test_a_vault_started_over_by_hand_on_a_real_pool_loses_current_version_on_ea
 		v1 = os.path.basename(folder_of(job, 1))
 		places = [os.path.join(disk, job.job_name, 'current_version') for disk in disks]
 		assert [os.path.lexists(place) for place in places].count(True) == 1 and os.readlink(os.path.join(vault, 'current_version')) == v1
+		# the two committed backups left no private folder (a change list placed at its name has none), so the names starting with V (the version
+		# folders and their change lists) are all the vault holds of them
+		assert not [name for name in os.listdir(vault) if name.startswith(rv.CHANGE_LIST_FOLDER_PREFIX)]
 		for name in os.listdir(vault):
 			path = os.path.join(vault, name)
 			if name.startswith('V'):
@@ -3371,9 +3376,10 @@ def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_
 	# part and says its long line after it; 907c45d's frame ended "put the pool right as that says". From the design check of that
 	# line, the restore asks the pool before it moves the folder, as the job vault's wait does (pool_splits_move_aside()): the action policies
 	# are the wait's reason, in the restore's frame, naming the pool and its way out; nothing moved; the way out as the line gives it (the
-	# setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there (run with epall set before the first
-	# restore: docs/progress/r0562.md). Not run in the container. Run in the test VM, 2026-12-20 (Task 19 step 3): on 0.56.1 it fails as above
-	# ("taken meanwhile"); on the branch (c94a676's code and tests) 20 runs of 20
+	# setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there (as the run recorded in
+	# docs/progress/r0562.md showed with epall set before its first restore; this test refuses under epmfs first and sets epall after that
+	# refusal). Not run in the container. Run in the test VM, 2026-12-20 (Task 19 step 3): on 0.56.1 it fails as above
+	# ("taken meanwhile"); on the branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 4b)
 	from tests.test_restore_pool import action_policies_refusal
 	with exdev_pool(f'{MERGERFS_OPTIONS},func.rename=epmfs') as pool:
 		job, target, there = in_place_on_a_real_pool(pool, tmp_path)
@@ -3397,7 +3403,7 @@ def test_in_place_restore_on_a_real_pool_with_a_read_only_disk(how, tmp_path, ca
 	# mode RO in the pool's list. The restore --in-place of V0 asks the pool first (pool_state() with vault, the job vault's wait's look): refused
 	# with the wait's reason for disk b in the restore's frame, with its way out, nothing moved; b writable again (the policy being epall
 	# already: no setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there. Not run in the container.
-	# Run in the test VM, 2026-12-20 (Task 19 step 3): on the branch (c94a676's code and tests) 20 runs of 20 in each case, the remount and the
+	# Run in the test VM, 2026-12-20 (Task 19 step 3): on the branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20 in each case, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 4b), the remount and the
 	# mode set back each ending in exit 0 with one folder moved aside holding all of it
 	from tests.test_restore_pool import read_only_refusal
 	with exdev_pool() as pool:
@@ -3423,11 +3429,11 @@ MARKER_FILE, MARKER_ATTRIBUTE = '.mergerfs.branch', 'user.mergerfs.branch'
 @contextlib.contextmanager
 def folder_pool(root, at=None, marked=True, options=MERGERFS_OPTIONS, size_mib=256):
 	"""
-	Two f2fs disks on loop images under root (LoopImage), each holding a folder media, and a mergerfs pool over the two folders at at (root/vault,
+	Two f2fs disks on loop images under root (LoopImage), each holding a folder media, and a mergerfs pool over the two folders at `at` (root/vault,
 	create_job()'s vault, by default), with options. marked: mark() runs first, giving the first folder the marker file and the second the
 	attribute with no value (setfattr -n, as mergerfs's docs set it), each on the disk while it is mounted, never through the pool.
 	SimpleNamespace(pool, its real path; disks, the two LoopImages; branches, the folders as mergerfs lists them, real paths; mark();
-	mount_pool(listed), the pool mounted at at over listed (the branches, by default); unmount_pool(), fusermount3 -u -z). The pool comes off
+	mount_pool(listed), the pool mounted at `at` over listed (the branches, by default); unmount_pool(), fusermount3 -u -z). The pool comes off
 	lazily at the end, then the disks.
 	"""
 	at = os.path.join(root, 'vault') if at is None else at
@@ -3494,7 +3500,7 @@ def test_a_vault_on_a_real_pool_of_marked_folders_backs_up_and_waits_for_a_disk_
 	# FAILS: on 0.56.1 at its wait once the folders are marked: the vault's look still says disks <a>/media, <b>/media of pool <pool> are not
 	# mounted (its first assertion, unmarked, holds there too). V-A4: the job vault on a real pool over the folder media of two f2fs disks.
 	# Unmarked, the vault's wait (vault_disk_problem(), the job vault's look) names both folders and a backup is refused with it. Marked (the
-	# file on a's folder, the attribute on b's): V0 backed up; history and a restore of a.txt exit 0 with nothing on stderr. a unmounted between
+	# file on a's folder, the attribute on b's): V0 backed up; history and a restore of a.txt exit 0 with nothing on stderr. a is unmounted between
 	# batches: the daemon's wait for the vault (waits(): vault_disk_problem(), asked through its own door, as a backup called without the wait
 	# is not certain to reach a guard where the vault database sits on b: waited()'s and waits()'s docstrings) names a's folder; a folder media
 	# made in a's bare mount point, with no marker, still waits (mergerfs writes into a plain folder that stands where a branch's disk was, so a
@@ -3549,7 +3555,7 @@ def test_a_vault_on_a_real_pool_of_marked_folders_backs_up_and_waits_for_a_disk_
 @needs_mergerfs
 def test_a_lazy_unmount_of_a_marked_folders_disk_waits_and_goes_on_when_it_is_mounted_again():
 	# FAILS: on 0.56.1 at its wait: the pool of marked folders is never whole there (disks <a>/media, <b>/media of pool <pool> are not mounted).
-	# V-A5: a.txt written on a's folder, held open through the pool; a unmounted lazily (umount -l): the pool's look names a's folder not
+	# V-A5: a.txt written on a's folder, held open through the pool; a is unmounted lazily (umount -l): the pool's look names a's folder not
 	# mounted (its bare mount point holds no media folder), and a guard taken before says so; the file closed and a mounted again: whole, and
 	# that guard says a was mounted again during this step
 	os.makedirs(SCRATCH, exist_ok=True)
@@ -3601,7 +3607,7 @@ def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record
 	# has no wait of its own and reads the record only on a branch with a mount id, so a whole-job restore with a disk out is held there too
 	# (exit 1, the pool's warning), and only with --accept would it give the top folder the version folder's own. V-A7: the monitored root 0750 with times of its own, V0 backed up to the marked pool; where the record (trusted.*, root's)
 	# sits on both disks' places of V0, b's is removed by hand, so a alone holds it, and V0 is given a part and its change list on b if it has
-	# none, so the pool shows V0 with a out. Restored whole into a new folder: exit 0, nothing on stderr, the top folder as recorded. a unmounted (its folder
+	# none, so the pool shows V0 with a out. Restored whole into a new folder: exit 0, nothing on stderr, the top folder as recorded. a is unmounted (its folder
 	# then gone from the bare mount point: not mounted): the same restore into another folder is held (exit 1, the pool's warning), and --accept
 	# keeps it: exit 1, the top folder the version folder's own as the pool shows it (b's part), and one line saying a disk of the pool is not read
 	line = "WARNING .: a disk of its pool is not read, and the record of the monitored root may be on it; it gets the version folder's own"
@@ -3625,7 +3631,8 @@ def test_a_whole_job_restore_from_a_real_pool_of_marked_folders_gives_the_record
 				except OSError:
 					held.append(None)
 			print('V-A7: the record on the disks a and b:', [value is not None for value in held])
-			record = next(value for value in held if value is not None)
+			record = next((value for value in held if value is not None), None)
+			assert record is not None, 'the root record is on neither disk\'s copy of V0 (the line above shows which)'
 			assert rv.decode_root_meta(record).mode == 0o750
 			if not os.path.isdir(places[0]):
 				os.makedirs(places[0])
@@ -3676,13 +3683,15 @@ def test_an_inner_pool_of_real_marked_folders_waits_for_a_disk_out_of_its_list_a
 	# the disks themselves). Whole: the batch's inner pools name it, V0 holds both, and the marker file of a's folder, which the pool shows at its
 	# root, a file of the monitored tree that a backup holds as any file (V-A2's batch half; the pool's attribute marker is no entry). b's folder taken out of the list through the control file:
 	# the inner pool's look (vault_disk_problem(), as the batch's wait for it reads it) names the pool and b's folder, and a backup is refused
-	# with it (a batch's guard holding the inner pool, as the backuper builds it). b listed again: whole, and a whole comparison records no
+	# with it (a batch's guard holding the inner pool, built by batch() below from the live mount table: the backuper's own takes the batch's
+	# table snapshot and the job's skip list, which this state does not change). b listed again: whole, and a whole comparison records no
 	# delete (x.txt in the newest version). b out again, then the pool mounted again without it: the wait ends (a new mount, whose list is its
 	# own), and the next backup records x.txt deleted, as history says
 	from tests.test_pool_guards import record_text
 	def batch(job):
 		'''
-		A whole comparison (do_backup()) through a guard as the backuper builds it, holding the batch's inner pools (spec §13 of round 0.56):
+		A whole comparison (do_backup()) through a guard like the backuper's, holding the batch's inner pools (spec §13 of round 0.56), read from the
+		live mount table, with no skip list (the backuper's takes its batch's table and fstab snapshot and the job's skip list):
 		whether it committed, and the versions then.
 		'''
 		guard = rv.PoolGuard([job.job_vault, job.monitor, *rv.batch_inner_pools(rv.read_mount_table(), job.monitor)], vault=job.job_vault)
@@ -3711,6 +3720,8 @@ def test_an_inner_pool_of_real_marked_folders_waits_for_a_disk_out_of_its_list_a
 			with pytest.raises(rv.PoolNotReady) as refused:
 				batch(job)
 			assert refused.value.reason == record_text(inner, b)
+			# the refused batch made no version and recorded no delete (it would show as x.txt missing from the next one)
+			assert committed_versions(job) == [v0]
 			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('+>' + b))
 			assert rv.vault_disk_problem(pool.pool) is None
 			wait_until(lambda: os.path.lexists(os.path.join(inner, 'x.txt')), timeout=10, message='the pool does not show what b holds again')

@@ -3064,6 +3064,13 @@ def test_a_commit_that_fails_once_its_list_has_its_name_is_placed_with_no_line_o
 	os.chmod(job.monitor, a_mode_other_than(job.monitor))
 	write(job, 'a.txt', 'a1')
 	lines = _logged_lines(monkeypatch)
+	# the placement's line is a WARNING (spec section 1, test 2), which _logged_lines() does not keep: its flag is recorded here
+	placed_as, logged = [], rv.backuperTeeLogToTl
+	def flagged(path, message, **kwargs):
+		if str(message).startswith('Placing the change list of V1--'):
+			placed_as.append(kwargs.get('warning'))
+		return logged(path, message, **kwargs)
+	monkeypatch.setattr(rv, 'backuperTeeLogToTl', flagged)
 	real_commit, hits = rv.VaultManifest.commit, []
 	def commit(self, *args, **kwargs):
 		# the version's commit point, the one do_backup() calls itself: every other commit (the vault scan's, a comparison's) works
@@ -3080,6 +3087,7 @@ def test_a_commit_that_fails_once_its_list_has_its_name_is_placed_with_no_line_o
 	assert len(run_backup(job)) == 2
 	assert not any(line.startswith('Rolling forward ') for line in lines), lines
 	assert [line for line in lines if line.startswith('Placing the change list of V1--')], lines
+	assert placed_as == [True], placed_as
 	assert ROOT_CHANGED not in lines
 	assert change_rows(versions(job)[-1]) == [('modify', job.monitor + '/a.txt'), ('attrib', job.monitor + '/')]
 	assert len(run_backup(job)) == 2 and ROOT_CHANGED not in lines

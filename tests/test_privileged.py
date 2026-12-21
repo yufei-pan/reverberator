@@ -790,8 +790,9 @@ def test_a_link_whose_text_holds_a_backslash_on_real_ntfs(tmp_path, capsys, driv
 	# again; on ntfs-3g V0's l reads x\y, no line (no full comparison asserted there: without -o permissions it makes a version by Q97 (a)'s
 	# limitation, "On ntfs-3g mounted without permissions, a mode or an owner is not kept"). Every [ERROR] line of a step is a NOT BACKED UP
 	# line. Each step prints a Q60 line. The full comparison runs at the daemon's margin of 10 s (round 0.56.2, spec section 7: the margin 0 this
-	# test once set had no reason but ntfs3's own names), so it compares the extended attributes of the vault's copy of ok, made milliseconds
-	# before the matched time: it now also pins that ntfs3's own names ($LXUID, $LXGID, $LXMOD) make no version there; its [ntfs3-*] cases fail on
+	# test once set had no reason but ntfs3's own names), so it compares the extended attributes of the monitored ok, which the seed made
+	# just before the matched time (full_comparison() takes that time before the backup that makes V0, so V0's copy of ok is newer than the
+	# window; compare_entry() tests the monitored entry's ctime against it): it now also pins that ntfs3's own names ($LXUID, $LXGID, $LXMOD) make no version there; its [ntfs3-*] cases fail on
 	# 0.56.1 at the full comparison's assertion, a version of attribute rows for ok (V-LX: 0.56.1 compared those names as the entry's own)
 	mkfs, fstype, size_mib, default = E1_PROBE_FILESYSTEMS[driver]
 	label = f'{driver} {windows}, a link whose text holds a backslash'
@@ -885,8 +886,8 @@ def test_a_held_reserved_name_off_a_pool_and_its_way_out(tmp_path, capsys, drive
 # ---- round 0.56.1, spec section 2 [Q96 (a), chief's decision of 2026-12-15; Q97 (a), the user's answer of 2026-12-15]: a monitored time is
 # compared with a vault time at the vault's time unit, by the type of the vault's mount (100 ns on ntfs3, and on fuseblk, as ntfs-3g on a loop
 # device shows), so a vault on NTFS makes no version at a full comparison that finds nothing. The VM gate's (round 0.56.1's Task 19 step 6),
-# not run in the container; V-N1's eight cases ran again in the test VM, 2026-12-20, passing on 0.56.1 and on the branch (c94a676's code and
-# tests), there 20 runs of 20. Each step prints a T9 line, which the gate's log keeps, before it is asserted. Full comparisons run at margin 0
+# not run in the container; V-N1's eight cases ran again in the test VM, 2026-12-20, passing on 0.56.1 and on the branch (c94a676's code, reverted after by 345fe8f, and
+# tests), there 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 5). Each step prints a T9 line, which the gate's log keeps, before it is asserted. Full comparisons run at margin 0
 # (VERIFY_CTIME_MARGIN_SECONDS 0, each one's matched time recorded), as V-N1 is specified, so no extended attribute is compared by a ctime the
 # test's own chown or utime gave. ntfs3's own attributes ($LXUID, $LXGID and $LXMOD: the three the 2026-12-17 run listed, an entry's owner, group
 # and mode) are compared by no release from round 0.56.2 on (spec section 7: a name without a kernel namespace is a driver's own): the steps
@@ -961,8 +962,8 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 	# BACKED UP line. The attribute names V0's a and d list, the monitored entry's and the copy's, are printed too, before the time's and the
 	# owner's premise asserts, so a premise that fails still records the names, and asserted after them as the premise spec section 7 measures
 	# (a pin, round 0.56.2: ntfs3's copy lists its three own names, $LXGID, $LXMOD and $LXUID, the monitored entry none; ntfs-3g with permissions
-	# and ext4 none). No batch runs between the comparisons: this pins the time, and ntfs3's own attributes, which a batch before a full
-	# comparison would compare on 0.56.1, are test_a_full_comparison_after_a_batch_on_real_ntfs3_makes_no_version's
+	# and ext4 none). No batch runs between the comparisons: this pins the time, and ntfs3's own attributes, which a batch that records no
+	# matched time before a full comparison would compare on 0.56.1, are test_a_full_comparison_after_a_batch_on_real_ntfs3_makes_no_version's
 	monkeypatch.setattr(rv, 'VERIFY_CTIME_MARGIN_SECONDS', 0)
 	with t9_vault(tmp_path, vault, 'vn1') as job:
 		l1_tree(job)
@@ -989,7 +990,7 @@ def test_an_ntfs_vault_makes_no_version_at_a_full_comparison_on_each_driver(tmp_
 		t9(vault, osa, 'V0: owner, group and mode, monitored then copy:', own)
 		assert all(monitored == copy for monitored, copy in own.values()), own
 		# the premise spec section 7 measures (a pin): ntfs3's copy lists its own three names, which the daemon never compares, and nothing else
-		# lists any. A listing premise alone: at margin 0 a full comparison's window is V0's own start, every monitored entry's ctime is before it
+		# lists any (asserted for a and d only: b and d/c are not listed here). A listing premise alone: at margin 0 a full comparison's window is V0's own start, every monitored entry's ctime is before it
 		# (l1_tree's utime and the test's own chown of b), so the five full comparisons below compare no attribute, and show nothing of what these names do to a
 		# version; test_a_full_comparison_after_a_batch_on_real_ntfs3_makes_no_version is the test that does
 		assert names == {rel: [[], ['$LXGID', '$LXMOD', '$LXUID'] if vault.startswith('ntfs3') else []] for rel in ('a', 'd')}, names
@@ -1086,7 +1087,7 @@ def test_a_move_into_a_new_folder_on_real_ntfs3_is_linked(tmp_path, monkeypatch,
 	# Renamed from test_a_move_into_a_new_folder_on_real_ntfs3_prints_what_is_linked, which printed and asserted only its premise (V1 is made). It
 	# now pins that n/a is linked (round 0.56.2, spec section 7: a name without a kernel namespace is a driver's own, which entry_metadata() leaves
 	# out, so same_file() matches the vault's copy, its time equal at 100 ns); 0.56.1 copied it, not linked, with Only Sync Attributes on and off
-	# (run in the container against a stand-in for ntfs3's names, on the code before Task 14b's build, c0749e9, by Task 14b's builder with a relaxed copy of the container's test 6, test_ntfs3s_own_names_make_no_version_and_a_move_is_linked, in its report's item 6: n/a was copied; on real ntfs3 this test, V2, run on 0.56.1 in the test VM, 2026-12-20: linked False in both cases (the cause, the vault entry's own $LXUID, $LXGID and $LXMOD, which ntfs3 lists, differing from the monitored file's none, is reasoned: the run shows the assertion alone); on the branch (c94a676's code and tests) 20 runs of 20).
+	# (run in the container against a stand-in for ntfs3's names, on the code before Task 14b's build, c0749e9, by Task 14b's builder with a relaxed copy of the container's test 6, test_ntfs3s_own_names_make_no_version_and_a_move_is_linked, in its report's item 6: n/a was copied; on real ntfs3 this test, V2, run on 0.56.1 in the test VM, 2026-12-20: linked False in both cases (the cause, the vault entry's own $LXUID, $LXGID and $LXMOD, which ntfs3 lists, differing from the monitored file's none, is reasoned: the run shows the assertion alone); on the branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 5)).
 	# Test 6 on a real ntfs3 vault, Only Sync Attributes on and off: V0 of a (5,000 bytes, its mtime ending ...123456789), then mkdir n; mv a n/a,
 	# seen as a delete and a create (the watcher's events of a move into a folder made in the batch): V1's n/a is V0's a by inode. Printed first:
 	# whether it is, and the files copied or synced (the spy sees TreeWriter.copy() and file_meta() only, not a folder's)
@@ -1216,8 +1217,8 @@ def test_a_whole_job_restore_from_ntfs_3g_gives_the_roots_record(tmp_path, capsy
 # names ($LXUID, $LXGID, $LXMOD, $LXDEV) make no version; a resumed restore compares times at 100 ns; a size is compared for a regular file
 # alone. The VM gate's (Task 19 step 5), not run in the container, each run on 0.56.1 first; each reaches the code through the daemon's
 # doors (run_backup(), watched()) or the restore command. Each step prints a T9 line before it is asserted. Run in the test VM, 2026-12-20,
-# each on 0.56.1 and 20 times on the branch (c94a676's code; V4 with 905d96e's tests, its fix): V1 to V5, and V6's ntfs-3g case, each as its
-# comment says. The device nodes' ntfs3 cases (Q126 (a), chief's decision of 2026-12-20, the vault side; the monitored half a pin) joined
+# each on 0.56.1 and 20 times on the branch (c94a676's code, reverted after by 345fe8f; V4 with 905d96e's tests, its fix): V1 to V5, and V6's ntfs-3g case, each as its
+# comment says, and once more on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 5). The device nodes' ntfs3 cases (Q126 (a), chief's decision of 2026-12-20, the vault side; the monitored half a pin) joined
 # test_device_nodes_on_real_ntfs with the device part's build, which changed its body; its three cases ran in Task 19's session B, on 0.56.1
 # and 20 times on ce795e6's code under Linux 7.0.14, each as its comment says
 
@@ -1272,6 +1273,7 @@ def test_ntfs3s_own_names_make_no_version_at_the_daemons_margin(tmp_path):
 	# delay seconds after that time: age0-delay0, age0-delay5, age0-delay11, age5-delay0 and age11-delay0. The chain: t5 changed and its batch,
 	# then full comparisons at once, 5 s and 11 s after its read time. Then a chmod of t6 to its own mode and a chown of t7 to its own owner, 12 s
 	# apart, each with its batch. No full comparison makes a version, and neither of the two batches does
+	t9('ntfs3', 'V1', 'the margin', rv.VERIFY_CTIME_MARGIN_SECONDS)
 	assert rv.VERIFY_CTIME_MARGIN_SECONDS == 10
 	with t9_vault(tmp_path, 'ntfs3', 'v1') as job:
 		l1_tree(job, {'a': 'a', 'b': 'b', 'd/c': 'c', **{f't{n}': f't{n}' for n in range(8)}})
@@ -1295,6 +1297,7 @@ def test_ntfs3s_own_names_make_no_version_at_the_daemons_margin(tmp_path):
 		write(path, 't5 changed chain')
 		read_time = time.time_ns()
 		after_batch = shown_failure(watched, job, ('modify', path), matched_since=read_time)
+		t9('ntfs3', 'V1', 'chain, t5 changed: the batch made', len(after_batch) - len(versions), 'versions')
 		assert len(after_batch) == len(versions) + 1
 		for delay in (0, 5, 11):
 			time.sleep(max(0, delay - (time.time_ns() - read_time) / 1e9))
@@ -1318,7 +1321,7 @@ def test_a_monitored_tree_on_real_ntfs3_backed_up_to_ext4_makes_no_version(tmp_p
 	# and V-LX steps 8 and 9: the monitored entries list ntfs3's own names, which the ext4 copies refuse, cp -a and copystat() silently). Run on
 	# 0.56.1 in the test VM, 2026-12-20: it fails at the full comparison's assertion, now == after_batch (the batch's own count holds, 2 == 1 + 1;
 	# the full comparison after it made one version more, of attribute rows), so the copy of n/a
-	# is not reached there and stays reasoned; on the branch (c94a676's code and tests) 20 runs of 20.
+	# is not reached there and stays reasoned; on the branch (c94a676's code and tests, reverted after by 345fe8f) 20 runs of 20, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 5).
 	# V3: a job whose monitored folder is on an ntfs3 image and whose vault is on an ext4 one (t9_disks()), at the daemon's margin (10 s), Only Sync
 	# Attributes on: V0 of L1's shape and a of 5,000 bytes by a full comparison, the premise printed and asserted (the monitored a lists ntfs3's
 	# three names, its copy none); b changed and its batch, which records its read time, then a full comparison at once: no version; mkdir n;
@@ -1359,7 +1362,7 @@ def test_a_restore_run_again_onto_or_from_real_ntfs3_keeps_what_it_restored(tmp_
 	# test ran on 0.56.1 in the test VM, 2026-12-20: the first run exits 1, and the run again exits 0 printing `Restored 5 entries (3 B) from V0
 	# to <target>/proj` in both cases, the two files copied again, their inodes not kept, so it fails at the last assertion (an ext4 to ext4
 	# control, run the same day by a scratch copy of this test, kept them: `Restored 3 entries (1 B) ..., keeping 2 already there`); on the
-	# branch (c94a676's code, with 905d96e's tests) 20 runs of 20 in both cases.
+	# branch (c94a676's code, reverted after by 345fe8f, with 905d96e's tests) 20 runs of 20 in both cases, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 5).
 	# V4: a job whose vault is on an ext4 image and the restore's target on an ntfs3 one [onto_ntfs3], or the vault on ntfs3 and the target on
 	# ext4 [from_ntfs3] (t9_disks(), whose target mount root is 0755), the monitored folder on the VM's own disk: V0 of proj/a.txt, proj/b.txt
 	# and proj/sub/c.txt, their mtimes ending ...123456789 (L1's), then V1 of a changed proj/a.txt (V1 holds the unchanged b.txt that V0 reads);
@@ -1403,12 +1406,12 @@ def test_a_restore_onto_real_ntfs3_of_a_link_holding_a_backslash(tmp_path, capsy
 	# at the first assertion, (code, l there) == (0, True) where the branch gives (1, False). Run in the test VM, 2026-12-20, once t9_disks() made
 	# the target's root 0755 (an earlier run that day stopped on both trees at exit 2, the target mount's root being 0777: a restore refuses a
 	# destination another user can change): on 0.56.1 all four cases fail at that first assertion, (0, True) == (1, False); on the branch
-	# (c94a676's code, with 905d96e's tests) 20 runs of 20 in each case.
+	# (c94a676's code, reverted after by 345fe8f, with 905d96e's tests) 20 runs of 20 in each case, and on c75a135 in Task 20's gates on c75a135, 2026-12-21 (run 5).
 	# Round 0.56.2, spec section 6 (Q123 (a), chief's decision of 2026-12-17): a job whose vault is on an ext4 image (which keeps the text) and
 	# the restore's target on an ntfs3 one, with the option or without (t9_disks()), the monitored folder on the VM's own disk: V0 of proj/ok and
 	# proj/l -> a\b. [inside_a_restored_folder] proj restored into the target's disk, [as_the_target_itself] proj/l: exit 1 with FAILED proj/l
 	# and rv.LINK_SLASHED_ON_RESTORE, no run again offered, nothing at l's place; ok restored where proj was in the first, and in the second
-	# nothing else on the target's disk (only proj/l is restored there). The VM gate's (Task 19 step 4), run there as said above
+	# nothing else on the target's disk (proj/l is refused there, so nothing is placed). The VM gate's (Task 19 step 4), run there as said above
 	with t9_disks(tmp_path, vault='ext4', target=label) as disks:
 		job = e1_job(str(tmp_path), disks['vault'], 'q123')
 		os.makedirs(os.path.join(job.monitor, 'proj'))
@@ -1663,7 +1666,7 @@ def test_a_held_name_above_the_renamed_folder_is_not_asked_on_real_ntfs3(tmp_pat
 
 def test_route_b_on_real_ntfs3_stops_until_the_vault_is_mounted_without_the_option(tmp_path, capsys, monkeypatch):
 	# pin: route B (round 0.56.2, Q121 (a): no code, a clause of the held-name entry), as on 0.56.1, where VM probe V-B5 ran these steps (the
-	# test VM, 2026-12-19); the branch changes nothing off a pool. On 0.56.1 every assert here holds but the last (the test VM, 2026-12-20),
+	# test VM, 2026-12-19); the branch has no code for route B (spec section 10). On 0.56.1 every assert here holds but the last (the test VM, 2026-12-20),
 	# which reads ntfs3's own attributes ($LXUID, $LXGID, $LXMOD), as the oracle does for that code (it has no XATTR_NAMESPACES, which the
 	# oracle's namespaced() reads): a run on 0.56.1 reads that failure as expected. Not run here: the VM gate's (Task 19). A 64 MiB NTFS
 	# image made by mkfs.ntfs, mounted through ntfs3 without windows_names as the vault (ntfs3 answers RENAME_EXCHANGE with EINVAL, so the writer takes two

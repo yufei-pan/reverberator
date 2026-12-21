@@ -1316,11 +1316,17 @@ def test_the_count_rules_refusal_names_the_private_folders_holding_lists_of_the_
 		'of them, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)')
 	if refused == 'two_folders':
 		assert f'move {held[0]}, {held[1]}, which hold change lists of them, and what is wrong out of the job vault, keeping them, and the next attempt goes on, or names what is next)' in text
+	# nothing removed: every entry of the job vault but the vault database's own files (the version folders and lists that show, V4's folder, current_version, staging,
+	# the private folders) as before each refusal
+	def entries():
+		return sorted(name for name in os.listdir(vault) if not name.startswith(rv.MANIFEST_FILE_NAME))
+	listed = entries()
 	for attempt in range(2):
 		with pytest.raises(rv.VaultScanError) as raised:
 			rv.get_vault_info(vault)
 		assert raised.value.reason == text
 		assert sorted(privates(job)) == sorted(held) and all(os.path.isdir(os.path.join(vault, folder)) for folder in folders)
+		assert entries() == listed
 	kept = os.path.join(job.root, 'kept')
 	os.makedirs(kept)
 	for entry in held + folders:

@@ -21,7 +21,8 @@ def _fast(poll_fast):
 
 @pytest.fixture(autouse=True)
 def _as_a_command(monkeypatch):
-	# every test here runs commands (history, restore), where POOL_BRANCHES, the daemon's record of the disks each pool mount has listed, is None
+	# the looks these tests make as commands (history, restore, and the restore's direct look, rv.pool_splits_move_aside()) run where
+	# POOL_BRANCHES, the daemon's record of the disks each pool mount has listed, is None, as do the setup backups made in this process
 	# (only run_daemon() sets it, start_pool_record()): a command's look neither feeds nor asks a record. tests/conftest.py gives each test a
 	# fresh record, as the daemon's own, which the restore's look would then feed and ask where a command's does not (pool_state()'s record)
 	monkeypatch.setattr(rv, 'POOL_BRANCHES', None)
@@ -187,7 +188,7 @@ def action_policies_refusal(target, pool, actions, erofs=False):
 
 
 def read_only_refusal(target, pool, disk, branch=True, held=None):
-	'''The refusal where disk, a branch of the pool's list (branch) or a disk mounted below one, is read-only and holds part of held (the path asked: target, or a symlink target's folder).'''
+	'''The refusal where disk, a branch of the pool's list (branch) or a disk mounted below one, is read-only and holds part of held (the path asked: target, or, for a symlink, the folder holding the link).'''
 	way_out = (f"mount -o remount,rw {disk}, or its mode set back to RW in user.mergerfs.branches; an NTFS disk that Windows left hibernated is "
 		"mounted read-only: end the hibernation, or take the disk out of the pool's list and mount the pool again" if branch else
 		f'mount -o remount,rw {disk}; an NTFS disk that Windows left hibernated is mounted read-only: end the hibernation')
@@ -471,7 +472,8 @@ def test_in_place_onto_a_pool_that_gives_no_modes_goes_on_and_meets_the_split_as
 def test_a_restore_asks_no_pool_where_the_mount_table_cannot_be_read(job, tmp_path, capsys, fake_pool, monkeypatch):
 	# a mount table that cannot be read names no pool, for every command (a command's pool warning says so): the look goes on, for a folder the
 	# stand-in pool would refuse while the table reads (its action policies act on one disk). Asserts the refusal with the table read first, so
-	# the None after it is the table's doing (an edit of the test of 907c45d, which asked of a folder on no pool)
+	# the None after it is the table's doing (an edit of the test of 907c45d, which asked of a folder on no pool). The look is made by a direct
+	# call of rv.pool_splits_move_aside(), not through a restore: the restore's own path with an unreadable table is not run here
 	a, b, target = in_place_on_the_pool(job, fake_pool)
 	fake_pool.set_option(job.monitor, 'category.action', 'epall,epmfs')
 	assert rv.pool_splits_move_aside(target) is not None
@@ -534,7 +536,8 @@ def test_in_place_of_a_symlink_on_a_pool_asks_the_pool_without_following_it(how,
 def test_in_place_of_a_file_on_a_pool_that_would_split_a_folder_asks_the_pool_nothing(job, tmp_path, capsys, fake_pool, monkeypatch):
 	# a pin (passes on 9e8215c): a regular file sits whole on one disk, so its rename moves it or fails with its own error; a folder, and anything
 	# else but a regular file, is asked. Policies that act on one disk and a disk read-only, and the restore of proj/a.txt reads neither the
-	# policies nor the modes
+	# policies nor the modes (asserted: the option and mode reads); it still lists the pool's branches at its claim (the stand-in's list read,
+	# fake_pool.reads), as any restore does, which is expected and not asserted
 	a, b, target = in_place_on_the_pool(job, fake_pool)
 	fake_pool.set_option(job.monitor, 'category.action', 'epall,epmfs')
 	fake_pool.set_read_only(b)

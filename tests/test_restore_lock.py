@@ -1,6 +1,7 @@
 import errno
 import fcntl
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -156,6 +157,23 @@ def test_history_or_a_restore_at_its_prompt_postpones_pruning_but_not_the_backup
 
 
 def test_pruning_resumes_after_the_holding_process_is_killed(job, tmp_path):
+	# the pipe polled below lands above descriptor 1023, forced once as spec section 15 item 9 asks (on 0.56.1, which waited with select(),
+	# this raises ValueError: filedescriptor out of range in select()): the lowest descriptors are held, as
+	# test_a_crash_child_is_read_with_its_pipe_past_descriptor_1023 holds them, the soft limit raised for it and set back after
+	soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+	resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, min(hard, 2048)), hard))
+	held = []
+	try:
+		while not held or held[-1] < 1030:
+			held.append(os.open(os.devnull, os.O_RDONLY))
+		_pruning_resumes_after_the_holding_process_is_killed(job, tmp_path)
+	finally:
+		for fd in held:
+			os.close(fd)
+		resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+def _pruning_resumes_after_the_holding_process_is_killed(job, tmp_path):
 	_three_versions(job)
 	code = 'import sys, reverberator as rv\nwith rv.JobLock("job"):\n\tprint("held", flush=True)\n\tsys.stdin.read()\n'
 	env = dict(os.environ, REVERB_STATE_DIR=str(tmp_path / 'state'), PYTHONPATH=os.path.dirname(rv.__file__))
@@ -409,7 +427,7 @@ def test_a_batch_lets_go_of_the_restore_lock_before_the_backup_lock(job, monkeyp
 	# FAILS: 5af96ce closes the backup lock first. A restore waiting for the batch waits on the backup lock alone and takes the restore lock once it
 	# has it (command_restore_locks()), so it wakes at that close, finds the restore lock still held for the instant until the second close, waits
 	# again and says "Waiting for reverberator to finish a backup of job" a second time (seen in a parallel run of the whole suite). Here a stand-in
-	# of os.close, for the batch's two files only, looks at both locks right after each close: no moment may have the backup lock free and the
+	# of os.close, for the batch's three files, looks at the backup and restore locks right after each close: no moment may have the backup lock free and the
 	# restore lock held, which is the order of the closes (restore, then backup). From round 0.56.2 (spec 11) the batch holds a third, the
 	# writing lock, closed first (the batch's writes are over), so the closes are writing, restore, backup
 	_state()
