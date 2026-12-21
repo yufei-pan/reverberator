@@ -56,7 +56,7 @@ limits are kept outside this public repo, in the agent's private notes beside it
 
 **P1. The deferred entries of `docs/limitations.md`.** Source: the entries whose kind is deferred, taken round by round by their
 "Revisit when". Behind it: a deferral is planned work; the user's pick 2026-11-14, "Fixes round (Recommended)". State: 0.56.2 live
-(2026-12-21, main c5d1a4c at the roll-out), on Q132 (a), the user's answer of 2026-12-21 (Closed). Round 0.56.2 (the round after
+(2026-12-21, main c5d1a4c at the roll-out, pushed at 4f4f63e), on Q132 (a), the user's answer of 2026-12-21 (Closed). Round 0.56.2 (the round after
 0.56.1) was built by subagent-driven development on branch `r0562` from its spec `specs/2026-12-17-r0562-design.md` and plan
 `plans/2026-12-17-r0562.md`, on the user's answers Q113 (a) and Q114 (a), "Finish, never undo (Recommended)" (2026-12-17), and chief's
 decisions on Q115, Q117 to Q121 and Q123 to Q131 (Closed): every task done, the final review's one fix wave and its residual pass, the release gates green
