@@ -2431,8 +2431,13 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disks fails the attempt (`Job failed: recording <path> in <version before> failed: [Errno 18] Invalid cross-device
   link: ...`), and so does a folder rename that leaves a part behind (`a disk of the pool left part of <folder> behind
   ...`, or, for the first rename of a folder going into the version before, which is inside staging, `a disk of the pool
-  refused the name of <entry> when its folder was renamed onto it in staging (or is read-only): ...`); no committed version is wrong: the new one stays cut, with no change list, and what is left in staging, a link or a
-  folder, is removed by the next attempt's scan; and the next attempt waits. An action policy of the pool that acts on one
+  refused the name of <entry> when its folder was renamed onto it in staging (or is read-only): ...`); no committed version is wrong
+  but for one link (below): the new one stays cut, with no change list, and what is left in staging, a link or a
+  folder, is removed by the next attempt's scan; and the next attempt waits. That link: in this window a symlink whose text holds a
+  backslash, held on a disk (ext4, say) where the job's staging folder is not, is kept by a copy (`link_or_copy()`, as its hard link
+  answers EXDEV); where the copy lands on an ntfs3 disk of the pool that also holds the version before's folder, the version before reads
+  that link back with a slash for each backslash (`a\b` as `a/b`), with no line, and a restore gives it back so (reasoned from the code,
+  not run; it needs the setting changed by hand during a backup, a backslash in a link's text and an ntfs3 disk in the pool, together). An action policy of the pool that acts on one
   disk (`category.action` listing anything but `all`, `epall` or `erofs`), set after the job vault's wait passed, fails the attempt at
   the first folder rename it splits of those the backup's writer, its prune and its hand-over make (each looked at after it;
   the scan's own renames are not: its repair's finish renames run on each disk itself, not through the pool, and the two it
@@ -2507,6 +2512,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   meets (from "A copy made where the vault refused a hard link" and the deferred entry "A record across a pool's disks
   under a create policy that keeps paths fails every attempt", closed by the wait): the wait is Q64 (a), the user's answer,
   2026-12-09 (through chief), "The job waits (recommended)"; the narrowing of the text is round 0.56's call.
+  The clause of a link whose text holds a backslash, copied in this window onto an ntfs3 disk and read back slashed in the version
+  before: chief's decision, 2026-12-20 (Q128 (a)); undo words: "read back link_or_copy()'s copy of a link whose text holds a backslash
+  and fail the attempt where it reads back slashed".
 
 ### A folder deleted and made again beside a run of failed opens is taken as there
 
