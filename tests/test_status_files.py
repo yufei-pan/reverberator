@@ -5,7 +5,9 @@ import time
 import pytest
 import reverberator as rv
 from tests.harness import seed_monitor, write_rule, wait_for_committed_count, wait_until
+from tests.test_history import cut_shape, t_b_opening, t_c_opening, the_daemons_job, v3_and_its_list_moved_out, v3_with_no_list, write
 from tests.test_jobs import _attempts
+from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 
 def _read(path):
@@ -215,6 +217,65 @@ def test_mark_committed_records_last_success(board, read_job):
 	before = time.time()
 	job.mark_committed()
 	assert read_job('j')['last_success'] >= before
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('state', ['t_b', 't_c'])
+def test_the_vault_scans_refusal_is_kept_in_the_jobs_record_through_the_next_start_until_a_scan_reads_the_vault(job, tmp_path, board, monkeypatch, poll_fast, root_records, state):
+	# FAILS: 0.56.1 (and 175bd39, this task's parent) keeps no vault_refusal in the job's record (the first assertion below): its refusal
+	# shows there only as the retrying state's detail, which the next attempt's start empties. Round 0.56.2, spec section 12 (Q129 (1)): the
+	# daemon's own path (the_daemons_job(): run_job() with each attempt the real backuper(), retries 0.3 s apart and doubling), its scan
+	# refusing the vault in [t_b] T-B's state as the daemon refuses it (V3's folder and its change list both moved out, the vault database
+	# naming V3) or [t_c] T-C's (V3 with no change list, the database emptied, current_version naming V3). Each refused attempt's retrying
+	# record holds vault_refusal: the scan's VaultScanError's whole text (the record's detail, which the FAILED line logs; T-B's or T-C's own)
+	# and the time of that scan, after the job began and before that record; the next attempt's start (state starting, detail emptied) keeps
+	# it, and that attempt's refused scan writes its own time. [t_b] Then the refusal's own step (V3's folder and its list put back): the next
+	# attempt's scan reads the vault, the key goes, and no record after that holds one or says retrying
+	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 0.3)
+	if state == 't_b':
+		v3, folder, listed = v3_and_its_list_moved_out(job, tmp_path)
+		opening = t_b_opening(job, v3)
+	else:
+		opening = t_c_opening(job, v3_with_no_list(job))
+	began = time.time()
+	with the_daemons_job(job) as records:
+		retrying = lambda: [record for record in records if record['state'] == 'retrying']
+		wait_until(lambda: len(retrying()) >= 2, timeout=30, message='the job was not refused twice')
+		first, second = retrying()[:2]
+		assert 'vault_refusal' in first, first
+		refusal = first['vault_refusal']
+		assert refusal['reason'] == first['detail'] and refusal['reason'].startswith(opening), refusal
+		assert began <= refusal['time'] <= first['updated'], (began, refusal, first)
+		# the next attempt's start keeps it, detail emptied; its scan's refusal is a new one, with its own time
+		between = records[records.index(first) + 1:records.index(second)]
+		started = [record for record in between if record['state'] == 'starting']
+		assert started and started[0]['detail'] == '' and started[0]['vault_refusal'] == refusal, between
+		assert second['vault_refusal']['reason'] == refusal['reason'] and second['vault_refusal']['time'] > refusal['time'], second
+		if state == 't_b':
+			os.rename(folder, v3.path)
+			os.rename(listed, v3.change_list)
+			put_right = len(records)
+			wait_until(lambda: any('vault_refusal' not in record for record in records[put_right:]), timeout=30, message='no scan read the vault')
+	if state == 't_b':
+		cleared = next(index for index in range(put_right, len(records)) if 'vault_refusal' not in records[index])
+		assert all('vault_refusal' not in record and record['state'] != 'retrying' for record in records[cleared:]), records[cleared:]
+
+
+@pytest.mark.unit
+def test_a_healthy_jobs_records_hold_no_vault_refusal_and_its_scan_writes_none(job, tmp_path, board, poll_fast, root_records):
+	# pin: 0.56.1 writes these same records. Round 0.56.2, spec section 12: a scan that reads the vault drops a refusal only where one is
+	# kept, so a healthy attempt writes no record more: the daemon's own path (the_daemons_job()) on cut_shape()'s V0 and V1 with c.txt made
+	# since, which the start's full comparison commits as V2. Up to that commit's record (the first with last_success) every record written
+	# changes something of the one before it ('updated' aside: the start, running, a wait for the vault's disk and its end, as the run gives
+	# them), so the scan that read the vault wrote none, and no record holds vault_refusal
+	cut_shape(job)
+	write(job, 'c.txt', 'c')
+	with the_daemons_job(job) as records:
+		wait_until(lambda: any(record['last_success'] for record in records), timeout=30, message='the start did not commit')
+	committed = next(index for index, record in enumerate(records) if record['last_success'])
+	same = lambda record: {key: value for key, value in record.items() if key != 'updated'}
+	assert records[0]['state'] == 'starting' and all(same(records[index]) != same(records[index - 1]) for index in range(1, committed + 1)), records
+	assert not any('vault_refusal' in record for record in records), records
 
 
 @pytest.mark.process

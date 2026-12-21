@@ -20,8 +20,9 @@ import reverberator as rv
 from tests.conftest import note_wait_seconds
 from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, create_job
 from tests.test_manifest import vaults_named
-from tests.test_history import (a_commit_cut_before_its_placement, a_version_folder_with_no_change_list, checked, committed_unplaced, cut_shape,
-	cut_warning, fourth_rule, hand_over_by_hand, handed_over, a_whole_list_waits, no_folder_with_no_list_reads, reads_counted, recorded_in, WAITING_STATES)
+from tests.test_history import (a_commit_cut_before_its_placement, a_kept_refusal, a_version_folder_with_no_change_list, checked, committed_unplaced,
+	cut_shape, cut_warning, daemon_refusal, fourth_rule, hand_over_by_hand, handed_over, a_whole_list_waits, no_folder_with_no_list_reads, reads_counted,
+	recorded_in, REFUSED, WAITING_STATES)
 from tests.test_r_scan import root_records  # noqa: F401 (a fixture)
 
 pytestmark = pytest.mark.unit
@@ -2174,3 +2175,61 @@ def test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_wai
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/nothing.txt', destination(tmp_path))
 	assert taking and not taking[0].is_alive()
 	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{job.monitor}/nothing.txt was never backed up\n')
+
+
+# ---- round 0.56.2, spec section 12 (Q129 (1), chief's decision of 2026-12-20): a restore repeats the refusal the daemon's status record keeps
+
+def test_a_folder_restore_repeats_the_refusal_the_jobs_status_record_keeps_and_is_held(job, tmp_path, capsys, root_records):
+	# FAILS: 0.56.1 (and 175bd39, this task's parent) reads no vault_refusal: the restore of q from V0 completes, no marker, exit 0. Spec 12:
+	# cut_shape()'s V0 and V1 (the command judges no vault state), the job's record as the daemon writes it while it keeps a refusal, alive
+	# and retrying (a_kept_refusal()): a folder restore of q from V0 warns under its restore lock with the daemon's text, its scan's time and
+	# its next attempt's (exit 1), restores V0's f, and is held as for every warned state: its marker kept, the target private (0700), its
+	# summary naming the refusal. A restore of a path never backed up warns, then says so, exit 2, nothing written
+	cut_shape(job)
+	record = a_kept_refusal(tmp_path, job)
+	problem = daemon_refusal(REFUSED, record['vault_refusal']['time'], record['retry_at'])
+	out = destination(tmp_path)
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/q', out, '--version', '0')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, problem)), (code, stdout, err)
+	target = os.path.join(out, 'q')
+	assert marked_tree(target) == {'f': 'f'} and stat.S_IMODE(os.lstat(target).st_mode) == 0o700
+	assert f'The vault may be incomplete: {problem}. So entries this run did not meet may be missing' in stdout, stdout
+	elsewhere = destination(tmp_path, 'elsewhere')
+	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/nothing.txt', elsewhere)
+	assert (code, stdout, err) == (rv.EXIT_USAGE, '', f'{cut_warning(job, problem)}{job.monitor}/nothing.txt was never backed up\n')
+	assert os.listdir(elsewhere) == []
+
+
+class CuttingTerminal(Terminal):
+	'''A terminal whose answer to the restore's prompt comes once cut() has run, as a backup cut while the prompt waits.'''
+	def __init__(self, cut):
+		super().__init__('y\n')
+		self.cut = cut
+
+	def readline(self, *args):
+		self.cut()
+		return super().readline(*args)
+
+
+def test_rule_3s_warning_of_a_commit_cut_while_a_restore_waits_at_its_prompt(job, tmp_path, capsys, monkeypatch, root_records):
+	# pin: as on 0.56.1, the restore's check comes under its restore lock, after its Continue? prompt, so a cut made while it waits there is
+	# warned of. Spec 12's pin of that check, which now reads the job's status record there too (none here): cut_shape()'s V0 and V1, the
+	# monitored path emptied, a whole-job restore --in-place of V1, from a terminal; while it waits at its prompt, a commit of V2 deleting
+	# a.txt is cut after its commit point (a_commit_cut_before_its_placement(): the vault database names V2, whose change list is not
+	# placed), then the answer y: the warning gives rule (3)'s line after the prompt, the restore of V1 goes on, held, exit 1, its summary
+	# naming the cut
+	cut_shape(job)
+	for name in os.listdir(job.monitor):
+		path = os.path.join(job.monitor, name)
+		if os.path.isdir(path):
+			shutil.rmtree(path)
+		else:
+			os.remove(path)
+	cut = []
+	terminal = CuttingTerminal(lambda: cut.append(a_commit_cut_before_its_placement(job, monkeypatch, ('a.txt', 'delete'))))
+	monkeypatch.setattr(sys, 'stdin', terminal)
+	code, stdout, err = restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '1')
+	assert len(cut) == 1 and rv.vault_version_number(cut[0]) == 2
+	assert code == rv.EXIT_COMMAND_FAILED, (code, stdout, err)
+	assert err.endswith(f'Continue? [y/N] {cut_warning(job, committed_unplaced(2))}'), err
+	assert f'The vault may be incomplete: {committed_unplaced(2)}. So entries this run did not meet may be missing' in stdout, stdout

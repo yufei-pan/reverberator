@@ -723,6 +723,26 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Revisit when:** something reads that count to make a decision.
 - **Approved:** 2026-11-06, "Accept (Recommended)".
 
+### History and restore say nothing of a refusal the daemon has not made yet
+
+- **Kind:** known limitation.
+- **What the operator sees:** from round 0.56.2, while the daemon refuses a job's vault, `history` and `restore` repeat its
+  refusal (its line, the time of the scan that made it, and how to have the daemon look again), exit 1, a folder restore
+  held, as the job's status record keeps it until a scan of the daemon's reads the vault (README line 138). They judge no
+  refusal of their own, so two states read otherwise. A vault changed by hand into a state the daemon refuses (a version's
+  folder and its change list moved away, say) while the daemon is stopped, or running with no scan since (a healthy attempt
+  scans once, at its start), and from the daemon's start, or a reboot's, to the end of its first scan: nothing is said of a
+  refusal, exit 0, as on 0.56.1, while what the commands show may be short (a file only the hidden version holds reads
+  never backed up; an older version restores without what it led into the missing one for). And a refusal put right by
+  hand is still repeated, with its time, until the daemon's next scan: its next attempt (at most an hour later) or a
+  restart.
+- **Why:** the daemon alone judges its refusals, and a command repeats the one it recorded for one small file read; a
+  command's own judgement of the daemon's states, built first (round 0.56.2, spec section 12 of 2026-12-17), drew a finding
+  at every review, each a command judging the daemon's states at another time than the daemon, and every later change to
+  the scan would have been made twice.
+- **Revisit when:** a refusal state is found that arises with the daemon running and no scan to follow.
+- **Approved:** chief's decision, 2026-12-20 (Q129 (1)).
+
 ### A kill can leave a version folder's own time moved
 
 - **Kind:** known limitation.

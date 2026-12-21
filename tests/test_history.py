@@ -1,5 +1,7 @@
+import contextlib
 import errno
 import fcntl
+import json
 import os
 import shutil
 import sqlite3
@@ -2614,3 +2616,211 @@ def test_the_fifth_rules_line_comes_first_beside_a_version_folder_with_no_change
 	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
 	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, cut_prune(0), committed_unplaced(2))), (code, out, err)
 	assert out.split('\n')[1].startswith('V1 ')
+
+
+# ---- round 0.56.2, spec section 12 (Q129 (1), chief's decision of 2026-12-20): the daemon keeps its vault scan's last refusal in the job's
+# status record (vault_refusal) until a scan reads the vault, and history and restore repeat it; they judge no refusal state themselves
+
+def v3_and_its_list_moved_out(job, tmp_path):
+	'''
+	T-B's state as the daemon refuses it (its folder and its change list both gone: with the list left, the scan refuses with
+	read_job_vault()'s own line for a list that names no folder, the design check's probe of 2026-12-20): cut_shape()'s V0 and V1, then V2
+	of a new c.txt and V3 of b.txt changed, committed; V3's folder and its change list then moved out of the job vault into tmp_path. The
+	vault database names V3, V0 to V2 are kept, the rule written (by cut_shape()). V3 as it was listed, and the places its folder and its
+	list were moved to.
+	'''
+	cut_shape(job)
+	write(job, 'c.txt', 'c2')
+	backup(job, ('c.txt', 'create'))
+	write(job, 'b.txt', 'b3')
+	backup(job, ('b.txt', 'modify'))
+	v3 = versions(job)[-1]
+	assert v3.number == 3 and recorded_version(job) == v3.name
+	folder, listed = str(tmp_path / 'v3_moved_out'), str(tmp_path / 'v3_list_moved_out')
+	os.rename(v3.path, folder)
+	os.rename(v3.change_list, listed)
+	assert [kept.number for kept in versions(job)] == [0, 1, 2]
+	return v3, folder, listed
+
+
+def t_b_opening(job, v3):
+	'''How the daemon's T-B refusal of V3 begins off a pool (named_folder_not_shown()).'''
+	return f'the manifest of {job.job_vault} records {v3.name} as committed, but its folder does not show. Put it back if it was moved away'
+
+
+def v3_with_no_list(job, at='place_change_list'):
+	'''
+	T-C's state: cut_third_batch()'s V0 to V2, then V3 changing a/x.txt and making new3.txt, its commit cut as rv.<at> is called
+	(place_change_list(): the vault database and current_version naming V3), its private folder then removed (its change list lost) and the
+	database emptied (empty_manifest()): V3 stands with no change list, the one after the newest kept version, V2, current_version naming it,
+	and the database names no version. The rule written. V3's folder name.
+	'''
+	cut_third_batch(job, (('a/x.txt', 'changed in 3'), ('new3.txt', 'new in 3')), at=at)
+	[private] = private_folders(job)
+	shutil.rmtree(private)
+	empty_manifest(job)
+	write_rule(job)
+	[v3] = rv.version_folders_without_list(os.listdir(job.job_vault))
+	assert rv.vault_version_number(v3) == 3 and [kept.number for kept in versions(job)] == [0, 1, 2]
+	assert rv.read_command_version(job.job_vault) is None and rv.current_version_name(job.job_vault) == v3
+	return v3
+
+
+def t_c_opening(job, name):
+	'''How the daemon's T-C refusal (ii) of the version folder name begins, current_version naming it (folder_not_vouched()).'''
+	return (f'{name} in {job.job_vault} has no change list, and neither the vault database nor current_version says it is a backup cut off, '
+		'but current_version names it')
+
+
+@contextlib.contextmanager
+def the_daemons_job(job):
+	'''
+	The daemon's own path for job, in this process: run_job() of a JobControl whose attempts each run the real backuper() (no watcher, no
+	skip list), as job_attempt_starter() starts it, its status records written by rv.STATUS_BOARD, which the caller sets. Yields the records
+	written, in the order written (each as its JSON reads back); at the end the job is stopped as a daemon's stop stops it (GREEN_LIGHT).
+	'''
+	board = rv.STATUS_BOARD
+	records, write_job = [], board.write_job
+	def kept(name, record):
+		records.append(json.loads(json.dumps(record)))
+		write_job(name, record)
+	board.write_job = kept
+	queue, lock, flag, ready = rv.ChangeEventQueue(job.monitor), threading.Lock(), threading.Event(), threading.Event()
+	ready.set()
+	def start_attempt(control, attempt):
+		thread = threading.Thread(target=rv.backuper, args=(job.job_name, queue, lock, job.monitor, job.vault, 'N/A', flag, ready),
+			kwargs=dict(job=control), name=f'{job.job_name} backuper', daemon=True)
+		thread.start()
+		return [thread]
+	runner = threading.Thread(target=rv.run_job, args=(rv.JobControl(job.job_name), start_attempt), name=f'{job.job_name} supervisor', daemon=True)
+	runner.start()
+	try:
+		yield records
+	finally:
+		rv.GREEN_LIGHT.clear()
+		runner.join(30)
+		rv.GREEN_LIGHT.set()
+		board.write_job = write_job
+	assert not runner.is_alive(), 'the job did not stop'
+
+
+def daemon_refusal(reason, scanned, retry_at=None, alive=True):
+	'''
+	The problem history and restore give for a refusal the job's status record keeps (round 0.56.2, spec section 12): reason, the daemon's
+	text, at scanned, its scan's time; with alive, its next attempt (at retry_at where given) or a restart, else its start.
+	'''
+	if alive:
+		at = '' if retry_at is None else f', at {rv.show_time(retry_at, True)},'
+		again = f'once that is put right, restart reverberator, or wait for its next attempt{at} to have it scan the vault again'
+	else:
+		again = 'reverberator is not running: once that is put right, start it to have it scan the vault again'
+	return f"the daemon's last scan of the vault, at {rv.show_time(scanned)}, refused it: {reason} ({again})"
+
+
+REFUSED = ("the manifest of <job vault> records V3--<time> as committed, but its folder does not show. Put it back if it was moved away; if "
+	'it is gone for good, move <database> out of the job vault, keeping it, and the next attempt goes on, or names what is next')
+
+
+def a_kept_refusal(tmp_path, job, state='retrying', alive=True, **fields):
+	'''
+	The job's status record as the daemon writes it while it keeps a refusal of the vault (StatusBoard's own writer, which writes its
+	daemon.json naming this process: alive as status judges it; with alive False rewritten with another start time, the record a stopped
+	daemon's pid, taken by another process, leaves): [retrying] the refused attempt's, its next one an hour on; [starting] the next attempt's
+	start (no retry_at, detail emptied); fields over them. Its scan's time ten minutes ago, REFUSED as its text. The record.
+	'''
+	board = rv.StatusBoard(state_dir(tmp_path), job.rule_path)
+	if not alive:
+		ticks = rv.process_start_ticks(os.getpid())
+		board.write_file('daemon.json', {'pid': os.getpid(), 'start_ticks': ticks + 1, 'version': rv.__version__, 'started_at': time.time() - 7200,
+			'rule_path': job.rule_path})
+		assert not rv.read_status(state_dir(tmp_path)).alive
+	now = time.time()
+	scanned = now - 600
+	record = {'job': job.job_name, 'state': state, 'detail': REFUSED if state == 'retrying' else '', 'since': scanned,
+		'retry_at': now + 3600 if state == 'retrying' else None, 'failures': 1 if state == 'retrying' else 0, 'last_success': None,
+		'updated': scanned, 'vault_refusal': {'reason': REFUSED, 'time': scanned}}
+	record.update(fields)
+	board.write_job(job.job_name, record)
+	return record
+
+
+@pytest.mark.parametrize('daemon', ['retrying', 'its_next_attempt_started', 'not_running', 'during_a_retrys_scan'])
+def test_history_repeats_the_refusal_the_jobs_status_record_keeps(job, tmp_path, capsys, monkeypatch, root_records, daemon):
+	# FAILS: 0.56.1 (and 175bd39, this task's parent) reads no vault_refusal: history of b.txt shows its rows, silent, exit 0. Spec 12: the
+	# command repeats what the daemon's record keeps and judges no vault state, so the vault here is cut_shape()'s, healthy (V0, V1); the
+	# job's record as the daemon writes it while it keeps a refusal (a_kept_refusal()): [retrying] the daemon alive, its next attempt an
+	# hour on; [its_next_attempt_started] alive, its next attempt begun (state starting, no retry_at); [not_running] the record left by a
+	# daemon that is not alive as status judges it (its pid's start time another's); [during_a_retrys_scan] as [its_next_attempt_started],
+	# with the job's backup and writing locks held, as that attempt's scan holds them (the refusal is a dated report, said whether or not a
+	# batch writes). History shows its rows, then warns with the daemon's text, its scan's local time and how to have the daemon look again
+	# (its next attempt, at its time where the record gives one, or a restart; where it is not alive, its start): ': <job vault> may be
+	# incomplete', exit 1
+	cut_shape(job)
+	record = a_kept_refusal(tmp_path, job, 'retrying' if daemon == 'retrying' else 'starting', alive=daemon != 'not_running')
+	expected = cut_warning(job, daemon_refusal(REFUSED, record['vault_refusal']['time'], record['retry_at'], alive=daemon != 'not_running'))
+	holder = []
+	if daemon == 'during_a_retrys_scan':
+		monkeypatch.setattr(rv, 'wait_for_backup', lambda *args, **kwargs: pytest.fail('history waited for the scan'))
+		for kind in ('backup', 'writing'):
+			fd = os.open(rv.job_lock_path(job.job_name, kind, state_dir(tmp_path)), os.O_RDWR | os.O_CREAT, 0o600)
+			holder.append(fd)
+			fcntl.flock(fd, fcntl.LOCK_EX)
+		assert rv.backup_is_running(job.job_name, state_dir(tmp_path))
+	try:
+		code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	finally:
+		for fd in holder:
+			os.close(fd)
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, expected), (code, out, err)
+	assert out.split('\n')[1].startswith('V1 '), out
+
+
+@pytest.mark.parametrize('record', ['none', 'not_json', 'no_key', 'another_shape'])
+def test_history_and_restore_say_nothing_of_a_record_with_no_refusal(job, tmp_path, capsys, root_records, record):
+	# pin: 0.56.1 reads no such key: silent, exit 0. Spec 12: cut_shape()'s V0 and V1, the daemon alive, and the job's record [none] missing,
+	# [not_json] a file that does not parse, [no_key] a healthy job's (no vault_refusal), [another_shape] one whose vault_refusal is a string:
+	# nothing, as status reads them. History of b.txt shows its rows, stderr empty, exit 0; a folder restore of q from V0 completes, no
+	# marker, exit 0
+	cut_shape(job)
+	if record == 'none':
+		rv.StatusBoard(state_dir(tmp_path), job.rule_path)
+	elif record == 'not_json':
+		rv.StatusBoard(state_dir(tmp_path), job.rule_path)
+		with open(os.path.join(state_dir(tmp_path), f'job-{job.job_name}.json'), 'w', encoding='utf-8') as f:
+			f.write('{"job": "job", "state": "retrying", "vault_refusal": {"reason": ')
+	else:
+		written = a_kept_refusal(tmp_path, job)
+		if record == 'no_key':
+			del written['vault_refusal']
+		else:
+			written['vault_refusal'] = REFUSED
+		rv.StatusBoard(state_dir(tmp_path), job.rule_path).write_job(job.job_name, written)
+	assert rv.read_status(state_dir(tmp_path)).alive
+	code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	assert (code, err) == (0, ''), (code, out, err)
+	assert out.split('\n')[1].startswith('V1 '), out
+	code, err, restored = restore_file(tmp_path, capsys, f'{job.monitor}/q', 0, 'q_from_v0')
+	assert (code, err) == (0, ''), (code, err)
+	assert os.listdir(restored / 'q') == ['f']
+
+
+def test_after_the_daemons_attempt_on_a_refused_vault_history_of_a_path_repeats_its_refusal(job, tmp_path, capsys, monkeypatch, root_records):
+	# FAILS: 0.56.1 (and 175bd39, this task's parent): the daemon's record holds its refusal only as the retrying state's detail, which history
+	# does not read: history of b.txt shows its rows, silent, exit 0. Spec 12, end to end: T-B's state as the daemon refuses it
+	# (v3_and_its_list_moved_out()), then the daemon's own path (the_daemons_job(): run_job() with the real backuper(), its status board in
+	# history's state folder, its first retry an hour on) until its record says retrying; then history of b.txt, which V0 to V2 show: its
+	# rows, then the warning with the daemon's T-B text (the record's detail, which its FAILED line logs), its scan's time and its next
+	# attempt's, exit 1
+	v3, _, _ = v3_and_its_list_moved_out(job, tmp_path)
+	monkeypatch.setattr(rv, 'STATUS_BOARD', rv.StatusBoard(state_dir(tmp_path), job.rule_path))
+	monkeypatch.setattr(rv, 'JOB_RETRY_FIRST_SECONDS', 3600)
+	with the_daemons_job(job) as records:
+		wait_until(lambda: any(record['state'] == 'retrying' for record in records), timeout=30, message='the job did not fail')
+		record = rv.read_status(state_dir(tmp_path)).jobs[job.job_name]
+		code, out, err = history(tmp_path, capsys, f'{job.monitor}/b.txt')
+	reason = record['detail']
+	assert reason.startswith(t_b_opening(job, v3)), reason
+	# the scan's time where the record keeps one; on 0.56.1 none, where the first assertion below fails all the same
+	scanned = record.get('vault_refusal', {}).get('time', record['since'])
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, daemon_refusal(reason, scanned, record['retry_at']))), (code, out, err)
+	assert out.split('\n')[1].startswith('V1 '), out

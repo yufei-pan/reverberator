@@ -657,6 +657,10 @@ class JobControl:
 		# batch last took them: it stores the matched time 0 first, the void that has each full comparison and each scan read every entry's extended attributes
 		# until a full comparison with nothing held commits ( backuper(), spec 14, C-n ). In memory, across attempts, only until that batch
 		self._lost_roots = 0
+		# [Q129] the vault scan's last refusal, {'reason': its VaultScanError's text, 'time': that scan's epoch seconds}, or None: kept across
+		# attempts until a scan reads the vault, and published as the record's vault_refusal, which history and restore repeat
+		# ( keep_vault_refusal(), round 0.56.2 spec section 12 )
+		self._vault_refusal = None
 
 	def start_attempt(self):
 		with self._lock:
@@ -764,6 +768,21 @@ class JobControl:
 		with self._lock:
 			self._lost_roots = 0
 
+	def keep_vault_refusal(self, reason:'str | None'):
+		'''
+		[Q129] Keep reason, the text of the VaultScanError a scan of the job vault refused it with, and the time now, as that scan's, for the
+		job's status record (vault_refusal), whose record history and restore repeat; None, for a scan that read the vault, drops it. Kept across
+		attempts (set_state() leaves it), and published only when it changes: a refusal always (its time is new), a drop only where one was
+		kept, so a healthy attempt writes nothing more (round 0.56.2, spec section 12).
+		'''
+		refusal = None if reason is None else {'reason': reason, 'time': time.time()}
+		with self._lock:
+			if refusal == self._vault_refusal:
+				return
+			self._vault_refusal = refusal
+			record = self._publish()
+		self._write(record)
+
 	def _publish(self) -> tuple:
 		'''
 		The record for the status board, as (its number in the order taken, the record). The caller holds the lock and
@@ -775,8 +794,12 @@ class JobControl:
 			path, what = self._waits[0][1:3]
 			state, detail, since = 'waiting', what if path is None else f'{path}: {what}', self._waits[0][3]
 		self._published += 1
-		return self._published, {'job': self.job_name, 'state': state, 'detail': detail, 'since': since,
+		record = {'job': self.job_name, 'state': state, 'detail': detail, 'since': since,
 			'retry_at': self._retry_at, 'failures': self._failures, 'last_success': self.last_success, 'updated': time.time()}
+		if self._vault_refusal is not None:
+			# [Q129] absent while none, so a record holds the key only while a refusal is kept
+			record['vault_refusal'] = self._vault_refusal
+		return self._published, record
 
 	def _write(self, published:tuple):
 		'''Write a record _publish() took to the status board, unless one taken after it is written already.'''
@@ -7248,6 +7271,8 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 		# a batch of the root's own attrib alone has no scope, and is kept for the check of the root's metadata ( do_backup() )
 		scopes = touched_scopes(batch, monitor_path)
 		return scopes if scopes.subtrees or scopes.paths or scopes.root else None
+	# [Q129] whether this attempt's scan kept its own refusal (under its locks), which the failure below then does not keep again
+	scan_refused = False
 	try:
 		job_vault = os.path.join(vault_path,job_name)
 		def wait_for_vault(flag, table = None):
@@ -7275,11 +7300,24 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 			# go before the wait for the monitored path: a disk that died is when a restore is wanted, and the versions read exact
 			# from here on, as the scan prepared a cut batch's roll-forward (prepare_roll_forward()). None when the job stops
 			# while it waits for them
+			nonlocal scan_refused
 			locks = BackupLocks(job_name, job=job)
 			if not locks.take(running):
 				return None
 			try:
-				return get_vault_info(job_vault)
+				try:
+					vault_info = get_vault_info(job_vault)
+				except VaultScanError as e:
+					# [Q129] the refusal kept in the job's status record for history and restore to repeat, before the locks go, so a restore
+					# that waited for them sees it at its check (round 0.56.2, spec section 12)
+					if job is not None:
+						job.keep_vault_refusal(e.reason)
+						scan_refused = True
+					raise
+				if job is not None:
+					# [Q129] a scan that read the vault: a refusal kept from an earlier attempt goes, under the locks too
+					job.keep_vault_refusal(None)
+				return vault_info
 			finally:
 				locks.release()
 		# the waits made the job vault, or the job is stopping
@@ -7490,6 +7528,10 @@ def backuper(job_name:str,to_process:ChangeEventQueue,to_process_lock:threading.
 				# the void ( spec 14, C-n ). A pool's problem counts where the monitored folder's own pool has one against the batch's start (a
 				# remount or a lazy unmount of a pool at it that a guard or a flush met first), one look on this failure alone
 				job.note_lost_root()
+			if isinstance(e, VaultScanError) and not scan_refused:
+				# [Q129] a refusal a batch raised, kept for history and restore a moment after its locks are free (the next attempt's scan,
+				# under them, keeps it again where it stands); the scan's own is kept already. PoolNotReady is no scan's refusal
+				job.keep_vault_refusal(e.reason)
 			job.fail(reason, e.permanent)
 	except Exception as e:
 		# [Q66] a write of a name the vault's filesystem refuses (a held name's forward link, spec 4): one plain line, no traceback
@@ -20975,31 +21017,71 @@ def cut_backup_problems(job_vault:str, versions:list) -> list:
 			problems.append(f"the vault database names V{number}, whose change list is not in place ({cause}): it does not show until the daemon's next scan places one, or says how")
 	return problems
 
-def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, state_dir:str = None) -> 'str | None':
+def daemon_refusal_problem(job:str, state_dir:str = None) -> 'str | None':
+	'''
+	[Q129] The daemon's last refusal of job's vault, as its status record in state_dir keeps it (vault_refusal: the VaultScanError's whole
+	text and the time of that scan, JobControl.keep_vault_refusal(), kept until a scan reads the vault), as one problem of
+	cut_backup_warning() (round 0.56.2, spec section 12): the daemon's text with its scan's local time, then how to have the daemon look
+	again once that is put right, as a folder restore is held on a refusal that may be put right already: its next attempt (at the record's
+	retry_at where it holds one) or a restart, where the daemon is alive as status judges it (read_status()); else its start. None, nothing
+	said, as on 0.56.1, where the record is missing, cannot be read, does not parse or holds no such key (or one of another shape), read as
+	status reads a job's record (read_json_record()). The command judges no state of the vault: the text is the daemon's, dated by it. One
+	small file read; the daemon's own record only where a refusal is kept.
+
+	Examples:
+		>>> folder = tempfile.mkdtemp()
+		>>> daemon_refusal_problem('j', folder) is None
+		True
+		>>> with open(os.path.join(folder, 'job-j.json'), 'w') as f:
+		...     json.dump({'job': 'j', 'state': 'retrying', 'retry_at': 1e9 + 60, 'vault_refusal': {'reason': 'the scan says no', 'time': 1e9}}, f)
+		>>> print(daemon_refusal_problem('j', folder).replace(show_time(1e9), '<scan>'))
+		the daemon's last scan of the vault, at <scan>, refused it: the scan says no (reverberator is not running: once that is put right, start it to have it scan the vault again)
+		>>> shutil.rmtree(folder)
+	'''
+	folder = state_dir_path(state_dir)
+	record = read_json_record(os.path.join(folder, f'job-{job}.json'))
+	refusal = record.get('vault_refusal') if record is not None else None
+	if not isinstance(refusal, dict) or not isinstance(refusal.get('reason'), str) or record_number(refusal, 'time') is None:
+		return None
+	if read_status(folder).alive:
+		retry_at = record_number(record, 'retry_at')
+		at = f', at {show_time(retry_at, True)},' if retry_at is not None else ''
+		again = f'once that is put right, restart reverberator, or wait for its next attempt{at} to have it scan the vault again'
+	else:
+		again = 'reverberator is not running: once that is put right, start it to have it scan the vault again'
+	return f"the daemon's last scan of the vault, at {show_time(record_number(refusal, 'time'))}, refused it: {refusal['reason']} ({again})"
+
+def cut_backup_warning(job_vault:str, versions:list, job:'str | None' = None, state_dir:str = None, under_restore_lock:bool = False) -> 'str | None':
 	'''
 	Warn once on stderr of what cut_backup_problems() finds in job_vault, its problems joined by "; " as pool_problem() joins a pool's, in
 	vault_pool_warning()'s form (Warning: <problems>: <job vault> may be incomplete), and return the joined text; None, with nothing said,
 	for none. A pool's own warning stays its own line, said before this. With job, for a command that holds no lock a batch needs
-	(history), nothing is said while a batch of job writes (holds its writing lock: backup_is_running(), of state_dir), asked before the
-	look and after it: a batch writing passes through the states a cut leaves, and no read of such a command waits for a batch's writing
-	lock but at a hand-over between its two renames (versions_of_a_batch()), at a commit's list rename (listed_path_changes()) and at an
-	entry that reads missing (read_walked()); one that starts between the two asks is told by the second. A batch that only waits for a
-	restore holds no writing lock and changes nothing, so a cut an earlier attempt left is told while it waits (round 0.56.2, spec section
+	(history), nothing of a cut is said while a batch of job writes (holds its writing lock: backup_is_running(), of state_dir), asked
+	before the look and after it: a batch writing passes through the states a cut leaves, and no read of such a command waits for a batch's
+	writing lock but at a hand-over between its two renames (versions_of_a_batch()), at a commit's list rename (listed_path_changes()) and
+	at an entry that reads missing (read_walked()); one that starts between the two asks is told by the second. A batch that only waits for
+	a restore holds no writing lock and changes nothing, so a cut an earlier attempt left is told while it waits (round 0.56.2, spec section
 	11; 0.56.1 asked the backup lock, which such a batch holds, and said nothing). A restore looks under its restore lock
-	(command_restore_locks()), where no batch changes the vault, and passes no job. Raises OSError, as cut_backup_problems() and
-	backup_is_running() do.
+	(command_restore_locks()), where no batch changes the vault, and says so (under_restore_lock), so the writing lock is not asked. [Q129] With
+	job, the daemon's refusal of the vault its status record keeps (daemon_refusal_problem(), read here, at the check) is one problem more,
+	the last, whether or not a batch writes: a dated report of the daemon's, not a state a batch passes through (round 0.56.2, spec section
+	12). Raises OSError, as cut_backup_problems() and backup_is_running() do.
 	'''
-	if job is not None and backup_is_running(job, state_dir):
-		return None
-	problems = cut_backup_problems(job_vault, versions)
-	if not problems or (job is not None and backup_is_running(job, state_dir)):
+	asks = job is not None and not under_restore_lock
+	problems = [] if asks and backup_is_running(job, state_dir) else cut_backup_problems(job_vault, versions)
+	if problems and asks and backup_is_running(job, state_dir):
+		problems = []
+	refusal = daemon_refusal_problem(job, state_dir) if job is not None else None  # [Q129]
+	if refusal is not None:
+		problems.append(refusal)
+	if not problems:
 		return None
 	text = '; '.join(problems)
 	print(shown(f'Warning: {text}: {job_vault} may be incomplete'), file=sys.stderr)
 	return text
 
 def history_command(args) -> int:
-	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job writes (holds its writing lock; from round 0.56.2 a batch that only waits for a restore does not count, where 0.56.1, asking the backup lock, exited 0 beside it), a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told.'''
+	'''Print the versions in which a file or folder changed, newest first. Exits 0 once shown, a path never backed up too; 1, a path never backed up too, when the vault may be incomplete (warned on stderr: vault_pool_warning(), pool_state()'s problems): a disk of the vault's pool is missing, out of its list (as the daemon's record in the state folder has it: --state_dir, else $REVERB_STATE_DIR, else DEFAULT_STATE_DIR), has failed (its statx fails, or its f2fs checkpoint reports an error), or is read-only and holds part of the job vault; or the mount table cannot be read, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or that record, as a disk it names under a branch, or one out of the list or read-only, cannot then be told. Also 1 (round 0.56.1, spec section 7) where, once the output is shown and no batch of the job writes (holds its writing lock; from round 0.56.2 a batch that only waits for a restore does not count, where 0.56.1, asking the backup lock, exited 0 beside it), a backup cut part way that the daemon's next scan finishes stands (cut_backup_warning(), warned on stderr): a hand-over cut past its tree's rename, a record cut between its two renames, or a commit cut before its change list was placed, or, on a pool, a disk out of its list that holds a version's change list (the vault database names a version whose list is not in place), or, from round 0.56.2, a backup cut once its change list was whole, which waits in a private folder of the write's mark whatever the vault database names (cut_backup_problems()'s fourth rule; 0.56.1 exited 0 there unless the database named that folder, which rule (3) warned of, exit 1), or, from round 0.56.2, a prune cut after its rename while its version stands, which the daemon's next scan or backup finishes (the fifth rule; 0.56.1 exited 0 there), or a staging folder that cannot be listed, whatever stands (0.56.1 said so only beside a version folder with no change list); or where, beside a version folder with no change list (the tree such a cut leaves: with none, the staging folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; a job vault past SQLite's path limit excepted, as no commit is cut there) cannot be read, as such a cut cannot then be told. [Q129] Also 1 (round 0.56.2, spec section 12; 0.56.1 exited 0 there) where the job's status record keeps the daemon's last refusal of the vault (vault_refusal, until a scan of the daemon's reads the vault), whether or not a batch writes: its text, the time of that scan and how to have the daemon look again, warned after any cut's problems (daemon_refusal_problem()); the command judges no refusal state itself, so before the daemon's scan has refused it says nothing of one.'''
 	rule_path = command_rule_path(args, read_status(state_dir_path(args.state_dir)))
 	rule, rel = find_job(load_command_rules(rule_path), args.path, args.job)
 	job_vault = job_vault_path(rule)
@@ -23457,7 +23539,8 @@ def restore_command(args) -> int:
 	a prune cut after its rename stands while its version does (round 0.56.2, the fifth rule), or the staging folder cannot be listed,
 	whatever stands (round 0.56.2), or, beside a version folder with no change list (the tree such a cut leaves: with none, the staging
 	folder alone is read, for a cut prune, and nothing else), one of staging's links, the version a record was cut into, a private folder of the write's mark or a list in it, or, for a commit's cut, the vault database (a hot journal and a lock past 1 s included; not a job vault past
-	SQLite's path limit, where no commit is cut) cannot be read (cut_backup_warning(), warned once, under the restore lock, before the
+	SQLite's path limit, where no commit is cut) cannot be read, or (round 0.56.2, spec section 12) the job's status record keeps the
+	daemon's last refusal of the vault [Q129] (cut_backup_warning(), warned once, under the restore lock, before the
 	restore's report, and held as a pool's problem is); EXIT_USAGE when it cannot start, a path no version shows among it (never backed
 	up), which is said after that warning, as the cut can be why, and after the wait for a running backup, whose versions it lists again: a
 	path that backup made shows, and is restored; likewise a version asked for with --version that is not kept ("V3 is not kept"), or that
@@ -23508,7 +23591,7 @@ def restore_command(args) -> int:
 					# writes while this lock is held)
 					kind = path_kind(job_vault, versions, rel, reading._replace(job=None)) if versions else None
 					if kind is None:
-						cut_backup_warning(job_vault, versions)
+						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
 				if kind is None:
 					raise CommandError(never_backed_up(rule, rule_path, rel, args.path.endswith('/')))
 			holds = lambda version: read_walked(job_vault, version.number, rel, reading).kind != 'missing'
@@ -23524,7 +23607,7 @@ def restore_command(args) -> int:
 					versions = list_versions(job_vault)
 					locked = reading._replace(job=None)
 					if pick_refused(versions, lambda version: read_walked(job_vault, version.number, rel, locked).kind != 'missing', args.version, args.at):
-						cut_backup_warning(job_vault, versions)
+						cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
 			# refused before a version is picked, and again once one is, as picking can take a while
 			target = restore_target(rules, dest, rel, rule.mon_path, args.dest)
 			first = check_target(target, rule.job_name, rel, args.in_place, accept=args.accept)
@@ -23546,7 +23629,7 @@ def restore_command(args) -> int:
 			try:
 				versions = list_versions(job_vault)
 				# a cut the daemon's next scan finishes, before anything is said of the version picked: held as the pool's problem is
-				cut = cut_backup_warning(job_vault, versions)
+				cut = cut_backup_warning(job_vault, versions, rule.job_name, args.state_dir, under_restore_lock=True)  # [Q129]
 			except OSError as e:
 				raise CommandError(f'The vault {job_vault} cannot be read: {e}', EXIT_COMMAND_FAILED)
 			if cut is not None:
