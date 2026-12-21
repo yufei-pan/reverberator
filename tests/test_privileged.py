@@ -1469,7 +1469,8 @@ def test_device_nodes_on_real_ntfs(tmp_path, capsys, driver):
 	# V0 with no line, so it fails at V0's names (V-LX2 (c), run on 0.56.1's code in the test VM, 2026-12-19, by its own steps: the nodes in V0,
 	# a restore of V0 after the vault's remount giving them as 0:0, and its full comparisons making a version of attribute rows, $LXDEV compared,
 	# inside the attribute window). pin: [ntfs3_monitored] [Q126] the monitored half (no rule: the main session's pick for the half chief's
-	# decision of 2026-12-20 left) backs the nodes up as they read on both, 0:0.
+	# decision of 2026-12-20 left) backs the nodes up as they read on both, 0:0: its 0.56.1 outcome is reasoned, not run (0.56.1's compare reads
+	# no st_rdev, V-LX2 (c)), as is the branch's, until Task 19's session B.
 	# V6, V-LX2 (c) on the branch (spec section 7): a job whose monitored folder holds a.txt and, in dev/, c 240 7, b 240 8 and a FIFO, each 0640
 	# 1000:1000. [ntfs-3g] the size of a node: the monitored folder on ext4, the vault on an NTFS image mounted by ntfs-3g with permissions (fuseblk:
 	# t9_disks()): V0, then two full comparisons, each after the vault's remount: no version; a restore of V0 gives the nodes 240:7 and 240:8.

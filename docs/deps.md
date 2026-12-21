@@ -43,12 +43,13 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   that option makes: a branch is mounted with the attribute `user.mergerfs.branch`; with the file `.mergerfs.branch`; not mounted with
   the attribute `user.mergerfs.branch_mounts_here`; not mounted with the file `.mergerfs.branch_mounts_here`; and mounted where its st_dev
   differs from the mergerfs mount point's. We take the first two, read at every look on our own account where mergerfs reads them while
-  it starts (its FAQ calls its checks "startup safeguards, not continuous checks", and its docs say nothing of the names' stability), and
+  it starts (its FAQ, under Downsides, "Branch paths do not guarantee a particular disk is mounted", calls the mount dependencies and this option "startup
+  safeguards, not continuous checks that the intended disks remain mounted at runtime", and its docs say nothing of the names' stability), and
   judge nothing by the other three: the two "not mounted" markers add nothing where only a positive marker counts, and the st_dev rule
   takes a bare mount point for a disk wherever the pool's mount point is on another filesystem. Its docs' setup of a bare mount point
   (config/branches, "permissions and mode": `chown root:root`, `chmod 0000`, the `branch_mounts_here` attribute and `chattr +i`, of which
-  "The `chattr` is likely to only work on EXT{2,3,4} filesystems but will restrict even `root`") is what README line 77 names to keep a
-  marker out of one. 2.42.0 takes `branches-mount-timeout=2,branches-mount-timeout-fail=true`, and its own start takes a folder branch
+  "The `chattr` is likely to only work on EXT{2,3,4} filesystems but will restrict even `root`") is where README line 77's `chmod 0000` and
+  `chattr +i`, to keep a marker out of one, come from (it names those two alone). 2.42.0 takes `branches-mount-timeout=2,branches-mount-timeout-fail=true`, and its own start takes a folder branch
   as ready when it is on another device than the pool's mount point or carries either marker; a stale unmarked folder on the pool's own
   disk waits the timeout, and with `-fail` mergerfs exits 1 (V-A3, the test VM, 2026-12-19). We set neither option: our check is our
   own, at every look.

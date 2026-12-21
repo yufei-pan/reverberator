@@ -5748,7 +5748,8 @@ def test_the_oracle_reads_no_name_without_a_namespace(tmp_path, monkeypatch):
 # ntfs3, or a pool with an ntfs3 disk at its place, a character or block device node whose number is not 0:0 is left out with its NOT BACKED UP
 # line, as ntfs3 before Linux 7.1 reads every node's number back as 0:0 once it loads it again (V-LX2, the test VM, 2026-12-19); a node at 0:0 is
 # kept (an overlayfs whiteout is a real c 0:0, which reads back right). The container cannot make a device node (mknod needs CAP_MKNOD), so
-# device_nodes() answers a FIFO's lstat as a node's; the VM test V6 (tests/test_privileged.py) runs real ones
+# device_nodes() answers a FIFO's lstat as a node's; the VM test V6 (tests/test_privileged.py) runs real ones: its ntfs-3g case ran (20 of 20 on
+# the branch, failing on 0.56.1), its ntfs3 cases are written and not run before the round's second VM session
 
 # the cause in the NOT BACKED UP line of such a node on a vault typed ntfs3 off a pool
 DEVICE_LINE = "the vault's filesystem (ntfs3) may be read under a kernel before Linux 7.1, whose ntfs3 does not read a device number back once it loads the node again"
@@ -5866,7 +5867,11 @@ def test_a_device_nodes_line_is_true_where_the_version_keeps_what_was_at_its_pat
 	versions = watched(job, ('modify', at(job, 'a.txt')), ('modify', at(job, 'n')))
 	out = capsys.readouterr()
 	lines = [line for line in (out.out + out.err).splitlines() if 'NOT BACKED UP: ' in line]
-	assert len(versions) == 2 and read(os.path.join(versions[-1], 'a.txt')) == 'a2' and read(os.path.join(versions[-1], 'n')) == 'n'
+	# n is checked to be a regular file before it is read: a copy door that no longer leaves the node out would have cp -a copy the monitored FIFO as
+	# a FIFO into V1, whose read blocks for good (the run has no timeout), so the test fails there and does not hang
+	assert len(versions) == 2
+	kept = os.path.join(versions[-1], 'n')
+	assert read(os.path.join(versions[-1], 'a.txt')) == 'a2' and os.path.isfile(kept) and read(kept) == 'n'
 	assert len(lines) == 1 and lines[0].endswith(f'NOT BACKED UP: {rv.shown(at(job, "n"))}: {DEVICE_LINE}; the vault keeps what it holds of it, and this '
 		'version adds nothing of it'), lines
 	assert at(job, 'n') in answered
@@ -5874,8 +5879,9 @@ def test_a_device_nodes_line_is_true_where_the_version_keeps_what_was_at_its_pat
 
 @pytest.mark.parametrize('fstype', ['ntfs3', 'xfs'])
 def test_the_size_estimate_charges_nothing_for_a_device_node_the_copy_leaves_out(job, fake_pool, monkeypatch, fstype):
-	# [Q126] FAILS: [ntfs3] on dcf997a get_unskipped_size_inodes() charges each node an inode (and its blocks) though cp_af_copy_path() leaves it
-	# out, so against an inode limit a batch's estimate can prune an older version the copy did not need ('assert (<bytes>, 4) == (<bytes>, 2)').
+	# [Q126] FAILS: [ntfs3] on dcf997a get_unskipped_size_inodes() charges each node an inode (and its blocks, which the stand-in's FIFO has none
+	# of: here only the inode count tells a charged node from one left out) though cp_af_copy_path() leaves it out, so against an inode
+	# limit a batch's estimate can prune an older version the copy did not need ('assert (<bytes>, 4) == (<bytes>, 2)').
 	# pin: [xfs] the nodes are copied, and charged, on both. The batch's name rule as do_backup() makes it (a VaultNames of the job vault over the
 	# mount table, here the stand-in's, typing the vault ntfs3 or xfs; its devices set on ntfs3 alone, asserted), and the estimate of the creates
 	# of dev/ (a folder holding a.txt and n) and of m, n and m FIFOs device_nodes() answers as character device nodes at 1:3 and 1:5 (asserted
@@ -5889,12 +5895,15 @@ def test_the_size_estimate_charges_nothing_for_a_device_node_the_copy_leaves_out
 	answered = device_nodes(monkeypatch, {'n': (stat.S_IFCHR, os.makedev(1, 3)), 'm': (stat.S_IFCHR, os.makedev(1, 5))})
 	names = rv.VaultNames(job.job_vault, False, mount_table=rv.current_mount_table())
 	assert (names.devices is not None) == (fstype == 'ntfs3'), names.devices
+	entries = OrderedDict((path, rv.BackupEntryValues('t', 'create', None)) for path in (at(job, 'dev') + '/', at(job, 'm')))
+	estimate = rv.get_backup_size_inode(entries, False, job.job_vault, job.monitor, version_bytes=0, vault_names=names)
+	# what the estimate's own call reached, taken before the test's lstat below, which goes through the stand-in too
+	reached = set(answered)
 	block = os.statvfs(job.job_vault).f_frsize
 	charged = [rv.vault_charge(os.lstat(at(job, rel)), block) for rel in ('dev', 'dev/a.txt', 'dev/n', 'm')]
 	expected = (sum(charged[:2]), 2) if fstype == 'ntfs3' else (sum(charged), 4)
-	entries = OrderedDict((path, rv.BackupEntryValues('t', 'create', None)) for path in (at(job, 'dev') + '/', at(job, 'm')))
-	assert rv.get_backup_size_inode(entries, False, job.job_vault, job.monitor, version_bytes=0, vault_names=names) == expected
-	assert {at(job, 'dev/n'), at(job, 'm')} <= set(answered)
+	assert estimate == expected
+	assert {at(job, 'dev/n'), at(job, 'm')} <= reached
 
 
 @pytest.mark.parametrize('marker', ['file', 'attribute', 'dangling_link', 'folder'])

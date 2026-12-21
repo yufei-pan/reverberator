@@ -4384,7 +4384,7 @@ def test_a_pool_that_loses_a_disk_during_a_started_over_links_removal_fails_the_
 def test_a_started_over_pool_vault_keeps_its_link_through_a_refusal_of_the_same_scan(r_job, root_records, fake_pool, monkeypatch, refusal):  # Task 5, fix round 1 (R2)
 	# FAILS: both on 13c37c0, at the assert that the link is still on the disk's place (the refusal's text and the vault as it was are the
 	# same there): the started-over step removed current_version on a listed disk, with its WARNING, and only then did the scan's later
-	# refusal come (the hidden-list check, or its failed look), against "a refusal removes nothing" (the docstrings, README 81, the lessons
+	# refusal come (the hidden-list check, or its failed look), against "a refusal removes nothing" (the docstrings, README 82, the lessons
 	# entry), and a first backup's cut then read as no cut once the hidden versions were back. Spec 3 (Task 5's review, M-1's alternative;
 	# Neon 1): the removal comes after every refusal of the scan. The stand-in pool (asserted), V3 cut once its list had its name, every
 	# entry of the job vault moved out but the private folders of the write's mark, the database and staging (move_out(): every version

@@ -2415,7 +2415,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   layout check whatever the folder's name): the main session's ruling of 2026-12-20 (Task 1c), put to chief. A skeleton or lone V0 kept
   with a private folder of its number that the scan could not remove, the scan stopping: the main session's ruling of 2026-12-20 on Task
   1c's leftovers was to keep it with no stop; the build stopped the scan instead, as with no stop the next backup makes a second folder of
-  that number beside the kept one, and the main session kept the stop (2026-12-20), put to chief with its price: a removal that keeps
+  that number beside the kept one (reasoned from the code, do_backup() and refused_orphans(), not run), and the main session kept the stop (2026-12-20), put to chief with its price: a removal that keeps
   failing stops every attempt there, where 0.56.1 went on.
 
 ### A vault's pool set to keep paths during a backup can fail the attempt or break the pool
@@ -2438,8 +2438,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   folder, is removed by the next attempt's scan; and the next attempt waits. That link: in this window a symlink whose text holds a
   backslash, held on a disk (ext4, say) where the job's staging folder is not, is kept by a copy (`link_or_copy()`, as its hard link
   answers EXDEV); where the copy lands on an ntfs3 disk of the pool that also holds the version before's folder, the version before reads
-  that link back with a slash for each backslash (`a\b` as `a/b`), with no line, and a restore gives it back so (reasoned from the code,
-  not run; it needs the setting changed by hand during a backup, a backslash in a link's text and an ntfs3 disk in the pool, together). An action policy of the pool that acts on one
+  that link back with a slash for each backslash (`a\b` as `a/b`), with no line, and a restore gives it back so (reasoned from the code; of
+  it the test VM ran only, V-B4 in docs/progress/r0562.md, a link refused at the link limit (`EMLINK`, not `EXDEV`), copied, and the copy
+  on ntfs3 read back with the slash: not run are the `EXDEV` trigger, the missing line and the restore; it needs the setting changed by hand during a backup, a backslash in a link's text and an ntfs3 disk in the pool, together). An action policy of the pool that acts on one
   disk (`category.action` listing anything but `all`, `epall` or `erofs`), set after the job vault's wait passed, fails the attempt at
   the first folder rename it splits of those the backup's writer, its prune and its hand-over make (each looked at after it;
   the scan's own renames are not: its repair's finish renames run on each disk itself, not through the pool, and the two it
@@ -2888,11 +2889,11 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   shows (6 rows), and each copy of such an entry logs `Copied <file> to <copy> without all of its metadata: cp: failed to preserve
   ownership for '<...>': Invalid argument` (a WARNING), cp clearing the copy's group and other bits. Under Keep N Versions each such
   version pushes an older one out, so history shrinks to the last N full comparisons. A share takes no `trusted.*` attribute, with
-  or without `posix` (`user.*` is taken), so the monitored root's own record is not kept: each first backup logs `[ERROR] ... Cannot
-  keep the metadata of <monitored root> on <V0>: [Errno 95] Operation not supported: '<V0>'; the version keeps the record its folder
-  holds, or with none a whole-job restore of it gives the top folder the version folder's own`, and a whole-job restore then gives the
+  or without `posix` (`user.*` is taken), so the monitored root's own record is not kept: the first backup after each start of the
+  daemon logs `[ERROR] ... Cannot keep the metadata of <monitored root> on <version>: [Errno 95] Operation not supported: '<version>'; the
+  version keeps the record its folder holds, or with none a whole-job restore of it gives the top folder the version folder's own`, and a whole-job restore then gives the
   top folder the version folder's own owner, mode and times (from that line, not run). Two mount options are needed for a first
-  version at all: `nobrl`, as the vault database otherwise answers `database is locked` in every journal mode, and `mfsymlinks`, as
+  version at all: `nobrl`, as the vault database otherwise answers `database is locked` in each of the three journal modes tried (delete, wal and truncate), and `mfsymlinks`, as
   the vault's own links otherwise fail (`Operation not supported` without `posix`; with it, `Permission denied` once a folder of the
   name a link holds is there in the same folder, as for `current_version`); README line 78 names them. A time is kept to 100 ns ("On
   a vault on NTFS or a CIFS share, a change inside one 100-ns unit is not found"). Not run: a server that keeps owners (Samba with the
@@ -2946,8 +2947,8 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   loads the node again; the vault keeps what it holds of it, and this version adds nothing of it` (on a pool `(ntfs3 on the pool's disk
   <disk>)`), on every kernel, once per backup that meets it (it has no row, so each full comparison meets it again), a backup whose only
   changes are such nodes makes no version, and the size estimate charges such a node nothing (README line 23; run in the container against
-  a stand-in that answers a FIFO's lstat as a node's, as mknod needs root there; the test VM's test V6 written and not run until round
-  0.56.2's gates). A batch whose mount table cannot be read has no such rule, as it has none of the name rules that read the table, and
+  a stand-in that answers a FIFO's lstat as a node's, as mknod needs root there; the test VM's test V6: its ntfs-3g case ran, 20 of 20 on
+  the branch and failing on 0.56.1, its ntfs3 cases are written and not run before the round's second VM session). A batch whose mount table cannot be read has no such rule, as it has none of the name rules that read the table, and
   copies such a node (reasoned from the code, not run). A node at 0:0 is kept:
   an overlayfs whiteout is a real `c 0:0`, which reads back right. A node a version already holds (backed up by 0.56.1 or before, or while
   the vault's disk was of another type) stays as it is and reads 0:0 once the vault is mounted again, so a restore of it makes `c 0:0` or
@@ -2978,7 +2979,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   (`/mnt/disk1/media:/mnt/disk2/media`), holds its jobs with `disk <folder> of pool <pool> is not mounted` (or `disks <folder>, <folder>
   of pool <pool> are not mounted`), as on 0.56.1, until each such folder carries mergerfs's branch marker (`touch
   <folder>/.mergerfs.branch`, or the attribute `user.mergerfs.branch` with any value or none, made while its disk is mounted; README line
-  77); a folder of the root filesystem, or one held by a bind mount of a root-filesystem folder, is never taken for a disk. Marked, such a
+  77); a folder of the root filesystem, or one held by a bind mount of a root-filesystem folder, is never taken for a disk by its marker,
+  while a branch that is itself the root of a bind mount counts as its own disk while it is mounted, marker or none (the bind mounts
+  below, README line 77). Marked, such a
   pool is judged at every look as a pool of mount points is (run in the test VM, 2026-12-20, V-A4 to V-A8: a vault on such a pool, a lazy
   unmount, a failed f2fs disk under a marked folder, the whole-job restore, and the user's Q72 (a) wait for a disk out of an inner pool's
   list, which ends when the disk is listed again or the pool is mounted again without it; each failed on 0.56.1 at the wait). A marker in
