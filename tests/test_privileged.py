@@ -1223,7 +1223,11 @@ def t9_disks(tmp_path, **labels):
 	"""
 	A new filesystem of each label (t9_made()) on a loop device of its own (loop_filesystem(), its image and mount point in tmp_path named by its
 	keyword), {keyword: mount point}; it skips for the tools the VM lacks (q60_lacking()). The type the table names each mount is printed and
-	asserted (Q60_TYPES), the premise, as t9_vault() does.
+	asserted (Q60_TYPES), the premise, as t9_vault() does. The disk named target, a restore's destination, has its mount root set to 0755 and
+	that mode printed and asserted: a restore refuses a destination whose folder another user can change (unsafe_folder_on_path(), exit 2),
+	and ntfs3's mount root is 0777 (measured in the test VM, 2026-12-20), so an operator restoring onto ntfs3 makes the root theirs alone first.
+	A chmod, not a mount option: ntfs3 takes uid=, gid=, umask=, dmask= and fmask= (kernel.org's ntfs3 page), but what they do to the modes a
+	restore sets on the entries below the root has not been run here, and the chmod is what the test VM's scratch run measured.
 	"""
 	filesystems = {name: T9_VAULTS.get(label, (label, ''))[0] for name, label in labels.items()}
 	lacking = q60_lacking(*filesystems.values())
@@ -1237,6 +1241,11 @@ def t9_disks(tmp_path, **labels):
 			mounted = rv.mount_fingerprint(rv.read_mount_table(), os.path.realpath(disks[name]))[4]
 			t9(label, name, 'type', os.fsdecode(mounted))
 			assert mounted == Q60_TYPES[filesystems[name]]
+			if name == 'target':
+				os.chmod(disks[name], 0o755)
+				root_mode = os.lstat(disks[name]).st_mode & 0o7777
+				t9(label, name, 'mount root mode', oct(root_mode))
+				assert root_mode == 0o755
 		yield disks
 
 
@@ -1339,20 +1348,26 @@ def test_a_monitored_tree_on_real_ntfs3_backed_up_to_ext4_makes_no_version(tmp_p
 def test_a_restore_run_again_onto_or_from_real_ntfs3_keeps_what_it_restored(tmp_path, capsys, direction):
 	# FAILS: [onto_ntfs3] 0.56.1 copies a.txt and sub/c.txt again at the run again: already_restored() compared the mtime exactly, which ntfs3 cut
 	# to 100 ns on the target's copy, and the names ntfs3 lists there, which the vault's copy lacks; [from_ntfs3] the same, by the names ntfs3
-	# lists on the vault's copies (spec section 7's outcome (6): V-LX step 9 measured already_restored() False on both counts, 2026-12-17; the
-	# copies again are reasoned from it, not run).
+	# lists on the vault's copies (spec section 7's outcome (6): V-LX step 9 measured already_restored() False on both counts, 2026-12-17). Run
+	# on 0.56.1 in the test VM, 2026-12-20, by a scratch copy of this test with this setup: the first run exits 1, and the run again exits 0
+	# printing `Restored 5 entries (3 B) from V0 to <target>/proj` on both, the two files copied again, their inodes not kept, so it fails at the
+	# last assertion (an ext4 to ext4 control, run the same way, kept them: `Restored 3 entries (1 B) ..., keeping 2 already there`).
 	# V4: a job whose vault is on an ext4 image and the restore's target on an ntfs3 one [onto_ntfs3], or the vault on ntfs3 and the target on
-	# ext4 [from_ntfs3] (t9_disks()), the monitored folder on the VM's own disk: V0 of proj/a.txt, proj/b.txt and proj/sub/c.txt, their mtimes
-	# ending ...123456789 (L1's); V0's proj/b.txt moved aside in the vault, so a restore of proj from V0 exits 1 and keeps its marker (as
-	# test_failures_keep_the_marker_and_a_rerun_retries in tests/test_restore_in_place.py runs it); b.txt moved back; the run again exits 0,
-	# keeping the two files the first run restored, their inodes the same, and restores b.txt
+	# ext4 [from_ntfs3] (t9_disks(), whose target mount root is 0755), the monitored folder on the VM's own disk: V0 of proj/a.txt, proj/b.txt
+	# and proj/sub/c.txt, their mtimes ending ...123456789 (L1's), then V1 of a changed proj/a.txt (V1 holds the unchanged b.txt that V0 reads);
+	# V1's proj/b.txt moved aside in the vault, so a restore of proj from V0 exits 1 and keeps its marker (as
+	# test_failures_keep_the_marker_and_a_rerun_retries in tests/test_restore_in_place.py runs it: with one version only the file moved aside is
+	# V0's own, and the restore fails nowhere, measured in the test VM, 2026-12-20); b.txt moved back; the run again exits 0, keeping the two
+	# files the first run restored, their inodes the same, and restores b.txt
 	vault_label, target_label = ('ext4', 'ntfs3') if direction == 'onto_ntfs3' else ('ntfs3', 'ext4')
 	with t9_disks(tmp_path, vault=vault_label, target=target_label) as disks:
 		job = e1_job(str(tmp_path), disks['vault'], 'v4')
 		l1_tree(job, {'proj/a.txt': 'a', 'proj/b.txt': 'b', 'proj/sub/c.txt': 'c'})
-		v0 = run_backup(job)[-1]
+		run_backup(job)
+		write(os.path.join(job.monitor, 'proj', 'a.txt'), 'a1')
+		v1 = run_backup(job, OrderedDict([event_entry(job, 'proj/a.txt', 'modify')]))[-1]
 		write_rule(job)
-		held, aside = os.path.join(v0, 'proj', 'b.txt'), os.path.join(disks['vault'], 'b.txt.aside')
+		held, aside = os.path.join(v1, 'proj', 'b.txt'), os.path.join(disks['vault'], 'b.txt.aside')
 		os.rename(held, aside)
 		target = os.path.join(disks['target'], 'proj')
 		def restored():
@@ -1377,12 +1392,14 @@ def test_a_restore_run_again_onto_or_from_real_ntfs3_keeps_what_it_restored(tmp_
 def test_a_restore_onto_real_ntfs3_of_a_link_holding_a_backslash(tmp_path, capsys, how, label):
 	# FAILS: 0.56.1 restores the link slashed: exit 0, counted restored, the target's l reading a/b (V-R1: ntfs3 reads a backslash in a link's
 	# text back as a slash, with and without windows_names, measured on the vault's own links, 2026-12-15; a restore's target reasoned from it);
-	# at the first assertion, (code, l there) == (0, True) where the branch gives (1, False).
+	# at the first assertion, (code, l there) == (0, True) where the branch gives (1, False). Reasoned from the code, not run: the test VM's run of
+	# 2026-12-20 stopped earlier on both trees, at exit 2, the target mount's root being 0777 (a restore refuses a destination another user can
+	# change); t9_disks() now makes the target's root 0755, and with it no run of this test has been made yet.
 	# Round 0.56.2, spec section 6 (Q123 (a), chief's decision of 2026-12-17): a job whose vault is on an ext4 image (which keeps the text) and
 	# the restore's target on an ntfs3 one, with the option or without (t9_disks()), the monitored folder on the VM's own disk: V0 of proj/ok and
 	# proj/l -> a\b. [inside_a_restored_folder] proj restored into the target's disk, [as_the_target_itself] proj/l: exit 1 with FAILED proj/l
 	# and rv.LINK_SLASHED_ON_RESTORE, no run again offered, nothing at l's place; ok restored where proj was in the first, and in the second
-	# nothing else on the target's disk (only proj/l is restored there). Written, not run yet: Task 19 step 4
+	# nothing else on the target's disk (only proj/l is restored there). The VM gate's (Task 19 step 4)
 	with t9_disks(tmp_path, vault='ext4', target=label) as disks:
 		job = e1_job(str(tmp_path), disks['vault'], 'q123')
 		os.makedirs(os.path.join(job.monitor, 'proj'))
