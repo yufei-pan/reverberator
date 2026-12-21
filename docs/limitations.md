@@ -2948,7 +2948,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 - **Approved:** chief's decision, 2026-12-20 (Q126 (a)), for the vault side, a node at 0:0 kept (chief's note: an overlayfs whiteout is a
   real `c 0:0`, which reads back right); the monitored half (no rule, a monitored ntfs3 tree's nodes backed up as they read): chief's
   decision left it to the main session, left out only where its own filesystem is ntfs3 by the mount table "or that half is dropped and
-  the entry says so" (chief, 2026-12-20), and the main session's pick (2026-12-20) dropped it, as this entry says, put to chief. Undo words: "leave device nodes on an ntfs3 vault as they are, with one
+  the entry says so" (chief, 2026-12-20), and the main session's pick (2026-12-20) dropped it within that grant, as this entry says. Undo words: "leave device nodes on an ntfs3 vault as they are, with one
   README line that ntfs3 loses device numbers on a remount".
 
 ### A pool's folder counts as a disk only with mergerfs's branch marker
