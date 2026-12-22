@@ -110,8 +110,9 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
 - **Q134 (row P1, the round after 0.56.2): widen the approved known limitation "Kernels before 6.8 and the pool check" by one clause?** What the
   operator sees, only on a Linux kernel before 6.8: a disk of a mergerfs pool is taken out of the pool's list while still mounted, then a
   folder is restored in place. The restore moves the listed disks' parts of the old folder aside and says done; the other disk's part stays
-  where it is, and once that disk is listed again its old files show in the restored folder. The restored files are right, and nothing is
-  lost. This round fixes the same state on 6.8 and later. Why not there: the fix reads the daemon's record of a pool's disks, which it
+  where it is, and once that disk is listed again its old files show in the restored folder: those the version does not hold, and, where that
+  disk comes back ahead of the restored one in the pool's list, an old copy in place of a restored file of the same name. Nothing says so.
+  Nothing is lost: both copies are on their disks. This round fixes the same state on 6.8 and later. Why not there: the fix reads the daemon's record of a pool's disks, which it
   writes only where the kernel gives unique mount ids; the approved entry already says why a record kept without them would do harm (a
   restart is that kernel's way to let a disk go). This host runs 7.0, so it is not reached here. Revisit when: reverberator runs on an older
   kernel (the entry's own). The user did not ask for it; the words it touches: "Support pools with a limitation" (2026-11-04). Waits on it:
