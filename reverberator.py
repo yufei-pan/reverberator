@@ -22369,7 +22369,7 @@ def lock_restore_target(fd:int, target:str):
 	try:
 		fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 	except BlockingIOError:
-		raise CommandError(f'{target}: another run of this restore, or another program, holds a lock on it; let that finish first')
+		raise CommandError(f'{target}: another run of this restore, or another program, holds a lock on it (lslocks names the program); let that finish first')
 	except OSError:
 		pass
 
@@ -23843,29 +23843,33 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 
 def holds_nothing(folder:str) -> bool:
 	'''
-	Whether folder is empty but for maybe an empty lost+found of root's or this user's, as the root of a disk just made is. Another user's counts as
-	something: who has it open changes names in it, however private the folder holding it is made. Raises OSError.
+	Whether folder is empty but for maybe an empty lost+found of root's or this user's that no other user can write in, as the root of a disk just
+	made is. Another user's, or one its group or others can write in, counts as something: who has it open changes names in it, however private the
+	folder holding it is made. Raises OSError.
 
 	Examples:
 		>>> with tempfile.TemporaryDirectory() as folder:
 		...     empty = holds_nothing(folder)
-		...     os.mkdir(os.path.join(folder, 'lost+found'))
+		...     os.mkdir(os.path.join(folder, 'lost+found'), 0o700)
 		...     just_made = holds_nothing(folder)
+		...     os.chmod(os.path.join(folder, 'lost+found'), 0o770)
+		...     open_to_its_group = holds_nothing(folder)
+		...     os.chmod(os.path.join(folder, 'lost+found'), 0o700)
 		...     os.mkdir(os.path.join(folder, 'lost+found', '#12'))
-		...     empty, just_made, holds_nothing(folder)
-		(True, True, False)
+		...     empty, just_made, open_to_its_group, holds_nothing(folder)
+		(True, True, False, False)
 	'''
 	names = os.listdir(folder)
 	found = os.path.join(folder, 'lost+found')
 	if names != ['lost+found']:
 		return not names
 	st = os.lstat(found)
-	return stat.S_ISDIR(st.st_mode) and st.st_uid in (0, os.geteuid()) and not os.listdir(found)
+	return stat.S_ISDIR(st.st_mode) and st.st_uid in (0, os.geteuid()) and not st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not os.listdir(found)
 
 def require_empty_root(root:str):
 	'''
 	A CommandError unless root, a job's monitored path, is a folder of this user's holding nothing but maybe an empty
-	lost+found: the whole job is restored in place only into such a folder, as a disk replacing the one lost holds, for
+	lost+found (holds_nothing()): the whole job is restored in place only into such a folder, as a disk replacing the one lost holds, for
 	the monitored path cannot be moved aside (it is often a mount point).
 	'''
 	instead = 'restore the whole job into a folder instead'
@@ -23879,7 +23883,7 @@ def require_empty_root(root:str):
 	except OSError as e:
 		raise CommandError(f'{root} cannot be looked at: {e}; {instead}')
 	if not empty:
-		raise CommandError(f'{root} is not empty: the whole job is restored in place only into an empty folder (an empty lost+found is fine); restore it into a folder instead')
+		raise CommandError(f'{root} is not empty: the whole job is restored in place only into an empty folder (an empty lost+found of yours or root\'s that no other user can write in is fine; remove any other empty one with rmdir); restore it into a folder instead')
 
 def nothing_to_accept(target:str) -> CommandError:
 	'''The refusal of --accept where no unfinished restore of the same path and version is.'''
