@@ -23013,7 +23013,8 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 	A file or a user's symlink is one checked copy of the entry the walk reaches through its forward links (cp -a copies a symlink as a
 	symlink), put at target only while nothing is there. A folder target is made by this restore alone (anything there
 	is a CommandError, naming aside, where a restore in place moved what was there) with mode 0700, or with resume is
-	the folder already there, made 0700 (on a mergerfs pool each disk's part too, claim_parts(), which says what it refuses): the unfinished output of an earlier run of this same restore, or for the whole
+	the folder already there, made 0700 (on a mergerfs pool each disk's part too, claim_parts(), which says what it refuses; after such a refusal every mode is as
+	it was, the folder this run made is removed, and the CommandError names aside): the unfinished output of an earlier run of this same restore, or for the whole
 	job in place the empty monitored path (the caller checks which). It is marked as this restore's own
 	(write_restore_marker()) before anything is copied, and the folder is walked in the version (iter_version_entries(), so
 	what a folder forwards to is restored as a real tree): its folders are made as they are met and its files copied, threads at a time, each copy put in place every RESTORE_COPY_BATCH of them,

@@ -3224,7 +3224,7 @@ def test_a_file_is_not_copied_onto_a_pool_whose_disks_cannot_be_listed(job, tmp_
 
 
 def test_a_refused_restore_in_place_removes_its_folder_and_names_what_it_moved_aside(job, tmp_path, capsys, fake_pool, monkeypatch):
-	# the refusal keeps its own text where the folder this run made cannot be removed either
+	# FAILS: the folder this run made stays, and the refusal does not say where what was there is
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_folder')
 	def refusing(*args):
