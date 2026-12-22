@@ -142,12 +142,17 @@ def test_folder_moved_into_skipped_name_loses_watches(job, poll_fast):
 
 def test_folder_moved_into_skipped_name_inside_new_folder_loses_watches(job, poll_fast):
 	seed_monitor(job, {'d/sub/': None})
-	thread, to_process, lock = _start(job, ['old_*/'])
+	quiet = threading.Event()
+	thread, to_process, lock = _start(job, ['old_*/'], quiet)
 	try:
 		os.makedirs(os.path.join(job.monitor, 't'))
 		_probe(job, to_process, lock, 'probe1.txt')
 		os.rename(os.path.join(job.monitor, 'd'), os.path.join(job.monitor, 't', 'old_d'))
-		_probe(job, to_process, lock, 'probe2.txt')
+		src = os.path.join(job.monitor, 'd')
+		wait_until(lambda: any(e.event == 'delete' and e.path == src and e.is_dir for e in _events(to_process, lock)), message='no delete')
+		# the watches go at the settle, once the event queue is empty: the quiet signal set after the delete comes after it
+		quiet.clear()
+		assert quiet.wait(10), 'watcher did not signal quiet'
 		open(os.path.join(job.monitor, 't', 'old_d', 'sub', 'x'), 'w').write('x')
 		_probe(job, to_process, lock, 'probe3.txt')
 		assert [e for e in _events(to_process, lock) if e.path.startswith(os.path.join(job.monitor, 'd') + '/') or 'old_d' in e.path] == []
