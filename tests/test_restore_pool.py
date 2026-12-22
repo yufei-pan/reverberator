@@ -3897,15 +3897,18 @@ def test_the_covered_folder_alone_open_to_others_goes_on(what, job, tmp_path, ca
 
 @pytest.mark.parametrize('root', ['a_disk', 'a_pool'])
 def test_the_walk_up_the_mounts_ends_at_the_root(root, tmp_path, fake_pool):
-	# off any pool it ends with nothing asked; with a pool mounted at / that pool is asked once
+	# off any pool it ends with nothing asked; with a pool mounted at / that pool is asked, once: its branch, open to others, is what both calls name
 	branch = tmp_path / 'branch'
 	branch.mkdir()
+	found = None
 	if root == 'a_pool':
 		fake_pool.ROOT_LINE = '22 1 0:50 / / rw - fuse.mergerfs pool rw\n'
 		fake_pool.pools['/'] = [str(branch)]
 		fake_pool.write()
-	assert rv.unsafe_folder_on_disks('/', str(tmp_path / 'not_there')) is None
-	assert rv.unsafe_folder_on_disks(str(tmp_path), str(tmp_path / 'not_there')) is None
+		branch.chmod(0o777)
+		found = str(branch)
+	assert rv.unsafe_folder_on_disks('/', str(tmp_path / 'not_there')) == found
+	assert rv.unsafe_folder_on_disks(str(tmp_path), str(tmp_path / 'not_there')) == found
 
 
 @pytest.mark.parametrize('ended', ['its_sync_fails', 'it_is_killed'])
