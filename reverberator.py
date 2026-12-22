@@ -24334,7 +24334,10 @@ def restore_command(args) -> int:
 				raise CommandError(f'V{picked.number} ({picked.name}) is no longer kept in the vault {job_vault}: run the restore again to pick another version', EXIT_COMMAND_FAILED)
 			# asked again under the lock, the way to target too: a disk can have gone, and another user can have changed the way, while the version was picked, the
 			# operator was asked or a backup was waited for
-			target = restore_target(rules, dest, rel, rule.mon_path, args.dest)
+			asked, target = target, restore_target(rules, dest, rel, rule.mon_path, args.dest)
+			# the one asked about, which a whole job's confirmation named: a link turned since would have another folder written
+			if target != asked:
+				raise CommandError(f'Not restoring: this restore was asked about {asked}, and {target} would be written now, as a link on the way has changed: run it again', EXIT_COMMAND_FAILED)
 			refuse_hidden_restore(target, say=True)
 			# with --accept, a marker there is one of this restore's or a CommandError
 			found = check_target(target, rule.job_name, rel, args.in_place, version, accept=args.accept)

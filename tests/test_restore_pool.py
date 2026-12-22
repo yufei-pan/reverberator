@@ -1271,6 +1271,44 @@ def test_a_disk_that_goes_after_the_first_look_is_refused_before_anything_is_wri
 	assert_restored(form, target)
 
 
+@pytest.mark.parametrize('what', ['the_monitored_path', 'the_destination'])
+def test_a_target_that_leads_elsewhere_under_the_lock_is_refused(what, job, tmp_path, capsys, monkeypatch):
+	# FAILS: restored into the folder the path leads to by then. The monitored path a link, turned while the whole job's confirmation is open; the destination's
+	# folder moved and a link to another left in its place while a version is picked
+	v0_of(job)
+	top = os.path.realpath(tmp_path)
+	first, other = os.path.join(top, 'first'), os.path.join(top, 'other')
+	os.makedirs(other)
+	if what == 'the_monitored_path':
+		emptied(job.monitor)
+		os.rename(job.monitor, first)
+		link, name = job.monitor, 'confirm_whole_job_in_place'
+		argv = (job.monitor, *IN_PLACE, '--yes')
+		asked, leads = first, other
+	else:
+		os.makedirs(first)
+		link, name = first, 'choose_version'
+		argv = (os.path.join(job.monitor, 'proj'), first, '--version', '0')
+		asked, leads = os.path.join(first, 'proj'), os.path.join(other, 'proj')
+	if what == 'the_monitored_path':
+		os.symlink(first, link)
+	real = getattr(rv, name)
+
+	def meanwhile(*args, **kwargs):
+		found = real(*args, **kwargs)
+		if what == 'the_monitored_path':
+			os.unlink(link)
+		else:
+			os.rename(first, first + '.moved')
+		os.symlink(other, link)
+		return found
+	monkeypatch.setattr(rv, name, meanwhile)
+	code, out, err = command(tmp_path, capsys, 'restore', *argv)
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, ''), (code, out, err)
+	assert f'asked about {asked}, and {leads} would be written now' in err, err
+	assert os.listdir(other) == [] and os.listdir(first if what == 'the_monitored_path' else first + '.moved') == []
+
+
 def test_a_restore_below_an_automount_point_goes_on(job, tmp_path, capsys, fake_pool):
 	# pin: goes on, as on 0.56.2. An fstab point systemd mounts on first use (x-systemd.automount): the table shows autofs there, which counts as mounted, the disk
 	# coming at the first access below it
