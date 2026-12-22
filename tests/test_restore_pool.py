@@ -3227,3 +3227,14 @@ def test_a_refused_restore_in_place_removes_its_folder_and_names_what_it_moved_a
 	[aside] = moved_aside(target)
 	assert (code, err.splitlines()[-1]) == (rv.EXIT_COMMAND_FAILED, f'refused here. What was at {target} is at {aside}'), (code, out, err)
 	assert not os.path.lexists(target)
+
+
+def test_a_name_in_the_pool_is_never_resolved_for_the_look_at_its_disks(job, tmp_path, fake_pool, monkeypatch):
+	# FAILS: None. The target's name turned to a link off the pool right after the look that found none there: the disks of the folder it is in are asked all the same
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	os.chmod(os.path.join(a, 'out'), 0o1777)
+	os.symlink(tmp_path, target)
+	islink = os.path.islink
+	monkeypatch.setattr(os.path, 'islink', lambda path: os.fsdecode(path) != target and islink(path))
+	assert rv.unsafe_folder_on_disks(os.path.dirname(target), target) == os.path.join(a, 'out')

@@ -3765,6 +3765,56 @@ def test_a_whole_job_restored_onto_a_real_pool_whose_roots_others_can_write(firs
 			assert tree(target) == {'proj/': None, 'proj/a.txt': 'a-v0', 'proj/sub/': None, 'proj/sub/b.txt': 'b-v0'}
 
 
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('rel', ['proj', 'proj/a.txt'], ids=['a_folder', 'a_file'])
+def test_a_restore_below_a_sticky_folder_of_a_real_pool_that_a_disk_lacks_is_refused(rel, tmp_path, capsys):
+	# FAILS: 0.56.2 restores. tmp (1777) and tmp/out on the first disk alone: mergerfs makes tmp on the second with that mode for a file its create policy puts there,
+	# and any user can then put a link at tmp/out there, which the restore's copies would go through. Not run in the container but on the tests' stand-in pool
+	from tests.test_restore import restore as run_restore
+	with exdev_pool() as pool:
+		job = create_job(str(tmp_path))
+		folders_backed_up(job)
+		sticky = os.path.join(os.path.realpath(pool.branches[0]), 'tmp')
+		os.makedirs(os.path.join(sticky, 'out'))
+		os.chmod(sticky, 0o1777)
+		code, said, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, rel), os.path.join(os.path.realpath(pool.vault), 'tmp', 'out'), '--version', '0')
+		assert code != 0 and f'another user can change {sticky};' in err, (code, said, err)
+		assert os.listdir(os.path.join(sticky, 'out')) == [] and os.listdir(pool.branches[1]) in ([], ['lost+found'])
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('form', ['picked_up', 'accepted'])
+def test_an_unfinished_restore_on_a_real_pool_with_an_open_part_that_holds_a_link_is_refused(form, tmp_path, capsys):
+	# FAILS: 0.56.2 takes the part of a disk that was out during the first run, with the link another user (uid 65534) put in it, and gives what the link leads to the
+	# folder's mode and owner. Not run in the container but on the tests' stand-in pool
+	from tests.test_restore import restore as run_restore
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.mkdir=all') as pool:
+		job = create_job(str(tmp_path))
+		folders_backed_up(job)
+		a, b = [os.path.join(os.path.realpath(disk), 'out') for disk in pool.branches]
+		for place in (a, b):
+			os.mkdir(place)
+		out = os.path.join(os.path.realpath(pool.vault), 'out')
+		target, part = os.path.join(out, 'proj'), os.path.join(b, 'proj')
+		os.mkdir(target, 0o700)
+		[v0] = rv.list_versions(job.job_vault)
+		rv.write_restore_marker(target, job.job_name, 'proj', v0, made=True, new=True)
+		os.mkdir(os.path.join(a, 'proj', 'sub'), 0o700)
+		elsewhere = tmp_path / 'elsewhere'
+		elsewhere.mkdir(mode=0o755)
+		os.symlink(elsewhere, os.path.join(part, 'sub'))
+		os.lchown(os.path.join(part, 'sub'), 65534, 65534)
+		os.chmod(part, 0o777)
+		before = os.lstat(elsewhere)
+		code, said, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0', *(['--accept'] if form == 'accepted' else []))
+		assert code == rv.EXIT_COMMAND_FAILED and f'{part}, what {target} is on a disk of its pool, was open to other users and holds something' in err, (code, said, err)
+		after = os.lstat(elsewhere)
+		assert (after.st_mode, after.st_uid, after.st_ctime_ns) == (before.st_mode, before.st_uid, before.st_ctime_ns) and os.listdir(elsewhere) == []
+		assert [stat.S_IMODE(os.lstat(place).st_mode) for place in (os.path.join(a, 'proj'), part)] == [0o700, 0o777]
+
+
 try:
 	UNIQUE_IDS = rv.statx_mount('/') is not None
 except OSError:
