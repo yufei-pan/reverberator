@@ -22618,8 +22618,8 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				elif wrong == 'cannot be looked at':
 					way = 'let root look at it there'
 				elif part == os.path.normpath(branch):
-					# the pool's own root: the place is that disk's mount point, which is not moved
-					way = "put a folder in its place in the pool's list"
+					# the pool's own root, where the place is the disk as the pool lists it: not a thing to move
+					way = 'list the disk by its real path, or mount the pool again,'
 				else:
 					way = 'move it away there'
 				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} {way} and run the restore again', EXIT_COMMAND_FAILED)
@@ -22659,7 +22659,9 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				raise CommandError(f'{part}, what {target} is on a disk of its pool, holds something{", and that disk was not in the pool, or failed, when this restore began" if marked else ""}: '
 					f'not restoring over it. {restoring} move what it holds away there and run the restore again', EXIT_COMMAND_FAILED)
 			began.append(branch)
-		report.disks = began
+		if disks.pool is not None:
+			# off a pool the marker keeps the list it had: none is written where it had none
+			report.disks = began
 		report.read_only_parts = frozenset(part for fd, part, *_ in opened if read_only_handles([fd]))
 	except BaseException as e:
 		for fd, mode in changed:

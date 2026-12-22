@@ -3752,3 +3752,58 @@ def test_no_call_is_made_below_a_part_on_a_disk_read_only_at_the_claim(job, tmp_
 	restoring(job, tmp_path, capsys, *argv)
 	assert os.path.islink(os.path.join(part, 'sub'))
 	assert stat.S_IMODE(os.stat(elsewhere / 'deep').st_mode) == 0o711
+
+
+@pytest.mark.parametrize('run', ['a_first_run', 'picked_up'])
+def test_a_restore_off_a_pool_writes_no_disks_into_its_marker(run, job, tmp_path, capsys, monkeypatch):
+	# a marker without the field counts every disk of a pool as begun on: off a pool nothing is to say, and none is written
+	v0_of(job)
+	out = tmp_path / 'out'
+	out.mkdir()
+	target = str(out / 'proj')
+	if run == 'picked_up':
+		unfinished_at(job, target)
+	def failing(*args, **kwargs):
+		raise OSError(errno.EIO, os.strerror(errno.EIO))
+	monkeypatch.setattr(rv, 'cp_af_copy_path', failing)
+	code, _, err = command(tmp_path, capsys, 'restore', f'{job.monitor}/proj', str(out), '--version', '0')
+	assert code != 0, err
+	assert 'disks' not in marker_record(target)
+
+
+@pytest.mark.parametrize('what', ['a_link', 'a_file'])
+def test_a_link_or_a_file_at_a_pools_own_root_says_to_list_the_disk_by_its_real_path(what, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# the place there is the disk as the pool lists it: moving it away is no way out
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'the_whole_job')
+	listed = rv.open_restore_disks
+	def opening(*args):
+		disks = listed(*args)
+		os.rename(b, f'{b}.away')
+		if what == 'a_link':
+			os.symlink(f'{b}.away', b)
+		else:
+			with open(b, 'w', encoding='utf-8'):
+				pass
+		return disks
+	monkeypatch.setattr(rv, 'open_restore_disks', opening)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code != 0, (code, out, err)
+	assert 'restore into another folder, or list the disk by its real path, or mount the pool again, and run the restore again' in err, err
+	assert 'move it away' not in err, err
+
+
+def test_the_way_out_of_another_users_mount_above_a_part_names_the_mount_point(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# mounted after the look at the way to the target, over a folder above the part: the part itself is no mount point to unmount
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'picked_up')
+	point, part = os.path.join(b, 'out'), os.path.join(b, 'out', 'proj')
+	os.makedirs(part)
+	listed = rv.open_restore_disks
+	def opening(*args):
+		disks = listed(*args)
+		served_by(fake_pool, point, 1234)
+		return disks
+	monkeypatch.setattr(rv, 'open_restore_disks', opening)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code != 0 and f'unmount {point} and run the restore again' in err, (code, out, err)
