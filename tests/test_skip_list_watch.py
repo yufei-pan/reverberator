@@ -196,11 +196,15 @@ def test_folder_moved_into_unwatched_skipped_folder_loses_watches(job, poll_fast
 	# the skipped trash has no watch, so only MOVED_FROM arrives and the move expires into a delete
 	monkeypatch.setattr(rv, 'MOVE_PAIR_TIMEOUT_SECONDS', 0.5)
 	seed_monitor(job, {'data/sub/x': 'x', '.trash/': None})
-	thread, to_process, lock = _start(job, ['.trash/'])
+	quiet = threading.Event()
+	thread, to_process, lock = _start(job, ['.trash/'], quiet)
 	try:
 		data = os.path.join(job.monitor, 'data')
 		os.rename(data, os.path.join(job.monitor, '.trash', 'data'))
 		wait_until(lambda: any(e.event == 'delete' and e.path.rstrip('/') == data for e in _events(to_process, lock)), message='no delete')
+		# the watches go at the settle, once the event queue is empty: the quiet signal set after the delete comes after it
+		quiet.clear()
+		assert quiet.wait(10), 'watcher did not signal quiet'
 		mark = len(_events(to_process, lock))
 		open(os.path.join(job.monitor, '.trash', 'data', 'sub', 'y'), 'w').write('y')
 		_probe(job, to_process, lock)
@@ -214,13 +218,17 @@ def test_folder_moved_into_unwatched_skipped_folder_loses_watches(job, poll_fast
 def test_evicted_folder_move_loses_watches(job, poll_fast, monkeypatch):
 	monkeypatch.setattr(rv, 'COOKIE_DICT_MAX_SIZE', 1)
 	seed_monitor(job, {'data/sub/x': 'x', 'f.txt': 'f', '.trash/': None})
-	thread, to_process, lock = _start(job, ['.trash/'])
+	quiet = threading.Event()
+	thread, to_process, lock = _start(job, ['.trash/'], quiet)
 	try:
 		data = os.path.join(job.monitor, 'data')
 		os.rename(data, os.path.join(job.monitor, '.trash', 'data'))
 		# a second unpaired move pushes the folder's move out of the cookie dictionary, long before it would expire
 		os.rename(os.path.join(job.monitor, 'f.txt'), os.path.join(job.monitor, '.trash', 'f.txt'))
 		wait_until(lambda: any(e.event == 'delete' and e.path.rstrip('/') == data for e in _events(to_process, lock)), message='no delete')
+		# as above
+		quiet.clear()
+		assert quiet.wait(10), 'watcher did not signal quiet'
 		mark = len(_events(to_process, lock))
 		open(os.path.join(job.monitor, '.trash', 'data', 'sub', 'y'), 'w').write('y')
 		_probe(job, to_process, lock)
