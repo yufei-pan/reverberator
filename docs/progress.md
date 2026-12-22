@@ -93,7 +93,9 @@ memory and correct the line or bring it down (housekeepd notes for 2026-12-23 an
 systemd's line at 0.56.1's stop, after four days, gave the service's swap peak as 569.7 MB, the highest at any stop since 2026-11-26
 (none to 330.3 MB before it); swap holds only anonymous or shared memory, so the service's processes held at least that much at some point, the
 daemon or the children it runs (not told apart). On 2026-12-21 the daemon itself went from 36 to 310 MB resident over that
-job's daily comparison (a tree of 789,000 entries) and stayed there; a sampler runs over the next one (2026-12-22, about 14:04 PST). Its memory peak (13.5 GB) counts the page cache and says nothing here.
+job's daily comparison (a tree of 789,000 entries) and stayed there; its children hold
+none of it (sampled 2026-12-21 at a restart, 17:25:05 PST, from which the uptime now counts); a sampler runs over the next one
+(2026-12-22, about 17:30 PST). Its memory peak (13.5 GB) counts the page cache and says nothing here.
 The readings, word for word: `docs/progress/p8.md`.
 
 **P24. The f2fs report: a checkpoint inside `symlink(2)` keeps a link with no target.** Source: Q7 (Closed), the report drafted
