@@ -71,7 +71,7 @@ apart: a known limitation with a warning, Q135 (a), Closed); D2 and D7, the test
 a disk out of a pool's list still holds; D6, a stray file beside a cut backup no longer stops the job; D9, a sparse file counts what its copy takes against the size limit (met on the live
 service, 2026-12-21); F1, a watch test. Tasks: done: 1 (F1, 4ba1672), 2 (D7 acbd329, D2 97456bb, fixes to c757307) and 3 (D6, f4b9fd7,
 f14fee7). 4 (D1, b6b9e06, fd25627, 5a0de9e) done. 5 (D9, 2983807, on a branch of its own, `r0563c`): reviewed, its fixes under way. 6 (D8, 7a67ed6, 427c362, on `r0563b`): its fixes 3cc989a and cd07ce4 reviewed, the last points gone
-with 7 (D4, cd07ce4, 8c9c73c), reviewed, its fixes next. 8 (D5, 1fff6b6): built on `r0563b`, at its test runs. Not started: 9 (D3), on `r0563b` after 8; the join of both branches into `r0563`; 10 (the version), 11 (the test VM's sessions), 12 (the gates and the return to
+with 7 (D4, cd07ce4, 8c9c73c), reviewed, its fixes under way. 8 (D5, 5adfbe0, on `r0563b`): built, in review. 9 (D3): building, on `r0563d`. Not started: one docs pass over the restore's README lines after 9; the join of the three branches into `r0563`; 10 (the version), 11 (the test VM's sessions), 12 (the gates and the return to
 0.56.2) and 13 (the final review). The plan was checked before Task 3 (8f4a4ca). Each task's state: `.superpowers/sdd/2026-12-21-r0563/progress.md` in the worktree (git-ignored), and this row at each step. Waiting for memory on
 the host: the test VM's timing runs and a look at each filesystem's block count (they confirm numbers, and hold nothing). The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
