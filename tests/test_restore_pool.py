@@ -3856,3 +3856,254 @@ def test_the_walk_up_the_mounts_ends_at_the_root(root, tmp_path, fake_pool):
 		fake_pool.write()
 	assert rv.unsafe_folder_on_disks('/', str(tmp_path / 'not_there')) is None
 	assert rv.unsafe_folder_on_disks(str(tmp_path), str(tmp_path / 'not_there')) is None
+
+
+@pytest.mark.parametrize('ended', ['its_sync_fails', 'it_is_killed'])
+def test_a_disk_added_while_it_runs_is_refused_and_goes_on_once_its_part_is_moved_away(ended, job, tmp_path, capsys, fake_pool, monkeypatch, other_filesystem):
+	# a disk added to the pool while the restore copies, a copy landing on it, was never asked: it is not named, so the run again refuses it once. That costs no
+	# copying, as that run copies everything again either way (the sync failed, or never came)
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	owners, clone = union_of_folders(monkeypatch, fake_pool, job.monitor, lands=lambda rel: [a])
+	# a disk on a filesystem of its own, as a disk is
+	c = os.path.join(os.path.realpath(other_filesystem), 'c')
+	fake_pool.add_mount(c)
+	part = os.path.join(c, 'out', 'proj')
+	copy, joined = rv.cp_af_copy_path, []
+	def copied(*args, **kwargs):
+		if not joined:
+			joined.append(True)
+			fake_pool.pools[pool.pool].append(c)
+			os.makedirs(part, 0o700)
+			write_tree(part, {'a.txt': 'a-v0'})
+			if ended == 'it_is_killed':
+				os._exit(77)
+		return copy(*args, **kwargs)
+	monkeypatch.setattr(rv, 'cp_af_copy_path', copied)
+	if ended == 'its_sync_fails':
+		code, out, err = restoring(job, tmp_path, capsys, *argv)
+		assert code == rv.EXIT_COMMAND_FAILED and marker_record(target)['recopy'] == 'sync failed', (code, out, err)
+	else:
+		child = os.fork()
+		if not child:
+			status = 1
+			try:
+				status = restoring(job, tmp_path, capsys, *argv)[0]
+			finally:
+				os._exit(status)
+		assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 77
+		# what the child did to the stand-in pool's list is its own
+		joined.append(True)
+		fake_pool.pools[pool.pool].append(c)
+		assert marker_record(target)['unsynced']
+		os.makedirs(part, 0o700, exist_ok=True)
+		write_tree(part, {'a.txt': 'a-v0'})
+	assert sorted(marker_record(target)['disks']) == sorted([a, b])
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == rv.EXIT_COMMAND_FAILED and f'{part}, what {target} is on a disk of its pool, holds something, and that disk was not in the pool' in err, (code, out, err)
+	# moved away there, on its own disk
+	os.rename(part, os.path.join(c, 'aside'))
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
+	assert marker_record_gone(target)
+
+
+def marker_record_gone(target):
+	return not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+
+
+def keeps_0755(monkeypatch, disk):
+	'''disk shows its folders 0755 whatever is asked of it, and says it took the mode (NTFS or exFAT mounted umask=022).'''
+	mkdir, fchmod, chmod = os.mkdir, os.fchmod, os.chmod
+	def on(path):
+		return os.path.realpath(path).startswith(disk + '/')
+	def making(path, mode=0o777, **kwargs):
+		mkdir(path, mode, **kwargs)
+		if on(path):
+			chmod(path, 0o755)
+	monkeypatch.setattr(os, 'mkdir', making)
+	monkeypatch.setattr(os, 'fchmod', lambda fd, mode: None if on(f'/proc/self/fd/{fd}') else fchmod(fd, mode))
+	monkeypatch.setattr(os, 'chmod', lambda path, mode, **kwargs: None if on(f'/proc/self/fd/{path}' if isinstance(path, int) else path) else chmod(path, mode, **kwargs))
+
+
+@pytest.mark.parametrize('shows', ['the_first_disk', 'the_last_disk'])
+@pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
+def test_a_restore_killed_before_any_of_its_changes_beside_a_disk_that_keeps_0755_goes_on(form, shows, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# pin: a child is ended before each change in turn, then the restore is run again, on a pool with a disk that shows one mode
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	keeps_0755(monkeypatch, a if shows == 'the_first_disk' else b)
+	union_of_folders(monkeypatch, fake_pool, job.monitor)
+	left = [0]
+	def ending(call):
+		def change(*args, **kwargs):
+			if left[0]:
+				left[0] -= 1
+				if not left[0]:
+					os._exit(77)
+			return call(*args, **kwargs)
+		return change
+	for name in ('mkdir', 'rmdir', 'fchmod', 'chmod', 'chown', 'utime', 'setxattr', 'rename', 'replace', 'unlink', 'symlink', 'link'):
+		monkeypatch.setattr(os, name, ending(getattr(os, name)))
+	def reset():
+		if form == 'the_whole_job':
+			for disk in (pool.pool, a, b):
+				emptied(disk)
+				os.chmod(disk, 0o755)
+		else:
+			for disk in (pool.pool, a, b):
+				shutil.rmtree(os.path.join(disk, 'out', 'proj'), ignore_errors=True)
+	reset()
+	steps, refusals = 0, []
+	while True:
+		steps += 1
+		child = os.fork()
+		if not child:
+			left[0] = steps
+			status = 1
+			try:
+				status = restoring(job, tmp_path, capsys, *argv)[0]
+			finally:
+				os._exit(status)
+		status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+		if status != 77:
+			assert status == 0, (steps, status)
+			break
+		code, out, err = restoring(job, tmp_path, capsys, *argv)
+		# killed once the folder was made and before its marker, or once the marker was removed: refused as off a pool
+		if not (code == 0 or 'already exists' in err or 'only into an empty folder' in err):
+			refusals.append((steps, err))
+		reset()
+	assert steps > 10 and not refusals, (steps, refusals[:2])
+
+
+@pytest.mark.parametrize('how', ['read_only', 'one_mode'])
+def test_the_claim_beside_a_first_disk_that_keeps_0755_takes_the_part_on_the_second(how, tmp_path, monkeypatch):
+	# FAILS: refused. claim_parts() of a run picked up: the first listed disk is read-only or takes no mode, the second's part, made by the pool with the mode it
+	# shows, holds a copy
+	target, one, two = (os.path.join(os.path.realpath(tmp_path), name, 'proj') for name in ('pool', 'one', 'two'))
+	for folder in (target, one, two):
+		os.makedirs(folder)
+		os.chmod(folder, 0o755)
+	write_tree(two, {'a.txt': 'a-v0'})
+	fchmod = os.fchmod
+	def changing(fd, mode):
+		if os.path.realpath(f'/proc/self/fd/{fd}') == one:
+			if how == 'read_only':
+				raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+			return
+		fchmod(fd, mode)
+	monkeypatch.setattr(os, 'fchmod', changing)
+	held = tuple((os.path.dirname(part), part) for part in (one, two))
+	report = rv.RestoreReport()
+	report.disks = [branch for branch, _ in held]
+	lock = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+	try:
+		rv.claim_parts(target, lock, SimpleNamespace(held=held, pool=os.path.dirname(target), found={}), True, report)
+	finally:
+		os.close(lock)
+	assert modes(two) == [0o700]
+
+
+def stopped_at_the_first_copy(monkeypatch, before=lambda: None):
+	'''The next restore is stopped by a signal once its first copy was started, before() run first; no later one is, once the returned call is made.'''
+	copy, stop = rv.cp_af_copy_path, [True]
+	def copied(*args, **kwargs):
+		if stop:
+			before()
+		done = copy(*args, **kwargs)
+		if stop:
+			stop.clear()
+			rv.RESTORE_STOP.set()
+		return done
+	monkeypatch.setattr(rv, 'cp_af_copy_path', copied)
+	return stop.clear
+
+
+@pytest.mark.parametrize('again', ['run_again', 'accept'])
+@pytest.mark.parametrize('marker', ['naming_its_disks', 'of_0562'])
+@pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
+@pytest.mark.parametrize('shows', ['no_disk', 'the_first_disk', 'the_last_disk'])
+def test_a_sound_restore_stopped_goes_on_beside_a_disk_that_keeps_0755(shows, form, marker, again, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS where a disk keeps 0755: refused, the other disk's part made with the mode the pool showed and closed by the claim
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	made_on, copied_to = (b, a) if shows == 'the_last_disk' else (a, b)
+	if shows != 'no_disk':
+		keeps_0755(monkeypatch, made_on)
+	place = 'out/proj' if form == 'a_destination' else 'proj'
+	_, clone = union_of_folders(monkeypatch, fake_pool, job.monitor, lands=lambda rel: [made_on])
+	def lands():
+		clone(copied_to, place)
+		write_tree(os.path.join(copied_to, place), {'a.txt': 'a-v0'})
+	stopped_at_the_first_copy(monkeypatch, lands)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == rv.EXIT_COMMAND_FAILED and 'run the same restore again to pick it up' in err, (code, out, err)
+	assert sorted(marker_record(target)['disks']) == sorted([a, b])
+	if marker == 'of_0562':
+		record = marker_record(target)
+		del record['disks']
+		with open(os.path.join(target, rv.RESTORE_MARKER_NAME), 'w', encoding='ascii') as file:
+			json.dump(record, file)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, *(['--accept'] if again == 'accept' else []))
+	assert code == 0, (code, out, err)
+
+
+@pytest.mark.parametrize('again', ['run_again', 'accept'])
+@pytest.mark.parametrize('mode', [0o755, 0o700, 0o777])
+@pytest.mark.parametrize('out_by', ['taken_out_of_the_list', 'its_folder_gone', 'dead'])
+@pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
+@pytest.mark.parametrize('pool_of', ['two_alike', 'the_first_keeps_0755'])
+def test_a_disk_back_with_its_old_tree_is_refused_until_its_things_are_moved_away(pool_of, form, out_by, mode, again, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS at 0700, and on a mixed pool: taken, the folder a link on that disk leads to given the version's mode. Disk b is out while the restore runs and is
+	# stopped, and is back before the run again with a newer file and another user's link (the part this user's, as after the chown the refusal asks for)
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	place = 'out/proj' if form == 'a_destination' else ''
+	inner = 'sub' if form == 'a_destination' else 'proj'
+	if pool_of == 'the_first_keeps_0755':
+		keeps_0755(monkeypatch, a)
+	union_of_folders(monkeypatch, fake_pool, job.monitor, lands=lambda rel: [a])
+	away, dead = b + '.away', [False]
+	if out_by == 'taken_out_of_the_list':
+		fake_pool.leave(pool.pool, b)
+	elif out_by == 'its_folder_gone':
+		os.rename(b, away)
+	else:
+		dead[0] = True
+		def failing(real):
+			def call(path, *args, **kwargs):
+				if dead[0] and not isinstance(path, int) and (os.fsdecode(path) == b or os.fsdecode(path).startswith(b + '/')):
+					raise OSError(errno.EIO, os.strerror(errno.EIO), path)
+				return real(path, *args, **kwargs)
+			return call
+		for name in ('open', 'lstat', 'stat', 'listdir'):
+			monkeypatch.setattr(os, name, failing(getattr(os, name)))
+	no_more_stops = stopped_at_the_first_copy(monkeypatch)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == rv.EXIT_COMMAND_FAILED and os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)), (code, out, err)
+	no_more_stops()
+	if out_by == 'taken_out_of_the_list':
+		fake_pool.pools[pool.pool].append(b)
+	elif out_by == 'its_folder_gone':
+		os.rename(away, b)
+	dead[0] = False
+	part = os.path.normpath(os.path.join(b, place))
+	os.makedirs(part, exist_ok=True)
+	outside = tmp_path / 'outside'
+	outside.mkdir()
+	os.chmod(outside, 0o755)
+	os.symlink(outside, os.path.join(part, inner))
+	write_tree(part, {'mine.txt': 'newer than the backup'})
+	os.chmod(part, mode)
+	before, names = modes(part, outside), sorted(os.listdir(part))
+	code, out, err = restoring(job, tmp_path, capsys, *argv, *(['--accept'] if again == 'accept' else []))
+	# --accept after a dead disk is refused by the older rule: that run's sync failed, so everything is to be copied again
+	text = 'copies everything again' if again == 'accept' and out_by == 'dead' else 'holds something, and that disk was not in the pool, or failed, when this restore began'
+	assert code != 0 and text in err, (code, out, err)
+	assert modes(part, outside) == before and sorted(os.listdir(part)) == names
+	for name in names:
+		# out of the restore's folder: at a disk's own root, off that folder altogether
+		os.rename(os.path.join(part, name), str(tmp_path / f'aside-{name}'))
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
