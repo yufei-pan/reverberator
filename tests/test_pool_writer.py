@@ -3516,6 +3516,49 @@ def test_a_restore_onto_a_real_pool_with_a_disk_not_mounted_is_refused_and_each_
 		assert way == 'mounted' or (held[0] == found and os.listdir(b) == [])
 
 
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_folder_restored_onto_a_real_pool_whose_chmod_policy_picks_one_disk_is_refused_until_it_is_epall(tmp_path, capsys):
+	# FAILS: 0.56.2 exits 0, one disk's part of the folder left at the restore's own mode 0700, which the pool shows where that disk is the first listed (run
+	# for the spec in the test VM, 2026-12-21, category.action=epmfs). Round 0.56.3, spec D5: a pool of two f2fs disks with func.chmod=epmfs, and func.mkdir=all,
+	# so each folder is made on both disks whatever the create policy draws. A folder restored to a destination on it is refused with the policies of the
+	# hand-over's four functions, as mergerfs names them, nothing made on either disk; then the command the text prints, run as printed, by sh, and the same
+	# restore exits 0, with the mode, owner and time of V0's folders on each disk that holds them, both here. Not run in the container
+	from tests.test_restore import restore as run_restore, tree
+	from tests.test_restore_pool import hand_over_text, policies_reason
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.mkdir=all,func.chmod=epmfs') as pool:
+		job = create_job(str(tmp_path))
+		seed_monitor(job, {'proj/a.txt': 'a-v0', 'proj/sub/b.txt': 'b-v0'})
+		given = {'proj/sub': (0o710, 1234, 1235, 1_600_000_000), 'proj': (0o750, 1236, 1237, 1_700_000_000)}
+		for rel, (mode, uid, gid, mtime) in given.items():
+			place = os.path.join(job.monitor, rel)
+			os.chown(place, uid, gid)
+			os.chmod(place, mode)
+			os.utime(place, (mtime, mtime))
+		run_backup(job)
+		write_rule(job)
+		held = [os.path.join(disk, 'out') for disk in pool.branches]
+		for place in held:
+			os.mkdir(place)
+		real = os.path.realpath(pool.vault)
+		assert [rv.read_pool_option(real, f'func.{name}') for name in ('setxattr', 'chmod', 'utimens', 'chown')] == ['epall', 'epmfs', 'epall', 'epall']
+		out = os.path.join(real, 'out')
+		argv = (os.path.join(job.monitor, 'proj'), out, '--version', '0')
+		text = hand_over_text(os.path.join(out, 'proj'), real, policies_reason(real, 'epall,epmfs'))
+		assert run_restore(tmp_path, capsys, *argv) == (rv.EXIT_COMMAND_FAILED, '', text)
+		assert [os.listdir(place) for place in held] == [[], []]
+		[command] = re.findall(r'\((setfattr .*?), and ', text)
+		subprocess.run(['sh', '-c', command], check=True)
+		assert rv.read_pool_option(real, 'func.chmod') == 'epall'
+		code, said, err = run_restore(tmp_path, capsys, *argv)
+		assert (code, err) == (0, ''), (code, said, err)
+		assert tree(out) == {'proj/': None, 'proj/a.txt': 'a-v0', 'proj/sub/': None, 'proj/sub/b.txt': 'b-v0'}
+		for place in [*held, out]:
+			for rel, expected in given.items():
+				st = os.lstat(os.path.join(place, rel))
+				assert (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, int(st.st_mtime)) == expected, (place, rel)
+
+
 # ---- round 0.56.2, spec section 9 (Q118 (a)): V-A4 to V-A8 of design check A as tests, on a real mergerfs pool over a folder of each of two
 # f2fs disks, not their mount points. A branch counts as its disk where something is mounted at it, or where it is a folder, held by a mount off
 # the root filesystem's device, carrying mergerfs's branch marker (the file .mergerfs.branch in it, or the attribute user.mergerfs.branch on

@@ -546,10 +546,12 @@ class FakePool:
 	# what a pool's control file answers until set_option() changes it: mergerfs 2.42.0's defaults (both exdev options passthrough, the create
 	# policy pfrd, ignorepponrename false, every action policy epall). The job vault's wait reads category.create, ignorepponrename where the
 	# create policy may keep paths, and category.action (round 0.56.1); the exdev options are answered for the tests that set a symlink mode,
-	# whose pins show the wait never reads them
+	# whose pins show the wait never reads them. A restore of a folder reads the policy of single action functions (func.<name>, round 0.56.3)
 	OPTION_DEFAULTS = {'link-exdev': 'passthrough', 'rename-exdev': 'passthrough', 'category.create': 'pfrd', 'ignorepponrename': 'false',
 		'category.action': 'epall'}
 	OPTION_PREFIX = 'user.mergerfs.'
+	# func.<name> for each function of mergerfs's action category
+	ACTION_FUNCTIONS = tuple(f'func.{name}' for name in ('chmod', 'chown', 'link', 'removexattr', 'rename', 'rmdir', 'setxattr', 'truncate', 'unlink', 'utimens'))
 
 	def __init__(self, tmp_path, monkeypatch, monitor):
 		self.tmp_path = str(tmp_path)
@@ -804,11 +806,33 @@ class FakePool:
 		'''
 		The option name (what follows user.mergerfs.) of the pool at pool_mount, as its control file answers it from now on: value a
 		str, or an int, the errno its read raises (ENODATA: a mergerfs that does not know the name). Not 'branches': that is the pool's
-		list with its modes, answered by set_mode() (ValueError here, as option_reader() would never reach the option).
+		list with its modes, answered by set_mode() (ValueError here, as option_reader() would never reach the option). A func.<name> of
+		ACTION_FUNCTIONS sets that function apart from its category; category.action sets every function, as mergerfs does (one whose read
+		raises an errno goes on raising it: what a mergerfs does not know no policy changes).
 		'''
 		if name == 'branches':
 			raise ValueError("user.mergerfs.branches is the pool's list with its modes: set_mode() sets them")
-		self.options.setdefault(os.path.realpath(pool_mount), {})[name] = value
+		options = self.options.setdefault(os.path.realpath(pool_mount), {})
+		if name == 'category.action':
+			for function in self.ACTION_FUNCTIONS:
+				if isinstance(options.get(function), str):
+					del options[function]
+		options[name] = value
+
+	def option_answer(self, pool:str, name:str) -> 'str | int | None':
+		'''
+		What the control file of the pool at the real path pool answers for the option name: its value, the errno its read raises, or None for a
+		name the stand-in does not know. func.<name> of ACTION_FUNCTIONS: what set_option() set apart for it, else the last policy of
+		category.action's value, or that value's errno. category.action: its own list, then each policy a function was set apart to, each once.
+		'''
+		options = {**self.OPTION_DEFAULTS, **self.options.get(pool, {})}
+		category = options['category.action']
+		if name in self.ACTION_FUNCTIONS:
+			return options.get(name, category if isinstance(category, int) else category.split(',')[-1])
+		if name == 'category.action' and isinstance(category, str):
+			apart = [options[function] for function in self.ACTION_FUNCTIONS if isinstance(options.get(function), str)]
+			return ','.join(dict.fromkeys(category.split(',') + apart))
+		return options.get(name)
 
 	def set_mode(self, pool_mount:str, branch:str, mode:'str | None'):
 		'''
@@ -866,8 +890,8 @@ class FakePool:
 
 	def option_reader(self, real_getxattr):
 		'''
-		A stand-in for os.getxattr: a read of user.mergerfs.<option>, an option of OPTION_DEFAULTS or one set_option() gave, on the
-		control file of a pool of this table answers its value (UTF-8 bytes, as mergerfs gives it) or raises its errno, and is
+		A stand-in for os.getxattr: a read of user.mergerfs.<option>, an option option_answer() knows, on the control file of a pool of this
+		table answers its value (UTF-8 bytes, as mergerfs gives it) or raises its errno, and is
 		recorded in option_reads; one of user.mergerfs.branches answers each branch of the pool's list as listed, with its mode
 		(set_mode(); RW by default), colon-joined as mergerfs 2.42.0 gives it, or ENODATA, counted in mode_reads and not recorded in
 		option_reads; one of user.mergerfs.branch on a folder mark() gave that attribute answers its value; every other call goes to real_getxattr,
@@ -880,7 +904,6 @@ class FakePool:
 					return self.marker_attributes[os.path.realpath(spelled)]
 				if os.path.basename(spelled) == rv.MERGERFS_CONTROL_FILE and name.startswith(self.OPTION_PREFIX):
 					pool = os.path.realpath(os.path.dirname(spelled))
-					options = {**self.OPTION_DEFAULTS, **self.options.get(pool, {})}
 					option = name[len(self.OPTION_PREFIX):]
 					if pool in self.pools and option == 'branches':
 						self.mode_reads += 1
@@ -888,9 +911,9 @@ class FakePool:
 							raise OSError(errno.ENODATA, os.strerror(errno.ENODATA), spelled)
 						modes = self.modes.get(pool, {})
 						return ':'.join(f'{branch}={modes.get(os.path.realpath(branch), "RW")}' for branch in self.pools[pool]).encode()
-					if pool in self.pools and option in options:
+					value = self.option_answer(pool, option) if pool in self.pools else None
+					if value is not None:
 						self.option_reads.append((pool, option))
-						value = options[option]
 						if isinstance(value, int):
 							raise OSError(value, os.strerror(value), spelled)
 						return value.encode()

@@ -3040,21 +3040,6 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   to the pool meets it alike (Task 13's re-review, its step back).
 - **Revisit when:** the round after 0.56.2 starts, or such a restore is met.
 
-### A folder restore into a new folder on a pool whose action policies act on one disk is asked nothing
-
-- **Kind:** deferred.
-- **What the operator sees:** a restore of a folder into a new folder (a destination given, not `--in-place`) on a mergerfs pool whose
-  action policies act on one disk (`category.action` other than all or epall, `func.rename=epmfs`, say) is asked nothing: the job
-  vault's wait would hold for such a pool, and the in-place restore asks it (README line 136), but a restore into a new folder lists the
-  pool's disks and syncs them (README line 134) and asks the pool none of the wait's questions, its action policies among them. Its hand-over gives the restored folder its mode, owner and times by `chmod`, `chown` and the times' call through the
-  pool, which under such a policy may reach one disk's part of the folder only: the restore's private mode 0700 and the copying user's
-  owner may stay on the other disks' parts, and whichever part mergerfs's getattr shows then decides what the restored folder reads as
-  (reasoned from the code, not run). The files and folders restored are whole either way.
-- **Why:** Task 13's design check found it and left it for the final review; nothing is moved aside in a restore into a new folder, so
-  the look that guards a move has nothing to guard there, and what the restore should ask or refuse for its hand-over is a design
-  question, not a few lines (reasoned, not run).
-- **Revisit when:** the round after 0.56.2 starts.
-
 ### A restore does not look at a disk fstab names inside the folder it restores
 
 - **Kind:** deferred.

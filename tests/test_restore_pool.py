@@ -189,14 +189,19 @@ def unreadable_fstab_line():
 	return (f'Warning: {rv.FSTAB_PATH} cannot be read ({os.strerror(errno.EISDIR)}), so whether a disk it names is missing cannot be told\n')
 
 
-def action_policies_refusal(target, pool, actions, erofs=False):
-	'''The refusal where the pool's action policies are actions (erofs: the one that is no all or epall refuses a change, where another acts on one disk).'''
+def policies_reason(pool, actions, erofs=False):
+	'''The job vault wait's reason where the pool's action policies are actions (erofs: the one that is no all or epall refuses a change, where another acts on one disk).'''
 	way_out = (f"setfattr -n user.mergerfs.category.action -v epall {pool}/.mergerfs, and category.action=epall in the pool's mount options, "
 		"after any func. option of that category; epall is mergerfs's default")
 	acts = 'a rename, a link, a removal, or a change of a mode, an owner, times or extended attributes'
 	if erofs:
-		return refusal(target, pool, f'the action policies of pool {pool} are {actions}, and erofs refuses {acts} where it is set: waiting for it ({way_out})')
-	return refusal(target, pool, f"the action policies of pool {pool} are {actions}, of which one may act on a folder's part on one disk only ({acts}): waiting for it ({way_out})")
+		return f'the action policies of pool {pool} are {actions}, and erofs refuses {acts} where it is set: waiting for it ({way_out})'
+	return f"the action policies of pool {pool} are {actions}, of which one may act on a folder's part on one disk only ({acts}): waiting for it ({way_out})"
+
+
+def action_policies_refusal(target, pool, actions, erofs=False):
+	'''The refusal of a folder's move aside where the pool's action policies are actions (policies_reason()).'''
+	return refusal(target, pool, policies_reason(pool, actions, erofs))
 
 
 def read_only_refusal(target, pool, disk, branch=True):
@@ -1621,3 +1626,198 @@ def test_a_pool_is_asked_of_nothing_but_a_folder_moved_aside(job, fake_pool):
 	with pytest.raises(rv.CommandError) as refused_with:
 		rv.refuse_pool_split(target, True)
 	assert (refused_with.value.message + '\n', refused_with.value.code) == (action_policies_refusal(target, pool, 'epall,epmfs'), rv.EXIT_COMMAND_FAILED)
+
+
+# ---- round 0.56.3, spec D5: a folder's restore that moves no folder aside asks its pool whether the hand-over reaches every disk that holds the folder
+# (refuse_pool_split(), handed): it reads the policy of each of the four calls that give a restored folder its attributes, mode, times and owner. Under one
+# that acts on one disk the pool can show the folder with the restore's own mode 0700, root as its owner and the restore's time, exit 0 and no word (run in the
+# test VM, 2026-12-21, mergerfs 2.42.0, category.action=epmfs). The stand-in's view shows what is written through it whatever the policy, so what each
+# disk's part gets is the VM's (tests/test_pool_writer.py)
+
+def hand_over_text(target, pool, reason):
+	'''The line a folder's restore to target, on the mergerfs pool mounted at pool, is refused with where its hand-over may not reach every disk: reason, the wait's own text.'''
+	return (f"{target} is on mergerfs pool {pool}, where the restored folder could keep the restore's own mode and owner on some of the disks. The problem, as "
+		f"the job vault's wait words it: {reason}. This run changed nothing; once that is put right, run the restore again, or restore into a folder off the pool\n")
+
+
+def set_as_printed(fake_pool, refusal):
+	'''The setfattr a refusal gives for the action policies, run on the stand-in pool as printed: the option, the value and the control file are the command's.'''
+	[command] = re.findall(r'\((setfattr .*?), and ', refusal)
+	program, *options, control = shlex.split(command)
+	assert (program, options[0], options[2], os.path.basename(control)) == ('setfattr', '-n', '-v', rv.MERGERFS_CONTROL_FILE)
+	assert options[1].startswith(fake_pool.OPTION_PREFIX)
+	fake_pool.set_option(os.path.dirname(control), options[1][len(fake_pool.OPTION_PREFIX):], options[3])
+
+
+# each form of a restore that hands a folder over with no folder moved aside: the form of FORMS it is
+HANDED_OVER = {'a_destination': 'a_destination', 'the_whole_job': 'the_whole_job', 'over_a_file': 'a_folder', 'over_a_link': 'a_folder', 'picked_up': 'picked_up',
+	'accepted': 'accept'}
+
+
+@pytest.mark.parametrize('function', ['func.setxattr', 'func.chmod', 'func.utimens', 'func.chown'])
+@pytest.mark.parametrize('form', HANDED_OVER)
+def test_a_folder_restored_onto_a_pool_whose_policy_for_its_hand_over_acts_on_one_disk_is_refused_until_it_is_epall(form, function, job, tmp_path, capsys,
+		fake_pool, monkeypatch):
+	# FAILS: exit 0 in each. One of the four functions' policies is epmfs, every other epall: refused with the wait's reason for the four in question 3's frame,
+	# nothing changed, an unfinished restore's marker kept; category.action set to epall by the command as printed, the same restore exits 0.
+	# [over_a_file, over_a_link] A folder restored in place where a file, or a link to a folder off the pool, stands now: that entry is moved aside, which
+	# question 2 does not ask of, and the link is asked by the folder it is in, on the pool, not by the one it leads to. The whole job and an unfinished
+	# restore are known to be a folder before a version is picked, and are refused then; the others once one is
+	pool, a, b = two_disks(job, fake_pool)
+	elsewhere = str(tmp_path / 'elsewhere')
+	write_tree(elsewhere, {'a.txt': 'off the pool'})
+	if form in ('over_a_file', 'over_a_link'):
+		for disk in (a, b):
+			shutil.rmtree(os.path.join(disk, 'proj'))
+		if form == 'over_a_file':
+			write_tree(a, {'proj': 'f-now'})
+		else:
+			os.symlink(elsewhere, os.path.join(a, 'proj'))
+	argv, target = form_on(job, pool, (a, b), HANDED_OVER[form])
+	fake_pool.set_option(job.monitor, function, 'epmfs')
+	patch = (monkeypatch, job.monitor, [a, b])
+	text = hand_over_text(target, pool.pool, policies_reason(pool.pool, 'epall,epmfs'))
+	picked, choose = [], rv.choose_version
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'choose_version', lambda *args, **kwargs: picked.append(True) or choose(*args, **kwargs))
+		refused(job, tmp_path, capsys, text, (pool.pool, a, b, elsewhere), *argv, patch=patch)
+	assert picked == ([] if form in ('the_whole_job', 'picked_up', 'accepted') else [True])
+	assert (pool.pool, function) in fake_pool.option_reads
+	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME)) == (form in ('picked_up', 'accepted'))
+	set_as_printed(fake_pool, text)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
+	assert code == 0, (code, out, err)
+	assert err == '' if form != 'the_whole_job' else err.startswith(f'Restoring the whole job into {target}, on the filesystem mounted at {pool.pool} ')
+	assert_restored(HANDED_OVER[form], target)
+	assert tree(elsewhere) == {'a.txt': 'off the pool'}
+	if form in ('over_a_file', 'over_a_link'):
+		[aside] = moved_aside(target)
+		if form == 'over_a_link':
+			assert os.readlink(aside) == elsewhere
+		else:
+			with open(aside, encoding='utf-8') as f:
+				assert f.read() == 'f-now'
+
+
+def test_a_pool_whose_rename_alone_acts_on_one_disk_takes_a_handed_over_folder(job, tmp_path, capsys, fake_pool):
+	# pin: exit 0, as on 0.56.2. func.rename=epmfs alone, so category.action reads epall,epmfs, but the four functions of the hand-over are epall: a folder
+	# restored to a destination makes no rename that can split, and every disk's part gets its mode and owner. A folder moved aside there is refused as before,
+	# for the whole category
+	pool, a, b = two_disks(job, fake_pool)
+	fake_pool.set_option(job.monitor, 'func.rename', 'epmfs')
+	assert rv.read_pool_option(pool.pool, 'category.action') == 'epall,epmfs'
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored('a_destination', target)
+	argv, target = form_on(job, pool, (a, b), 'a_folder')
+	refused(job, tmp_path, capsys, action_policies_refusal(target, pool.pool, 'epall,epmfs'), (pool.pool, a, b), *argv)
+
+
+@pytest.mark.parametrize('category', ['epall', 'epmfs', 'not_answered'])
+def test_a_mergerfs_that_does_not_name_a_functions_policy_is_judged_by_its_category(category, job, tmp_path, capsys, fake_pool):
+	# func.setxattr answers ENODATA, as a mergerfs that does not know the name, so what it does is not known and category.action, which lists every function's
+	# policy, decides. [epall] pin: exit 0. FAILS, exit 0: [epmfs] func.rename alone acts on one disk, and the three functions named are epall: refused all the
+	# same, for the category's list; set to epall by the command as printed, the same restore exits 0. [not_answered] A mergerfs that answers neither: refused with
+	# the wait's text, which has no command, as only a newer mergerfs answers; the other way out, a folder off the pool, exits 0, and so does the same restore
+	# once category.action answers epall
+	pool, a, b = two_disks(job, fake_pool)
+	fake_pool.set_option(job.monitor, 'func.setxattr', errno.ENODATA)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	if category == 'epmfs':
+		fake_pool.set_option(job.monitor, 'func.rename', 'epmfs')
+		text = hand_over_text(target, pool.pool, policies_reason(pool.pool, 'epall,epmfs'))
+		refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv)
+		set_as_printed(fake_pool, text)
+	elif category == 'not_answered':
+		fake_pool.set_option(job.monitor, 'category.action', errno.ENODATA)
+		refused(job, tmp_path, capsys, hand_over_text(target, pool.pool, f"pool {pool.pool} does not answer category.action (a mergerfs too old for it), so whether a "
+			"change takes every disk's part is not known: waiting"), (pool.pool, a, b), *argv)
+		elsewhere = tmp_path / 'elsewhere'
+		elsewhere.mkdir()
+		assert restoring(job, tmp_path, capsys, argv[0], str(elsewhere), '--version', '0')[::2] == (0, '')
+		assert_restored('a_destination', str(elsewhere / 'proj'))
+		fake_pool.set_option(job.monitor, 'category.action', 'epall')
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored('a_destination', target)
+	with pytest.raises(OSError) as unnamed:
+		os.getxattr(os.path.join(pool.pool, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.func.setxattr')
+	assert unnamed.value.errno == errno.ENODATA
+
+
+def test_a_hand_overs_policy_that_cannot_be_read_is_the_reason(job, tmp_path, capsys, fake_pool):
+	# FAILS: exit 0. The read of func.chmod fails, EIO: nothing is known then, so it is the reason, as the wait takes it; answered again, the same restore exits 0
+	pool, a, b = two_disks(job, fake_pool)
+	fake_pool.set_option(job.monitor, 'func.chmod', errno.EIO)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	refused(job, tmp_path, capsys, hand_over_text(target, pool.pool, f'the action policies of pool {pool.pool} cannot be read: Input/output error'), (pool.pool, a, b), *argv)
+	fake_pool.set_option(job.monitor, 'func.chmod', 'epall')
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored('a_destination', target)
+
+
+@pytest.mark.parametrize('case', ['v0_a_folder_v1_a_file', 'v0_a_file_v1_a_folder'])
+def test_the_hand_over_is_asked_by_what_the_picked_version_holds(case, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# A path that is a folder in one version and a file in the other, on a pool whose func.chown is epmfs.
+	# [v0_a_folder_v1_a_file] FAILS: V0 exits 0. The newest version and what is there now are a file: V1's file restored to a destination asks nothing; V0's folder
+	# restored in place is refused, once V0 is picked, before the file there is moved aside; set to epall by the command as printed, the same restore exits 0.
+	# [v0_a_file_v1_a_folder] pin: V0's file restored to a destination exits 0 and asks nothing, though the newest version, and what is there now, are a folder
+	folder, file = {'thing/x.txt': 'x'}, {'thing': 'a file'}
+	seed_monitor(job, folder if case == 'v0_a_folder_v1_a_file' else file)
+	run_backup(job)
+	thing = os.path.join(job.monitor, 'thing')
+	if case == 'v0_a_folder_v1_a_file':
+		shutil.rmtree(thing)
+		seed_monitor(job, file)
+		run_backup(job, OrderedDict([event_entry(job, 'thing/', 'delete'), event_entry(job, 'thing', 'create')]))
+	else:
+		os.unlink(thing)
+		seed_monitor(job, folder)
+		run_backup(job, OrderedDict([event_entry(job, 'thing', 'delete'), event_entry(job, 'thing/', 'create')]))
+	write_rule(job)
+	kinds = ['folder', 'file'] if case == 'v0_a_folder_v1_a_file' else ['file', 'folder']
+	assert [rv.resolve_version_entry(job.job_vault, version.path, 'thing', job.monitor).kind for version in rv.list_versions(job.job_vault)] == kinds
+	pool = ShownPool(fake_pool, job.monitor, ['a', 'b'])
+	a, b = pool.disks
+	pool.hold(a, {**(file if case == 'v0_a_folder_v1_a_file' else folder), 'out/': None})
+	fake_pool.set_option(job.monitor, 'func.chown', 'epmfs')
+	assert restoring(job, tmp_path, capsys, thing, os.path.join(job.monitor, 'out'), '--version', '1' if case == 'v0_a_folder_v1_a_file' else '0')[::2] == (0, '')
+	with open(os.path.join(pool.pool, 'out', 'thing'), encoding='utf-8') as f:
+		assert f.read() == 'a file'
+	assert fake_pool.option_reads == []
+	if case == 'v0_a_file_v1_a_folder':
+		return
+	picked, choose = [], rv.choose_version
+	def choosing(*args, **kwargs):
+		picked.append(choose(*args, **kwargs))
+		return picked[-1]
+	monkeypatch.setattr(rv, 'choose_version', choosing)
+	target, patch = os.path.join(pool.pool, 'thing'), (monkeypatch, job.monitor, [a, b])
+	text = hand_over_text(target, pool.pool, policies_reason(pool.pool, 'epall,epmfs'))
+	refused(job, tmp_path, capsys, text, (pool.pool, a, b), thing, *IN_PLACE, patch=patch)
+	assert [version.number for version in picked] == [0]
+	set_as_printed(fake_pool, text)
+	code, out, err = restoring(job, tmp_path, capsys, thing, *IN_PLACE, patch=patch)
+	assert (code, err) == (0, ''), (code, out, err)
+	[aside] = moved_aside(target)
+	assert os.path.isfile(aside) and tree(target) == {'x.txt': 'x'}
+
+
+def test_a_version_that_cannot_restore_the_entry_says_so_and_asks_no_pool(job, tmp_path, capsys, fake_pool):
+	# pin: V0's proj is a referenced backup's link to the live folder, which no run can restore: to a destination on a pool whose policies act on one disk, the
+	# restore says why it failed, exit 1, and asks the pool's policies nothing, as nothing is handed over. (In place, the live folder is asked question 2 before a
+	# version is picked, whatever the version holds)
+	v0_of(job)
+	[v0] = rv.list_versions(job.job_vault)
+	shutil.rmtree(os.path.join(v0.path, 'proj'))
+	os.symlink(os.path.join(job.monitor, 'proj'), os.path.join(v0.path, 'proj'))
+	pool = ShownPool(fake_pool, job.monitor, ['a', 'b'])
+	a, b = pool.disks
+	pool.hold(a, {'proj/a.txt': 'a-now', 'out/': None})
+	fake_pool.set_option(job.monitor, 'category.action', 'epall,epmfs')
+	out_folder = os.path.join(pool.pool, 'out')
+	code, out, err = restoring(job, tmp_path, capsys, os.path.join(job.monitor, 'proj'), out_folder, '--version', '0')
+	assert (code, err) == (rv.EXIT_COMMAND_FAILED, 'FAILED proj: not held in the vault (referenced backup)\n') and out.startswith('Restored 0 entries '), (code, out, err)
+	assert fake_pool.option_reads == [] and os.listdir(out_folder) == []
