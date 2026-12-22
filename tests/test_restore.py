@@ -17,7 +17,7 @@ import uuid
 from collections import OrderedDict
 import pytest
 import reverberator as rv
-from tests.conftest import note_wait_seconds
+from tests.conftest import HANG_SECONDS, note_wait_seconds
 from tests.harness import reads_the_file_before, seed_monitor, run_backup, event_entry, write_rule, rule_row, write_committed_version, create_job
 from tests.test_manifest import vaults_named
 from tests.test_history import (a_commit_cut_before_its_placement, a_kept_refusal, a_version_folder_with_no_change_list, checked, committed_unplaced,
@@ -1494,11 +1494,10 @@ def test_a_restore_waiting_for_a_batch_checks_under_its_lock(job, tmp_path, caps
 	threads, died, blocked = a_batch_runs_while_the_restore_waits(job, monkeypatch, ('a.txt', 'modify'), cut=True)
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '1')
-	# 30 s: a hang stop around a wait that ends in seconds in a healthy run (the batch thread's end, once it died at the swap), not yet measured:
-	# recorded under the label round 0.56.2 spec section 15 item 13 gives it, which the round after sets the bound from
+	# the batch thread's end, once it died at the swap
 	waited = time.monotonic()
-	threads[0].join(30)
-	note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_waiting_for_a_batch_checks_under_its_lock', 30)
+	threads[0].join(HANG_SECONDS)
+	note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_waiting_for_a_batch_checks_under_its_lock', HANG_SECONDS)
 	assert not threads[0].is_alive() and [type(e) for e in died] == [RuntimeError] and blocked.is_set()
 	v2 = [name for name in os.listdir(job.job_vault) if rv.vault_version_number(name) == 2 and rv.is_version_folder_name(name)]
 	assert (code, after_the_waits(job, err)) == (rv.EXIT_COMMAND_FAILED, cut_warning(job, committed_unplaced(2)))
@@ -1930,11 +1929,10 @@ def test_a_restore_of_a_path_a_batch_it_waited_for_backed_up_restores_it(job, tm
 	threads, died, blocked = a_batch_runs_while_the_restore_waits(job, monkeypatch, ('c.txt', 'create'), cut=False)
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/c.txt', out, '--version', '2')
-	# 30 s: a hang stop around a wait that ends in seconds in a healthy run (the batch thread's end, once it committed), not yet measured:
-	# recorded under the label round 0.56.2 spec section 15 item 13 gives it, which the round after sets the bound from
+	# the batch thread's end, once it committed
 	waited = time.monotonic()
-	threads[0].join(30)
-	note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_path_a_batch_it_waited_for_backed_up_restores_it', 30)
+	threads[0].join(HANG_SECONDS)
+	note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_path_a_batch_it_waited_for_backed_up_restores_it', HANG_SECONDS)
 	assert not threads[0].is_alive() and died == [] and blocked.is_set()
 	assert (code, after_the_waits(job, err)) == (0, '') and tree(out) == {'c.txt': 'c'}
 	assert [kept.number for kept in versions(job)] == [0, 1, 2]
@@ -1953,12 +1951,10 @@ def test_a_restore_of_a_version_a_batch_it_waited_for_committed_restores_it(job,
 	threads, died, blocked = a_batch_runs_while_the_restore_waits(job, monkeypatch, ('b.txt', 'modify'), cut=False)
 	out = destination(tmp_path)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/b.txt', out, '--version', '2')
-	# 30 s: a hang stop around a wait that ends in seconds in a healthy run (the batch thread's end, once it committed), not yet measured: a
-	# wait of its own, not one of the nine bounds of round 0.56.2's spec section 15 item 13, recorded under its label so that the round after
-	# can set the bound from it
+	# the batch thread's end, once it committed
 	waited = time.monotonic()
-	threads[0].join(30)
-	note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_version_a_batch_it_waited_for_committed_restores_it', 30)
+	threads[0].join(HANG_SECONDS)
+	note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_version_a_batch_it_waited_for_committed_restores_it', HANG_SECONDS)
 	assert not threads[0].is_alive() and died == [] and blocked.is_set()
 	assert [kept.number for kept in versions(job)] == [0, 1, 2]
 	assert (code, after_the_waits(job, err)) == (0, '') and tree(out) == {'b.txt': 'b2'}
@@ -2160,13 +2156,12 @@ def test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_wai
 				if not taking:
 					taking.append(threading.Thread(target=lambda: rv.BackupLocks(job_name).take(running=lambda: not stop.is_set()), daemon=True))
 					taking[0].start()
-					# 30 s: a hang stop around a wait that ends in seconds in a healthy run (the thread's take of the backup lock), not yet
-					# measured: recorded under the label round 0.56.2 spec section 15 item 13 gives it, which the round after sets the bound from
+					# the thread's take of the backup lock
 					waited = time.monotonic()
-					deadline = waited + 30
+					deadline = waited + HANG_SECONDS
 					while not backup_lock_taken(job_name, state_dir) and time.monotonic() < deadline:
 						time.sleep(0.01)
-					note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_waits_for_its_lock:take', 30)
+					note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_waits_for_its_lock:take', HANG_SECONDS)
 					assert backup_lock_taken(job_name, state_dir), 'the batch never took the backup lock'
 					assert not rv.backup_is_running(job_name, state_dir)
 				yield
@@ -2174,12 +2169,12 @@ def test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_wai
 				# while the restore lock is still held, the thread stopped and joined (round 0.56.2 spec section 15 item 8, reasoned): its try of
 				# that lock cannot succeed, so its next look at stop ends it holding neither. Set after the lock went, it could take both in the
 				# gap and keep them for the rest of the process; joined after it, a thread past its look at stop when the lock went could still
-				# take it before it ended. 30 s: the same hang stop as above (the thread's end, one POLL_WAIT_SECONDS at most), not yet measured
+				# take it before it ended. A healthy thread ends within one POLL_WAIT_SECONDS
 				stop.set()
 				for thread in taking:
 					waited = time.monotonic()
-					thread.join(30)
-					note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_waits_for_its_lock:join', 30)
+					thread.join(HANG_SECONDS)
+					note_wait_seconds(time.monotonic() - waited, 'test_restore:test_a_restore_of_a_path_no_version_shows_does_not_wait_for_a_batch_that_waits_for_its_lock:join', HANG_SECONDS)
 	monkeypatch.setattr(rv, 'command_restore_locks', locks)
 	code, stdout, err = restore(tmp_path, capsys, f'{job.monitor}/nothing.txt', destination(tmp_path))
 	assert taking and not taking[0].is_alive()

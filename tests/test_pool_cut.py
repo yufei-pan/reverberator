@@ -40,7 +40,7 @@ import pytest
 import reverberator as rv
 from tests import version_view_ground_truth as view_truth
 from tests.crash_batches import after_retries, apply_batch3, batch3_of, build_base, expected_of, put_text, UNREADABLE
-from tests.conftest import note_wait_seconds, REAL_SYNC_VAULT_FILESYSTEMS
+from tests.conftest import HANG_SECONDS, note_wait_seconds, REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kill_own_group, KillPoints, MUTATING_EVENTS, retry, run_do_backup
 from tests.harness import committed_versions, create_job, event_entry, run_backup, seed_monitor, wait_until, write_rule
 from tests.scratch_images import flush_scratch, LoopImage, SCRATCH, ScratchTmpfs, shut_down_scratch
@@ -803,10 +803,9 @@ class Pool:
 	each worker. mergerfs's stderr goes to work/mergerfs.err, a new one at each start; broken() says what went wrong under the pool that no
 	oracle reads.
 	'''
-	# the seconds mergerfs has to end after its lazy unmount, and again after its kill (end_mergerfs()): a hang stop around a wait that ends in
-	# seconds in a healthy run (an unmount), its 30 s not yet measured: each of its two waits is recorded, before its outcome
-	# (note_wait_seconds(), round 0.56.2 spec section 15 item 13), and the round after sets it from the gates' run
-	STOP_SECONDS = 30
+	# the seconds mergerfs has to end after its lazy unmount, and again after its kill (end_mergerfs()), each of the two waits recorded before its
+	# outcome (note_wait_seconds())
+	STOP_SECONDS = HANG_SECONDS
 
 	def __init__(self, root: str, work: str, disks: int, template: str = None, options: str = MERGERFS_OPTIONS):
 		self.options = options
@@ -829,18 +828,17 @@ class Pool:
 		with open(self.errors, 'wb') as errors:
 			self.mergerfs = subprocess.Popen(['mergerfs', '-f', ':'.join(self.branches), self.vault, '-o', self.options], stdout=subprocess.DEVNULL, stderr=errors)
 		self.stopped = False
-		# 30 s: a hang stop around a wait that ends in seconds in a healthy run (a mount's start), not yet measured: recorded under its label
-		# (round 0.56.2 spec section 15 item 13), before any failure, which the round after sets the bound from. A mergerfs that did not
-		# start by then is ended here, killed and reaped: nothing else holds its Popen (__enter__() closes the images and raises)
+		# the wait for the mount, recorded before any failure. A mergerfs that did not start by then is ended here, killed and reaped: nothing else
+		# holds its Popen (__enter__() closes the images and raises)
 		waited = time.monotonic()
-		deadline = waited + 30
+		deadline = waited + HANG_SECONDS
 		while not os.path.ismount(self.vault):
 			if self.mergerfs.poll() is not None or time.monotonic() >= deadline:
-				note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:Pool.start', 30)
+				note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:Pool.start', HANG_SECONDS)
 				self.end_mergerfs()
 				raise AssertionError('mergerfs did not start')
 			time.sleep(0.002)
-		note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:Pool.start', 30)
+		note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:Pool.start', HANG_SECONDS)
 
 	def exited(self) -> str:
 		'''The line of a mergerfs that exited: its status (-6, SIGABRT, for an assertion of its node table) and its stderr's end.'''
@@ -2186,27 +2184,25 @@ def test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete(run_rev
 				a, b = rv.read_pool_branches(inner)
 				write_rule(job)
 				proc = run_reverberator(job.rule_path)
-				# 30 s here and for the record below: a hang stop around a wait that ends in seconds in a healthy run (a first commit; a record
-				# the daemon's thread writes), not yet measured: each recorded, before its outcome, under the label round 0.56.2 spec section 15
-				# item 13 gives it, which the round after sets the bound from
+				# the first commit, and below the record the daemon's thread writes, each wait recorded before its outcome
 				waited = time.monotonic()
 				try:
-					wait_until(lambda: len(committed_versions(job)) == 1, timeout=30, message='no first version')
+					wait_until(lambda: len(committed_versions(job)) == 1, timeout=HANG_SECONDS, message='no first version')
 				finally:
-					note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete:first_version', 30)
+					note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete:first_version', HANG_SECONDS)
 				v0 = committed_versions(job)[0]
 				assert os.path.isfile(os.path.join(v0, 'inner', 'x.txt')) and os.path.isfile(os.path.join(v0, 'inner', 'a.txt'))
 				# the record the restarted daemon reads, written by the daemon's own thread once a batch's wait looked at the inner pool
 				waited = time.monotonic()
-				deadline = waited + 30
+				deadline = waited + HANG_SECONDS
 				recorded = sorted([os.path.realpath(a), os.path.realpath(b)])
 				while daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') != recorded and time.monotonic() < deadline:
 					time.sleep(0.5)
-				note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete:record', 30)
+				note_wait_seconds(time.monotonic() - waited, 'test_pool_cut:test_a_real_inner_pools_disk_out_holds_the_job_and_records_no_delete:record', HANG_SECONDS)
 				if getattr(rv, 'batch_inner_pools', None) is not None:
 					# silent for the 0.55.9 run, which records no inner pool; on the branch a record that never lists both disks would fail
 					# later as 'backed up with b out ... x.txt recorded deleted', the wrong reason (final review, t19-3)
-					assert daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') == recorded, 'the daemon recorded no list of both disks of the inner pool in 30 s'
+					assert daemon_file(state, rv.POOL_DISKS_FILE_NAME).get('pools', {}).get(pool, {}).get('disks') == recorded, f'the daemon recorded no list of both disks of the inner pool in {HANG_SECONDS} s'
 				stopped(proc)
 				os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + b))
 				assert rv.read_pool_branches(inner) == [a]

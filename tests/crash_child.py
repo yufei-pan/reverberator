@@ -20,7 +20,7 @@ import traceback
 from collections import Counter, namedtuple, OrderedDict
 
 import reverberator as rv
-from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS, note_child_seconds, note_wait_seconds, stop_fs_signature_monitor
+from tests.conftest import HANG_SECONDS, REAL_SYNC_VAULT_FILESYSTEMS, note_child_seconds, note_wait_seconds, stop_fs_signature_monitor
 from tests.crash_batches import OPTIONS, UNREADABLE, batch3_of
 
 # killed: SIGKILL ended it. committed: do_backup's answer, None when it did not return. steps: the calls counted, None when
@@ -34,20 +34,14 @@ MUTATING_EVENTS = {'os.rename': ('rename', 1), 'os.mkdir': ('mkdir', 0), 'os.sym
 # the argument naming the folder a path is relative to, for the events that take one (shutil.rmtree removes by it)
 DIR_FD_ARGUMENT = {'os.rename': 3, 'os.mkdir': 2, 'os.symlink': 2, 'os.link': 3, 'os.remove': 1, 'os.rmdir': 1, 'os.chmod': 2, 'os.chown': 3, 'os.utime': 3}
 WRITING_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
-# the seconds from a crash child's fork to the end of its pipe (its answer's, where it answers) where its caller gives in_child() this deadline (round 0.56.1 spec section 14, t19 P3):
-# twice 1.704 s, the slowest answer of tests/test_pool_cut.py's crash children (by retry; by direct 1.542 s), measured in the test VM on
-# c122ac6, 2026-12-17 (round 0.56.1's VM session, Task 19 step 13), the pool-cut module run whole and alone. Every kill_run and retry line of
-# the other modules, and the direct lines of tests/test_crash_harness.py and tests/test_crash_power_loss.py, were checked against it in one
-# 16-worker session of that VM: the slowest 0.915 s (tests/test_pool_writer.py by retry); the direct lines of tests/test_pool_writer.py
-# (0.284 s) and tests/test_tree_writer.py (0.013 s), recorded in that session, are under it too. tests/test_history_recheck.py's Lockstep
-# passes none: its child waits at every vault change for its reader, which bounds each wait itself (STEP_SECONDS there)
-CHILD_ANSWER_SECONDS = 3.408
-# the seconds a crash child that ended, or that the deadline killed, has to be reaped, and then its process group to be gone: a hang stop around
-# a wait that ends in seconds in a healthy run (a reap, the kill and the group's end; none of them measured), its 30 s
-# not yet measured: each of its two waits is recorded (note_wait_seconds(), round 0.56.2 spec section 15 item 13), and the round after sets it
-# from the gates' whole-suite run. What outlasts it is a child waiting in the kernel for a FUSE request its filesystem has taken, which a kill
-# does not end (round 0.56.1 review of Task 20, from the kernel's request_wait_answer(), not run), or a member of the group doing so
-KILLED_GONE_SECONDS = 30
+# the seconds from a crash child's fork to the end of its pipe (its answer's, where it answers), where its caller gives in_child() this deadline.
+# tests/test_history_recheck.py's Lockstep passes none: its child waits at every vault change for its reader, which bounds each wait itself
+# (STEP_SECONDS there)
+CHILD_ANSWER_SECONDS = HANG_SECONDS
+# the seconds a crash child that ended, or that the deadline killed, has to be reaped, and then its process group to be gone, each of the two
+# waits recorded (note_wait_seconds()). What outlasts it is a child waiting in the kernel for a FUSE request its filesystem has taken, which a
+# kill does not end (round 0.56.1 review of Task 20, from the kernel's request_wait_answer(), not run), or a member of the group doing so
+KILLED_GONE_SECONDS = HANG_SECONDS
 # the write end of a crash child's answer, set in the child right after its fork (in_child()), None in the runner: kill_own_group() writes
 # KILL_POINT_BYTE to it before its killpg, so the parent counts a SIGKILL as a kill point only where the answer is exactly that byte, and names
 # any other SIGKILL as one from outside (round 0.56.2 spec section 15 item 11). A kill from outside that lands between the byte and the killpg
@@ -200,7 +194,7 @@ def in_child(job, kill_at, work, fault=None, before_kill=None, flush_at=None, po
 	The seconds from the fork to the end of the child's pipe (as it ends, or its kill point kills it; not a child the deadline kills, below)
 	go in the session's record (conftest.py's CHILD_SECONDS) with the test module that ran the child and its kind: 'kill_run' and 'retry'
 	as those two helpers pass it, 'direct' for a test's own call (test_pool_cut.py's sweep, test_history_recheck.py's Lockstep).
-	deadline, when given (CHILD_ANSWER_SECONDS, twice the pool-cut module's slowest), bounds that read, the whole of it to the pipe's end and
+	deadline, when given (CHILD_ANSWER_SECONDS), bounds that read, the whole of it to the pipe's end and
 	not its first byte: a child with no answer by then, or one that answered and whose pipe is still held open (by the child, or by a process
 	it forked, such as one stuck in a FUSE request) is killed with its process group and the call fails naming it, where a stuck child would
 	stall the session for good, silently (round 0.56.1 spec section 14, t19 P3). With none the read waits for the child however long it

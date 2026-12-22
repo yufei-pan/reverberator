@@ -17,16 +17,19 @@ pytest_plugins = ['tests.version_view_ground_truth']
 REAL_SYNC_VAULT_FILESYSTEMS = rv.sync_vault_filesystems
 REAL_LIBC_SYNCFS = rv.LIBC_SYNCFS
 
+# the seconds the harness gives a wait that ends by itself on a right tree (a crash child's answer, a mount's start, a thread's end) before it
+# takes it for hung: a hang stop, not a speed check, so at least twice the slowest such wait of a healthy run on a contended host. A crash
+# child's answer took over 3.4 s there so far, the others 0.421 s at most: 30 s leaves room for a busier host, and a lower number would gain only a faster
+# report of a hang. The gates print the slowest of each wait (pytest_terminal_summary()): one over 15 s asks for twice that here
+HANG_SECONDS = 30
+
 # the environment variable naming the file of the session's crash children's seconds, one line each, with the kind of caller that ran the child
 # ('kill_run', 'retry' or 'direct', in_child()'s `kind`) and its test module (tests/crash_child.py's in_child(), each from its fork to the end of its
-# pipe, which its answer comes before): round 0.56.1 spec section 14, t19 P3, whose bound of that answer's read is twice the slowest of a gate's pool-cut sweep. A file,
-# as every process of the session writes to it: the pool-cut sweep runs its children in forked workers, and the VM suite's -n runs xdist's
-# workers. The session's first process names it (pytest_configure()), the workers inherit the name, and that first process prints the
-# slowest of each module and kind at the session's end and removes the file. By module and kind, as the figures are read differently:
-# the pool-cut module (run alone, its own session) gives the bound; every kill_run and retry line of the other modules (one -n session), and the direct lines of crash-harness and power-loss, is
-# checked against it; and a direct caller's line (history-recheck's Lockstep, whose child pauses at every vault change; pool-writer's) is
-# kept apart from its module's kill_run and retry lines, which it would otherwise hide (the reviews of Task 16). From round 0.56.2 the file also
-# holds the harness's waits under their bounds, and in_workers' unbounded wait, a kind of their own (note_wait_seconds())
+# pipe, which its answer comes before), which a gate's reader holds against HANG_SECONDS. A file, as every process of the session writes to it:
+# the pool-cut sweep runs its children in forked workers, and the VM suite's -n runs xdist's workers. The session's first process names it (pytest_configure()), the workers inherit the name, and that first process prints the
+# slowest of each module and kind at the session's end and removes the file. By module and kind, as a direct caller's line (history-recheck's
+# Lockstep, whose child pauses at every vault change and has no bound; pool-writer's) would otherwise hide its module's kill_run and retry
+# lines. The file also holds the harness's waits under their bounds, and in_workers' unbounded wait, a kind of their own (note_wait_seconds())
 CHILD_SECONDS = 'REVERB_CHILD_SECONDS'
 # the file, in the process that named it
 OWN_CHILD_SECONDS = None
@@ -48,12 +51,11 @@ def note_wait_seconds(seconds:float, bound:str, limit:'float | None') -> None:
 	and its test module, a line of a second kind in the session's file (CHILD_SECONDS), `<seconds> wait:<bound>@<limit> <module>` (with no
 	`@<limit>` where it has none); nothing where no session named one. The limit is the one in force, which a test may set otherwise
 	(tests/test_r_batch.py sets KILLED_GONE_SECONDS and STOP_SECONDS to 1 s), so the slowest of each label is read beside the limit it ran under.
-	Round 0.56.2 spec section 15 items 12 and 13: the nine 30-s bounds of the harness (a hang stop around a wait that ends in seconds in a healthy
-	run, its 30 s not yet measured), each noted after its wait and before any assert or raise of its outcome, so one that reached its bound is
-	recorded too, with its label: the bound's constant where it has one (KILLED_GONE_SECONDS, STOP_SECONDS), else
+	The harness's hang stops (HANG_SECONDS), each noted after its wait and before any assert or raise of its outcome, so one that reached its
+	bound is recorded too, with its label: the bound's constant where it has one (KILLED_GONE_SECONDS, STOP_SECONDS), else
 	<module>:<the function or test holding the wait>, with a short suffix where one function holds two (a line number would name other code
-	in every version); and in_workers()'s wait for its workers, which has no bound ('in_workers', no limit). The gates' whole-suite run prints
-	the slowest of each label and limit (pytest_terminal_summary()), and the round after sets each bound from them.
+	in every version); and in_workers()'s wait for its workers, which has no bound ('in_workers', no limit). A session prints the slowest of
+	each label and limit at its end (pytest_terminal_summary()).
 	'''
 	note_child_seconds(seconds, f'wait:{bound}' if limit is None else f'wait:{bound}@{limit:g}')
 
@@ -291,8 +293,8 @@ def pytest_configure(config):
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
-	# the slowest crash child of each test module and kind of the session, one line each, which round 0.56.1's Task 19 reads (CHILD_SECONDS); and
-	# the slowest wait of each module, bound and limit (note_wait_seconds()), which round 0.56.2's gates read. No line where none ran
+	# the slowest crash child of each test module and kind of the session, one line each (CHILD_SECONDS), and the slowest wait of each module,
+	# bound and limit (note_wait_seconds()), which a gate's reader holds against HANG_SECONDS. No line where none ran
 	if OWN_CHILD_SECONDS is None:
 		return
 	runs = {}
@@ -309,7 +311,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
 		if not limit:
 			terminalreporter.write_line(f'unbounded waits of {module} by {bound}: {len(seconds)}, the slowest {max(seconds):.3f} s')
 		else:
-			# a label is one of the nine of round 0.56.2 spec section 15 item 13, each read beside the limit it ran under
+			# each label is read beside the limit it ran under, which a test may set otherwise
 			terminalreporter.write_line(f'bounded waits of {module} by {bound}: {len(seconds)}, the slowest {max(seconds):.3f} s (a bound of {limit} s)')
 
 
