@@ -2240,9 +2240,9 @@ def test_the_folder_is_private_on_each_disk_while_it_is_copied(form, job, tmp_pa
 	if form != 'a_part_made_while_it_is_copied':
 		for place in places:
 			os.makedirs(place, exist_ok=True)
-			# an unfinished restore's parts are private already: an open one that holds something is refused
-			# b's part of an unfinished restore, empty, is open: only the claim's chmod of it closes it
-			os.chmod(place, 0o700 if form == 'picked_up' and place == places[0] else 0o755)
+			# every part open, a disk of an unfinished restore's marker that names none counting whatever its mode: the pool's chmod acts on b alone, so only the
+			# claim's own closes a's
+			os.chmod(place, 0o755)
 	copying, copy = [], rv.cp_af_copy_path
 	def copied(*args, **kwargs):
 		if form == 'a_part_made_while_it_is_copied':
