@@ -2850,7 +2850,7 @@ def test_a_folder_of_a_restore_is_private_from_its_making(tmp_path):
 
 
 @pytest.mark.parametrize('disks_of', ['one', 'two'])
-def test_a_disk_that_turns_read_only_from_the_copy_on_fails_the_restore(disks_of, job, tmp_path, other_filesystem, capsys, fake_pool, monkeypatch):
+def test_a_disk_that_turns_read_only_from_the_copy_on_fails_the_restore(disks_of, job, tmp_path, request, capsys, fake_pool, monkeypatch):
 	# FAILS: exit 0, the marker gone: syncfs() of a filesystem flagged read-only answers at once and writes nothing
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), 'a_destination')
@@ -2858,7 +2858,7 @@ def test_a_disk_that_turns_read_only_from_the_copy_on_fails_the_restore(disks_of
 		fake_pool.leave(job.monitor, b)
 	else:
 		# b on a filesystem of its own, the one that turns: a look at the first disk alone does not see it
-		moved = os.path.join(other_filesystem, 'b')
+		moved = os.path.join(request.getfixturevalue('other_filesystem'), 'b')
 		shutil.move(b, moved)
 		listed = fake_pool.pools[pool.pool]
 		listed[listed.index(b)] = b = moved
@@ -3102,8 +3102,12 @@ def test_a_file_at_a_folders_name_on_a_disk_is_refused_before_anything_is_made(j
 	place = os.path.join(b, 'out')
 	shutil.rmtree(place, ignore_errors=True)
 	write_tree(b, {'out': 'a file'})
+	made, mkdir = [], os.mkdir
+	monkeypatch.setattr(os, 'mkdir', lambda path, *args, **kwargs: made.append(os.fsdecode(path)) or mkdir(path, *args, **kwargs))
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
-	assert code != 0 and place in err, (code, out, err)
+	assert code != 0 and f'{place} is a file, not a folder' in err, (code, out, err)
+	# the look before anything is made, not the claim's after it
+	assert target not in made
 	assert not os.path.lexists(target)
 	os.unlink(place)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
@@ -3383,3 +3387,127 @@ def test_the_way_to_the_target_is_asked_again_under_the_restore_lock(form, job, 
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == 2 and f'another user can change {opened}' in err, (code, out, err)
 	assert stamps(a) == before
+
+
+def test_a_refusal_part_way_through_the_claim_leaves_each_of_three_disks_its_mode(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: the undo's first call, through the pool, set every part under a chmod policy that acts on all, and a part not reached yet was never given its own back
+	v0_of(job)
+	pool = ShownPool(fake_pool, job.monitor, ['a', 'b', 'c'])
+	a, b, c = pool.disks
+	pool.hold(a, {'proj/a.txt': 'a-now', 'out/': None})
+	pool.hold(b, {'out/': None})
+	pool.hold(c, {'out/': None})
+	unfinished_at(job, os.path.join(a, 'out', 'proj'))
+	parts = [os.path.join(disk, 'out', 'proj') for disk in (a, b, c)]
+	for part in parts[1:]:
+		os.mkdir(part)
+	write_tree(parts[2], {'held': 'x'})
+	for part, mode in zip(parts, (0o700, 0o710, 0o705)):
+		os.chmod(part, mode)
+	pool.show()
+	target, before = os.path.join(pool.pool, 'out', 'proj'), modes(*parts)
+	chmod, seen = os.chmod, []
+	def fchmod(fd, mode):
+		path = os.path.realpath(f'/proc/self/fd/{fd}')
+		# the last listed disk, the first one changed, takes no change: the other two are not reached, and the pool shows the first one's mode alone
+		if path == parts[2] and mode == 0o700:
+			raise OSError(errno.EROFS, os.strerror(errno.EROFS))
+		for place in ([target, *parts] if path == target else [path]):
+			chmod(place, mode)
+		seen.append(modes(*parts))
+	monkeypatch.setattr(os, 'fchmod', fchmod)
+	code, out, err = restoring(job, tmp_path, capsys, os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	assert code == rv.EXIT_COMMAND_FAILED and 'is on a disk that takes no change now' in err, (code, out, err)
+	assert seen and modes(*parts) == before
+	assert not [now for between in seen for now, then in zip(between, before) if now & 0o077 & ~then], seen
+
+
+@pytest.mark.parametrize('form', ['a_destination', 'the_whole_job'])
+def test_a_sound_restore_killed_before_any_of_its_changes_is_never_refused_when_run_again(form, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# pin beside the refusal of a marked part that was open: no kill of a run leaves one. A child is ended, as by a kill, before each change in turn
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	union_of_folders(monkeypatch, fake_pool, job.monitor)
+	left, names = [0], ('mkdir', 'rmdir', 'fchmod', 'chmod', 'chown', 'utime', 'setxattr', 'rename', 'replace', 'unlink', 'symlink', 'link')
+	def ending(call):
+		def change(*args, **kwargs):
+			if left[0]:
+				left[0] -= 1
+				if not left[0]:
+					os._exit(77)
+			return call(*args, **kwargs)
+		return change
+	for name in names:
+		monkeypatch.setattr(os, name, ending(getattr(os, name)))
+	def reset():
+		if form == 'the_whole_job':
+			for root in (pool.pool, a, b):
+				emptied(root)
+				os.chmod(root, 0o755)
+		else:
+			for disk in (pool.pool, a, b):
+				shutil.rmtree(os.path.join(disk, 'out', 'proj'), ignore_errors=True)
+	reset()
+	steps = 0
+	while True:
+		steps += 1
+		child = os.fork()
+		if not child:
+			left[0] = steps
+			status = 1
+			try:
+				status = restoring(job, tmp_path, capsys, *argv)[0]
+			finally:
+				os._exit(status)
+		status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+		if status != 77:
+			assert status == 0, (steps, status)
+			break
+		code, out, err = restoring(job, tmp_path, capsys, *argv)
+		# a kill before the marker is made, or after it is taken, leaves what a run refuses as already there; never a refusal of the claim's
+		assert code == 0 or 'already exists' in err or 'only into an empty folder' in err, (steps, code, out, err)
+		reset()
+	assert steps > 10, steps
+
+
+def test_a_folder_that_stays_open_after_its_chmod_is_refused_off_a_pool_too(job, tmp_path, capsys, monkeypatch):
+	# FAILS: restored, the look after the change being asked on a pool alone
+	v0_of(job)
+	root = os.path.realpath(job.monitor)
+	emptied(root)
+	os.chmod(root, 0o777)
+	real = os.fchmod
+	# a filesystem that takes no mode and says it did, as NTFS mounted umask=000
+	monkeypatch.setattr(os, 'fchmod', lambda fd, mode: None if os.path.realpath(f'/proc/self/fd/{fd}') == root else real(fd, mode))
+	code, out, err = restoring(job, tmp_path, capsys, job.monitor, *IN_PLACE, '--yes')
+	assert code == rv.EXIT_COMMAND_FAILED and f'other users can write to {root},' in err, (code, out, err)
+	assert os.listdir(root) == []
+
+
+@pytest.mark.parametrize('user', ['root', 'another'])
+def test_a_part_root_is_refused_a_look_at_is_refused_and_a_users_is_left_to_the_pool(user, tmp_path, monkeypatch):
+	# pin: the claim's ask of a part that cannot be opened
+	target, part = os.path.join(tmp_path, 'target'), os.path.join(tmp_path, 'disk', 'target')
+	for folder in (target, part):
+		os.makedirs(folder, 0o755)
+		os.chmod(folder, 0o755)
+	lock = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
+	opening = os.open
+	def refused_a_look(path, *args, **kwargs):
+		if path == part:
+			raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
+		return opening(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'open', refused_a_look)
+	if user == 'root':
+		monkeypatch.setattr(os, 'geteuid', lambda: 0)
+	disks = SimpleNamespace(held=[(os.path.dirname(part), part)], pool=os.path.dirname(target))
+	try:
+		if user == 'root':
+			with pytest.raises(rv.CommandError, match='cannot be looked at: not restoring into it'):
+				rv.claim_parts(target, lock, disks, False)
+			assert modes(target, part) == [0o755, 0o755]
+		else:
+			assert rv.claim_parts(target, lock, disks, False) == []
+			assert modes(target, part) == [0o700, 0o755]
+	finally:
+		os.close(lock)
