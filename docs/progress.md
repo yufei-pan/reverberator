@@ -67,11 +67,12 @@ harness's nine 30-s bounds set from the gates' measured waits). The round after 
 `r0563` from main f2cf03e (paused on the user's hold of 2026-12-21, lifted by them the same day). Done: its first spec,
 `specs/2026-12-21-r0563-design.md` (e31cd85); the spec check by a fresh reader with three second opinions; two design checks (the scan's
 parts; what a restore on a pool asks); the test VM's probes of the restore states on 0.56.2 (both states real); the rulings on all of it,
-R1 to R31, in the worktree's git-ignored `.superpowers/r0563/rulings.md`, beside every report they cite. Running: the spec's revision from
-the rulings (D1 by the database recording the tree folder's inode; D7, the harness bounds; D8, one pool look before any write for every
-restore onto a pool), and a second session in the test VM (which filesystems keep a folder's inode; a restore with a listed disk not
-mounted; the harness's waits on a contended host, for the full pool-cut sweep's 2 failures of 56 there). Next: the revised spec's re-read and
-D8's design check, then the plan. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
+R1 to R31, in the worktree's git-ignored `.superpowers/r0563/rulings.md`, beside every report they cite. The spec, revised from
+them (d6038be), holds nine parts and the watch test: D1 (the database records the folder that holds the newest version's files), D2 and D7
+(the test harness's bounds), D3, D5 and D8 (each act of a restore asks its pool what it needs, before anything is written), D4 (Q133), D6
+(the scan's hold-back goes) and D9. Running: its second review (a fresh reader, two design checks, second opinions). Waiting for memory on the
+host: the test VM's timing runs behind D2's and D7's numbers, a look at what each filesystem's block count says (D9), and one container run.
+Next: the findings ruled on, the spec fixed and read again, then the plan. Added 2026-12-21, met on the live service: D9, a sparse file counts at its full length
 against a job's size limit, while its copy in the vault takes only its data, so a tree with large sparse files loses older versions that would
 have fitted (the batch's own estimate already counts what the copy takes). Q133 waits for the user. The row's history (rounds 0.55.6 to 0.56.2), word for word: `docs/progress/p1.md`; each
 round's record beside it.
