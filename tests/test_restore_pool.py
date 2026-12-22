@@ -2820,7 +2820,7 @@ def test_anything_but_a_folder_at_a_disks_place_of_the_target_is_refused(at, job
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	said = 'is a symlink, not a folder' if at == 'a_link' else 'is not a folder'
 	assert code == rv.EXIT_COMMAND_FAILED and err.startswith(f'{place}, what {target} is on a disk of its pool, {said}: not restoring into it.'), (code, out, err)
-	assert 'put that place right on that disk (its owner, or what stands there)' in err and 'move that place' not in err, err
+	assert 'move it away there and run the restore again' in err, err
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
@@ -3186,7 +3186,7 @@ def test_a_refused_whole_job_leaves_every_mode_as_it_was(how, job, tmp_path, cap
 		text = f'other users can write to {b}'
 	elif how == 'not_empty':
 		monkeypatch.setattr(rv, 'claim_restore_target', lambda at, *args: os.mkdir(os.path.join(b, 'planted')) or claim(at, *args))
-		text = f'{b}, what {target} is on a disk of its pool, is not empty'
+		text = f'{b}, what {target} is on a disk of its pool, holds something:'
 	else:
 		listed = rv.open_restore_disks
 		def opening(*args):
@@ -3213,6 +3213,7 @@ def test_an_unfinished_restore_with_a_part_open_to_others_that_holds_something_i
 	# cannot be listed counts as holding something
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), form)
+	name_disks(target, a)
 	part = os.path.join(b, 'out', 'proj')
 	os.mkdir(part)
 	os.symlink(tmp_path, os.path.join(part, 'sub'))
@@ -3226,7 +3227,8 @@ def test_an_unfinished_restore_with_a_part_open_to_others_that_holds_something_i
 	with monkeypatch.context() as patched:
 		patched.setattr(os, 'listdir', listdir)
 		code, out, err = restoring(job, tmp_path, capsys, *argv)
-	assert code == rv.EXIT_COMMAND_FAILED and err.startswith(f'{part}, what {target} is on a disk of its pool, was open to other users and holds something:'), (code, out, err)
+	text = f'{target} cannot be looked at on every disk' if listing == 'fails' else f'{part}, what {target} is on a disk of its pool, holds something, and that disk was not in the pool'
+	assert code == rv.EXIT_COMMAND_FAILED and err.startswith(text), (code, out, err)
 	assert modes(target, os.path.join(a, 'out', 'proj'), part) == before
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
@@ -3293,24 +3295,6 @@ def test_a_name_in_the_pool_is_never_resolved_for_the_look_at_its_disks(job, tmp
 	assert rv.unsafe_folder_on_disks(os.path.dirname(target), target) == os.path.join(a, 'out')
 
 
-@pytest.mark.parametrize('way', ['the_disk_shows_one_mode', 'closed_by_hand'])
-def test_a_marked_part_that_was_never_opened_or_was_closed_by_hand_goes_on(way, job, tmp_path, capsys, fake_pool, monkeypatch):
-	# a disk that shows one mode whatever is asked of it (NTFS mounted umask=022) was opened by nobody: refusing it would refuse every run again. And the
-	# refusal's own way out, chmod 700, works
-	pool, a, b = two_disks_of_modes(job, fake_pool)
-	argv, target = form_on(job, pool, (a, b), 'picked_up')
-	part = os.path.join(b, 'out', 'proj')
-	os.makedirs(os.path.join(part, 'sub'), exist_ok=True)
-	os.chmod(part, 0o755)
-	real = os.fchmod
-	if way == 'the_disk_shows_one_mode':
-		monkeypatch.setattr(os, 'fchmod', lambda fd, mode: None if os.path.realpath(f'/proc/self/fd/{fd}') == part else real(fd, mode))
-	else:
-		code, out, err = restoring(job, tmp_path, capsys, *argv)
-		assert code == rv.EXIT_COMMAND_FAILED and f'run chmod 700 {part}' in err and stat.S_IMODE(os.stat(part).st_mode) == 0o755, (code, out, err)
-		os.chmod(part, 0o700)
-	code, out, err = restoring(job, tmp_path, capsys, *argv)
-	assert code == 0, (code, out, err)
 
 
 def served_by(fake_pool, point, uid, source='u@h', mount_id=900):
@@ -3515,7 +3499,7 @@ def test_a_refusal_never_opens_a_private_part_that_holds_something(tmp_path, mon
 	lock = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
 	try:
 		with pytest.raises(rv.CommandError):
-			rv.claim_parts(target, lock, SimpleNamespace(held=[(os.path.dirname(part), part) for part in parts], pool=os.path.dirname(target)), True)
+			rv.claim_parts(target, lock, SimpleNamespace(held=[(os.path.dirname(part), part) for part in parts], pool=os.path.dirname(target)), True, SimpleNamespace(disks=None))
 	finally:
 		os.close(lock)
 	assert modes(*parts) == before
@@ -3530,7 +3514,7 @@ def test_a_refusal_after_the_claims_change_off_a_pool_gives_the_folder_its_mode_
 	lock = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
 	try:
 		with pytest.raises(rv.CommandError, match='is not empty'):
-			rv.claim_parts(target, lock, SimpleNamespace(held=[], pool=None), False, first=True)
+			rv.claim_parts(target, lock, SimpleNamespace(held=[], pool=None), False, SimpleNamespace(disks=None), first=True)
 	finally:
 		os.close(lock)
 	assert modes(target) == [0o775]
@@ -3553,7 +3537,7 @@ def test_a_lost_and_found_counts_as_nothing_only_as_roots_or_this_users(owner, j
 	monkeypatch.setattr(os, 'lstat', looking)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	if owner:
-		assert code != 0 and f'{os.path.realpath(b)}, what {target} is on a disk of its pool, is not empty' in err, (code, out, err)
+		assert code != 0 and f'{os.path.realpath(b)}, what {target} is on a disk of its pool, holds something:' in err, (code, out, err)
 	else:
 		assert code == 0, (code, out, err)
 
@@ -3673,10 +3657,76 @@ def test_a_part_root_is_refused_a_look_at_is_refused_and_a_users_is_left_to_the_
 	try:
 		if user == 'root':
 			with pytest.raises(rv.CommandError, match='cannot be looked at: not restoring into it'):
-				rv.claim_parts(target, lock, disks, False)
+				rv.claim_parts(target, lock, disks, False, SimpleNamespace(disks=None))
 			assert modes(target, part) == [0o755, 0o755]
 		else:
-			assert rv.claim_parts(target, lock, disks, False) == []
+			assert rv.claim_parts(target, lock, disks, False, SimpleNamespace(disks=None)) == []
 			assert modes(target, part) == [0o700, 0o755]
 	finally:
 		os.close(lock)
+
+
+def marker_record(target):
+	with open(os.path.join(target, rv.RESTORE_MARKER_NAME), encoding='ascii') as file:
+		return json.load(file)
+
+
+def name_disks(target, *disks):
+	'''The marker of the unfinished restore at target, made to name disks as the ones it began on.'''
+	record = dict(marker_record(target), disks=list(disks))
+	with open(os.path.join(target, rv.RESTORE_MARKER_NAME), 'w', encoding='ascii') as file:
+		json.dump(record, file)
+
+
+@pytest.mark.parametrize('mode', [0o700, 0o755, 0o777])
+@pytest.mark.parametrize('form', ['picked_up', 'accept'])
+def test_a_disk_that_came_back_keeps_its_newer_file_and_is_refused_until_it_is_moved_away(form, mode, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: at 0700 the operator's newer file is replaced by the version's, exit 0. The marker names the disk the restore began on
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	name_disks(target, a)
+	part = os.path.join(b, 'out', 'proj')
+	os.mkdir(part)
+	write_tree(part, {'a.txt': 'newer'})
+	os.chmod(part, mode)
+	union_of_folders(monkeypatch, fake_pool, job.monitor)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == rv.EXIT_COMMAND_FAILED and f'{part}, what {target} is on a disk of its pool, holds something, and that disk was not in the pool' in err, (code, out, err)
+	with open(os.path.join(part, 'a.txt'), encoding='utf-8') as file:
+		assert file.read() == 'newer'
+	assert stat.S_IMODE(os.stat(part).st_mode) == mode
+	os.unlink(os.path.join(part, 'a.txt'))
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
+
+
+@pytest.mark.parametrize('marked', ['names_both', 'names_none'])
+@pytest.mark.parametrize('mode', [0o755, 0o700])
+def test_a_part_of_a_disk_the_restore_began_on_goes_on_whatever_its_mode(mode, marked, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS at 0755: refused. names_none is 0.56.2's marker, which counts every disk
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'picked_up')
+	if marked == 'names_both':
+		name_disks(target, a, b)
+	part = os.path.join(b, 'out', 'proj')
+	os.makedirs(os.path.join(part, 'sub'), exist_ok=True)
+	os.chmod(part, mode)
+	union_of_folders(monkeypatch, fake_pool, job.monitor)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
+
+
+def test_the_marker_names_its_disks_as_written_and_refuses_another_form(job):
+	v0_of(job)
+	folder = os.path.join(job.monitor, 'out')
+	os.mkdir(folder)
+	[v0] = rv.list_versions(job.job_vault)
+	for disks in ([], ['/mnt/a', os.fsdecode(b'/mnt/\xff')]):
+		rv.write_restore_marker(folder, job.job_name, 'proj', v0, disks=disks)
+		assert rv.read_restore_marker(folder)['disks'] == disks
+	for wrong in ('/mnt/a', [1], None):
+		record = dict(marker_record(folder), disks=wrong)
+		with open(os.path.join(folder, rv.RESTORE_MARKER_NAME), 'w', encoding='ascii') as file:
+			json.dump(record, file)
+		with pytest.raises(rv.CommandError, match='its list of disks is not a list of paths'):
+			rv.read_restore_marker(folder)
