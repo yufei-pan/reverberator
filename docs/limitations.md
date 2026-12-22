@@ -3102,3 +3102,15 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   off") names the folder alone, not the list, which off a pool the next attempt removes once the folder is moved out as the step says.
 - **Why:** texts alone; two of them (the two folders of one number, the two change lists) need their states run before a step can be written.
 - **Revisit when:** the round after 0.56.3.
+
+### A vault disk that is full just as a backup is finished stops the job until some space is freed
+
+- **Kind:** deferred.
+- **What the operator sees:** the disk that holds the vault database has some KB free and no more when a backup is finished. The backup fails with
+  `database or disk is full`, and so does every attempt after it, until a person frees about the vault database's own size on that disk
+  (some hundred KB for a few thousand files). No version is lost. 0.56.2 does the same (run on a full tmpfs: at 4 to 8 KiB free on 0.56.2, up to
+  32 KiB on 0.56.3).
+- **Why:** the version's change list has its name by then, so the next attempt's scan keeps the version and lists the vault database anew
+  from the vault, which needs the room, and does so before the prune that could free it. The way to end it is to prune
+  before that listing; that changes the order of the scan, and round 0.56.3 was at its reviews when this was found.
+- **Revisit when:** the round after 0.56.3 starts, or a job meets it.
