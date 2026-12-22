@@ -30,7 +30,7 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   action policies (run on 2.42.0 in the test VM on 2026-12-16, round 0.56.1's VM test 9: set to `epall` it read back `epall` and the
   wait ended; pool-P1 had set `func.rename` at runtime, which took at once);
 - printed for the operator to run, never run by us, from round 0.56.3: the branch list's `-` edit of `user.mergerfs.branches`,
-  `-<name>:<name>`, the way out in a restore's refusal (`refuse_hidden_restore()`; the tests take a branch out with it too). It takes out every branch whose path a name matches
+  `-<name>:<name>`, the way out in a restore's refusal (`refuse_hidden_restore()`, `refuse_pool_split()`; the tests take a branch out with it too). It takes out every branch whose path a name matches
   as an `fnmatch(3)` pattern with no flags (2.42.0's source, `src/branches.cpp` `erase_fnmatch()`; not run on a pool), and `setfattr` decodes
   the value before that (two backslashes are stored as one: setfattr(1); run, attr 2.5.2): so each name is escaped for both, `[`, `*` and `?`
   once and a backslash as four, and a name that matches none takes nothing out with no error (`taken_out_way_out()`);
@@ -148,9 +148,10 @@ A union filesystem over several disks (branches), which a vault or a monitored f
   category being create, mkdir, mknod and symlink): for `all`, "For mkdir, mknod, and symlink it will apply to all branches. create works
   like ff", and for `epall`, "For mkdir, mknod, and symlink it will apply to all found. create works like epff (but more expensive because
   it doesn't stop after finding a valid branch)". So a folder, a symlink, a FIFO or a device node is on every disk holding its folder
-  under either, and a regular file, which `create` makes, on one: the kinds of entry `pool_splits_move_aside()` asks the pool about,
-  anything but a regular file (it reads no create policy: the move aside stays in the target's own folder; round 0.56.2, spec section 5;
-  read there, not run).
+  under either, and a regular file, which `create` makes, on one. Of these `refuse_pool_split()` asks the pool about a folder alone: a move
+  that takes one disk's copy of a link, a FIFO or a node alone is never silent, as the copy left shows and the restore does not write over it
+  (round 0.56.3, spec D4; it reads no create policy, as the move aside stays in the target's own folder: round 0.56.2, spec section 5; the
+  policies read there, not run).
 - A branch taken out of the list through the control file stays mounted, and its files drop out of the pool with no event
   through the mount; the daemon keeps its own record of the disks each pool mount listed (`pool-disks.json`).
 - mergerfs lists folder branches as given (V-A1, 2.42.0, the test VM, 2026-12-19): each is held by its disk's mount, not a mount root,

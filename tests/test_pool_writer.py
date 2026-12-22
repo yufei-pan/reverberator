@@ -3375,7 +3375,7 @@ def test_in_place_restore_on_a_real_pool_whose_rename_policy_picks_one_disk(tmp_
 	# Task 2 item 2's run showed in the test VM (2026-12-17, mergerfs 2.42.0, func.rename=epmfs over two disks), and with category.action set
 	# to epall after that split, run again it moved the rest aside under a second name, two folders, neither whole; 9e8215c moves one disk's
 	# part and says its long line after it; 907c45d's frame ended "put the pool right as that says". From the design check of that
-	# line, the restore asks the pool before it moves the folder, as the job vault's wait does (pool_splits_move_aside()): the action policies
+	# line, the restore asks the pool before it moves the folder, as the job vault's wait does (refuse_pool_split()): the action policies
 	# are the wait's reason, in the restore's frame, naming the pool and its way out; nothing moved; the way out as the line gives it (the
 	# setfattr); then the same restore exits 0 with one folder moved aside holding all of what was there (as the run recorded in
 	# docs/progress/r0562.md showed with epall set before its first restore; this test refuses under epmfs first and sets epall after that
@@ -3415,6 +3415,61 @@ def test_in_place_restore_on_a_real_pool_with_a_read_only_disk(how, tmp_path, ca
 		def fix():
 			make_read_only(pool, pool.branches[1], how, False)
 		refused_then_restored_whole(job, target, there, tmp_path, capsys, read_only_refusal(target, os.path.realpath(pool.vault), b), fix)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('kind', ['link', 'node'])
+@pytest.mark.parametrize('beside', ['a_one_disk_rename', 'a_read_only_disk'])
+def test_in_place_of_a_link_or_a_node_on_two_disks_of_a_real_pool_loses_nothing(kind, beside, tmp_path, capsys):
+	# FAILS: 0.56.2 refuses the restore by the folder the entry is in. Round 0.56.3, spec D4: a link, or a character device node, on both disks of the pool, as
+	# a create policy of all or epall puts it, under a rename policy that picks one disk (func.rename=epmfs), or beside a disk remounted read-only. The first
+	# restore --in-place of V0 moves one disk's copy aside, finds the other's at the name, and says so, exit 1; the same restore again moves that one aside too
+	# and exits 0, each disk's old copy under a name aside and V0's in place. [a_read_only_disk] The run after the first ends at the read-only disk's own error,
+	# exit 1, until it is writable again. By mergerfs's docs and the stand-in's run (tests/test_restore_pool.py): not run in the container
+	from tests.test_restore import restore as run_restore
+	def put(path, now):
+		if kind == 'link':
+			os.symlink('/nowhere-now' if now else '/nowhere-v0', path)
+		else:
+			os.mknod(path, stat.S_IFCHR | 0o600, os.makedev(1, 5 if now else 3))
+	def is_now(path):
+		return os.readlink(path) == '/nowhere-now' if kind == 'link' else os.lstat(path).st_rdev == os.makedev(1, 5)
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.rename=epmfs' if beside == 'a_one_disk_rename' else MERGERFS_OPTIONS) as pool:
+		job = create_job(str(tmp_path))._replace(monitor=os.path.join(pool.vault, 'mon'))
+		places = [os.path.join(disk, 'mon', 'proj') for disk in pool.branches]
+		for place in places:
+			os.makedirs(place)
+			put(os.path.join(place, 'entry'), False)
+		run_backup(job)
+		write_rule(job)
+		for place in places:
+			os.unlink(os.path.join(place, 'entry'))
+			put(os.path.join(place, 'entry'), True)
+		# past the time the kernel keeps what the pool showed (cache.entry and cache.attr, 1 s)
+		time.sleep(1.5)
+		if beside == 'a_read_only_disk':
+			make_read_only(pool, pool.branches[1], 'remount')
+		target = os.path.join(os.path.realpath(job.monitor), 'proj', 'entry')
+		argv = (os.path.join(job.monitor, 'proj', 'entry'), '--in-place', '--version', '0')
+		def asides():
+			return [sorted(name for name in os.listdir(place) if name.startswith('entry.before-restore-')) for place in places]
+		code, out, err = run_restore(tmp_path, capsys, *argv)
+		assert code == rv.EXIT_COMMAND_FAILED and f'{target} appeared while restoring; left untouched' in err, (code, out, err)
+		split = asides()
+		# one disk's copy went aside, the other's is at the name still
+		assert sorted(len(names) for names in split) == [0, 1] and (beside == 'a_one_disk_rename' or split[1] == []), split
+		[kept] = [place for place, names in zip(places, split) if not names]
+		assert is_now(os.path.join(kept, 'entry')) and is_now(target)
+		if beside == 'a_read_only_disk':
+			code, out, err = run_restore(tmp_path, capsys, *argv)
+			assert (code, out) == (rv.EXIT_COMMAND_FAILED, '') and err.startswith(f'Cannot move {target} aside: [Errno {errno.EROFS}] '), (code, out, err)
+			assert asides() == split
+			make_read_only(pool, pool.branches[1], 'remount', False)
+		code, out, err = run_restore(tmp_path, capsys, *argv)
+		assert (code, err) == (0, ''), (code, out, err)
+		assert [len(names) for names in asides()] == [1, 1] and not is_now(target)
+		assert all(is_now(os.path.join(place, name)) for place, names in zip(places, asides()) for name in names)
 
 
 @pytest.mark.privileged

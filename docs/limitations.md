@@ -3019,7 +3019,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
 ### restore --in-place does not ask the daemon's record of a pool's disks
 
 - **Kind:** deferred.
-- **What the operator sees:** a restore `--in-place` of anything but a regular file on a mergerfs pool asks the pool before it moves
+- **What the operator sees:** a restore `--in-place` of a folder on a mergerfs pool asks the pool before it moves
   it aside, as the job vault's wait asks it (README line 136), but not the daemon's record of the disks each pool mount has listed
   (`POOL_DISKS_FILE_NAME` in the state folder, which the wait asks in the daemon). A disk taken out of the pool's list through its
   control file while still mounted is not seen: the restore moves the listed disks' parts aside, and that disk's part, under the old
@@ -3035,26 +3035,9 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   disk's reason in the command's voice, which speaks of a backup a split leaves short, wrong in a restore's refusal; a record file
   the restoring user cannot read is already a problem of the pool where the job vault is on it (`vault_pool_warning()` loads the
   record, and the restore warns and exits 1 there), and asked in the look it would refuse, before the move, every in-place restore
-  of anything but a regular file onto a pool by such a user, the job vault's pool or not; and the daemon writes no record before
+  of a folder onto a pool by such a user, the job vault's pool or not; and the daemon writes no record before
   kernel 6.8 (no unique mount ids). The state needs a disk taken out of the pool's list by hand while still mounted, and any writer
   to the pool meets it alike (Task 13's re-review, its step back).
-- **Revisit when:** the round after 0.56.2 starts, or such a restore is met.
-
-### restore --in-place of a symlink on a pool asks about its folder
-
-- **Kind:** deferred.
-- **What the operator sees:** a restore `--in-place` of a symlink on a mergerfs pool asks the pool about the link's folder, not the link
-  (README line 136), because the look resolves the path it is given and would follow the link. Under mergerfs's default create policy
-  (pfrd) a link sits on one disk, so two states are refused where the move would be whole: a read-only disk that holds the folder but
-  not the link (`disk <b> of pool <pool> is read-only and holds part of <folder>: waiting for it to be writable (...)`, the wait's
-  words with the folder named), and a link on one disk under a policy that acts on one disk (the action policies' text). Nothing was
-  moved, exit 1; the reason is true and its way out works (the setfattr, run on 0.56.1's code in the test VM for a folder; the remount
-  and the mode set back to RW, run in the test VM for a folder, 2026-12-20), after which the same restore goes on. Both
-  states are rare: a member disk read-only, or an action policy other than all or epall (reasoned from the code, and the stand-in
-  pool's tests, not run on a real pool).
-- **Why:** `pool_state()`'s `realpath`, `mergerfs_mount()` and the `statvfs` of the place all follow a link, so a look of the link
-  itself needs a no-follow place look in that shared function, which the job vault's wait and every command's pool warning ask
-  too: more than a few lines, and not for a refusal that costs a remount (Task 14's review).
 - **Revisit when:** the round after 0.56.2 starts, or such a restore is met.
 
 ### A folder restore into a new folder on a pool whose action policies act on one disk is asked nothing
