@@ -900,7 +900,7 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   stands, with one error line, `Cannot read <path> for now: [Errno 2] No such file or directory: ...`, at each scan
   until that tree commits or goes; and a link probe left so (made only in a batch with no such tree) goes with staging
   at the next scan, with no line.
-- **Why:** the proper fix is in the kernel; a report is drafted for the f2fs list.
+- **Why:** the proper fix is in the kernel; the user sent a report and a patch to the f2fs maintainers and list on 2026-12-21.
 - **Revisit when:** a kernel carries the fix: then the tolerances can go: `is_skeleton()`'s, `textless_link()` with
   the put-backs' rewrite, `remove_shadowed_links()` counting such a link as a forward link,
   `put_back_staged_links()`'s pass over a staged link with no text, and `empty_staging()`'s keep of one (on a pool it

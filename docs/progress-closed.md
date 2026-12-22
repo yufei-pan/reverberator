@@ -26,6 +26,12 @@ out at length), are all closed: the user answered Q9, Q13, Q14 and Q15, and chie
 
 ## Closed
 
+- P24, the f2fs report (a checkpoint inside `symlink(2)` keeps a link with no target) and its patch: SENT by the user themselves on
+  2026-12-21, 17:37 PST, by git send-email from their own address, to the two f2fs maintainers and both public lists, the patch as a reply to the report
+  with the user's own Signed-off-by; never to be sent again. The texts are those of 2026-12-17, unchanged. Behind it, the user's words of 2026-12-17:
+  "you can mail them. for the kernel list, make sure we conform with their rule." Replies come to the user's mail; where one needs an answer, it is
+  drafted for the user, who sends it. What the vault does about the fault stays as docs/limitations.md has it (the deferred entry "f2fs can
+  keep a symlink with no text") until a kernel carries the fix. The row as it stood, word for word: `docs/progress/p24.md`.
 - P7, the live measurement after design R: done, 2026-12-21, by its closing reading. After a batch of 129,970 entries the busiest job's
   vault disk wrote for the batch alone (60.1 GiB, done by 13:30 for a batch at 13:19) and nothing in the hours after it; between batches the
   four vault disks write nothing, and the background garbage collection, off since 2026-12-15 on the user's Q17 answer, has not moved a block since
