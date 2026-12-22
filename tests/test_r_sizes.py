@@ -1202,12 +1202,14 @@ def test_a_roll_forward_over_a_list_named_by_lengths_prunes_no_version_that_fits
 
 class FullDisk:
 	'''
-	A vault database's connection on a disk with no room for the write of the rooms while full() says so: SQLite ends the whole transaction at
-	such a write, as it does on a full disk, and says so. Everything else goes through.
+	A vault database's connection on a disk with no room for the rooms while full() says so: SQLite ends the whole transaction at their write, or
+	at the COMMIT that brings them to the disk (at), as it does on a full disk, and says so. Everything else goes through.
 	'''
-	def __init__(self, conn, full):
+	def __init__(self, conn, full, at='the_write'):
 		self.conn = conn
 		self.full = full
+		self.at = at
+		self.stored = False
 		self.refused = 0
 
 	def __getattr__(self, name):
@@ -1216,29 +1218,42 @@ class FullDisk:
 	def executemany(self, sql, rows):
 		rows = list(rows)
 		if rows and sql.startswith('UPDATE entries SET room') and self.full():
-			self.refused += 1
-			if self.conn.in_transaction:
-				self.conn.execute('ROLLBACK')
-			raise sqlite3.OperationalError('database or disk is full')
+			if self.at == 'the_write':
+				self.refuse()
+			self.stored = True
 		return self.conn.executemany(sql, rows)
 
+	def execute(self, sql, *args):
+		if self.stored and sql == 'COMMIT':
+			self.stored = False
+			self.refuse()
+		return self.conn.execute(sql, *args)
 
-def on_full_disks(monkeypatch, full) -> list:
-	'''Every vault database opened from here on, on a FullDisk of full; returns the list they are added to.'''
+	def refuse(self):
+		self.refused += 1
+		if self.conn.in_transaction:
+			self.conn.execute('ROLLBACK')
+		raise sqlite3.OperationalError('database or disk is full')
+
+
+def on_full_disks(monkeypatch, full, at='the_write') -> list:
+	'''Every vault database opened from here on, on a FullDisk of full and at; returns the list they are added to.'''
 	disks = []
 	real_open = rv.VaultManifest.__init__
 	def opened(manifest, *args):
 		real_open(manifest, *args)
-		manifest.conn = FullDisk(manifest.conn, full)
+		manifest.conn = FullDisk(manifest.conn, full, at)
 		disks.append(manifest.conn)
 	monkeypatch.setattr(rv.VaultManifest, '__init__', opened)
 	return disks
 
 
-def test_a_full_disk_at_the_store_stops_no_backup(r_job, run, monkeypatch):
-	# FAILS: 'database or disk is full' at the store, and so at every attempt while the disk stays full. V0 and V1 with a sparse file, over
-	# a limit of 40 MiB by its length alone, so nothing goes that would make room: the store is rolled back and said in one line, the batch
-	# commits at its first attempt, its list naming the length, and no version goes. With room again the next batch stores the rooms
+@pytest.mark.parametrize('at', ['the_write', 'the_commit'])
+def test_a_full_disk_at_the_store_stops_no_backup(r_job, run, monkeypatch, at):
+	# FAILS: 'database or disk is full' at the store, and so at every attempt while the disk stays full: at its write, or at its own commit.
+	# V0 and V1 with a sparse file, over a limit of 40 MiB by its length alone, so nothing goes that would make room: the store is rolled back
+	# and said in one line, the batch commits at its first attempt, its list naming the length, and no version goes. With room again the next
+	# batch stores the rooms
 	lines = logged_lines(monkeypatch)
 	put_text(r_job.monitor, 'c.txt', 'c0')
 	put_sparse(r_job, 'never.img')
@@ -1250,7 +1265,7 @@ def test_a_full_disk_at_the_store_stops_no_backup(r_job, run, monkeypatch):
 	newest = folders_of(r_job)[1]
 	full = [True]
 	with monkeypatch.context() as filled:
-		disks = on_full_disks(filled, lambda: full[0])
+		disks = on_full_disks(filled, lambda: full[0], at)
 		change_c(one, 'c2')
 	assert sum(disk.refused for disk in disks) == 1
 	assert sorted(folders_of(r_job)) == [0, 1, 2]
@@ -1270,10 +1285,11 @@ def test_a_full_disk_at_the_store_stops_no_backup(r_job, run, monkeypatch):
 
 @pytest.mark.parametrize('where', ['a_row_of_the_replay', 'the_commit'])
 def test_a_batch_that_meets_the_full_disk_later_is_finished_by_the_next_attempt(r_job, run, monkeypatch, where):
-	# FAILS: [a_row_of_the_replay] no room stands after the failed attempt, as the store was in the transaction of the batch. A batch whose store
+	# FAILS: no room stands after the failed attempt, as the store was in the transaction of the batch. A batch whose store
 	# went through and that met the disk full later, the disk staying full for the rooms: at a row its replay writes, which the next attempt
 	# rolls forward, its list naming what the copy takes, as the store was over before the batch began; or at its commit, whose list the next
-	# start's scan places over a database it lists anew, with no room (measured: nothing is rolled forward). Either way the next attempt commits
+	# start's scan places, the first comparison then listing the database anew, with no room (measured: nothing is rolled forward). Either way
+	# the next attempt commits
 	lines = logged_lines(monkeypatch)
 	put_text(r_job.monitor, 'c.txt', 'c0')
 	put_sparse(r_job, 'never.img')
