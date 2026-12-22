@@ -4847,8 +4847,9 @@ def parse_mount_table(mountinfo:bytes) -> list:
 		[]
 	'''
 	mount_table = []
-	for line in mountinfo.splitlines():
-		fields = line.split()
+	# the kernel escapes space, tab, newline and backslash in a name and nothing else: CR, VT and FF stand raw, so split only there
+	for line in mountinfo.split(b'\n'):
+		fields = line.split(b' ')
 		if len(fields) < 5:
 			continue
 		# optional fields end at a lone '-', followed by fs type and source
@@ -4869,7 +4870,7 @@ def other_users_mounts() -> dict:
 	'''
 	try:
 		with open(MOUNTINFO_PATH, 'rb') as f:
-			lines = f.read().splitlines()
+			lines = f.read().split(b'\n')
 	except OSError:
 		return {}
 	mounts = {}
@@ -4877,7 +4878,7 @@ def other_users_mounts() -> dict:
 		for point, fingerprint in parse_mount_table(line):
 			uid = None
 			if fingerprint[4].startswith(b'fuse'):
-				uid = next((int(option[8:]) for option in line.split()[-1].split(b',') if option.startswith(b'user_id=')), None)
+				uid = next((int(option[8:]) for option in line.split(b' ')[-1].split(b',') if option.startswith(b'user_id=')), None)
 			if uid in (None, 0, os.geteuid()):
 				# what is mounted last at a point stacks on top
 				mounts.pop(point, None)

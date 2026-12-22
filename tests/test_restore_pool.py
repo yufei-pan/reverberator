@@ -3255,11 +3255,53 @@ def test_a_marked_part_that_was_never_opened_or_was_closed_by_hand_goes_on(way, 
 	assert code == 0, (code, out, err)
 
 
-def served_by(fake_pool, point, uid):
-	'''A FUSE mount at point served by uid, as the stand-in's mount table names it.'''
+def served_by(fake_pool, point, uid, source='u@h', mount_id=900):
+	'''A FUSE mount at point served by uid, as the stand-in's mount table names it; source, its fsname, as the kernel prints it.'''
 	point = os.path.realpath(point)
-	fake_pool.lines.append((point, f'900 22 0:900 / {fstab_escape(point)} rw - fuse.sshfs u@h rw,user_id={uid},group_id={uid}\n', 900, 9000))
+	fake_pool.lines.append((point, f'{mount_id} 22 0:{mount_id} / {fstab_escape(point)} rw - fuse.sshfs {source} rw,user_id={uid},group_id={uid}\n', mount_id, mount_id * 10))
 	fake_pool.write()
+
+
+# the kernel escapes space, tab, newline and backslash in a name of mountinfo and nothing else: CR, VT and FF stand raw in it
+def forged_line(point):
+	'''What a name holding CR, then VT-parted fields, reads as to a parser that splits at them: a whole line of an ext4 mount at point.'''
+	return '\r' + '\x0b'.join(['99', '1', '8:1', '/', point, 'rw', '-', 'ext4', '/dev/sda1', 'rw'])
+
+
+@pytest.mark.parametrize('raw', ['\r', '\x0b', '\x0c'], ids=['cr', 'vt', 'ff'])
+def test_a_name_holding_what_the_kernel_leaves_raw_is_one_field_of_one_line(raw, tmp_path, monkeypatch):
+	# FAILS: the line ends at CR, or the name at VT or FF: the mount's user is not seen, or seen at another point
+	table = tmp_path / 'mountinfo'
+	table.write_bytes(f'22 1 8:1 / / rw - ext4 /dev/sda1 rw\n30 22 0:30 / /mnt/a{raw}b rw - fuse.sshfs x{raw}y rw,user_id=1234,group_id=1234\n'.encode())
+	monkeypatch.setattr(rv, 'MOUNTINFO_PATH', str(table))
+	assert rv.other_users_mounts() == {f'/mnt/a{raw}b': 1234}
+	assert rv.read_mount_table()[1:] == [(f'/mnt/a{raw}b', (b'30', b'0:30', b'/', f'x{raw}y'.encode(), b'fuse.sshfs'))]
+
+
+@pytest.mark.parametrize('name', ['source', 'mount_point'])
+def test_a_second_line_forged_in_a_name_is_no_row_of_the_table(name):
+	# FAILS: the forged row stands on top of the vault's disk
+	forged = forged_line('/mnt/vault')
+	point, source = ('/home/alice/m', f'x{forged}') if name == 'source' else (f'/home/alice/x{forged}', 'x')
+	table = rv.parse_mount_table(f'22 1 8:1 / / rw - ext4 /dev/sda1 rw\n30 22 8:17 / /mnt/vault rw - xfs /dev/sdb1 rw\n'
+		f'40 22 0:40 / {point} rw - fuse.sshfs {source} rw,user_id=1234,group_id=1234\n'.encode())
+	assert rv.mount_fingerprint(table, '/mnt/vault/job')[3] == b'/dev/sdb1'
+	assert len(table) == 3
+
+
+@pytest.mark.parametrize('how', ['control', 'own_mount_hidden', 'pool_made_to_vanish'])
+@pytest.mark.parametrize('form', ['a_destination', 'picked_up'])
+def test_a_name_with_raw_characters_hides_no_mount_and_no_pool(form, how, job, tmp_path, capsys, fake_pool):
+	# FAILS but for control: restored. own_mount_hidden: the line ends at the CR before user_id; pool_made_to_vanish: a forged ext4 row stands on the pool
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	before = stamps(a, b)
+	served_by(fake_pool, b, 1234, source='x\ry' if how == 'own_mount_hidden' else 'u@h')
+	if how == 'pool_made_to_vanish':
+		served_by(fake_pool, str(tmp_path / 'm'), 1234, source=f'x{forged_line(pool.pool)}', mount_id=901)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code != 0 and "is under a mount of uid 1234's" in err, (code, out, err)
+	assert stamps(a, b) == before
 
 
 @pytest.mark.parametrize('form', ['a_destination', 'a_folder', 'a_file', 'the_whole_job', 'picked_up', 'accept'])
@@ -3274,14 +3316,16 @@ def test_a_disk_under_another_users_mount_is_refused(form, job, tmp_path, capsys
 	assert stamps(a, b) == before
 
 
+@pytest.mark.parametrize('source', ['u@h', 'x\ry'], ids=['plain', 'cr_in_fsname'])
 @pytest.mark.parametrize('form', ['picked_up', 'accept'])
-def test_a_part_that_is_another_users_mount_is_refused_at_the_claim(form, job, tmp_path, capsys, fake_pool):
+def test_a_part_that_is_another_users_mount_is_refused_at_the_claim(form, source, job, tmp_path, capsys, fake_pool):
 	# FAILS: taken. The look before the claim asks the folder the target is in, and the part is the claim's
 	pool, a, b = two_disks_of_modes(job, fake_pool)
 	argv, target = form_on(job, pool, (a, b), form)
 	part = os.path.join(b, 'out', 'proj')
-	os.makedirs(part, 0o700)
-	served_by(fake_pool, part, 1234)
+	os.makedirs(part)
+	os.chmod(part, 0o755)	# open and empty, so a claim before the refusal shows in its mode
+	served_by(fake_pool, part, 1234, source=source)
 	before = modes(target, part)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code != 0 and err.startswith(f"{part}, what {target} is on a disk of its pool, is under a mount of uid 1234's:"), (code, out, err)
