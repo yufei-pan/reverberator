@@ -11285,7 +11285,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	and empty_staging() passes over its staged name while the version stands (kept).
 	Off a pool, with no tree to roll forward, right before the private folders' removal, the newest version's folder is held against the number the
 	vault database recorded of the folder with its files (forget_version_whose_files_are_gone(), round 0.56.3, spec D1): where a person removed that
-	folder after a cut, whether a private folder still holds a list of it or not, or emptied it with no whole list of it in a private folder, one
+	folder after a cut before the commit point, whether a private folder still holds a list of it or not, or emptied it with no whole list of it, one
 	WARNING says so and the database names no version from then on, so the next comparison reads that version from the vault and the next backup
 	copies what went.
 	A cut between two renames is finished first (repair_pool_vault()).
@@ -15260,8 +15260,8 @@ class VaultManifest:
 		'''
 		The inode number, as text, of the folder commit() last named, which holds the files of the version these rows describe (the meta key
 		tree, from round 0.56.3); None where none is recorded, as in a database an older release wrote. Off a mergerfs pool a hand-over gives that
-		folder the new version's name (an exchange of two names, or a rename) and never makes it again, so after a cut past the hand-over the newest
-		listed version's folder is another; with the files' folder then gone, or emptied with no whole list of it, the scan asks that version
+		folder the new version's name (an exchange of two names, or a rename) and never makes it again, so between a hand-over and
+		the next commit it is the new version's folder, and the version these rows describe is links into it: the scan asks whether it is still there
 		(forget_version_whose_files_are_gone()). On a pool the number is written and never read, as mergerfs numbers a folder by its name.
 		'''
 		row = self.conn.execute("SELECT value FROM meta WHERE key = 'tree'").fetchone()
