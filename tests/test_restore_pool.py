@@ -2189,7 +2189,8 @@ def test_the_folder_is_private_on_each_disk_while_it_is_copied(form, job, tmp_pa
 	if form != 'a_part_made_while_it_is_copied':
 		for place in places:
 			os.makedirs(place, exist_ok=True)
-			os.chmod(place, 0o755)
+			# an unfinished restore's parts are private already: an open one that holds something is refused
+			os.chmod(place, 0o700 if form == 'picked_up' else 0o755)
 	copying, copy = [], rv.cp_af_copy_path
 	def copied(*args, **kwargs):
 		if form == 'a_part_made_while_it_is_copied':
@@ -2881,6 +2882,8 @@ def test_a_part_on_a_disk_of_mode_ro_alone_gives_no_warning(job, tmp_path, capsy
 	argv, target = form_on(job, pool, (a, b), 'accept')
 	for disk in (pool.pool, b):
 		os.makedirs(os.path.join(disk, 'out', 'proj', 'sub'), exist_ok=True)
+		# private, as the run whose unfinished output this is left it
+		os.chmod(os.path.join(disk, 'out', 'proj'), 0o700)
 	fake_pool.set_mode(job.monitor, b, 'RO')
 	union_of_folders(monkeypatch, fake_pool, job.monitor)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
@@ -3156,7 +3159,8 @@ def test_a_refused_whole_job_leaves_every_mode_as_it_was(how, job, tmp_path, cap
 		text = f'{b}, what {target} is on a disk of its pool, is not a folder'
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code != 0 and text in err, (code, out, err)
-	assert modes(pool.pool, a, f'{b}.away' if how == 'a_file_there' else b) == before
+	# the disks' parts alone are given their modes back: a real pool shows what they have, and this stand-in's pool folder is one of its own
+	assert modes(a, f'{b}.away' if how == 'a_file_there' else b) == before[1:]
 	assert os.listdir(target) == []
 
 
@@ -3245,3 +3249,23 @@ def test_a_name_in_the_pool_is_never_resolved_for_the_look_at_its_disks(job, tmp
 	islink = os.path.islink
 	monkeypatch.setattr(os.path, 'islink', lambda path: os.fsdecode(path) != target and islink(path))
 	assert rv.unsafe_folder_on_disks(os.path.dirname(target), target) == os.path.join(a, 'out')
+
+
+@pytest.mark.parametrize('way', ['the_disk_shows_one_mode', 'closed_by_hand'])
+def test_a_marked_part_that_was_never_opened_or_was_closed_by_hand_goes_on(way, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# a disk that shows one mode whatever is asked of it (NTFS mounted umask=022) was opened by nobody: refusing it would refuse every run again. And the
+	# refusal's own way out, chmod 700, works
+	pool, a, b = two_disks_of_modes(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'picked_up')
+	part = os.path.join(b, 'out', 'proj')
+	os.makedirs(os.path.join(part, 'sub'), exist_ok=True)
+	os.chmod(part, 0o755)
+	real = os.fchmod
+	if way == 'the_disk_shows_one_mode':
+		monkeypatch.setattr(os, 'fchmod', lambda fd, mode: None if os.path.realpath(f'/proc/self/fd/{fd}') == part else real(fd, mode))
+	else:
+		code, out, err = restoring(job, tmp_path, capsys, *argv)
+		assert code == rv.EXIT_COMMAND_FAILED and f'run chmod 700 {part}' in err and stat.S_IMODE(os.stat(part).st_mode) == 0o755, (code, out, err)
+		os.chmod(part, 0o700)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)

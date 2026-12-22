@@ -22511,14 +22511,15 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 	of its mergerfs pool (disks.held, the pool's list as the claim read it), for hand_over_folders() to hand over what each disk holds; [] off a pool. No other
 	user may look into what the restore writes, or put a name there. Every part is asked before one is changed, and a CommandError puts back each mode changed.
 	Asked, each part opened itself, not followed: refused is a part that is no folder (a link too: mergerfs takes the name there as its folder and writes
-	through it, as its clonepath() takes mkdir's EEXIST as done), another user's, one root is refused a look at (another user's mount), and, where a marker of
-	this restore stands (marked), one open to other users that holds something, as no run's claim leaves one so. A place with nothing there yet is given too:
+	through it, as its clonepath() takes mkdir's EEXIST as done), another user's, and one root is refused a look at (another user's mount).
+	A place with nothing there yet is given too:
 	mergerfs makes the folder there, with the mode the pool shows, once a copy lands on that disk. Left out is a place a user who is not root cannot reach, of
 	which the pool's own calls hand over only what their policy picks.
 	Changed, each part on itself, as the pool's policy can take one disk's part alone, and the pool's folder last, as its answer is what the kernel keeps. A
 	part that takes no change now (its disk read-only, or failing) is refused where marked and it holds something: what an earlier run put there could be neither
 	replaced nor handed over. Any other is given all the same, and the hand-over's warning names it.
-	Looked at once after, on a pool: refused is a folder other users can still write in, through the pool or on a disk that is not read-only, and with first,
+	Looked at once after: refused is a folder other users can still write in, through the pool or on a disk that is not read-only; where a marker of this
+	restore stands (marked), a part that had any group or other bit, has none now and holds something, as no run's claim leaves one open; and with first,
 	a first run of a whole job in place, one that holds something by now. A part that cannot be listed counts as holding something where marked, and goes on with first.
 	The last listed disk comes first. The pool shows a folder as the first listed disk that holds it has it (mergerfs's search policy ff, its default), so
 	that part is handed over last of the disks': after a kill among a folder's calls the pool shows it with the owner it is to have only once every part
@@ -22557,16 +22558,13 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 				opened.append((fd, part, os.fstat(fd)))
 				if opened[-1][2].st_uid != os.geteuid():
 					wrong = f'belongs to uid {opened[-1][2].st_uid}'
-				elif marked and opened[-1][2].st_mode & others and holds(part):
-					# a run's claim leaves no part open: what it holds was put there with no run going
-					wrong = 'was open to other users and holds something'
 			if wrong is not None:
 				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} move that place away there and run the '
 					'restore again', EXIT_COMMAND_FAILED)
 			parts.append(part)
-		changed.append((lock, os.fstat(lock).st_mode))
+		# what a refusal gives back: on a pool the disks' parts alone, each on its own handle, as the pool's chmod can reach every disk
+		changed = [(fd, st.st_mode) for fd, _, st in opened] if disks.pool is not None else [(lock, os.fstat(lock).st_mode)]
 		for fd, part, st in opened:
-			changed.append((fd, st.st_mode))
 			try:
 				os.fchmod(fd, 0o700)
 			except OSError as e:
@@ -22576,10 +22574,16 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 			os.fchmod(lock, 0o700)
 		except OSError as e:
 			raise CommandError(f'{target} takes no change now ({e.strerror or e}). This run restored nothing; once it can be written again, run the restore again', EXIT_COMMAND_FAILED)
-		for fd, place in ((lock, target), *((fd, part) for fd, part, _ in opened if not read_only_handles([fd]))) if disks.pool is not None else ():
+		for fd, place in ((lock, target), *((fd, part) for fd, part, _ in opened if not read_only_handles([fd]))):
 			if os.fstat(fd).st_mode & others:
 				raise CommandError(f'Not restoring into {target}: other users can write to {place}, and its disk takes no other mode now. {restoring} let that disk be '
 					f'written, run chmod go-w on {shlex.quote(place)}, and run the restore again', EXIT_COMMAND_FAILED)
+		for fd, part, st in opened:
+			# a run's claim leaves no part open, so what such a part holds was put there with no run going. asked after the change, as a disk
+			# that shows one mode whatever is asked of it (NTFS) was opened by nobody
+			if marked and st.st_mode & 0o077 and not os.fstat(fd).st_mode & 0o077 and holds(part):
+				raise CommandError(f'{part}, what {target} is on a disk of its pool, was open to other users and holds something: not restoring into it. {restoring} move what it holds '
+					f'away there, or, where you opened it yourself, run chmod 700 {shlex.quote(part)}, and run the restore again', EXIT_COMMAND_FAILED)
 		if first:
 			# the whole job in place: what another user put in it between the first look and the claim
 			require_empty_root(target)
