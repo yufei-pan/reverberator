@@ -23688,30 +23688,32 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 
 def unsafe_folder_on_disks(folder:str, target:str):
 	'''
-	unsafe_folder_on_path() of the place of the target's folder on each disk of the mergerfs pool holding target (the folder above the disk, for a target at the
-	pool's root, whose places are the claim's to ask). The pool is found by the target's folder, never by a name another user could turn meanwhile. None off a pool,
-	and where the mount table cannot be read, as the commands' pool warning says; a CommandError where the pool's list cannot be read.
+	unsafe_folder_on_path() of the place of the target's folder on each disk of the mergerfs pool holding that folder, and, where a pool is mounted at the
+	target itself (never a link), of the folder above each of that pool's disks, whose places are the claim's to ask. Both where one pool is mounted on a folder
+	of another. Neither pool is found by a name another user could turn meanwhile. None off a pool, and where the mount table cannot be read, as the commands'
+	pool warning says; a CommandError where a pool's list cannot be read.
 	'''
 	try:
 		table = read_mount_table()
 	except OSError:
 		return None
+	# (pool, the folder's place in it; None for the pool mounted at the target)
+	asked = []
 	pool = mergerfs_mount(table, folder)
-	# the pool's own root: its folder is off the pool, and the folders above the disks are asked
-	root = pool is None and not os.path.islink(target)
-	if root:
-		pool = mergerfs_mount(table, target)
-	if pool is None:
-		return None
-	try:
-		branches = read_pool_branches(pool)
-	except OSError as e:
-		raise CommandError(f'Not restoring to {target}: the disks of mergerfs pool {pool} cannot be listed ({e.strerror or e}), so whether another user can change '
-			'the way there cannot be told. This run changed nothing: once they can be, run the restore again, or restore into a folder off the pool', EXIT_COMMAND_FAILED)
-	for branch in map(os.path.normpath, branches):
-		unsafe = unsafe_folder_on_path(os.path.dirname(branch) if root else os.path.normpath(os.path.join(branch, os.path.relpath(folder, pool))), branch)
-		if unsafe is not None:
-			return unsafe
+	if pool is not None:
+		asked.append((pool, os.path.relpath(folder, pool)))
+	if not os.path.islink(target) and mergerfs_mount(table, target) == os.path.realpath(target):
+		asked.append((os.path.realpath(target), None))
+	for pool, inside in asked:
+		try:
+			branches = read_pool_branches(pool)
+		except OSError as e:
+			raise CommandError(f'Not restoring to {target}: the disks of mergerfs pool {pool} cannot be listed ({e.strerror or e}), so whether another user can change '
+				'the way there cannot be told. This run changed nothing: once they can be, run the restore again, or restore into a folder off the pool', EXIT_COMMAND_FAILED)
+		for branch in map(os.path.normpath, branches):
+			unsafe = unsafe_folder_on_path(os.path.dirname(branch) if inside is None else os.path.normpath(os.path.join(branch, inside)), branch)
+			if unsafe is not None:
+				return unsafe
 	return None
 
 def unsafe_folder_reason(folder:str) -> str:

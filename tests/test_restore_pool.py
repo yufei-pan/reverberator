@@ -3365,3 +3365,20 @@ def test_an_error_on_a_disk_without_another_users_mount_goes_on(tmp_path, monkey
 	monkeypatch.setattr(os, 'lstat', looking)
 	monkeypatch.setattr(rv, 'other_users_mounts', dict)
 	assert rv.unsafe_folder_on_path(out, os.path.join(top, 'disk')) is None
+
+
+@pytest.mark.parametrize('open_above', ['the_outer_pools_disk', 'the_inner_pools_disk'])
+def test_a_pool_on_a_folder_of_a_pool_has_both_pools_disks_asked(open_above, tmp_path, fake_pool):
+	# FAILS at [the_inner_pools_disk]: None, the pool being found by the target's folder alone, which is the outer one's
+	top = os.path.realpath(tmp_path)
+	outer = os.path.join(top, 'outer')
+	inner = os.path.join(outer, 'inner')
+	os.makedirs(inner)
+	stores = {name: os.path.join(top, name, 'disk') for name in ('the_outer_pools_disk', 'the_inner_pools_disk')}
+	for pool, name in ((outer, 'the_outer_pools_disk'), (inner, 'the_inner_pools_disk')):
+		os.makedirs(stores[name])
+		fake_pool.add(pool, [stores[name]])
+	assert rv.unsafe_folder_on_disks(outer, inner) is None
+	above = os.path.dirname(stores[open_above])
+	os.chmod(above, 0o777)
+	assert rv.unsafe_folder_on_disks(outer, inner) == above
