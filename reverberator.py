@@ -21614,6 +21614,8 @@ class RestoreReport:
 		self.made = False
 		# the branches of a mergerfs pool this restore began on (claim_parts()), as its marker names them; None: no marker's, or one before 0.56.3 names none
 		self.disks = None
+		# the parts on a disk read-only at the claim, which hold nothing of this restore below them: the hand-over makes no call below one
+		self.read_only_parts = frozenset()
 		self.marker = None
 		self.restored = 0
 		self.kept = 0
@@ -22658,6 +22660,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 					f'not restoring over it. {restoring} move what it holds away there and run the restore again', EXIT_COMMAND_FAILED)
 			began.append(branch)
 		report.disks = began
+		report.read_only_parts = frozenset(part for fd, part, *_ in opened if read_only_handles([fd]))
 	except BaseException as e:
 		for fd, mode in changed:
 			with contextlib.suppress(OSError):
@@ -23499,6 +23502,9 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None, par
 		# only the top folder of a whole job holds the monitored root's record: any other folder is a monitored folder's own
 		try:
 			for part in parts:
+				# a link put below such a part, through a writable mount of its disk, would lead the call elsewhere
+				if below and part in report.read_only_parts:
+					continue
 				with contextlib.suppress(FileNotFoundError, NotADirectoryError):
 					errors.append(restore_folder_meta(source, os.path.normpath(os.path.join(part, below)), top=entry_rel == ''))
 			shown = restore_folder_meta(source, dest, top=entry_rel == '', warn=lambda why, entry_rel=entry_rel: report.warn(entry_rel, why))
