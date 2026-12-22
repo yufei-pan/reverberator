@@ -6439,10 +6439,13 @@ def test_a_non_root_daemon_meets_a_0644_folder_as_the_limitation_says(job, poll_
 
 
 @needs_unreadable
-def test_a_non_root_daemon_meets_a_000_folder_version_as_the_limitation_says(job, poll_fast, monkeypatch):
+@pytest.mark.parametrize('limit', ['0', '1'], ids=['under_no_limit', 'at_the_limit'])
+def test_a_non_root_daemon_meets_a_000_folder_version_as_the_limitation_says(job, poll_fast, monkeypatch, limit):
 	# pin: the design check's e2b (spec section 15): through events, chmod 000 d makes a version holding d at mode 000, which a daemon not
 	# run as root cannot search. Once d is opened again (chmod 755 d), every attempt, its attrib batch and the full comparison after it
-	# alike, fails with a VersionLookError naming the new version's d, met where the batch unfolds it (unfold())
+	# alike, fails with a VersionLookError naming the new version's d, met where the batch unfolds it (unfold()). [at_the_limit] (round
+	# 0.56.3): the job is over its size limit, so each attempt sums the newest version before its replay; the roll-forward's sum cannot
+	# look at the rows under d, leaves the numbers, and the replay names d as above, the version before d's pruned by them
 	from tests.crash_batches import attempt_events
 	seed_monitor(job, {'a.txt': 'a', 'd/f.txt': 'f', 'd/g.txt': 'g'})
 	before = _settled(job)
@@ -6455,12 +6458,14 @@ def test_a_non_root_daemon_meets_a_000_folder_version_as_the_limitation_says(job
 		assert len(versions) == len(before) + 1
 		assert stat.S_IMODE(os.lstat(os.path.join(versions[-1], 'd')).st_mode) == 0
 		os.chmod(d, 0o755)
-		for attempt in (lambda: attempt_events(job, [(True, 'attrib', 'd', None)], **KEPT), lambda: _backup(job)):
+		kept = {**KEPT, 'backup_size_limit': limit}
+		full = lambda: rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, **kept)
+		for attempt in (lambda: attempt_events(job, [(True, 'attrib', 'd', None)], **kept), full):
 			with pytest.raises(rv.VersionLookError) as raised:
 				attempt()
 			tree = _version_tree(job, len(versions))
 			assert raised.value.reason.startswith(f'cannot look at {os.path.join(tree, "d")} in the version: [Errno 13] Permission denied')
 			assert 'unfold' in [entry.name for entry in raised.traceback]
-		assert committed_versions(job) == versions
+		assert committed_versions(job) == (versions[1:] if limit == '1' else versions)
 	finally:
 		_unlock_everywhere(job, 'd')

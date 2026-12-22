@@ -834,9 +834,9 @@ def rows_match_vault(job_vault: str) -> list:
 	tail hash; a link's text. A folder's mtime is left out, as its row's is the monitored one by the next comparison, and so is the
 	mode of a folder, file or 'o' row (kind in ('d', 'f', 'o')) holding the mark of a metadata copy that failed (-1, the daemon's
 	META_RETRY_MODE), which no entry has: its kind, owner and group are checked, and a file's size, mtime and tail hash. A row of 0.54's
-	referenced backups (kind 'r') is left out. A line too for a row that counts a room (round 0.56.3) which is not what its copy takes, or
-	that no row should hold: of a file shorter than LARGE_FILE, of an entry that is no file, of a row with no record; a table with no such
-	column has none. [] when every such row matches, or when there is no manifest.
+	referenced backups (kind 'r') is left out. A line too for each row that counts a room (round 0.56.3), checked or not, which is not what
+	its copy takes, or that no row should hold: of a file shorter than LARGE_FILE, of an entry that is no file or is not there, of a row with
+	no record; a table with no such column has none. [] when every such row matches, or when there is no manifest.
 
 	The rows' names and their tail hash are in the daemon's own formats, so those two are read with its own functions
 	(stored_name(), hash_file()): what is checked is which entry each record describes, not how a hash is made.
@@ -849,16 +849,29 @@ def rows_match_vault(job_vault: str) -> list:
 	try:
 		version = conn.execute("SELECT value FROM meta WHERE key = 'version'").fetchone()
 		room_column = 'room' if any(column[1] == 'room' for column in conn.execute('PRAGMA table_info(entries)')) else 'NULL'
-		rows = conn.execute(f'SELECT path, kind, size, mtime_ns, mode, uid, gid, hash, link, {room_column} FROM entries '
+		rows = conn.execute('SELECT path, kind, size, mtime_ns, mode, uid, gid, hash, link FROM entries '
 			"WHERE kind IS NOT NULL AND kind != 'r' AND unchecked = 0").fetchall()
-		no_record = conn.execute(f'SELECT path FROM entries WHERE kind IS NULL AND {room_column} IS NOT NULL').fetchall()
+		roomed = conn.execute(f'SELECT path, kind, {room_column} FROM entries WHERE {room_column} IS NOT NULL').fetchall()
 	finally:
 		conn.close()
 	if version is None:
 		return []
 	top = os.path.join(job_vault, version[0])
-	lines = [f'{rv.stored_name(stored)!r}: its row holds no record and counts a room' for (stored,) in no_record]
-	for stored, kind, size, mtime_ns, mode, uid, gid, file_hash, link, room in rows:
+	lines = []
+	for stored, kind, room in roomed:
+		rel = rv.stored_name(stored)
+		if kind is None:
+			lines.append(f'{rel!r}: its row holds no record and counts a room')
+			continue
+		try:
+			st = os.lstat(os.path.join(top, rel.rstrip('/')))
+		except OSError as e:
+			lines.append(f'{rel!r}: its row counts a room, and the version holds nothing there ({e.strerror})')
+			continue
+		takes = min(st.st_blocks * 512, st.st_size) if stat.S_ISREG(st.st_mode) and st.st_size >= LARGE_FILE else None
+		if room != takes:
+			lines.append(f'{rel!r}: its row counts a room of {room} bytes, and the entry there should count {takes}')
+	for stored, kind, size, mtime_ns, mode, uid, gid, file_hash, link in rows:
 		rel = rv.stored_name(stored)
 		entry = os.path.join(top, rel.rstrip('/'))
 		try:
@@ -882,8 +895,4 @@ def rows_match_vault(job_vault: str) -> list:
 			held += (link_text(entry),)
 		if wanted != held:
 			lines.append(f'{rel!r}: its row records {wanted}, the version holds {held}')
-		if room is not None:
-			takes = min(st.st_blocks * 512, st.st_size) if found == 'f' and st.st_size >= LARGE_FILE else None
-			if room != takes:
-				lines.append(f'{rel!r}: its row counts a room of {room} bytes, and the entry there should count {takes}')
 	return lines

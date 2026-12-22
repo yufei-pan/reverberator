@@ -17,6 +17,7 @@ import pytest
 
 import reverberator as rv
 from tests.crash_batches import OPTIONS, UNREADABLE, apply_batch1, apply_batch2, apply_batch3, batch3_of, build_base, expected_of, put_text, raw_events, seed_base
+from tests.conftest import REAL_ROOM_SETTLED_SECONDS
 from tests.crash_child import failing_copy_command
 from tests.harness import as_0_56_2_left_it, copy_now, create_job
 from tests.test_names import columns
@@ -61,6 +62,12 @@ class Run:
 		if self.manifest is not None:
 			self.manifest.close()
 			self.manifest = None
+
+
+def put_random(job, rel, size):
+	'''The file at rel written anew: size random bytes, which a filesystem that compresses keeps whole.'''
+	with open(os.path.join(job.monitor, rel), 'wb') as f:
+		f.write(os.urandom(size))
 
 
 @pytest.fixture
@@ -688,12 +695,12 @@ def test_a_batch_that_removes_inodes_leaves_no_room_by_them(r_job, run):
 
 def test_the_size_limit_loop_prunes_by_the_new_sizes(r_job, run):
 	# a version counts what it alone holds, so a limit a little over three files' size keeps three versions of one changing file, and no fewer
-	put_text(r_job.monitor, 'f', 'a' * ONE_MIB)
+	put_random(r_job, 'f', ONE_MIB)
 	one = run(keep_n_versions=0, backup_size_limit='3500000')
 	one.backup()
 	seen = []
 	for i in range(1, 7):
-		put_text(r_job.monitor, 'f', chr(ord('a') + i) * ONE_MIB)
+		put_random(r_job, 'f', ONE_MIB)
 		one.events([(False, 'modify', 'f', None)])
 		assert_sizes(one)
 		seen.append(sorted(folders_of(r_job)))
@@ -820,14 +827,14 @@ def cut_here(*args, **kwargs):
 	raise Cut()
 
 
-def put_sparse(job, rel, data=b'x'):
-	'''A file of SPARSE_LENGTH bytes holding 1 MiB of data in its middle, written anew.'''
+def put_sparse(job, rel):
+	'''A file of SPARSE_LENGTH bytes holding 1 MiB in its middle, written anew: random bytes, which a filesystem that compresses keeps whole.'''
 	path = os.path.join(job.monitor, rel)
 	os.makedirs(os.path.dirname(path), exist_ok=True)
 	with open(path, 'wb') as f:
 		f.truncate(SPARSE_LENGTH)
 		f.seek(SPARSE_LENGTH // 2)
-		f.write(data * ONE_MIB)
+		f.write(os.urandom(ONE_MIB))
 
 
 def change_c(one, text, **options):
@@ -861,15 +868,24 @@ def entries_of(job, where='1'):
 	return {row['path']: {name: row[name] for name in row.keys() if row[name] is not None} for row in rows}
 
 
+def give_blocks(copy, size):
+	'''The vault copy given size bytes of blocks in the hole at its start, its mtime set back: random bytes, which a filesystem that compresses keeps whole.'''
+	st = os.lstat(copy)
+	with open(copy, 'r+b') as f:
+		f.write(os.urandom(size))
+	os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+
 def rooms_of(job):
 	'''{rel: its row's room, None before a look (and in a table with no such column)} of the files of 1 MiB or more.'''
 	return {rel: row.get('room') for rel, row in entries_of(job, f"kind = 'f' AND size >= {ONE_MIB}").items()}
 
 
 def test_a_job_at_its_limit_looks_at_its_large_copies_before_a_version_goes(r_job, run, monkeypatch):
-	# FAILS: pruned to two versions at the second batch, each list naming 64 MiB. A sparse file (64 MiB long, 1 MiB of data) in V0, a limit of
-	# 40 MiB and Keep N 3, then five batches of a small file: V0's own list names the length, as no look is made at a copy; from the batch
-	# after it the row counts what the copy takes, and every version Keep N keeps is kept
+	# FAILS: pruned to two versions at the second batch, the newest list naming 64 MiB. A sparse file (64 MiB long, 1 MiB of data) in V0, a
+	# limit of 40 MiB and Keep N 3, then five batches of a small file: V0's own list names the length, as no look is made at a copy; from the
+	# batch after it the row counts what the copy takes, and every version Keep N keeps is kept. The batch that looked says in one line what
+	# it changed of the vault's size, and no batch after it, as none changes it
 	lines = logged_lines(monkeypatch)
 	put_text(r_job.monitor, 'c.txt', 'c0')
 	put_sparse(r_job, 'never.img')
@@ -877,6 +893,7 @@ def test_a_job_at_its_limit_looks_at_its_large_copies_before_a_version_goes(r_jo
 	one.backup()
 	assert one.info.vault_info_dict[0].size == SPARSE_LENGTH + 2
 	assert_sizes(one)
+	first = folders_of(r_job)[0]
 	named, rooms = [], []
 	for n in range(1, 6):
 		change_c(one, f'c{n}')
@@ -886,6 +903,8 @@ def test_a_job_at_its_limit_looks_at_its_large_copies_before_a_version_goes(r_jo
 		rooms.append(rooms_of(r_job)['never.img'])
 	room = room_of(r_job, 'never.img')
 	assert ONE_MIB <= room < SPARSE_LENGTH // 8 and named == rooms == [room] * 5
+	assert [line for line in lines if line.startswith('Counted what the large files of ')] == [
+		f'Counted what the large files of {first} take in the vault: vault size {room + 2}, was {SPARSE_LENGTH + 2}']
 	assert not [line for line in lines if 'exceeds backup size limit' in line]
 	assert [line for line in lines if 'exceeding keep n versions 3' in line]
 	assert rows_match_vault(r_job.job_vault) == []
@@ -896,12 +915,12 @@ def test_a_job_at_its_limit_looks_at_its_large_copies_before_a_version_goes(r_jo
 def test_a_large_files_room_follows_it(r_job, run, change):
 	# FAILS: [rewritten_at_each_batch, its_folder_deleted_under_the_limit] V0 names the 64 MiB of a copy that takes 1; the others, no room
 	# after the look at the limit. A sparse file whose row's room must be its copy's, or none, through each change: another copy at each
-	# batch; attributes synced onto the copy, one of them too large for the inode, so the copy takes more blocks and the room is asked
-	# again (kept there, V2's list and its row say 68 KiB less than the copy takes: run on this change without mark_vouched()'s part); a
-	# small file in its place; its folder moved, the row with it, then removed whole. In the last no limit stands, so nothing looked at the
-	# copy before its folder went into V0, which that sum of rows names for good (folder_usage(): without its look V0 names the length). And a
-	# folder moved into a new one, which only a comparison finds, as its delete and a create: the copy it took into V1 is linked back, and counts
-	# there no more
+	# batch; attributes synced onto the copy, which is then given blocks in one of its holes, as an extended attribute too large for the inode
+	# takes blocks of its own, so the room is asked again (kept there, the list and the row would say less than the copy takes); a small file
+	# in its place; its folder moved, the row with it, then removed whole. In [its_folder_deleted_under_the_limit] no limit stands, so nothing
+	# looked at the copy before its folder went into V0, which that sum of rows names for good (folder_usage(): without its look V0 names the
+	# length). And a folder moved into a new one, which only a comparison finds, as its delete and a create: the copy it took into V1 is linked
+	# back, and counts there no more
 	limit = '0' if change == 'its_folder_deleted_under_the_limit' else UNDER_ITS_LENGTH
 	one = run(keep_n_versions=0, backup_size_limit=limit, only_sync_attributes=change == 'its_attributes_alone')
 	batches = []
@@ -917,9 +936,9 @@ def test_a_large_files_room_follows_it(r_job, run, change):
 	one.backup()
 	checked({'d/never.img': None})
 	if change == 'rewritten_at_each_batch':
-		for data in (b'a', b'b', b'c'):
+		for _ in range(3):
 			room = room_of(r_job, 'd/never.img')
-			put_sparse(r_job, 'd/never.img', data)
+			put_sparse(r_job, 'd/never.img')
 			one.events([(False, 'modify', 'd/never.img', None)])
 			checked({'d/never.img': None})
 			# d, made real in the version before, with the copy it had
@@ -931,9 +950,10 @@ def test_a_large_files_room_follows_it(r_job, run, change):
 		checked({'d/never.img': room})
 	if change == 'its_attributes_alone':
 		os.chmod(os.path.join(m, 'd/never.img'), 0o600)
-		os.setxattr(os.path.join(m, 'd/never.img'), 'user.large', b'v' * 60000)
 		one.events([(False, 'attrib', 'd/never.img', None)])
 		checked({'d/never.img': None})
+		# by hand, as no extended attribute that large goes on every filesystem (ext4 refuses one of 60,000 bytes)
+		give_blocks(os.path.join(newest_of(r_job), 'd/never.img'), ONE_MIB)
 		change_c(one, 'c3')
 		checked({'d/never.img': room_of(r_job, 'd/never.img')})
 		assert room_of(r_job, 'd/never.img') > room
@@ -989,7 +1009,7 @@ def test_each_place_that_counts_a_large_copy_counts_what_it_takes(r_job, run, mo
 			refused.append(args)
 			raise OSError(errno.EMLINK, 'too many links')
 		monkeypatch.setattr(rv.os, 'link', link)
-		put_sparse(r_job, 'd/never.img', b'y')
+		put_sparse(r_job, 'd/never.img')
 		one.events([(False, 'modify', 'd/never.img', None)])
 		assert refused
 	else:
@@ -1018,11 +1038,11 @@ def test_a_batch_stopped_after_the_look_hands_on_sums_that_agree(r_job, run, mon
 	assert_sizes(one)
 
 
-@pytest.mark.parametrize('held', ['preallocated', 'zeros_in_an_old_copy'])
+@pytest.mark.parametrize('held', ['preallocated', 'blocks_in_an_old_copy'])
 def test_a_copy_that_takes_less_or_more_than_its_data_counts_what_it_takes(r_job, run, held):
 	# FAILS: no room after the look at the limit, and pruned to two versions by the length. What counts is the copy's own blocks, neither its
 	# length nor the data in it: a monitored file of 8 MiB that posix_fallocate() alone made, whose copy is one hole, and a sparse file's copy
-	# given blocks for 8 MiB of its zeros by hand, as an older copy can hold them, its times set back
+	# given blocks for 8 MiB of its holes by hand, as an older copy can hold them for zeros, its times set back
 	put_text(r_job.monitor, 'c.txt', 'c0')
 	if held == 'preallocated':
 		with open(os.path.join(r_job.monitor, 'large'), 'wb') as f:
@@ -1031,12 +1051,8 @@ def test_a_copy_that_takes_less_or_more_than_its_data_counts_what_it_takes(r_job
 		put_sparse(r_job, 'large')
 	one = run(keep_n_versions=0, backup_size_limit=str(6 * ONE_MIB) if held == 'preallocated' else UNDER_ITS_LENGTH)
 	one.backup()
-	if held == 'zeros_in_an_old_copy':
-		copy = os.path.join(newest_of(r_job), 'large')
-		st = os.lstat(copy)
-		with open(copy, 'r+b') as f:
-			f.write(bytes(8 * ONE_MIB))
-		os.utime(copy, ns=(st.st_atime_ns, st.st_mtime_ns))
+	if held == 'blocks_in_an_old_copy':
+		give_blocks(os.path.join(newest_of(r_job), 'large'), 8 * ONE_MIB)
 	for n in range(1, 4):
 		change_c(one, f'c{n}')
 		assert sorted(folders_of(r_job)) == list(range(n + 1))
@@ -1050,7 +1066,8 @@ def test_a_copy_that_takes_less_or_more_than_its_data_counts_what_it_takes(r_job
 def test_the_look_is_made_only_at_the_limit_and_once_a_copy(r_job, run, monkeypatch, batch):
 	# FAILS: no column room, and no look at the limit. Each lstat the daemon makes of a copy of 1 MiB or more by its place in the version that was the
 	# newest when the batch began, where the look comes before the hand-over (past it that place holds links): none in a batch under its
-	# limit; at the limit, one of each copy with no room, so the batch after it looks only at the copy made since, and the next at none
+	# limit; at the limit, one of each copy with no room, so the batch after it looks only at the copy made since, and the next, at a limit
+	# lowered below what the three rooms take, at none
 	for rel in ('one.img', 'two.img'):
 		put_sparse(r_job, rel)
 	put_text(r_job.monitor, 'c.txt', 'c0')
@@ -1087,8 +1104,10 @@ def test_the_look_is_made_only_at_the_limit_and_once_a_copy(r_job, run, monkeypa
 	assert looks_of(events[:1]) == ['three.img']
 	assert rooms_of(r_job) == room
 	put_text(r_job.monitor, 'c.txt', 'c3')
+	one.options['backup_size_limit'] = str(ONE_MIB)
 	assert looks_of(events[:1]) == []
-	assert sorted(folders_of(r_job)) == [0, 1, 2, 3]
+	# at its limit: all the older versions but the one before went
+	assert sorted(folders_of(r_job)) == [2, 3]
 
 
 class OneSector:
@@ -1145,7 +1164,7 @@ def test_a_roll_forward_over_a_list_named_by_lengths_prunes_no_version_that_fits
 	one.info = None
 	as_0_56_2_left_it(r_job)
 	if cut == 'the_sparse_file_itself':
-		put_sparse(r_job, 'one.img', b'y')
+		put_sparse(r_job, 'one.img')
 		events = [(False, 'modify', 'one.img', None)]
 	else:
 		put_text(r_job.monitor, 'new.txt', 'new')
@@ -1170,61 +1189,131 @@ def test_a_roll_forward_over_a_list_named_by_lengths_prunes_no_version_that_fits
 	assert rows_match_vault(r_job.job_vault) == []
 	rooms = {rel: room_of(r_job, rel) for rel in ('one.img', 'two.img')}
 	if cut == 'the_sparse_file_itself':
-		# copied again by the roll-forward, so not looked at yet
+		# the roll-forward looked at the old copy, which its tree held again, and then copied the file anew, whose row holds no room yet
 		rooms['one.img'] = None
 	assert rooms_of(r_job) == rooms
 
 
 class FullDisk:
-	'''A vault database's connection on a full disk: the write of the rooms fails, everything else goes through.'''
-	def __init__(self, conn):
+	'''
+	A vault database's connection on a disk with no room for the write of the rooms while the oldest version of job is there: SQLite ends the
+	whole transaction at such a write, as it does on a full disk, and says so. Everything else goes through.
+	'''
+	def __init__(self, conn, job):
 		self.conn = conn
-		self.refused = []
+		folders = folders_of(job)
+		self.oldest = os.path.join(job.job_vault, folders[min(folders)])
+		self.refused = 0
 
 	def __getattr__(self, name):
 		return getattr(self.conn, name)
 
-	def _checked(self, sql):
-		if sql.startswith('UPDATE entries SET room'):
-			self.refused.append(sql)
+	def executemany(self, sql, rows):
+		rows = list(rows)
+		if rows and sql.startswith('UPDATE entries SET room') and os.path.isdir(self.oldest):
+			self.refused += 1
+			if self.conn.in_transaction:
+				self.conn.execute('ROLLBACK')
 			raise sqlite3.OperationalError('database or disk is full')
-
-	def execute(self, sql, *args):
-		self._checked(sql)
-		return self.conn.execute(sql, *args)
-
-	def executemany(self, sql, *args):
-		self._checked(sql)
-		return self.conn.executemany(sql, *args)
+		return self.conn.executemany(sql, rows)
 
 
-def test_a_look_whose_write_fails_still_lets_the_prune_free_the_disk(r_job, run, monkeypatch):
-	# pin on the base, which writes nothing there: the oldest version goes by the lengths and the batch commits (the asserts on the stand-in and on
-	# the line hold only with the look). FAILS once the look is made with no rollback: the error fails the attempt, and every one after it, so
-	# a full disk is never freed. V0 alone holds 8 MiB, the newest counts 64 and 8 by their lengths, the limit is 75
-	lines = logged_lines(monkeypatch)
+@pytest.mark.parametrize('batch', ['a_batch', 'a_roll_forward'])
+def test_a_full_disk_is_freed_by_the_prune_before_the_rooms_are_stored(r_job, run, monkeypatch, batch):
+	# FAILS: [a_roll_forward] 'database or disk is full' at the look's write, before any version goes, and so at every attempt; [a_batch] two
+	# versions go, by the lengths, as that write is undone. V0, V1 and V2 each hold 4 MiB of f, and V2 a sparse file too: 13 MiB by what the
+	# copies take, 76 by the lengths, over a limit of 10, on a disk with no room for the rooms until a version has gone. V0 goes, the rooms are
+	# stored after it, and the batch commits at its first attempt
 	put_text(r_job.monitor, 'c.txt', 'c0')
-	put_text(r_job.monitor, 'f', 'a' * 8 * ONE_MIB)
+	put_random(r_job, 'f', 4 * ONE_MIB)
 	put_sparse(r_job, 'never.img')
 	one = run(keep_n_versions=0)
 	one.backup()
-	put_text(r_job.monitor, 'f', 'b' * 8 * ONE_MIB)
-	one.events([(False, 'modify', 'f', None)])
-	one.options['backup_size_limit'] = str(75 * ONE_MIB)
-	real = one.manifest.conn
-	full = one.manifest.conn = FullDisk(real)
-	change_c(one, 'c2')
-	one.manifest.conn = real
-	assert sorted(folders_of(r_job)) == [1, 2]
-	assert_sizes(one)
-	assert len(full.refused) == 1
-	assert lines.count('Cannot write the vault database (database or disk is full): large files count their length for now') == 1
-	assert rooms_of(r_job) == {'f': None, 'never.img': None}
-	# the disk freed, the next look stores its rooms
-	one.options['backup_size_limit'] = str(70 * ONE_MIB)
-	change_c(one, 'c3')
+	for _ in range(2):
+		put_random(r_job, 'f', 4 * ONE_MIB)
+		one.events([(False, 'modify', 'f', None)])
+	put_text(r_job.monitor, 'c.txt', 'c3')
+	events = [(False, 'modify', 'c.txt', None)]
+	if batch == 'a_roll_forward':
+		with monkeypatch.context() as cutting:
+			cutting.setattr(rv, 'record_dirty_entries', cut_here)
+			with pytest.raises(Cut):
+				one.events(events)
+		one.info = None
+	one.close()
+	disks = []
+	real_open = rv.VaultManifest.__init__
+	def on_a_full_disk(manifest, *args):
+		real_open(manifest, *args)
+		manifest.conn = FullDisk(manifest.conn, r_job)
+		disks.append(manifest.conn)
+	one.options['backup_size_limit'] = str(10 * ONE_MIB)
+	with monkeypatch.context() as filled:
+		filled.setattr(rv.VaultManifest, '__init__', on_a_full_disk)
+		if batch == 'a_roll_forward':
+			one.backup()
+		else:
+			one.events(events)
+	assert disks and not sum(disk.refused for disk in disks)
 	assert sorted(folders_of(r_job)) == [1, 2, 3]
 	assert rooms_of(r_job) == {rel: room_of(r_job, rel) for rel in ('f', 'never.img')}
+	assert_sizes(one)
+
+
+def test_a_roll_forward_sums_the_newest_version_as_it_was(r_job, run, monkeypatch):
+	# pin: the tree a roll-forward looks at is version n's again (put_back_recorded()), what the cut batch deleted or replaced among it, so the
+	# sum of its rows is the whole newest version, as at its commit: with a limit just under the three versions, V0 goes, as with 0.56.2.
+	# V0 and V1 each hold 2 MiB of a, V2 the tree: 14 MiB, and the cut batch deleted 8 of them
+	put_random(r_job, 'big.img', 8 * ONE_MIB)
+	put_random(r_job, 'a', 2 * ONE_MIB)
+	one = run(keep_n_versions=0)
+	one.backup()
+	for _ in range(2):
+		put_random(r_job, 'a', 2 * ONE_MIB)
+		one.events([(False, 'modify', 'a', None)])
+	os.remove(os.path.join(r_job.monitor, 'big.img'))
+	with monkeypatch.context() as cutting:
+		cutting.setattr(rv, 'record_dirty_entries', cut_here)
+		with pytest.raises(Cut):
+			one.events([(False, 'delete', 'big.img', None)])
+	one.close()
+	one.info = None
+	one.options['backup_size_limit'] = str(13 * ONE_MIB)
+	one.backup()
+	assert sorted(folders_of(r_job)) == [1, 2, 3]
+	assert_sizes(one)
+
+
+def test_a_copy_younger_than_the_settle_time_counts_its_room_and_is_looked_at_again(r_job, run, monkeypatch):
+	# FAILS: the room is stored at the first look, however young the copy. With the real settle time, a sparse file's copy made moments ago: at
+	# each batch at the limit it is counted by its room, so nothing goes, and stored nowhere, so the list names its length and the next batch
+	# looks again; a minute later by the daemon's clock it is stored, and the list names what it takes
+	monkeypatch.setattr(rv, 'ROOM_SETTLED_SECONDS', REAL_ROOM_SETTLED_SECONDS, raising=False)
+	lines = logged_lines(monkeypatch)
+	put_text(r_job.monitor, 'c.txt', 'c0')
+	put_sparse(r_job, 'never.img')
+	one = run(keep_n_versions=0, backup_size_limit=UNDER_ITS_LENGTH)
+	one.backup()
+	for n in (1, 2):
+		change_c(one, f'c{n}')
+		assert sorted(folders_of(r_job)) == list(range(n + 1))
+		assert rooms_of(r_job) == {'never.img': None}
+		assert one.info.vault_info_dict[n].size == SPARSE_LENGTH + 2
+		assert_sizes(one)
+	assert len([line for line in lines if line.startswith('Counted what the large files of ')]) == 2
+
+	class AMinuteLater:
+		def __getattr__(self, name):
+			return getattr(time, name)
+
+		def time_ns(self):
+			return time.time_ns() + 61 * 10 ** 9
+
+	monkeypatch.setattr(rv, 'time', AMinuteLater())
+	change_c(one, 'c3')
+	assert rooms_of(r_job) == {'never.img': room_of(r_job, 'never.img')}
+	assert one.info.vault_info_dict[3].size == room_of(r_job, 'never.img') + 2
+	assert sorted(folders_of(r_job)) == [0, 1, 2, 3]
 	assert_sizes(one)
 
 

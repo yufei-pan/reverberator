@@ -2999,7 +2999,7 @@ def test_a_commit_cut_before_its_list_is_placed_is_finished_by_either_name(r_job
 	with open(os.path.join(r_job.monitor, 'never.img'), 'wb') as f:
 		f.truncate(64 << 20)
 		f.seek(32 << 20)
-		f.write(b'x' * (1 << 20))
+		f.write(os.urandom(1 << 20))
 	monkeypatch.setitem(KEPT, 'backup_size_limit', str(40 << 20))
 	expected, by_the_rows = cut_third_batch(r_job)
 	[private] = privates(r_job)

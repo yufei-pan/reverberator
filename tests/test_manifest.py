@@ -887,70 +887,32 @@ def test_totals_and_size_under_count_a_rows_room(job):
 	manifest.close()
 
 
-class RefusingRooms:
-	'''A manifest's connection whose write of the rooms fails with SQLite's words for a full disk; with ended, the transaction it is in ended first, as SQLite ends it on some errors.'''
-	def __init__(self, conn, ended):
-		self.conn = conn
-		self.ended = ended
-
-	def __getattr__(self, name):
-		return getattr(self.conn, name)
-
-	def executemany(self, sql, rows):
-		if not sql.startswith('UPDATE entries SET room'):
-			return self.conn.executemany(sql, rows)
-		# the first row is written, then the disk is full
-		self.conn.execute(sql, list(rows)[0])
-		if self.ended:
-			self.conn.execute('ROLLBACK')
-		raise sqlite3.OperationalError('database or disk is full')
-
 
 @pytest.mark.unit
-@pytest.mark.parametrize('ended', [False, True], ids=['the savepoint stands', 'the transaction ended'])
-@pytest.mark.parametrize('nested', [False, True], ids=['its own transaction', "the caller's"])
-def test_rooms_that_cannot_be_written_leave_the_rows_and_the_callers_transaction(job, monkeypatch, nested, ended):
-	# FAILS: no look_at_rooms(). The write of two rooms fails after the first: no room stays, one line says so, and a transaction the caller
-	# has open goes on with what it wrote before; one the error ended is the caller's to hear of, raised with no line, as its work is gone
-	lines = []
-	monkeypatch.setattr(rv, 'backuperTeeLogToTl', lambda path, message, **kwargs: lines.append((path, message)))
+def test_a_row_with_no_record_that_kept_its_room_counts_once(job):
+	# FAILS: totals() counts the room beside tree_totals()'s look, so the copy counts twice. 0.56.2's UNVERIFIED (spelled out here) names no
+	# room, so a row it empties keeps the one this release stored: the sums of the rows count it as no bytes, as any row with no record, and
+	# tree_totals() looks at its copy
 	tree = os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800')
-	os.makedirs(tree)
-	records = {}
-	for name in ('a.img', 'b.img'):
-		with open(os.path.join(tree, name), 'wb') as f:
-			f.truncate(64 * MIB)
-		records[name] = file_row(64 * MIB)._replace(mtime_ns=os.lstat(os.path.join(tree, name)).st_mtime_ns)
-	manifest = manifest_of_rows(job, records)
-	real = manifest.conn
-	if nested:
-		manifest.begin()
-		manifest.add('written before')
-	manifest.conn = RefusingRooms(real, ended)
-	line = (manifest.path, 'Cannot write the vault database (database or disk is full): large files count their length for now')
-	if nested and ended:
-		with pytest.raises(sqlite3.OperationalError):
-			manifest.look_at_rooms(tree)
-		assert lines == [] and not real.in_transaction and manifest.files == ['a.img', 'b.img']
-	else:
-		manifest.look_at_rooms(tree)
-		assert lines == [line] and real.in_transaction == nested
-		assert manifest.files == ['a.img', 'b.img'] + ['written before'] * nested
-	assert set(rooms(manifest).values()) == {None}
-	manifest.conn = real
-	manifest.look_at_rooms(tree)
-	assert rooms(manifest) == {'a.img': 0, 'b.img': 0, **({'written before': None} if nested and not ended else {})}
-	# with no transaction open the look commits its own; in the caller's it commits nothing
-	assert real.in_transaction == (nested and not ended)
-	manifest.rollback()
-	assert set(rooms(manifest).values()) == ({None} if nested and not ended else {0})
+	os.makedirs(os.path.join(tree, 'd'))
+	with open(os.path.join(tree, 'd', 'a.img'), 'wb') as f:
+		f.truncate(64 * MIB)
+		f.write(os.urandom(MIB))
+	manifest = manifest_of_rows(job, {'d/': FOLDER_ROW, 'd/a.img': file_row(64 * MIB)})
+	manifest.conn.execute("UPDATE entries SET room = 4096 WHERE path = 'd/a.img'")
+	manifest.conn.execute("UPDATE entries SET kind = NULL, size = NULL, mtime_ns = NULL, mode = NULL, uid = NULL, gid = NULL, hash = NULL, link = NULL, "
+		"unchecked = NULL, dirty = 0 WHERE path = 'd/a.img'")
+	assert manifest.totals() == (FOLDER_BYTES, 2) and manifest.size_under('d/') == (0, 1)
+	assert rv.tree_totals(manifest, tree) == (FOLDER_BYTES + rv.vault_room(os.lstat(os.path.join(tree, 'd', 'a.img'))), 2)
 	manifest.close()
 
 
 @pytest.mark.unit
 def test_a_look_at_rooms_takes_only_the_copy_its_row_describes(job):
-	# FAILS: no look_at_rooms(). Of the rows under the folder asked for: a copy of its row's length and mtime gets its room; a copy of another
-	# mtime or length, a link or nothing in its place, a file shorter than 1 MiB and a row with a room already keep what they have
+	# FAILS: look_at_rooms() writes the rooms and returns nothing. Of the rows under the folder asked for: a copy of its row's length and mtime
+	# gets a pair to store and what its room takes off the sum of the rows; a copy of another mtime or length, a link or nothing in its place,
+	# a file shorter than 1 MiB and a row with a room already keep what they have. The look writes nothing: store_rooms() does, in the
+	# caller's transaction
 	tree = os.path.join(job.job_vault, 'V0--2021-01-01_00-00-00_-0800')
 	os.makedirs(os.path.join(tree, 'd\udcff'))
 	records, names = {'d\udcff/': FOLDER_ROW}, ('right', 'moved_mtime', 'cut', 'link', 'gone', 'short', 'looked')
@@ -973,11 +935,22 @@ def test_a_look_at_rooms_takes_only_the_copy_its_row_describes(job):
 	os.symlink('right', os.path.join(folder, 'link'))
 	manifest = manifest_of_rows(job, records)
 	manifest.conn.execute('UPDATE entries SET room = 5 WHERE path = ?', (rv.storable_name('d\udcff/looked'),))
-	manifest.look_at_rooms(tree, 'd\udcff')
-	held = {rv.stored_name(path).rpartition('/')[2]: room for path, room in rooms(manifest).items() if not path.endswith('/')}
-	assert held == {**dict.fromkeys(names), 'right': 0, 'looked': 5, 'above': None}
-	manifest.look_at_rooms(tree)
-	assert rooms(manifest)['above'] == 0
+	def held():
+		return {rv.stored_name(path).rpartition('/')[2]: room for path, room in rooms(manifest).items() if not path.endswith('/')}
+	unlooked = {**dict.fromkeys(names), 'looked': 5, 'above': None}
+	found, spared = manifest.look_at_rooms(tree, 'd\udcff')
+	assert found == [(0, rv.storable_name('d\udcff/right'))] and spared == 2 * MIB and held() == unlooked
+	manifest.begin()
+	manifest.store_rooms(found)
+	assert held() == {**unlooked, 'right': 0}
+	manifest.rollback()
+	assert held() == unlooked
+	found, spared = manifest.look_at_rooms(tree)
+	assert sorted(path for room, path in found) == ['above', rv.storable_name('d\udcff/right')] and spared == 4 * MIB
+	manifest.begin()
+	manifest.store_rooms(found)
+	manifest.commit()
+	assert held() == {**unlooked, 'right': 0, 'above': 0}
 	manifest.close()
 
 
