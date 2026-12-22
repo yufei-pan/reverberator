@@ -29,7 +29,7 @@ from tests import version_view_ground_truth as view_truth
 from tests.conftest import REAL_SYNC_VAULT_FILESYSTEMS
 from tests.crash_batches import after_retries, backup_events, batch3_of, OPTIONS, past_inline, prepare, put_text, restore
 from tests.crash_child import CHILD_ANSWER_SECONDS, in_child, kill_run, KillPoints, retry, run_do_backup
-from tests.harness import committed_versions, create_job, event_entry, recording_renames, renames_noted, run_backup, seed_monitor, skeleton_on_the_disks, wait_for_committed_count, wait_until, write_fstab, write_rule
+from tests.harness import committed_versions, create_job, event_entry, recording_renames, renames_noted, run_backup, seed_monitor, skeleton_on_the_disks, wait_for_committed_count, wait_until, write_fstab, write_rule, write_tree
 from tests.scratch_images import LoopImage, missing, needs_f2fs, needs_mount, SCRATCH, ScratchTmpfs
 from tests.test_r_sizes import assert_sizes, Run
 from tests.test_tree_writer import a_vault, V1, V2
@@ -3802,7 +3802,8 @@ def test_an_unfinished_restore_on_a_real_pool_with_an_open_part_that_holds_a_lin
 		target, part = os.path.join(out, 'proj'), os.path.join(b, 'proj')
 		os.mkdir(target, 0o700)
 		[v0] = rv.list_versions(job.job_vault)
-		rv.write_restore_marker(target, job.job_name, 'proj', v0, made=True, new=True)
+		# the disk whose part holds the link was out when this restore began
+		rv.write_restore_marker(target, job.job_name, 'proj', v0, made=True, new=True, disks=rv.read_pool_branches(pool.vault)[:1])
 		os.mkdir(os.path.join(a, 'proj', 'sub'), 0o700)
 		elsewhere = tmp_path / 'elsewhere'
 		elsewhere.mkdir(mode=0o755)
@@ -3812,7 +3813,7 @@ def test_an_unfinished_restore_on_a_real_pool_with_an_open_part_that_holds_a_lin
 		os.chmod(part, mode)
 		before = os.lstat(elsewhere)
 		code, said, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0', *(['--accept'] if form == 'accepted' else []))
-		assert code == rv.EXIT_COMMAND_FAILED and f'{part}, what {target} is on a disk of its pool, was open to other users and holds something' in err, (code, said, err)
+		assert code == rv.EXIT_COMMAND_FAILED and f'{part}, what {target} is on a disk of its pool, holds something, and that disk was not in the pool' in err, (code, said, err)
 		after = os.lstat(elsewhere)
 		assert (after.st_mode, after.st_uid, after.st_ctime_ns) == (before.st_mode, before.st_uid, before.st_ctime_ns) and os.listdir(elsewhere) == []
 		assert [stat.S_IMODE(os.lstat(place).st_mode) for place in (os.path.join(a, 'proj'), part)] == [0o700, mode]
@@ -4034,7 +4035,8 @@ def test_a_refusal_picked_up_on_a_real_pool_never_opens_a_part_more_than_it_was(
 		target, open_part, private = os.path.join(out, 'proj'), os.path.join(a, 'proj'), os.path.join(b, 'proj')
 		os.mkdir(target, 0o700)
 		[v0] = rv.list_versions(job.job_vault)
-		rv.write_restore_marker(target, job.job_name, 'proj', v0, made=True, new=True)
+		# the first disk was out when this restore began
+		rv.write_restore_marker(target, job.job_name, 'proj', v0, made=True, new=True, disks=rv.read_pool_branches(pool.vault)[1:])
 		# 0755, not 0777: the pool shows the first disk's mode, and a folder others can write to is refused before the claim
 		for place, mode in ((open_part, 0o755), (private, 0o700)):
 			with open(os.path.join(place, 'held'), 'w', encoding='utf-8'):
@@ -4047,7 +4049,7 @@ def test_a_refusal_picked_up_on_a_real_pool_never_opens_a_part_more_than_it_was(
 			seen.append(stat.S_IMODE(os.lstat(private).st_mode))
 		monkeypatch.setattr(os, 'fchmod', recording)
 		code, said, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
-		assert code == rv.EXIT_COMMAND_FAILED and f'{open_part}, what {target} is on a disk of its pool, was open to other users and holds something' in err, (code, said, err)
+		assert code == rv.EXIT_COMMAND_FAILED and f'{open_part}, what {target} is on a disk of its pool, holds something, and that disk was not in the pool' in err, (code, said, err)
 		assert seen and not [mode for mode in seen if mode & 0o077], seen
 		assert [stat.S_IMODE(os.lstat(place).st_mode) for place in (open_part, private)] == [0o755, 0o700]
 
@@ -4426,3 +4428,103 @@ def test_an_inner_pool_of_real_marked_folders_waits_for_a_disk_out_of_its_list_a
 			assert code == 0 and 'deleted' in out, out
 	finally:
 		shutil.rmtree(root)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('again', ['run_again', 'accept'])
+@pytest.mark.parametrize('listed_at', ['+<', '+>'], ids=['listed_first', 'listed_last'])
+def test_a_restore_stopped_on_a_real_pool_beside_an_ntfs_disk_that_shows_one_mode_goes_on(listed_at, again, tmp_path, capsys, monkeypatch):
+	# FAILS: refused. An ntfs-3g disk mounted umask=022 shows 0755 whatever is asked, so the pool makes the other disks' parts with that mode, which the claim of a
+	# run again closes: those disks the marker names, so they go on. Not run in the container but on the tests' stand-in pool
+	from tests.test_restore import restore as run_restore
+	from tests.test_privileged import loop_filesystem
+	from tests.test_restore_pool import stopped_at_the_first_copy
+	if not shutil.which('ntfs-3g') or not shutil.which('mkfs.ntfs'):
+		pytest.skip('needs ntfs-3g and mkfs.ntfs')
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.mkdir=all') as pool, loop_filesystem(pool.root, 'n', ['mkfs.ntfs', '-F', '-f', '-q'], 'ntfs-3g', 64, 'umask=022') as ntfs:
+		ntfs = os.path.realpath(ntfs)
+		control = os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE)
+		os.setxattr(control, 'user.mergerfs.branches', os.fsencode(listed_at + ntfs))
+		try:
+			job = create_job(str(tmp_path))
+			folders_backed_up(job)
+			a, b = [os.path.realpath(disk) for disk in pool.branches]
+			for disk in (a, b, ntfs):
+				os.mkdir(os.path.join(disk, 'out'))
+			time.sleep(1.5)
+			out = os.path.join(os.path.realpath(pool.vault), 'out')
+			target = os.path.join(out, 'proj')
+			args = (os.path.join(job.monitor, 'proj'), out, '--version', '0')
+			stopped_at_the_first_copy(monkeypatch)
+			code, said, err = run_restore(tmp_path, capsys, *args)
+			assert code == rv.EXIT_COMMAND_FAILED and 'run the same restore again to pick it up' in err, (code, said, err)
+			assert sorted(rv.read_restore_marker(target)['disks']) == sorted(rv.read_pool_branches(os.path.realpath(pool.vault)))
+			# a part with a copy, as the pool makes it on the next disk a copy lands on: with the mode it shows
+			for disk in (a, b):
+				part = os.path.join(disk, 'out', 'proj')
+				os.makedirs(part, exist_ok=True)
+				os.chmod(part, 0o755)
+				write_tree(part, {'held': 'x'})
+			time.sleep(1.5)
+			code, said, err = run_restore(tmp_path, capsys, *args, *(['--accept'] if again == 'accept' else []))
+			assert code == 0, (code, said, err)
+			assert not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+		finally:
+			os.setxattr(control, 'user.mergerfs.branches', os.fsencode('-' + ntfs))
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('again', ['run_again', 'accept'])
+def test_a_disk_taken_out_by_the_printed_command_and_listed_again_is_refused_with_its_old_tree(again, tmp_path, capsys, monkeypatch):
+	# FAILS at run_again and accept: a part of mode 0700, as a restore of 0.56.2's leaves one that was handed over, is taken, and the link in it gets the version
+	# folder's mode and owner. Disk b is not mounted: refused, taken out by the command the text prints, the restore stopped, b mounted and listed again with its
+	# old tree. Refused until that tree is moved away there. Not run in the container but on the tests' stand-in pool
+	from tests.test_restore import restore as run_restore
+	from tests.test_restore_pool import stopped_at_the_first_copy
+	with exdev_pool(f'{MERGERFS_OPTIONS},func.mkdir=all') as pool:
+		job = create_job(str(tmp_path))
+		folders_backed_up(job)
+		a, b = pool.branches
+		listed = rv.read_pool_branches(pool.vault)
+		for disk in (a, b):
+			os.mkdir(os.path.join(disk, 'out'))
+		old = os.path.join(listed[1], 'out', 'proj')
+		os.mkdir(old, 0o700)
+		elsewhere = tmp_path / 'elsewhere'
+		elsewhere.mkdir(mode=0o755)
+		os.symlink(elsewhere, os.path.join(old, 'sub'))
+		os.lchown(os.path.join(old, 'sub'), 65534, 65534)
+		write_tree(old, {'mine.txt': 'newer than the backup'})
+		out = os.path.join(os.path.realpath(pool.vault), 'out')
+		target = os.path.join(out, 'proj')
+		args = (os.path.join(job.monitor, 'proj'), out, '--version', '0')
+		subprocess.run(['umount', b], check=True)
+		write_fstab(b)
+		code, said, err = run_restore(tmp_path, capsys, *args)
+		assert code == rv.EXIT_COMMAND_FAILED, (code, said, err)
+		[command] = re.findall(r'\((setfattr [^)]*)\)', err)
+		subprocess.run(['sh', '-c', command], check=True)
+		assert rv.read_pool_branches(pool.vault) == listed[:1]
+		time.sleep(1.5)
+		stopped_at_the_first_copy(monkeypatch)
+		code, said, err = run_restore(tmp_path, capsys, *args)
+		assert code == rv.EXIT_COMMAND_FAILED and 'run the same restore again to pick it up' in err, (code, said, err)
+		assert rv.read_restore_marker(target)['disks'] == listed[:1]
+		pool.disks[1].mount()
+		os.setxattr(os.path.join(pool.vault, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches', os.fsencode('+>' + listed[1]))
+		time.sleep(1.5)
+		before = os.lstat(elsewhere)
+		options = ['--accept'] if again == 'accept' else []
+		code, said, err = run_restore(tmp_path, capsys, *args, *options)
+		text = f'{old}, what {target} is on a disk of its pool, holds something, and that disk was not in the pool, or failed, when this restore began'
+		assert code == rv.EXIT_COMMAND_FAILED and text in err, (code, said, err)
+		after = os.lstat(elsewhere)
+		assert (after.st_mode, after.st_uid, after.st_ctime_ns) == (before.st_mode, before.st_uid, before.st_ctime_ns) and os.listdir(elsewhere) == []
+		with open(os.path.join(old, 'mine.txt'), encoding='utf-8') as file:
+			assert file.read() == 'newer than the backup'
+		os.rename(old, os.path.join(listed[1], 'aside'))
+		time.sleep(1.5)
+		code, said, err = run_restore(tmp_path, capsys, *args, *options)
+		assert code == 0, (code, said, err)
