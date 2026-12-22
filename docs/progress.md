@@ -121,6 +121,13 @@ The answered and decided questions, by round and one by one: `docs/progress-clos
   You did not ask for it. Waits on it: a clause in the approved entry "A disk that hangs while a renamed folder gets its watches" and half a sentence in the README.
   - (a) A known limitation (Recommended).
   - (b) No look: a restore onto a pool names every disk out of its list, each time, as one that may hold a copy.
+- **Q139 (row P1, round 0.56.3): keep, as a known limitation, that a large sparse file whose copy in the vault cannot be looked at still counts its full length?**
+  What the operator sees: on a job near its size limit, versions that would fit are deleted, down to two, at each backup, and no line names the file. It takes all of these at once: a limit that lies between what the files take and their lengths; a sparse file of 1 MiB or more that no backup at the limit had looked at yet (after the upgrade, that is
+  every one); and a copy that cannot be looked at, as it lies in a folder a daemon not run as root cannot search, or at a path past the system's limit of 4,095 bytes (that one for root too). 0.56.2 counts every such file so. Run on 2026-12-22 in both states. Why not fix it: counting such a file as nothing would be worse for the common file, one without holes, whose
+  length is right: the vault would stay over its limit by all of them for as long as the folder stays shut. It touches the goal of the part (versions that fit are kept), which you did not ask for in words: it was met on your own service on 2026-12-21, where you picked "Raise it to 35% now (Recommended)"; that service runs as root. Revisit when: a job loses versions to it.
+  Waits on it: a clause in the approved entry "Size estimates leave out a version's own small blocks" of docs/limitations.md only.
+  - (a) A known limitation (Recommended).
+  - (b) Count such a file as nothing, and let the vault pass its limit by it.
 
 ## Candidates, never agreed
 
