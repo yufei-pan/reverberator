@@ -21918,7 +21918,7 @@ def finish_restore_copies(pending:list, report:RestoreReport) -> None:
 	where the filesystem has none its fallback is a rename after a look, which leaves a window; where a restore in place moved something aside
 	(report.aside), the line for a name found taken says to run the restore again, which moves that aside too); what is inside a folder target, where no other
 	user can write (mode 0700: its own mkdir's, or, for a folder it did not make, the whole job's empty monitored path restored into or a run
-	resumed, claim_restore_target()'s fchmod), takes its destination's place (replace_entry()).
+	resumed, claim_parts()'s fchmod), takes its destination's place (replace_entry()).
 	A symlink's copy that succeeded (its PendingCopy's link) is read back before it is placed (link_read_back_slashed(); round 0.56.2,
 	spec section 6): where the target's filesystem gives a backslash of its text back as a slash, its partial copy goes and the entry fails
 	with LINK_SLASHED_ON_RESTORE, which no run again fixes; a readlink that fails otherwise than as the source gone or no link fails the
@@ -22533,10 +22533,11 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 	'''
 	Make target, the folder a restore fills, private (0700) for the run holding it open as lock (claim_restore_target()), and give its place on each disk
 	of its mergerfs pool (disks.held, the pool's list as the claim read it), for hand_over_folders() to hand over what each disk holds; [] off a pool. No other
-	user may look into what the restore writes, or put a name there. Every part is asked before one is changed, and a CommandError puts back each mode changed.
+	user may look into what the restore writes, or put a name there. Every part is asked before one is changed, and a CommandError puts back each mode changed: on a
+	pool the parts' alone, which the pool shows, as its own chmod can reach every disk.
 	Asked first, of target and of every part, before it is touched: refused is one a FUSE mount of another user holds (other_users_mounts()).
 	Asked, each part opened itself, not followed: refused is a part that is no folder (a link too: mergerfs takes the name there as its folder and writes
-	through it, as its clonepath() takes mkdir's EEXIST as done), another user's, and one root is refused a look at (another user's mount).
+	through it, as its clonepath() takes mkdir's EEXIST as done), another user's, and one root is refused a look at (another user's mount, or an NFS export that squashes root).
 	A place with nothing there yet is given too:
 	mergerfs makes the folder there, with the mode the pool shows, once a copy lands on that disk. Left out is a place a user who is not root cannot reach, of
 	which the pool's own calls hand over only what their policy picks.
@@ -23239,7 +23240,7 @@ def restore_entry(job_vault:str, version:KeptVersion, monitor_path:str, rel:str,
 			except OSError as e:
 				report.fail(rel, str(e), error=e)
 		else:
-			# private until it is complete (mode 0700, by the mkdir below or claim_restore_target()'s fchmod): no other user can look
+			# private until it is complete (mode 0700, by the mkdir below or claim_parts()'s fchmod): no other user can look
 			# in, nor put anything in for the copies to write through; and this run's alone (its lock)
 			try:
 				if not resume:
@@ -23639,7 +23640,7 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 	there, by its names as they are. Anything but a real folder on the way is unsafe, a link too, as mergerfs would go through it: it lists real paths but for a disk
 	that was not there when the pool was mounted. A sticky folder is safe only above the branch's own
 	folder (one that is missing: above the nearest folder that is there), as a name that is there on one disk of a pool can be free on another. One that cannot be
-	looked at ends the walk there, but for root refused a look (EACCES), which another user's mount alone does: unsafe.
+	looked at ends the walk there, but for root refused a look (EACCES), as another user's mount or an NFS export that squashes root refuses it: unsafe.
 	>>> top = tempfile.mkdtemp()
 	>>> os.makedirs(os.path.join(top, 'open', 'mine'))
 	>>> os.chmod(os.path.join(top, 'open'), 0o777)
@@ -23672,7 +23673,7 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 		try:
 			st = os.lstat(folder)
 		except OSError as e:
-			# on a disk: nothing below it is there, or this user cannot look; root is refused a look by another user's mount alone
+			# on a disk: nothing below it is there, or this user cannot look; root is refused a look by another user's mount, or an NFS export that squashes root
 			return folder if disk is None or (e.errno == errno.EACCES and os.geteuid() == 0) else None
 		if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, os.geteuid()):
 			return folder
@@ -23734,7 +23735,7 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 	symlinks resolved, the folder every check is made on (for the whole job in place, the monitored path itself is
 	resolved). A CommandError where what is restored would land under a mount point whose disk is not mounted (refuse_hidden_restore(), round
 	0.56.3), asked first of what is asked of target, when that folder is not one, when another user could change a folder on the way to it
-	(unsafe_folder_on_path(), on a pool on each disk too), when in place a symlink on the way leads somewhere else now, when the target lies inside
+	(unsafe_folder_on_path(), on a pool on each disk too; another user's mount counts), when in place a symlink on the way leads somewhere else now, when the target lies inside
 	any job's vault, or in place holds one. typed is the destination as it was typed, which a message shows beside the
 	folder it resolved to when they differ. What is at the target is check_target()'s to look at.
 	'''
