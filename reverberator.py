@@ -22595,8 +22595,8 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 				if opened[-1][2].st_uid != os.geteuid():
 					wrong = f'belongs to uid {opened[-1][2].st_uid}'
 			if wrong is not None:
-				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} move that place away there and run the '
-					'restore again', EXIT_COMMAND_FAILED)
+				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} put that place right on that disk (its owner, or what stands '
+					'there) and run the restore again', EXIT_COMMAND_FAILED)
 			parts.append(part)
 		# what a refusal gives back: on a pool the disks' parts alone, each on its own handle, as the pool's chmod can reach every disk
 		changed = [(fd, st.st_mode) for fd, _, st in opened] if disks.pool is not None else [(lock, os.fstat(lock).st_mode)]
@@ -22613,7 +22613,8 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, first:boo
 		for fd, place in ((lock, target), *((fd, part) for fd, part, _ in opened if not read_only_handles([fd]))):
 			if os.fstat(fd).st_mode & others:
 				raise CommandError(f'Not restoring into {target}: other users can write to {place}, and its disk takes no other mode now. {restoring} let that disk be '
-					f'written, run chmod go-w on {shlex.quote(place)}, and run the restore again', EXIT_COMMAND_FAILED)
+					f'written and run chmod go-w on {shlex.quote(place)} (where that changes nothing, as on NTFS or exFAT, mount the disk with another umask, or fmask and dmask, '
+					'option), and run the restore again', EXIT_COMMAND_FAILED)
 		for fd, part, st in opened:
 			# a run's claim leaves no part open, so what such a part holds was put there with no run going. asked after the change, as a disk
 			# that shows one mode whatever is asked of it (NTFS) was opened by nobody

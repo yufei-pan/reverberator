@@ -2767,6 +2767,7 @@ def test_anything_but_a_folder_at_a_disks_place_of_the_target_is_refused(at, job
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	said = 'is a symlink, not a folder' if at == 'a_link' else 'is not a folder'
 	assert code == rv.EXIT_COMMAND_FAILED and err.startswith(f'{place}, what {target} is on a disk of its pool, {said}: not restoring into it.'), (code, out, err)
+	assert 'put that place right on that disk (its owner, or what stands there)' in err and 'move that place' not in err, err
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
 
@@ -2821,6 +2822,8 @@ def test_a_whole_job_is_not_copied_where_others_can_still_write_after_the_claim(
 	monkeypatch.setattr(os, 'fchmod', lambda fd, new: None if os.path.realpath(f'/proc/self/fd/{fd}') == pool.pool else fchmod(fd, new))
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == rv.EXIT_COMMAND_FAILED and f'Not restoring into {target}: other users can write to {target},' in err, (code, out, err)
+	# FAILS: chmod alone, which takes nothing on NTFS or exFAT mounted umask=000
+	assert 'mount the disk with another umask, or fmask and dmask, option' in err, err
 	assert os.listdir(target) == []
 
 
