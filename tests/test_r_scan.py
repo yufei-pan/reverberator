@@ -6878,8 +6878,8 @@ def gone_with_the_files(vault, gone, newest):
 def cannot_be_told(vault, path, error, newest):
 	"""The scan's WARNING that the look for those files failed at path, with error."""
 	return (f'{path} cannot be read ({error}), so whether the folder that held the files of {newest} was removed or emptied by hand cannot be told; if it was, '
-		f'backups can leave files out until, with {path} readable again, {os.path.join(vault, MANIFEST)} is moved out of the job vault, keeping it, an empty '
-		'file is made in its place and reverberator restarted')
+		f'backups can leave files out until, with {path} readable again, {os.path.join(vault, MANIFEST)} is moved out of the job vault, keeping it, and '
+		'reverberator restarted')
 
 
 def told(out):
@@ -7225,8 +7225,8 @@ def test_a_users_link_of_the_forward_form_costs_one_read_back_and_no_wrong_versi
 	assert os.readlink(os.path.join(folder_of(job, 3), 'link')) == f'../{name}/link'
 	assert kept_versions_wrong(job, {2: held}) == []
 	assert scanned(job, capsys)[1] == []
-	[line] = view_truth.WRONG
-	assert line.startswith(f"{os.path.basename(newest)}:'link': read EntryView(kind='dangling'"), line
+	lost = view_truth.WRONG
+	assert not view_truth.ENABLED or (len(lost) == 1 and lost[0].startswith(f"{os.path.basename(newest)}:'link': read EntryView(kind='dangling'")), lost
 	view_truth.WRONG.clear()
 
 
@@ -7295,13 +7295,11 @@ def test_after_a_look_that_failed_no_later_scan_asks_and_the_act_the_warning_nam
 	# FAILS: at the WARNING's text, which names no act. The spec's known end of a failed look (D1): V3 cut in its replay and removed, then a backup
 	# as a daemon's start makes it while V2's a/b/, which holds the one forward link, cannot be listed (EIO, a stand-in, reached): the WARNING, and
 	# the same attempt's comparison makes V3 from rows that say every file is there, writing the number of its folder. So the next scan, with a/b/
-	# readable, says nothing, and V3 lacks a/b/y.txt. The act the WARNING names: the vault database moved out of the job vault, an empty file in
-	# its place, a restart. The next version is exact. The ground truth's lines, all on a/b/y.txt or on the size V3's list counts it in, are
-	# taken out
+	# readable, says nothing, and V3 lacks a/b/y.txt, as does V4, the next backup of a changed file: a backup does not heal the loss. The act the
+	# WARNING names: the vault database moved out of the job vault, then a restart. V5 is exact. The ground truth's lines, all on a/b/y.txt or on
+	# the size V3's list counts it in, are taken out
 	vault = r_job.job_vault
 	gone = cut_with_its_only_link_deep(r_job)
-	# a version is named by its second: into the next one, so the V3 made here never has the name of the one removed, which V2's link holds
-	time.sleep(1 - time.time() % 1)
 	newest = folder_of(r_job, 2)
 	failing = os.path.join(newest, 'a/b')
 	shutil.rmtree(gone)
@@ -7310,19 +7308,20 @@ def test_after_a_look_that_failed_no_later_scan_asks_and_the_act_the_warning_nam
 	capsys.readouterr()
 	reached = []
 	with monkeypatch.context() as patched:
-		# from the scan's read of the number on, once: the ground truth reads V2 before the batch, a/b/ included
-		asked = number_asked(patched)
-		patched.setattr(os, 'scandir', failing_look(os.scandir, failing, reached, lambda: asked and not reached))
+		# once: the first os.scandir() of a/b/ in this backup is the scan's walk
+		patched.setattr(os, 'scandir', failing_look(os.scandir, failing, reached, lambda: not reached))
 		run_backup(r_job)
 	assert told(capsys.readouterr().out) == [cannot_be_told(vault, failing, os.strerror(errno.EIO), os.path.basename(newest))] and reached == [failing]
 	made = folder_of(r_job, 3)
 	assert (meta_rows(r_job)['version'], meta_rows(r_job)['tree']) == (os.path.basename(made), number_of(made))
 	assert scanned(r_job, capsys)[1] == []
 	assert kept_versions_wrong(r_job, {3: snapshot_tree(r_job.monitor)}) == [(3, 'a/b/y.txt')]
+	put_text(r_job.monitor, 'new.txt', 'changed')
+	run_backup(r_job)
+	assert kept_versions_wrong(r_job, {4: snapshot_tree(r_job.monitor)}) == [(4, 'a/b/y.txt')]
 	database = os.path.join(vault, MANIFEST)
 	os.rename(database, os.path.join(r_job.root, 'database moved out'))
-	open(database, 'x').close()
-	assert the_next_backup_is_exact(r_job, capsys, 4) == []
+	assert the_next_backup_is_exact(r_job, capsys, 5) == []
 	assert all("'a/b/y.txt'" in line or line.startswith(f'{os.path.basename(made)}: its list should be') for line in view_truth.WRONG), view_truth.WRONG
 	view_truth.WRONG.clear()
 

@@ -10071,7 +10071,8 @@ def forget_version_whose_files_are_gone(job_vault:str, manifest:'VaultManifest',
 	  (forget_version()), so the next comparison reads it from the vault, as over a lost database, and the next version is whole;
 	- it holds none, so it is whole: the number is written anew, with no line.
 	Nothing is asked of a database that names another version. A look that fails is said in one WARNING and stops nothing, as no removal rests on
-	it; the same attempt's comparison then writes the number anew, so no later scan asks again, and the WARNING names the act that mends a loss.
+	it. Where a comparison follows the scan, as in the same attempt, it writes the number anew and no later scan asks again, so the WARNING names
+	the act that mends a loss; until one does, each scan asks again, and warns where the look still fails.
 	Raises VaultScanError where the version cannot be forgotten. A number that cannot be written is let go, as nothing rests on it and the next
 	scan looks again.
 	'''
@@ -10086,7 +10087,7 @@ def forget_version_whose_files_are_gone(job_vault:str, manifest:'VaultManifest',
 		path = e.filename or newest_path
 		backuperTeeLogToTl(job_vault, f'{path} cannot be read ({e.strerror or e}), so whether the folder that held the files of {name} was removed or emptied by hand '
 			f'cannot be told; if it was, backups can leave files out until, with {path} readable again, {os.path.join(job_vault, MANIFEST_FILE_NAME)} is moved out of '
-			'the job vault, keeping it, an empty file is made in its place and reverberator restarted', warning=True)
+			'the job vault, keeping it, and reverberator restarted', warning=True)
 		return
 	if leads is None:
 		try:
@@ -11283,9 +11284,10 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 	listed, or a rename that failed, prune_tree_version()'s line) is carried, VaultInfo.cut_prune, for the batches to make (do_backup()),
 	and empty_staging() passes over its staged name while the version stands (kept).
 	Off a pool, with no tree to roll forward, right before the private folders' removal, the newest version's folder is held against the number the
-	vault database recorded of the folder with its files (forget_version_whose_files_are_gone(), round 0.56.3, spec D1): where a person removed or
-	emptied that folder after a cut, whether a private folder still holds a list of it or not, one WARNING says so and the database names no version
-	from then on, so the next comparison reads that version from the vault and the next backup copies what went.
+	vault database recorded of the folder with its files (forget_version_whose_files_are_gone(), round 0.56.3, spec D1): where a person removed that
+	folder after a cut, whether a private folder still holds a list of it or not, or emptied it with no whole list of it in a private folder, one
+	WARNING says so and the database names no version from then on, so the next comparison reads that version from the vault and the next backup
+	copies what went.
 	A cut between two renames is finished first (repair_pool_vault()).
 	Raises VaultScanError, or PoolNotReady with a disk of the vault's pool missing, as get_vault_info() does, or JobFailure when a flush fails
 	(or when a cut prune's finish fails, as a batch's prune does: VersionLookError among them).
@@ -15258,9 +15260,9 @@ class VaultManifest:
 		'''
 		The inode number, as text, of the folder commit() last named, which holds the files of the version these rows describe (the meta key
 		tree, from round 0.56.3); None where none is recorded, as in a database an older release wrote. Off a mergerfs pool a hand-over gives that
-		folder the new version's name (an exchange of two names, or a rename) and never makes it again, so after a cut the newest listed version's
-		folder is another, and the scan asks that version (forget_version_whose_files_are_gone()). On a pool the number is written and never read,
-		as mergerfs numbers a folder by its name.
+		folder the new version's name (an exchange of two names, or a rename) and never makes it again, so after a cut past the hand-over the newest
+		listed version's folder is another; with the files' folder then gone, or emptied with no whole list of it, the scan asks that version
+		(forget_version_whose_files_are_gone()). On a pool the number is written and never read, as mergerfs numbers a folder by its name.
 		'''
 		row = self.conn.execute("SELECT value FROM meta WHERE key = 'tree'").fetchone()
 		return None if row is None else row[0]
