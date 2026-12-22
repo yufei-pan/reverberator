@@ -21622,8 +21622,6 @@ class RestoreReport:
 		self.made = False
 		# the branches of a mergerfs pool this restore began on (claim_parts()), as its marker names them; None: no marker's, or one before 0.56.3 names none
 		self.disks = None
-		# the parts on a disk read-only at the claim, which hold nothing of this restore below them: the hand-over makes no call below one
-		self.read_only_parts = frozenset()
 		self.marker = None
 		self.restored = 0
 		self.kept = 0
@@ -22126,8 +22124,8 @@ def read_restore_marker(target:str):
 	known to be on disk, whatever value the marker holds, and "recopy" when everything has to be copied again:
 	'sync failed' or 'cut' (write_restore_marker(); a marker of 0.55.1 has neither, and reads as before), and "made"
 	(True) when a restore made the target folder, which a marker of 0.55.1 never says (so it is never told to be
-	removed, recopy_way_out()), and "disks", a list of texts, the branches of the mergerfs pool the restore began on (claim_parts()), which a marker of
-	0.56.2 or before, or of a restore off a pool, does not name; None when target is not a folder (a symlink to one is not) or holds no marker, its lstat
+	removed, recopy_way_out()), and "disks", a list of texts, the branches of the mergerfs pool the restore began on (claim_parts()), empty off a pool,
+	which a marker of 0.56.2 or before does not name; None when target is not a folder (a symlink to one is not) or holds no marker, its lstat
 	or then its open finding none. Picking a marker up lets a restore write into the folder, so only one this user wrote
 	counts: a marker in a folder another user owns or can write to, one that is not a regular file of this user's, or
 	one that cannot be read is a CommandError saying what was found.
@@ -22218,8 +22216,8 @@ def write_restore_marker(target:str, job_name:str, rel:str, version:KeptVersion,
 	at the pool (a restore's target is no job vault); a branch the user cannot open is passed over for denied, which a
 	restore's caller syncs through its handles, failing as on this one's own fsync error, or says (sync_denied_folders()). The
 	marker is renamed into place before those fsyncs: one that fails leaves it written, saying what it was given. disks, the branches of the mergerfs pool the
-	restore began on (claim_parts()), is written where there is such a list (not None), an empty one too, as a marker without it counts every disk as begun on;
-	off a pool it is what the marker picked up had, so none on a first run.
+	restore began on (claim_parts()), is written where there is such a list (not None), which every restore of 0.56.3 has, an empty one off a pool, as a marker
+	without it, 0.56.2's, counts every disk as begun on: one written off a pool that named none would read so once its folder is on a pool.
 	'''
 	marker = os.path.join(target, RESTORE_MARKER_NAME)
 	temp = partial_copy_path(marker)
@@ -22565,14 +22563,17 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 	which the pool's own calls hand over only what their policy picks.
 	Changed, each part on itself, as the pool's policy can take one disk's part alone, and the pool's folder last, as its answer is what the kernel keeps. A
 	part that takes no change now (its disk read-only, or failing) is refused where marked and it holds something: what an earlier run put there could be neither
-	replaced nor handed over. Any other is given all the same, and the hand-over's warning names it.
-	Looked at once after: refused is a folder other users can still write in, through the pool or on a disk that is not read-only; with first, a first run of a
-	whole job in place, a target that holds something by now; and a part that holds something on a disk this restore did not begin on. The disks it began on are
+	replaced nor handed over; the way out of a disk gone for good is in the text (taken_out_way_out()). Any other is given all the same, and the hand-over's
+	warning names it.
+	Looked at once after: refused is a folder other users can still write in, through the pool or on a disk, whatever the disk; with first, a first run of a
+	whole job in place, a target that holds something by now; and a part that holds something on a disk this restore did not begin on, or, on one it began on,
+	where other users could write in that part before this claim closed it, as no run of it leaves one so. This restore's own marker alone there is nothing: the
+	pool puts a new file, the marker written anew among them, where its create policy says, on a disk that joined while it copied too. The disks it began on are
 	report.disks, as its marker names them (a first run has none, and a marker of 0.56.2 names none, so each disk counts): a disk the look finds there with
-	nothing at the place, or with a part holding nothing, joins them, and off a pool report.disks stays what it was. Who made what a part holds is not read back
-	from its mode or owner: no look tells a part a run made from one that came back with other files. A part that cannot be listed fails the run where marked,
-	and in a first run goes on, its disk not one begun on. A disk added to the pool while the restore copies joins no list, so a run again refuses what it
-	holds. report.read_only_parts gets the parts on a disk that is read-only now, below which the hand-over makes no call.
+	nothing at the place, or with a part holding nothing, joins them, and report.disks holds the list off a pool too, an empty one. Who made what a part holds
+	is not read back from its mode or owner: no look tells a part a run made from one that came back with other files. A part that cannot be listed fails the run
+	where marked, the error naming its place, and in a first run goes on, its disk not one begun on. A disk added to the pool while the restore copies joins no list, so a run
+	again refuses what it holds but the marker.
 	The last listed disk comes first. The pool shows a folder as the first listed disk that holds it has it (mergerfs's search policy ff, its default), so
 	that part is handed over last of the disks': after a kill among a folder's calls the pool shows it with the owner it is to have only once every part
 	has it, and --accept passes over a folder that has it (accept_restore()).
@@ -22590,11 +22591,16 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 			return not holds_nothing(part)
 		except OSError:
 			return True
-	def takes_no_change(part:str, e:OSError):
+	def names_restore(folder:str):
+		# the job, path and version folder's marker names; None with no marker, or one root does not take, which is then something a part holds
+		with contextlib.suppress(CommandError):
+			marker = read_restore_marker(folder)
+			return marker and (marker['job'], marker['path'], marker['version'])
+	def takes_no_change(part:str, branch:str, e:OSError):
 		if marked and holds(part):
 			raise CommandError(f'{part}, part of the unfinished restore at {target}, is on a disk that takes no change now ({e.strerror or e}), so what it '
 				'holds could be neither replaced nor given its mode and owner. This run restored nothing; once that disk can be written again, run the '
-				'restore again', EXIT_COMMAND_FAILED)
+				f'restore again; {taken_out_way_out(target, disks.pool, [branch])}', EXIT_COMMAND_FAILED)
 	try:
 		uid = mounted_by(target)
 		if uid is not None:
@@ -22619,7 +22625,7 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				elif e.errno == errno.ENOTDIR:
 					wrong = 'is a symlink, not a folder' if os.path.islink(part) else 'is not a folder'
 				elif e.errno != errno.ENOENT:
-					takes_no_change(part, e)
+					takes_no_change(part, branch, e)
 				elif branch not in began and isinstance(disks.found.get(held), tuple):
 					# the disk is there, and nothing at the place: what is there later, the pool put there for this restore
 					began.append(branch)
@@ -22628,30 +22634,32 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 				if opened[-1][2].st_uid != os.geteuid():
 					wrong = f'belongs to uid {opened[-1][2].st_uid}'
 			if wrong is not None:
-				if wrong.startswith('belongs'):
-					way = f'move what it holds away there and give the folder to uid {os.geteuid()} (chown)'
-				elif wrong == 'cannot be looked at':
+				# the pool's own root, where the place is the disk as the pool lists it: not a thing to move
+				at_root = part == os.path.normpath(branch)
+				if wrong == 'cannot be looked at':
 					way = 'let root look at it there'
-				elif part == os.path.normpath(branch):
-					# the pool's own root, where the place is the disk as the pool lists it: not a thing to move
-					way = 'list the disk by its real path, or mount the pool again,'
-				else:
+				elif not at_root:
 					way = 'move it away there'
+				elif wrong.startswith('belongs'):
+					# closed before its things are looked at: that user can put a name there until then
+					way = f'give that folder to uid {os.geteuid()} (chown), close it (chmod 700), then move what it holds off that disk'
+				else:
+					way = 'list the disk by its real path, or mount the pool again,'
 				raise CommandError(f'{part}, what {target} is on a disk of its pool, {wrong}: not restoring into it. {restoring} {way} and run the restore again', EXIT_COMMAND_FAILED)
 			parts.append(part)
 		# what a refusal gives back: on a pool the disks' parts alone, each on its own handle, as the pool's chmod can reach every disk
 		changed = [(fd, st.st_mode) for fd, _, st, _ in opened] if disks.pool is not None else [(lock, os.fstat(lock).st_mode)]
-		for fd, part, _, _ in opened:
+		for fd, part, _, branch in opened:
 			try:
 				os.fchmod(fd, 0o700)
 			except OSError as e:
-				takes_no_change(part, e)
+				takes_no_change(part, branch, e)
 		# through the pool last: its answer is what the kernel keeps
 		try:
 			os.fchmod(lock, 0o700)
 		except OSError as e:
 			raise CommandError(f'{target} takes no change now ({e.strerror or e}). This run restored nothing; once it can be written again, run the restore again', EXIT_COMMAND_FAILED)
-		for fd, place in ((lock, target), *((fd, part) for fd, part, *_ in opened if not read_only_handles([fd]))):
+		for fd, place in ((lock, target), *((fd, part) for fd, part, *_ in opened)):
 			if os.fstat(fd).st_mode & others:
 				raise CommandError(f'Not restoring into {target}: other users can write to {place}, and its disk takes no other mode now. {restoring} let that disk be '
 					f'written and run chmod go-w on {shlex.quote(place)} (where that changes nothing, as on NTFS or exFAT, mount the disk with another umask, or fmask and dmask, '
@@ -22659,31 +22667,35 @@ def claim_parts(target:str, lock:int, disks:RestoreDisks, marked:bool, report:Re
 		if first:
 			# the whole job in place: what another user put in it between the first look and the claim
 			require_empty_root(target)
-		for _, part, _, branch in opened:
-			# a disk this restore did not begin on holds nothing of it
-			if branch in began:
+		for _, part, st, branch in opened:
+			# a disk this restore did not begin on holds nothing of it; one it began on holds what it put there, unless others can write in its part now, which no
+			# run of it leaves
+			if branch in began and not st.st_mode & others:
 				continue
 			try:
-				empty = holds_nothing(part)
+				# the marker of this restore alone is nothing of the operator's: the pool puts it where it puts a new file, on a disk that joined while it copied too
+				own = marked and names_restore(part) == names_restore(target)
+				empty = holds_nothing(part) or own and os.listdir(part) == [RESTORE_MARKER_NAME]
 			except OSError:
 				if marked:
 					raise
 				# a disk that fails its listing goes on, and stays one this restore did not begin on
 				continue
 			if not empty:
-				raise CommandError(f'{part}, what {target} is on a disk of its pool, holds something{", and that disk was not in the pool, or failed, when this restore began" if marked else ""}: '
-					f'not restoring over it. {restoring} move what it holds away there and run the restore again', EXIT_COMMAND_FAILED)
+				at_root = part == os.path.normpath(branch)
+				# this restore's marker stays: moved away, or off the pool with its disk, no run could pick the restore up
+				keep = f', but for {RESTORE_MARKER_NAME},' if own else ", or take the disk out of the pool's list," if at_root else ''
+				raise CommandError(f'{part}, what {target} is on a disk of its pool, holds something{"" if not marked else ", and other users can write to it" if branch in began else ", and that disk was not in the pool, or failed, when this restore began"}: '
+					f'not restoring over it. {restoring} move what it holds {"off that disk" if at_root else "away there"}{keep} and run the restore again', EXIT_COMMAND_FAILED)
 			began.append(branch)
-		if disks.pool is not None:
-			# off a pool the marker keeps the list it had: none is written where it had none
-			report.disks = began
-		report.read_only_parts = frozenset(part for fd, part, *_ in opened if read_only_handles([fd]))
+		report.disks = list(dict.fromkeys(began))
 	except BaseException as e:
 		for fd, mode in changed:
 			with contextlib.suppress(OSError):
 				os.fchmod(fd, stat.S_IMODE(mode))
 		if isinstance(e, OSError):
-			raise CommandError(f'{target} cannot be looked at on every disk of its pool ({e.strerror or e}). This run restored nothing; once it can be, run the restore again', EXIT_COMMAND_FAILED)
+			# the place that failed, where the error has one: a part that cannot be listed
+			raise CommandError(f'{target} cannot be looked at on every disk of its pool ({f"{e.filename}: " if e.filename else ""}{e.strerror or e}). This run restored nothing; once it can be, run the restore again', EXIT_COMMAND_FAILED)
 		raise
 	finally:
 		for fd, *_ in opened:
@@ -22965,7 +22977,8 @@ def sync_restore(disks, folder:str, report:RestoreReport, rel:str, after_hand_ov
 	after, whether it is back or not: what was restored meanwhile is not on the filesystem the handles are of. A handle whose sync failed, or that could not be opened, a disk that joined or left, a folder on another
 	filesystem, or disks that could not be listed, is a failure of rel that a run again may fix, as restore_look() says of a list
 	it cannot read, but only by copying everything again, which the marker then says (write_error()): a run again opens that disk,
-	and lists the pool, at its own claim. Its line is passed rerun=False: what a run again does is said by the summary's line that
+	and lists the pool, at its own claim, where a disk that joined and holds more than this restore's marker is refused once, what it holds there to be moved
+	away but for the marker (claim_parts()). Its line is passed rerun=False: what a run again does is said by the summary's line that
 	it copies everything again, not by the count of failures a run again retries; False then, once every handle was tried. That
 	holds for a sync before the hand-over, whose caller writes the marker. after_hand_over is the sync once the files
 	were synced and the folders handed over, so what it failed to write is their folders' owners, modes and times and the
@@ -23485,9 +23498,7 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None, par
 	the parts its action policies pick, at the same paths, so under one that acts on one disk the others would keep the restore's own mode 0700 and owner,
 	with no error (run in the test VM, 2026-12-21, mergerfs 2.42.0, category.action=epmfs); last, they make the pool look at the folder afresh (its answer
 	to a change is a new look, by its source). A disk that holds no part is passed over; one that takes no change gives the folder's one warning, the first
-	error of its calls, which names the part. No call is made below a part on a disk that was read-only at the claim (report.read_only_parts): the restore has
-	nothing there, and where the pool lists a read-only mount of a disk that is writable elsewhere, a link put in that part since would lead the call away, so
-	such a disk gives the warning of the restore's own folder alone. The folders go backwards, so every folder
+	error of its calls, which names the part. The folders go backwards, so every folder
 	comes after the folders inside it and the target last. Its marker goes just before the target's own metadata: a run
 	stopped among the folders before still leaves a restore to pick up, and removing it later would change the
 	target's times. check_stop, when given, is called before each folder (so before the marker goes), with whether it is
@@ -23521,9 +23532,6 @@ def hand_over_folders(folders:list, report:RestoreReport, check_stop = None, par
 		# only the top folder of a whole job holds the monitored root's record: any other folder is a monitored folder's own
 		try:
 			for part in parts:
-				# a link put below such a part, through a writable mount of its disk, would lead the call elsewhere
-				if below and part in report.read_only_parts:
-					continue
 				with contextlib.suppress(FileNotFoundError, NotADirectoryError):
 					errors.append(restore_folder_meta(source, os.path.normpath(os.path.join(part, below)), top=entry_rel == ''))
 			shown = restore_folder_meta(source, dest, top=entry_rel == '', warn=lambda why, entry_rel=entry_rel: report.warn(entry_rel, why))

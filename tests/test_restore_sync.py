@@ -1480,7 +1480,7 @@ def killed_at_its_sync(job, tmp_path, capsys, monkeypatch):
 		with pytest.raises(Killed):
 			restore(tmp_path, capsys, f'{job.monitor}/proj', out, '--version', '0')
 	# one value; and that this restore made the target
-	assert marker_of(target) == {'job': job.job_name, 'path': 'proj', 'version': rv.list_versions(job.job_vault)[0].name, 'unsynced': True, 'made': True}
+	assert marker_of(target) == {'job': job.job_name, 'path': 'proj', 'version': rv.list_versions(job.job_vault)[0].name, 'unsynced': True, 'made': True, 'disks': []}
 	return target
 
 
