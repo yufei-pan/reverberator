@@ -3080,6 +3080,7 @@ def test_a_part_of_another_users_is_not_restored_into(job, tmp_path, capsys, fak
 	monkeypatch.setattr(os, 'fstat', looking)
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert code == rv.EXIT_COMMAND_FAILED and err.startswith(f'{part}, what {target} is on a disk of its pool, belongs to uid 1234: not restoring into it.'), (code, out, err)
+	assert f'move what it holds away there and give the folder to uid {os.geteuid()} (chown), and run the restore again' in err, err
 	assert os.listdir(part) == [] and stat.S_IMODE(os.lstat(part).st_mode) == 0o755
 	assert os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
 
@@ -3656,7 +3657,7 @@ def test_a_part_root_is_refused_a_look_at_is_refused_and_a_users_is_left_to_the_
 	disks = SimpleNamespace(held=[(os.path.dirname(part), part)], pool=os.path.dirname(target))
 	try:
 		if user == 'root':
-			with pytest.raises(rv.CommandError, match='cannot be looked at: not restoring into it'):
+			with pytest.raises(rv.CommandError, match='cannot be looked at: not restoring into it.*let root look at it there and run the restore again'):
 				rv.claim_parts(target, lock, disks, False, SimpleNamespace(disks=None))
 			assert modes(target, part) == [0o755, 0o755]
 		else:
