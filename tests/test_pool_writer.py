@@ -787,7 +787,8 @@ def test_a_prunes_list_with_no_folder_makes_no_reader_wait(job, monkeypatch):
 def exdev_pool(options=MERGERFS_OPTIONS, size_mib=256):
 	"""
 	A folder under REVERB_SCRATCH to make a job in, its vault a mergerfs over two new f2fs images, with options, by default those the pool tests run
-	with: SimpleNamespace(root, vault, branches, mount(options, listed), unmount()). unmount() takes the pool off (fusermount3 -u -z) and
+	with: SimpleNamespace(root, vault, branches, disks (the two LoopImages, whose mount points are branches), mount(options, listed), unmount()).
+	unmount() takes the pool off (fusermount3 -u -z) and
 	mount(options) mounts the same branches at the vault again with options, so a test can mount the pool again with other options; with listed,
 	those of the branches alone. options None: no -o at all, only the branches given, so every setting is mergerfs's own default. Its teardown
 	takes a pool still mounted off lazily, as tests/test_restore_sync.py's a_real_pool() does, so a pool mergerfs aborted (ENOTCONN) comes off too.
@@ -808,7 +809,7 @@ def exdev_pool(options=MERGERFS_OPTIONS, size_mib=256):
 				mounted.clear()
 			mount(options)
 			try:
-				yield SimpleNamespace(root=root, vault=vault, branches=branches, mount=mount, unmount=unmount)
+				yield SimpleNamespace(root=root, vault=vault, branches=branches, disks=(first, second), mount=mount, unmount=unmount)
 			finally:
 				if mounted:
 					unmount()
@@ -3414,6 +3415,50 @@ def test_in_place_restore_on_a_real_pool_with_a_read_only_disk(how, tmp_path, ca
 		def fix():
 			make_read_only(pool, pool.branches[1], how, False)
 		refused_then_restored_whole(job, target, there, tmp_path, capsys, read_only_refusal(target, os.path.realpath(pool.vault), b), fix)
+
+
+@pytest.mark.privileged
+@needs_mergerfs
+@pytest.mark.parametrize('way', ['mounted', 'taken_out'])
+def test_a_restore_onto_a_real_pool_with_a_disk_not_mounted_is_refused_and_each_way_out_ends_it(way, tmp_path, capsys):
+	# FAILS: 0.56.2 exits 0, its files on disk a or in b's bare mount point, as pfrd draws (run for the spec in the test VM, 2026-12-21, on default policies).
+	# Round 0.56.3, spec D8: a pool of two f2fs disks, disk b unmounted and named by fstab (its bare mount point is on REVERB_SCRATCH's filesystem,
+	# which is not the root filesystem, where a pool's disk is told without fstab). A folder and a file restored to a destination on the pool are refused,
+	# nothing made on either disk; then b mounted again, or the command the text prints in parentheses run as printed, by sh, which takes b out of
+	# the list; and the same two restores exit 0, every file on a disk that is mounted. Not run in the container
+	from tests.test_restore import restore as run_restore, tree
+	from tests.test_restore_pool import branches_text
+	with exdev_pool() as pool:
+		job = create_job(str(tmp_path))
+		seed_monitor(job, {'proj/a.txt': 'a-v0', 'proj/sub/b.txt': 'b-v0'})
+		run_backup(job)
+		write_rule(job)
+		a, b = pool.branches
+		for disk in (a, b):
+			os.mkdir(os.path.join(disk, 'out'))
+		listed = rv.read_pool_branches(pool.vault)
+		out = os.path.join(os.path.realpath(pool.vault), 'out')
+		subprocess.run(['umount', b], check=True)
+		write_fstab(b)
+		restores = [(os.path.join(job.monitor, rel), os.path.join(out, os.path.basename(rel))) for rel in ('proj', 'proj/a.txt')]
+		for path, target in restores:
+			text = branches_text(target, os.path.realpath(pool.vault), listed[1:])
+			assert run_restore(tmp_path, capsys, path, out, '--version', '0') == (rv.EXIT_COMMAND_FAILED, '', text)
+			assert os.listdir(b) == [] and os.listdir(os.path.join(a, 'out')) == []
+		if way == 'mounted':
+			pool.disks[1].mount()
+		else:
+			[command] = re.findall(r'\((setfattr [^)]*)\)', text)
+			subprocess.run(['sh', '-c', command], check=True)
+			assert rv.read_pool_branches(pool.vault) == listed[:1]
+		for path, target in restores:
+			code, said, err = run_restore(tmp_path, capsys, path, out, '--version', '0')
+			assert (code, err) == (0, ''), (code, said, err)
+		found = {'a.txt': 'a-v0', 'proj/': None, 'proj/a.txt': 'a-v0', 'proj/sub/': None, 'proj/sub/b.txt': 'b-v0'}
+		assert tree(out) == found
+		held = [tree(os.path.join(disk, 'out')) for disk in (a, b)]
+		assert {**held[0], **held[1]} == found
+		assert way == 'mounted' or (held[0] == found and os.listdir(b) == [])
 
 
 # ---- round 0.56.2, spec section 9 (Q118 (a)): V-A4 to V-A8 of design check A as tests, on a real mergerfs pool over a folder of each of two

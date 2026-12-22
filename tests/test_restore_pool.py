@@ -4,11 +4,13 @@ prune whose temporaries a restore of a folder passed over, and its five tests: t
 '''
 import errno
 import os
+import re
+import shlex
 import shutil
 from collections import OrderedDict
 import pytest
 import reverberator as rv
-from tests.harness import create_job, seed_monitor, run_backup, event_entry, write_rule, recording_renames, write_fstab
+from tests.harness import create_job, event_entry, fstab_escape, recording_renames, run_backup, seed_monitor, write_fstab, write_rule, write_tree
 from tests.test_restore import tree
 
 pytestmark = pytest.mark.unit
@@ -177,6 +179,11 @@ def refusal(target, pool, reason):
 		f'words it: {reason}. Nothing was moved; once that is put right, run the restore again\n')
 
 
+def unreadable_fstab_line():
+	'''The one line a restore says, going on, where fstab (a folder here, EISDIR) cannot be read.'''
+	return (f'Warning: {rv.FSTAB_PATH} cannot be read ({os.strerror(errno.EISDIR)}), so whether a disk it names is missing cannot be told\n')
+
+
 def action_policies_refusal(target, pool, actions, erofs=False):
 	'''The refusal where the pool's action policies are actions (erofs: the one that is no all or epall refuses a change, where another acts on one disk).'''
 	way_out = (f"setfattr -n user.mergerfs.category.action -v epall {pool}/.mergerfs, and category.action=epall in the pool's mount options, "
@@ -291,7 +298,8 @@ def test_in_place_onto_a_pool_below_an_fstab_mount_point_that_is_not_mounted_is_
 	# changed, and passes in behaviour, the reason and nothing moved; the refusal asks fstab_disk_problem() of the target's resolved path, so a
 	# point ABOVE it counts, where break_pool()'s case names the folder's own place). fstab names pool/proj, a disk not mounted, and the target
 	# is pool/proj/sub: a pool's disks hold parts of the folder under their own proj, which a bare mount point's folder would hide once the disk
-	# is mounted. Refused with the wait's first rule's text in the frame, no rename through the pool, every part where it was; then fstab with
+	# is mounted. Refused with the wait's first rule's text in the frame (from round 0.56.3 with the text of the restore's first question, which asks it
+	# of every form), no rename through the pool, every part where it was; then fstab with
 	# no such point, the same restore exits 0 with one folder moved aside holding all
 	a, b, target = in_place_on_the_pool(job, fake_pool, folder='proj/sub')
 	pool = os.path.realpath(job.monitor)
@@ -300,7 +308,7 @@ def test_in_place_onto_a_pool_below_an_fstab_mount_point_that_is_not_mounted_is_
 	with monkeypatch.context() as patched:
 		_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
 		code, out, err = in_place(job, tmp_path, capsys, 'proj/sub')
-	assert err == refusal(target, pool, f'{place} is not mounted ({rv.FSTAB_PATH} names it)')
+	assert err == hidden_text(target, place)
 	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
 	assert through == []
 	untouched_parts(a, b, target, 'proj/sub')
@@ -339,28 +347,29 @@ def test_in_place_onto_a_pool_of_a_folder_wholly_on_one_disk_under_a_one_disk_ac
 	assert tree(aside) == THERE and tree(target) == {'a.txt': 'a-v0', 'b.txt': 'b-v0'}
 
 
-def break_pool(how, fake_pool, broken, pool, b):
+def break_pool(how, fake_pool, broken, target, pool, b):
 	'''
 	The pool made one the job vault's wait holds for (disk b of the pool at pool, the one holding part of the folder, or the pool's own reads;
-	broken, a MonkeyPatch the test undoes before the pool is put right): the wait's reason for it, and what puts the pool right again.
+	broken, a MonkeyPatch the test undoes before the pool is put right): the lines a restore --in-place of target prints for it, the wait's reason in
+	its frame but where the restore's first question refuses it (round 0.56.3), and what puts the pool right again.
 	'''
 	if how == 'disk not mounted':
 		fake_pool.drop(b)
-		return f'disk {b} of pool {pool} is not mounted', lambda: fake_pool.mount(b)
+		return branches_text(target, pool, [b]), lambda: fake_pool.mount(b)
 	if how in ('f2fs disk failed', 'disk cannot be read'):
 		# an f2fs disk that stopped on an error stays mounted and answers statx, with its checkpoint's error flag set; an xfs one fails statx
 		fake_pool.fail_disk(b)
 		reason = (f'disk {b} of pool {pool} has failed: its f2fs checkpoint reports an error' if how == 'f2fs disk failed'
 			else f'disk {b} of pool {pool} cannot be read: Input/output error')
-		return reason, lambda: fake_pool.recover(b)
+		return refusal(target, pool, reason), lambda: fake_pool.recover(b)
 	if how == 'branch list cannot be read':
 		fake_pool.unreadable(pool)
-		return f'the disks of pool {pool} cannot be listed: Operation not supported', lambda: fake_pool.unreadable_pools.pop(pool)
+		return refusal(target, pool, f'the disks of pool {pool} cannot be listed: Operation not supported'), lambda: fake_pool.unreadable_pools.pop(pool)
 	if how == 'modes cannot be read':
 		def failing(mount_point):
 			raise OSError(errno.EIO, os.strerror(errno.EIO), mount_point)
 		broken.setattr(rv, 'read_only_branches', failing)
-		return f'the modes of the disks of pool {pool} cannot be read: Input/output error', lambda: None
+		return refusal(target, pool, f'the modes of the disks of pool {pool} cannot be read: Input/output error'), lambda: None
 	if how == 'branch cannot be looked at':
 		kind_at = rv.kind_at
 		def looking(path, *args, **kwargs):
@@ -368,25 +377,25 @@ def break_pool(how, fake_pool, broken, pool, b):
 				raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), path)
 			return kind_at(path, *args, **kwargs)
 		broken.setattr(rv, 'kind_at', looking)
-		return f'disk {b} of pool {pool} cannot be read: Permission denied', lambda: None
+		return refusal(target, pool, f'disk {b} of pool {pool} cannot be read: Permission denied'), lambda: None
 	if how == "fstab names the folder's place":
 		# a disk fstab names at the folder's own place in the pool's view (not under a disk of the pool), not mounted: the wait's first rule
-		# (vault_disk_problem()), which pool_state() asks only of a point under a disk of the pool
+		# (vault_disk_problem()), which pool_state() asks only of a point under a disk of the pool; from round 0.56.3 the restore's first question
 		place = os.path.join(pool, 'proj')
 		write_fstab(place)
-		return f'{place} is not mounted ({rv.FSTAB_PATH} names it)', lambda: os.remove(rv.FSTAB_PATH)
+		return hidden_text(target, place), lambda: os.remove(rv.FSTAB_PATH)
 	if how == 'fstab cannot be read':
 		os.makedirs(rv.FSTAB_PATH)
-		return f'{rv.FSTAB_PATH} cannot be read: {os.strerror(errno.EISDIR)}', lambda: os.rmdir(rv.FSTAB_PATH)
+		return unreadable_fstab_line() + refusal(target, pool, f'{rv.FSTAB_PATH} cannot be read: {os.strerror(errno.EISDIR)}'), lambda: os.rmdir(rv.FSTAB_PATH)
 	if how == 'category.action cannot be read':
 		fake_pool.set_option(pool, 'category.action', errno.EIO)
-		return (f'the action policies of pool {pool} cannot be read: Input/output error',
+		return (refusal(target, pool, f'the action policies of pool {pool} cannot be read: Input/output error'),
 			lambda: fake_pool.set_option(pool, 'category.action', 'epall'))
 	if how == 'category.action not answered':
 		# a mergerfs too old for it answers ENODATA
 		fake_pool.set_option(pool, 'category.action', errno.ENODATA)
-		return (f"pool {pool} does not answer category.action (a mergerfs too old for it), so whether a change takes every disk's part is not known: "
-			'waiting', lambda: fake_pool.set_option(pool, 'category.action', 'epall'))
+		return (refusal(target, pool, f"pool {pool} does not answer category.action (a mergerfs too old for it), so whether a change takes every disk's part is not known: "
+			'waiting'), lambda: fake_pool.set_option(pool, 'category.action', 'epall'))
 	raise ValueError(how)
 
 
@@ -401,15 +410,16 @@ def test_in_place_onto_a_pool_the_job_vault_wait_holds_for_is_refused_before_the
 	# meanwhile" line follows after a move of the other disk's part, and (for a disk not mounted or failed, reasoned, not run) the hidden part
 	# merges with the restored folder when the disk is back. The wait holds in each state, so the restore refuses with the wait's reason in the
 	# frame, before the move: no rename through the pool, every part where it was; then the pool put right, the same restore exits 0, one aside
-	# holding all
+	# holding all. From round 0.56.3 [disk not mounted] and [fstab names the folder's place] are refused by the restore's first question, with its texts,
+	# and [fstab cannot be read] says that question's line before the refusal
 	a, b, target = in_place_on_the_pool(job, fake_pool, 'f2fs' if how == 'f2fs disk failed' else 'xfs')
 	pool = os.path.realpath(job.monitor)
 	with monkeypatch.context() as broken:
-		reason, fix = break_pool(how, fake_pool, broken, pool, b)
+		expected, fix = break_pool(how, fake_pool, broken, target, pool, b)
 		with monkeypatch.context() as patched:
 			_, through = recording_renames(patched, job.monitor, [a, b], through='one disk')
 			code, out, err = in_place(job, tmp_path, capsys)
-	assert err == refusal(target, pool, reason)
+	assert err == expected
 	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
 	assert through == []
 	untouched_parts(a, b, target)
@@ -551,3 +561,641 @@ def test_in_place_of_a_file_on_a_pool_that_would_split_a_folder_asks_the_pool_no
 	assert (list(fake_pool.option_reads), fake_pool.mode_reads) == before
 	[aside] = moved_aside(file)
 	assert out.splitlines()[0] == f'Moved {file} aside to {aside}'
+
+
+# ---- round 0.56.3, spec D8: a restore asks first whether its files would land under a mount point whose disk is not mounted, on a pool or off
+# (refuse_hidden_restore()): before a version is picked, after, and under the restore lock. With a listed disk of the pool not mounted 0.56.2 said it
+# was done, its files in the bare mount point, hidden once the disk was back (run in the test VM, 2026-12-21, on default policies). Each refusal
+# here changes nothing, and its way out is walked with the same restore to its end. The stand-in pool has no union: ShownPool makes its view what
+# its listed disks hold between them, and what a restore writes lands in the view alone, so which disk a real pool picks is the VM's
+# (tests/test_pool_writer.py)
+
+V0_TREE = {'proj/a.txt': 'a-v0', 'proj/sub/b.txt': 'b-v0', 'keep.txt': 'k-v0'}
+V0_LINK, LINK_NOW = '/nowhere-v0', '/nowhere-now'
+PROJ_V0 = {'a.txt': 'a-v0', 'sub/': None, 'sub/b.txt': 'b-v0', 'link': ('->', V0_LINK)}
+IN_PLACE = ('--in-place', '--version', '0')
+
+
+def hidden_text(target, point):
+	'''The line a restore to target is refused with where nothing is mounted at point, which fstab names.'''
+	return (f'Not restoring to {target}: {point} is not mounted ({rv.FSTAB_PATH} names it), so what is restored would be hidden once it is. This run '
+		f'changed nothing: mount it (or take its line out of {rv.FSTAB_PATH}, if that disk is gone for good) and run the restore again, or restore '
+		'into a folder elsewhere\n')
+
+
+def branches_text(target, pool, branches):
+	'''The line a restore to target is refused with where the mergerfs pool mounted at pool lists branches (as listed), none on a mounted disk.'''
+	command = f"setfattr -n user.mergerfs.branches -v {shlex.quote('-' + ':'.join(branches))} {shlex.quote(pool + '/.mergerfs')}"
+	if len(branches) > 1:
+		return (f'Not restoring to {target}: mergerfs pool {pool} lists {", ".join(branches)}, where no disk is mounted (plain folders of the filesystem '
+			'above them), so what is restored could land there, hidden once the disks are mounted. This run changed nothing: mount the disks; or take '
+			f"them out of the pool's list until the pool is mounted again ({command}) and run the restore again, but what the disks still hold of "
+			f'{target} shows again once they are back, beside what is restored or in place of it; or restore into a folder off the pool\n')
+	return (f'Not restoring to {target}: mergerfs pool {pool} lists {branches[0]}, where no disk is mounted (a plain folder of the filesystem above it), '
+		'so what is restored could land there, hidden once the disk is mounted. This run changed nothing: mount the disk; or take it out of the '
+		f"pool's list until the pool is mounted again ({command}) and run the restore again, but what the disk still holds of {target} shows again "
+		'once it is back, beside what is restored or in place of it; or restore into a folder off the pool\n')
+
+
+def emptied(folder):
+	for entry in os.scandir(folder):
+		shutil.rmtree(entry.path) if entry.is_dir(follow_symlinks=False) else os.unlink(entry.path)
+
+
+def stamps(*tops):
+	'''Every entry at and under tops by its path, with its inode, mode, size and mtime: equal before and after a restore that changed nothing.'''
+	found = {}
+	for top in tops:
+		for path in [top] + [os.path.join(at, name) for at, folders, names in os.walk(top) for name in folders + names]:
+			st = os.lstat(path)
+			found[path] = (st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns)
+	return found
+
+
+class ShownPool:
+	'''
+	A stand-in pool at a folder (by default the monitored one) over branches (FakePool.add()'s, a, b, ... their real paths in disks), whose view is
+	rebuilt by show(): what the listed branches hold between them, the first listed that holds an entry showing it, as FakePool has no union.
+	'''
+	def __init__(self, fake_pool, at, branches, **kwargs):
+		self.fake, self.pool = fake_pool, os.path.realpath(at)
+		self.disks = fake_pool.add(at, branches, **kwargs)
+
+	def hold(self, disk, tree, link=None):
+		'''disk holds the entries of tree ({rel: text}, None a folder), and with link a symlink of that text at proj/link; the view shows them.'''
+		write_tree(disk, tree)
+		if link is not None:
+			os.symlink(link, os.path.join(disk, 'proj', 'link'))
+		self.show()
+
+	def show(self):
+		emptied(self.pool)
+		for branch in map(os.path.realpath, self.fake.pools[self.pool]):
+			for at, folders, names in os.walk(branch):
+				for name in folders + names:
+					held = os.path.join(at, name)
+					shown = os.path.join(self.pool, os.path.relpath(held, branch))
+					if os.path.lexists(shown):
+						continue
+					if os.path.isdir(held) and not os.path.islink(held):
+						os.mkdir(shown)
+						shutil.copystat(held, shown)
+					else:
+						shutil.copy2(held, shown, follow_symlinks=False)
+
+	def unmount(self, disk, left=()):
+		'''The disk of the branch disk goes, what it held with it: its bare mount point stays, holding the folders left alone.'''
+		os.rename(disk, disk + '.held')
+		for rel in ('', *left):
+			os.mkdir(os.path.join(disk, rel))
+		self.fake.drop(disk)
+		self.show()
+
+	def mount(self, disk):
+		'''The disk unmount() took is back over its mount point, holding what it held.'''
+		shutil.rmtree(disk)
+		os.rename(disk + '.held', disk)
+		self.fake.mount(disk)
+		self.show()
+
+	def run_command_of(self, refusal):
+		'''
+		The setfattr a refusal prints in parentheses, run as a shell reads it: mergerfs takes the branches named out of the list, each by the name
+		the pool lists it under (a name that is not in the list fails here), and shows them no more.
+		'''
+		[command] = re.findall(r'\((setfattr [^)]*)\)', refusal)
+		program, *options, control = shlex.split(command)
+		assert (program, options[:-1], control) == ('setfattr', ['-n', 'user.mergerfs.branches', '-v'], os.path.join(self.pool, rv.MERGERFS_CONTROL_FILE))
+		assert options[-1].startswith('-/'), options
+		for name in options[-1][1:].split(':'):
+			self.fake.pools[self.pool].remove(name)
+		self.show()
+
+
+def v0_of(job, tree=V0_TREE):
+	'''V0 holding tree and the link proj/link, the job's rule written.'''
+	seed_monitor(job, tree)
+	os.symlink(V0_LINK, os.path.join(job.monitor, 'proj', 'link'))
+	run_backup(job)
+	write_rule(job)
+
+
+def two_disks(job, fake_pool, **kwargs):
+	'''
+	V0 (v0_of()), then the monitored folder a pool of disks a and b holding what changed since: proj, out and proj/a.txt on both but the file on a
+	alone, proj/sub on b alone. (The ShownPool, a, b.)
+	'''
+	v0_of(job)
+	pool = ShownPool(fake_pool, job.monitor, ['a', 'b'], **kwargs)
+	a, b = pool.disks
+	pool.hold(a, {'proj/a.txt': 'a-now', 'out/': None}, link=LINK_NOW)
+	pool.hold(b, {'proj/sub/b.txt': 'b-now', 'out/': None})
+	return pool, a, b
+
+
+def restoring(job, tmp_path, capsys, *argv, patch=None):
+	'''One run of restore *argv; with patch, (monkeypatch, the pool's folder, its disks), renames through the pool take every disk's part (epall).'''
+	if patch is None:
+		return command(tmp_path, capsys, 'restore', *argv)
+	monkeypatch, pool, disks = patch
+	with monkeypatch.context() as patched:
+		recording_renames(patched, pool, disks, through='disks')
+		return command(tmp_path, capsys, 'restore', *argv)
+
+
+def refused(job, tmp_path, capsys, text, unchanged, *argv, patch=None):
+	'''restore *argv is refused with text alone, exit 1, and nothing under unchanged, or in the vault, was touched.'''
+	before = stamps(*unchanged, job.vault)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
+	assert (code, out, err) == (rv.EXIT_COMMAND_FAILED, '', text)
+	assert stamps(*unchanged, job.vault) == before
+
+
+def unfinished_at(job, folder):
+	'''The folder an unfinished restore of proj from V0 made at folder: its marker and one of its files.'''
+	os.makedirs(folder, 0o700)
+	os.chmod(folder, 0o700)
+	write_tree(folder, {'a.txt': 'a-v0'})
+	[v0] = rv.list_versions(job.job_vault)
+	rv.write_restore_marker(folder, job.job_name, 'proj', v0, made=True, new=True)
+
+
+# each form of a restore onto the pool: the path restored and where it goes, below the pool, and the arguments after it (None: in place)
+FORMS = {
+	'a_destination': ('proj', 'out/proj', None),
+	'a_file': ('proj/a.txt', 'proj/a.txt', IN_PLACE),
+	'a_file_whose_name_is_gone': ('proj/a.txt', 'proj/a.txt', IN_PLACE),
+	'a_folder': ('proj', 'proj', IN_PLACE),
+	'a_link': ('proj/link', 'proj/link', IN_PLACE),
+	'the_whole_job': ('', '', (*IN_PLACE, '--yes')),
+	'accept': ('proj', 'out/proj', None),
+	'picked_up': ('proj', 'out/proj', None),
+	'a_file_whose_folder_was_on_that_disk': ('proj/sub/b.txt', 'proj/sub/b.txt', IN_PLACE),
+}
+
+
+def form_on(job, pool, disks, form):
+	'''The pool's disks made what the form of FORMS meets: (the arguments of its restore, its target).'''
+	rel, place, options = FORMS[form]
+	if form == 'a_file_whose_name_is_gone':
+		os.unlink(os.path.join(disks[0], rel))
+	elif form == 'the_whole_job':
+		for disk in disks:
+			emptied(disk)
+	elif form in ('accept', 'picked_up'):
+		unfinished_at(job, os.path.join(disks[0], place))
+	pool.show()
+	path = os.path.join(job.monitor, rel) if rel else job.monitor
+	argv = (path, *options) if options is not None else (path, os.path.join(job.monitor, 'out'), '--version', '0', *(['--accept'] if form == 'accept' else []))
+	return argv, os.path.join(pool.pool, place) if place else pool.pool
+
+
+def assert_restored(form, target):
+	'''What the form of FORMS put at target, whole.'''
+	if form == 'the_whole_job':
+		assert tree(target) == {'proj/': None, 'keep.txt': 'k-v0', **{f'proj/{rel}': text for rel, text in PROJ_V0.items()}}
+	elif form == 'accept':
+		# what the unfinished restore had copied, kept as it is, its marker gone
+		assert tree(target) == {'a.txt': 'a-v0'}
+	elif form == 'a_link':
+		assert os.readlink(target) == V0_LINK
+	elif form in ('a_destination', 'a_folder', 'picked_up'):
+		assert tree(target) == PROJ_V0
+	else:
+		with open(target, encoding='utf-8') as f:
+			assert f.read() == V0_TREE[FORMS[form][0]]
+
+
+@pytest.mark.parametrize('way', ['mounted_again', 'taken_out'])
+@pytest.mark.parametrize('form', FORMS)
+def test_a_restore_onto_a_pool_with_a_listed_disk_not_mounted_is_refused_and_each_way_out_ends_it(form, way, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: 0.56.2 exits 0, its files able to land in b's bare mount point: [a_destination, a_file, a_file_whose_name_is_gone, the_whole_job, accept,
+	# picked_up]; [a_folder, a_link] are refused by the move's own look, with its older text; [a_file_whose_folder_was_on_that_disk] exits 2,
+	# telling to restore a folder that is on the disk that is out. Disk b of the pool not mounted, no fstab: each form refused with the
+	# branches' text, nothing changed; b mounted again, or taken out of the list by the command as printed: the same restore exits 0, but for the file whose only
+	# folder was on b, which with b taken out is told to restore that folder first, as before. The whole job meets a create policy that keeps paths, which
+	# passes over nothing at the pool's own root: the bare mount point is itself the folder its files go in
+	pool, a, b = two_disks(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), form)
+	if form == 'the_whole_job':
+		fake_pool.set_option(job.monitor, 'category.create', 'epmfs')
+	patch = (monkeypatch, job.monitor, [a, b])
+	pool.unmount(b)
+	text = branches_text(target, pool.pool, [b])
+	refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv, patch=patch)
+	if way == 'mounted_again':
+		pool.mount(b)
+	else:
+		pool.run_command_of(text)
+		assert fake_pool.pools[pool.pool] == [a]
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
+	if form == 'a_file_whose_folder_was_on_that_disk' and way == 'taken_out':
+		assert (code, out, err) == (rv.EXIT_USAGE, '', f'Not restoring in place: {os.path.dirname(target)} is not a folder now; restore the folder it was in place first, or '
+			'restore into a folder\n')
+		return
+	assert code == 0, (code, out, err)
+	# the whole job says on stderr where it writes, as before
+	assert err == '' if form != 'the_whole_job' else err.startswith(f'Restoring the whole job into {target}, on the filesystem mounted at {pool.pool} ')
+	assert_restored(form, target)
+
+
+@pytest.mark.parametrize('way', ['mounted', 'its_line_taken_out'])
+@pytest.mark.parametrize('case', ['a_plain_disk', 'the_pool_itself_in_place', 'the_pool_itself_the_whole_job', 'a_point_in_the_pools_view', 'a_point_below_a_branch'])
+def test_a_restore_whose_disk_or_pool_in_fstab_is_not_mounted_is_refused_until_it_is(case, way, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: 0.56.2 exits 0 in each, its files under the bare mount point. fstab names a point at or above the target, nothing mounted there: a plain
+	# disk (its line noauto: one plugged in by hand), the pool itself, a disk mounted inside the pool's view, or one below a disk of the pool at the
+	# target's place on it. Refused with the point's text, nothing changed; mounted, or its line taken out of fstab as for a disk gone for good,
+	# the same restore exits 0
+	if case == 'a_plain_disk':
+		v0_of(job)
+		point = os.path.join(os.path.realpath(tmp_path), 'mnt', 'usb')
+		os.makedirs(point)
+		seen, patch = (point,), None
+		argv, target = (os.path.join(job.monitor, 'proj'), point, '--version', '0'), os.path.join(point, 'proj')
+	else:
+		pool, a, b = two_disks(job, fake_pool)
+		form = {'the_pool_itself_in_place': 'a_folder', 'the_pool_itself_the_whole_job': 'the_whole_job'}.get(case, 'a_file')
+		argv, target = form_on(job, pool, (a, b), form)
+		point = {'a_point_in_the_pools_view': os.path.join(pool.pool, 'proj'), 'a_point_below_a_branch': os.path.join(b, 'proj')}.get(case, pool.pool)
+		seen, patch = (pool.pool, a, b), (monkeypatch, job.monitor, [a, b])
+		if point == pool.pool:
+			# its bare mount point holds nothing
+			fake_pool.drop(pool.pool)
+			emptied(pool.pool)
+	if case == 'a_plain_disk':
+		with open(rv.FSTAB_PATH, 'w', encoding='utf-8') as f:
+			f.write(f'/dev/fake {fstab_escape(point)} xfs noauto 0 0\n')
+	else:
+		write_fstab(point)
+	refused(job, tmp_path, capsys, hidden_text(target, point), seen, *argv, patch=patch)
+	if way == 'its_line_taken_out':
+		write_fstab()
+	elif case.startswith('the_pool_itself'):
+		fake_pool.mount(pool.pool)
+		pool.show()
+	else:
+		fake_pool.add_mount(point)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
+	assert code == 0, (code, out, err)
+	assert_restored('a_destination' if case == 'a_plain_disk' else form, target)
+
+
+@pytest.mark.parametrize('where', ['off_a_pool', 'a_pool'])
+def test_a_disk_mounted_by_hand_below_an_unmounted_point_takes_the_restore(where, job, tmp_path, capsys, fake_pool):
+	# pin: goes on, as on 0.56.2. fstab names a point above everything, nothing mounted there, and a disk, or a pool and its two disks, are mounted by
+	# hand below it: they hold what is written themselves, so nothing is hidden, where a job waits (docs/limitations.md, "A disk mounted by hand under
+	# an unmounted fstab mount point waits")
+	point = os.path.realpath(tmp_path)
+	if where == 'off_a_pool':
+		v0_of(job)
+		dest = fake_pool.add_mount(os.path.join(point, 'mnt', 'usb'))
+	else:
+		pool, a, b = two_disks(job, fake_pool)
+		dest = os.path.join(pool.pool, 'out')
+	write_fstab(point)
+	assert rv.unmounted_fstab_point(dest, rv.read_mount_table(), rv.fstab_mount_points(rv.read_mount_table())) == point
+	code, out, err = restoring(job, tmp_path, capsys, os.path.join(job.monitor, 'proj'), dest, '--version', '0')
+	assert (code, err) == (0, ''), (code, out, err)
+	assert tree(os.path.join(dest, 'proj')) == PROJ_V0
+
+
+def test_two_disks_out_are_named_in_one_command(job, tmp_path, capsys, fake_pool):
+	# FAILS: 0.56.2 exits 0. Two of the pool's three disks not mounted, one with a space in its path: both named, and one command, its value quoted as a
+	# shell needs it, takes both out; then the same restore exits 0. A folder off the pool takes the restore meanwhile, the third way out
+	v0_of(job)
+	pool = ShownPool(fake_pool, job.monitor, ['a', 'b', 'c c'])
+	a, b, c = pool.disks
+	pool.hold(a, {'proj/a.txt': 'a-now', 'out/': None})
+	pool.unmount(b)
+	pool.unmount(c)
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	text = branches_text(os.path.join(pool.pool, 'out', 'proj'), pool.pool, [b, c])
+	assert f"-v '-{b}:{c}' " in text
+	refused(job, tmp_path, capsys, text, (pool.pool, a, b, c), *argv)
+	elsewhere = tmp_path / 'elsewhere'
+	elsewhere.mkdir()
+	assert restoring(job, tmp_path, capsys, argv[0], str(elsewhere), '--version', '0')[::2] == (0, '')
+	pool.run_command_of(text)
+	assert fake_pool.pools[pool.pool] == [a]
+	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
+	assert tree(os.path.join(pool.pool, 'out', 'proj')) == PROJ_V0
+
+
+@pytest.mark.parametrize('form', ['a_destination', 'a_folder_in_place'])
+def test_a_pool_that_lists_a_root_folder_on_purpose_is_refused_until_it_is_taken_out(form, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: [a_destination] 0.56.2 exits 0; [a_folder_in_place] it refuses with the move's older text. A pool of a disk and a folder of the root filesystem
+	# listed on purpose: nothing tells that folder from a bare mount point, so it is refused, wider than the harm, and its way out holds: taken out by the
+	# command printed, the same restore exits 0, the folder's own part untouched; then it is listed again
+	v0_of(job)
+	disk = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd1'))
+	pool = ShownPool(fake_pool, job.monitor, [disk, str(tmp_path / 'srv' / 'media')], fstype=None)
+	a, b = pool.disks
+	pool.hold(a, {'proj/a.txt': 'a-now', 'out/': None}, link=LINK_NOW)
+	pool.hold(b, {'proj/sub/b.txt': 'b-now', 'out/': None})
+	argv, target = form_on(job, pool, (a, b), 'a_destination' if form == 'a_destination' else 'a_folder')
+	patch = (monkeypatch, job.monitor, [a, b])
+	text = branches_text(target, pool.pool, [b])
+	refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv, patch=patch)
+	pool.run_command_of(text)
+	held = stamps(b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a]))
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored('a_destination', target)
+	fake_pool.come_back(job.monitor, b)
+	assert fake_pool.pools[pool.pool] == [a, b] and stamps(b) == held
+
+
+@pytest.mark.parametrize('order', ['listed_first', 'listed_last'])
+def test_the_disk_taken_out_for_a_restore_comes_back_with_its_old_copy(order, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: 0.56.2 exits 0 at the first restore. What the text's "but" says of the way out: disk b, holding an older copy of the file, not mounted; refused,
+	# taken out, the file restored; then b mounted and listed again, first or last: its old copy is still at its place, beside what was restored (which
+	# of the two a real pool then shows is the VM's to run)
+	v0_of(job)
+	pool = ShownPool(fake_pool, job.monitor, ['a', 'b'])
+	a, b = pool.disks
+	pool.hold(a, {'proj/': None})
+	pool.hold(b, {'proj/a.txt': 'a-old'})
+	pool.unmount(b)
+	argv, target = (os.path.join(job.monitor, 'proj', 'a.txt'), *IN_PLACE), os.path.join(pool.pool, 'proj', 'a.txt')
+	text = branches_text(target, pool.pool, [b])
+	refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv)
+	pool.run_command_of(text)
+	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
+	# what the pool wrote is on the one disk it lists
+	shutil.copy2(target, os.path.join(a, 'proj', 'a.txt'))
+	pool.mount(b)
+	fake_pool.pools[pool.pool].insert(0 if order == 'listed_first' else 1, b)
+	pool.show()
+	for place, text in ((os.path.join(a, 'proj', 'a.txt'), 'a-v0'), (os.path.join(b, 'proj', 'a.txt'), 'a-old')):
+		with open(place, encoding='utf-8') as f:
+			assert f.read() == text
+
+
+@pytest.mark.parametrize('case', ['epmfs_without_the_folder', 'ep_policies_without_the_folder', 'a_point_below_without_the_folder', 'epmfs_with_it', 'pfrd_without_it',
+	'a_list_of_both', 'an_unknown_name', 'not_answered', 'the_policy_unreadable'])
+def test_a_bare_branch_is_judged_by_whether_the_pool_could_write_there(case, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# [epmfs_without_the_folder, ep_policies_without_the_folder, a_point_below_without_the_folder] pin of behaviour: goes on, as on 0.56.2 (which fails only
+	# at the last line but one, that the policy was read): under create policies that keep paths mergerfs makes nothing on a disk that lacks the folder the
+	# target goes in, so nothing can land on b's bare mount point (or on that of a disk fstab names below b)
+	# FAILS: [the others] 0.56.2 exits 0: the folder is on the bare mount point (as an earlier write left it), or a policy is one that may make it there
+	# (pfrd, alone or in a list, a name not known), or the pool does not say (ENODATA, EIO): b mounted again, the same restore exits 0. The policy is
+	# read only once such a branch is found: not on the sound pool
+	policy, goes_on = {'epmfs_without_the_folder': ('epmfs', True), 'ep_policies_without_the_folder': ('epall, epmfs', True),
+		'a_point_below_without_the_folder': ('epmfs', True), 'epmfs_with_it': ('epmfs', False), 'pfrd_without_it': ('pfrd', False),
+		'a_list_of_both': ('epmfs,pfrd', False), 'an_unknown_name': ('epnew', False), 'not_answered': (errno.ENODATA, False),
+		'the_policy_unreadable': (errno.EIO, False)}[case]
+	v0_of(job)
+	pool = ShownPool(fake_pool, job.monitor, ['a', 'b'])
+	a, b = pool.disks
+	fake_pool.set_option(job.monitor, 'category.create', policy)
+	pool.hold(a, {'proj/sub/b.txt': 'b-now'})
+	argv, target = (os.path.join(job.monitor, 'proj', 'sub', 'b.txt'), *IN_PLACE), os.path.join(pool.pool, 'proj', 'sub', 'b.txt')
+	patch = (monkeypatch, job.monitor, [a, b])
+	assert restoring(job, tmp_path, capsys, *argv, patch=patch)[::2] == (0, '')
+	assert (pool.pool, 'category.create') not in fake_pool.option_reads
+	if case == 'a_point_below_without_the_folder':
+		os.mkdir(os.path.join(b, 'proj'))
+		write_fstab(os.path.join(b, 'proj'))
+	else:
+		pool.unmount(b, left=('proj', 'proj/sub') if case == 'epmfs_with_it' else ())
+	if not goes_on:
+		refused(job, tmp_path, capsys, branches_text(target, pool.pool, [b]), (pool.pool, a, b), *argv, patch=patch)
+		assert (pool.pool, 'category.create') in fake_pool.option_reads
+		pool.mount(b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert (pool.pool, 'category.create') in fake_pool.option_reads
+	assert_restored('a_file_whose_folder_was_on_that_disk', target)
+
+
+def test_a_glob_pool_mounted_again_is_refused_again_by_the_same_command(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: 0.56.2 exits 0. A pool over a glob (/mnt/disk*), disk b dead: refused, taken out by the command, restored; the pool mounted again lists b's bare
+	# folder again, so the next restore is refused with the same text, and the same command ends it again
+	pool, a, b = two_disks(job, fake_pool)
+	pool.unmount(b)
+	patch = (monkeypatch, job.monitor, [a, b])
+	argv, target = (os.path.join(job.monitor, 'proj', 'a.txt'), *IN_PLACE), os.path.join(pool.pool, 'proj', 'a.txt')
+	text = branches_text(target, pool.pool, [b])
+	for _ in range(2):
+		refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv, patch=patch)
+		pool.run_command_of(text)
+		code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
+		assert (code, err) == (0, ''), (code, out, err)
+		assert_restored('a_file', target)
+		fake_pool.mount(pool.pool)
+		fake_pool.come_back(job.monitor, b)
+
+
+@pytest.mark.parametrize('form', ['a_destination', 'a_file'])
+@pytest.mark.parametrize('state', ['folder_branches', 'folder_branches_one_disk_out', 'marked', 'mixed', 'one_disk_two_folders', 'a_bind_of_a_root_folder',
+	'a_read_only_disk', 'a_failed_disk', 'a_disk_out_of_the_list'])
+def test_a_restore_goes_on_where_nothing_can_land_under_a_mount_point(state, form, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# pin: exits 0 with no line, as on 0.56.2, fstab naming every disk. A pool over folders of mounted disks, marked or not (an unmarked one waits as a job's: it
+	# may be a mount point a disk left, but nothing tells); one of those disks out, its folder gone with it, so nothing can land there; a disk and a
+	# folder of another; two folders of one disk; a bind mount of a root-filesystem folder, made on purpose; a disk read-only, or failed and still
+	# mounted; a disk taken out of the list and unmounted
+	v0_of(job)
+	d1 = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd1'), 'f2fs')
+	d2 = fake_pool.add_mount(str(tmp_path / 'mnt' / 'd2'), 'f2fs', fake_pool.ROOT_DEVICE if state == 'a_bind_of_a_root_folder' else None)
+	listed = {'mixed': [d1, f'{d2}/media'], 'one_disk_two_folders': [f'{d1}/x', f'{d1}/y']}.get(state,
+		[f'{d1}/media', f'{d2}/media'] if state.startswith('folder_branches') or state == 'marked' else [d1, d2])
+	pool = ShownPool(fake_pool, job.monitor, listed, fstype=None)
+	a, b = pool.disks
+	write_fstab(d1, d2)
+	if state == 'marked':
+		fake_pool.mark(a, 'file')
+		fake_pool.mark(b, 'attribute_empty')
+	pool.hold(a, {'proj/a.txt': 'a-now', 'out/': None}, link=LINK_NOW)
+	pool.hold(b, {'proj/sub/b.txt': 'b-now', 'out/': None})
+	argv, target = form_on(job, pool, (a, b), form)
+	if state == 'folder_branches_one_disk_out':
+		pool.unmount(d2)
+		assert not os.path.lexists(b) and fake_pool.pools[pool.pool] == [a, b]
+	elif state == 'a_read_only_disk':
+		fake_pool.set_read_only(b)
+	elif state == 'a_failed_disk':
+		fake_pool.fail_disk(b)
+	elif state == 'a_disk_out_of_the_list':
+		fake_pool.leave(job.monitor, b)
+		pool.unmount(b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=(monkeypatch, job.monitor, [a, b]))
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored(form, target)
+	# the pool was asked for its disks
+	assert fake_pool.reads
+
+
+@pytest.mark.parametrize('where', ['on_a_pool', 'off_a_pool'])
+def test_an_unreadable_fstab_is_said_once_and_the_restore_goes_on(where, job, tmp_path, capsys, fake_pool):
+	# FAILS: 0.56.2 exits 0 with no line. fstab cannot be read, so whether a disk it names is missing cannot be told: one line on stderr, once a restore though
+	# three looks read it, and the restore goes on. [on_a_pool] What needs no fstab is asked all the same: with disk b not mounted, refused for b. (A
+	# folder in place on a pool is refused by the move's own look, after the line: the test of the job vault's wait, above)
+	os.makedirs(rv.FSTAB_PATH)
+	if where == 'off_a_pool':
+		v0_of(job)
+		dest = str(tmp_path / 'elsewhere')
+		os.mkdir(dest)
+	else:
+		pool, a, b = two_disks(job, fake_pool)
+		dest = os.path.join(pool.pool, 'out')
+	argv = (os.path.join(job.monitor, 'proj'), dest, '--version', '0')
+	if where == 'on_a_pool':
+		pool.unmount(b)
+		refused(job, tmp_path, capsys, branches_text(os.path.join(dest, 'proj'), pool.pool, [b]), (pool.pool, a, b), *argv)
+		pool.mount(b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, unreadable_fstab_line()), (code, out, err)
+	assert tree(os.path.join(dest, 'proj')) == PROJ_V0
+
+
+@pytest.mark.parametrize('how', ['again', 'accept'])
+def test_an_unfinished_restore_whose_marker_is_on_the_disk_out_is_refused_by_the_disk(how, job, tmp_path, capsys, fake_pool):
+	# FAILS: 0.56.2 exits 2: [again] "already exists", as the pool shows the folder without its marker, [accept] nothing to accept. The unfinished
+	# restore's folder is on both disks, its marker on b, which is not mounted: refused for b, nothing changed; b mounted again, the same run
+	# picks it up, or keeps it
+	pool, a, b = two_disks(job, fake_pool)
+	unfinished_at(job, os.path.join(b, 'out', 'proj'))
+	os.mkdir(os.path.join(a, 'out', 'proj'))
+	pool.unmount(b)
+	target = os.path.join(pool.pool, 'out', 'proj')
+	assert os.path.isdir(target) and not os.path.lexists(os.path.join(target, rv.RESTORE_MARKER_NAME))
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0', *(['--accept'] if how == 'accept' else []))
+	refused(job, tmp_path, capsys, branches_text(target, pool.pool, [b]), (pool.pool, a, b), *argv)
+	pool.mount(b)
+	os.chmod(target, 0o700)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored('accept' if how == 'accept' else 'picked_up', target)
+
+
+@pytest.mark.parametrize('mode', ['RO', 'NC'])
+def test_a_listed_disk_of_mode_ro_or_nc_not_mounted_is_refused(mode, job, tmp_path, capsys, fake_pool):
+	# FAILS: 0.56.2 exits 0. No new file lands on a disk listed RO or NC, so the refusal is wider than the harm, which the spec accepts; its way out holds: taken
+	# out by the command printed, the same restore exits 0
+	pool, a, b = two_disks(job, fake_pool)
+	fake_pool.set_mode(job.monitor, b, mode)
+	pool.unmount(b)
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	text = branches_text(target, pool.pool, [b])
+	refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv)
+	pool.run_command_of(text)
+	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
+	assert_restored('a_destination', target)
+
+
+@pytest.mark.parametrize('when', ['at_the_pick', 'at_the_whole_jobs_prompt', 'at_the_wait_for_the_lock'])
+def test_a_disk_that_goes_after_the_first_look_is_refused_before_anything_is_written(when, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: 0.56.2 exits 0. Disk b mounted at the first look, and gone while the operator picks a version, answers the whole job's prompt, or waits for a backup
+	# to end: the look after the pick, or the one under the lock, refuses, nothing written; b mounted again, the same restore exits 0
+	pool, a, b = two_disks(job, fake_pool)
+	form = 'the_whole_job' if when == 'at_the_whole_jobs_prompt' else 'a_destination'
+	argv, target = form_on(job, pool, (a, b), form)
+	name = {'at_the_pick': 'choose_version', 'at_the_whole_jobs_prompt': 'confirm_whole_job_in_place', 'at_the_wait_for_the_lock': 'command_restore_locks'}[when]
+	asked, real = [], getattr(rv, name)
+
+	def meanwhile(*args, **kwargs):
+		found = real(*args, **kwargs)
+		pool.unmount(b)
+		asked.append(stamps(pool.pool, a, b))
+		return found
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, name, meanwhile)
+		code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, out) == (rv.EXIT_COMMAND_FAILED, '')
+	assert err.endswith(branches_text(target, pool.pool, [b])) and err.count('Not restoring') == 1, err
+	assert asked == [stamps(pool.pool, a, b)]
+	pool.mount(b)
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert code == 0, (code, out, err)
+	assert_restored(form, target)
+
+
+def test_a_restore_below_an_automount_point_goes_on(job, tmp_path, capsys, fake_pool):
+	# pin: goes on, as on 0.56.2. An fstab point systemd mounts on first use (x-systemd.automount): the table shows autofs there, which counts as mounted, the disk
+	# coming at the first access below it
+	v0_of(job)
+	point = fake_pool.add_mount(str(tmp_path / 'mnt' / 'usb'), fstype='autofs')
+	write_fstab(point)
+	code, out, err = restoring(job, tmp_path, capsys, os.path.join(job.monitor, 'proj'), point, '--version', '0')
+	assert (code, err) == (0, ''), (code, out, err)
+	assert tree(os.path.join(point, 'proj')) == PROJ_V0
+
+
+@pytest.mark.parametrize('through', ['the_destination', 'the_monitored_folder'])
+def test_a_target_reached_through_a_symlink_is_asked_where_it_leads(through, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: 0.56.2 exits 0. The destination, or the job's monitored folder, named by a symlink off the pool that leads onto it, disk b not mounted: refused,
+	# the target named where it leads; taken out, the same restore exits 0
+	link = str(tmp_path / 'link')
+	if through == 'the_destination':
+		pool, a, b = two_disks(job, fake_pool)
+		os.symlink(os.path.join(job.monitor, 'out'), link)
+		argv, target, form = (os.path.join(job.monitor, 'proj'), link, '--version', '0'), os.path.join(pool.pool, 'out', 'proj'), 'a_destination'
+	else:
+		os.symlink(job.monitor, link)
+		pool, a, b = two_disks(job._replace(monitor=link), fake_pool)
+		argv, target, form = (os.path.join(link, 'proj', 'a.txt'), *IN_PLACE), os.path.join(pool.pool, 'proj', 'a.txt'), 'a_file'
+	assert not target.startswith(link)
+	patch = (monkeypatch, job.monitor, [a, b])
+	pool.unmount(b)
+	text = branches_text(target, pool.pool, [b])
+	refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv, patch=patch)
+	pool.run_command_of(text)
+	code, out, err = restoring(job, tmp_path, capsys, *argv, patch=patch)
+	assert (code, err) == (0, ''), (code, out, err)
+	assert_restored(form, target)
+
+
+def test_the_printed_command_names_a_branch_as_the_pool_lists_it(job, tmp_path, capsys, fake_pool):
+	# FAILS: 0.56.2 exits 0. A branch listed by a symlink: mergerfs takes a branch out by the name it lists it under, so the text and its command name the
+	# symlink, not the folder it leads to (run_command_of() finds the name in the list); then the same restore exits 0
+	v0_of(job)
+	os.makedirs(tmp_path / 'disks' / 'b')
+	listed = str(tmp_path / 'by-label')
+	os.symlink(tmp_path / 'disks' / 'b', listed)
+	pool = ShownPool(fake_pool, job.monitor, ['a', listed])
+	a, b = pool.disks
+	assert os.path.realpath(listed) == b != listed
+	pool.hold(a, {'out/': None})
+	pool.unmount(b)
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	text = branches_text(target, pool.pool, [listed])
+	refused(job, tmp_path, capsys, text, (pool.pool, a, b), *argv)
+	pool.run_command_of(text)
+	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
+	assert_restored('a_destination', target)
+
+
+@pytest.mark.parametrize('fstab', ['names_it', 'does_not_name_it'])
+def test_a_bare_mount_point_on_another_mounted_disk_is_told_by_fstab_alone(fstab, job, tmp_path, capsys, fake_pool):
+	# FAILS: [names_it] 0.56.2 exits 0. The disks' mount points are folders of another mounted disk, not of the root filesystem; disk b not mounted: refused where
+	# fstab names it, and b mounted again, the same restore exits 0.
+	# [does_not_name_it] pin: goes on, as on 0.56.2, with no line: nothing tells that folder from one of a mounted disk listed on purpose (README line 77)
+	fake_pool.add_mount(str(tmp_path / 'disks'))
+	pool, a, b = two_disks(job, fake_pool)
+	if fstab == 'names_it':
+		write_fstab(a, b)
+	pool.unmount(b)
+	target = os.path.join(pool.pool, 'out', 'proj')
+	argv = (os.path.join(job.monitor, 'proj'), os.path.join(job.monitor, 'out'), '--version', '0')
+	if fstab == 'names_it':
+		refused(job, tmp_path, capsys, branches_text(target, pool.pool, [b]), (pool.pool, a, b), *argv)
+		pool.mount(b)
+	assert restoring(job, tmp_path, capsys, *argv)[::2] == (0, '')
+	assert_restored('a_destination', target)
+
+
+def test_a_restore_goes_on_where_the_mount_table_cannot_be_read(job, tmp_path, capsys, fake_pool, monkeypatch):
+	# pin: goes on, as on 0.56.2, for a file the pool would refuse while the table reads (disk b not mounted): which mounts there are cannot be told, and the
+	# command's own warning of the vault says so, exit 1
+	pool, a, b = two_disks(job, fake_pool)
+	pool.unmount(b)
+	target = os.path.join(pool.pool, 'proj', 'a.txt')
+	def unreadable():
+		raise OSError(errno.EIO, os.strerror(errno.EIO))
+	with monkeypatch.context() as patched:
+		patched.setattr(rv, 'read_mount_table', unreadable)
+		code, out, err = restoring(job, tmp_path, capsys, os.path.join(job.monitor, 'proj', 'a.txt'), *IN_PLACE, patch=(monkeypatch, job.monitor, [a, b]))
+	assert code == rv.EXIT_COMMAND_FAILED and err.startswith('Warning: the mount table cannot be read: ') and 'Not restoring' not in err, (code, out, err)
+	assert_restored('a_file', target)

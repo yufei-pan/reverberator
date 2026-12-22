@@ -21,11 +21,13 @@ import ctypes
 import errno
 import json
 import os
+import pathlib
 import re
 import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import pytest
 import reverberator as rv
@@ -474,10 +476,10 @@ def test_a_disk_mounted_onto_a_listed_branchs_folder_after_the_claim_fails_the_r
 	# starts, before it, and the copies go to the folder under the pool's mount point (FakePool routes none to a branch): what fails the
 	# restore is the sync's look at the branch's place alone, on another filesystem than the claim found there
 	backed_up(job)
-	# two branches that are folders of the root filesystem at the claim, which names one disk for both
-	fake_pool.add(str(tmp_path / 'pool'), ['one', 'two'])
-	fake_pool.drop('one')
-	fake_pool.drop('two')
+	# two branches that are folders of one mounted disk at the claim, which names one disk for both (from round 0.56.3: folders of the root
+	# filesystem, as they were, are refused before the claim)
+	fake_pool.add_mount(str(tmp_path / 'disks'))
+	fake_pool.add(str(tmp_path / 'pool'), ['one', 'two'], fstype=None)
 	out = tmp_path / 'pool' / 'out'
 	out.mkdir()
 	copy_command = rv.copy_command
@@ -4008,6 +4010,18 @@ def test_accept_on_a_loop_disk_unmounted_lazily_ends_at_its_first_look(job, tmp_
 	assert sorted(os.listdir(target)) == ['sub'] and os.listdir(os.path.join(target, 'sub')) == []
 
 
+@pytest.fixture
+def off_the_root():
+	'''
+	A folder under REVERB_SCRATCH for the branches of a real pool that are plain folders, removed at the end: the basetemp can be on the root
+	filesystem, where a restore takes such a branch for a bare mount point and is refused (round 0.56.3).
+	'''
+	os.makedirs(SCRATCH, exist_ok=True)
+	folder = tempfile.mkdtemp(prefix='restore-pool-', dir=SCRATCH)
+	yield pathlib.Path(folder)
+	shutil.rmtree(folder)
+
+
 @contextlib.contextmanager
 def a_real_pool(tmp_path, branches, options=MERGERFS_OPTIONS):
 	'''
@@ -4027,9 +4041,9 @@ def a_real_pool(tmp_path, branches, options=MERGERFS_OPTIONS):
 @needs_mergerfs
 @needs_ext4
 @pytest.mark.skipif(not UNIQUE_MOUNT_IDS, reason='needs unique mount ids (a kernel of 6.8 or later): before, a place is told by its st_dev alone')
-def test_a_real_branch_unmounted_lazily_and_mounted_again_during_the_restore_fails_it(job, tmp_path, capsys, monkeypatch):
+def test_a_real_branch_unmounted_lazily_and_mounted_again_during_the_restore_fails_it(job, tmp_path, capsys, monkeypatch, off_the_root):
 	# R30 on the real thing, test_a_branch_whose_disk_was_mounted_again_at_its_place_fails_the_restore's case: a real mergerfs over a folder
-	# of the basetemp's filesystem (a) and an ext4 loop disk mounted at another folder of it (b). As the second copy starts, the first
+	# of REVERB_SCRATCH's filesystem (a) and an ext4 loop disk mounted at another folder of it (b). As the second copy starts, the first
 	# placed (a batch of 1), b is unmounted lazily (umount -l; the restore's handle keeps it alive), the test itself writes a file where
 	# the pool would put one then, under b's bare mount point (placed.txt stands for a copy made in the gap), and b is mounted again at
 	# the same point: the same superblock, its st_dev the same, hiding that file. All within that copy's call, so no write of the
@@ -4038,7 +4052,7 @@ def test_a_real_branch_unmounted_lazily_and_mounted_again_during_the_restore_fai
 	# look after that copy, R35, the sync after it failing too, unsaid)
 	backed_up_more(job)
 	monkeypatch.setattr(rv, 'RESTORE_COPY_BATCH', 1)
-	branch_a, branch_b = tmp_path / 'a', tmp_path / 'b'
+	branch_a, branch_b = off_the_root / 'a', off_the_root / 'b'
 	os.makedirs(branch_a / 'out')
 	with LoopImage(os.path.join(SCRATCH, 'remount'), 64, mount_point=str(branch_b), filesystem='ext4') as disk:
 		os.makedirs(branch_b / 'out')
@@ -4071,15 +4085,15 @@ def test_a_real_branch_unmounted_lazily_and_mounted_again_during_the_restore_fai
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('when', ['before_the_restore', 'at_the_first_copy'])
-def test_a_real_pool_listing_a_branch_whose_folder_is_gone(job, tmp_path, capsys, monkeypatch, when):
+def test_a_real_pool_listing_a_branch_whose_folder_is_gone(job, tmp_path, capsys, monkeypatch, when, off_the_root):
 	# the VM probe of fix round 2's P2: real mergerfs keeps listing a branch whose folder was removed. A pool of two folders of the
-	# basetemp's filesystem, the restore's out on a alone, b removed before the restore: the whole tree is on a, nothing can land on b,
+	# filesystem of REVERB_SCRATCH, the restore's out on a alone, b removed before the restore: the whole tree is on a, nothing can land on b,
 	# and the restore is done (fails on 9794879: was unmounted, at every run). b removed as the first copy starts, there at the claim:
 	# a branch gone since counts as replaced, so the restore fails as unmounted, and the run again, which finds no b at its claim,
 	# finishes. The pool creates by epmfs (an existing path, most free space), so with out on a alone the target and every copy are made
 	# on a: what fails is the sync's look at b alone, not a copy the pool happened to send to b (pfrd's random pick)
 	backed_up(job)
-	branch_a, branch_b = tmp_path / 'a', tmp_path / 'b'
+	branch_a, branch_b = off_the_root / 'a', off_the_root / 'b'
 	os.makedirs(branch_a / 'out')
 	branch_b.mkdir()
 	with a_real_pool(tmp_path, [branch_a, branch_b], MERGERFS_OPTIONS.replace('category.create=pfrd', 'category.create=epmfs')) as pool:
@@ -4155,14 +4169,14 @@ def restored_whole(job, target):
 
 @pytest.mark.privileged
 @needs_mergerfs
-def test_a_run_again_at_once_after_a_failed_restore_on_a_real_pool_is_not_refused(job, tmp_path, capsys, monkeypatch):
+def test_a_run_again_at_once_after_a_failed_restore_on_a_real_pool_is_not_refused(job, tmp_path, capsys, monkeypatch, off_the_root):
 	# FAILS: 0.55.8 exits 2 at the run again, '<target> already exists: restore into another folder, or move it out of the way first':
 	# its check_target() looked with an lstat, which the kernel answers from its FUSE name cache for the pool's cache times, so it saw
 	# the failed run's folder, gone with b (when the cache still holds the marker's name and attributes too, its read of the marker
 	# refuses first: '<marker> cannot be read as a restore marker: [Errno 2] ...', the test below). there_now()'s statx goes to
 	# mergerfs, which finds none: the run again makes its folder on a and finishes
 	backed_up(job)
-	branch_a, branch_b = tmp_path / 'a', tmp_path / 'b'
+	branch_a, branch_b = off_the_root / 'a', off_the_root / 'b'
 	os.makedirs(branch_a / 'out')
 	branch_b.mkdir()
 	with a_real_pool(tmp_path, [branch_b, branch_a], CACHED_FF_OPTIONS) as pool:
@@ -4174,13 +4188,13 @@ def test_a_run_again_at_once_after_a_failed_restore_on_a_real_pool_is_not_refuse
 
 @pytest.mark.privileged
 @needs_mergerfs
-def test_a_run_again_whose_marker_only_the_cache_holds_is_not_refused(job, tmp_path, capsys, monkeypatch):
+def test_a_run_again_whose_marker_only_the_cache_holds_is_not_refused(job, tmp_path, capsys, monkeypatch, off_the_root):
 	# FAILS: 0.55.8 exits 2 at the run again, '<marker> cannot be read as a restore marker: [Errno 2] ...': the failed run's copy hook
 	# lstats the marker just before b goes, as a resumed run's look at it does, so the run again's lstat finds it in the kernel's
 	# cache, and its open, which goes to mergerfs, finds none. read_restore_marker() takes that for no marker, and there_now() finds no
 	# folder: the run again makes its folder afresh on a and finishes. The pool of the test above
 	backed_up(job)
-	branch_a, branch_b = tmp_path / 'a', tmp_path / 'b'
+	branch_a, branch_b = off_the_root / 'a', off_the_root / 'b'
 	os.makedirs(branch_a / 'out')
 	branch_b.mkdir()
 	with a_real_pool(tmp_path, [branch_b, branch_a], CACHED_FF_OPTIONS) as pool:
