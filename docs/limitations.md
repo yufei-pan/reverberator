@@ -3071,15 +3071,3 @@ Each entry here has the user's OK. Reviewers read this file first and don't rais
   the look that guards a move has nothing to guard there, and what the restore should ask or refuse for its hand-over is a design
   question, not a few lines (reasoned, not run).
 - **Revisit when:** the round after 0.56.2 starts.
-
-### A refusal of an entry kept as an orphan's possible list names no step
-
-- **Kind:** deferred.
-- **What the operator sees:** where the job vault holds an entry named like a version's (V<n>--...) that is no change list the scan can read
-  and names no folder there, beside a version folder of that number with no change list, the scan refuses with "<folder> in <job vault>
-  has no change list, and <entries>, which name no folder there, may be its", and
-  every attempt repeats it: the line names no step and no ending ("and the next attempt goes on, or names what is next"), unlike
-  the refusals round 0.56.2 gave a step. The same text as 0.56.1's; found by round 0.56.2's final review.
-- **Why:** the step depends on what the entry is (a list damaged by hand, or a user's file of that name), a
-  question of its own; round 0.56.2 changed no part of this refusal.
-- **Revisit when:** the round after 0.56.2 starts.

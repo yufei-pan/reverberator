@@ -13,9 +13,13 @@ import time
 from collections import OrderedDict
 import pytest
 import reverberator as rv
+from tests.crash_batches import OPTIONS, put_text
 from tests.harness import create_job, daemon, listed_folder, seed_monitor, run_backup, event_entry, write_committed_version, write_incomplete_version
 from tests.test_log_text import alerting_lines
-from tests.test_r_scan import Listed, folder_of, list_of, no_change_list, privates, root_records, v4_cut_beside_v3_removed
+from tests.test_r_scan import (KEPT, Listed, a_change_backed_up, cut_batch, cut_in_its_lists_write, empty_manifest, folder_not_shown, folder_of,
+	kept_versions_wrong, list_of, new_folder, no_change_list, not_at_its_name, not_vouched, opened_manifest, privates, refused_at_both_doors,
+	refused_once_over_its_open, root_records, two_versions, v4_cut_beside_v3_removed, zero_list)
+from tests.vault_oracle import check_vault, snapshot_tree
 
 pytestmark = pytest.mark.unit
 
@@ -555,14 +559,179 @@ def test_a_stray_name_of_another_number_does_not_hold_back_a_crash_leftover(tmp_
 	assert not os.path.exists(leftover) and os.path.isfile(os.path.join(job.job_vault, stray))
 
 
+# why the scan keeps an entry that names no folder there, as its 'Keeping <entry>: ...' line ends (read_job_vault_r())
+KEPT_ODD = 'it names no folder there, and its name does not say it is the change list of a version gone'
+KEPT_BESIDE = 'it names no folder there, and another folder carries its number'
+
+
+def keeping_lines(capsys):
+	'''The 'Keeping <entry>: ...' texts printed since capsys was last read, in their order.'''
+	out = capsys.readouterr()
+	return [line[line.index('Keeping '):] for line in (out.out + out.err).split('\n') if 'Keeping ' in line]
+
+
+def versions_to(job, newest):
+	'''V0 to the version numbered newest committed (two_versions(), then c.txt changed in each), a fresh daemon's: {number: what it must hold}.'''
+	expected = two_versions(job)
+	for number in range(2, newest + 1):
+		a_change_backed_up(job, expected, number)
+	rv.VAULTS_WITH_VERSIONS.clear()
+	return expected
+
+
+def first_batch(job, info):
+	'''The daemon's first batch after a start: a whole-tree comparison over info, the start's scan's VaultInfo, the vault database opened beside it.'''
+	manifest = opened_manifest(job)
+	try:
+		_, _, done = rv.do_backup(OrderedDict(), job_name=job.job_name, monitor_path=job.monitor, vault_path=job.vault, vaultInfo=info,
+			manifest=manifest, matched_since=time.time_ns(), **{**OPTIONS, **KEPT})
+	finally:
+		manifest.close()
+	assert done is True
+
+
+def names_no_folder_there(job, listed):
+	'''The scan's refusal, off a pool, of listed, a change list's name, whose folder is not there and whose number is not below the oldest version.'''
+	folder = '--'.join(listed.split('--')[:2])
+	return (f'{listed} in {job.job_vault} names no folder there, and is not below the oldest committed version. Put {folder} back if it was moved '
+		'away; if it is gone for good, move that list out of the job vault, keeping it')
+
+
 @pytest.mark.parametrize('stray', ['V3--notes.txt', 'Vx--notes.txt'], ids=['same_number', 'no_number'])
-def test_a_stray_name_that_may_be_the_leftovers_holds_it_back(tmp_path, stray):
-	job = three_versions(tmp_path)
-	open(os.path.join(job.job_vault, stray), 'w').close()
-	leftover = write_incomplete_version(job, 3, {'x': 'y'})
-	with pytest.raises(rv.JobFailure):
-		rv.get_vault_info(job.job_vault)
-	assert os.path.isdir(leftover)
+def test_a_stray_name_of_a_cuts_number_or_of_none_is_kept_and_the_cut_goes_on(tmp_path, root_records, capsys, stray):
+	# FAILS: before round 0.56.3 the scan refused the cut's folder for the stray beside it ('V3--... has no change list, and V3--notes.txt,
+	# which name no folder there, may be its'), at every attempt and with no step. V0 to V2, a batch cut with its tree handed over (V3), a
+	# user's file beside it named with V3's number, or with none: the scan keeps the file, with its line, and returns the tree, which the
+	# vault database vouches for (it names V2); the next backup commits V3, the monitored tree, and every version reads exact. The file, as
+	# it was, is all the oracle finds beside them
+	job = create_job(str(tmp_path))
+	expected = versions_to(job, 2)
+	tree = cut_batch(job)
+	path = os.path.join(job.job_vault, stray)
+	with open(path, 'x') as f:
+		f.write('my notes')
+	put_text(job.monitor, 'b/y.txt', 'changed in 3')
+	expected[3] = snapshot_tree(job.monitor)
+	capsys.readouterr()
+	info = rv.get_vault_info(job.job_vault)
+	assert keeping_lines(capsys) == [f'Keeping {stray}: {KEPT_ODD}']
+	assert info.tree == tree and list(info.vault_info_dict) == [0, 1, 2]
+	first_batch(job, info)
+	assert folder_of(job, 3) == tree and kept_versions_wrong(job, expected) == []
+	assert check_vault(job.job_vault, expected, set()) == [f'left over in the job vault: {stray}']
+	assert open(path).read() == 'my notes'
+
+
+@pytest.mark.parametrize('pooled', [False, True], ids=['off a pool', 'on a pool'])
+def test_a_committed_version_whose_list_was_renamed_meets_t_a_with_the_list_named(tmp_path, root_records, fake_pool, capsys, pooled):
+	# FAILS: the old text ('... has no change list, and <the renamed list>, which name no folder there, may be its'), with no step. V0 to V3
+	# committed, V3's list renamed by hand for another timestamp: the database names V3, so T-A, in the pool's words on the stand-in pool,
+	# and the renamed list's 'Keeping' line comes before it, at each scan. Its step followed on the pool: the empty file made at the name T-A
+	# gives, V3 is read again and the next backup commits V4. Off a pool, with the database then emptied, T-C, as current_version names V3,
+	# after that line too; its step followed alike. The renamed list stays
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	if pooled:
+		fake_pool.add(job.vault, ['a', 'b'])
+	expected = versions_to(job, 3)
+	assert rv.PoolGuard([vault]).covers(vault) == pooled
+	named, name = os.path.basename(folder_of(job, 3)), list_of(job, 3)
+	renamed_list = other_stamp(name)
+	os.rename(os.path.join(vault, name), os.path.join(vault, renamed_list))
+	kept = f'Keeping {renamed_list}: {KEPT_BESIDE}'
+	capsys.readouterr()
+	refused_at_both_doors(job, not_at_its_name(vault, named, name, pooled))
+	assert keeping_lines(capsys) == [kept] * 4
+	made = name
+	if not pooled:
+		empty_manifest(job)
+		refused_once_over_its_open(job, not_vouched(vault, named, False, link_names_it=True))
+		assert keeping_lines(capsys) == [kept] * 5
+		made = zero_list(named)
+	open(os.path.join(vault, made), 'x').close()
+	info = rv.get_vault_info(vault)
+	assert list(info.vault_info_dict) == [0, 1, 2, 3] and info.tree is None
+	assert keeping_lines(capsys) == [kept]
+	put_text(job.monitor, 'b/y.txt', 'changed in 4')
+	expected[4] = snapshot_tree(job.monitor)
+	first_batch(job, info)
+	assert kept_versions_wrong(job, expected) == [] and os.path.isfile(os.path.join(vault, renamed_list))
+
+
+@pytest.mark.parametrize('since_v2', ['a_change', 'nothing'])
+def test_an_empty_folder_beside_a_list_of_its_number_goes_and_the_first_batch_settles_the_list(tmp_path, root_records, capsys, since_v2):
+	# FAILS: refused, 'V3--2030-... has no change list, and V3--2021-...nsv, which name no folder there, may be its', with no step. V0 to V2,
+	# an empty V3 (a hand-over cut before its exchange leaves one) beside a V3 list of another timestamp, in the daemon's order: the start's
+	# scan keeps the list, with its line, and removes the folder, then the first batch goes on from that scan, with no scan of its own (which
+	# would refuse the list). [a_change] V3 is made, the monitored tree, so the number is there again and the next scan reads V0 to V3 and
+	# keeps the list. [nothing] no version is made, and the next scan refuses the list, with its step: followed, the job goes on
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	expected = versions_to(job, 2)
+	empty = new_folder(job)
+	os.mkdir(empty)
+	listed = os.path.basename(rv.change_list_path(os.path.join(vault, 'V3--2021-01-01_00-00-00_-0800'), 1, 1))
+	open(os.path.join(vault, listed), 'x').close()
+	capsys.readouterr()
+	info = rv.get_vault_info(vault)
+	assert keeping_lines(capsys) == [f'Keeping {listed}: {KEPT_BESIDE}']
+	assert info.tree is None and list(info.vault_info_dict) == [0, 1, 2] and not os.path.lexists(empty)
+	if since_v2 == 'a_change':
+		put_text(job.monitor, 'b/y.txt', 'changed in 3')
+		expected[3] = snapshot_tree(job.monitor)
+	first_batch(job, info)
+	assert keeping_lines(capsys) == []
+	assert check_vault(vault, expected, set()) == [f'a list with no version folder: {[listed]}']
+	rv.VAULTS_WITH_VERSIONS.clear()
+	if since_v2 == 'a_change':
+		assert list(rv.get_vault_info(vault).vault_info_dict) == [0, 1, 2, 3]
+		assert keeping_lines(capsys) == [f'Keeping {listed}: {KEPT_BESIDE}'] and os.path.isfile(os.path.join(vault, listed))
+		return
+	refused_at_both_doors(job, names_no_folder_there(job, listed))
+	shutil.move(os.path.join(vault, listed), str(tmp_path))
+	a_change_backed_up(job, expected, 3)
+	assert check_vault(vault, expected, set()) == []
+
+
+def test_a_first_backups_cut_beside_another_v0_list_goes_and_the_batch_meets_that_lists_own_refusal(tmp_path, root_records, capsys):
+	# FAILS: refused, 'V0--... has no change list, and V0--2021-...nsv, which name no folder there, may be its', with no step. A first backup
+	# cut in its list's write, beside a V0 list of another timestamp, in the daemon's order: the start's scan keeps the list, with its line,
+	# and removes V0 (no current_version: a first backup's cut); the first batch, with no version to go on from, scans again and refuses the
+	# list with its own text, whose step, followed, lets the job start at V0
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	expected = cut_in_its_lists_write(job, first=True)
+	v0 = folder_of(job, 0)
+	listed = os.path.basename(rv.change_list_path(os.path.join(vault, 'V0--2021-01-01_00-00-00_-0800'), 1, 1))
+	open(os.path.join(vault, listed), 'x').close()
+	capsys.readouterr()
+	info = rv.get_vault_info(vault)
+	assert keeping_lines(capsys) == [f'Keeping {listed}: {KEPT_BESIDE}']
+	assert info.tree is None and info.vault_info_dict == {} and not os.path.lexists(v0)
+	with pytest.raises(rv.VaultScanError) as refused:
+		first_batch(job, info)
+	assert refused.value.reason == names_no_folder_there(job, listed) and not refused.value.permanent
+	shutil.move(os.path.join(vault, listed), str(tmp_path))
+	first_batch(job, rv.get_vault_info(vault))
+	assert check_vault(vault, expected, set()) == []
+
+
+def test_on_a_pool_a_hidden_version_beside_another_folder_of_its_number_meets_t_b(tmp_path, root_records, fake_pool, capsys):
+	# FAILS: 'V3--2030-... has no change list, and <V3's list>, which name no folder there, may be its', with no step. The stand-in pool: V0 to
+	# V3 committed, V3's folder on a disk out of the pool's list (moved away), its list on a listed one, and another folder of its number, a
+	# copy of V2, beside it: the database names V3, so T-B, which asks for every disk first, after the 'Keeping' line of V3's list. Nothing
+	# is changed, the other folder not rolled forward
+	job = create_job(str(tmp_path))
+	vault = job.job_vault
+	fake_pool.add(job.vault, ['a', 'b'])
+	versions_to(job, 3)
+	assert rv.PoolGuard([vault]).covers(vault)
+	v3, listed = folder_of(job, 3), list_of(job, 3)
+	shutil.move(v3, str(tmp_path / 'on the disk out'))
+	shutil.copytree(folder_of(job, 2), new_folder(job), symlinks=True)
+	capsys.readouterr()
+	refused_at_both_doors(job, folder_not_shown(vault, os.path.basename(v3), True))
+	assert keeping_lines(capsys) == [f'Keeping {listed}: {KEPT_BESIDE}'] * 4
 
 
 @pytest.mark.parametrize('kind', ['folder', 'link_to_a_file', 'link_to_a_folder', 'dangling_link'])

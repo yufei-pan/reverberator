@@ -36,7 +36,7 @@ EntryView = namedtuple('EntryView', ['kind', 'data', 'mode', 'uid', 'gid', 'mtim
 ROOT_RECORD = 'trusted.reverberator.root'
 ROOT_RECORD_PREFIX = 'trusted.reverberator.'
 LIST_SUFFIX = '.modified_contents.nsv'
-VERSION_FOLDER = re.compile(r'V([0-9]+)--[^/]+')
+VERSION_FOLDER = re.compile(r'V([0-9]+)--[^/.]+')
 VERSION_LIST = re.compile(r'(V[0-9]+--.+?)--[^/]*_ino' + re.escape(LIST_SUFFIX))
 PARTIAL_SUFFIX = '.reverberator-partial'
 STAGING = '.reverberator_staging'
@@ -73,9 +73,17 @@ def forward_text(rel: str, next_name: str) -> str:
 
 
 def version_number(name: str):
-	'''The number of the version folder called name; None when name is not one.'''
+	'''
+	The number of the version folder called name; None when name is not one: no version folder's name holds a dot, as a change list's
+	does, and a file's a user put beside them can.
+
+	Examples:
+		>>> [version_number(name) for name in ('V3--2021-01-03_00-00-00_-0800', 'V2--x', 'V3--2021-01-03_00-00-00_-0800--1_B-1_ino' + LIST_SUFFIX)]
+		[3, 2, None]
+		>>> version_number('V3--notes.txt')
+	'''
 	match = VERSION_FOLDER.fullmatch(name)
-	return None if match is None or name.endswith(LIST_SUFFIX) else int(match[1])
+	return None if match is None else int(match[1])
 
 
 def linked_place(folder_name: str, rel: str, text: str):

@@ -9236,8 +9236,8 @@ def layout_refusal(job_vault:str, layout:'str | None', migrated:bool, *, databas
 		folder = f'{first}--{rest.partition("--")[0]}'
 		if folders is None:
 			# any version folder's name, by the name's start alone, as read_job_vault() owns a list before it reads the rest of its name: a list whose
-			# name does not parse is a list the scan keeps and holds orphans back for, so it counts here too; but a folder (is_dir) only where the
-			# record reads, as the scan leaves a folder alone whose does not (a user's folder named V...--..., which claims nothing)
+			# name does not parse is a list the scan keeps, so it counts here too; but a folder (is_dir) only where the record reads, as the scan
+			# leaves a folder alone whose does not (a user's folder named V...--..., which claims nothing)
 			return is_version_folder_name(folder) and name.startswith(folder + '--') and (not is_dir or change_list_record(name[len(folder) + 2:]) is not None)
 		return folder in folders and change_list_names(name, folder)
 	if not versions:
@@ -9877,16 +9877,15 @@ def read_job_vault(job_vault_path:str, pool:bool) -> VaultListing:
 	on (Q79 (a), the user's answer, 2026-12-14), as a disk out of the pool's list can hide an older version's folder while its list
 	shows, and that version would read as lost once the disk is back; what a cut prune leaves there stays for good, a change list (its
 	version's rows: one for each entry that version changed, and for V0 one for each entry of the tree) whose contents nothing reads, and
-	whose name is read. Any other entry that names no folder there is kept, and holds back the
-	orphans of its number (every orphan when its number cannot be read), but a folder that claims nothing and has no change
-	list's name is left alone.
+	whose name is read. Any other entry that names no folder there is kept, and decides nothing about an orphan of its number (that
+	scan's rules judge it by the records), but a folder that claims nothing and has no change list's name is left alone.
 
 	Raises VaultScanError, with nothing to be deleted, when the job vault cannot be looked at or listed, or an entry in
 	it cannot; when an entry with a version folder's name is a link; when an entry named after a folder there cannot be
 	read as its change list (a committed version would be left out silently); when two version folders have one number,
 	or one has two change lists; when an entry with a change list's name for no folder there is no regular file, or
-	names a version folder that cannot be told gone, or is not below the oldest committed version; when the committed
-	versions' numbers have a gap; and when a kept entry holds an orphan back.
+	names a version folder that cannot be told gone, or is not below the oldest committed version; and when the committed
+	versions' numbers have a gap.
 	'''
 	try:
 		os.lstat(job_vault_path)
@@ -9941,9 +9940,6 @@ def read_job_vault(job_vault_path:str, pool:bool) -> VaultListing:
 		own = {name: [] for name in version_folders}
 		claimed = set()
 		kept = []
-		# the numbers of the orphans the kept entries may be the lists of, and whether one's number cannot be read
-		held_back = set()
-		hold_all = False
 		gone = []
 		for name, path, is_file, is_dir in entries:
 			owners = []
@@ -9975,10 +9971,6 @@ def read_job_vault(job_vault_path:str, pool:bool) -> VaultListing:
 				# a user's folder named V…--…, which claims no folder and is no change list: left alone, as ever
 				continue
 			kept.append(name)
-			if number is None:
-				hold_all = True
-			else:
-				held_back.add(number)
 		versions = {}
 		change_lists = {}
 		orphans = []
@@ -9987,7 +9979,7 @@ def read_job_vault(job_vault_path:str, pool:bool) -> VaultListing:
 				raise VaultScanError(f'the version folder {name} in {job_vault_path} has {len(own[name])} change lists: {", ".join(sorted(own[name]))}')
 			if not own[name]:
 				if name not in claimed:
-					orphans.append((number, name))
+					orphans.append(folders[name])
 				continue
 			change_list = own[name][0]
 			size, inodes = change_list_record(change_list[len(name) + 2:])
@@ -10003,11 +9995,6 @@ def read_job_vault(job_vault_path:str, pool:bool) -> VaultListing:
 			raise VaultScanError(f'versions are missing in {job_vault_path} between the committed versions {min(versions)} and {max(versions)}, of which '
 				f'{len(versions)} are there. {first} the versions numbered below {last_gap} (their folders and change lists) out of the job vault, keeping them, '
 				'and the next attempt goes on, or names what is next')
-		for number, name in orphans:
-			# a listing can leave out a change list with no error (a mergerfs branch out holds the lists while the folders it spreads
-			# still show): an orphan an entry kept may be the list of is no orphan to judge
-			if hold_all or number in held_back:
-				raise VaultScanError(f'{name} in {job_vault_path} has no change list, and {", ".join(sorted(kept))}, which name no folder there, may be its')
 		stale = []
 		for number, folder, path in gone:
 			if not versions or number >= min(versions):
@@ -10038,7 +10025,7 @@ def read_job_vault(job_vault_path:str, pool:bool) -> VaultListing:
 		raise
 	except Exception as e:
 		raise VaultScanError(f'cannot read the vault {job_vault_path}: {type(e).__name__}: {e}')
-	return VaultListing(versions, change_lists, [folders[name] for _, name in orphans], stale, sorted(kept), unfinished)
+	return VaultListing(versions, change_lists, orphans, stale, sorted(kept), unfinished)
 
 def remove_orphan(job_vault_path:str, path:str) -> 'str | None':
 	'''
@@ -11327,11 +11314,7 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 					manifest.commit()
 				except (OSError, sqlite3.Error) as e:
 					raise VaultScanError(f'cannot forget the version the manifest of {job_vault} records, though the vault holds none: {e}')
-	try:
-		if finish_r_commit(job_vault, manifest, listing, pooled):
-			listing = read_vault_whole(job_vault, guard)
-	except OSError as e:
-		raise VaultScanError(f'cannot finish the last commit of {job_vault}: {e}')
+	# said before the commit's finish, whose refusals (T-A, T-B) then come with the entry named that may be the version's list
 	for name in listing.kept:
 		# kept for one of two reasons (read_job_vault()): a name that does not read as a list of a version gone, or one that does while another
 		# folder carries its number (two folders of one number)
@@ -11340,6 +11323,11 @@ def read_job_vault_r(job_vault:str, manifest:'VaultManifest', job_name:str) -> V
 		reads = is_version_folder_name(f'{first}--{stamp}') and change_list_record(record) is not None
 		because = 'another folder carries its number' if reads else 'its name does not say it is the change list of a version gone'
 		backuperTeeLogToTl(job_name, f'Keeping {name}: it names no folder there, and {because}', error=True)
+	try:
+		if finish_r_commit(job_vault, manifest, listing, pooled):
+			listing = read_vault_whole(job_vault, guard)
+	except OSError as e:
+		raise VaultScanError(f'cannot finish the last commit of {job_vault}: {e}')
 	# the orphan step, from the newest listed version on. Where it places a private list [Q105], whatever the database names (Q113 (a)), the
 	# listing is read again and the step run again from it, carrying nothing over from the pass before, whose newest and orphan are the old
 	# listing's (a first backup's newest of None would take the placed V0 for a skeleton and remove it, its list left behind): the placed

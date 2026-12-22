@@ -2607,7 +2607,7 @@ def test_a_pool_vault_showing_change_lists_and_no_version_folder_or_database_is_
 
 def test_a_pool_vault_showing_only_a_change_list_whose_name_does_not_parse_is_refused_too(job, fake_pool, root_records):
 	# FAILS (Task 26's review, c1 F2): layout_refusal() judged a list by the whole of its name, which change_list_record() reads, while
-	# read_job_vault() owns a list by its start before it reads the rest (and keeps one it cannot read, holding orphans back): a list named
+	# read_job_vault() owns a list by its start before it reads the rest (and keeps one it cannot read): a list named
 	# V0--<stamp>--<not a record> escaped the refusal, so the open made a database on a listed disk beside the lists a disk out hides. Now the
 	# name's start decides, as the scan's does: the same refusal, nothing written
 	vault = job.job_vault
