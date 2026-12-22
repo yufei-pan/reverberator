@@ -9,7 +9,9 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import stat
+import time
 from collections import OrderedDict
 from types import SimpleNamespace
 import pytest
@@ -2396,7 +2398,14 @@ def untold_line(pool, target, why):
 def gone_line(branch, pool, target):
 	'''The line of branch, by the name the pool mounted at pool lists it under, whose folder is not there.'''
 	return (f'Warning: {branch}, which mergerfs pool {pool} lists, is not there: if a disk that held it comes back, what it holds of {target} shows beside what '
-		'is restored, or in place of it\n')
+		'is restored, or in place of it; files of the same names on it are deleted where it is mounted back while the restore runs, so leave it out until '
+		'the restore is over\n')
+
+
+def hung_line(disk, pool, target, point):
+	'''The line of disk, out of the list of the pool mounted at pool, which does not answer: point, the mount holding the target's place on it.'''
+	return (f'Warning: {disk}, which mergerfs pool {pool} lists no more, does not answer, so whether it holds a copy of {target} cannot be told; a disk that will not '
+		f'answer again is detached with umount -l {shlex.quote(point)}\n')
 
 
 def recorded(state, pool, mount_id, disks, boot=None):
@@ -2521,12 +2530,11 @@ def test_what_cannot_be_told_is_said(case, job, tmp_path, capsys, fake_pool, mon
 			f.write('not json')
 		why = f'{path} cannot be read: Expecting value: line 1 column 1 (char 0)'
 	else:
-		met = looks_fail(monkeypatch, b)
+		looks_fail(monkeypatch, b)
 		why = f'{b}/out/proj: {os.strerror(errno.EIO)}'
 	code, out, err = restoring(job, tmp_path, capsys, *argv)
 	assert (code, err) == (0, untold_line(pool.pool, target, why)), (code, out, err)
 	assert_restored('a_destination', target)
-	assert case == 'the_record_garbled' or met == [f'{b}/out/proj']
 
 
 @pytest.mark.parametrize('case', ['no_file', 'of_another_boot', 'of_another_mount_id', 'off_a_pool'])
@@ -2753,6 +2761,72 @@ def test_a_listed_disk_below_a_folder_that_cannot_be_searched_is_said(job, tmp_p
 		os.chmod(shut, 0o700)
 	assert (code, err) == (0, untold_line(pool.pool, target, f'{b}/out/proj: {os.strerror(errno.EACCES)}') + f"WARNING proj: could not sync {b}: [Errno "
 		f"{errno.EACCES}] {os.strerror(errno.EACCES)}: '{b}'; what was restored there is not known to be on disk\n"), (code, out, err)
+	assert_restored('a_destination', target)
+
+
+@pytest.mark.parametrize('disk', ['the_mount_itself', 'a_folder_on_it'])
+def test_a_disk_out_of_the_list_that_does_not_answer_is_said_and_left_behind(disk, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# FAILS: the restore stood still, with nothing said, until the disk answered. A disk b c, out of the list, hangs as a dying disk does: the look at it is left
+	# behind after the limit (30 s; here 3), the restore goes on, whole, and the line names the mount holding the place, quoted. The process left behind holds
+	# nothing of the restore's but the pipe it would answer on, neither its output nor a lock, and is no child of it, so no zombie is kept
+	v0_of(job)
+	disks = tmp_path / 'disks'
+	if disk == 'the_mount_itself':
+		pool = ShownPool(fake_pool, job.monitor, ['a', 'b c'])
+	else:
+		for mounted in ('a', 'b c'):
+			fake_pool.add_mount(str(disks / mounted))
+		pool = ShownPool(fake_pool, job.monitor, ['a', str(disks / 'b c' / 'media')], fstype=None)
+	a, b = pool.disks
+	pool.hold(a, {'out/': None})
+	pool.hold(b, {'out/proj/old.txt': 'old'})
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	point = b if disk == 'the_mount_itself' else os.path.dirname(b)
+	taken_out(tmp_path, fake_pool, pool, b)
+	monkeypatch.setattr(rv, 'RESTORE_LEFT_DISK_SECONDS', 3)
+	me, looking, real = os.getpid(), tmp_path / 'looking', os.lstat
+	def lstat(path, *args, **kwargs):
+		if (os.fsdecode(path) + '/').startswith(b + '/'):
+			if os.getpid() != me:
+				looking.write_text(str(os.getpid()))
+			time.sleep(60)
+		return real(path, *args, **kwargs)
+	monkeypatch.setattr(os, 'lstat', lstat)
+	started = time.monotonic()
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	took = time.monotonic() - started
+	left = int(looking.read_text())
+	try:
+		assert (code, err) == (0, hung_line(b, pool.pool, target, point)) and 3 <= took < 30, (code, took, out, err)
+		assert_restored('a_destination', target)
+		assert [os.readlink(f'/proc/{left}/fd/{fd}').split(':')[0] for fd in os.listdir(f'/proc/{left}/fd')] == ['pipe']
+		with pytest.raises(ChildProcessError):
+			os.waitpid(left, os.WNOHANG)
+	finally:
+		os.kill(left, signal.SIGKILL)
+
+
+@pytest.mark.parametrize('how', ['fails', 'ends_with_no_answer'])
+def test_a_disk_out_of_the_list_whose_look_gives_no_answer_is_said_with_why(how, job, tmp_path, capsys, fake_pool, monkeypatch):
+	# pin [fails]: the line with the look's own error, as before the look ran apart; [ends_with_no_answer] the process that looks is gone with nothing said
+	pool, a, b = two_disks(job, fake_pool)
+	argv, target = form_on(job, pool, (a, b), 'a_destination')
+	write_tree(b, {'out/proj/old.txt': 'old'})
+	taken_out(tmp_path, fake_pool, pool, b)
+	if how == 'fails':
+		looks_fail(monkeypatch, b)
+		why = os.strerror(errno.EIO)
+	else:
+		me, real = os.getpid(), os.lstat
+		def lstat(path, *args, **kwargs):
+			if (os.fsdecode(path) + '/').startswith(b + '/'):
+				assert os.getpid() != me
+				os._exit(3)
+			return real(path, *args, **kwargs)
+		monkeypatch.setattr(os, 'lstat', lstat)
+		why = 'the process that looked at it ended with no answer'
+	code, out, err = restoring(job, tmp_path, capsys, *argv)
+	assert (code, err) == (0, untold_line(pool.pool, target, f'{b}/out/proj: {why}')), (code, out, err)
 	assert_restored('a_destination', target)
 
 

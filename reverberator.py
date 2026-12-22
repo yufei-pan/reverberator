@@ -1470,6 +1470,9 @@ RESTORE_PROGRESS_LINE_SECONDS = 60
 RESTORE_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 RESTORE_STOP = threading.Event()
 RESTORE_WAIT_SECONDS = 0.1
+# how long a restore waits for its look at a disk its pool lists no more (warn_left_copies()): the time the kernel gives a disk to answer one command
+# (/sys/block/<disk>/device/timeout, 30 by default), so a disk asleep answers within it
+RESTORE_LEFT_DISK_SECONDS = 30
 # a restore's summary repeats this many of its failures, and of its warnings: each was written as it happened
 RESTORE_SUMMARY_LINES = 20
 # the entries a restore's marker names as kept without all of their metadata: at most this many, and this many bytes of them
@@ -24142,6 +24145,52 @@ def refuse_pool_split(target:str) -> None:
 	raise CommandError(f"{split}. The problem{words}: {reason}. Nothing was moved; once that is put right, run the restore "
 		f'again{way_out}', EXIT_COMMAND_FAILED)
 
+def look_apart(look, seconds:float) -> 'bool | None':
+	'''
+	What look() answers, True or False, run in a process of its own, which a filesystem that hangs can hold without holding this one; None where no answer
+	came within seconds. An OSError of it is raised here, by its text, and so is a process that ended with no answer. The process is a grandchild of this one,
+	so init reaps it whenever it ends, and it keeps none of this process's files: not its output, whose reader would wait for it, nor a lock, which would be
+	held for as long as it lives. A fork copies the calling thread alone: call it while this process has no other.
+
+	Examples:
+		>>> look_apart(lambda: True, 30), look_apart(lambda: False, 30), look_apart(lambda: time.sleep(1), 0.1)
+		(True, False, None)
+		>>> look_apart(lambda: os.listdir('/nowhere-at-all'), 30)
+		Traceback (most recent call last):
+		...
+		OSError: No such file or directory
+	'''
+	answers, answer = os.pipe()
+	child = os.fork()
+	if not child:
+		try:
+			if not os.fork():
+				# every file but the pipe's end it answers on
+				os.closerange(0, answer)
+				os.closerange(answer + 1, max(map(int, os.listdir('/proc/self/fd'))) + 1)
+				try:
+					said = b'yes' if look() else b'no'
+				except OSError as e:
+					said = os.fsencode(e.strerror or str(e))
+				os.write(answer, said)
+		finally:
+			os._exit(0)
+	os.close(answer)
+	try:
+		# it ends as soon as it forked. ChildProcessError: a caller that ignores SIGCHLD, whose children nobody can wait for
+		with contextlib.suppress(ChildProcessError):
+			os.waitpid(child, 0)
+		poller = select.poll()
+		poller.register(answers, select.POLLIN)
+		if not poller.poll(seconds * 1000):
+			return None
+		said = os.read(answers, 4096)
+	finally:
+		os.close(answers)
+	if said in (b'yes', b'no'):
+		return said == b'yes'
+	raise OSError(os.fsdecode(said) or 'the process that looked at it ended with no answer')
+
 def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 	'''
 	Say on stderr, one line each, what a disk that the mergerfs pool holding target does not show now can bring back at target, beside what is restored or in
@@ -24153,9 +24202,12 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 	  state_dir, as vault_pool_warning() reads it; none before kernel 6.8): a line where something is there, in a folder of that disk: what a link on the
 	  way leads to off the disk (another disk's folder, say) is no copy this disk holds. At the pool's own root that place is the disk's own folder, always
 	  there, so there it is a line unless the folder holds nothing (holds_nothing()), and the line says what the disk holds, as the folder, a mount point or a
-	  branch's own, is not what to move. A disk unmounted since, whose bare mount point holds nothing there, says nothing.
+	  branch's own, is not what to move. A disk unmounted since, whose bare mount point holds nothing there, says nothing. It is looked at apart
+	  (look_apart()): the pool asks such a disk nothing, so one that hangs, as a disk dying may be why it was taken out, would hold the restore with nothing
+	  said. With no answer within RESTORE_LEFT_DISK_SECONDS it gets a line that it cannot be told, with the command that detaches it, and the restore goes on.
 	- a branch the pool lists whose folder is known not to be there (there_now()), as a folder branch goes with its disk: a line, as nothing can land on
-	  it and refuse_hidden_restore() passes over it. It needs no record. Named as the pool lists it.
+	  it and refuse_hidden_restore() passes over it. It needs no record. Named as the pool lists it. The line says to leave it out until the restore is over:
+	  mergerfs deletes the files of the same names on a branch mounted back meanwhile, as each copy is renamed into place (read from its source).
 	- any other branch the pool lists: nothing where the look answers, whether something is there or not, as the pool shows it.
 	A look that fails (mergerfs passes over a copy whose lstat fails, as on a shut-down XFS still mounted, and over a disk whose root cannot be listed), or
 	a record that cannot be read or decoded, is a line too, that it cannot be told, with why. A pool whose list cannot be read says nothing here: the
@@ -24183,18 +24235,26 @@ def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
 	for disk in [*left, *listed]:
 		if disk in listed and not there_now(disk):
 			say(f'{listed[disk]}, which mergerfs pool {pool} lists, is not there: if a disk that held it comes back, what it holds of {target} shows beside '
-				'what is restored, or in place of it')
+				'what is restored, or in place of it; files of the same names on it are deleted where it is mounted back while the restore runs, so leave it '
+				'out until the restore is over')
 			continue
 		place = os.path.normpath(os.path.join(disk, os.path.relpath(target, pool)))
-		try:
+		def holds_a_copy() -> bool:
 			# a listed disk's root is listed too: mergerfs passes over one that cannot be, and the pool's root then reads as if that disk held nothing
 			held = kind_at(place) is not None and not (place == disk and holds_nothing(disk)) and disk not in listed
 			# what a link on the way leads to off the disk, another disk's live folder say, is no copy this disk holds
-			held = held and (place == disk or is_subpath(os.path.dirname(place), disk))
+			return held and (place == disk or is_subpath(os.path.dirname(place), disk))
+		try:
+			# a disk out of the list is one the pool asks nothing, so only this look touches it: apart, as one that hangs must not hold the restore
+			held = holds_a_copy() if disk in listed else look_apart(holds_a_copy, RESTORE_LEFT_DISK_SECONDS)
 		except OSError as e:
 			say(f'{untold}: {place}: {e.strerror or e}')
 			continue
-		if held:
+		if held is None:
+			# the mount holding the place is the one that does not answer
+			say(f'{disk}, which mergerfs pool {pool} lists no more, does not answer, so whether it holds a copy of {target} cannot be told; a disk that will not '
+				f'answer again is detached with umount -l {shlex.quote(mount_holding(table, place)[0])}')
+		elif held:
 			what = f'what {disk} holds' if place == disk else place
 			say(f'{what} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it away '
 				'there by hand before that')
