@@ -3559,6 +3559,47 @@ def test_a_folder_restored_onto_a_real_pool_whose_chmod_policy_picks_one_disk_is
 				assert (stat.S_IMODE(st.st_mode), st.st_uid, st.st_gid, int(st.st_mtime)) == expected, (place, rel)
 
 
+@pytest.mark.privileged
+@needs_mergerfs
+def test_a_restore_on_a_real_pool_says_what_a_disk_out_of_its_list_holds(tmp_path, capsys):
+	# FAILS: exit 0 with no line, on 0.56.2 as before this change. Round 0.56.3, spec D3: a pool of two f2fs disks, b holding an old copy of the folder that is
+	# restored and taken out of the list through the control file, still mounted; the daemon's record, in its form, says this mount of the pool listed both. The
+	# folder restored to a destination on the pool: exit 0, one line naming b's copy, which is left as it was. Then b is listed again, as the line says: last, the
+	# pool shows the restored file and b's other one beside it; first, b's old file in place of the restored one, as mergerfs's search takes the first disk of
+	# the list that holds a name (its default, ff). Not run in the container
+	from tests.test_restore import restore as run_restore, tree
+	from tests.test_restore_pool import left_line, recorded
+	with exdev_pool() as pool:
+		job = create_job(str(tmp_path))
+		seed_monitor(job, {'proj/a.txt': 'a-v0'})
+		run_backup(job)
+		write_rule(job)
+		a, b = map(os.path.realpath, pool.branches)
+		os.mkdir(os.path.join(a, 'out'))
+		copy = os.path.join(b, 'out', 'proj')
+		put_text(copy, 'a.txt', 'a-old')
+		put_text(copy, 'old.txt', 'old')
+		real = os.path.realpath(pool.vault)
+		assert rv.read_pool_branches(real) == [a, b]
+		recorded(str(tmp_path / 'state'), real, rv.statx_mount(real)[0], [a, b])
+		def edit(value, listed):
+			os.setxattr(os.path.join(real, rv.MERGERFS_CONTROL_FILE), 'user.mergerfs.branches', os.fsencode(value))
+			assert rv.read_pool_branches(real) == listed
+			# past the time the kernel keeps what the pool showed (cache.entry and cache.attr, 1 s)
+			time.sleep(1.5)
+		edit(f'-{b}', [a])
+		out = os.path.join(real, 'out')
+		code, said, err = run_restore(tmp_path, capsys, os.path.join(job.monitor, 'proj'), out, '--version', '0')
+		assert (code, err) == (0, left_line(copy)), (code, said, err)
+		assert tree(out) == {'proj/': None, 'proj/a.txt': 'a-v0'}
+		assert tree(copy) == {'a.txt': 'a-old', 'old.txt': 'old'}
+		edit(f'+>{b}', [a, b])
+		assert tree(out) == {'proj/': None, 'proj/a.txt': 'a-v0', 'proj/old.txt': 'old'}
+		edit(f'-{b}', [a])
+		edit(f'+<{b}', [b, a])
+		assert tree(out) == {'proj/': None, 'proj/a.txt': 'a-old', 'proj/old.txt': 'old'}
+
+
 # ---- round 0.56.2, spec section 9 (Q118 (a)): V-A4 to V-A8 of design check A as tests, on a real mergerfs pool over a folder of each of two
 # f2fs disks, not their mount points. A branch counts as its disk where something is mounted at it, or where it is a folder, held by a mount off
 # the root filesystem's device, carrying mergerfs's branch marker (the file .mergerfs.branch in it, or the attribute user.mergerfs.branch on

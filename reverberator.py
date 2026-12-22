@@ -5364,7 +5364,7 @@ class PoolBranches:
 	daemon keeps it across a restart within one boot, in its state folder (keep_in(), POOL_DISKS_FILE_NAME). changed is set
 	whenever an entry is new, replaced or gains a branch. A value is never changed in place, so a copy of pools taken under
 	the lock stays whole.
-	read_only: a command's copy of the daemon's file (vault_pool_warning()), which only answers: its look() never feeds the
+	read_only: a command's copy of the daemon's file (vault_pool_warning(), warn_left_copies()), which only answers: its look() never feeds the
 	record, its load() logs nothing and keeps an unreadable file's problem as load_error, and nothing writes it.
 	modes_unread: the pools whose branch list gave no modes to a look of a job vault (modes_not_read()), each said once in an
 	INFO line, in memory alone, touched under the lock.
@@ -5496,7 +5496,7 @@ class PoolBranches:
 # the daemon's record of the disks each pool mount has listed: run_daemon() sets it (start_pool_record()), the one place that
 # does. In every other process (history, restore and the other commands) it is None, so no command feeds it or writes its file
 # with a view of its own: history and restore read the daemon's file into a read-only record of their own instead, which they
-# hand to pool_problem() (vault_pool_warning())
+# hand to pool_problem() (vault_pool_warning()), and a restore onto a pool asks what the disks out of its list hold (warn_left_copies())
 POOL_BRANCHES = None
 # the record's file in the state folder, one line of JSON: {"v": 1, "boot_id": <str>, "pools": {<pool mount point>: {"id":
 # <mount id>, "disks": [<branch>, ...]}}}. The default state folder, /run/reverberator, is a tmpfs a reboot empties; the boot
@@ -23514,6 +23514,23 @@ def restore_target(rules:list, dest:str, rel:str, monitor_path:str, typed:str = 
 			raise CommandError(f'Not restoring in place: {target} holds the vault {rule.vault_path}; restore into a folder instead')
 	return target
 
+def holds_nothing(folder:str) -> bool:
+	'''
+	Whether folder is empty but for maybe an empty lost+found, as the root of a disk just made is. Raises OSError.
+
+	Examples:
+		>>> with tempfile.TemporaryDirectory() as folder:
+		...     empty = holds_nothing(folder)
+		...     os.mkdir(os.path.join(folder, 'lost+found'))
+		...     just_made = holds_nothing(folder)
+		...     os.mkdir(os.path.join(folder, 'lost+found', '#12'))
+		...     empty, just_made, holds_nothing(folder)
+		(True, True, False)
+	'''
+	names = os.listdir(folder)
+	found = os.path.join(folder, 'lost+found')
+	return not names or (names == ['lost+found'] and stat.S_ISDIR(os.lstat(found).st_mode) and not os.listdir(found))
+
 def require_empty_root(root:str):
 	'''
 	A CommandError unless root, a job's monitored path, is a folder of this user's holding nothing but maybe an empty
@@ -23527,9 +23544,7 @@ def require_empty_root(root:str):
 			raise CommandError(f'{root} is not a folder: {instead}')
 		if st.st_uid != os.geteuid():
 			raise CommandError(f'{root} belongs to uid {st.st_uid}: not restoring into it; {instead}')
-		names = os.listdir(root)
-		found = os.path.join(root, 'lost+found')
-		empty = not names or (names == ['lost+found'] and stat.S_ISDIR(os.lstat(found).st_mode) and not os.listdir(found))
+		empty = holds_nothing(root)
 	except OSError as e:
 		raise CommandError(f'{root} cannot be looked at: {e}; {instead}')
 	if not empty:
@@ -23737,10 +23752,10 @@ def refuse_pool_split(target:str, moved:bool, handed:bool = False) -> None:
 	and over an unmarked folder of another mounted disk), the refusal gives that function's way out too, taken_out_way_out(), as a disk that has
 	died is not mounted again; not beside another cause, which that would not end.
 	Of the wait's questions it does not ask the create policy (the aside is in target's own folder, which every disk holding a part of target
-	holds too), nor the daemon's record of the disks a pool's mount listed: a disk taken out of the list while mounted is not seen, so its part
-	merges back when it is listed again (reasoned; deferred, docs/limitations.md, "restore --in-place does not ask the daemon's record of a
-	pool's disks"). It goes on over a mount table that cannot be read (current_mount_table() gives [], so no pool is named; the commands' pool
-	warning says so) and a mergerfs that gives no modes ([Q75]: a disk read-only by its mode alone is not seen, by the wait either).
+	holds too), nor the daemon's record of the disks a pool's mount listed: a disk taken out of the list while mounted refuses no move, and what it
+	holds of target is said by warn_left_copies(). It goes on over a mount table that cannot be read (current_mount_table() gives [], so no pool is
+	named; the commands' pool warning says so) and a mergerfs that gives no modes ([Q75]: a disk read-only by its mode alone is not seen, by the wait
+	either).
 
 	Would the hand-over reach every disk? Asked where handed and no folder is moved: target may be a name that is not there yet, a file or a link that is
 	moved aside, or a folder that goes on being filled (a whole job's, an unfinished restore's, --accept's). The disks can each hold a part of the folder,
@@ -23793,6 +23808,56 @@ def refuse_pool_split(target:str, moved:bool, handed:bool = False) -> None:
 			way_out = f'; {taken_out_way_out(target, pool, [name for name in read_pool_branches(pool) if os.path.realpath(name) in out])}'
 	raise CommandError(f"{split}. The problem, as the job vault's wait words it: {reason}. Nothing was moved; once that is put right, run the restore "
 		f'again{way_out}', EXIT_COMMAND_FAILED)
+
+def warn_left_copies(target:str, state_dir:'str | None' = None) -> None:
+	'''
+	Say on stderr, one line each, what a disk that the mergerfs pool holding target does not show now can bring back at target, beside what is restored or in
+	place of it (round 0.56.3, spec D3). Off a pool nothing is said, and only the mount table is read. It refuses nothing and never raises: nothing goes
+	wrong at the restore, the harm comes only if the disk comes back, and a disk taken out for good is when a restore is needed. Said by restore_command()
+	for every form, under the restore lock, once its refusals have passed and before anything is moved. target's place on each disk is looked at by one lstat:
+	- a disk this mount listed in this boot and lists no more, by the daemon's record of the pools' disks (PoolBranches.look(), read-only; the file is in
+	  state_dir, as vault_pool_warning() reads it; none before kernel 6.8): a line where something is there. At the pool's own root that place is the disk's
+	  folder, always there, so there it is a line unless the folder holds nothing (holds_nothing()). A disk unmounted since, whose bare mount point holds
+	  nothing there, says nothing.
+	- a branch the pool lists whose folder is known not to be there (there_now()), as a folder branch goes with its disk: a line, as nothing can land on
+	  it and refuse_hidden_restore() passes over it. It needs no record. Named as the pool lists it.
+	- any other branch the pool lists: nothing where the look answers, whether something is there or not, as the pool shows it.
+	A look that fails (mergerfs passes over a copy whose lstat fails, as on a shut-down XFS still mounted), or a record that cannot be read or decoded, is a
+	line too, that it cannot be told, with why. A pool whose list cannot be read says nothing here: the restore's own claim lists it, and fails.
+	'''
+	table = current_mount_table()
+	pool = target_pool(target, table)
+	if pool is None:
+		return
+	record = PoolBranches(read_only=True)
+	record.load(os.path.join(state_dir_path(state_dir), POOL_DISKS_FILE_NAME), boot_id())
+	try:
+		# resolved, as the record holds them, each with the name the pool lists it under
+		listed = {os.path.realpath(branch): branch for branch in read_pool_branches(pool)}
+		left = record.look(pool, mount_id_at(table, pool), list(listed))
+	except OSError:
+		return
+	def say(text):
+		print(shown(f'Warning: {text}'), file=sys.stderr)
+	untold = f'whether a disk of mergerfs pool {pool} still holds a copy of {target} cannot be told'
+	if record.load_error is not None:
+		# its own words but for their end, which is the pool check's
+		why = record.load_error.removesuffix(", so a disk taken out of a pool's list cannot be told")
+		say(f'{untold}: {why}')
+	for disk in [*left, *listed]:
+		if disk in listed and not there_now(disk):
+			say(f'{listed[disk]}, which mergerfs pool {pool} lists, is not there: if a disk that held it comes back, what it holds of {target} shows beside '
+				'what is restored, or in place of it')
+			continue
+		place = os.path.normpath(os.path.join(disk, os.path.relpath(target, pool)))
+		try:
+			held = kind_at(place) is not None and disk not in listed and not (place == disk and holds_nothing(disk))
+		except OSError as e:
+			say(f'{untold}: {place}: {e.strerror or e}')
+			continue
+		if held:
+			say(f'{place} is on a disk the pool lists no more: once it is listed again, it shows beside what is restored, or in place of it. Move it away '
+				'there by hand before that')
 
 def check_target(target:str, job_name:str, rel:str, in_place:bool, version:KeptVersion = None, accept:bool = False) -> str:
 	'''
@@ -23880,8 +23945,10 @@ def restore_command(args) -> int:
 	Copy a file, a folder or a whole job out of a kept version into a destination folder, or with --in-place back to its
 	own path, moving what is there aside first (the whole job only into its empty monitored path, once asked). A folder
 	restore that stopped or failed part way, or ran while the vault may be incomplete, is picked up by running it again, or
-	kept as it is by running it again with --accept. One run of a restore into a target at a time. Exits 0 once everything
-	was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked at (check_target()), what is
+	kept as it is by running it again with --accept. One run of a restore into a target at a time. On a mergerfs pool, what a disk it does not show
+	now can bring back at the target is said on stderr once nothing refuses the restore, in any form, and changes no exit code (warn_left_copies(),
+	round 0.56.3). Exits 0 once everything was restored (or kept), EXIT_COMMAND_FAILED when anything was not (each named), the target cannot be looked
+	at (check_target()), what is
 	restored would land under a mount point whose disk is not mounted, in any form, on a pool or off (refuse_hidden_restore(), round 0.56.3; asked
 	before a version is picked, after, and under the restore lock before anything is moved or written), or
 	with --in-place, the target is a folder on a mergerfs pool whose move aside could be split (a mount at its own place on a disk of the pool; or
@@ -24016,6 +24083,8 @@ def restore_command(args) -> int:
 			if entry is None or restore_failure(entry, version) is None:
 				# asked again under the lock, as above: a disk can have turned read-only meanwhile, and what the version holds is known now
 				refuse_pool_split(target, found == 'move aside', entry is not None and entry.kind == 'folder')
+				# once nothing refuses the restore, and before its first change, so it is said whatever comes of the restore
+				warn_left_copies(target, args.state_dir)
 				if found == 'move aside':
 					aside = move_target_aside(target)
 			report = RestoreReport(vault_incomplete=incomplete)
