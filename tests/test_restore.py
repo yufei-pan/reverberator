@@ -1280,13 +1280,13 @@ def test_a_target_replaced_as_it_was_made_is_never_claimed(tmp_path):
 		assert 'is not a folder to restore into' in e.value.message, name
 	# what the link led to was not made private
 	assert stat.S_IMODE(os.lstat(real).st_mode) == 0o755
-	# a folder of this user's is claimed and made private, and a second claim waits for the first
+	# a folder of this user's is claimed, its mode left to claim_parts(), and a second claim waits for the first
 	own = tmp_path / 'own'
 	own.mkdir(0o755)
 	os.chmod(own, 0o755)
 	fd = rv.claim_restore_target(str(own))
 	try:
-		assert stat.S_IMODE(os.lstat(own).st_mode) == 0o700
+		assert stat.S_IMODE(os.lstat(own).st_mode) == 0o755
 		with pytest.raises(rv.CommandError) as e:
 			rv.claim_restore_target(str(own))
 		assert 'another run of this restore' in e.value.message

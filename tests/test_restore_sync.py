@@ -3421,7 +3421,7 @@ def test_a_mount_beyond_a_folder_the_user_cannot_search_at_the_claim_is_warned_o
 		os.chmod(shut, 0o755)
 	if listed == 'a_symlink_on_the_way':
 		# a link on the way to the target's place on a disk is refused before anything is written (unsafe_folder_on_disks())
-		assert code == 2 and 'another user can change' in err, (code, stdout, err)
+		assert code == 2 and 'is a symlink, not a folder' in err, (code, stdout, err)
 		return
 	assert code == 0 and 'FAILED' not in stdout, stdout
 	error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), inner)
@@ -3472,7 +3472,7 @@ def test_a_mount_made_beyond_a_folder_the_user_cannot_search_during_the_restore_
 	error = PermissionError(errno.EACCES, os.strerror(errno.EACCES), held)
 	if listed == 'a_symlink_on_the_way':
 		# a link on the way to the target's place on a disk is refused before anything is written (unsafe_folder_on_disks())
-		assert code == 2 and 'another user can change' in err, (code, stdout, err)
+		assert code == 2 and 'is a symlink, not a folder' in err, (code, stdout, err)
 		return
 	assert [line for line in stdout.splitlines() if line.startswith('FAILED')] == [f'FAILED proj: it cannot be told whether {held} is on the disk {mounted[0]}: {error}'], stdout
 	assert ran and code == rv.EXIT_COMMAND_FAILED, stdout

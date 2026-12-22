@@ -3681,9 +3681,10 @@ def test_a_whole_job_restored_onto_a_real_pool_beside_a_read_only_disk_listed_fi
 @needs_mergerfs
 def test_a_part_made_on_a_disk_of_a_real_pool_while_a_folder_is_copied_is_handed_over(tmp_path, capsys, monkeypatch):
 	# the pool's default create policy (pfrd) draws the disk of each file: a part of the restored folder that appears on the other disk during the copy, as a
-	# create there would clone it, is handed over with the rest. Not run in the container
+	# create there would clone it, is handed over with the rest, under an action policy that picks one disk, so the calls on the part itself alone reach it.
+	# Not run in the container
 	from tests.test_restore import restore as run_restore
-	with exdev_pool() as pool:
+	with exdev_pool(f'{MERGERFS_OPTIONS},category.action=epmfs') as pool:
 		job = create_job(str(tmp_path))
 		folders_backed_up(job)
 		held = [os.path.join(os.path.realpath(disk), 'out') for disk in pool.branches]
@@ -3735,7 +3736,7 @@ def test_a_restore_on_a_real_pool_refuses_what_another_user_could_change_on_the_
 @pytest.mark.privileged
 @needs_mergerfs
 @pytest.mark.parametrize('first', ['writable', 'read_only'])
-def test_a_whole_job_restored_onto_a_real_pool_whose_roots_others_can_write(first, tmp_path, capsys):
+def test_a_whole_job_restored_onto_a_real_pool_whose_roots_others_can_write(first, tmp_path, capsys, monkeypatch):
 	# both disks' monitored roots 0777, a chmod through the pool picking one disk (func.chmod=epmfs). Both disks writable: each part is made private itself and the
 	# restore goes on. The first listed read-only: the pool shows its open mode, refused with nothing copied. Not run in the container but on the tests' stand-in pool
 	from tests.test_restore import restore as run_restore, tree
@@ -3753,13 +3754,14 @@ def test_a_whole_job_restored_onto_a_real_pool_whose_roots_others_can_write(firs
 			make_read_only(pool, pool.branches[0], 'remount')
 		# past the time the kernel keeps what the pool showed (cache.entry and cache.attr, 1 s)
 		time.sleep(1.5)
-		target = os.path.realpath(job.monitor)
+		target, finish, during = os.path.realpath(job.monitor), rv.finish_restore_copies, []
+		monkeypatch.setattr(rv, 'finish_restore_copies', lambda *args: during.append([stat.S_IMODE(os.lstat(root).st_mode) for root in (a, b)]) or finish(*args))
 		code, said, err = run_restore(tmp_path, capsys, job.monitor, '--in-place', '--version', '0', '--yes')
 		if first == 'read_only':
-			assert code == rv.EXIT_COMMAND_FAILED and f'Not restoring into {target}: other users can write to it' in err, (code, said, err)
-			assert os.listdir(a) == os.listdir(b) == []
+			assert code == rv.EXIT_COMMAND_FAILED and f'Not restoring into {target}: other users can write to {target},' in err, (code, said, err)
+			assert os.listdir(a) == os.listdir(b) == during == [] and stat.S_IMODE(os.lstat(b).st_mode) == 0o777
 		else:
-			assert code == 0, (code, said, err)
+			assert code == 0 and during and all(modes == [0o700, 0o700] for modes in during), (code, said, err, during)
 			assert tree(target) == {'proj/': None, 'proj/a.txt': 'a-v0', 'proj/sub/': None, 'proj/sub/b.txt': 'b-v0'}
 
 

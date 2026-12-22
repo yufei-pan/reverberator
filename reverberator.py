@@ -22329,10 +22329,10 @@ def lock_restore_target(fd:int, target:str):
 
 def claim_restore_target(target:str, check = None) -> int:
 	'''
-	Take target, a folder a restore writes into, for this run alone (lock_restore_target()) and make it private while it
-	does, on the folder as opened: returns the fd holding the lock, for the caller to close once done. A CommandError
+	Take target, a folder a restore writes into, for this run alone (lock_restore_target()), its
+	mode left as it is (claim_parts() makes it private): returns the fd holding the lock, for the caller to close once done. A CommandError
 	unless it is a real folder (not a symlink) of this user's, or while another run holds it. check, when given, is
-	called once the lock is held and before anything about the folder is changed, and may raise to refuse it.
+	called once the lock is held, and may raise to refuse it.
 	'''
 	try:
 		fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -23637,8 +23637,8 @@ def unsafe_folder_on_path(path:str, disk:str = None):
 def unsafe_folder_on_disks(folder:str, target:str):
 	'''
 	unsafe_folder_on_path() of the place of the target's folder on each disk of the mergerfs pool holding target (the folder above the disk, for a target at the
-	pool's root: asked by the rule off a pool, the disk being there, as nothing is still to be made above it): None off a pool, and where the pool's list cannot be
-	read, which the claim meets.
+	pool's root, whose places are the claim's to ask). The pool is found by the target's folder, never by a name another user could turn meanwhile. None off a pool,
+	and where the mount table cannot be read, as the commands' pool warning says; a CommandError where the pool's list cannot be read.
 	'''
 	try:
 		table = read_mount_table()
@@ -23654,7 +23654,8 @@ def unsafe_folder_on_disks(folder:str, target:str):
 	try:
 		branches = read_pool_branches(pool)
 	except OSError as e:
-		raise CommandError(f'Not restoring to {target}: the disks of mergerfs pool {pool} cannot be listed ({e})', EXIT_COMMAND_FAILED)
+		raise CommandError(f'Not restoring to {target}: the disks of mergerfs pool {pool} cannot be listed ({e.strerror or e}), so whether another user can change '
+			'the way there cannot be told. This run changed nothing: once they can be, run the restore again, or restore into a folder off the pool', EXIT_COMMAND_FAILED)
 	for branch in map(os.path.normpath, branches):
 		unsafe = unsafe_folder_on_path(os.path.dirname(branch) if root else os.path.normpath(os.path.join(branch, os.path.relpath(folder, pool))), branch)
 		if unsafe is not None:
@@ -23662,11 +23663,13 @@ def unsafe_folder_on_disks(folder:str, target:str):
 	return None
 
 def unsafe_folder_reason(folder:str) -> str:
-	'''Why unsafe_folder_on_path() named folder: it cannot be looked at (and why), or another user can change it.'''
+	'''Why unsafe_folder_on_path() named folder: it cannot be looked at (and why), is no folder, or another user can change it.'''
 	try:
-		os.lstat(folder)
+		mode = os.lstat(folder).st_mode
 	except OSError as e:
 		return f'{folder} cannot be looked at: {e}'
+	if not stat.S_ISDIR(mode):
+		return f'{folder} is {"a symlink" if stat.S_ISLNK(mode) else "a file"}, not a folder'
 	return f'another user can change {folder}'
 
 def target_exists(target:str) -> CommandError:
@@ -24162,7 +24165,8 @@ def restore_command(args) -> int:
 	where the job vault's wait would hold for its path: a disk of the pool that counts as not mounted, failed, or is read-only and holds part of it,
 	an unreadable fstab, branch list, modes or branch, or a policy of rename that is neither all nor epall or cannot be told), refused before a version is
 	picked, and again under the restore lock before anything is moved (refuse_pool_split(), round 0.56.2, spec section 5, and round 0.56.3), or an
-	unfinished restore, picked up or accepted, has part of its folder on a disk of a mergerfs pool that takes no change now (claim_parts(), round 0.56.3),
+	unfinished restore, picked up or accepted, has part of its folder, one that holds something, on a disk of a mergerfs pool that takes no change now, or its folder on a disk of the pool, or the way to it, is one another
+	user can change, is another user's or no folder, or the pool's disks cannot be listed (claim_parts(), unsafe_folder_on_disks(), round 0.56.3; in any form),
 	or the vault may be incomplete (vault_pool_warning(), pool_state()'s problems; warned): a disk of its pool missing, out of its list,
 	failed (its statx fails, or its f2fs checkpoint reports an error) or read-only and holding part of the job vault, or the mount table
 	unreadable, or, for a vault on a pool, its branch list, its modes, FSTAB_PATH or the daemon's record of the pool's disks; or (round
